@@ -87,7 +87,7 @@ import { parseHostTimestampMs } from './views/session-list-status.js';
 import type { SystemConfig } from '@gian/shared';
 import type { QueueEntry, TranscriptItem } from './types.js';
 import { applyGianIconAppearance } from './brand-icon.js';
-import { applyAppearance, useSystemDark } from './theme.js';
+import { applyAppearance, themeEngineConfig, useSystemDark } from './theme.js';
 import { decideWorktreeViewRequest, readWtAutoApplied, worktreeDisplayName, writeWtAutoApplied } from './presentation/wt-view.js';
 import { useSessionCommands } from './controllers/use-session-commands.js';
 import { reloadFailedSessionMetadata } from './controllers/session-failure-reload.js';
@@ -185,7 +185,7 @@ import { BotsNewButton, BotsSidebarHost, botsNeedsYouCount } from './botsv8/Bots
 import { botWorker, setBotWorker, useBotWorker, useBotWorkersVersion, visibleBotTabSessionId } from './botsv8/bot-worker.js';
 import { BotPageTab } from './botsv8/BotPage.js';
 import { BotActivitySkeleton } from './botsv8/BotSkeleton.js';
-import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotCompanyIm.js';
+import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotDelete.js';
 import { AutomationsSettingsPage, NewAutomationSheet, type AutomationLinks } from './automations8/AutomationsV8.js';
 import { automationsApi } from './automations8/automations-adapter.js';
 import { ConnectorsSettingsPage, type ConnectorLinks } from './connectors8/ConnectorsV8.js';
@@ -458,7 +458,15 @@ function AppContent() {
   const ide = useIdeLayout();
   useEffect(() => connectSlackBridgeApp({ events: ws, openBots: () => ide.setSidebarScope('bots') }), [ws, ide.setSidebarScope]);
   const [navSeq, setNavSeq] = useState(0);
+  const navSeqRef = useRef(navSeq);
+  navSeqRef.current = navSeq;
   const bumpNavSeq = useCallback(() => setNavSeq(value => value + 1), []);
+  // A mode change that must not navigate (New session leaving Settings,
+  // Agents or Timer): the navSeq it was made at. The Navigation → tabs
+  // effect skips its next run when navSeq is still this value, so the
+  // remembered conversation does not reopen over the new tab. Any explicit
+  // navigation bumps navSeq and runs as usual.
+  const quietModeSwitchRef = useRef<number | null>(null);
   const activeSessionId = selectedSessionId;
   // Whether the user actually chose the conversation list. Null until that
   // happens; the startup mode above is only the display default.
@@ -507,6 +515,14 @@ function AppContent() {
       bumpNavSeq();
     });
   }, [bumpNavSeq, rememberExplicitListMode]);
+  // Back to the sessions mode without navigating (v0.8.4): the Navigation →
+  // tabs effect skips the run this switch causes, so the remembered
+  // conversation does not reopen over the tab in front.
+  const quietSessionsMode = useCallback(() => {
+    cancelNavigationIntentRef.current();
+    quietModeSwitchRef.current = navSeqRef.current;
+    startTransition(() => setMode('sessions'));
+  }, []);
   const [terminalOptions, setTerminalOptions] = useState<TerminalOptions | null>(null);
   // Canonical config for the operation layer's overlay `previous` values —
   // read via ref, never the overlaid render value.
@@ -841,6 +857,10 @@ function AppContent() {
   // task they dispatch.
   const displayConfig = useStoreSettingsWithOverlays(operationStore, systemConfig);
   const systemDark = useSystemDark();
+  // The theme engine keys (custom theme, window gradient) are not typed on
+  // SystemConfig; the effect re-runs when either changes.
+  const themeEngine = themeEngineConfig(displayConfig);
+  const customThemeKey = JSON.stringify(themeEngine.custom_theme ?? null);
   // Appearance side-effect reads the RENDERED config (canonical +
   // settings.save overlays) so an optimistic theme switch applies in the
   // same task it dispatches, and a rollback visibly reverts it. The 'system'
@@ -879,7 +899,7 @@ function AppContent() {
   }, [displayConfig?.theme, displayConfig?.system_light_theme, systemDark,
       displayConfig?.accent, displayConfig?.frame_opacity,
       displayConfig?.appearance_mode, displayConfig?.skin_light, displayConfig?.skin_dark,
-      displayConfig?.sidebar_translucency,
+      displayConfig?.sidebar_translucency, customThemeKey, themeEngine.window_gradient,
       displayConfig?.chat_font_size, displayConfig?.chat_font_family,
       displayConfig?.keymap]);
 
@@ -2450,6 +2470,9 @@ function AppContent() {
   // Navigation → tabs: the target shows in the focused pane (or where it
   // already is; or where an open intent sends it).
   useEffect(() => {
+    const quietAt = quietModeSwitchRef.current;
+    quietModeSwitchRef.current = null;
+    if (quietAt !== null && quietAt === navSeq) return;
     if (!navTarget) return;
     const pendingIntent = openIntentRef.current;
     const intent = pendingIntent && pendingIntent.expires >= Date.now()
@@ -2500,6 +2523,11 @@ function AppContent() {
         if (modeRef.current !== 'timer') chooseMode('timer');
         return;
       default:
+        // A tab with no mode of its own (a bot page, a channel, the new-chat
+        // page…): leaving Settings, Agents or Timer onto it ends that mode,
+        // quietly, so no stale mode lingers behind the tab (v0.8.4 B1
+        // follow-up: the root of the New session bug).
+        if (modeRef.current === 'settings' || modeRef.current === 'agents' || modeRef.current === 'timer') quietSessionsMode();
         return;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2944,10 +2972,20 @@ function AppContent() {
     bumpNavSeq();
   }, [bumpNavSeq, cancelNavigationIntent, navGo]);
 
+  // New session opens the new-chat page in the focused pane and keeps it in
+  // front. Mode is Settings, Agents or Timer here only while their own tab
+  // is in front (⌘N on the Settings page): leaving them onto a tab with no
+  // mode resets the mode (the Tabs → navigation effect). Switching back with
+  // chooseMode would bump navSeq, and the navigation effect would then
+  // reopen the remembered conversation over the new tab (the 0.8.4 Bots-view
+  // bug). So the switch is quiet: no navigation.
   const openNewChatTab = useCallback(() => {
-    if (modeRef.current !== 'sessions') chooseMode('sessions');
+    if (modeRef.current !== 'sessions') {
+      rememberExplicitListMode('sessions');
+      quietSessionsMode();
+    }
     ide.updateWorkbench(state => openTab(state, { kind: 'new-chat' }));
-  }, [chooseMode, ide]);
+  }, [ide, quietSessionsMode, rememberExplicitListMode]);
 
   const toggleRight = useCallback((view: RightPanelView) => {
     retireSettingsScrollRef.current();
@@ -3143,7 +3181,6 @@ function AppContent() {
       ws={ws}
       workspaces={displayWorkspaces}
       sessions={displaySessions}
-      githubConnected={identity?.provider === 'github'}
       terminalPreferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
       onAddProject={() => setWsDialog({ kind: 'create' })}
       onNewChat={() => handleKeymapCommand('session.new')}
@@ -3969,7 +4006,6 @@ function AppContent() {
               delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
               openAutomationsSettings: () => navigateSettings({ section: 'automations' }),
               openConnectorsSettings: () => navigateSettings({ section: 'connectors' }),
-              openCompanyIm: () => openSettingsSection('companyIm'),
             }}
           />
         );
@@ -4361,6 +4397,13 @@ function AppContent() {
     }
   };
 
+  // Browser tab owner badges: the Session that opened each tab, by title.
+  // (Plain object: this part of the shell renders after the auth early returns.)
+  const browserOwners = {
+    activeSessionId,
+    label: (sessionId: string) => findSession(sessionId)?.name?.trim() || null,
+  };
+
   // ─── Panel 2: Browser, Terminal and Preview (Rev 5) ────────────────────
   // Browser and Terminal tabs stay mounted in the Sheet across mode
   // switches (display:none), so terminals and pages never remount.
@@ -4376,6 +4419,7 @@ function AppContent() {
           if (group === 'browser') addBrowserTab();
         }}
         hidden={rightView !== 'browser' && rightView !== 'terminal'}
+        browserOwners={browserOwners}
         renderTab={(sheetTab) => {
           if (sheetTab.kind === 'browser') {
             return (
@@ -4516,7 +4560,6 @@ function AppContent() {
           <AvatarQuickPopover
             onOpenSettings={() => chooseMode('settings')}
             onOpenProfile={() => navigateSettings({ section: 'profile' })}
-            onOpenCompanyIm={() => openSettingsSection('companyIm')}
             onOpenAppearance={() => navigateSettings({ section: 'appearance' })}
             {...(displayConfig ? { appearance: { config: displayConfig, onPatch: patchSettings } } : {})}
           />

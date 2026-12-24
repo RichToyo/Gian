@@ -81,25 +81,100 @@ func TestIMToolsDMAndBackgroundAccessAndChannelIsolation(t *testing.T) {
 		t.Fatalf("active channel send failed: %+v", allowed)
 	}
 	for index, conversationID := range []string{"conv-foreign", "conv-dm"} {
-		denied := st.dispatcher.Dispatch(ctx, channelActor, "im-channel-denied", "im.messages.send", map[string]any{"conversation_id": conversationID, "text": "must not leak"}, "idem-im-channel-denied-"+conversationID)
-		if denied.OK || denied.Error == nil || denied.Error.Code != mcp.ErrCodePermissionDenied {
-			t.Fatalf("foreign conversation %d was not denied: %+v", index, denied)
+		crossAllowed := st.dispatcher.Dispatch(ctx, channelActor, "im-channel-cross", "im.messages.send", map[string]any{"conversation_id": conversationID, "text": "cross-conversation allowed"}, "idem-im-channel-cross-"+conversationID)
+		if !crossAllowed.OK {
+			t.Fatalf("cross-conversation %d (%s) should succeed in channel turn: %+v", index, conversationID, crossAllowed)
 		}
 	}
 	listDMs := st.dispatcher.Dispatch(ctx, channelActor, "im-channel-list-dms", "im.conversations.list", map[string]any{"kind": "dm"}, "")
-	if listDMs.OK || listDMs.Error == nil || listDMs.Error.Code != mcp.ErrCodePermissionDenied {
-		t.Fatalf("channel DM listing was not denied: %+v", listDMs)
+	if !listDMs.OK {
+		t.Fatalf("channel DM listing should succeed: %+v", listDMs)
 	}
 	openDM := st.dispatcher.Dispatch(ctx, channelActor, "im-channel-open-dm", "im.conversations.manage", map[string]any{"action": "open_dm", "target_bot_id": "other"}, "idem-im-channel-open-dm")
-	if openDM.OK || openDM.Error == nil || openDM.Error.Code != mcp.ErrCodePermissionDenied {
-		t.Fatalf("channel open_dm was not denied: %+v", openDM)
+	if !openDM.OK {
+		t.Fatalf("channel open_dm should succeed: %+v", openDM)
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	if len(runtime.calls) != 2 {
-		t.Fatalf("expected exactly two runtime calls, got %v", runtime.calls)
+	if len(runtime.calls) != 6 {
+		t.Fatalf("expected 6 runtime calls (dm send + channel default + 2 cross sends + list dms + open_dm), got %v", runtime.calls)
 	}
 	if got := runtime.params[1]["conversation_id"]; got != "conv-active" {
 		t.Fatalf("omitted channel conversation defaulted to %v instead of active channel", got)
+	}
+	if got := runtime.params[2]["conversation_id"]; got != "conv-foreign" {
+		t.Fatalf("explicit foreign channel conversation got %v", got)
+	}
+	if got := runtime.params[3]["conversation_id"]; got != "conv-dm" {
+		t.Fatalf("explicit DM conversation got %v", got)
+	}
+	if _, forced := runtime.params[4]["conversation_id"]; forced {
+		t.Fatalf("im.conversations.list should not force active channel conversation_id, got %v", runtime.params[4])
+	}
+}
+
+func TestIMMessagesManageReactNormalizesThumbsDownAliases(t *testing.T) {
+	ctx := context.Background()
+	st := setupMCPStack(t)
+	runtime := &recordingIMRuntime{}
+	st.dispatcher.SetIMRuntime(runtime)
+	bot, err := st.paEng.CreateBot(ctx, pa.CreateBotRequest{ID: "bot-im-react", Name: "IM React", AgentID: "agent-claude", WorkspaceID: "ws-main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.paEng.SetChannelEpochReady(ctx, bot.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := st.dispatcher.Credentials().IssueInternalSessionCredential(ctx, mcp.InternalCredentialOptions{
+		SessionID: bot.SessionID, BotID: bot.ID, Role: mcp.RolePABot,
+		ChannelEpochReady: true, SearchScope: pa.SearchScopeDM,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := st.dispatcher.Credentials().AuthenticateBearer(ctx, "Bearer "+cred.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.paEng.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{Text: "react test", TurnSource: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		id    string
+		emoji string
+		want  string
+	}{
+		{"down-glyph", "👎", "👎"},
+		{"down-name", "thumbsdown", "👎"},
+		{"down-snake", "thumbs_down", "👎"},
+		{"down-minus-one", "-1", "👎"},
+		{"down-colon", ":-1:", "👎"},
+		{"down-skin", "-1::skin-tone-2", "👎"},
+		{"up-plus-one", "+1", "👍"},
+		{"up-name", "thumbsup", "👍"},
+	}
+	for _, tc := range cases {
+		res := st.dispatcher.Dispatch(ctx, actor, "req-"+tc.id, "im.messages.manage", map[string]any{
+			"conversation_id": "conv-dm",
+			"message_id":      "msg-1",
+			"action":          "react",
+			"emoji":           tc.emoji,
+			"present":         true,
+		}, "idem-"+tc.id)
+		if !res.OK {
+			t.Fatalf("im.messages.manage(%s) failed: %+v", tc.emoji, res)
+		}
+	}
+
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if len(runtime.params) != len(cases) {
+		t.Fatalf("expected %d runtime calls, got %d", len(cases), len(runtime.params))
+	}
+	for i, tc := range cases {
+		if got := runtime.params[i]["emoji"]; got != tc.want {
+			t.Fatalf("case %s (%q): forwarded emoji = %v, want %q", tc.id, tc.emoji, got, tc.want)
+		}
 	}
 }

@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { whoAmI } from '../api.js';
-import { desktopBridge } from '../desktop-bridge.js';
 import { wireAuthSink, type AuthIdentity } from '../operations/auth.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 
@@ -14,14 +13,11 @@ export type AppIdentity = AuthIdentity;
  *
  * The Host session alone decides whether the app opens: the desktop's own
  * Host never asks for a password, so the desktop goes straight to the main
- * page. GitHub is optional there (production uses it only to avoid anonymous
- * GitHub rate limits for downloads); a connected account just replaces the
- * displayed identity, and disconnecting it falls back to the Host identity
- * instead of locking the app.
+ * page. v0.8.4 removed the optional GitHub sign-in: the Host identity is the
+ * only one, and a token an older build saved is no longer read here.
  *
  * Phase 3b (UI Operation Layer): `signOut` dispatches the `auth.logout`
- * operation (REST for host sessions, the desktop bridge for GitHub sessions
- * — the definition picks per provider); login/logout state transitions
+ * operation (REST); login/logout state transitions
  * arrive through the auth sink, wired here because this hook owns the
  * status/identity state. Takes the dispatcher as a parameter — App creates
  * it before calling this hook.
@@ -29,7 +25,6 @@ export type AppIdentity = AuthIdentity;
 export function useAppAuth(dispatch: OperationDispatcher['dispatch']) {
   const [status, setStatus] = useState<AppAuthStatus>('checking');
   const [identity, setIdentity] = useState<AppIdentity | null>(null);
-  const hostIdentity = useRef<AppIdentity | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,12 +36,7 @@ export function useAppAuth(dispatch: OperationDispatcher['dispatch']) {
         setStatus('login');
         return;
       }
-      const host: AppIdentity = { provider: 'host', username: user.user };
-      hostIdentity.current = host;
-      const githubAuth = desktopBridge()?.githubAuth;
-      const github = githubAuth ? await githubAuth.getState().catch(() => null) : null;
-      if (cancelled) return;
-      setIdentity(github?.status === 'signed_in' ? { provider: 'github', user: github.user } : host);
+      setIdentity({ provider: 'host', username: user.user });
       setStatus('authenticated');
     })();
     return () => {
@@ -58,16 +48,10 @@ export function useAppAuth(dispatch: OperationDispatcher['dispatch']) {
   useEffect(() => {
     wireAuthSink({
       signedIn: next => {
-        if (next.provider === 'host') hostIdentity.current = next;
         setIdentity(next);
         setStatus('authenticated');
       },
       signedOut: () => {
-        // Disconnecting GitHub on the desktop keeps the Host session.
-        if (desktopBridge() && hostIdentity.current) {
-          setIdentity(hostIdentity.current);
-          return;
-        }
         setIdentity(null);
         setStatus('login');
       },

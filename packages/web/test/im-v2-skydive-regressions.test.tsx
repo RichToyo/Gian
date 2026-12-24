@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { conversationHistorySchema, groupOperationResults } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { invalidateCompanyImDirectory } from '../src/company-im/provider.js';
+import { invalidateImDirectory } from '../src/conversations/im-directory.js';
 import { StartDmDialog } from '../src/conversations/StartDmDialog.js';
 import { BotDmVisibilityControl } from '../src/botsv8/GearRuntime.js';
 import { SentAttachments } from '../src/im-composer/SentAttachments.js';
@@ -276,7 +276,7 @@ describe('IM V2 Skydive Bug Regressions', () => {
     // Phase 2: Directory invalidation triggers live reload and discovers newly published Bot B!
     phase = 2;
     act(() => {
-      invalidateCompanyImDirectory();
+      invalidateImDirectory();
     });
     await waitFor(() => expect(screen.getByText('Bot B')).toBeInTheDocument());
   });

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	c "github.com/RichToyo/Gian-IM/pkg/contract"
 )
@@ -251,17 +252,53 @@ func TestNewPrivateChannelLiveRelayAndLaterMember(t *testing.T) {
 	}
 }
 
-func TestHanNamesRequireFallback(t *testing.T) {
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if unicode.Is(unicode.Han, r) && sanitizeSlackChannelName(string(r)) != "" {
-			t.Fatalf("expected a fallback slug for %U", r)
-		}
+func TestNonASCIIChannelNameSanitization(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "accented-latin", raw: "Café & Équipe!", want: "café-équipe"},
+		{name: "greek", raw: "Άλφα Ομάδα", want: "άλφα-ομάδα"},
+		{name: "cyrillic", raw: "Альфа Проект", want: "альфа-проект"},
+		{name: "emoji-with-text", raw: "🚀 Launch Team 🎉", want: "launch-team"},
+		{name: "emoji-only-requires-fallback", raw: "🚀🎉🔥", want: ""},
+		{name: "punctuation-only-requires-fallback", raw: "!!! --- ...", want: ""},
+		{name: "long-unicode-clamped-by-runes", raw: strings.Repeat("é", 90), want: strings.Repeat("é", 80)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sanitizeSlackChannelName(tc.raw)
+			if got != tc.want {
+				t.Fatalf("sanitizeSlackChannelName(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			if !utf8.ValidString(got) || utf8.RuneCountInString(got) > maxSlackChannelNameRunes {
+				t.Fatalf("invalid UTF-8 or overlong slug: %q", got)
+			}
+			for _, r := range got {
+				if unicode.IsUpper(r) {
+					t.Fatalf("channel slug must be lowercase: %q", got)
+				}
+			}
+		})
 	}
 }
 
 func TestPrivateChannelNamesAndFailures(t *testing.T) {
-	for _, name := range []string{"\u30d7\u30e9\u30f3", strings.Repeat("a", 90)} {
-		t.Run(fmt.Sprint(len(name)), func(t *testing.T) {
+	for _, tc := range []struct {
+		label      string
+		name       string
+		wantFirst  string
+		wantPrefix string
+	}{
+		{label: "emoji-only", name: "🚀🎉🔥", wantPrefix: "gian-"},
+		{label: "accented-latin", name: "Café Équipe", wantFirst: "café-équipe"},
+		{label: "greek", name: "Άλφα Ομάδα", wantFirst: "άλφα-ομάδα"},
+		{label: "cyrillic", name: "Альфа Чат", wantFirst: "альфа-чат"},
+		{label: "long-unicode", name: strings.Repeat("é", 90), wantFirst: strings.Repeat("é", 80)},
+		{label: "long-ascii", name: strings.Repeat("a", 90), wantFirst: strings.Repeat("a", 80)},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
 			names := make(chan string, 3)
 			m := localBridge(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/conversations.create" || r.Header.Get("Authorization") != "Bearer xoxb-two" {
@@ -280,21 +317,58 @@ func TestPrivateChannelNamesAndFailures(t *testing.T) {
 			})
 			m.cfg.OwnerSlackUserID = ""
 			m.botAppsByBotID["one"].status.state = ConnStateStopped
-			conv := localRoom(t, m, name)
+			conv := localRoom(t, m, tc.name)
 			replayLocal(t, m)
 			if len(names) != 2 {
 				t.Fatalf("create attempts %d", len(names))
 			}
 			first, second := <-names, <-names
-			valid := regexp.MustCompile("^[a-z0-9_-]{1,80}$")
-			if !valid.MatchString(first) || !valid.MatchString(second) || first == second || !regexp.MustCompile("-[a-f0-9]{8}$").MatchString(second) || (len(name) < 80 && !strings.HasPrefix(first, "gian-")) {
-				t.Fatalf("slugs %q %q", first, second)
+			if !utf8.ValidString(first) || !utf8.ValidString(second) {
+				t.Fatalf("invalid utf-8 slugs %q %q", first, second)
+			}
+			if utf8.RuneCountInString(first) == 0 || utf8.RuneCountInString(first) > maxSlackChannelNameRunes ||
+				utf8.RuneCountInString(second) == 0 || utf8.RuneCountInString(second) > maxSlackChannelNameRunes {
+				t.Fatalf("slug length out of bounds: %q (%d) %q (%d)", first, utf8.RuneCountInString(first), second, utf8.RuneCountInString(second))
+			}
+			if first == second || !regexp.MustCompile("-[a-f0-9]{8}$").MatchString(second) {
+				t.Fatalf("collision retry did not produce deterministic distinct suffix: %q %q", first, second)
+			}
+			if tc.wantFirst != "" && first != tc.wantFirst {
+				t.Fatalf("first attempt %q, want %q", first, tc.wantFirst)
+			}
+			if tc.wantPrefix != "" && !strings.HasPrefix(first, tc.wantPrefix) {
+				t.Fatalf("first attempt %q, want prefix %q", first, tc.wantPrefix)
 			}
 			if id, ok, err := m.store.SlackChannelForGian(conv.ID); err != nil || !ok || id != "C_SUFFIX" {
 				t.Fatal("retry not mapped")
 			}
 		})
 	}
+
+	// Verify deterministic fallback when Slack rejects a Unicode name with invalid_name_specials.
+	t.Run("invalid-name-fallback", func(t *testing.T) {
+		var tried []string
+		m := localBridge(t, func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Name string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tried = append(tried, body.Name)
+			if len(tried) == 1 {
+				fmt.Fprint(w, `{"ok":false,"error":"invalid_name_specials"}`)
+				return
+			}
+			fmt.Fprint(w, `{"ok":true,"channel":{"id":"C_FALLBACK"}}`)
+		})
+		m.cfg.OwnerSlackUserID = ""
+		m.botAppsByBotID["one"].status.state = ConnStateStopped
+		conv := localRoom(t, m, "Άλφα Ομάδα")
+		replayLocal(t, m)
+		if len(tried) != 2 || tried[0] != "άλφα-ομάδα" || !regexp.MustCompile(`^gian-[a-f0-9]{8}$`).MatchString(tried[1]) {
+			t.Fatalf("unexpected fallback attempts: %v", tried)
+		}
+		if id, ok, err := m.store.SlackChannelForGian(conv.ID); err != nil || !ok || id != "C_FALLBACK" {
+			t.Fatalf("fallback channel not mapped: %q %v %v", id, ok, err)
+		}
+	})
 	var log bytes.Buffer
 	var calls atomic.Int32
 	m := localBridge(t, func(w http.ResponseWriter, r *http.Request) {

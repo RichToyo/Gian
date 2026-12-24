@@ -160,8 +160,19 @@ func TestPABotUpdateSettingsAvatarAndChannelDenial(t *testing.T) {
 	}
 
 	channelActor := expansionActor(bot, pa.SearchScopeChannel)
-	result = st.dispatcher.Dispatch(ctx, channelActor, "bot-update-channel", "pa.bot.update", map[string]any{"name": "Forbidden"}, "bot-update-idem-channel")
-	requireExpansionDenied(t, result)
+	result = st.dispatcher.Dispatch(ctx, channelActor, "bot-update-channel", "pa.bot.update", map[string]any{"name": "Channel Renamed"}, "bot-update-idem-channel")
+	requireExpansionOK(t, result)
+	// Cross-bot isolation: cannot update another bot's settings even with explicit bot_id.
+	otherBot, err := st.paEng.CreateBot(ctx, pa.CreateBotRequest{
+		ID: "other-expansion-bot", Name: "Other Bot", AgentID: "agent-claude", WorkspaceID: "ws-main",
+	})
+	if err != nil {
+		t.Fatalf("create other bot: %v", err)
+	}
+	crossBotResult := st.dispatcher.Dispatch(ctx, channelActor, "bot-update-cross", "pa.bot.update", map[string]any{
+		"bot_id": otherBot.ID, "name": "Hijacked",
+	}, "bot-update-idem-cross")
+	requireExpansionDenied(t, crossBotResult)
 
 	result = st.dispatcher.Dispatch(ctx, actor, "bot-update-look", "pa.bot.update", map[string]any{
 		"look": map[string]any{"kind": "letter", "letter": "R", "color": "#123456"},
@@ -224,9 +235,12 @@ func TestPABotsListJobCancelAndPrivateMemory(t *testing.T) {
 		t.Fatalf("traversal was not rejected: %+v", traversal)
 	}
 	channelActor := expansionActor(bot, pa.SearchScopeChannel)
-	requireExpansionDenied(t, st.dispatcher.Dispatch(ctx, channelActor, "memory-list-channel", "pa.memory.list", map[string]any{}, ""))
-	requireExpansionDenied(t, st.dispatcher.Dispatch(ctx, channelActor, "memory-write-channel", "pa.memory.write", map[string]any{
-		"path": "notes/forbidden.md", "content": "forbidden",
+	chanFiles := requireExpansionOK(t, st.dispatcher.Dispatch(ctx, channelActor, "memory-list-channel", "pa.memory.list", map[string]any{}, ""))
+	if len(chanFiles["files"].([]any)) == 0 {
+		t.Fatal("channel memory list should include bot's own memory files")
+	}
+	requireExpansionOK(t, st.dispatcher.Dispatch(ctx, channelActor, "memory-write-channel", "pa.memory.write", map[string]any{
+		"path": "notes/channel.md", "content": "channel note\n",
 	}, "memory-channel-idem"))
 }
 

@@ -38,6 +38,7 @@ type ProxyOptions struct {
 	BinaryPath            string
 	DataDir               string
 	SelfExecutable        string
+	ExtraArgs             []string
 	Env                   []string
 	Getenv                func(string) string
 	Emit                  proxysdk.NotificationSink
@@ -499,6 +500,7 @@ type Proxy struct {
 	cancelTimeout         time.Duration
 	agyCWD                string
 	laneRoot              string
+	extraArgs             []string
 	permSeq               atomic.Int64
 	slotSeq               atomic.Int64
 	attemptSeq            atomic.Int64
@@ -593,6 +595,11 @@ func NewProxy(opts ProxyOptions) (*Proxy, error) {
 	qr.env = opts.Env
 	qr.parentCtx = helperCtx
 
+	extraArgs := append([]string(nil), opts.ExtraArgs...)
+	if envCustom := ParseCustomArgsEnv(getenv); len(envCustom) > 0 {
+		extraArgs = append(extraArgs, envCustom...)
+	}
+
 	p := &Proxy{
 		opts:                  opts,
 		getenv:                getenv,
@@ -612,6 +619,7 @@ func NewProxy(opts ProxyOptions) (*Proxy, error) {
 		cancelTimeout:         cancelTimeout,
 		agyCWD:                agyCWD,
 		laneRoot:              laneRoot,
+		extraArgs:             extraArgs,
 		lanes:                 make(map[string]*ACPClient),
 		sessions:              make(map[string]*agySession),
 		byNative:              make(map[nativeLaneKey]*agySession),
@@ -643,6 +651,7 @@ func (p *Proxy) newLaneClient(profile AgyLaunchProfile) *ACPClient {
 		LaunchConfirmTimeout: p.opts.LaunchConfirmTimeout,
 		Qualification:        p.opts.Qualification,
 		Env:                  p.opts.Env,
+		ExtraArgs:            append([]string(nil), p.extraArgs...),
 		OnSessionUpdate: func(n ACPSessionNotification) {
 			p.onSessionUpdate(laneKey, n)
 		},

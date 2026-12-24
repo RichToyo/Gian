@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
 
 // syncStateStore persists the remote catch-up cursor (after_seq), bound
@@ -303,6 +305,22 @@ func (s *syncStateStore) MarkV1ImportDone(ctx context.Context) error {
 	return s.set(ctx, "v1_imported", "1")
 }
 
+// SlackBackfillTimestampsRepaired reports whether the one-time pre-#91 Slack
+// backfill created_at repair has already completed for this local store.
+func (s *syncStateStore) SlackBackfillTimestampsRepaired(ctx context.Context) (bool, error) {
+	val, ok, err := s.get(ctx, "slack_backfill_ts_repaired_v1")
+	if err != nil || !ok {
+		return false, err
+	}
+	return val == "1", nil
+}
+
+// MarkSlackBackfillTimestampsRepaired records that the one-time pre-#91 Slack
+// backfill created_at repair completed so subsequent startups skip it.
+func (s *syncStateStore) MarkSlackBackfillTimestampsRepaired(ctx context.Context) error {
+	return s.set(ctx, "slack_backfill_ts_repaired_v1", "1")
+}
+
 // MarkHostJoined persists an explicit opt-in join of conversationID on this host.
 func (s *syncStateStore) MarkHostJoined(ctx context.Context, conversationID string) error {
 	cid := strings.TrimSpace(conversationID)
@@ -433,4 +451,57 @@ func (s *syncStateStore) ListThreadUnfollowed(ctx context.Context, convID string
 		}
 	}
 	return out, rows.Err()
+}
+
+// SlackBotAvatarState tracks one-way Slack -> Gian avatar fill provenance for a
+// local bot in im-v2-state.db: the last synced URL, whether the BotLook carries
+// the explicit source:"slack" marker, whether the owner later overrode the look
+// in Gian (so future Slack refreshes stop), and the previous monogram look so it
+// remains recoverable.
+type SlackBotAvatarState struct {
+	URL          string      `json:"url,omitempty"`
+	SourceMarked bool        `json:"source_marked,omitempty"`
+	Overridden   bool        `json:"overridden,omitempty"`
+	PreviousLook *pa.BotLook `json:"previous_look,omitempty"`
+}
+
+// GetSlackSyncedBotAvatarState returns the persisted Slack avatar sync state for
+// a local bot. Legacy plain-URL values written before structured state are
+// upgraded transparently in memory.
+func (s *syncStateStore) GetSlackSyncedBotAvatarState(ctx context.Context, localBotID string) (SlackBotAvatarState, bool, error) {
+	id := strings.TrimSpace(localBotID)
+	if id == "" {
+		return SlackBotAvatarState{}, false, nil
+	}
+	raw, ok, err := s.get(ctx, "slack_bot_avatar:"+id)
+	if err != nil || !ok {
+		return SlackBotAvatarState{}, false, err
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return SlackBotAvatarState{}, false, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var st SlackBotAvatarState
+		if err := json.Unmarshal([]byte(trimmed), &st); err != nil {
+			return SlackBotAvatarState{}, false, nil
+		}
+		st.URL = strings.TrimSpace(st.URL)
+		return st, true, nil
+	}
+	return SlackBotAvatarState{URL: trimmed}, true, nil
+}
+
+// SetSlackSyncedBotAvatarState persists the Slack avatar sync state for a local bot.
+func (s *syncStateStore) SetSlackSyncedBotAvatarState(ctx context.Context, localBotID string, state SlackBotAvatarState) error {
+	id := strings.TrimSpace(localBotID)
+	if id == "" {
+		return nil
+	}
+	state.URL = strings.TrimSpace(state.URL)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return s.set(ctx, "slack_bot_avatar:"+id, string(raw))
 }

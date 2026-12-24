@@ -94,12 +94,18 @@ beforeEach(() => { clearScopeMemory(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('a Host without groups', () => {
-  it('keeps every group control inert: no +, no Members, no @', async () => {
+  it('keeps every group control inert: no +, no Members editing, no @', async () => {
     const calls = stubHost(baseHost);
-    await setup({ groups: false });
+    const { user } = await setup({ groups: false });
     expect(screen.queryByTestId('channel-create')).toBeNull();
-    expect(screen.queryByTestId('members-toggle')).toBeNull();
     expect(screen.queryByTestId('mention-open')).toBeNull();
+    // v0.8.4 WS-B2: the one Members pill still lists who is here, read-only.
+    await user.click(screen.getByTestId('members-toggle'));
+    const panel = screen.getByTestId('members-popover');
+    expect(within(panel).getByTestId('member-inbox')).toBeInTheDocument();
+    expect(within(panel).queryByTestId('member-remove-inbox')).toBeNull();
+    expect(within(panel).queryByTestId(/^member-add-/)).toBeNull();
+    expect(within(panel).getByTestId('members-read-only')).toBeInTheDocument();
     expect(calls.filter(call => call.path.includes('/hints/'))).toEqual([]);
   });
 });
@@ -178,9 +184,10 @@ describe('Members', () => {
     await user.click(visible);
     await waitFor(() => expect(visible).toBeChecked());
     expect(calls.find(call => call.method === 'PUT' && call.path === '/api/pa/channels/build/devices/d1')!.body).toMatchObject({ visible: true, epoch: 'epoch-1' });
-    // Escape closes it.
-    fireEvent.keyDown(document, { key: 'Escape' });
+    // Escape closes it, and focus goes back to the Members pill.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByTestId('members-popover')).toBeNull();
+    expect(screen.getByTestId('members-toggle')).toHaveFocus();
   });
 });
 
@@ -193,25 +200,47 @@ describe('@ mentions', () => {
     await user.click(screen.getByTestId('mention-option-review'));
     const box = within(form).getByRole('textbox');
     expect(box).toHaveValue('@Review ');
-    expect(within(form).getByTestId('mention-chip-review')).toHaveTextContent('@Review');
+    // v0.8.4: the @Name in the words is the only sign of the pick; no "@Review ×" chip beside @.
+    expect(within(form).queryByTestId('mention-chip-review')).toBeNull();
     await user.type(box, 'take a look');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ action: 'post', text: '@Review take a look', mentionedBotIds: ['review'] });
-    // The draft is empty again, picks included.
-    await waitFor(() => expect(within(form).queryByTestId('mention-chip-review')).toBeNull());
+    // The draft is empty again, picks included: Review is offered again.
+    await user.click(within(form).getByTestId('mention-open'));
+    expect(screen.getByTestId('mention-option-review')).toBeInTheDocument();
   });
 
-  it('a pick whose @Name was deleted from the text is not sent; a chip’s × drops it', async () => {
+  it('a pick whose @Name was deleted from the text is not sent, and can be picked again', async () => {
     stubHost(baseHost);
     const { adapter, user } = await setup();
     const form = screen.getByTestId('main-composer');
     await user.click(within(form).getByTestId('mention-open'));
     await user.click(screen.getByTestId('mention-option-inbox'));
     await user.click(within(form).getByTestId('mention-open'));
+    // A pick still named in the words is not offered twice.
+    expect(screen.queryByTestId('mention-option-inbox')).toBeNull();
     await user.click(screen.getByTestId('mention-option-review'));
-    await user.click(within(within(form).getByTestId('mention-chip-review')).getByRole('button'));
-    expect(within(form).queryByTestId('mention-chip-review')).toBeNull();
+    const box = within(form).getByRole('textbox');
+    expect(box).toHaveValue('@Inbox @Review ');
+    // Deleting "@Review" from the words takes that mention back.
+    await user.type(box, '{Backspace}'.repeat('@Review '.length));
+    await user.type(box, 'only');
+    await user.click(within(form).getByTestId('mention-open'));
+    expect(screen.getByTestId('mention-option-review')).toBeInTheDocument();
+    expect(screen.queryByTestId('mention-option-inbox')).toBeNull();
+    await user.click(within(form).getByTestId('mention-open'));
+    await user.click(within(form).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    expect(sends(adapter)[0]).toMatchObject({ text: '@Inbox only', mentionedBotIds: ['inbox'] });
+  });
+
+  it('a draft with every @Name deleted sends no mention IDs', async () => {
+    stubHost(baseHost);
+    const { adapter, user } = await setup();
+    const form = screen.getByTestId('main-composer');
+    await user.click(within(form).getByTestId('mention-open'));
+    await user.click(screen.getByTestId('mention-option-inbox'));
     const box = within(form).getByRole('textbox');
     await user.clear(box);
     await user.type(box, 'no one in particular');
@@ -249,7 +278,6 @@ describe('@ mentions', () => {
           ]}
           picked={[]}
           onPick={onPick}
-          onUnpick={vi.fn()}
         />
       </LocaleProvider>,
     );

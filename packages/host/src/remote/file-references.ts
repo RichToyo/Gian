@@ -50,7 +50,7 @@ function containsReference(text: string, filename: string): boolean {
     const before = at === 0 ? '' : text[at - 1]!;
     const rest = text.slice(at + filename.length);
     const starts = !before || /[\s`'"(<\[]/.test(before);
-    const ends = !rest || /^[\s`'"\])>,;。；，]/.test(rest) || /^:\d+(?::\d+)?(?:$|[\s`'"\])>,;])/.test(rest)
+    const ends = !rest || /^[\s`'"\])>,;\u3002\uff1b\uff0c]/.test(rest) || /^:\d+(?::\d+)?(?:$|[\s`'"\])>,;])/.test(rest)
       || /^\.(?:$|\s)/.test(rest);
     if (starts && ends) return true;
     at = text.indexOf(filename, at + filename.length);

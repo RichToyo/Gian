@@ -40,7 +40,7 @@ func doSlackAPIReq(t *testing.T, mux *http.ServeMux, method, path string, body a
 func TestRESTAPIContractRedactionAndZeroTokensInSQLite(t *testing.T) {
 	host := newTestHostAdapter(t,
 		LocalBotInfo{ID: "bot-dev", Handle: "dev-bot", DisplayName: "Gian Dev"},
-		LocalBotInfo{ID: "bot-intl", Handle: "intl-bot", DisplayName: "\u2605\u2606\u2605"},
+		LocalBotInfo{ID: "bot-intl", Handle: "intl-bot", DisplayName: "Café & Équipe"},
 	)
 	slackSrv := newMockSlackServer(t)
 	dir := t.TempDir()
@@ -177,7 +177,7 @@ func TestRESTAPIContractRedactionAndZeroTokensInSQLite(t *testing.T) {
 	if err := json.Unmarshal(manRec.Body.Bytes(), &manOut); err != nil {
 		t.Fatalf("decode manifest: %v", err)
 	}
-	if manOut.Manifest.DisplayInformation.Name != "\u2605\u2606\u2605" || manOut.Manifest.Features.BotUser.DisplayName != "intl-bot" {
+	if manOut.Manifest.DisplayInformation.Name != "Café and Équipe" || manOut.Manifest.Features.BotUser.DisplayName != "intl-bot" {
 		t.Fatalf("unexpected non-ASCII manifest: %+v", manOut)
 	}
 

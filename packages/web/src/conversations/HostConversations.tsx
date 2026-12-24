@@ -549,7 +549,12 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     forwardTargets: () => forwardTargets(runtime, bots),
     leave: (id: string) => leaveConversation(runtime.store, id),
     ...(onMessageBot ? { message: onMessageBot } : {}),
-  } : null), [runtime, bots, onOpenInBots, onMessageBot]);
+    // v0.8.4 WS-B2: a Search result in another conversation opens it there.
+    ...(onOpenChannel ? { openAt: (id: string, at: { rootId: string | null; entryId: string }) => {
+      openConversationAt(runtime, id, at);
+      onOpenChannel(id);
+    } } : {}),
+  } : null), [runtime, bots, onOpenInBots, onMessageBot, onOpenChannel]);
 
   const followedStore = runtime.followed;
   const followed = useSyncExternalStore(

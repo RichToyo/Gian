@@ -137,6 +137,21 @@ func BuildCodexAppServerArgs(customArgs []string) ([]ManagedArgToken, []string) 
 	return managed, effective
 }
 
+// BuildAntigravityACPArgs builds the Antigravity ACP CLI argument list.
+// Mirrors packages/proxies-go/internal/antigravity/launch.go BuildACPArgs:
+// `acp` precedes any user customArgs.
+func BuildAntigravityACPArgs(customArgs []string) ([]ManagedArgToken, []string) {
+	managed := []ManagedArgToken{
+		{Token: "acp"},
+	}
+	effective := make([]string, 0, len(managed)+len(customArgs))
+	for _, m := range managed {
+		effective = append(effective, m.Token)
+	}
+	effective = append(effective, customArgs...)
+	return managed, effective
+}
+
 // BuildLaunchSpec constructs the exact command, argv, redacted environment, and
 // validation status for an agent.
 func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
@@ -150,6 +165,8 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 			cmd = "claude"
 		case "codex":
 			cmd = "codex"
+		case "io.gian.antigravity":
+			cmd = "agy"
 		default:
 			cmd = canon
 		}
@@ -167,6 +184,8 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 		managedArgs, effectiveArgs = BuildClaudeStreamArgs(in.Defaults, in.SessionID, in.MCPConfigPath, customArgs)
 	case "codex":
 		managedArgs, effectiveArgs = BuildCodexAppServerArgs(customArgs)
+	case "io.gian.antigravity":
+		managedArgs, effectiveArgs = BuildAntigravityACPArgs(customArgs)
 	default:
 		managedArgs = []ManagedArgToken{}
 		effectiveArgs = slices.Clone(customArgs)

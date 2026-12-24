@@ -146,7 +146,6 @@
 .gs-agent-status.error { color: var(--ui-tone-fg); }
 .gs-agent-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gs-agent-row .ui-btn { flex: none; }
-.gs-github-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
 
 .gs-spinner {
   width: 12px;
@@ -194,11 +193,7 @@
   font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
 }
 
-.github-connect { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.github-connect.compact { align-items: flex-end; }
-.github-connect-button { display: inline-flex; align-items: center; gap: 6px; }
 .github-mark { width: 14px; height: 14px; }
-.github-connect-error { margin: 0; color: var(--danger); }
 
 .guide-main .gs-show {
   margin-top: 8px;
@@ -219,7 +214,6 @@
   .gs-head .ui-page-title { font-size: var(--type-title); }
   .gs-step { padding: 14px; grid-template-columns: 22px minmax(0, 1fr); gap: var(--space-2); }
   .gs-step-head { flex-direction: column; gap: var(--space-2); }
-  .gs-github-actions { align-items: flex-start; }
   .gs-agent-row { flex-wrap: wrap; }
   .gs-tip-grid { grid-template-columns: 1fr; }
 }

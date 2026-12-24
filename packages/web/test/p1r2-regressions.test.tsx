@@ -114,7 +114,8 @@ describe('Phase 1 Round 2 UI regressions', () => {
     );
 
     await screen.findByTestId('timeline');
-    expect(screen.getByText('You and 1 bot')).toBeInTheDocument();
+    // v0.8.4 WS-B2: the one Members pill carries the summary as its tooltip.
+    expect(screen.getByTestId('members-toggle')).toHaveAttribute('title', 'You and 1 bot');
     await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
     const form = screen.getByTestId('main-composer');
     expect(within(form).queryByTestId('main-composer-at')).toBeNull();
@@ -139,7 +140,7 @@ describe('Phase 1 Round 2 UI regressions', () => {
       </LocaleProvider>,
     );
     await screen.findByTestId('timeline');
-    expect(screen.getByText('You and 2 bots')).toBeInTheDocument();
+    expect(screen.getByTestId('members-toggle')).toHaveAttribute('title', 'You and 2 bots');
     view2.unmount();
   });
 

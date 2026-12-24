@@ -9,7 +9,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { SmilePlus } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { PICKER_EMOJI, reactionChipViews, useConversationReactions, type ReactionEmoji } from './reactions.js';
+import { normalizeReactionEmoji, PICKER_EMOJI, reactionChipViews, useConversationReactions, type ReactionEmoji } from './reactions.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -30,7 +30,7 @@ function ReactionPicker({ entryId, onClose, returnTo }: { entryId: string; onClo
     return () => document.removeEventListener('pointerdown', onDown);
   }, [onClose, returnTo]);
   if (!reactions) return null;
-  const mine = new Set((reactions.of(entryId)?.reactions ?? []).filter(reaction => reaction.actorId === reactions.viewerId).map(reaction => reaction.emoji));
+  const mine = new Set((reactions.of(entryId)?.reactions ?? []).filter(reaction => reaction.actorId === reactions.viewerId).map(reaction => normalizeReactionEmoji(reaction.emoji)));
   const close = () => { onClose(); returnTo.current?.focus(); };
   return (
     <div ref={ref} className="cv-picker" role="dialog" aria-label={t('channel.react.pick')} data-testid={`reaction-picker-${entryId}`}

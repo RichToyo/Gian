@@ -10,9 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
@@ -259,9 +264,10 @@ func TestIMV2AutoImportsLocalV1HistoryReadOnly(t *testing.T) {
 	}
 }
 
-func TestIMV2EnrolledUpgradeFetchesCompanyIDFromMe(t *testing.T) {
+func TestIMV2PersistedEnrollmentFallsBackToLocalWithZeroNetworkCalls(t *testing.T) {
 	ctx := context.Background()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	dir := t.TempDir()
 	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(dir, "gian-v2.db"), LogWriter: io.Discard})
 	if err != nil {
@@ -269,31 +275,14 @@ func TestIMV2EnrolledUpgradeFetchesCompanyIDFromMe(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
+	var serverHits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/me":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"company_id": "comp_upgraded_080",
-				"member": map[string]any{
-					"id":           "mem_owner_1",
-					"handle":       "owner",
-					"display_name": "Owner",
-				},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/members":
-			_ = json.NewEncoder(w).Encode(map[string]any{"members": []any{}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/events":
-			_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/conversations":
-			_ = json.NewEncoder(w).Encode(map[string]any{"conversations": []any{}})
-		default:
-			http.NotFound(w, r)
-		}
+		serverHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
-	// Seed enrolled V1 account with empty CompanyID and valid sealed device key.
+	// Seed enrolled V1 account and valid sealed device key on disk.
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
@@ -302,8 +291,9 @@ func TestIMV2EnrolledUpgradeFetchesCompanyIDFromMe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("im.NewStore: %v", err)
 	}
+	keyPath := filepath.Join(dir, "im", "device-key.sealed")
 	keyStore := im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
-		Path:        filepath.Join(dir, "im", "device-key.sealed"),
+		Path:        keyPath,
 		ProfileID:   im.DeriveDataDirProfileID(dir),
 		Vault:       im.NewMacOSKeychainVault(""),
 		TrustedRoot: dir,
@@ -311,46 +301,88 @@ func TestIMV2EnrolledUpgradeFetchesCompanyIDFromMe(t *testing.T) {
 	if err := keyStore.Save(im.IdentityKeyPair{PublicKey: pub, PrivateKey: priv}); err != nil {
 		t.Fatalf("save key: %v", err)
 	}
+	keyBytesBefore, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("read key file: %v", err)
+	}
 	if err := imStore.SaveAccount(ctx, im.AccountRecord{
 		State:             im.AccountStateEnrolled,
 		ServerURL:         srv.URL,
 		EnrollmentID:      "enr_legacy_1",
 		DeviceID:          "dev_legacy_1",
-		DeviceLabel:       "MacBook",
+		DeviceLabel:       "Test Host",
 		MemberID:          "mem_owner_1",
 		MemberHandle:      "owner",
 		MemberDisplayName: "Owner",
-		CompanyID:         "", // Empty in legacy V1 enrollment
+		CompanyID:         "comp_legacy_1",
 	}); err != nil {
 		t.Fatalf("save account: %v", err)
 	}
 
-	cfg := config.Config{Host: "127.0.0.1", Port: 8994, DataDir: dir, IMV2Enabled: true}
+	cfg := config.Config{Host: "127.0.0.1", Port: 8994, DataDir: dir, IMV2Enabled: true, IMV2RemoteURL: srv.URL}
 	rt, err := newM4M5Runtime(ctx, cfg, cfg.DesktopOrigin(), db, bus.New(), nil, nil, nil, logger)
 	if err != nil {
 		t.Fatalf("newM4M5Runtime: %v", err)
 	}
 	defer func() { _ = rt.Close(ctx) }()
 
-	if rt.IMV2 == nil || rt.IMV2.Mode() != imv2.ModeRemote {
-		t.Fatalf("expected IMV2 remote mode for enrolled V1 upgrade, got %v", rt.IMV2)
+	time.Sleep(100 * time.Millisecond)
+
+	if rt.IMV2 == nil || rt.IMV2.Mode() != imv2.ModeLocal {
+		t.Fatalf("expected IMV2 local mode for persisted enrollment, got %v", rt.IMV2)
+	}
+	if got := rt.IMV2.CompanyID(); got != imv2.DefaultLocalCompanyID {
+		t.Fatalf("CompanyID() = %q, want %q", got, imv2.DefaultLocalCompanyID)
+	}
+	if got := serverHits.Load(); got != 0 {
+		t.Fatalf("expected 0 calls to retired company server, got %d", got)
+	}
+	if count := strings.Count(logBuf.String(), "ignoring retired Company IM enrollment"); count != 1 {
+		t.Fatalf("expected 1 retired enrollment log line, got %d; logs=%q", count, logBuf.String())
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if rt.IMV2.CompanyID() == "comp_upgraded_080" {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if got := rt.IMV2.CompanyID(); got != "comp_upgraded_080" {
-		t.Fatalf("expected company_id fetched from GET /v1/me = comp_upgraded_080, got %q", got)
-	}
-
-	// Verify it was persisted back into gian-v2.db account record.
+	// Verify saved enrollment record and sealed key file were NOT deleted or mutated.
 	acc, err := imStore.GetAccount(ctx)
-	if err != nil || acc == nil || acc.CompanyID != "comp_upgraded_080" {
-		t.Fatalf("expected persisted account CompanyID=comp_upgraded_080, got %+v err=%v", acc, err)
+	if err != nil || acc == nil {
+		t.Fatalf("GetAccount after startup: acc=%+v err=%v", acc, err)
+	}
+	if acc.State != im.AccountStateEnrolled || acc.ServerURL != srv.URL || acc.CompanyID != "comp_legacy_1" {
+		t.Fatalf("expected persisted account preserved intact, got %+v", acc)
+	}
+	keyBytesAfter, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("expected sealed key file preserved on disk: %v", err)
+	}
+	if !bytes.Equal(keyBytesBefore, keyBytesAfter) {
+		t.Fatalf("expected sealed key file unchanged on disk")
+	}
+
+	// Verify local send/read works.
+	owner := rt.IMV2.LocalOwner()
+	ch, err := rt.IMV2.Client().CreateConversation(ctx, contract.CreateConversationCmd{
+		OpID:      "op-host-local-ch",
+		Actor:     owner,
+		CompanyID: rt.IMV2.CompanyID(),
+		Kind:      contract.Channel,
+		Name:      "local-fallback",
+	})
+	if err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if _, err := rt.IMV2.Client().SendMessage(ctx, contract.SendMessageCmd{
+		ClientMsgID:    "cmsg-host-local-1",
+		Actor:          owner,
+		ConversationID: ch.ID,
+		Body:           "local message works",
+	}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	msgs, err := rt.IMV2.Client().ListMessages(ctx, ch.ID, "")
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "local message works" {
+		t.Fatalf("ListMessages = %+v err=%v", msgs, err)
+	}
+	if got := serverHits.Load(); got != 0 {
+		t.Fatalf("expected 0 server calls after local send/read, got %d", got)
 	}
 }
 
@@ -388,5 +420,24 @@ func TestConfigLoadFromEnvIMV2(t *testing.T) {
 	}
 	if !cfgOn.IMV2Enabled || cfgOn.IMV2RemoteURL != "http://127.0.0.1:18080" {
 		t.Fatalf("unexpected IMV2 config: %+v", cfgOn)
+	}
+}
+
+func TestRemoteBotSummaryFallbackLabelIsRemote(t *testing.T) {
+	summary := remoteBotSummaryFromEntry(im.RemoteBotDirectoryEntry{
+		Member: im.Member{
+			ID:          "mem_remote_unlabeled",
+			Kind:        im.MemberKindBot,
+			Status:      im.MemberStatusActive,
+			Handle:      "helper",
+			DisplayName: "Helper Bot",
+		},
+		Connected: true,
+	})
+	if summary["environmentName"] != "Remote" {
+		t.Fatalf("environmentName = %q, want %q", summary["environmentName"], "Remote")
+	}
+	if summary["environmentId"] == "company-im" || summary["environmentName"] == "Company IM" {
+		t.Fatalf("unexpected legacy Company IM fallback in summary: %+v", summary)
 	}
 }

@@ -13,13 +13,14 @@
  */
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowUpRight, Bookmark, BookmarkX, Check, ChevronDown, ChevronRight, CornerDownRight, FilePenLine, Hash, MessagesSquare, Pencil, Trash2 } from 'lucide-react';
-import { formatTime, MarkdownText } from '@gian/chat-ui';
+import { formatTime } from '@gian/chat-ui';
 import { projectSearchText } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { AuthorAvatar, botLookFor, type BotLook } from './ConversationMessages.js';
 import { forwardAuthorName } from './ForwardedCard.js';
 import type { LaterState } from './later-model.js';
+import { ConversationMentions, MentionMarkdown } from './MentionText.js';
 import type { LaterItem } from './local-im-extras.js';
 import { discardDraft, draftsVersion, listDrafts, subscribeDrafts, type DraftEntry } from './scope-memory.js';
 import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
@@ -153,7 +154,7 @@ function LaterCard({ item, entry, directory, bots, rootExcerpt, onOpenAt, onSetD
           </div>
           <div ref={bodyRef} id={bodyId} className="cv-later-body cv-bd msg-text md" data-testid={`later-body-${item.id}`}
                data-collapsed={collapsed ? 'true' : undefined}>
-            <MarkdownText softBreaks>{item.text}</MarkdownText>
+            <ConversationMentions entry={entry} bots={bots}><MentionMarkdown softBreaks text={item.text} /></ConversationMentions>
           </div>
           {overflows && (
             <button type="button" className="cv-later-toggle" data-testid={`later-toggle-${item.id}`}

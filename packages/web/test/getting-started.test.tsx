@@ -19,7 +19,7 @@ import {
 } from '../src/api.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { GettingStarted, agentChoices } from '../src/getting-started/GettingStarted.js';
-import { isGettingStartedHidden, isGitHubStepSkipped, setGettingStartedHidden } from '../src/getting-started/state.js';
+import { isGettingStartedHidden, setGettingStartedHidden } from '../src/getting-started/state.js';
 import { createOperationHarness } from './operation-test-utils.js';
 
 vi.mock('../src/api.js', () => ({
@@ -89,16 +89,6 @@ function quota(agentId: string, status: 'ready' | 'auth_required' | 'unverified'
 const workspace = { id: 'ws-1', name: 'demo', path: '/tmp/demo' } as Workspace;
 const session = { id: 's-1' } as Session;
 
-function githubBridge(state: 'signed_in' | 'signed_out' = 'signed_out') {
-  return {
-    appVariant: 'production',
-    githubAuth: {
-      getState: vi.fn().mockResolvedValue({ status: state }),
-      start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut: vi.fn(),
-    },
-  } as never;
-}
-
 function renderGuide(props: Partial<Parameters<typeof GettingStarted>[0]> = {}) {
   const callbacks = {
     onAddProject: vi.fn(),
@@ -108,7 +98,7 @@ function renderGuide(props: Partial<Parameters<typeof GettingStarted>[0]> = {}) 
   const { wrapper } = createOperationHarness();
   render(
     <LocaleProvider locale="en">
-      <GettingStarted ws={null} workspaces={[]} sessions={[]} githubConnected={false} {...callbacks} {...props} />
+      <GettingStarted ws={null} workspaces={[]} sessions={[]} {...callbacks} {...props} />
     </LocaleProvider>,
     { wrapper },
   );
@@ -278,30 +268,14 @@ describe('GettingStarted', () => {
     await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3'));
   });
 
-  it('starts production with a recommended GitHub sign-in that can be skipped', async () => {
+  it('has the same three steps on production, with no GitHub sign-in step (v0.8.4)', async () => {
     vi.mocked(loadAgents).mockResolvedValue([]);
-    window.gianDesktop = githubBridge('signed_out');
+    window.gianDesktop = { appVariant: 'production' } as never;
     renderGuide();
-    const step = screen.getByTestId('getting-started-step-github');
-    expect(within(step).getByRole('heading', { name: 'Sign in to GitHub' })).toBeInTheDocument();
-    expect(within(step).getByText(/Recommended/)).toBeInTheDocument();
-    expect(await within(step).findByRole('button', { name: 'Connect GitHub' })).toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '4');
-    expect(step).toHaveAttribute('data-done', 'false');
-
-    await userEvent.click(within(step).getByRole('button', { name: 'Skip for now' }));
-    expect(step).toHaveAttribute('data-done', 'true');
-    expect(within(step).getByText(/later in Settings/)).toBeInTheDocument();
-    expect(isGitHubStepSkipped()).toBe(true);
-  });
-
-  it('counts a connected GitHub account as done', () => {
-    vi.mocked(loadAgents).mockResolvedValue([]);
-    window.gianDesktop = githubBridge('signed_in');
-    renderGuide({ githubConnected: true });
-    const step = screen.getByTestId('getting-started-step-github');
-    expect(step).toHaveAttribute('data-done', 'true');
-    expect(within(step).queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('getting-started-step-github')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to GitHub/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '3');
   });
 
   it('remembers Hide guide on this Mac', async () => {

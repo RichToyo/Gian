@@ -8,7 +8,6 @@ import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_
 import { useT } from '../i18n/index.js';
 import { Chip, StatusDot, type Tone } from '../ui/index.js';
 import { TurnOriginContext, turnOriginResolver } from './turn-origins.js';
-import { BotCompanyChip } from './BotCompanyIm.js';
 import { BotHeadTabs, type BotHeadTabItem } from './BotHeadTabs.js';
 import { BotPane } from './BotPane.js';
 import { BotActivitySkeleton } from './BotSkeleton.js';
@@ -46,8 +45,6 @@ export interface BotPageActions {
   openAutomationsSettings?(): void;
   /** Settings › Connectors & MCP (from the Bot sidebar's compact Connectors section or Gear sheet). */
   openConnectorsSettings?(): void;
-  /** Settings › Company IM (from the Gear sheet's Company IM section). */
-  openCompanyIm?(): void;
 }
 
 /**
@@ -153,7 +150,6 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
             </button>
             {status && <span className="bot8-status" data-testid="bot-head-status"><StatusDot tone={HEAD_TONE[status]} />{t(`bots8.status.${status}`)}</span>}
             <Chip tone="neutral" className="bot8-kind">{t('bots8.localBot')}</Chip>
-            <BotCompanyChip bot={bot} />
             <span className="bot8-head-fill" />
             <BotHeadTabs<BotSideTab>
               className="bot8-side-tabs"
@@ -187,7 +183,6 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
                 onEditInstructions={actions.editInstructions}
                 onOpenConnectors={() => { setSide(lastBotView(bot.id)); actions.openConnectorsSettings?.(); }}
                 onDelete={actions.delete}
-                onOpenCompanyIm={actions.openCompanyIm}
               />
             ) : (
               <BotPane

@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/RichToyo/Gian-IM/pkg/core"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
 	"github.com/RichToyo/Gian-IM/pkg/sdk/sqlitequeue"
+	"github.com/RichToyo/Gian-IM/pkg/store"
 	v2sqlite "github.com/RichToyo/Gian-IM/pkg/store/sqlite"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
@@ -125,9 +127,10 @@ type Options struct {
 	HTTPClient     *http.Client
 	WSHub          im.WSBroadcaster
 	Bus            im.EventPublisher
-	WakeFunc       WakeFunc
-	OnExplicitPost func(botID, convID, rootID string)
-	OnDelivered    func(contract.Message)
+	WakeFunc        WakeFunc
+	OnExplicitPost  func(botID, convID, rootID string)
+	OnOwnerReaction func(ctx context.Context, messageID, emoji string, added bool)
+	OnDelivered     func(contract.Message)
 	OnFailed       func(contract.SendMessageCmd, *contract.Error)
 	Logger         *slog.Logger
 }
@@ -175,8 +178,9 @@ type Runtime struct {
 	evBus          im.EventPublisher
 	wakeFn         WakeFunc
 	slackSolo      func(context.Context, contract.Message) (string, bool)
-	onExplicitPost func(botID, convID, rootID string)
-	onDelivered    func(contract.Message)
+	onExplicitPost  func(botID, convID, rootID string)
+	onOwnerReaction func(ctx context.Context, messageID, emoji string, added bool)
+	onDelivered     func(contract.Message)
 	onFailed       func(contract.SendMessageCmd, *contract.Error)
 	logger         *slog.Logger
 
@@ -197,13 +201,14 @@ type Runtime struct {
 	displayName         string
 	enrollmentID        string
 
-	client        sdk.Client
-	localClient   sdk.Client
-	remote        *sdk.Remote
-	historyEvents *sdk.Remote
-	companyClient *im.CompanyClient
-	localStore    *v2sqlite.Store
-	localConvs    map[string]bool // presence means verified; false is a local store miss
+	client          sdk.Client
+	localClient     sdk.Client
+	remote          *sdk.Remote
+	historyEvents   *sdk.Remote
+	companyClient   *im.CompanyClient
+	localStore      *v2sqlite.Store
+	localClockStore *clockedLocalStore
+	localConvs      map[string]bool // presence means verified; false is a local store miss
 	routeEpoch    uint64
 	routePending  map[string]chan struct{}
 	queue         *sqlitequeue.Queue
@@ -215,10 +220,13 @@ type Runtime struct {
 	reconcileFailCount     int
 	reconcileNextAllowedAt time.Time
 	held                   atomic.Bool
-	localBots           map[string]LocalBot                // keyed by MemberID ("bot_<id>" or remote ID)
-	botsByID            map[string]LocalBot                // keyed by PA bot ID ("<id>")
-	slackMembers        map[string]RemoteMemberInfo
-	slackChannels       map[string]bool
+	localBots               map[string]LocalBot                // keyed by MemberID ("bot_<id>" or remote ID)
+	botsByID                map[string]LocalBot                // keyed by PA bot ID ("<id>")
+	deletedBotNames         map[string]string                  // localBotID -> last known display name ("" if unknown)
+	slackMembers            map[string]RemoteMemberInfo
+	slackBotAvatars         map[string]SlackBotAvatarState // localBotID -> Slack avatar sync provenance
+	slackChannels           map[string]bool
+	slackBackfillTSRepaired bool
 	remoteMembers       map[string]RemoteMemberInfo        // keyed by MemberID
 	lastRemoteSyncAt    time.Time
 	lastRemoteAttemptAt time.Time
@@ -254,8 +262,8 @@ type Runtime struct {
 	loopWG     sync.WaitGroup
 }
 
-// NewRuntime initializes a V2 Runtime in remote mode (when enrolled or when
-// RemoteURLOverride is set) or standalone local mode otherwise.
+// NewRuntime initializes a V2 Runtime in standalone local mode. Any persisted
+// Company IM enrollment is ignored without modifying disk or keychain state.
 func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	if strings.TrimSpace(opts.DataDir) == "" && (opts.LocalDBPath == "" || opts.QueuePath == "" || opts.StatePath == "") {
 		return nil, errors.New("imv2: DataDir is required")
@@ -278,22 +286,10 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		standaloneHostID = DefaultLocalHostID
 	}
 
-	remoteURL := strings.TrimSpace(opts.RemoteURLOverride)
-	var deviceID, deviceLabel, ownerID, handle, displayName, enrollmentID, accountCompanyID string
-	var accountHeld bool
 	if opts.Account != nil && opts.Account.State == im.AccountStateEnrolled {
-		if remoteURL == "" {
-			remoteURL = strings.TrimSpace(opts.Account.ServerURL)
-		}
-		deviceID = strings.TrimSpace(opts.Account.DeviceID)
-		deviceLabel = strings.TrimSpace(opts.Account.DeviceLabel)
-		ownerID = strings.TrimSpace(opts.Account.MemberID)
-		handle = strings.TrimSpace(opts.Account.MemberHandle)
-		displayName = strings.TrimSpace(opts.Account.MemberDisplayName)
-		enrollmentID = strings.TrimSpace(opts.Account.EnrollmentID)
-		accountCompanyID = strings.TrimSpace(opts.Account.CompanyID)
-		accountHeld = opts.Account.Held
+		logger.Info("ignoring retired Company IM enrollment; starting in local mode")
 	}
+	var deviceID, deviceLabel, ownerID, handle, displayName, enrollmentID string
 	if strings.TrimSpace(opts.OwnerMemberID) != "" {
 		ownerID = strings.TrimSpace(opts.OwnerMemberID)
 	}
@@ -303,22 +299,11 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 
 	localHostID := strings.TrimSpace(opts.LocalHostID)
 	if localHostID == "" {
-		if remoteURL != "" && deviceID != "" {
-			localHostID = deviceID
-		} else {
-			localHostID = standaloneHostID
-		}
+		localHostID = standaloneHostID
 	}
 
-	companyID := strings.TrimSpace(opts.CompanyID)
-	companyIDAuth := companyID != ""
-	if companyID == "" && accountCompanyID != "" {
-		companyID = accountCompanyID
-		companyIDAuth = true
-	}
-	if companyID == "" && remoteURL == "" {
-		companyID = DefaultLocalCompanyID
-	}
+	companyID := DefaultLocalCompanyID
+	companyIDAuth := false
 
 	queuePath := opts.QueuePath
 	if queuePath == "" && opts.DataDir != "" {
@@ -360,6 +345,7 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		evBus:            opts.Bus,
 		wakeFn:           opts.WakeFunc,
 		onExplicitPost:   opts.OnExplicitPost,
+		onOwnerReaction:  opts.OnOwnerReaction,
 		onDelivered:      opts.OnDelivered,
 		onFailed:         opts.OnFailed,
 		logger:           logger,
@@ -375,8 +361,10 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		connState:             im.ConnDisconnected,
 		localConvs:            make(map[string]bool),
 		localBots:             make(map[string]LocalBot),
-		botsByID:         make(map[string]LocalBot),
-		remoteMembers:    make(map[string]RemoteMemberInfo),
+		botsByID:              make(map[string]LocalBot),
+		deletedBotNames:       make(map[string]string),
+		slackBotAvatars:       make(map[string]SlackBotAvatarState),
+		remoteMembers:         make(map[string]RemoteMemberInfo),
 		convCache:        make(map[string]contract.Conversation),
 		memberCache:      make(map[string][]contract.Member),
 		memberFetchedAt:  make(map[string]time.Time),
@@ -392,17 +380,6 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		botDMVisibility:  make(map[string]im.BotDMVisibility),
 		homeDoneMem:      make(map[string]bool),
 		wokenKeys:        make(map[string]struct{}),
-	}
-
-	if remoteURL != "" {
-		if err := rt.initRemoteLocked(ctx, remoteURL, deviceID, deviceLabel, ownerID, handle, displayName, companyID, enrollmentID, localHostID, nil); err != nil {
-			return nil, err
-		}
-		if accountHeld {
-			rt.held.Store(true)
-			rt.connState = im.ConnDisconnected
-		}
-		return rt, nil
 	}
 
 	if err := rt.initLocalLocked(ctx); err != nil {
@@ -544,6 +521,8 @@ func (r *Runtime) initRemoteLocked(
 			}
 		}
 	}
+	_, _ = r.repairLocalDMsLocked(ctx)
+	_, _ = r.repairSlackBackfillTimestampsLocked(ctx)
 	return nil
 }
 
@@ -562,13 +541,15 @@ func (r *Runtime) openLocalStoreLocked(ctx context.Context) error {
 	if r.attachmentDir != "" {
 		_ = os.MkdirAll(r.attachmentDir, 0o700)
 	}
-	coreSvc := core.New(localStore, nil, nil)
+	clockStore := &clockedLocalStore{Store: localStore}
+	coreSvc := core.New(clockStore, clockStore, nil)
 	localClient := sdk.NewLocal(coreSvc, sdk.LocalOptions{
 		CompanyID:     DefaultLocalCompanyID,
 		LocalHostID:   r.standaloneHostID,
 		AttachmentDir: r.attachmentDir,
 	})
 	r.localStore = localStore
+	r.localClockStore = clockStore
 	r.localClient = localClient
 	if lc, lErr := localClient.ListConversations(ctx, DefaultLocalCompanyID); lErr == nil {
 		r.recordLocalConversationsLocked(lc)
@@ -694,7 +675,30 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 	}
 	r.client = r.localClient
 	r.maybeAutoImportFromV1Locked(ctx)
+	_, _ = r.repairLocalDMsLocked(ctx)
+	_, _ = r.repairSlackBackfillTimestampsLocked(ctx)
 	return nil
+}
+
+// activeLocalBotIDsForV1 returns the active local PA bot IDs when PAEngine is
+// available, or nil when PAEngine is absent or ListBots fails. Callers treat
+// nil fail-closed: with no V1 pa_bots catalog either, RepairLocalDMs removes
+// and archives nothing.
+func (r *Runtime) activeLocalBotIDsForV1(ctx context.Context) map[string]bool {
+	if r.paEngine == nil {
+		return nil
+	}
+	bots, err := r.paEngine.ListBots(ctx)
+	if err != nil {
+		return nil
+	}
+	active := make(map[string]bool, len(bots))
+	for _, b := range bots {
+		if strings.TrimSpace(b.DeletedAt) == "" && strings.TrimSpace(b.ID) != "" {
+			active[b.ID] = true
+		}
+	}
+	return active
 }
 
 func (r *Runtime) maybeAutoImportFromV1Locked(ctx context.Context) {
@@ -710,9 +714,10 @@ func (r *Runtime) maybeAutoImportFromV1Locked(ctx context.Context) {
 		return
 	}
 	rep, impErr := ImportFromV1(ctx, r.v1DBPath, r.client, ImportOptions{
-		CompanyID:     r.companyID,
-		OwnerMemberID: r.owner.ID,
-		LocalHostID:   r.localHostID,
+		CompanyID:         r.companyID,
+		OwnerMemberID:     r.owner.ID,
+		LocalHostID:       r.localHostID,
+		ActiveLocalBotIDs: r.activeLocalBotIDsForV1(ctx),
 	})
 	if impErr != nil {
 		if r.logger != nil {
@@ -736,6 +741,121 @@ func (r *Runtime) maybeAutoImportFromV1Locked(ctx context.Context) {
 	if r.logger != nil && (rep.Conversations > 0 || rep.Messages > 0) {
 		r.logger.Info("imv2 imported local V1 history", "conversations", rep.Conversations, "messages", rep.Messages, "reactions", rep.Reactions, "read_cursors", rep.ReadCursors)
 	}
+}
+
+// RepairLocalDMs runs the safe idempotent repair pass over the local SQLite IM
+// store to backfill missing dm_key values, hide 0-message duplicate DMs, and
+// hide deleted-bot DMs or ghost channel members without deleting messages.
+func (r *Runtime) RepairLocalDMs(ctx context.Context) (RepairReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.repairLocalDMsLocked(ctx)
+}
+
+func (r *Runtime) repairLocalDMsLocked(ctx context.Context) (RepairReport, error) {
+	var st store.Store
+	if r.localClockStore != nil {
+		st = r.localClockStore
+	} else if r.localStore != nil {
+		st = r.localStore
+	}
+	if st == nil {
+		return RepairReport{}, nil
+	}
+	rep, err := RepairLocalDMs(ctx, st, RepairLocalDMsOptions{
+		CompanyID:         DefaultLocalCompanyID,
+		OwnerMemberID:     DefaultLocalOwnerID,
+		V1DBPath:          r.v1DBPath,
+		ActiveLocalBotIDs: r.activeLocalBotIDsForV1(ctx),
+	})
+	if err != nil {
+		if r.logger != nil {
+			r.logger.Warn("imv2 local DM repair failed", "error", sanitizeErr(err))
+		}
+		return rep, err
+	}
+	for _, cid := range rep.HiddenConvIDs {
+		delete(r.hostJoined, cid)
+		if r.state != nil {
+			_ = r.state.UnmarkHostJoined(ctx, cid)
+		}
+	}
+	if rep.DMKeysBackfilled > 0 || rep.DuplicatesHidden > 0 || rep.DeletedBotDMsHidden > 0 || rep.GhostMembersRemoved > 0 {
+		r.convListValid = false
+		r.convListCache = nil
+		r.convCache = make(map[string]contract.Conversation)
+		r.memberCache = make(map[string][]contract.Member)
+		if r.logger != nil {
+			r.logger.Info("imv2 repaired local DMs",
+				"dm_keys_backfilled", rep.DMKeysBackfilled,
+				"duplicates_hidden", rep.DuplicatesHidden,
+				"deleted_bot_dms_hidden", rep.DeletedBotDMsHidden,
+				"ghost_members_removed", rep.GhostMembersRemoved,
+			)
+		}
+	}
+	return rep, nil
+}
+
+// RepairSlackBackfillTimestamps runs the one-time idempotent repair that sets
+// created_at to the original Slack ts on pre-#91 Slack-backfilled (slk-history-*)
+// messages. Subsequent calls are a no-op once recorded in im-v2-state.db.
+func (r *Runtime) RepairSlackBackfillTimestamps(ctx context.Context) (SlackTimestampRepairReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.repairSlackBackfillTimestampsLocked(ctx)
+}
+
+func (r *Runtime) repairSlackBackfillTimestampsLocked(ctx context.Context) (SlackTimestampRepairReport, error) {
+	if r.slackBackfillTSRepaired {
+		return SlackTimestampRepairReport{Skipped: true}, nil
+	}
+	if r.state != nil {
+		done, err := r.state.SlackBackfillTimestampsRepaired(ctx)
+		if err != nil {
+			if r.logger != nil {
+				r.logger.Warn("imv2 check slack backfill timestamp repair marker failed", "error", sanitizeErr(err))
+			}
+			return SlackTimestampRepairReport{}, err
+		}
+		if done {
+			r.slackBackfillTSRepaired = true
+			return SlackTimestampRepairReport{Skipped: true}, nil
+		}
+	}
+	var st store.Store
+	if r.localClockStore != nil {
+		st = r.localClockStore
+	} else if r.localStore != nil {
+		st = r.localStore
+	}
+	if st == nil {
+		return SlackTimestampRepairReport{}, nil
+	}
+	rep, err := RepairSlackBackfillTimestamps(ctx, st, DefaultLocalCompanyID)
+	if err != nil {
+		if r.logger != nil {
+			r.logger.Warn("imv2 slack backfill timestamp repair failed", "error", sanitizeErr(err))
+		}
+		return rep, err
+	}
+	r.slackBackfillTSRepaired = true
+	if r.state != nil {
+		if mErr := r.state.MarkSlackBackfillTimestampsRepaired(ctx); mErr != nil && r.logger != nil {
+			r.logger.Warn("imv2 record slack backfill timestamp repair marker failed", "error", sanitizeErr(mErr))
+		}
+	}
+	if rep.MessagesUpdated > 0 {
+		r.msgCache = make(map[string][]contract.Message)
+		r.msgFetchedAt = make(map[string]time.Time)
+		if r.logger != nil {
+			r.logger.Info("imv2 repaired pre-#91 Slack backfill timestamps",
+				"messages_scanned", rep.MessagesScanned,
+				"messages_updated", rep.MessagesUpdated,
+			)
+		}
+	}
+	return rep, nil
 }
 
 func (r *Runtime) snapshot() runtimeSnapshot {
@@ -804,6 +924,54 @@ func (r *Runtime) LocalClient() sdk.Client {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.localClient
+}
+
+type localMessageTimeCtxKey struct{}
+
+func withLocalMessageTime(ctx context.Context, ts time.Time) context.Context {
+	if ts.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, localMessageTimeCtxKey{}, ts.UTC())
+}
+
+// clockedLocalStore wraps v2sqlite.Store as both store.Store and core.Clock so
+// historical backfill writes preserve their original timestamps atomically
+// inside core.Service's single-writer transaction without affecting concurrent
+// live writes.
+type clockedLocalStore struct {
+	*v2sqlite.Store
+	mu     sync.Mutex
+	active time.Time
+}
+
+func (c *clockedLocalStore) Update(ctx context.Context, fn func(store.Tx) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ts, ok := ctx.Value(localMessageTimeCtxKey{}).(time.Time); ok && !ts.IsZero() {
+		c.active = ts
+	} else {
+		c.active = time.Time{}
+	}
+	defer func() { c.active = time.Time{} }()
+	return c.Store.Update(ctx, fn)
+}
+
+func (c *clockedLocalStore) Now() time.Time {
+	if !c.active.IsZero() {
+		return c.active
+	}
+	return time.Now().UTC()
+}
+
+// SendLocalMessageAt sends a message into the strictly local SQLite IM plane
+// using createdAt as the stored creation timestamp when non-zero.
+func (r *Runtime) SendLocalMessageAt(ctx context.Context, cmd contract.SendMessageCmd, createdAt time.Time) (contract.Message, error) {
+	lc := r.LocalClient()
+	if lc == nil {
+		return contract.Message{}, &contract.Error{Code: contract.Unavailable, Message: "local IM store unavailable"}
+	}
+	return lc.SendMessage(withLocalMessageTime(ctx, createdAt), cmd)
 }
 
 // LocalCompanyID returns the company scope used by the local SQLite plane.
@@ -1399,6 +1567,25 @@ func extractDMVisibilityFromMetadata(meta json.RawMessage) string {
 	return strings.ToLower(strings.TrimSpace(vis))
 }
 
+func (r *Runtime) registerLocalBotLocked(bot LocalBot) {
+	if prev, ok := r.botsByID[bot.ID]; ok {
+		if isSyntheticLocalBotMemberID(bot.ID, bot.MemberID) && !isSyntheticLocalBotMemberID(bot.ID, prev.MemberID) {
+			bot.MemberID = prev.MemberID
+			if bot.Handle == "" {
+				bot.Handle = prev.Handle
+			}
+		}
+		if prev.MemberID != "" && prev.MemberID != bot.MemberID && prev.MemberID != "bot_"+bot.ID {
+			delete(r.localBots, prev.MemberID)
+		}
+	}
+	r.localBots[bot.MemberID] = bot
+	if alt := "bot_" + bot.ID; alt != bot.MemberID {
+		r.localBots[alt] = bot
+	}
+	r.botsByID[bot.ID] = bot
+}
+
 // RegisterLocalBot records a PA bot hosted on this machine so member placement
 // tagging and incoming-message wakes recognize it without touching gian-v2.db.
 // If the bot already has a server-assigned remote MemberID, a subsequent call
@@ -1416,23 +1603,33 @@ func (r *Runtime) RegisterLocalBot(bot LocalBot) {
 		bot.MemberID = "bot_" + bot.ID
 	}
 	r.mu.Lock()
-	if prev, ok := r.botsByID[bot.ID]; ok {
-		if isSyntheticLocalBotMemberID(bot.ID, bot.MemberID) && !isSyntheticLocalBotMemberID(bot.ID, prev.MemberID) {
-			bot.MemberID = prev.MemberID
-			if bot.Handle == "" {
-				bot.Handle = prev.Handle
-			}
-		}
-		if prev.MemberID != "" && prev.MemberID != bot.MemberID && prev.MemberID != "bot_"+bot.ID {
-			delete(r.localBots, prev.MemberID)
-		}
-	}
-	r.localBots[bot.MemberID] = bot
-	if alt := "bot_" + bot.ID; alt != bot.MemberID {
-		r.localBots[alt] = bot
-	}
-	r.botsByID[bot.ID] = bot
+	r.registerLocalBotLocked(bot)
 	r.mu.Unlock()
+}
+
+// registerRemoteLocalBot updates a local bot's remote MemberID only if the
+// runtime is still enrolled in the same enrollment session. This prevents an
+// in-flight remote sync or bot reconcile from repopulating stale mem_... IDs
+// after Unenroll() has switched back to ModeLocal.
+func (r *Runtime) registerRemoteLocalBot(enrollmentID string, bot LocalBot) bool {
+	bot.ID = strings.TrimSpace(bot.ID)
+	bot.MemberID = strings.TrimSpace(bot.MemberID)
+	if bot.ID == "" && bot.MemberID == "" {
+		return false
+	}
+	if bot.ID == "" {
+		bot.ID = strings.TrimPrefix(bot.MemberID, "bot_")
+	}
+	if bot.MemberID == "" {
+		bot.MemberID = "bot_" + bot.ID
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mode != ModeRemote || (enrollmentID != "" && r.enrollmentID != enrollmentID) {
+		return false
+	}
+	r.registerLocalBotLocked(bot)
+	return true
 }
 
 // UnregisterLocalBot removes a deleted local PA bot from the runtime registry.
@@ -1463,7 +1660,106 @@ func (r *Runtime) UnregisterLocalBot(botID string) (LocalBot, bool) {
 	if prev.MemberID != "" {
 		delete(r.localBots, prev.MemberID)
 	}
+	if name := strings.TrimSpace(prev.DisplayName); name != "" && !strings.HasPrefix(name, "bot_") {
+		if r.deletedBotNames == nil {
+			r.deletedBotNames = make(map[string]string)
+		}
+		r.deletedBotNames[botID] = name
+	}
 	return prev, true
+}
+
+// isDeletedLocalBotActor reports whether memberID/hostID refers to a deleted
+// local PA bot ("bot_*" on this host, never "slack_*" or another remote host,
+// and not currently registered as an active local bot or known remote member).
+func (r *Runtime) isDeletedLocalBotActor(memberID, hostID string, snap runtimeSnapshot) bool {
+	if !strings.HasPrefix(memberID, "bot_") {
+		return false
+	}
+	host := strings.TrimSpace(hostID)
+	if host != "" && host != snap.localHostID && host != r.standaloneHostID {
+		return false
+	}
+	if _, ok := r.lookupLocalBot(memberID); ok {
+		return false
+	}
+	if _, ok := r.lookupRemoteMember(memberID); ok {
+		return false
+	}
+	return true
+}
+
+// deletedLocalBotLabel resolves a friendly display label ("<name> (deleted)"
+// when the former bot name is known, otherwise "Deleted bot") for historical
+// channel messages authored by a deleted local PA bot.
+func (r *Runtime) deletedLocalBotLabel(memberID string) string {
+	localBotID := strings.TrimPrefix(strings.TrimSpace(memberID), "bot_")
+	if localBotID == "" {
+		return "Deleted bot"
+	}
+	r.mu.RLock()
+	cached, hasCached := r.deletedBotNames[localBotID]
+	paEng := r.paEngine
+	v1Path := strings.TrimSpace(r.v1DBPath)
+	r.mu.RUnlock()
+	if hasCached {
+		if cached != "" {
+			return cached + " (deleted)"
+		}
+		return "Deleted bot"
+	}
+	foundName := ""
+	if paEng != nil {
+		if name, ok := paEng.LookupDeletedBotName(context.Background(), localBotID); ok {
+			if name != "" && name != memberID && !strings.HasPrefix(name, "bot_") {
+				foundName = name
+			}
+		}
+	}
+	if foundName == "" && v1Path != "" {
+		foundName = lookupV1DeletedBotName(context.Background(), v1Path, localBotID, memberID)
+	}
+	r.mu.Lock()
+	if r.deletedBotNames == nil {
+		r.deletedBotNames = make(map[string]string)
+	}
+	r.deletedBotNames[localBotID] = foundName
+	r.mu.Unlock()
+	if foundName != "" {
+		return foundName + " (deleted)"
+	}
+	return "Deleted bot"
+}
+
+func lookupV1DeletedBotName(ctx context.Context, v1DBPath, localBotID, memberID string) string {
+	info, err := os.Stat(v1DBPath)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	db, err := openV1ReadOnly(ctx, v1DBPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = db.Close() }()
+	if hasTable(ctx, db, "pa_bots") && hasColumn(ctx, db, "pa_bots", "name") {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(name, '') FROM pa_bots WHERE id = ?`, localBotID).Scan(&name); err == nil {
+			name = strings.TrimSpace(name)
+			if name != "" && name != memberID && !strings.HasPrefix(name, "bot_") {
+				return name
+			}
+		}
+	}
+	if hasTable(ctx, db, "im_members") && hasColumn(ctx, db, "im_members", "display_name") {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(display_name, '') FROM im_members WHERE id = ?`, memberID).Scan(&name); err == nil {
+			name = strings.TrimSpace(name)
+			if name != "" && name != memberID && !strings.HasPrefix(name, "bot_") {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // SyncLocalBot registers a local PA bot and, when enrolled in remote mode,
@@ -1601,10 +1897,397 @@ func (r *Runtime) lookupLocalBot(memberID string) (LocalBot, bool) {
 
 // Slack peers only enrich the local plane. Never merge them into the
 // enrolled company's directory or its persistent refresh snapshots.
+// Existing entries are preserved and never deleted; already-known entries keep
+// their non-avatar fields intact while refreshing AvatarURL.
 func (r *Runtime) SetSlackDirectory(members map[string]RemoteMemberInfo) {
 	r.mu.Lock()
-	r.slackMembers = members
+	prev := make(map[string]RemoteMemberInfo, len(r.slackMembers))
+	for id, m := range r.slackMembers {
+		prev[id] = m
+	}
+	next := make(map[string]RemoteMemberInfo, max(len(r.slackMembers), len(members)))
+	for id, existing := range r.slackMembers {
+		next[id] = existing
+	}
+	for id, incoming := range members {
+		if existing, exists := next[id]; exists {
+			updated := existing
+			if updated.DisplayName == "" && incoming.DisplayName != "" {
+				updated.DisplayName = incoming.DisplayName
+			}
+			if updated.Handle == "" && incoming.Handle != "" {
+				updated.Handle = incoming.Handle
+			}
+			if updated.Kind == "" && incoming.Kind != "" {
+				updated.Kind = incoming.Kind
+			}
+			if updated.HostDeviceID == "" && incoming.HostDeviceID != "" {
+				updated.HostDeviceID = incoming.HostDeviceID
+			}
+			if updated.HostLabel == "" && incoming.HostLabel != "" {
+				updated.HostLabel = incoming.HostLabel
+			}
+			if incoming.AvatarURL != "" && isSafeRemoteAvatarURL(incoming.AvatarURL) {
+				updated.AvatarURL = incoming.AvatarURL
+				updated.Metadata = mergeAvatarMetadata(existing.Metadata, incoming.AvatarURL)
+			}
+			next[id] = updated
+			continue
+		}
+		if incoming.AvatarURL != "" {
+			if isSafeRemoteAvatarURL(incoming.AvatarURL) {
+				incoming.Metadata = mergeAvatarMetadata(incoming.Metadata, incoming.AvatarURL)
+			} else {
+				incoming.AvatarURL = ""
+			}
+		}
+		next[id] = incoming
+	}
+	changed := remoteMembersChanged(prev, next)
+	r.slackMembers = next
 	r.mu.Unlock()
+	if changed {
+		r.emitChanged("member", "")
+	}
+}
+
+func isSafeRemoteAvatarURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return false
+	}
+	return !isStrictLoopbackHost(u.Hostname())
+}
+
+func mergeAvatarMetadata(existing json.RawMessage, avatarURL string) json.RawMessage {
+	avatarURL = strings.TrimSpace(avatarURL)
+	if avatarURL == "" {
+		return existing
+	}
+	obj := make(map[string]any)
+	if len(existing) > 0 {
+		_ = json.Unmarshal(existing, &obj)
+	}
+	obj["avatar_url"] = avatarURL
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return existing
+	}
+	return raw
+}
+
+var avatarPaletteColors = []string{"ember", "citron", "moss", "teal", "azure", "plum", "rose", "ink"}
+
+var legacyAvatarColorMap = map[string]string{
+	"ember":  "ember",
+	"citron": "citron",
+	"moss":   "moss",
+	"teal":   "teal",
+	"azure":  "azure",
+	"plum":   "plum",
+	"rose":   "rose",
+	"ink":    "ink",
+	"brick":  "ember",
+	"amber":  "citron",
+	"olive":  "moss",
+	"green":  "moss",
+	"blue":   "azure",
+	"indigo": "ink",
+	"slate":  "ink",
+}
+
+func defaultAvatarColor(seed string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(seed))
+	return avatarPaletteColors[int(h.Sum32())%len(avatarPaletteColors)]
+}
+
+func normalizeAvatarColor(rawColor, botID string) string {
+	key := strings.ToLower(strings.TrimSpace(rawColor))
+	if mapped, ok := legacyAvatarColorMap[key]; ok {
+		return mapped
+	}
+	return defaultAvatarColor(botID)
+}
+
+func cloneBotLook(look *pa.BotLook) *pa.BotLook {
+	if look == nil {
+		return nil
+	}
+	copied := *look
+	return &copied
+}
+
+func isSlackFilledBotLook(look *pa.BotLook, state SlackBotAvatarState) bool {
+	if look == nil {
+		return false
+	}
+	if look.IsSlackFilled() {
+		return true
+	}
+	// Backwards compatibility with round-1 Slack-filled looks that predate source:"slack".
+	return !state.SourceMarked &&
+		!state.Overridden &&
+		state.URL != "" &&
+		strings.EqualFold(strings.TrimSpace(look.Kind), "image") &&
+		strings.TrimSpace(look.DataURL) == state.URL
+}
+
+func (r *Runtime) loadSlackBotAvatarState(ctx context.Context, botID string) (SlackBotAvatarState, bool) {
+	r.mu.RLock()
+	cached, ok := r.slackBotAvatars[botID]
+	st := r.state
+	r.mu.RUnlock()
+	if ok {
+		return cached, true
+	}
+	if st != nil {
+		if stored, found, err := st.GetSlackSyncedBotAvatarState(ctx, botID); err == nil && found {
+			r.mu.Lock()
+			if r.slackBotAvatars == nil {
+				r.slackBotAvatars = make(map[string]SlackBotAvatarState)
+			}
+			r.slackBotAvatars[botID] = stored
+			r.mu.Unlock()
+			return stored, true
+		}
+	}
+	return SlackBotAvatarState{}, false
+}
+
+func (r *Runtime) saveSlackBotAvatarState(ctx context.Context, botID string, state SlackBotAvatarState) {
+	r.mu.Lock()
+	if r.slackBotAvatars == nil {
+		r.slackBotAvatars = make(map[string]SlackBotAvatarState)
+	}
+	r.slackBotAvatars[botID] = state
+	st := r.state
+	r.mu.Unlock()
+	if st != nil {
+		_ = st.SetSlackSyncedBotAvatarState(ctx, botID, state)
+	}
+}
+
+// NoteLocalBotLook observes a local bot's current look after a PA update. If
+// Slack previously filled this bot's avatar and the bot no longer holds a
+// Slack-filled look, the owner explicitly changed the look in Gian (upload or
+// monogram), so the active Slack marker is cleared and future Slack refreshes
+// stop overwriting this bot.
+func (r *Runtime) NoteLocalBotLook(ctx context.Context, botID string, look *pa.BotLook) {
+	if r == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	state, hasState := r.loadSlackBotAvatarState(ctx, botID)
+	if !hasState || state.Overridden || state.URL == "" {
+		return
+	}
+	if isSlackFilledBotLook(look, state) {
+		return
+	}
+	state.URL = ""
+	state.SourceMarked = false
+	state.Overridden = true
+	r.saveSlackBotAvatarState(ctx, botID, state)
+}
+
+// GetSlackSyncedBotPreviousLook returns the monogram look that was replaced when
+// Slack first filled botID's avatar, if one existed.
+func (r *Runtime) GetSlackSyncedBotPreviousLook(ctx context.Context, botID string) (*pa.BotLook, bool) {
+	if r == nil {
+		return nil, false
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, false
+	}
+	state, hasState := r.loadSlackBotAvatarState(ctx, botID)
+	if !hasState || state.PreviousLook == nil {
+		return nil, false
+	}
+	return cloneBotLook(state.PreviousLook), true
+}
+
+// SyncLocalBotSlackAvatar performs one-way Slack -> Gian avatar fill for a local
+// Gian bot bound to a Slack app.
+//
+// Fill rule:
+//   - Fills when the bot's look is nil/empty OR a monogram (letter and/or color
+//     only; no image, no dataUrl, kind not "image"), provided the owner has not
+//     explicitly overridden a prior Slack fill.
+//   - Refreshes when the bot's current look carries the Slack-filled marker
+//     (source:"slack", or a round-1 legacy URL match) and the Slack avatar URL
+//     changed.
+//   - Never overwrites a look carrying an uploaded image (kind "image", dataUrl,
+//     or image set) without the Slack marker, and never overwrites after the
+//     owner later chooses a custom upload or monogram in Gian.
+func (r *Runtime) SyncLocalBotSlackAvatar(ctx context.Context, botID, avatarURL string) bool {
+	botID = strings.TrimSpace(botID)
+	avatarURL = strings.TrimSpace(avatarURL)
+	if botID == "" || !isSafeRemoteAvatarURL(avatarURL) {
+		return false
+	}
+
+	state, _ := r.loadSlackBotAvatarState(ctx, botID)
+	if state.Overridden {
+		return false
+	}
+
+	r.mu.RLock()
+	paEng := r.paEngine
+	r.mu.RUnlock()
+
+	if paEng != nil {
+		bot, err := paEng.GetBot(ctx, botID)
+		if err != nil {
+			return false
+		}
+		if isSlackFilledBotLook(bot.Look, state) {
+			if bot.Look.IsSlackFilled() && strings.TrimSpace(bot.Look.DataURL) == avatarURL {
+				if state.URL != avatarURL || !state.SourceMarked {
+					state.URL = avatarURL
+					state.SourceMarked = true
+					r.saveSlackBotAvatarState(ctx, botID, state)
+				}
+				return false
+			}
+			color := normalizeAvatarColor(bot.Look.Color, botID)
+			if _, err := paEng.UpdateBot(ctx, botID, pa.UpdateBotRequest{
+				Look: &pa.BotLook{
+					Kind:    "image",
+					Color:   color,
+					DataURL: avatarURL,
+					Source:  pa.BotLookSourceSlack,
+				},
+			}); err != nil {
+				return false
+			}
+			state.URL = avatarURL
+			state.SourceMarked = true
+			state.Overridden = false
+			r.updateLocalBotSlackAvatarCaches(ctx, botID, avatarURL, state)
+			return true
+		}
+
+		// If Slack previously filled this bot but the look is no longer Slack-filled,
+		// the owner explicitly uploaded an image or switched to a monogram in Gian.
+		// Clear the Slack provenance marker so the owner's choice wins permanently.
+		if state.URL != "" {
+			state.URL = ""
+			state.SourceMarked = false
+			state.Overridden = true
+			r.saveSlackBotAvatarState(ctx, botID, state)
+			return false
+		}
+
+		// Never touch a look carrying an uploaded image or non-monogram kind.
+		if !bot.Look.IsMonogramOrEmpty() {
+			return false
+		}
+
+		var prevLook *pa.BotLook
+		if bot.Look != nil && (*bot.Look != pa.BotLook{}) {
+			prevLook = cloneBotLook(bot.Look)
+		}
+		rawColor := ""
+		if bot.Look != nil {
+			rawColor = bot.Look.Color
+		}
+		color := normalizeAvatarColor(rawColor, botID)
+		if _, err := paEng.UpdateBot(ctx, botID, pa.UpdateBotRequest{
+			Look: &pa.BotLook{
+				Kind:    "image",
+				Color:   color,
+				DataURL: avatarURL,
+				Source:  pa.BotLookSourceSlack,
+			},
+		}); err != nil {
+			return false
+		}
+		nextState := SlackBotAvatarState{
+			URL:          avatarURL,
+			SourceMarked: true,
+			Overridden:   false,
+			PreviousLook: prevLook,
+		}
+		r.updateLocalBotSlackAvatarCaches(ctx, botID, avatarURL, nextState)
+		return true
+	}
+
+	r.mu.Lock()
+	lb, ok := r.botsByID[botID]
+	if !ok {
+		r.mu.Unlock()
+		return false
+	}
+	if state.URL != "" && lb.AvatarURL != state.URL {
+		nextState := SlackBotAvatarState{Overridden: true, PreviousLook: state.PreviousLook}
+		if r.slackBotAvatars == nil {
+			r.slackBotAvatars = make(map[string]SlackBotAvatarState)
+		}
+		r.slackBotAvatars[botID] = nextState
+		st := r.state
+		r.mu.Unlock()
+		if st != nil {
+			_ = st.SetSlackSyncedBotAvatarState(ctx, botID, nextState)
+		}
+		return false
+	}
+	if lb.AvatarURL != "" && lb.AvatarURL != state.URL {
+		r.mu.Unlock()
+		return false
+	}
+	if lb.AvatarURL == avatarURL {
+		r.mu.Unlock()
+		return false
+	}
+	lb.AvatarURL = avatarURL
+	r.botsByID[botID] = lb
+	if lb.MemberID != "" {
+		r.localBots[lb.MemberID] = lb
+	}
+	r.localBots["bot_"+botID] = lb
+	nextState := SlackBotAvatarState{URL: avatarURL}
+	if r.slackBotAvatars == nil {
+		r.slackBotAvatars = make(map[string]SlackBotAvatarState)
+	}
+	r.slackBotAvatars[botID] = nextState
+	st := r.state
+	r.mu.Unlock()
+	if st != nil {
+		_ = st.SetSlackSyncedBotAvatarState(ctx, botID, nextState)
+	}
+	r.emitChanged("member", "")
+	return true
+}
+
+func (r *Runtime) updateLocalBotSlackAvatarCaches(ctx context.Context, botID, avatarURL string, state SlackBotAvatarState) {
+	r.mu.Lock()
+	if r.slackBotAvatars == nil {
+		r.slackBotAvatars = make(map[string]SlackBotAvatarState)
+	}
+	r.slackBotAvatars[botID] = state
+	if lb, ok := r.botsByID[botID]; ok {
+		lb.AvatarURL = avatarURL
+		r.botsByID[botID] = lb
+		if lb.MemberID != "" {
+			r.localBots[lb.MemberID] = lb
+		}
+		r.localBots["bot_"+botID] = lb
+	}
+	st := r.state
+	r.mu.Unlock()
+	if st != nil {
+		_ = st.SetSlackSyncedBotAvatarState(ctx, botID, state)
+	}
+	r.emitChanged("member", "")
 }
 
 func (r *Runtime) SlackChannelReady(ctx context.Context, conv contract.Conversation) {
@@ -1699,6 +2382,10 @@ func wireMemberToRemoteInfo(wm im.WireMember) RemoteMemberInfo {
 func (r *Runtime) mergeRemoteMembersKind(ctx context.Context, snap runtimeSnapshot, replaceKind im.MemberKind, wireMembers []im.WireMember) ([]RemoteMemberInfo, bool) {
 	var localMatches []LocalBot
 	r.mu.Lock()
+	if r.mode != ModeRemote || (snap.enrollmentID != "" && r.enrollmentID != snap.enrollmentID) {
+		r.mu.Unlock()
+		return nil, false
+	}
 	nextMembers := make(map[string]RemoteMemberInfo, len(r.remoteMembers)+len(wireMembers))
 	for id, existing := range r.remoteMembers {
 		if replaceKind != "" && existing.Kind == replaceKind {
@@ -1716,6 +2403,7 @@ func (r *Runtime) mergeRemoteMembersKind(ctx context.Context, snap runtimeSnapsh
 					if wm.Handle != "" {
 						lb.Handle = wm.Handle
 					}
+					r.registerLocalBotLocked(lb)
 					localMatches = append(localMatches, lb)
 				}
 			}
@@ -1733,7 +2421,6 @@ func (r *Runtime) mergeRemoteMembersKind(ctx context.Context, snap runtimeSnapsh
 	r.mu.Unlock()
 
 	for _, lb := range localMatches {
-		r.RegisterLocalBot(lb)
 		if snap.state != nil && snap.deviceID != "" {
 			_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{
 				LocalBotID:     lb.ID,
@@ -2212,179 +2899,6 @@ func (r *Runtime) AfterSeq() int64 {
 	return r.afterSeq
 }
 
-// --- Enroll / Disconnect / Unenroll hot-switch ---
-
-func currentDevicePlatform() im.DevicePlatform {
-	switch runtime.GOOS {
-	case "darwin":
-		return im.DevicePlatformMacOS
-	case "linux":
-		return im.DevicePlatformLinux
-	case "windows":
-		return im.DevicePlatformWindows
-	default:
-		return im.DevicePlatformUnknown
-	}
-}
-
-// Enroll enrolls this host against a Gian-IM server via V1 POST /v1/enroll +
-// GET /v1/me (fetching authoritative company_id), persists credentials, and
-// hot-switches the V2 Runtime from ModeLocal to ModeRemote with LocalHostID = device_id.
-func (r *Runtime) Enroll(ctx context.Context, input im.EnrollInput) (im.Status, error) {
-	normURL, err := im.ValidateServerURL(input.ServerURL)
-	if err != nil {
-		return im.Status{}, err
-	}
-	code := strings.TrimSpace(input.EnrollmentCode)
-	if code == "" {
-		return im.Status{}, im.NewHostError(im.HostErrInvalidArgument, errors.New("enrollment_code is required"))
-	}
-	label := strings.TrimSpace(input.DeviceLabel)
-	if label == "" {
-		label = "Gian Desktop"
-	}
-	if err := im.ValidateDeviceLabel(label); err != nil {
-		return im.Status{}, err
-	}
-
-	cc, err := im.NewCompanyClient(im.CompanyClientOptions{
-		BaseURL:    normURL,
-		HTTPClient: r.httpClient,
-	})
-	if err != nil {
-		return im.Status{}, err
-	}
-	pair, err := im.GenerateIdentityKeyPair()
-	if err != nil {
-		return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
-	}
-	enrollRes, err := cc.Enroll(ctx, im.WireEnrollRequest{
-		EnrollmentCode: code,
-		PublicKey:      pair.PublicKeyBase64URL(),
-		DeviceLabel:    label,
-		Platform:       currentDevicePlatform(),
-	})
-	if err != nil {
-		return im.Status{}, im.MapServerErrorToHostError(err)
-	}
-	if strings.TrimSpace(enrollRes.DeviceID) == "" || strings.TrimSpace(enrollRes.MemberID) == "" {
-		return im.Status{}, im.NewHostError(im.HostErrUnavailable, errors.New("malformed enrollment response"))
-	}
-
-	enrID := "enr_" + uuid.NewString()
-	cc.SetCredentialsForEnrollment(enrID, enrollRes.DeviceID, enrollRes.MemberID, pair.PrivateKey)
-
-	companyID := strings.TrimSpace(enrollRes.CompanyID)
-	if me, meErr := cc.GetMe(ctx); meErr == nil {
-		if cid := strings.TrimSpace(me.CompanyID); cid != "" {
-			companyID = cid
-		}
-		if enrollRes.Member.Handle == "" {
-			enrollRes.Member.Handle = me.Member.Handle
-		}
-		if enrollRes.Member.DisplayName == "" {
-			enrollRes.Member.DisplayName = me.Member.DisplayName
-		}
-	}
-	companyIDAuth := companyID != ""
-
-	if r.keyStore != nil {
-		if err := r.keyStore.Save(pair); err != nil {
-			return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
-		}
-	}
-
-	if r.imStore != nil {
-		acc := im.AccountRecord{
-			EnrollmentID:      enrID,
-			CompanyID:         companyID,
-			ServerURL:         normURL,
-			DeviceID:          enrollRes.DeviceID,
-			DeviceLabel:       label,
-			MemberID:          enrollRes.MemberID,
-			MemberHandle:      enrollRes.Member.Handle,
-			MemberDisplayName: enrollRes.Member.DisplayName,
-			State:             im.AccountStateEnrolled,
-			ConnectionState:   im.ConnConnecting,
-		}
-		if err := r.imStore.SaveAccount(ctx, acc); err != nil {
-			if r.keyStore != nil {
-				_ = r.keyStore.Delete()
-			}
-			return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
-		}
-	}
-
-	// Stop existing background loop and close local resources cleanly before hot-switching.
-	r.stopLoop()
-
-	r.mu.Lock()
-	if r.queue != nil {
-		_ = r.queue.Close()
-		r.queue = nil
-	}
-	if r.state != nil {
-		_ = r.state.Close()
-		r.state = nil
-	}
-	// Preserve r.localStore and r.localClient across enrollment so local-only DMs
-	// and channels remain accessible and local subscribers stay connected.
-	r.convListCache = nil
-	r.convListValid = false
-	r.convListFetchedAt = time.Time{}
-	r.convCache = make(map[string]contract.Conversation)
-	r.memberCache = make(map[string][]contract.Member)
-	r.memberFetchedAt = make(map[string]time.Time)
-	r.msgCache = make(map[string][]contract.Message)
-	r.msgFetchedAt = make(map[string]time.Time)
-	r.readCursorCache = make(map[string]contract.ReadCursor)
-	r.readCursorValid = make(map[string]bool)
-	r.threadReadCursorCache = make(map[threadCursorKey]contract.ThreadReadCursor)
-	r.pendingMsgs = make(map[string]map[string]contract.Message)
-	r.failedMsgs = make(map[string]map[string]FailedMessage)
-	r.hostJoined = make(map[string]bool)
-	r.remoteMembers = make(map[string]RemoteMemberInfo)
-	r.lastRemoteSyncAt = time.Time{}
-	r.clearAuthAndBackoffLocked()
-	r.wokenKeys = make(map[string]struct{})
-	r.wokenOrder = nil
-	r.companyIDAuth = companyIDAuth
-
-	err = r.initRemoteLocked(
-		ctx,
-		normURL,
-		enrollRes.DeviceID,
-		label,
-		enrollRes.MemberID,
-		enrollRes.Member.Handle,
-		enrollRes.Member.DisplayName,
-		companyID,
-		enrID,
-		enrollRes.DeviceID, // Stable LocalHostID = device_id
-		pair.PrivateKey,
-	)
-	if err != nil {
-		_ = r.initLocalLocked(ctx)
-		if r.started {
-			r.startLoopLocked()
-		}
-		r.mu.Unlock()
-		return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
-	}
-	r.connState = im.ConnConnecting
-	if r.started {
-		r.startLoopLocked()
-	}
-	r.mu.Unlock()
-
-	r.ReconcileBots(ctx)
-	_, _ = r.SyncRemoteMembers(ctx)
-	st := r.Status()
-	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
-	r.emitChanged("sync", "")
-	return st, nil
-}
-
 var errRemotePaused = errors.New("im remote paused")
 
 type pauseRoundTripper struct {
@@ -2416,149 +2930,6 @@ func (r *Runtime) remoteHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &pauseRoundTripper{rt: r, base: http.DefaultTransport},
 	}
-}
-
-// Disconnect pauses remote synchronization and gates remote HTTP transport so
-// paused mode genuinely behaves offline while preserving enrollment credentials.
-func (r *Runtime) Disconnect(ctx context.Context) (im.RemovalResponse, error) {
-	if r.Mode() != ModeRemote {
-		return im.RemovalResponse{State: "disconnected"}, nil
-	}
-	// Gate remote HTTP transport BEFORE stopping background workers so no new
-	// remote writes or sync calls hit the server while pausing.
-	r.held.Store(true)
-	r.stopLoop()
-	r.mu.Lock()
-	r.connState = im.ConnDisconnected
-	if r.started && !r.closed {
-		r.startLoopLocked()
-	}
-	r.mu.Unlock()
-	if r.imStore != nil {
-		_ = r.imStore.SetAccountHeld(ctx, true, im.ConnDisconnected)
-	}
-	st := r.Status()
-	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
-	r.emitChanged("status", "")
-	return im.RemovalResponse{State: "disconnected"}, nil
-}
-
-// Reconnect clears paused mode, re-enables remote HTTP transport, restarts
-// background remote sync + WS subscription, and flushes any queued offline sends.
-func (r *Runtime) Reconnect(ctx context.Context) (im.Status, error) {
-	r.mu.RLock()
-	mode := r.mode
-	closed := r.closed
-	r.mu.RUnlock()
-	if closed {
-		return im.Status{}, im.NewHostError(im.HostErrBusy, errors.New("runtime is closed"))
-	}
-	if mode != ModeRemote {
-		return im.Status{}, im.NewHostError(im.HostErrNotEnrolled, errors.New("not enrolled"))
-	}
-
-	r.held.Store(false)
-	if r.imStore != nil {
-		_ = r.imStore.SetAccountHeld(ctx, false, im.ConnConnecting)
-	}
-	r.stopLoop()
-
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return im.Status{}, im.NewHostError(im.HostErrBusy, errors.New("runtime is closed"))
-	}
-	if r.mode != ModeRemote {
-		r.mu.Unlock()
-		return im.Status{}, im.NewHostError(im.HostErrNotEnrolled, errors.New("not enrolled"))
-	}
-	r.clearAuthAndBackoffLocked()
-	r.connState = im.ConnConnecting
-	started := r.started
-	if started {
-		r.startLoopLocked()
-	}
-	r.mu.Unlock()
-
-	if !started {
-		_ = r.FlushOfflineQueue(ctx)
-	}
-
-	st := r.Status()
-	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
-	r.emitChanged("sync", "")
-	return st, nil
-}
-
-// Unenroll removes company enrollment credentials, resets V2 remote state/queue
-// DBs, and hot-switches back to ModeLocal with LocalHostID = standalone profile ID.
-func (r *Runtime) Unenroll(ctx context.Context, confirmed bool) (im.RemovalResponse, error) {
-	if !confirmed {
-		return im.RemovalResponse{}, im.NewHostError(im.HostErrInvalidArgument, errors.New("confirmed must be true to unenroll"))
-	}
-	r.stopLoop()
-
-	r.mu.Lock()
-	if r.queue != nil {
-		_ = r.queue.Close()
-		r.queue = nil
-	}
-	if r.state != nil {
-		_ = r.state.Close()
-		r.state = nil
-	}
-	// Preserve r.localStore and r.localClient across unenroll so local-only DMs
-	// and channels remain intact.
-	// Reset remote queue & state DB files cleanly on unenroll.
-	for _, base := range []string{r.queuePath, r.statePath} {
-		if strings.TrimSpace(base) == "" {
-			continue
-		}
-		_ = os.Remove(base)
-		_ = os.Remove(base + "-wal")
-		_ = os.Remove(base + "-shm")
-	}
-	r.convListCache = nil
-	r.convListValid = false
-	r.convListFetchedAt = time.Time{}
-	r.convCache = make(map[string]contract.Conversation)
-	r.memberCache = make(map[string][]contract.Member)
-	r.memberFetchedAt = make(map[string]time.Time)
-	r.msgCache = make(map[string][]contract.Message)
-	r.msgFetchedAt = make(map[string]time.Time)
-	r.readCursorCache = make(map[string]contract.ReadCursor)
-	r.readCursorValid = make(map[string]bool)
-	r.threadReadCursorCache = make(map[threadCursorKey]contract.ThreadReadCursor)
-	r.pendingMsgs = make(map[string]map[string]contract.Message)
-	r.failedMsgs = make(map[string]map[string]FailedMessage)
-	r.hostJoined = make(map[string]bool)
-	r.remoteMembers = make(map[string]RemoteMemberInfo)
-	r.lastRemoteSyncAt = time.Time{}
-	r.clearAuthAndBackoffLocked()
-	r.wokenKeys = make(map[string]struct{})
-	r.wokenOrder = nil
-	r.owner = contract.Actor{Kind: contract.Human, ID: DefaultLocalOwnerID, HostID: r.standaloneHostID}
-
-	if err := r.initLocalLocked(ctx); err != nil {
-		r.mu.Unlock()
-		return im.RemovalResponse{}, im.NewHostError(im.HostErrUnavailable, err)
-	}
-	if r.started {
-		r.startLoopLocked()
-	}
-	r.mu.Unlock()
-
-	if r.keyStore != nil {
-		_ = r.keyStore.Delete()
-	}
-	if r.imStore != nil {
-		_ = r.imStore.PurgeCompanyData(ctx)
-	}
-
-	st := r.Status()
-	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
-	r.emitChanged("conversations", "")
-	return im.RemovalResponse{State: "unenrolled"}, nil
 }
 
 // --- Local Receipts & Working Bar ---
@@ -3564,6 +3935,7 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 
 	items := make([]map[string]any, 0, len(msg.Attachments))
 	notes := make([]string, 0, len(msg.Attachments))
+	pasteInlineBudget := maxWakeInlinePasteBytes
 	for _, att := range msg.Attachments {
 		attID := strings.TrimSpace(att.ID)
 		if attID == "" {
@@ -3579,6 +3951,7 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 		mimeType := strings.TrimSpace(att.ContentType)
 		size := att.Size
 		var head []byte
+		var downloadedData []byte
 
 		fi, statErr := os.Stat(localPath)
 		if statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
@@ -3630,6 +4003,7 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 				_ = os.Remove(tmpPath)
 				continue
 			}
+			downloadedData = data
 			size = int64(len(data))
 			if len(data) > 512 {
 				head = data[:512]
@@ -3655,6 +4029,33 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 			"mime": mimeType,
 			"size": size,
 		})
+		attRef := contract.AttachmentRef{ID: attID, Name: displayName, ContentType: mimeType, Size: size}
+		if isPastedTextAttachment(attRef) && pasteInlineBudget > 0 {
+			pasteData := downloadedData
+			if pasteData == nil {
+				if f, openErr := os.Open(localPath); openErr == nil {
+					pasteData, _ = io.ReadAll(io.LimitReader(f, int64(pasteInlineBudget)+1))
+					_ = f.Close()
+				}
+			}
+			if len(pasteData) > 0 {
+				truncated := len(pasteData) > pasteInlineBudget || size > int64(pasteInlineBudget)
+				text := truncateUTF8Bytes(pasteData, pasteInlineBudget)
+				if isValidPastedTextPayload(text) {
+					total := size
+					if int64(len(pasteData)) > total {
+						total = int64(len(pasteData))
+					}
+					notes = append(notes, formatPastedTextNote(displayName, text, localPath, truncated, total))
+					if truncated {
+						pasteInlineBudget = 0
+					} else {
+						pasteInlineBudget -= len(text)
+					}
+					continue
+				}
+			}
+		}
 		notes = append(notes, fmt.Sprintf("[Attachment: %s (%s)]", mimeType, localPath))
 	}
 	return items, notes
@@ -3805,6 +4206,9 @@ func (r *Runtime) toIMMemberRich(m contract.Member, localHostID string) im.Membe
 	if m.Actor.Kind == contract.Bot && isLocal && localBotID == "" {
 		localBotID = strings.TrimPrefix(m.Actor.ID, "bot_")
 	}
+	if displayName == m.Actor.ID && r.isDeletedLocalBotActor(m.Actor.ID, memberHost, r.snapshot()) {
+		displayName = r.deletedLocalBotLabel(m.Actor.ID)
+	}
 	return im.Member{
 		ID:          m.Actor.ID,
 		Kind:        im.MemberKind(m.Actor.Kind),
@@ -3875,11 +4279,26 @@ func toIMMessage(m contract.Message) im.Message {
 
 func toIMReactions(list []contract.Reaction) []im.Reaction {
 	out := make([]im.Reaction, 0, len(list))
+	byEmoji := make(map[string]int, len(list))
 	for _, r := range list {
-		out = append(out, im.Reaction{
-			Emoji:     r.Emoji,
-			MemberIDs: slices.Clone(r.MemberIDs),
-		})
+		emoji := NormalizeReactionEmoji(r.Emoji)
+		if emoji == "" {
+			continue
+		}
+		idx, exists := byEmoji[emoji]
+		if !exists {
+			byEmoji[emoji] = len(out)
+			out = append(out, im.Reaction{
+				Emoji:     emoji,
+				MemberIDs: slices.Clone(r.MemberIDs),
+			})
+			continue
+		}
+		for _, mid := range r.MemberIDs {
+			if !slices.Contains(out[idx].MemberIDs, mid) {
+				out[idx].MemberIDs = append(out[idx].MemberIDs, mid)
+			}
+		}
 	}
 	return out
 }

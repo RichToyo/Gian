@@ -155,11 +155,54 @@ var codexCatalog = ProviderLaunchCatalog{
 	},
 }
 
+var antigravityCatalog = ProviderLaunchCatalog{
+	PluginID:           "io.gian.antigravity",
+	DisplayName:        "Antigravity",
+	Supported:          true,
+	VerifiedVersionMin: "1.5.20",
+	VerifiedVersionMax: "1.99.99",
+	LockedArgs: []LockedArgSpec{
+		{Flag: "acp", TakesValue: false, Reason: "Gian connects to Antigravity through its ACP stdio subcommand."},
+		{Flag: "--stdio", TakesValue: false, Reason: "Gian communicates with Antigravity ACP over stdio."},
+		{Flag: "--worker", TakesValue: false, Reason: "Reserved for Antigravity ACP internal worker processes."},
+		{Flag: "--login", TakesValue: false, Reason: "Conflicts with Gian ACP transport startup."},
+		{Flag: "--help", Aliases: []string{"-h"}, TakesValue: false, Reason: "Conflicts with Gian ACP transport startup."},
+		{Flag: "--dangerously-skip-permissions", TakesValue: false, Reason: "Controlled by Gian Antigravity permission options."},
+		{Flag: "--cli_dir_name", Aliases: []string{"--cli-dir-name"}, TakesValue: true, Placeholder: "<per lane>", Reason: "Managed by Gian permission lanes for settings and logs."},
+		{Flag: "--process-per-session", TakesValue: false, Reason: "Managed by Gian isolated worker launch."},
+		{Flag: "--gemini-dir", Aliases: []string{"--gemini_dir"}, TakesValue: true, Placeholder: "<per worker>", Reason: "Managed by Gian isolated worker configuration."},
+		{Flag: "--app-data-dir", Aliases: []string{"--app_data_dir"}, TakesValue: true, Placeholder: "<per worker>", Reason: "Managed by Gian isolated worker app data configuration."},
+		{Flag: "--include-default-customizations", TakesValue: true, Placeholder: "false", Reason: "Managed by Gian isolated worker and subscription-only launch."},
+		{Flag: "--settings", TakesValue: true, Placeholder: "<managed>", Reason: "Managed by Gian launch profiles and subscription-only mode."},
+	},
+	SuggestedArgs: []SuggestedArgSpec{
+		{Flag: "--sandbox", TakesValue: false, Description: "Run in a sandbox with terminal restrictions enabled."},
+		{Flag: "--add-dir", TakesValue: true, ValueHint: "path", Repeatable: true, Description: "Add an extra directory to the ACP workspace."},
+		{Flag: "--agent", TakesValue: true, ValueHint: "name", Description: "Select a specific Antigravity agent profile."},
+		{Flag: "--disable-telemetry", Aliases: []string{"--disable_telemetry"}, TakesValue: false, Description: "Disable Antigravity CLI telemetry."},
+		{Flag: "--log-file", Aliases: []string{"--cli_log_file"}, TakesValue: true, ValueHint: "path", Description: "Override the Antigravity ACP log file path."},
+		{Flag: "--cloud_code_endpoint", TakesValue: true, ValueHint: "url", Description: "Override the Cloud Code API endpoint URL."},
+	},
+	LockedEnv: []LockedEnvSpec{
+		{Key: "HOME", Reason: "Managed by Gian from the Agent Home and system environment."},
+		{Key: "PATH", Reason: "Managed by Gian and the system environment."},
+		{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."},
+		{Key: "AGY_CLI_DISABLE_AUTO_UPDATE", Reason: "Managed by Gian to keep runtimes reproducible."},
+		{Key: "ANTIGRAVITY_HARNESS_PATH", Reason: "Managed by Gian for legacy Antigravity runtime pairing."},
+		{Key: "GEMINI_HOME", Reason: "Managed by Gian from the Agent Home setting."},
+	},
+	SuggestedEnv: []SuggestedEnvSpec{
+		{Key: "HTTP_PROXY", SecretRecommended: false, Description: "Outbound HTTP proxy URL."},
+		{Key: "HTTPS_PROXY", SecretRecommended: false, Description: "Outbound HTTPS proxy URL."},
+		{Key: "NO_PROXY", SecretRecommended: false, Description: "Comma-separated hosts bypassing HTTP proxies."},
+	},
+}
+
 // SupportsLaunchCustomization reports whether pluginID supports per-agent launch
-// arguments and custom environment management in v0.8.2 (Claude Code and Codex).
+// arguments and custom environment management (Claude Code, Codex, and Antigravity).
 func SupportsLaunchCustomization(pluginID string) bool {
 	canon := proxy.CanonicalProviderID(pluginID)
-	return canon == "claude" || canon == "codex"
+	return canon == "claude" || canon == "codex" || canon == "io.gian.antigravity"
 }
 
 // CatalogForProvider returns the launch catalog for pluginID. Unsupported providers
@@ -171,6 +214,8 @@ func CatalogForProvider(pluginID string) ProviderLaunchCatalog {
 		return cloneCatalog(claudeCatalog)
 	case "codex":
 		return cloneCatalog(codexCatalog)
+	case "io.gian.antigravity":
+		return cloneCatalog(antigravityCatalog)
 	default:
 		name := canon
 		if name == "" {
@@ -195,6 +240,7 @@ func AllSupportedCatalogs() []ProviderLaunchCatalog {
 	return []ProviderLaunchCatalog{
 		cloneCatalog(claudeCatalog),
 		cloneCatalog(codexCatalog),
+		cloneCatalog(antigravityCatalog),
 	}
 }
 

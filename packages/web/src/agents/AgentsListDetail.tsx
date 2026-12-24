@@ -10,7 +10,6 @@ import {
   catalogDate,
   localProxiesReady,
   catalogNote,
-  catalogWantsGitHub,
   formatSize,
   proxyErrorSlug,
   shortDate,
@@ -131,13 +130,11 @@ function proxyRowState(t: (key: string) => string, row: ProxyRowModel): { node: 
   }
 }
 
-function CatalogNoteView({ ready, source, syncing, onSync, onGitHubSignIn }: {
+function CatalogNoteView({ ready, source, syncing, onSync }: {
   ready: boolean;
   source: ProxyCatalogSource | null;
   syncing: boolean;
   onSync: () => void;
-  /** Opens Profile & Account; null when the owner is signed in to GitHub. */
-  onGitHubSignIn: (() => void) | null;
 }) {
   const t = useT();
   const note = catalogNote(source);
@@ -164,14 +161,6 @@ function CatalogNoteView({ ready, source, syncing, onSync, onGitHubSignIn }: {
           {t(stale ? 'agents.proxy.catalog.stale.body' : 'agents.proxy.catalog.error.body')}
           {!stale && source?.error?.code && <> <span className="agp-mono">{source.error.code}</span></>}
         </span>
-        {onGitHubSignIn && catalogWantsGitHub(source) && (
-          <span className="agp-catn-github" data-testid="catalog-github-hint">
-            {t('agents.proxy.catalog.github.body')}{' '}
-            <button type="button" className="agp-link" data-testid="catalog-github-signin" onClick={onGitHubSignIn}>
-              {t('agents.proxy.catalog.github.link')}
-            </button>
-          </span>
-        )}
       </div>}
       <Button variant="ghost" size="sm" icon={syncing ? <Spinner /> : <RefreshCw />} disabled={syncing}
               data-testid="catalog-sync" onClick={onSync}>
@@ -189,7 +178,7 @@ function CatalogNoteView({ ready, source, syncing, onSync, onGitHubSignIn }: {
  */
 export function AgentsListDetail({
   loaded, agents, proxies, source, catalogLoadError, syncing, selection, effectiveSelection, onSelect,
-  detail, onAddAgent, onGettingStarted, onSync, onGitHubSignIn = null, headerActions,
+  detail, onAddAgent, onGettingStarted, onSync, headerActions,
 }: {
   loaded: boolean;
   agents: AgentRowModel[];
@@ -206,8 +195,6 @@ export function AgentsListDetail({
   onAddAgent: () => void;
   onGettingStarted: () => void;
   onSync: () => void;
-  /** Opens Profile & Account from the catalog note's GitHub hint (null: no hint). */
-  onGitHubSignIn?: (() => void) | null;
   /** Title-row actions when the page is rendered outside the Settings shell. */
   headerActions: ReactNode;
 }) {
@@ -294,7 +281,7 @@ export function AgentsListDetail({
 
             <div className="agp-group-label" id="agp-group-proxies">{t('agents.group.integrations')}</div>
             <CatalogNoteView ready={localProxiesReady(agents.map(row => row.agent), proxies.map(row => row.item))}
-                             source={source} syncing={syncing} onSync={onSync} onGitHubSignIn={onGitHubSignIn} />
+                             source={source} syncing={syncing} onSync={onSync} />
             {catalogLoadError && (
               <div className="agp-catn tone-danger" role="alert" data-testid="catalog-load-error">
                 <AlertTriangle aria-hidden className="agp-catn-ic" />

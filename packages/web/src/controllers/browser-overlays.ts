@@ -6,6 +6,9 @@ const selector = [
   '.avatar-pop', '.popover', '.ctx-menu', '.pal-overlay', '.ui-scrim',
   '.confirm-overlay', '.ws-dialog-backdrop', '.cv-modal-back', '.c8-backdrop',
   '.psd-backdrop', '.changes-menu-backdrop', '.h-menu-backdrop', '.schedule-confirm-overlay',
+  // Browser panel layers drawn inside its own stage (menus, the failed-load
+  // state): they always cover the page, whatever their measured box.
+  '[data-browser-overlay]',
 ].join(',');
 
 export function observeBrowserOverlays(viewport: HTMLElement, sync: () => void) {
@@ -42,14 +45,14 @@ export function observeBrowserOverlays(viewport: HTMLElement, sync: () => void) 
     if (changed) sync();
   });
   observer.observe(document.body, {
-    childList: true, subtree: true, attributes: true, attributeFilter: ['role', 'class', 'open'],
+    childList: true, subtree: true, attributes: true, attributeFilter: ['role', 'class', 'open', 'data-browser-overlay'],
   });
   return {
     disconnect: () => observer.disconnect(),
     intersects(rect: DOMRect): boolean {
       for (const element of candidates) {
         if (element.closest('[hidden], [aria-hidden="true"]')) continue;
-        if (element.classList.contains('browser-menu')) {
+        if (element.classList.contains('browser-menu') || element.hasAttribute('data-browser-overlay')) {
           if (element.parentElement === viewport.parentElement) return true;
           continue;
         }

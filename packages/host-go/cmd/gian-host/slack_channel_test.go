@@ -222,6 +222,9 @@ func TestSlackChannelSocketToLocalIM(t *testing.T) {
 	if err != nil || len(main) != 3 || main[0].Body != "first" || main[1].Body != "latest" || main[2].Sender.ID != "slack_U_REMOTE" || main[2].Body != "@Helper ONE @Helper TWO" || len(wakes) != 0 {
 		t.Fatalf("timeline: %+v %v", main, err)
 	}
+	if !main[0].CreatedAt.Equal(time.Unix(100, 1_000_000).UTC()) || !main[1].CreatedAt.Equal(time.Unix(100, 2_000_000).UTC()) {
+		t.Fatalf("backfill created_at must preserve original Slack ts: main[0]=%s main[1]=%s", main[0].CreatedAt, main[1].CreatedAt)
+	}
 	mux := http.NewServeMux()
 	rt.RegisterRoutesWithOptions(mux, im.HTTPOptions{BindHost: "127.0.0.1", ExpectedOrigin: "http://127.0.0.1:8990"})
 	rec := httptest.NewRecorder()

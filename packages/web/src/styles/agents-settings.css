@@ -82,8 +82,6 @@
 .agp-catn.tone-danger { background: var(--danger-soft); }
 .agp-catn.tone-danger .agp-catn-ic { color: var(--danger); }
 .agp-catn .ui-btn { flex: none; }
-/* WS-7: the GitHub sign-in hint under a rate-limited or offline sync. */
-.agp-catn-github { margin-top: 4px; color: var(--text-2); }
 
 /* ---------- Status words, spinners, progress ---------- */
 .agp-st {

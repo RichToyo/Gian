@@ -8,6 +8,9 @@ import type {
 
 export const DEFAULT_UPDATE_STARTUP_DELAY_MS = 15_000;
 export const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+export const DEFAULT_UPDATE_MAX_ATTEMPTS = 3;
+export const DEFAULT_UPDATE_RETRY_BASE_DELAY_MS = 1_000;
+const MAX_UPDATE_RETRY_DELAY_MS = 30_000;
 
 export type AppUpdateStatus =
   | 'disabled'
@@ -101,6 +104,8 @@ export interface AppUpdateControllerOptions {
   disabled?: boolean;
   startupDelayMs?: number;
   checkIntervalMs?: number;
+  maxCheckAttempts?: number;
+  retryBaseDelayMs?: number;
   scheduler?: AppUpdaterScheduler;
   logger?: AppUpdateLogger;
   /** Release non-closable windows before the native updater closes all windows. */
@@ -212,11 +217,122 @@ export function shouldEnableAppUpdates(runtime: AppUpdateRuntime): boolean {
     && runtime.disabled !== true;
 }
 
+const NON_RETRYABLE_INTEGRITY_PATTERNS: readonly RegExp[] = [
+  /\bsha(?:256|512)\b/iu,
+  /\bchecksum\b/iu,
+  /\bhash\s*mismatch\b/iu,
+  /\bdigest\b/iu,
+  /\bintegrity\b/iu,
+  /\bsignature\b/iu,
+  /\bcode\s*sign\b|\bcodesign\b/iu,
+  /\b(?:not\s+signed|unsigned|untrusted)\b/iu,
+  /\bcertificate\b|\bcert_/iu,
+  /\bself[- ]signed\b/iu,
+  /\bunable[_\s]+to[_\s]+verify\b/iu,
+  /\bverification\s+failed\b/iu,
+  /\berr_tls_cert/iu,
+  /\berr_updater_(?:signature|checksum|invalid_release_feed)/iu,
+];
+
+const TRANSIENT_NETWORK_ERROR_CODES = new Set<string>([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNREFUSED',
+  'EPROTO',
+  'ERR_SOCKET_CLOSED',
+  'ERR_CONNECTION_RESET',
+  'ERR_CONNECTION_CLOSED',
+  'ERR_CONNECTION_ABORTED',
+  'ERR_CONNECTION_TIMED_OUT',
+  'ERR_TIMED_OUT',
+  'ERR_NETWORK_CHANGED',
+  'ERR_INTERNET_DISCONNECTED',
+  'ERR_HTTP2_PROTOCOL_ERROR',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_SSL_BAD_RECORD_MAC_ALERT',
+  'ERR_SSL_WRONG_VERSION_NUMBER',
+]);
+
+const TRANSIENT_NETWORK_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /\bcurl:?\s*\(35\)/iu,
+  /\b(?:econnreset|econnaborted|etimedout|esockettimedout|epipe|eai_again|enetunreach|ehostunreach|econnrefused)\b/iu,
+  /\bsocket hang up\b/iu,
+  /\bconnection reset by peer\b/iu,
+  /\bbroken pipe\b/iu,
+  /\bnetwork socket disconnected\b/iu,
+  /\b(?:ssl_connect|ssl_error_syscall|ssl_error_eof)\b/iu,
+  /\b(?:unexpected eof|eof occurred in violation of protocol)\b/iu,
+  /\btls (?:handshake|connection|reset|disconnect)/iu,
+  /\bpremature close\b/iu,
+  /\berr_(?:connection_reset|connection_closed|connection_aborted|connection_timed_out|timed_out|network_changed|internet_disconnected|http2_protocol_error|socket_closed|ssl_)/iu,
+];
+
+function collectErrorSignals(error: unknown): { codes: string[]; messages: string[] } {
+  const codes: string[] = [];
+  const messages: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current != null && !seen.has(current); depth += 1) {
+    seen.add(current);
+    if (typeof current === 'string') {
+      messages.push(current);
+      break;
+    }
+    if (typeof current !== 'object') break;
+    const record = current as {
+      code?: unknown;
+      errno?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (typeof record.code === 'string' && record.code.trim()) {
+      codes.push(record.code.trim().toUpperCase());
+    }
+    if (typeof record.errno === 'string' && record.errno.trim()) {
+      codes.push(record.errno.trim().toUpperCase());
+    }
+    if (typeof record.message === 'string' && record.message.trim()) {
+      messages.push(record.message);
+    }
+    current = record.cause;
+  }
+  return { codes, messages };
+}
+
+/**
+ * Classifies whether an updater error is a transient transport/TLS disconnect
+ * safe to retry with bounded backoff. Integrity, signature, checksum, and
+ * certificate-verification errors always fail closed (never retried).
+ */
+export function isTransientUpdateNetworkError(error: unknown): boolean {
+  const { codes, messages } = collectErrorSignals(error);
+  const combined = [...codes, ...messages].join(' ');
+  if (!combined) return false;
+  for (const pattern of NON_RETRYABLE_INTEGRITY_PATTERNS) {
+    if (pattern.test(combined)) return false;
+  }
+  for (const code of codes) {
+    if (TRANSIENT_NETWORK_ERROR_CODES.has(code)) return true;
+  }
+  for (const pattern of TRANSIENT_NETWORK_MESSAGE_PATTERNS) {
+    if (pattern.test(combined)) return true;
+  }
+  return false;
+}
+
 export class AppUpdateController {
   private readonly updater: ElectronUpdaterAdapter;
   private readonly enabled: boolean;
   private readonly startupDelayMs: number;
   private readonly checkIntervalMs: number;
+  private readonly maxCheckAttempts: number;
+  private readonly retryBaseDelayMs: number;
   private readonly scheduler: AppUpdaterScheduler;
   private readonly logger: AppUpdateLogger;
   private readonly beforeInstall: () => void;
@@ -225,6 +341,9 @@ export class AppUpdateController {
   private started = false;
   private startupTimer: unknown = null;
   private intervalTimer: unknown = null;
+  private downloadRetryTimer: unknown = null;
+  private downloadRetryAttempt = 0;
+  private activeAttemptCapture: ((error: unknown) => void) | null = null;
   private activeCheck: Promise<AppUpdateState> | null = null;
   private activeTrigger: AppUpdateTrigger | null = null;
   private activeInstall: Promise<boolean> | null = null;
@@ -237,6 +356,10 @@ export class AppUpdateController {
       ?? DEFAULT_UPDATE_STARTUP_DELAY_MS;
     this.checkIntervalMs = options.checkIntervalMs
       ?? DEFAULT_UPDATE_CHECK_INTERVAL_MS;
+    this.maxCheckAttempts = options.maxCheckAttempts
+      ?? DEFAULT_UPDATE_MAX_ATTEMPTS;
+    this.retryBaseDelayMs = options.retryBaseDelayMs
+      ?? DEFAULT_UPDATE_RETRY_BASE_DELAY_MS;
     this.scheduler = options.scheduler ?? defaultScheduler;
     this.logger = options.logger ?? noOpLogger;
     this.beforeInstall = options.beforeInstall ?? (() => undefined);
@@ -246,6 +369,12 @@ export class AppUpdateController {
     }
     if (!Number.isFinite(this.checkIntervalMs) || this.checkIntervalMs <= 0) {
       throw new RangeError('checkIntervalMs must be a finite positive number');
+    }
+    if (!Number.isInteger(this.maxCheckAttempts) || this.maxCheckAttempts < 1) {
+      throw new RangeError('maxCheckAttempts must be a positive integer');
+    }
+    if (!Number.isFinite(this.retryBaseDelayMs) || this.retryBaseDelayMs < 0) {
+      throw new RangeError('retryBaseDelayMs must be a finite non-negative number');
     }
 
     this.state = immutableState({
@@ -315,6 +444,10 @@ export class AppUpdateController {
       this.scheduler.clearInterval(this.intervalTimer);
       this.intervalTimer = null;
     }
+    if (this.downloadRetryTimer !== null) {
+      this.scheduler.clearTimeout(this.downloadRetryTimer);
+      this.downloadRetryTimer = null;
+    }
   }
 
   /**
@@ -381,6 +514,7 @@ export class AppUpdateController {
     });
     this.updater.on('update-not-available', info => {
       if (this.state.status === 'downloaded') return;
+      this.downloadRetryAttempt = 0;
       this.transition({
         status: 'up-to-date',
         trigger: this.eventTrigger(),
@@ -400,6 +534,7 @@ export class AppUpdateController {
       });
     });
     this.updater.on('update-downloaded', event => {
+      this.downloadRetryAttempt = 0;
       this.transition({
         status: 'downloaded',
         trigger: this.eventTrigger(),
@@ -409,11 +544,49 @@ export class AppUpdateController {
       });
     });
     this.updater.on('error', error => {
+      if (this.activeAttemptCapture) {
+        this.activeAttemptCapture(error);
+        return;
+      }
+      if (
+        this.activeInstall === null
+        && this.activeCheck === null
+        && this.state.status === 'downloading'
+        && this.downloadRetryAttempt + 1 < this.maxCheckAttempts
+        && isTransientUpdateNetworkError(error)
+      ) {
+        this.downloadRetryAttempt += 1;
+        const delayMs = this.retryDelayMs(this.downloadRetryAttempt);
+        const retryTrigger = this.eventTrigger();
+        this.logger.warn(
+          `[desktop-updater] transient network error during download (attempt ${this.downloadRetryAttempt}/${this.maxCheckAttempts}), retrying in ${delayMs}ms: ${sanitizeUpdateError(error)}`,
+        );
+        if (this.downloadRetryTimer !== null) {
+          this.scheduler.clearTimeout(this.downloadRetryTimer);
+        }
+        this.downloadRetryTimer = this.scheduler.setTimeout(() => {
+          this.downloadRetryTimer = null;
+          if (!this.enabled || this.state.status === 'downloaded') return;
+          void this.beginCheck(retryTrigger, this.downloadRetryAttempt + 1);
+        }, delayMs);
+        return;
+      }
+      this.downloadRetryAttempt = 0;
       this.markError(error);
     });
   }
 
-  private beginCheck(trigger: AppUpdateTrigger): Promise<AppUpdateState> {
+  private beginCheck(
+    trigger: AppUpdateTrigger,
+    initialAttempt = 1,
+  ): Promise<AppUpdateState> {
+    if (initialAttempt === 1) {
+      this.downloadRetryAttempt = 0;
+      if (this.downloadRetryTimer !== null) {
+        this.scheduler.clearTimeout(this.downloadRetryTimer);
+        this.downloadRetryTimer = null;
+      }
+    }
     this.activeTrigger = trigger;
     let resolveOperation: ((state: AppUpdateState) => void) | undefined;
     const operation = new Promise<AppUpdateState>(resolve => {
@@ -423,7 +596,7 @@ export class AppUpdateController {
     // state. A state subscriber may itself request a check and must join this
     // operation rather than start a re-entrant feed request.
     this.activeCheck = operation;
-    void this.performCheck(trigger).then(state => resolveOperation?.(state));
+    void this.performCheck(trigger, initialAttempt).then(state => resolveOperation?.(state));
     void operation.finally(() => {
       if (this.activeCheck !== operation) return;
       this.activeCheck = null;
@@ -437,7 +610,10 @@ export class AppUpdateController {
     return operation;
   }
 
-  private async performCheck(trigger: AppUpdateTrigger): Promise<AppUpdateState> {
+  private async performCheck(
+    trigger: AppUpdateTrigger,
+    initialAttempt = 1,
+  ): Promise<AppUpdateState> {
     this.transition({
       status: 'checking',
       trigger,
@@ -446,15 +622,67 @@ export class AppUpdateController {
       error: null,
     });
 
-    try {
-      const result = await this.updater.checkForUpdates();
-      this.applyCheckResult(result);
-    } catch (error) {
-      // electron-updater normally emits "error" and rejects. The catch also
-      // covers adapters that only reject, without exposing the raw exception.
-      if (this.state.status !== 'error') this.markError(error);
+    for (let attempt = initialAttempt; attempt <= this.maxCheckAttempts; attempt += 1) {
+      let attemptError: unknown = null;
+      let hasAttemptError = false;
+      this.activeAttemptCapture = (error: unknown) => {
+        hasAttemptError = true;
+        attemptError = error;
+      };
+      try {
+        const result = await this.updater.checkForUpdates();
+        this.activeAttemptCapture = null;
+        if (!hasAttemptError) {
+          this.applyCheckResult(result);
+          return this.state;
+        }
+      } catch (error) {
+        this.activeAttemptCapture = null;
+        if (!hasAttemptError) {
+          hasAttemptError = true;
+          attemptError = error;
+        }
+      }
+
+      if (
+        attempt < this.maxCheckAttempts
+        && isTransientUpdateNetworkError(attemptError)
+      ) {
+        const delayMs = this.retryDelayMs(attempt);
+        this.logger.warn(
+          `[desktop-updater] transient network error (attempt ${attempt}/${this.maxCheckAttempts}), retrying in ${delayMs}ms: ${sanitizeUpdateError(attemptError)}`,
+        );
+        await this.delay(delayMs);
+        if (this.state.status !== 'checking') {
+          this.transition({
+            status: 'checking',
+            trigger,
+            update: null,
+            progress: null,
+            error: null,
+          });
+        }
+        continue;
+      }
+
+      this.downloadRetryAttempt = 0;
+      this.markError(attemptError);
+      return this.state;
     }
+
     return this.state;
+  }
+
+  private retryDelayMs(failedAttempt: number): number {
+    if (this.retryBaseDelayMs === 0) return 0;
+    const exponent = Math.max(0, failedAttempt - 1);
+    return Math.min(MAX_UPDATE_RETRY_DELAY_MS, this.retryBaseDelayMs * (2 ** exponent));
+  }
+
+  private delay(delayMs: number): Promise<void> {
+    return new Promise<void>(resolve => {
+      this.scheduler.setTimeout(resolve, delayMs);
+    });
   }
 
   private applyCheckResult(result: ElectronUpdateCheckResult | null): void {

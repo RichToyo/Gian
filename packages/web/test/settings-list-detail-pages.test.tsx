@@ -1,15 +1,13 @@
 /**
  * v0.8.2 WS-3c: Automations and Connectors on the Settings shell's
- * List-detail variant (shared title row, header buttons on it), and the
- * Company IM re-skin ("Who can see what" as a disclosure, danger zone last).
+ * List-detail variant (shared title row, header buttons on it). The Company
+ * IM re-skin tests left with the page in v0.8.4.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { SystemConfig } from '@gian/shared';
 import { ListDetailHeaderActions } from '../src/automations8/settings-frame.js';
-import { CompanyImProvider, createMockCompanyImApi, type MockCompanyImOptions } from '../src/company-im/index.js';
-import { CompanyImSettingsPage } from '../src/company-im/settings/CompanyImSettingsPage.js';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
@@ -68,36 +66,5 @@ describe('Settings › Automations and Connectors on the List-detail variant (WS
   it('keeps the buttons inline when a page is rendered outside the Settings shell', () => {
     render(inApp(<PageWithActions name="automations" />));
     expect(within(screen.getByTestId('automations-inline')).getByRole('button', { name: 'New automations' })).toBeInTheDocument();
-  });
-});
-
-function mountCompanyIm(options: MockCompanyImOptions) {
-  render(<CompanyImProvider api={createMockCompanyImApi(options)}><CompanyImSettingsPage defaultDeviceLabel="Studio MacBook Pro" /></CompanyImProvider>);
-}
-
-describe('Settings › Company IM re-skin (WS-3c, audit S-15)', () => {
-  it('folds "Who can see what" into a closed disclosure while not enrolled', async () => {
-    mountCompanyIm({ scenario: 'unenrolled' });
-    await screen.findByTestId('coim-setup');
-    const disclosure = screen.getByTestId('coim-visibility');
-    expect(disclosure.tagName).toBe('DETAILS');
-    expect(disclosure).not.toHaveAttribute('open');
-    expect(within(disclosure).getByText('Who can see what')).toBeInTheDocument();
-  });
-
-  it('opens the disclosure under the enroll form, which says to read it', async () => {
-    mountCompanyIm({ scenario: 'unenrolled' });
-    (await screen.findByTestId('coim-setup')).click();
-    await waitFor(() => expect(screen.getByTestId('coim-visibility')).toHaveAttribute('open'));
-  });
-
-  it('puts the Leave danger zone last, after the disclosure, when enrolled', async () => {
-    mountCompanyIm({});
-    const danger = await screen.findByTestId('coim-danger-zone');
-    const sections = [...screen.getByTestId('coim-page').querySelectorAll(':scope > .ui-section')];
-    expect(sections.at(-1)).toBe(danger);
-    expect(screen.getByTestId('coim-visibility').compareDocumentPosition(danger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(danger).getByTestId('coim-disconnect')).toBeInTheDocument();
-    expect(within(danger).getByTestId('coim-remove')).toBeInTheDocument();
   });
 });

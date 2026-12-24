@@ -130,8 +130,12 @@ func TestLiveCUADriverReadOnly(t *testing.T) {
 	f := setupComputer(t, path)
 	f.deny(t, f.token, "disabled")
 	f.enable(t)
-	f.deny(t, f.channel, "channel")
-	f.deny(t, f.worker, "worker")
+	if !strings.Contains(f.rpc(t, f.channel, ""), "cua_get_screen_size") {
+		t.Fatal("channel session should discover cua_* when Computer Use is enabled")
+	}
+	if !strings.Contains(f.rpc(t, f.worker, ""), "cua_get_screen_size") {
+		t.Fatal("worker session should discover cua_* when Computer Use is enabled")
+	}
 	var list struct {
 		Result struct{ Tools []struct{ Name string } }
 	}
@@ -193,9 +197,16 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
 		f := setupComputer(t, path)
 		f.deny(t, f.token, "disabled")
 		f.enable(t)
-		f.deny(t, f.channel, "channel")
-		f.deny(t, f.worker, "worker")
 		f.deny(t, f.narrow, "narrow grants")
+		for label, tok := range map[string]string{"channel": f.channel, "worker": f.worker} {
+			if !strings.Contains(f.rpc(t, tok, ""), "cua_get_screen_size") {
+				t.Fatalf("%s: expected cua_get_screen_size discovery", label)
+			}
+			reply := f.rpc(t, tok, "cua_get_screen_size")
+			if !strings.Contains(reply, `"text":"get_screen_size"`) {
+				t.Fatalf("%s: expected cua_get_screen_size call to succeed, got %s", label, reply)
+			}
+		}
 		if !strings.Contains(f.rpc(t, f.provisional, ""), "cua_get_screen_size") || !strings.Contains(f.rpc(t, f.provisional, "cua_get_screen_size"), `"error":`) {
 			t.Fatal("provisional discovery must not allow execution")
 		}

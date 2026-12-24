@@ -126,6 +126,153 @@ func TestValidateLaunchConfig_ClaudeAndCodex(t *testing.T) {
 	}
 }
 
+func TestAntigravityLaunchCatalogAndValidation(t *testing.T) {
+	for _, id := range []string{"io.gian.antigravity", "antigravity", "agy"} {
+		if !SupportsLaunchCustomization(id) {
+			t.Fatalf("expected SupportsLaunchCustomization(%q)=true", id)
+		}
+		cat := CatalogForProvider(id)
+		if !cat.Supported || cat.PluginID != "io.gian.antigravity" {
+			t.Fatalf("CatalogForProvider(%q) = %+v, want Supported=true PluginID=io.gian.antigravity", id, cat)
+		}
+	}
+
+	foundInAll := false
+	for _, c := range AllSupportedCatalogs() {
+		if c.PluginID == "io.gian.antigravity" && c.Supported {
+			foundInAll = true
+			break
+		}
+	}
+	if !foundInAll {
+		t.Fatalf("expected io.gian.antigravity in AllSupportedCatalogs()")
+	}
+
+	// Valid Antigravity custom args & env
+	okRes := ValidateLaunchConfig("io.gian.antigravity",
+		[]string{"--sandbox", "--add-dir", "/tmp/extra workspace", "--disable-telemetry", "--agent", "worker-1"},
+		map[string]string{"HTTP_PROXY": "http://proxy.example.test:8080"},
+		[]string{"CUSTOM_TOKEN"},
+	)
+	if !okRes.Valid || len(okRes.Errors) != 0 {
+		t.Fatalf("expected valid antigravity config, got %+v", okRes)
+	}
+
+	// Locked args, missing value, unsafe NUL/empty/unclosed quote, and locked env are rejected
+	badRes := ValidateLaunchConfig("io.gian.antigravity",
+		[]string{
+			"acp",
+			"--dangerously-skip-permissions",
+			"--cli_dir_name", "lane-1",
+			"--gemini-dir=/tmp/g",
+			"--app-data-dir", "/tmp/a",
+			"--process-per-session",
+			"--include-default-customizations=true",
+			"--settings", "{}",
+			"--add-dir",
+		},
+		map[string]string{
+			"HOME":                        "/tmp/h",
+			"GIAN_HOST_BINDING_KEY":       "x",
+			"AGY_CLI_DISABLE_AUTO_UPDATE": "false",
+			"ANTIGRAVITY_HARNESS_PATH":    "/tmp/harness",
+			"GEMINI_HOME":                 "/tmp/gem",
+		},
+		nil,
+	)
+	if badRes.Valid {
+		t.Fatalf("expected invalid antigravity config")
+	}
+	codes := map[string]int{}
+	for _, e := range badRes.Errors {
+		codes[e.Code]++
+	}
+	if codes["LOCKED_ARG"] != 8 {
+		t.Fatalf("expected 8 LOCKED_ARG errors, got %d (%+v)", codes["LOCKED_ARG"], badRes.Errors)
+	}
+	if codes["MISSING_ARG_VALUE"] != 1 {
+		t.Fatalf("expected 1 MISSING_ARG_VALUE error, got %d (%+v)", codes["MISSING_ARG_VALUE"], badRes.Errors)
+	}
+	if codes["LOCKED_ENV"] != 5 {
+		t.Fatalf("expected 5 LOCKED_ENV errors, got %d (%+v)", codes["LOCKED_ENV"], badRes.Errors)
+	}
+
+	unsafeRes := ValidateLaunchConfig("antigravity",
+		[]string{"--flag\x00bad", "   ", `--note "unclosed`},
+		nil,
+		nil,
+	)
+	if unsafeRes.Valid || len(unsafeRes.Errors) != 3 {
+		t.Fatalf("expected 3 errors for unsafe antigravity args, got %+v", unsafeRes)
+	}
+
+	// BuildLaunchSpec + BuildProxySpawnOverrides parity for antigravity
+	launch := PersistedLaunchConfig{
+		SchemaVersion: 1,
+		CustomArgs:    []string{"--sandbox", "--add-dir", "/tmp/my repo; $(echo nope)"},
+		CustomEnv:     map[string]string{"HTTP_PROXY": "http://proxy.example.test:8080"},
+		SecretEnvKeys: []string{"CUSTOM_TOKEN"},
+	}
+	preview := BuildLaunchSpec(LaunchBuildInput{
+		PluginID:      "antigravity",
+		BinaryPath:    "/usr/local/bin/agy",
+		Launch:        launch,
+		RedactSecrets: true,
+	})
+	if !preview.Supported || !preview.Valid {
+		t.Fatalf("expected supported+valid antigravity preview, got %+v", preview)
+	}
+	wantArgv := []string{"/usr/local/bin/agy", "acp", "--sandbox", "--add-dir", "/tmp/my repo; $(echo nope)"}
+	if !slices.Equal(preview.Argv, wantArgv) {
+		t.Fatalf("antigravity preview argv=%v want=%v", preview.Argv, wantArgv)
+	}
+	defaultBinPreview := BuildLaunchSpec(LaunchBuildInput{
+		PluginID:      "io.gian.antigravity",
+		Launch:        PersistedLaunchConfig{CustomArgs: []string{"--sandbox"}},
+		RedactSecrets: true,
+	})
+	if defaultBinPreview.Command != "agy" || !slices.Equal(defaultBinPreview.Argv, []string{"agy", "acp", "--sandbox"}) {
+		t.Fatalf("unexpected default binary preview: %+v", defaultBinPreview)
+	}
+
+	overrides, spawnSpec, err := BuildProxySpawnOverrides(LaunchBuildInput{
+		PluginID:     "io.gian.antigravity",
+		BinaryPath:   "/usr/local/bin/agy",
+		Launch:       launch,
+		SecretValues: map[string]string{"CUSTOM_TOKEN": "tok-secret-value"},
+	})
+	if err != nil {
+		t.Fatalf("BuildProxySpawnOverrides(antigravity): %v", err)
+	}
+	if !slices.Equal(preview.Argv, spawnSpec.Argv) {
+		t.Fatalf("preview argv %v != spawn argv %v", preview.Argv, spawnSpec.Argv)
+	}
+	var decoded []string
+	if err := json.Unmarshal([]byte(overrides[EnvVarCustomArgs]), &decoded); err != nil {
+		t.Fatalf("decode %s: %v", EnvVarCustomArgs, err)
+	}
+	if !slices.Equal(decoded, launch.CustomArgs) {
+		t.Fatalf("spawn custom args=%v want=%v", decoded, launch.CustomArgs)
+	}
+	if overrides["CUSTOM_TOKEN"] != "tok-secret-value" {
+		t.Fatalf("expected secret env resolved in overrides")
+	}
+
+	// Probe verified agy binary
+	tmp := t.TempDir()
+	fakeAgy := filepath.Join(tmp, "agy")
+	_ = os.WriteFile(fakeAgy, []byte("#!/bin/sh\necho '1.6.1'\n"), 0o700)
+	probe := ProbeAgentLaunch(context.Background(), ProbeInput{
+		PluginID:    "io.gian.antigravity",
+		RuntimeKind: "custom",
+		BinaryPath:  fakeAgy,
+		Launch:      PersistedLaunchConfig{CustomArgs: []string{"--sandbox"}},
+	})
+	if !probe.OK || probe.Binary.Code != "OK" || probe.Binary.Version != "1.6.1" || probe.Binary.Verification != "verified" {
+		t.Fatalf("expected verified OK agy probe, got %+v", probe)
+	}
+}
+
 func TestEncryptedFileSecretStore_RoundTripAndNoPlaintextOnDisk(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

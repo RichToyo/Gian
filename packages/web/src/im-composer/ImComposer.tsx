@@ -155,6 +155,9 @@ export function ImComposer({
   rich = false, capture, onMention, mentionBots = [], hideMentionButton = false, tools, failure, mode = 'compose', onEditLast, onCancel,
 }: ImComposerProps) {
   const editing = rich && mode === 'edit';
+  // v0.8.4: the picks are shown in the words (highlighted @Name), not as chips.
+  const mentionNames = useMemo(() => mentionBots.filter(bot => composer.mentions.includes(bot.id)).map(bot => bot.name),
+    [mentionBots, composer.mentions]);
   // The v0.8.2 IM card (im-composer.css `.imc-v2`) for the rich box.
   const className = rich ? `imc-v2 ${extraClass}` : extraClass;
   const failed = composer.failed ? failure?.(composer) ?? null : null;
@@ -417,7 +420,7 @@ export function ImComposer({
       )}
       {rich ? (
         <RichTextBox ref={box} value={composer.text} onChange={text => composer.edit({ text })} onSubmit={() => { void submit(); }}
-                     mentionBots={mentionBots} onPick={composer.mention}
+                     mentionBots={mentionBots} onPick={composer.mention} mentionNames={mentionNames}
                      onPaste={takePaste} placeholder={placeholder} disabled={disabled} testId={testId}
                      submitOn={editing ? 'mod-enter' : 'enter'} onEscape={onEscape} onSelectionChange={setSelected}
                      {...(onEditLast && !editing ? { onArrowUpEmpty: onEditLast } : {})} />

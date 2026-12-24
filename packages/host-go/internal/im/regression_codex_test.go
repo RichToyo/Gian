@@ -585,6 +585,7 @@ func TestRegressionP1_6_VaultSealedKeySymlinkRejectionAndGoStringRedaction(t *te
 
 // P1-7: Clearing-marker failure prevents key wipe; key-delete failure retains marker & retries on restart.
 func TestRegressionP1_7_ClearingMarkerAndKeyDeleteErrorRecovery(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	srv := newMockGianIMServer(t, "ENR-P1-7")
 	db := openTestSQLite(t)
@@ -712,6 +713,7 @@ func TestRegressionP1_8_StrictSendAckVerification(t *testing.T) {
 
 // P1-9: Zero transmissions after explicit Disconnect, and automatic reconnect after normal Close() -> restart.
 func TestRegressionP1_9_DisconnectBlocksTransmissionAndRestartReconnects(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	srv := newMockGianIMServer(t, "ENR-P1-9")
 

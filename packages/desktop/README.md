@@ -10,11 +10,11 @@ random per-launch credential injected by Electron and validates the Electron
 origin for WebSockets. Direct browser access is not a supported production
 surface.
 
-First-run initialization uses GitHub OAuth Device Flow. Register a GitHub
-OAuth App, enable Device Flow, and provide its public Client ID through
-`GIAN_GITHUB_CLIENT_ID`. Gian requests no OAuth scopes and stores the returned
-token encrypted with Electron/macOS secure storage. No client secret or Gian
-login server is required.
+Gian has no account sign-in: "Sign in with GitHub" was removed in v0.8.4,
+and the renderer has no GitHub bridge. GitHub is still used without an
+account for Release metadata, proxy downloads and update checks. The
+packaging scripts still read `GIAN_GITHUB_CLIENT_ID`; no build step needs a
+signed-in GitHub account.
 
 Agent proxies are not baked into the App. Settings downloads the matching
 versioned proxy asset from the Gian GitHub Release, verifies its SHA-256 digest,

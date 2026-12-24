@@ -54,9 +54,43 @@ func TestBotProviderContextAndSteer(t *testing.T) {
 	for _, want := range []string{
 		"Always reply in a thread", "top_level: true", "also_send: true",
 		"at most once per turn", "2-4 short sequential im.messages.send", "im.messages.search", "Delegate coding", "stay silent or react",
+		"Quick-ack rule: after pa.delegate succeeds",
+		"in the same turn",
+		"instead of running extra serial rounds before replying",
+		"gian_pa_call canonical params",
+		"im.messages.send (write)",
+		"pa.delegate (write)",
+		"pa.work (write)",
 	} {
 		if !strings.Contains(items[0].Text, want) {
-			t.Errorf("bot context missing proactive threading guidance %q", want)
+			t.Errorf("bot context missing guidance %q", want)
+		}
+	}
+}
+
+func TestPAQuickAckRulePresentInBotCharter(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, sqlite.Options{Path: t.TempDir() + "/quickack.db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sess, err := db.Sessions().Create(ctx, storage.Session{ID: "bot-quick-ack", Executor: "claude", Status: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_bots(id,name,session_id,instructions) VALUES ('qa-bot','Lead',?,'Respond fast')`, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{db: db}
+	charter := m.botCharter(ctx, sess.ID)
+	for _, want := range []string{
+		"Quick-ack rule: after pa.delegate succeeds",
+		"send your brief owner acknowledgment in the same turn",
+		"instead of running extra serial rounds before replying",
+	} {
+		if !strings.Contains(charter, want) {
+			t.Fatalf("botCharter missing quick-ack rule fragment %q:\n%s", want, charter)
 		}
 	}
 }

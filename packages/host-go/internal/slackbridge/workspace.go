@@ -40,11 +40,14 @@ type slackUser struct {
 	IsBot    bool   `json:"is_bot"`
 	Deleted  bool   `json:"deleted"`
 	Profile  struct {
-		BotID   string `json:"bot_id"`
-		Display string `json:"display_name"`
-		Real    string `json:"real_name"`
-		Image   string `json:"image_192"`
-		Small   string `json:"image_72"`
+		BotID         string `json:"bot_id"`
+		Display       string `json:"display_name"`
+		Real          string `json:"real_name"`
+		Image192      string `json:"image_192"`
+		Image512      string `json:"image_512"`
+		Image72       string `json:"image_72"`
+		Image48       string `json:"image_48"`
+		ImageOriginal string `json:"image_original"`
 	} `json:"profile"`
 }
 
@@ -55,6 +58,16 @@ type pageMetadata struct {
 func firstText(values ...string) string {
 	for _, v := range values {
 		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func slackProfileAvatarURL(values ...string) string {
+	for _, v := range values {
+		s := strings.TrimSpace(v)
+		if s != "" && len(s) <= 2048 && isPublicHTTPSURL(s) {
 			return s
 		}
 	}
@@ -137,7 +150,7 @@ func (m *Manager) refreshDirectory(ctx context.Context, client *SlackClient) err
 			}
 			p.Handle = u.Name
 			p.DisplayName = firstText(u.Profile.Display, u.Profile.Real, u.RealName, u.Name, "Slack member")
-			p.AvatarURL = firstText(u.Profile.Image, u.Profile.Small)
+			p.AvatarURL = slackProfileAvatarURL(u.Profile.Image192, u.Profile.Image512, u.Profile.Image72, u.Profile.Image48, u.Profile.ImageOriginal)
 			people[u.ID] = p
 			if p.botID != "" {
 				people[p.botID] = p
@@ -152,7 +165,47 @@ func (m *Manager) refreshDirectory(ctx context.Context, client *SlackClient) err
 	m.workspace.directory = people
 	m.workspace.expires = time.Now().Add(10 * time.Minute)
 	m.workspace.Unlock()
+	if m.host != nil {
+		members, _ := m.mentionDirectory()
+		m.host.SetSlackDirectory(members)
+		m.syncLocalBotAvatars(ctx)
+	}
 	return nil
+}
+
+// syncLocalBotAvatars performs one-way Slack -> Gian avatar propagation for local
+// Gian bots bound to a Slack app. The host adapter enforces the no-overwrite rule
+// so any avatar the user set in Gian is never replaced.
+func (m *Manager) syncLocalBotAvatars(ctx context.Context) {
+	if m.host == nil {
+		return
+	}
+	apps := m.botAppConfigs()
+	if len(apps) == 0 {
+		return
+	}
+	m.workspace.RLock()
+	updates := make(map[string]string, len(apps))
+	for _, app := range apps {
+		if app.BotID == "" {
+			continue
+		}
+		var p slackPerson
+		var ok bool
+		if app.SlackBotUserID != "" {
+			p, ok = m.workspace.directory[app.SlackBotUserID]
+		}
+		if (!ok || p.AvatarURL == "") && app.SlackBotID != "" {
+			p, ok = m.workspace.directory[app.SlackBotID]
+		}
+		if ok && !p.deleted && p.AvatarURL != "" {
+			updates[app.BotID] = p.AvatarURL
+		}
+	}
+	m.workspace.RUnlock()
+	for botID, avatarURL := range updates {
+		m.host.SyncLocalBotSlackAvatar(ctx, botID, avatarURL)
+	}
 }
 
 type channelRoster struct {
@@ -310,10 +363,11 @@ func (m *Manager) mentionDirectory() ([]MemberProfile, []BotAppConfig) {
 }
 
 func (m *Manager) sender(ev SlackEvent) c.Actor {
-	automated := ev.User == "USLACKBOT" || ev.Subtype == "bot_message" || ev.BotID != "" || ev.AppID != "" || ev.BotProfile.Name != ""
-	if !automated && ev.User != "" && ev.User == m.ownerSlackUserID() {
+	ownerSlackID := m.ownerSlackUserID()
+	if ownerSlackID != "" && ev.User == ownerSlackID && ev.User != "USLACKBOT" && ev.Subtype != "bot_message" {
 		return m.host.LocalOwner()
 	}
+	automated := ev.User == "USLACKBOT" || ev.Subtype == "bot_message" || ev.BotID != "" || ev.AppID != "" || ev.BotProfile.Name != ""
 	for _, app := range m.botAppConfigs() {
 		if (ev.User != "" && ev.User == app.SlackBotUserID) || (ev.BotID != "" && ev.BotID == app.SlackBotID) {
 			return c.Actor{Kind: c.Bot, ID: app.GianMemberID, HostID: m.host.LocalOwner().HostID}
@@ -397,6 +451,7 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	m.workspace.Unlock()
 	members, _ := m.mentionDirectory()
 	m.host.SetSlackDirectory(members)
+	m.syncLocalBotAvatars(ctx)
 	for id, bots := range channels {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -604,6 +659,11 @@ func (m *Manager) backfill(ctx context.Context, client *SlackClient, id string) 
 	// Slack returns history newest first, but replies oldest first. Import in
 	// timestamp order so parent mappings exist before their children.
 	sort.SliceStable(timeline, func(i, j int) bool {
+		ti, oki := parseSlackTS(timeline[i].TS)
+		tj, okj := parseSlackTS(timeline[j].TS)
+		if oki && okj && !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
 		a, _, _ := strings.Cut(timeline[i].TS, ".")
 		b, _, _ := strings.Cut(timeline[j].TS, ".")
 		if len(a) != len(b) {
@@ -626,11 +686,43 @@ func (m *Manager) backfill(ctx context.Context, client *SlackClient, id string) 
 	return errors.Join(failures...)
 }
 
+// parseSlackTS converts a Slack message timestamp ("<seconds>[.<fraction>]")
+// into a UTC time.Time preserving sub-second precision.
+func parseSlackTS(ts string) (time.Time, bool) {
+	raw := strings.TrimSpace(ts)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	secStr, fracStr, _ := strings.Cut(raw, ".")
+	sec, err := strconv.ParseInt(secStr, 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	var nsec int64
+	if fracStr != "" {
+		for i := 0; i < len(fracStr); i++ {
+			if fracStr[i] < '0' || fracStr[i] > '9' {
+				return time.Time{}, false
+			}
+		}
+		if len(fracStr) > 9 {
+			fracStr = fracStr[:9]
+		} else if len(fracStr) < 9 {
+			fracStr += strings.Repeat("0", 9-len(fracStr))
+		}
+		n, err := strconv.ParseInt(fracStr, 10, 64)
+		if err != nil {
+			return time.Time{}, false
+		}
+		nsec = n
+	}
+	return time.Unix(sec, nsec).UTC(), true
+}
+
 // Preserve historical mentions without executing old requests on first import.
 func staleHistory(ts string) bool {
-	seconds, _, _ := strings.Cut(ts, ".")
-	n, err := strconv.ParseInt(seconds, 10, 64)
-	return err != nil || time.Since(time.Unix(n, 0)) > 5*time.Minute
+	t, ok := parseSlackTS(ts)
+	return !ok || time.Since(t) > 5*time.Minute
 }
 
 func supportedMessage(subtype string) bool {

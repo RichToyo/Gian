@@ -53,6 +53,8 @@
    frame zone, and Settings › Appearance. After tokens.css, so a skin wins. */
 @import url('./skins/skins.css');
 @import url('./skins/frame.css');
+@import url('./skins/backdrop-skins.css');
+@import url('./skins/backdrop.css');
 @import url('./skins/appearance.css');
 
 * {

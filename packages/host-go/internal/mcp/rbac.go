@@ -148,9 +148,18 @@ func PABotToolGrants(channelEpochReady bool) []string {
 	return grants
 }
 
-// PAWorkerToolGrants returns the strictly narrowed 1-method PA Worker grant list.
+// PAWorkerToolGrants returns the canonical grant list for delegated PA Workers:
+// pa.progress plus browser.* (cua_* is attached alongside dynamic grants at
+// credential resolution time). No other PA, session, interaction, IM, or
+// schedule methods are ever granted to Workers.
 func PAWorkerToolGrants() []string {
-	return []string{"pa.progress"}
+	grants := []string{"pa.progress"}
+	for _, tool := range AllCanonicalTools() {
+		if strings.HasPrefix(tool.Name, "browser.") {
+			grants = append(grants, tool.Name)
+		}
+	}
+	return grants
 }
 
 func derefStr(p *string) string {
@@ -183,9 +192,9 @@ func CanManageSession(ctx context.Context, actor Actor, target storage.Session, 
 		case RolePAWorker:
 			return false
 		case RolePABot:
-			// PA bots may ONLY manage Worker sessions explicitly recorded in pa_assignments
-			// AND visible from the caller's active conversation/credential origin so channel/thread
-			// callers can NEVER inspect, stop, message, or answer interactions for DM workers (P0-3, P0-6).
+			// PA bots may manage Worker sessions explicitly recorded in pa_assignments
+			// for their own bot across both DM and channel turns, while cross-bot
+			// isolation and fail-closed origin checks remain strictly enforced.
 			if paEngine == nil || actor.BotID == "" {
 				return false
 			}
@@ -210,9 +219,34 @@ func CanManageSession(ctx context.Context, actor Actor, target storage.Session, 
 	}
 }
 
-// CanReadSession enforces origin-aware read isolation for session.list/get/read/wait so
-// channel-scoped PA bot credentials (even if explicitly granted session.read) can NEVER
-// disclose private primary-session DM history, queued DM text, or DM worker transcripts (P0-2 R6, P0-5 R5).
+// CanUpdateSession authorizes session.update calls. In addition to normal
+// session management authority, PA bots may update their own primary/bot
+// sessions and Workers they delegated (model, effort, name, config), while
+// another bot's sessions and unrelated owner sessions remain strictly denied.
+func CanUpdateSession(ctx context.Context, actor Actor, target storage.Session, paEngine *pa.Engine) bool {
+	if actor.Kind == ActorInternalSession && actor.Role == RolePABot {
+		if paEngine == nil || actor.BotID == "" {
+			return false
+		}
+		if actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel {
+			return false
+		}
+		isOwnBotSession := target.ID == actor.SessionID ||
+			((target.SessionType == "manager" || target.SessionType == "pa_bot") &&
+				derefStr(target.CreatedByActorID) == "bot:"+actor.BotID)
+		if isOwnBotSession {
+			_, err := paEngine.ActiveTurnOriginChecked(ctx, actor.BotID)
+			return err == nil
+		}
+		return CanManageSession(ctx, actor, target, paEngine)
+	}
+	return CanManageSession(ctx, actor, target, paEngine)
+}
+
+// CanReadSession enforces bot-isolated read access for session.list/get/read/wait.
+// PA bots in both DM and channel turns may read their own primary session (when a
+// live turn is verified) and any Worker session they delegated, while another bot's
+// sessions and unrelated owner sessions remain strictly denied.
 func CanReadSession(ctx context.Context, actor Actor, target storage.Session, paEngine *pa.Engine) bool {
 	if actor.Kind == ActorInternalSession {
 		switch actor.Role {
@@ -220,16 +254,15 @@ func CanReadSession(ctx context.Context, actor Actor, target storage.Session, pa
 			return false
 		case RolePABot:
 			if target.ID == actor.SessionID {
-				// P0-2 (R6) & R7-P1-1: Channel-scoped credentials, active channel turns, AND idle bots
-				// (zero running turns / unverified origin) MUST NEVER read private primary-session DM
-				// history or queued DM messages! Require a positively verified LIVE running DM turn!
-				if actor.SearchScope != pa.SearchScopeDM || paEngine == nil || actor.BotID == "" {
+				// Require a valid PA scope and a positively verified LIVE running turn
+				// (DM or channel) so idle/unverified/corrupt origins still fail closed.
+				if (actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel) || paEngine == nil || actor.BotID == "" {
 					return false
 				}
 				orig, hasRunning, err := paEngine.ActiveRunningTurnOrigin(ctx, actor.BotID)
-				return err == nil && hasRunning && orig.Scope == pa.SearchScopeDM
+				return err == nil && hasRunning && (orig.Scope == pa.SearchScopeDM || orig.Scope == pa.SearchScopeChannel)
 			}
-			// Any other session (including PA workers) requires strict origin-aware ownership!
+			// Any other session (including PA workers) requires strict bot ownership.
 			return CanManageSession(ctx, actor, target, paEngine)
 		}
 	}

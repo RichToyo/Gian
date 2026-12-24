@@ -3,8 +3,11 @@ package slackbridge
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
+
+const maxSlackManifestNameRunes = 35
 
 // SlackAppManifest represents a Slack App Manifest JSON ready to paste into
 // https://api.slack.com/apps ("Create New App" -> "From a manifest").
@@ -21,6 +24,10 @@ type ManifestDisplayInfo struct {
 	BackgroundColor string `json:"background_color"`
 }
 
+// ManifestFeatures configures Slack App features.
+// Newly generated manifests default to traditional Apps mode by omitting
+// features.agent_view and features.assistant_view (as Slack requires for
+// standard Apps mode) and enabling the Messages tab under app_home.
 type ManifestFeatures struct {
 	AppHome ManifestAppHome `json:"app_home"`
 	BotUser ManifestBotUser `json:"bot_user"`
@@ -72,9 +79,9 @@ type ManifestResponse struct {
 }
 
 // GenerateBotManifest builds a ready-to-paste Slack App Manifest for a local Gian bot.
-// It preserves the exact UTF-8 display name in display_information.name (clamped to
-// Slack's 35-character limit) while deriving a clean ASCII bot_user.display_name handle
-// so non-ASCII bot names never fail Slack manifest validation.
+// Newly generated manifests default to Apps mode (features.agent_view and
+// features.assistant_view omitted) and sanitize both display_information.name
+// and features.bot_user.display_name to avoid Slack invalid_manifest rejections.
 func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 	appDisplayName := sanitizeManifestAppName(bot.DisplayName, bot.Handle, bot.ID)
 	asciiBotName := deriveSafeASCIIBotDisplayName(bot.DisplayName, bot.Handle, bot.ID)
@@ -236,61 +243,151 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 	}, nil
 }
 
-// sanitizeManifestAppName preserves exact UTF-8 display names while collapsing control
-// whitespace and clamping to Slack's 35-character display_information.name limit.
+// sanitizeManifestAppName sanitizes display_information.name for Slack manifests:
+// '&' becomes 'and', characters Slack rejects are removed or replaced with spaces,
+// whitespace is collapsed, length is clamped to Slack's 35-character limit, and a
+// deterministic fallback is used when the sanitized name is empty.
 func sanitizeManifestAppName(displayName, handle, botID string) string {
-	name := strings.Join(strings.Fields(strings.TrimSpace(displayName)), " ")
-	if name == "" {
-		name = strings.TrimSpace(handle)
+	if name := sanitizeManifestDisplayName(displayName); name != "" {
+		return name
 	}
-	if name == "" {
-		name = "Gian Bot"
-		if id := shortASCIIID(botID); id != "" {
-			name = "Gian " + id
-		}
-	}
-	return clampRunes(name, 35)
-}
-
-// deriveSafeASCIIBotDisplayName generates a Slack-safe ASCII bot_user.display_name handle.
-//   - If displayName is already clean printable ASCII with at least one letter/digit, keep it
-//     (trimmed and clamped to 35 chars).
-//   - Otherwise try handle if it yields a meaningful ASCII slug.
-//   - Otherwise extract any ASCII alphanumeric tokens from displayName, or fall back to
-//     "gian-bot-<shortId>" so pure non-ASCII names always produce a valid ASCII handle.
-func deriveSafeASCIIBotDisplayName(displayName, handle, botID string) string {
-	trimmedName := strings.Join(strings.Fields(strings.TrimSpace(displayName)), " ")
-	if trimmedName != "" && isPureSafeASCIIName(trimmedName) {
-		return clampRunes(trimmedName, 35)
-	}
-	if slug := toASCIIHandle(trimmedName); slug != "" {
-		return clampRunes(slug, 35)
-	}
-	if slug := toASCIIHandle(handle); slug != "" {
-		return clampRunes(slug, 35)
+	if name := sanitizeManifestDisplayName(handle); name != "" {
+		return name
 	}
 	if id := shortASCIIID(botID); id != "" {
-		return clampRunes("gian-bot-"+id, 35)
+		return clampRunes("Gian "+id, maxSlackManifestNameRunes)
+	}
+	return "Gian Bot"
+}
+
+// deriveSafeASCIIBotDisplayName generates a Slack-safe ASCII bot_user.display_name:
+// '&' becomes 'and', rejected characters are removed/replaced, whitespace is collapsed,
+// length is clamped to 35 characters, and non-ASCII or empty names fall back
+// deterministically to the ASCII handle, whole ASCII words, or "gian-bot-<shortId>".
+func deriveSafeASCIIBotDisplayName(displayName, handle, botID string) string {
+	if !hasNonASCIILetter(displayName) {
+		if name := sanitizeManifestASCIIName(displayName); name != "" {
+			return name
+		}
+	}
+	if !hasNonASCIILetter(handle) {
+		if name := sanitizeManifestASCIIName(handle); name != "" {
+			return name
+		}
+	}
+	if slug := toASCIIHandle(replaceManifestAmpersand(handle)); slug != "" {
+		return clampRunes(slug, maxSlackManifestNameRunes)
+	}
+	if words := extractWholeASCIIWords(displayName); words != "" {
+		return words
+	}
+	if id := shortASCIIID(botID); id != "" {
+		return clampRunes("gian-bot-"+id, maxSlackManifestNameRunes)
 	}
 	return "gian-bot"
 }
 
-func isPureSafeASCIIName(s string) bool {
-	hasAlphaNum := false
-	for _, r := range s {
-		if r > 0x7F {
-			return false
-		}
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			hasAlphaNum = true
-			continue
-		}
-		if r == ' ' || r == '-' || r == '_' || r == '.' {
-			continue
-		}
-		return false
+func replaceManifestAmpersand(s string) string {
+	if !strings.ContainsRune(s, '&') {
+		return s
 	}
-	return hasAlphaNum
+	return strings.ReplaceAll(s, "&", " and ")
+}
+
+func sanitizeManifestDisplayName(raw string) string {
+	raw = replaceManifestAmpersand(raw)
+	var sb strings.Builder
+	for _, r := range raw {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			sb.WriteRune(r)
+		case r == '-' || r == '_' || r == '.':
+			sb.WriteRune(r)
+		case isDroppedManifestQuote(r):
+			// Drop quotes without splitting words (e.g. "Owner's Bot" -> "Owners Bot").
+		default:
+			sb.WriteByte(' ')
+		}
+	}
+	return finalizeManifestName(sb.String(), false)
+}
+
+func sanitizeManifestASCIIName(raw string) string {
+	raw = replaceManifestAmpersand(raw)
+	var sb strings.Builder
+	for _, r := range raw {
+		switch {
+		case isASCIIAlphaNum(r) || r == '-' || r == '_' || r == '.':
+			sb.WriteRune(r)
+		case isDroppedManifestQuote(r):
+			// Drop quotes without splitting words.
+		default:
+			sb.WriteByte(' ')
+		}
+	}
+	return finalizeManifestName(sb.String(), true)
+}
+
+func extractWholeASCIIWords(raw string) string {
+	raw = replaceManifestAmpersand(raw)
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.' && !isDroppedManifestQuote(r)
+	})
+	var kept []string
+	for _, tok := range tokens {
+		if hasNonASCIILetter(tok) {
+			continue
+		}
+		if clean := sanitizeManifestASCIIName(tok); clean != "" {
+			kept = append(kept, clean)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return finalizeManifestName(strings.Join(kept, " "), true)
+}
+
+func finalizeManifestName(s string, asciiOnly bool) string {
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Trim(s, "-_. ")
+	s = strings.Join(strings.Fields(s), " ")
+	s = clampRunes(s, maxSlackManifestNameRunes)
+	s = strings.TrimRight(s, "-_. ")
+	if !hasManifestAlnum(s, asciiOnly) {
+		return ""
+	}
+	return s
+}
+
+func isDroppedManifestQuote(r rune) bool {
+	return r == '\'' || r == '"' || r == '`' || r == '\u2018' || r == '\u2019' || r == '\u201c' || r == '\u201d'
+}
+
+func isASCIIAlphaNum(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func hasNonASCIILetter(s string) bool {
+	for _, r := range s {
+		if r > 0x7F && unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasManifestAlnum(s string, asciiOnly bool) bool {
+	for _, r := range s {
+		if asciiOnly {
+			if isASCIIAlphaNum(r) {
+				return true
+			}
+		} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func toASCIIHandle(raw string) string {
@@ -308,7 +405,7 @@ func toASCIIHandle(raw string) string {
 				lastDash = true
 			}
 		}
-		if sb.Len() >= 35 {
+		if sb.Len() >= maxSlackManifestNameRunes {
 			break
 		}
 	}

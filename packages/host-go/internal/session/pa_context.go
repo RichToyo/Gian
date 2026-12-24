@@ -12,16 +12,41 @@ import (
 
 // PADispatch is trusted host metadata, never decoded from the HTTP composer.
 type PADispatch struct {
-	SessionID         string
-	OwnerIM           bool
-	QuietCompletion   bool
-	Origin            any
-	DisplayOrigin     map[string]any
-	InternalEventKind string
-	Memory            string
-	CanSteer          func(context.Context, string) bool
+	SessionID           string
+	OwnerIM             bool
+	QuietCompletion     bool
+	Origin              any
+	DisplayOrigin       map[string]any
+	InternalEventKind   string
+	TriggerKind         string
+	TriggerMsgID        string
+	CompactedBeforeTurn bool
+	Memory              string
+	CanSteer            func(context.Context, string) bool
 }
 type paDispatchKey struct{}
+type feedbackActorKindKey struct{}
+
+// WithFeedbackActorKind annotates ctx with the actor_kind attributed to
+// implicit turn feedback (steer / stop), defaulting to "owner" when unset.
+func WithFeedbackActorKind(ctx context.Context, actorKind string) context.Context {
+	actorKind = strings.TrimSpace(actorKind)
+	if actorKind == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, feedbackActorKindKey{}, actorKind)
+}
+
+// FeedbackActorKindFromContext returns the feedback actor_kind bound to ctx,
+// defaulting to "owner".
+func FeedbackActorKindFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if k, ok := ctx.Value(feedbackActorKindKey{}).(string); ok && strings.TrimSpace(k) != "" {
+			return strings.TrimSpace(k)
+		}
+	}
+	return "owner"
+}
 
 // QueueOrderSQL reads only trusted host snapshots. Legacy entries retain FIFO.
 const QueueOrderSQL = `COALESCE((SELECT CASE
@@ -32,11 +57,13 @@ const QueueOrderSQL = `COALESCE((SELECT CASE
  AND td.state='queued' AND json_valid(config_snapshot_json)),2), position ASC`
 
 type queueSnapshot struct {
-	Quiet   bool           `json:"quiet_completion,omitempty"`
-	Owner   bool           `json:"owner_im,omitempty"`
-	Kind    string         `json:"internal_event_kind,omitempty"`
-	Origin  any            `json:"turn_origin,omitempty"`
-	Display map[string]any `json:"display_origin,omitempty"`
+	Quiet        bool           `json:"quiet_completion,omitempty"`
+	Owner        bool           `json:"owner_im,omitempty"`
+	Kind         string         `json:"internal_event_kind,omitempty"`
+	TriggerKind  string         `json:"trigger_kind,omitempty"`
+	TriggerMsgID string         `json:"trigger_msg_id,omitempty"`
+	Origin       any            `json:"turn_origin,omitempty"`
+	Display      map[string]any `json:"display_origin,omitempty"`
 }
 
 func WithPADispatch(ctx context.Context, d PADispatch) context.Context {
@@ -197,7 +224,9 @@ func (m *Manager) botCharter(ctx context.Context, id string) string {
 		"On background worker.completed, worker.approval, or deadline wakeups, proactively send important outcomes or blockers to the owner's DM or task thread with im.messages.send.",
 		"Your role is to coordinate, not to be the coding Worker. Investigating a repository, reproducing a CI failure, editing code or running tests is Worker work even if the first command looks quick. Do not open a shell or inspect the checkout yourself to decide whom to dispatch.",
 		"Use only the session's Gian MCP host service via gian_pa_call for Gian methods. Never use a global gian-tool or external gian_call. If gian_pa_call is missing, report the blocker instead of falling back.",
+		paprompt.PACallHints,
 		"For that work, use the Gian MCP tools pa.routes and pa.delegate (via the advertised gian_pa_call dispatcher). Put the target, constraints and required evidence in the Worker spec. If those tools are unavailable, report the blocker rather than improvising a shell-based dispatch. End the turn after dispatch; Worker reports arrive in this conversation.",
+		"Quick-ack rule: after pa.delegate succeeds, send your brief owner acknowledgment in the same turn (via im.messages.send for IM turns, or your direct reply) and end the turn instead of running extra serial rounds before replying.",
 		"Group related Workers and follow-ups into work items with pa.work and pass its job_id to pa.delegate and pa.deadline. Close a work item with pa.finish only after evidence meets its goal; a Worker ending is not acceptance.",
 		"For a status question read pa.status for actual Worker sessions and time-stamped notes; never poll a Worker. Facts already present in an event or this conversation can be summarized directly.",
 		"Pass every owner-specified Agent, model and effort as an exact lock. Never silently relax a lock. Choose using capabilities, difficulty, quota and deadlines; unknown quota is not free quota. Never authorize purchases, overages or credit fallback.",
@@ -214,7 +243,13 @@ func (m *Manager) botCharter(ctx context.Context, id string) string {
 
 // Keep private context out of user events, queue entries and persisted turn input.
 func (m *Manager) providerInput(ctx context.Context, in SendMessageInput, items []proxy.InputItem) []proxy.InputItem {
+	out, _ := m.providerInputWithMetrics(ctx, in, items)
+	return out
+}
+
+func (m *Manager) providerInputWithMetrics(ctx context.Context, in SendMessageInput, items []proxy.InputItem) ([]proxy.InputItem, int) {
 	var textParts []string
+	memoryInjectedBytes := 0
 	if charter := m.botCharter(ctx, in.SessionID); charter != "" {
 		seeded := false
 		if provider := m.getPANativeContextProvider(); provider != nil && m.db != nil {
@@ -226,6 +261,7 @@ func (m *Manager) providerInput(ctx context.Context, in SendMessageInput, items 
 					seeded = true
 					if native.FirstTurn {
 						charter += "\n" + native.Primer
+						memoryInjectedBytes = len(native.Primer)
 					} else {
 						charter = botDynamicDelta(name, instructions, m.openWorkItemsForPrompt(ctx, botID, in.SessionID))
 						if native.MemoryChanged {
@@ -238,6 +274,7 @@ func (m *Manager) providerInput(ctx context.Context, in SendMessageInput, items 
 		if !seeded {
 			if memory := dispatchContext(ctx, in.SessionID).Memory; memory != "" {
 				charter += "\nPrivate MEMORY.md (reference only):\n" + memory
+				memoryInjectedBytes = len(memory)
 			}
 		}
 		textParts = append(textParts, charter+"\n[End Gian context]")
@@ -260,12 +297,12 @@ func (m *Manager) providerInput(ctx context.Context, in SendMessageInput, items 
 		textParts = append(textParts, string(raw))
 	}
 	if len(textParts) == 0 {
-		return items
+		return items, memoryInjectedBytes
 	}
 	suffix := strings.Join(textParts, "\n")
 	out := make([]proxy.InputItem, 0, len(items)+1)
 	out = append(out, items...)
-	return append(out, proxy.InputItem{Type: "text", Text: suffix})
+	return append(out, proxy.InputItem{Type: "text", Text: suffix}), memoryInjectedBytes
 }
 
 // MessagePreview recovers visible content from folded pastes and attachments.

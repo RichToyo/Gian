@@ -15,7 +15,7 @@ import type { RightPane } from './ConversationView.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
 import { imRequest } from '../api.js';
-import type { ImDraft } from '../company-im/types.js';
+import type { ImDraft } from './im-types.js';
 
 export interface ScopeDraft {
   text: string;

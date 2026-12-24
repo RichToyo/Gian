@@ -5,15 +5,16 @@
  * (use-channel-decisions.ts); Open jumps to the message (its thread, or the
  * entry in the timeline); Done clears a mention or a thread reply.
  */
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowUpRight, AtSign, Check, Hand, Hash, House, MessageSquareReply, MessagesSquare } from 'lucide-react';
-import { formatTime, MarkdownText } from '@gian/chat-ui';
+import { formatTime } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { AuthorAvatar, botLookFor, DecideContext, DecidedContext, DecisionCard, type BotLook } from './ConversationMessages.js';
 import type { DecisionAction } from './decision-actions.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { HOME_GROUPS, type HomeItem, type HomeWhere } from './home-model.js';
+import { ConversationMentions, MentionMarkdown } from './MentionText.js';
 import type { HostConversationsRuntime } from './HostConversations.js';
 import { useChannelDecisions } from './use-channel-decisions.js';
 
@@ -78,6 +79,8 @@ function Source({ where, rootId, bots }: { where: HomeWhere; rootId: string | nu
 
 function HomeRow({ item, runtime, bots, actions }: { item: HomeItem; runtime: HostConversationsRuntime; bots: ReadonlyMap<string, BotLook>; actions: HomeActions }) {
   const t = useT();
+  // v0.8.4 WS-B2: the row's words show their @mentions as pills, against its conversation's members.
+  const entry = useSyncExternalStore(runtime.store.subscribe, () => runtime.store.entry(item.where.channelId) ?? null);
   const author = item.kind === 'needs' ? (item.botId ? { kind: 'bot' as const, id: item.botId, name: botLookFor(bots, item.botId)?.name ?? item.where.title } : null)
     : item.kind === 'mention' ? item.mention.author : item.thread.root.summary.latestReply?.author ?? item.thread.root.author;
   const rootId = item.kind === 'needs' ? item.rootId : item.kind === 'mention' ? item.mention.rootId : item.thread.root.id;
@@ -97,7 +100,7 @@ function HomeRow({ item, runtime, bots, actions }: { item: HomeItem; runtime: Ho
           <b>{author ? (author.kind === 'owner' ? t('channel.you') : author.name) : item.where.title}</b>
           {item.at > 0 && <time dateTime={new Date(item.at).toISOString()}>{formatTime(item.at)}</time>}
         </div>
-        <div className="cv-li-txt"><MarkdownText>{text}</MarkdownText></div>
+        <div className="cv-li-txt"><ConversationMentions entry={entry} bots={bots}><MentionMarkdown text={text} /></ConversationMentions></div>
         {item.kind === 'needs' && <HomeDecision item={item} runtime={runtime} actions={actions} />}
       </div>
       <div className="cv-li-a">

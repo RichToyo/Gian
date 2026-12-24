@@ -13,7 +13,7 @@ import (
 func TestP01_AwaitsReplyVerbatimHeuristic(t *testing.T) {
 	positives := []string{
 		"Done inspecting the build. Should I deploy to staging?",
-		"I found two options. Which one would you like？",
+		"I found two options. Which one would you like\uff1f",
 		"Ready to proceed. **Should I continue?**",
 		"All unit tests passed. Please confirm before I push.",
 		"Waiting for your approval to run the migration.",

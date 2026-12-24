@@ -13,6 +13,7 @@ import {
 } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { captureBrowserFrame, setBrowserSurfaceVisible } from './browser-surface.js';
+import { browserTabCycleDirection, pickBrowserFavicon } from './browser-chrome-signals.js';
 import { basename } from 'node:path';
 import type {
   GianBrowserBounds,
@@ -110,6 +111,8 @@ interface BrowserControllerOptions {
   onFind: (tabId: string, result: GianBrowserFindResult) => void;
   onFindRequested: (tabId: string) => void;
   onAddressRequested: (tabId: string) => void;
+  /** Cmd/Ctrl+Option+Left/Right pressed on a focused, shown page. */
+  onTabCycleRequested: (tabId: string, direction: -1 | 1) => void;
   onDownloadsChanged: (snapshot: GianBrowserDownloadsSnapshot) => void;
   onPermissionsChanged: (snapshot: GianBrowserPermissionsSnapshot) => void;
   onExtensionsChanged: (snapshot: GianBrowserExtensionsSnapshot) => void;
@@ -133,6 +136,8 @@ interface BrowserTab {
   pendingUrl: string | null;
   lastKnownUrl: string;
   lastKnownTitle: string;
+  /** Page icon from page-favicon-updated, already checked and size-capped. */
+  faviconUrl: string | null;
   findGeneration: number;
   startingFindGeneration: number | null;
   findRequestGenerations: Map<number, number>;
@@ -503,6 +508,7 @@ export class BrowserController {
       zoomFactor: tab.zoomFactor,
       ...(tab.lastError && url ? { recoverable: true } : {}),
       ...(tab.lastError ? { error: tab.lastError } : {}),
+      ...(tab.faviconUrl ? { faviconUrl: tab.faviconUrl } : {}),
     };
   }
 
@@ -935,6 +941,7 @@ export class BrowserController {
       pendingUrl: null,
       lastKnownUrl: '',
       lastKnownTitle: '',
+      faviconUrl: null,
       findGeneration: 0,
       startingFindGeneration: null,
       findRequestGenerations: new Map(),
@@ -1095,6 +1102,14 @@ export class BrowserController {
     // shortcuts must be intercepted per WebContents.
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
+      // Browser tab switching (the panel strip's keys) while the page has
+      // focus. Only these two combos, only while the panel is shown.
+      const cycle = browserTabCycleDirection(input, this.domain.getTab(tab.id)?.presented === true);
+      if (cycle) {
+        event.preventDefault();
+        this.options.onTabCycleRequested(tab.id, cycle);
+        return;
+      }
       const key = input.key.toLowerCase();
       if (input.alt && !input.meta && !input.control && key === 'arrowleft') {
         event.preventDefault();
@@ -1181,7 +1196,17 @@ export class BrowserController {
       this.emitState(tab);
     });
     contents.on('did-navigate', () => {
-      if (tab.view?.webContents === contents) this.emitState(tab);
+      if (tab.view?.webContents !== contents) return;
+      // A new document; its icon (if any) arrives in page-favicon-updated.
+      tab.faviconUrl = null;
+      this.emitState(tab);
+    });
+    contents.on('page-favicon-updated', (_event, favicons) => {
+      if (tab.view?.webContents !== contents) return;
+      const next = pickBrowserFavicon(favicons);
+      if (next === tab.faviconUrl) return;
+      tab.faviconUrl = next;
+      this.emitState(tab);
     });
     contents.on('did-navigate-in-page', () => {
       if (tab.view?.webContents !== contents) return;

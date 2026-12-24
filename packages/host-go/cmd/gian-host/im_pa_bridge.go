@@ -21,6 +21,7 @@ import (
 // IM reactions always satisfy strict frontend Zod validation.
 var allowedPAReactionEmojis = map[string]bool{
 	"👍":  true,
+	"👎":  true,
 	"✅":  true,
 	"❌":  true,
 	"👀":  true,
@@ -165,7 +166,7 @@ func remoteMemberAvatarURL(raw json.RawMessage) string {
 
 func remoteBotSummaryFromEntry(entry im.RemoteBotDirectoryEntry) map[string]any {
 	m := entry.Member
-	envName := "Company IM"
+	envName := "Remote"
 	if m.HostLabel != nil && strings.TrimSpace(*m.HostLabel) != "" {
 		envName = strings.TrimSpace(*m.HostLabel)
 	}
@@ -183,8 +184,8 @@ func remoteBotSummaryFromEntry(entry im.RemoteBotDirectoryEntry) map[string]any 
 	}
 	out := map[string]any{
 		"memberId":              clampID(m.ID, m.ID),
-		"environmentId":         clampID(envID, "company-im"),
-		"environmentName":       clampLabel(envName, "Company IM"),
+		"environmentId":         clampID(envID, "remote"),
+		"environmentName":       clampLabel(envName, "Remote"),
 		"remoteBotId":           clampID(remoteBotID, m.ID),
 		"name":                  clampLabel(m.DisplayName, m.Handle),
 		"icon":                  "bot",
@@ -320,7 +321,7 @@ func (b *imUnifiedPABridge) memberToPAActor(ctx context.Context, memberID, selfI
 				"name": name,
 			}
 		}
-		envName := "Company IM"
+		envName := "Remote"
 		if m.HostLabel != nil && strings.TrimSpace(*m.HostLabel) != "" {
 			envName = strings.TrimSpace(*m.HostLabel)
 		}
@@ -341,8 +342,8 @@ func (b *imUnifiedPABridge) memberToPAActor(ctx context.Context, memberID, selfI
 			"id":   clampID(m.ID, memberID),
 			"name": name,
 			"remote": map[string]any{
-				"environmentId":   clampID(envID, "company-im"),
-				"environmentName": clampLabel(envName, "Company IM"),
+				"environmentId":   clampID(envID, "remote"),
+				"environmentName": clampLabel(envName, "Remote"),
 				"remoteBotId":     clampID(remoteBotID, memberID),
 				"connected":       connected,
 			},
@@ -651,7 +652,7 @@ func (b *imUnifiedPABridge) CreateChannel(ctx context.Context, title string, ini
 			}
 			if !published {
 				name := clampLabel(member.DisplayName, rawID)
-				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel. Publish it in Settings > Company IM first.", pa.ErrConflict, name)
+				return nil, fmt.Errorf("%w: bot %q is local-only and cannot join a remote channel; create a local channel instead.", pa.ErrConflict, name)
 			}
 		}
 		if member.ID != "" && !seen[member.ID] {
@@ -750,7 +751,7 @@ func (b *imUnifiedPABridge) UpdateMembership(ctx context.Context, channelID, bot
 			}
 			if !published {
 				name := clampLabel(member.DisplayName, botID)
-				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel. Publish it in Settings > Company IM first.", pa.ErrConflict, name)
+				return nil, fmt.Errorf("%w: bot %q is local-only and cannot join a remote channel; create a local channel instead.", pa.ErrConflict, name)
 			}
 		}
 		_, err = b.imSvc.AddMembers(ctx, channelID, []string{member.ID})
@@ -1712,7 +1713,7 @@ func completeIMWakeOnTurnFinished(
 					r := orig.RootID
 					rootPtr = &r
 				}
-				if _, sendErr := imSvc.SendMessage(ctx, orig.ConversationID, im.SendInput{
+				if sendRes, sendErr := imSvc.SendMessage(ctx, orig.ConversationID, im.SendInput{
 					Body:    replyText,
 					RootID:  rootPtr,
 					AsBotID: &asBot,
@@ -1727,6 +1728,12 @@ func completeIMWakeOnTurnFinished(
 				} else {
 					sentTargets[target] = true
 					posted = true
+					if store != nil && turnID != "" {
+						_ = store.RecordTurnFirstReply(context.WithoutCancel(ctx), turnID, time.Now().UTC())
+						if sendRes.Message.ID != "" {
+							_ = store.LinkMessageToTurn(context.WithoutCancel(ctx), sendRes.Message.ID, orig.ConversationID, turnID, bot.SessionID, bot.ID)
+						}
+					}
 				}
 			}
 		}

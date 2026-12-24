@@ -157,7 +157,7 @@ export function reportSummary(report: unknown): string | undefined {
       (/^#{1,6}\s/.test(line) ||
         /^(\*\*|__).+(\*\*|__):?$/.test(body) ||
         text.endsWith(':') ||
-        (!/[.!?。]$/.test(text) && text.split(' ').length <= 8));
+        (!/[.!?\u3002]$/.test(text) && text.split(' ').length <= 8));
     lines.push({ text, item, heading });
   }
   if (!lines.length) return undefined;

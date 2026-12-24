@@ -13,12 +13,13 @@
  */
 import { useId, useState } from 'react';
 import { Hash, MessageSquare } from 'lucide-react';
-import { formatTime, MarkdownText } from '@gian/chat-ui';
+import { formatTime } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar } from '../bots/channel/avatars.js';
 import { useT } from '../i18n/index.js';
 import { AuthorAvatar, botLookFor, type BotLook } from './ConversationMessages.js';
 import type { ForwardCard, ForwardedMessage } from './local-im-extras.js';
+import { MentionMarkdown } from './MentionText.js';
 import type { ConversationActor } from './shared-types.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -76,7 +77,7 @@ function ForwardedItem({ message, bots }: { message: ForwardedMessage; bots: Rea
         {message.author.remote && <span className="cv-fwd-host">· {message.author.remote.environmentName}</span>}
         {message.at > 0 && Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatTime(message.at)}</time>}
       </div>
-      <div className="cv-fwd-body msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
+      <div className="cv-fwd-body msg-text md"><MentionMarkdown text={message.text} /></div>
     </li>
   );
 }
@@ -131,7 +132,7 @@ export function ForwardedRow({ card, bots }: { card: ForwardCard; bots: Readonly
           <b>{t('channel.you')}</b>
           {card.at > 0 && Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatTime(card.at)}</time>}
         </header>
-        {note && <div className="cv-bd msg-text md" data-testid={`forwarded-note-${card.id}`}><MarkdownText>{note}</MarkdownText></div>}
+        {note && <div className="cv-bd msg-text md" data-testid={`forwarded-note-${card.id}`}><MentionMarkdown text={note} /></div>}
         <ForwardedCardBody card={card} bots={bots} />
       </div>
     </article>

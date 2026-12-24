@@ -219,10 +219,13 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			instructions = "Use gian_pa_call on this session for Gian tools. Do not use external controllers."
 		}
 		if actor.HasGrant("schedule.create") {
-			instructions += " When proposing a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone and wait for owner confirmation."
+			instructions += " When creating a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone; the schedule is created immediately."
 		}
 		if bot {
 			instructions += "\n" + paprompt.IMReplies
+			if hints := FormatPAParamHints(actor.Grants); hints != "" {
+				instructions += "\n" + hints
+			}
 		}
 		writeJSONRPCResult(w, trimmedID, map[string]any{
 			"protocolVersion": MCPProtocolVersion,
@@ -231,7 +234,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.3",
+				"version": "0.8.4",
 			},
 			"instructions": instructions,
 		})
@@ -268,6 +271,9 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			alias.Name = botCall
 			alias.Signature = strings.Replace(alias.Signature, "gian_call", botCall, 1)
 			alias.Description = "Session-bound PA bot dispatcher. " + alias.Description
+			if hints := FormatPAParamHints(actor.Grants); hints != "" {
+				alias.Description += "\n" + hints
+			}
 			tools = append(tools, alias)
 		}
 		writeJSONRPCResult(w, trimmedID, map[string]any{
@@ -290,17 +296,22 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(name, "cua_") {
 				var ok bool
 				if args, ok = args["params"].(map[string]any); !ok || len(callParams.Arguments) != 2 {
+					s.dispatcher.logToolAccessAudit(r.Context(), actor, name, "denied", "invalid_argument")
 					writeJSONRPCError(w, trimmedID, -32602, "expected method and native params")
 					return
 				}
 			}
 		}
 		if strings.HasPrefix(name, "cua_") {
+			cuaStart := s.dispatcher.nowUTC()
+			_, preTurnID, preBotID := s.dispatcher.resolveTraceIDs(r.Context(), actor)
 			_, raw, err := s.dispatcher.cuaRequest(r.Context(), actor, name, args)
 			if err != nil {
+				s.dispatcher.recordMCPTrace(r.Context(), actor, name, args, errResult(reqIDStr, ErrCodeInvalidArgument, err.Error()), cuaStart, preTurnID, preBotID)
 				writeJSONRPCError(w, trimmedID, -32602, err.Error())
 				return
 			}
+			s.dispatcher.recordMCPTrace(r.Context(), actor, name, args, okResult(reqIDStr, nil), cuaStart, preTurnID, preBotID)
 			writeJSONRPCResult(w, trimmedID, raw)
 			return
 		}
@@ -314,6 +325,9 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			toolRes = s.dispatcher.DispatchGianCall(r.Context(), actor, reqIDStr, callParams.Arguments)
 		} else {
 			if _, ok := LookupTool(callParams.Name); !ok {
+				start := s.dispatcher.nowUTC()
+				_, preTurnID, preBotID := s.dispatcher.resolveTraceIDs(r.Context(), actor)
+				s.dispatcher.recordMCPTrace(r.Context(), actor, callParams.Name, callParams.Arguments, errResult(reqIDStr, ErrCodeInvalidArgument, fmt.Sprintf("unknown MCP tool %q", callParams.Name)), start, preTurnID, preBotID)
 				writeJSONRPCError(w, trimmedID, -32602, fmt.Sprintf("unknown MCP tool %q", callParams.Name))
 				return
 			}

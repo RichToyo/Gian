@@ -7,7 +7,6 @@ import {
   PROXY_STAGES,
   agentStatus,
   catalogNote,
-  catalogWantsGitHub,
   eventNeedsRefetch,
   formatProgress,
   formatSize,
@@ -213,18 +212,6 @@ describe('Catalog source (§11.1)', () => {
     const source: ProxyCatalogSource = { id: null, sequence: null, state, error: null };
     expect(catalogNote(source)).toBe(note);
     expect(syncOnOpen(source)).toBe(sync);
-  });
-
-  // WS-7: the GitHub sign-in hint is for rate limits and an unreachable GitHub only.
-  it('wants GitHub sign-in on a stale or failed sync that was rate limited or offline', () => {
-    const at = (state: ProxyCatalogSource['state'], code: string | null): ProxyCatalogSource =>
-      ({ id: null, sequence: null, state, error: code ? { code, message: '' } : null });
-    expect(catalogWantsGitHub(at('stale', 'UPSTREAM_RATE_LIMITED'))).toBe(true);
-    expect(catalogWantsGitHub(at('error', 'NETWORK_UNAVAILABLE'))).toBe(true);
-    expect(catalogWantsGitHub(at('error', 'INVALID_SIGNATURE'))).toBe(false);
-    expect(catalogWantsGitHub(at('ready', 'UPSTREAM_RATE_LIMITED'))).toBe(false);
-    expect(catalogWantsGitHub(at('empty', null))).toBe(false);
-    expect(catalogWantsGitHub(null)).toBe(false);
   });
 
   it.each(PROXY_SCENARIOS.map(scenario => [scenario]))('fixture %s: the Agent status follows the scenario', scenario => {

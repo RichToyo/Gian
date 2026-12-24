@@ -52,6 +52,7 @@ type ServiceOptions struct {
 	BusyWakeWindow     func(context.Context, string) time.Duration
 	WakeCoalesceMax    int
 	Clock              func() time.Time
+	OnOwnerReaction    func(ctx context.Context, messageID, emoji string, added bool)
 }
 
 // Service implements the unified Local IM + Company IM engine.
@@ -81,6 +82,7 @@ type Service struct {
 	busyWakeWindow     func(context.Context, string) time.Duration
 	wakeCoalesceMax    int
 	clock              func() time.Time
+	onOwnerReaction    func(ctx context.Context, messageID, emoji string, added bool)
 	instanceID         string
 	claimSeq           atomic.Uint64
 
@@ -262,6 +264,7 @@ func NewService(ctx context.Context, opts ServiceOptions) (*Service, error) {
 		busyWakeWindow:         opts.BusyWakeWindow,
 		wakeCoalesceMax:        wakeCoalesceMax,
 		clock:                  clk,
+		onOwnerReaction:        opts.OnOwnerReaction,
 		instanceID:             newPrefixedID("svc"),
 		client:                 client,
 		closeCtx:               closeCtx,
@@ -346,68 +349,14 @@ func (s *Service) restoreAccount(ctx context.Context) error {
 	if err != nil || acc == nil {
 		return err
 	}
-	// P1-7: Complete any interrupted unenroll; propagate errors without discarding marker!
-	if acc.ClearingMarker != "" {
-		if err := s.keys.Delete(); err != nil {
-			return fmt.Errorf("im recovery: delete key failed (marker retained): %w", err)
-		}
-		if err := s.store.PurgeCompanyData(ctx); err != nil {
-			return fmt.Errorf("im recovery: purge company data failed (marker retained): %w", err)
-		}
-		return nil
+	// Company IM is retired: ignore any persisted enrollment without contacting
+	// any server or deleting saved enrollment/keychain state.
+	if acc.State == AccountStateEnrolled || acc.ClearingMarker != "" {
+		s.logger.Info("ignoring retired Company IM enrollment; starting in local mode")
 	}
-	// R2-11: If Company IM is disabled, never load credentials or arm outbox for restored accounts!
-	if s.companyDisabled {
+	if s.outbox != nil {
 		s.outbox.SetActiveEnrollment("", true)
-		return nil
 	}
-	if acc.State != AccountStateEnrolled || acc.ServerURL == "" || acc.DeviceID == "" {
-		return nil
-	}
-	if err := s.client.SetBaseURL(acc.ServerURL); err != nil {
-		return nil
-	}
-	enrID := acc.EnrollmentID
-	if enrID == "" {
-		enrID = "enr_" + acc.DeviceID
-	}
-	pair, kerr := s.keys.Load()
-	if kerr != nil {
-		s.mu.Lock()
-		s.enrolled = true
-		s.enrollmentID = enrID
-		s.selfMember = acc.MemberID
-		s.selfDevice = acc.DeviceID
-		s.held = acc.Held
-		s.connState = ConnAuthFailed
-		s.mu.Unlock()
-		s.outbox.SetActiveEnrollment(enrID, true)
-		_ = s.store.UpdateConnectionState(ctx, ConnAuthFailed)
-		return nil
-	}
-
-	s.client.SetCredentialsForEnrollment(enrID, acc.DeviceID, acc.MemberID, pair.PrivateKey)
-	s.mu.Lock()
-	s.enrolled = true
-	s.companyGen++
-	s.enrollmentID = enrID
-	s.selfMember = acc.MemberID
-	s.selfDevice = acc.DeviceID
-	s.held = acc.Held
-	// P1-9: Only stay disconnected on restart if user explicitly disconnected (held=true)
-	// or access ended (auth_failed); transient process shutdown resumes cleanly!
-	if acc.ConnectionState == ConnAuthFailed {
-		s.connState = ConnAuthFailed
-	} else if acc.Held {
-		s.connState = ConnDisconnected
-	} else {
-		s.connState = ConnConnecting
-		s.beginRemoteEpochLocked()
-	}
-	paused := acc.Held || s.connState == ConnAuthFailed
-	s.mu.Unlock()
-
-	s.outbox.SetActiveEnrollment(enrID, paused)
 	return nil
 }
 
@@ -998,6 +947,13 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if s.companyDisabled {
 		return Status{State: AccountStateDisabled}, nil
 	}
+	s.mu.RLock()
+	enrolled := s.enrolled
+	connState := s.connState
+	s.mu.RUnlock()
+	if !enrolled {
+		return Status{State: AccountStateUnenrolled}, nil
+	}
 	acc, err := s.store.GetAccount(ctx)
 	if err != nil {
 		return Status{}, NewHostError(HostErrUnavailable, err)
@@ -1005,9 +961,6 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if acc == nil || acc.State != AccountStateEnrolled {
 		return Status{State: AccountStateUnenrolled}, nil
 	}
-	s.mu.RLock()
-	connState := s.connState
-	s.mu.RUnlock()
 	if connState == "" {
 		connState = acc.ConnectionState
 	}
@@ -4990,6 +4943,9 @@ func (s *Service) ToggleReaction(ctx context.Context, conversationID, messageID,
 	}
 	s.broadcastReaction(conversationID, messageID, list)
 	s.broadcastChanged("reaction", conversationID)
+	if s.onOwnerReaction != nil {
+		s.onOwnerReaction(ctx, messageID, strings.TrimSpace(emoji), on)
+	}
 	return list, nil
 }
 

@@ -278,6 +278,7 @@ func TestR10_P1_1_ReconcileNeverDeletesNewerReplacementAckFile(t *testing.T) {
 // cleanly with 409 IM_BUSY on Close(), producing ZERO post-close SQLite changes and ZERO
 // post-close WS frames while retaining the clearing marker so next-start recovery finishes clearing!
 func TestR10_P1_2_UnenrollPostMarkerBlockedOnWriterZeroWritesAndZeroWSFramesAfterClose(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "r10-p12.db")
 	db1 := openTestSQLiteAtPath(t, dbPath)
@@ -633,6 +634,7 @@ func TestR10_P1_4_MultiPassRecoveryPreservesAmbiguousMismatchEvidence(t *testing
 // unresolved conversation and message identity mismatches: ALL THREE MUST transition the
 // claimed intent to 'ambiguous', retain the sidecar ack on disk, and write ZERO receipts!
 func TestR10_P1_5_LiveBackgroundAndRecoveryFinalizersAgreeOnUnresolvedIdentityMismatch(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	paths := []string{"live_conv_mismatch", "background_conv_mismatch", "live_msg_mismatch", "recovery_conv_mismatch"}
 
 	for _, mode := range paths {

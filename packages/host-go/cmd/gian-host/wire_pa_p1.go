@@ -91,6 +91,14 @@ func (a *sessionRouteAdvisor) RouteCatalog(ctx context.Context, agent storage.Ag
 		return pa.RouteCatalog{}, err
 	}
 	var catalog pa.RouteCatalog
+	if caps := a.sessMgr.ProxyCapabilitiesForAgent(ctx, agent.ID, agent.Executor); len(caps) > 0 {
+		for name, version := range caps {
+			if version > 0 {
+				catalog.Capabilities = append(catalog.Capabilities, name)
+			}
+		}
+		slices.Sort(catalog.Capabilities)
+	}
 	for _, option := range options {
 		var target *[]string
 		switch option.Role {

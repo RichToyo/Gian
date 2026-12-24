@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { proxyReleaseNotes } from './capture-proxy-release-evidence.mjs';
+import { proxyReleaseNote } from './capture-proxy-release-evidence.mjs';
 import { scanPublicEntries } from './public-english.mjs';
 
 test('capture authors English RichToyo release notes without rewriting historical evidence', () => {
@@ -11,30 +11,25 @@ test('capture authors English RichToyo release notes without rewriting historica
   assert.equal(source.includes('history-copy'), false);
   assert.match(source.toString(), /const repository = 'RichToyo\/Gian-Proxies'/);
   assert.match(source.toString(), /assert.equal\(certificate.repository, repository\)/);
-  assert.match(proxyReleaseNotes.claude.text, /streaming-input mode/);
-  assert.match(proxyReleaseNotes.claude.text, /background/);
-  assert.match(proxyReleaseNotes.claude.text, /Claude Code Runtime from 2\.1\.341 to 2\.1\.346/);
-  assert.match(proxyReleaseNotes.codex.text, /ChatGPT subscription quota/);
-  assert.match(proxyReleaseNotes.antigravity.text, /Terminal sandbox, Tool permission, Files outside the project/);
-  for (const provider of ['claude', 'codex', 'dsh', 'kimi', 'grok', 'antigravity']) {
-    assert.match(proxyReleaseNotes[provider].text, /Proxy Protocol SDK 1\.0\.5/);
-    assert.match(proxyReleaseNotes[provider].text, /acceptance are not claimed/);
-  }
-  assert.match(proxyReleaseNotes.codex.text, /0\.177\.3 to official 0\.177\.4/);
-  assert.match(proxyReleaseNotes.dsh.text, /bundled Bridge 0\.1\.13/);
-  assert.match(proxyReleaseNotes.kimi.text, /per-session kimi acp lane/);
-  assert.match(proxyReleaseNotes.kimi.text, /Kimi Code Runtime from 2\.9\.1 to 2\.10\.0/);
-  assert.match(proxyReleaseNotes.grok.text, /Grok CLI Runtime from 1\.0\.109 to official 1\.0\.112/);
-  assert.match(proxyReleaseNotes.antigravity.text, /never-ask bot lanes/);
-  assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.30 to official agy 1\.6\.1/);
-  assert.match(proxyReleaseNotes.antigravity.text, /session\.create/);
-  assert.match(proxyReleaseNotes.antigravity.text, /CONFLICT/);
-  assert.match(proxyReleaseNotes.antigravity.text, /catalog\.resolve/);
-  assert.doesNotMatch(source.toString(), /version: '0\.1\.10'/);
   assert.match(source.toString(), /packages\/proxies\/dsh-bridge\/package\.json/);
-  for (const note of Object.values(proxyReleaseNotes)) {
-    assert.equal(typeof note.text, 'string');
-    assert.equal(Object.hasOwn(note, 'zh'), false);
-    assert.equal(Object.hasOwn(note, 'en'), false);
+});
+
+test('notes use the selected manifest and certified Runtime instead of historical versions', () => {
+  const packages = new URL('../packages/proxies/', import.meta.url);
+  const json = path => JSON.parse(readFileSync(new URL(path, packages), 'utf8'));
+  const bridge = json('dsh-bridge/package.json').version;
+  for (const provider of ['claude', 'codex', 'dsh', 'kimi', 'grok', 'antigravity']) {
+    const manifest = json(`${provider === 'claude' ? 'cc' : provider}-proxy/manifest.json`);
+    const format = ['claude', 'grok'].includes(provider) ? 'raw' : 'tar.gz';
+    const runtime = { version: manifest.runtime.verifiedVersions[0], format };
+    const record = { provider, manifest, version: manifest.pluginVersion, pluginId: manifest.id, runtime };
+    const text = proxyReleaseNote(record, bridge);
+    assert.ok(text.includes(`Proxy ${record.version} ships`));
+    assert.ok(text.includes(runtime.version));
+    assert.match(text, format === 'raw' ? /raw binary/ : /strict POSIX USTAR/);
+    if (provider === 'dsh') assert.ok(text.includes(`bundled Bridge ${bridge}`));
+    assert.match(text, /acceptance are not claimed/);
+    assert.throws(() => proxyReleaseNote({ ...record, version: '0.0.0' }, bridge));
+    assert.throws(() => proxyReleaseNote({ ...record, runtime: { version: '0.0.0' } }, bridge));
   }
 });

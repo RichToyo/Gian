@@ -14,8 +14,6 @@ export function AgentsPage({ config, navigate }: SettingsPageProps) {
     <AgentsPageChromeProvider value={{
       config,
       openUpdates: () => navigate('updates'),
-      githubSignedIn: host.identity?.provider === 'github',
-      openAccount: () => navigate('profile'),
     }}>
       <div className="agp-host" data-testid="settings8-agents">{host.renderAgents()}</div>
     </AgentsPageChromeProvider>

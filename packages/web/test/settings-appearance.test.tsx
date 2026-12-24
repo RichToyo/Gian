@@ -293,9 +293,21 @@ describe('Settings › Appearance', () => {
     expect(saved()).toEqual([]);
   });
 
-  it('gradient skins lock translucency off with a reason and never send either key', async () => {
+  it('with the window gradient on (a gradient skin\'s default), translucency is off with the gradient as the reason', () => {
     configureFrameEnvironment(MAC);
     renderSettingsPage('appearance', skinConfig({ skin_light: 'opaline', sidebar_translucency: 'on', frame_opacity: 60 }));
+    const toggle = screen.getByTestId('appearance-translucency');
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    expect(toggle).toHaveAccessibleDescription(/Off while the window gradient is on/);
+    expect(screen.getByTestId('appearance-window-gradient')).toBeChecked();
+    expect(screen.getByText('Not used while the window gradient is on.')).toBeTruthy();
+  });
+
+  it('gradient skins lock translucency off with a reason and never send either key', async () => {
+    configureFrameEnvironment(MAC);
+    // Window gradient off: the gradient skin's own lock reason shows.
+    renderSettingsPage('appearance', skinConfig({ skin_light: 'opaline', sidebar_translucency: 'on', frame_opacity: 60, window_gradient: false } as Partial<SystemConfig>));
     const toggle = screen.getByTestId('appearance-translucency');
     expect(toggle).not.toBeChecked();
     expect(toggle).toHaveAttribute('aria-disabled', 'true');

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import {
   DEFAULT_LAYOUT_PREFERENCES,
   DEFAULT_TERMINAL_PREFERENCES,
@@ -53,26 +53,27 @@ describe('Settings › Profile & Account: account', () => {
     expect(within(account).queryByRole('button', { name: /GitHub|Sign out/ })).toBeNull();
   });
 
-  it('offers GitHub as an optional connection on production Gian', async () => {
+  // v0.8.4 WS-A: Sign in with GitHub was removed (this supersedes the
+  // 0.8.2 rule that kept it on production Gian). Even an older desktop
+  // build that still exposes a GitHub bridge gets no GitHub row.
+  it('shows no GitHub sign-in on production Gian, even with an old GitHub bridge', () => {
+    const getState = vi.fn().mockResolvedValue({ status: 'signed_in' });
     (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'production', githubAuth: {
-      getState: vi.fn().mockResolvedValue({ status: 'signed_out' }), start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut: vi.fn(),
+      getState, start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut: vi.fn(),
     } };
     renderSettingsPage('profile', config(), {}, { identity: { provider: 'host', username: 'dev' }, onSignOut: vi.fn() });
     const account = screen.getByTestId('settings8-account');
     expect(within(account).getByText(/this Mac/)).toBeTruthy();
-    expect(within(account).getByText(/GitHub is optional/)).toBeTruthy();
-    await waitFor(() => expect(within(account).getByRole('button', { name: 'Connect GitHub' })).toBeEnabled());
+    expect(within(account).getByText('Agent sign-in')).toBeTruthy();
+    expect(within(account).queryByText(/GitHub/)).toBeNull();
+    expect(within(account).queryByRole('button', { name: /GitHub/ })).toBeNull();
+    expect(getState).not.toHaveBeenCalled();
   });
 
-  it('lets production Gian disconnect a connected GitHub account', () => {
-    (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'production', githubAuth: { getState: vi.fn().mockResolvedValue({ status: 'signed_in' }), cancel: vi.fn() } };
-    renderSettingsPage('profile', config(), {}, { onSignOut: vi.fn(), identity: { provider: 'github', user: {
-      id: 42, login: 'octocat', name: 'The Octocat',
-      avatarUrl: 'https://avatars.githubusercontent.com/u/42', profileUrl: 'https://github.com/octocat',
-    } } });
+  it('keeps Sign out, and no GitHub row, in the browser', () => {
+    renderSettingsPage('profile', config(), {}, { identity: { provider: 'host', username: 'dev' }, onSignOut: vi.fn() });
     const account = screen.getByTestId('settings8-account');
-    expect(within(account).getByText('The Octocat')).toBeTruthy();
-    expect(within(account).getByRole('button', { name: 'Disconnect GitHub' })).toBeTruthy();
-    expect(within(account).queryByRole('button', { name: 'Connect GitHub' })).toBeNull();
+    expect(within(account).getByTestId('settings8-sign-out')).toHaveTextContent('Sign out');
+    expect(within(account).queryByText(/GitHub/)).toBeNull();
   });
 });

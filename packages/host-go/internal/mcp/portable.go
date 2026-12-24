@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -219,6 +220,109 @@ func BuildGianCallTool(granted []string) ToolDefinition {
 	}
 }
 
+// topPAParamHintMethods lists the highest-frequency PA methods whose canonical
+// signatures are eagerly surfaced on gian_pa_call and PA onboarding instructions.
+var topPAParamHintMethods = []string{
+	"im.messages.send",
+	"pa.delegate",
+	"pa.work",
+	"pa.routes",
+	"session.send",
+}
+
+// FormatPAParamHints returns an ultra-concise, schema-derived parameter hint
+// block for the top PA methods granted to an actor.
+func FormatPAParamHints(granted []string) string {
+	allowed := make(map[string]bool, len(granted))
+	for _, g := range granted {
+		allowed[g] = true
+	}
+	lines := make([]string, 0, len(topPAParamHintMethods)+2)
+	for _, name := range topPAParamHintMethods {
+		if !allowed[name] {
+			continue
+		}
+		def, ok := canonicalToolByKey[name]
+		if !ok {
+			continue
+		}
+		lines = append(lines, "- "+def.Signature)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(lines)+2)
+	out = append(out, "gian_pa_call canonical params (* required; (write) methods also need idempotency_key):")
+	out = append(out, "- envelope: gian_pa_call {method*, params*, idempotency_key}")
+	out = append(out, lines...)
+	return strings.Join(out, "\n")
+}
+
+// commonParamAliases maps frequently guessed non-canonical parameter names to
+// candidate canonical names. Hints are emitted only when the candidate exists
+// in the tool's canonical schema; aliases are never silently accepted.
+var commonParamAliases = map[string][]string{
+	"body":         {"text"},
+	"message":      {"text"},
+	"content":      {"text"},
+	"prompt":       {"spec", "text"},
+	"instructions": {"spec"},
+	"task":         {"spec"},
+	"action":       {"method", "decision"},
+	"tool":         {"method"},
+	"name":         {"method", "title"},
+	"arguments":    {"params"},
+	"args":         {"params"},
+	"thread_id":    {"root_id"},
+}
+
+var gianCallFieldAliases = map[string]string{
+	"action":    "method",
+	"tool":      "method",
+	"name":      "method",
+	"arguments": "params",
+	"args":      "params",
+	"input":     "params",
+	"payload":   "params",
+}
+
+func suggestCanonicalParam(unknown string, props map[string]any) string {
+	candidates := commonParamAliases[unknown]
+	if len(candidates) == 0 {
+		candidates = commonParamAliases[strings.ToLower(unknown)]
+	}
+	for _, c := range candidates {
+		if _, ok := props[c]; ok {
+			return c
+		}
+	}
+	return ""
+}
+
+func suggestGianCallField(unknown string) string {
+	if target, ok := gianCallFieldAliases[unknown]; ok {
+		return target
+	}
+	return gianCallFieldAliases[strings.ToLower(unknown)]
+}
+
+func validateGianCallEnvelopeFields(args map[string]any) error {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k != "method" && k != "params" && k != "idempotency_key" {
+			if hint := suggestGianCallField(k); hint != "" {
+				return fmt.Errorf("unknown gian_call field %q (use %q instead). Accepted fields: gian_call {method*, params*, idempotency_key}", k, hint)
+			}
+			return fmt.Errorf("unknown gian_call field %q. Accepted fields: gian_call {method*, params*, idempotency_key}", k)
+		}
+	}
+	return nil
+}
+
 // ValidateToolParams recursively validates params against a canonical tool's input schema
 // using Unicode codepoint string lengths matching JSON Schema / JS semantics (P1-14, P2-3).
 func ValidateToolParams(def ToolDefinition, params map[string]any) error {
@@ -228,11 +332,20 @@ func ValidateToolParams(def ToolDefinition, params map[string]any) error {
 	props, _ := def.InputSchema["properties"].(map[string]any)
 	reqList := schemaStrSlice(def.InputSchema["required"])
 
+	keys := make([]string, 0, len(params))
 	for k := range params {
 		if k == "idempotency_key" {
 			continue
 		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
 		if _, allowed := props[k]; !allowed {
+			if hint := suggestCanonicalParam(k, props); hint != "" {
+				return fmt.Errorf("unknown parameter %q (use %q instead). Accepted params: %s", k, hint, def.Signature)
+			}
 			return fmt.Errorf("unknown parameter %q. Accepted params: %s", k, def.Signature)
 		}
 	}
@@ -245,10 +358,8 @@ func ValidateToolParams(def ToolDefinition, params map[string]any) error {
 			return fmt.Errorf("missing required parameter %q. Accepted params: %s", r, def.Signature)
 		}
 	}
-	for k, v := range params {
-		if k == "idempotency_key" {
-			continue
-		}
+	for _, k := range keys {
+		v := params[k]
 		ps, _ := props[k].(map[string]any)
 		if err := validateValueAgainstSchema(k, v, ps); err != nil {
 			return fmt.Errorf("%s. Accepted params: %s", err.Error(), def.Signature)

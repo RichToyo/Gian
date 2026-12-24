@@ -21,14 +21,13 @@
  * `&longhistory=N` gives every channel's history N posts;
  * `&filter=needs` starts the sidebar on Needs you; `&files=1` attaches two
  * files to the Build root. Two bots (Inbox, Review).
- * Company IM (lane 1) runs on the in-memory mock adapter when
- * `&companyim=disabled|unenrolled|enrolled|connecting|disconnected|auth_failed`;
- * `&coenroll=slow` holds enrollment in flight; `&cobots=mixed` adds a bot
- * that needs reconcile and a failed removal. Rev 6 M5 bot states:
- * `&cobots=published` (Inbox published), `reconcile` (Inbox ambiguous),
- * `conflict` (Review's handle taken, and taken again on its next publish),
- * `failed` (Review refused once) and `offboard` (a deleted Scribe whose
- * removal failed, named from this Mac's note).
+ * v0.8.4 removed Company IM and its mock (`&companyim=` / `&cobots=` are
+ * ignored). `&remotelabel=company-im` makes the remote members of
+ * `&receipts=` and `&im=rich` carry the Host's placeholder label
+ * "Company IM" (what an install enrolled before still reports);
+ * `&slackbot=1` adds a Slack Bridge peer, Deploy Bot @ Slack with an
+ * avatar, to #Build's members, its history (a post from it and an owner
+ * post that @mentions it) and the remote bot directory.
  * `&automations=1` (0.8 M6/M7) serves schedules with runs, inbound bindings
  * per bot and a sample MCP registry ("Team chat bridge", R6-D11); with
  * `&schedules=none` (v0.8.2 WS-3c) it serves no schedules. On its own
@@ -53,6 +52,14 @@
  * v0.8.2 WS-5c: `&draft=0` leaves #Build's composer empty (no seeded draft);
  * `&fail=hang` refuses the first channel send and never answers the next
  * ones (a failed send, then one still sending: im.md §10).
+ * v0.8.4 WS-B1: `&groups=1` serves the group settings (the group controls,
+ * e.g. the composer's @ picker, show).
+ * v0.8.4 WS-B1: `&mentions=1` (with `&grouped=1`) writes @mentions into #Build
+ * (display name, handle, in a list, in code, and @You).
+ * v0.8.4 WS-B2: with `&mentions=1` the @mentions also reach #Build's thread,
+ * Followed threads and Saved; `&b2=1` adds a Slack member (Dana, with an
+ * avatar URL) to #Build and serves message search in every conversation
+ * (a fixed set of today's messages, matched by any word of the query).
  * v0.8.2 WS-6b: `&bots6=work|empty|loading` seeds Inbox's work, Workers and
  * Task drawer (acceptance/bots-seed.ts); `&botpane=<px>` starts the bot
  * sidebar that wide; `&sidebarw=<px>` starts the app sidebar that wide.
@@ -68,7 +75,6 @@ import { upsertPendingApproval } from '../src/controllers/pending-approvals.js';
 import { storeBotLook } from '../src/identity/looks.js';
 import { updateV08Prefs } from '../src/settings/prefs-adapter.js';
 import { configureBotConfigApi, createMockBotConfigApi } from '../src/botsv8/bot-config-api.js';
-import { configureCompanyImApi, createMockCompanyImApi, type MockImScenario } from '../src/company-im/index.js';
 import { configureLocalImExtras } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras, fixtureLater, fixtureMentions, fixturePhases } from '../src/conversations/local-im-extras-mock.js';
 import { IM_TRANSLATE_TIMEOUT } from '../src/conversations/ImTranslation.js';
@@ -142,6 +148,70 @@ const groupThread = (page: { items: Array<Record<string, unknown>>; root: Record
     root: { ...page.root, createdAt: at(15, 59), text: 'Also the Windows runner, please. It was slow yesterday.',
       summary: { ...(page.root.summary as object), replyCount: 3, hasUnreadReplies: false } } };
 };
+// v0.8.4 WS-B1: `&mentions=1` (with `&grouped=1`) puts @mentions in #Build's
+// words: a display name (@Review), a handle (@inbox), a bot's @Review on its
+// own line in a list, one in code (`@Inbox`, stays code) and a mention of you
+// (@You), so the timeline shows the pills. Words only: mentionedBotIds as served.
+const mentionWords: Record<string, string> = {
+  'g-first': '@Review can we check the build before tonight’s release?',
+  question: 'Also the Windows runner, please. @inbox can you pin it?',
+  'g-review': '@Inbox reviewed. Two flaky tests in checkout; both pass on retry.',
+  'g-review-2': 'I opened a Worker to pin the runner:\n- image `@Inbox/windows-2025` stays\n- @Inbox rebuilds the cache',
+  'g-inbox': '@You build passed on all three runners. Ready when you are.',
+};
+const mentionHistory = (page: { items: Array<Record<string, unknown>> }) =>
+  ({ ...page, items: page.items.map(item => (typeof item.id === 'string' && mentionWords[item.id] ? { ...item, text: mentionWords[item.id] } : item)) });
+// v0.8.4 WS-B2: the same mentions in #Build's thread, Followed threads and Saved.
+const mentionReplies: Record<string, string> = {
+  'private-thread': 'Running it now on all runners, @Review.',
+  'g-thread-cont': '@You build passed. Windows took 14 min.',
+  public: 'Two flaky tests; both pass on retry. @inbox can you rerun them?',
+};
+const mentionThread = (page: { items: Array<Record<string, unknown>>; root: Record<string, unknown> }) => ({
+  ...page, root: { ...page.root, text: mentionWords.question },
+  items: page.items.map(item => (typeof item.id === 'string' && mentionReplies[item.id] ? { ...item, text: mentionReplies[item.id] } : item)),
+});
+const mentionFollowed = (page: { items?: Array<{ channelId: string; root: { id: string; text: string; summary: { latestReply: { excerpt: string } | null } } }> }) => ({
+  ...page, items: (page.items ?? []).map(row => (row.channelId === 'build' && row.root.id === 'question' ? { ...row, root: { ...row.root, text: mentionWords.question!,
+    summary: { ...row.root.summary, latestReply: row.root.summary.latestReply && { ...row.root.summary.latestReply, excerpt: mentionReplies.public! } } } } : row)),
+});
+const mentionLater: Record<string, string> = {
+  'later-build-question': '@Review can you check the build before tonight’s release?',
+  'later-build-public': '@Inbox reviewed. Keep `@Inbox/windows-2025` pinned until Friday.',
+};
+// v0.8.4 WS-B2: `&b2=1`.
+const b2 = params.get('b2') === '1';
+const slackDana = { kind: 'human', id: 'slack-dana', name: 'Dana Whitfield', avatarUrl: 'https://avatars.example.test/dana.png',
+  remote: { environmentId: 'env-slack', environmentName: 'Slack', remoteBotId: 'U-DANA', connected: true } };
+const searchCorpus = (): Record<string, Array<{ entryId: string; senderId: string; sender: string; minutes: number; snippet: string; rootId: string | null }>> => ({
+  build: [
+    { entryId: 'question', senderId: 'owner', sender: 'You', minutes: 15 * 60 + 59, snippet: 'Also the Windows runner, please. It was slow yesterday.', rootId: null },
+    { entryId: 'g-review', senderId: 'review', sender: 'Review', minutes: 16 * 60, snippet: 'Reviewed. Two flaky tests in checkout; both pass on retry.', rootId: null },
+    { entryId: 'g-review-2', senderId: 'review', sender: 'Review', minutes: 16 * 60, snippet: 'I opened a Worker to pin the Windows runner to the previous image.', rootId: null },
+    { entryId: 'g-thread-cont', senderId: 'inbox', sender: 'Inbox', minutes: 16 * 60, snippet: 'Build passed. Windows took 14 min.', rootId: 'question' },
+    { entryId: 'g-inbox', senderId: 'inbox', sender: 'Inbox', minutes: 16 * 60 + 4, snippet: 'Build passed on all three runners. Ready when you are.', rootId: null },
+  ],
+  release: [
+    { entryId: 'r-1', senderId: 'inbox', sender: 'Inbox', minutes: 14 * 60 + 30, snippet: 'Release notes drafted; the Windows runner fix is in the list.', rootId: null },
+    { entryId: 'r-2', senderId: 'review', sender: 'Review', minutes: 14 * 60 + 42, snippet: 'Flaky checkout tests are tagged for the next release.', rootId: null },
+  ],
+  'inbox-dm': [
+    { entryId: 'update', senderId: 'inbox', sender: 'Inbox', minutes: 11 * 60 + 5, snippet: 'Should I pin the runner image before the release?', rootId: null },
+  ],
+});
+const searchReply = (url: string) => {
+  const match = /^\/api\/(?:pa\/channels|im\/conversations)\/([^/]+)\/search\?q=(.*)$/.exec(url);
+  if (!match) return null;
+  const words = decodeURIComponent(match[2]!).toLowerCase().split(/\s+/).filter(Boolean);
+  const channelId = decodeURIComponent(match[1]!);
+  const shown: Record<string, string> = channelId === 'build' && params.get('mentions') === '1' ? { ...mentionWords, ...mentionReplies } : {};
+  const items = (searchCorpus()[channelId] ?? [])
+    // With `&mentions=1` the snippet is the words #Build shows (list marks dropped).
+    .map(item => (shown[item.entryId] ? { ...item, snippet: shown[item.entryId]!.replace(/\n- /g, ' ').replace(/`/g, '') } : item))
+    .filter(item => words.some(word => item.snippet.toLowerCase().includes(word)))
+    .map(({ minutes, ...item }) => ({ ...item, timestamp: new Date(at(Math.floor(minutes / 60), minutes % 60)).toISOString() }));
+  return { items };
+};
 const longHistory = Number(params.get('longhistory') ?? 0);
 const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
   const sample = page.items.find(item => item.kind === 'post');
@@ -162,9 +232,11 @@ const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThro
 // extras (the production state: nothing the Host does not serve).
 const imScene = params.get('im');
 const imRich = imScene === 'rich';
+// `&remotelabel=company-im`: the Host's placeholder label for a remote member without a host label.
+const remoteLabel = (environmentName: string) => (params.get('remotelabel') === 'company-im' ? 'Company IM' : environmentName);
 const remoteDm = (channelId: string, id: string, name: string, environmentName: string, connected: boolean, extra: Record<string, unknown> = {}) => ({
   channelId, epoch: `${channelId}-epoch`, revision: 1, title: name, kind: 'dm', busy: false, unread: 0, needsYou: 0,
-  members: [{ kind: 'owner', id: 'owner', name: 'You' }, { kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName, remoteBotId: id, connected } }],
+  members: [{ kind: 'owner', id: 'owner', name: 'You' }, { kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName: remoteLabel(environmentName), remoteBotId: id, connected } }],
   ...extra,
 });
 // S04 receipts: `&receipts=full` puts three bot chips on #Build's root (Inbox
@@ -174,8 +246,35 @@ const remoteDm = (channelId: string, id: string, name: string, environmentName: 
 // message (nothing shows before pickup).
 const receipts = params.get('receipts');
 const remoteMember = (id: string, name: string, environmentName: string, connected: boolean) =>
-  ({ kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName, remoteBotId: id, connected } });
+  ({ kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName: remoteLabel(environmentName), remoteBotId: id, connected } });
+// `&slackbot=1`: a Slack Bridge peer. The Host labels Slack members "Slack";
+// the avatar comes from the remote bot directory (a data URL here, since the
+// channel actor schema only takes https avatars).
+const slackBot = params.get('slackbot') === '1';
+const SLACK_BOT_ID = 'slack_U_DEPLOY';
+const SLACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#4a154b"/><path d="M20 38l10-18 10 18z" fill="#ecb22e"/><circle cx="42" cy="26" r="7" fill="#36c5f0"/><rect x="18" y="42" width="28" height="6" rx="3" fill="#2eb67d"/></svg>')}`;
+const slackRemote = { environmentId: 'slack', environmentName: 'Slack', remoteBotId: SLACK_BOT_ID, connected: true };
+const slackMember = { kind: 'bot', id: SLACK_BOT_ID, name: 'Deploy Bot', remote: slackRemote };
+const slackHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number; deliveredThrough?: number; revision?: number }) => {
+  const sample = page.items.find(item => item.kind === 'post' && (item.author as { kind?: string } | undefined)?.kind === 'owner')
+    ?? page.items.find(item => item.kind === 'post');
+  if (!sample) return page;
+  const top = Math.max(0, ...page.items.map(item => Number(item.seq) || 0));
+  const post = (id: string, seq: number, author: unknown, text: string, mentionedBotIds: string[] = []) => ({
+    ...sample, id, seq, author, text, mentionedBotIds, deliveries: undefined, decision: undefined,
+    summary: { replyCount: 0, latestReply: null, hasUnreadReplies: false },
+  });
+  return { ...page, revision: (page.revision ?? top) + 2, items: [...page.items,
+    post('slack-ask', top + 1, sample.author, '@Deploy Bot can you post the release notes to #launch?', [SLACK_BOT_ID]),
+    post('slack-reply', top + 2, { kind: 'bot', id: SLACK_BOT_ID, name: 'Deploy Bot', remote: slackRemote }, 'Posted the release notes to #launch on Slack.'),
+  ] };
+};
 const tamper = (url: string, body: unknown): unknown => {
+  if (slackBot && url === '/api/pa/channels') {
+    const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
+    body = { ...page, items: page.items.map(entry => (entry.channelId === 'build' ? { ...entry, members: [...entry.members, slackMember] } : entry)) };
+  }
+  if (slackBot && url.endsWith('/build/history')) body = slackHistory(body as Parameters<typeof slackHistory>[0]);
   if (receipts && url === '/api/pa/channels') {
     const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
     body = { ...page, items: page.items.map(entry => (entry.channelId === 'build'
@@ -189,6 +288,10 @@ const tamper = (url: string, body: unknown): unknown => {
           { botId: 'ops', state: 'offline', dispatchId: 'dp-o' }];
     body = { ...page, items: page.items.map(item => (item.id === 'question' ? { ...item, deliveries } : item)) };
   }
+  if (b2 && url === '/api/pa/channels') {
+    const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
+    body = { ...page, items: page.items.map(entry => (entry.channelId === 'build' ? { ...entry, members: [...entry.members, slackDana] } : entry)) };
+  }
   if (imRich && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
     return { ...page, items: [...page.items,
@@ -200,6 +303,10 @@ const tamper = (url: string, body: unknown): unknown => {
   }
   if (grouped && url.endsWith('/build/history')) body = groupHistory(body as Parameters<typeof groupHistory>[0]);
   if (grouped && url.endsWith('/build/threads/question')) body = groupThread(body as Parameters<typeof groupThread>[0]);
+  if (grouped && params.get('mentions') === '1' && url.endsWith('/build/history')) body = mentionHistory(body as Parameters<typeof mentionHistory>[0]);
+  if (grouped && params.get('mentions') === '1' && url.endsWith('/build/threads/question')) body = mentionThread(body as Parameters<typeof mentionThread>[0]);
+  if (params.get('mentions') === '1' && url.startsWith('/api/pa/followed-threads')) body = mentionFollowed(body as Parameters<typeof mentionFollowed>[0]);
+
   if (longThread > 0 && url.includes('/threads/')) body = lengthen(body as Parameters<typeof lengthen>[0]);
   if (longHistory > 0 && url.endsWith('/history')) body = lengthenHistory(body as Parameters<typeof lengthenHistory>[0]);
   if (files && url.endsWith('/build/history')) {
@@ -261,18 +368,6 @@ if (params.get('desktop') === '1') {
     },
   };
 }
-// `&github=signedout` (WS-7): the desktop's GitHub bridge, signed out, so
-// Profile & Account draws its GitHub row (production desktops only).
-if (params.get('github') === 'signedout') {
-  const w = window as unknown as { gianDesktop?: Record<string, unknown> };
-  w.gianDesktop = { ...(w.gianDesktop ?? {}), githubAuth: {
-    getState: async () => ({ status: 'signed_out' }),
-    start: async () => ({ ok: false, error: 'network' }),
-    finish: async () => ({ ok: false, error: 'network' }),
-    cancel: async () => undefined,
-    signOut: async () => undefined,
-  } };
-}
 const automations = params.get('automations') === '1';
 // `&sidebar=busy` (S08): a full Bots & Sessions list — Inbox with 7 Workers,
 // Review asking something, Scout with no conversation, two repos with 14
@@ -289,7 +384,9 @@ const bots = host ? [
 ] : [];
 if (receipts === 'full') configureLocalImExtras(createMockLocalImExtras({ phases: fixturePhases() }));
 if (imRich) {
-  configureLocalImExtras(createMockLocalImExtras({ mentions: fixtureMentions(), later: fixtureLater(), ...(receipts === 'full' ? { phases: fixturePhases() } : {}),
+  configureLocalImExtras(createMockLocalImExtras({ mentions: fixtureMentions(),
+    later: params.get('mentions') === '1' ? fixtureLater().map(item => (mentionLater[item.id] ? { ...item, text: mentionLater[item.id]! } : item)) : fixtureLater(),
+    ...(receipts === 'full' ? { phases: fixturePhases() } : {}),
     // `&translate=fail` refuses the first translation; `&translate=hang` never answers (the 45 s timeout).
     ...(params.get('translate') === 'fail' ? { translateFails: 1 } : {}), ...(params.get('translate') === 'hang' ? { translateHangs: true } : {}),
     ...(params.get('translate') === 'sent' ? { originals: { build: [{ entryId: 'question', original: 'Vérifier le build', from: 'fr', to: 'en' }] } } : {}) }));
@@ -440,25 +537,6 @@ if (params.get('looks') === '1') {
 }
 localStorage.setItem('gian.messages.open', JSON.stringify(['repo:acme']));
 
-const companyIm = params.get('companyim') as MockImScenario | null;
-if (companyIm) {
-  const cobots = params.get('cobots');
-  const taken = { code: 'HANDLE_ALREADY_TAKEN', handle: 'review' } as const;
-  if (cobots === 'offboard' || cobots === 'mixed') localStorage.setItem('gian.v08.deletedBotNames', JSON.stringify({ 'old-scribe': 'Scribe' }));
-  else localStorage.removeItem('gian.v08.deletedBotNames');
-  configureCompanyImApi(createMockCompanyImApi({
-    scenario: companyIm,
-    enrollMs: params.get('coenroll') === 'slow' ? 600_000 : 400,
-    bots: cobots === 'mixed' ? { inbox: 'ambiguous', review: 'unpublished', 'old-scribe': 'pending_offboard' }
-      : cobots === 'reconcile' ? { inbox: 'ambiguous', review: 'unpublished' }
-      : cobots === 'offboard' ? { inbox: 'active', review: 'unpublished', 'old-scribe': 'pending_offboard' }
-      : { inbox: 'active', review: 'unpublished' },
-    botDetails: cobots === 'conflict' ? { review: { failure: taken } }
-      : cobots === 'failed' ? { review: { failure: { code: 'PUBLISH_FAILED' } } } : {},
-    publishFailures: cobots === 'conflict' ? { review: taken } : {},
-  }));
-}
-
 // `&panels=1` (0.8 M9 / Rev 3–5): the cart Session's tree has files,
 // working changes and history, and one Side Chat; Preview starts empty.
 // `&nongit=1` makes that tree a plain folder (no branch).
@@ -554,6 +632,15 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   const proxied = proxiesSeed?.respond(url, init);
   if (proxied) return proxied;
+  // v0.8.4 WS-B1: `&groups=1` plays a Host with group channels (the @ picker
+  // and the other group controls show).
+  if (params.get('groups') === '1' && url === '/api/pa/group-settings') return json({ botExchangeCap: 3 });
+  if (b2 && url === '/api/pa/remote-bots') return json({ items: [] });
+  if (b2 && url === '/api/remote/settings') return json({ devices: [] });
+  if (b2 && url.includes('/search?q=')) {
+    const found = searchReply(url);
+    if (found) return json(found);
+  }
   if (agentsSeed) {
     const seeded = agentsSeedResponse(agentsSeed, url, init);
     if (seeded) return typeof seeded.body === 'string'
@@ -564,6 +651,10 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (botsSeed) {
     const seeded = botsSeedResponse(botsSeed, url, init, bots as unknown as Parameters<typeof botsSeedResponse>[3], sync.sessions);
     if (seeded) return seeded instanceof Promise ? seeded : json(seeded.body, seeded.status);
+  }
+  if (slackBot && url === '/api/pa/remote-bots') {
+    return json({ items: [{ memberId: SLACK_BOT_ID, environmentId: 'slack', environmentName: 'Slack', remoteBotId: SLACK_BOT_ID, name: 'Deploy Bot',
+      icon: 'bot', color: 'plum', connected: true, allowExternalChannels: true, status: 'online', avatarUrl: SLACK_AVATAR, canDm: true }] });
   }
   if (url === '/api/pa/bots') return json({ bots, agents: botCfg ? [
     { id: 'claude', name: 'Claude Code', canRunBots: 'yes' }, { id: 'codex', name: 'Codex', canRunBots: 'yes' },

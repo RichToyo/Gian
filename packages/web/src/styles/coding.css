@@ -1219,66 +1219,6 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   font: var(--fz-12)/1.5 var(--font-sans);
 }
 
-.login-github-submit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  border: 0;
-}
-
-.login-github-mark {
-  width: 18px;
-  height: 18px;
-}
-
-.login-device {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.login-device p {
-  margin: 0;
-  text-align: center;
-  color: var(--text-2);
-  font: var(--fz-13)/1.5 var(--font-sans);
-}
-
-.login-device-code {
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-2);
-  padding: 10px 16px;
-  background: var(--surface-2);
-  color: var(--text);
-  cursor: pointer;
-  font: 650 var(--fz-20)/1 var(--font-mono);
-  letter-spacing: 0.1em;
-}
-
-.login-device-code:hover {
-  border-color: var(--accent);
-}
-
-.login-device-copy {
-  color: var(--text-3);
-  font: var(--fz-12)/1.3 var(--font-sans);
-}
-
-.login-device a {
-  color: var(--accent-text);
-  font: 500 var(--fz-12)/1.3 var(--font-sans);
-}
-
-.login-cancel {
-  border: 0;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  font: var(--fz-12)/1.3 var(--font-sans);
-}
-
 .login-form {
   display: flex;
   flex-direction: column;

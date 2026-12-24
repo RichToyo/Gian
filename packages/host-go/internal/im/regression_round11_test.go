@@ -550,6 +550,7 @@ func TestR11_P1_5_DuplicateTopLevelIntentIDKeysNeverPermitReplay(t *testing.T) {
 // ZERO additional ledger files may be unlinked afterward, Unenroll MUST return 409 IM_BUSY
 // retaining the clearing marker, and next-start recovery MUST finish clearing all files to 0!
 func TestR11_P1_6_LedgerPurgeStopsImmediatelyOnCloseWithZeroPostCloseDeletions(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "r11-p16.db")
 	ackDir := dbPath + ".im-wake-acks"

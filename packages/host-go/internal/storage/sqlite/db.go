@@ -1030,6 +1030,21 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) err
 		{"pa_bots", "workspace_id", "TEXT"},
 		{"pa_bots", "home_workspace_id", "TEXT"},
 		{"agents", "launch_json", "TEXT"},
+		{"trace_events", "bot_id", "TEXT"},
+		{"trace_events", "param_keys", "TEXT"},
+		{"trace_events", "ok", "INTEGER"},
+		{"trace_events", "error_code", "TEXT"},
+		{"trace_events", "latency_ms", "INTEGER"},
+		{"turns", "trigger_kind", "TEXT"},
+		{"turns", "trigger_msg_id", "TEXT"},
+		{"turns", "first_reply_at", "TEXT"},
+		{"turns", "router_lane", "TEXT"},
+		{"turns", "context_tokens_in", "INTEGER NOT NULL DEFAULT 0"},
+		{"turns", "output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"turns", "compacted_before_turn", "INTEGER NOT NULL DEFAULT 0"},
+		{"turns", "memory_injected_bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"turns", "memory_reads", "INTEGER NOT NULL DEFAULT 0"},
+		{"turns", "memory_search_hits", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := ensureIdempotentColumn(ctx, writer, ext.table, ext.column, ext.colType); err != nil {
 			return err

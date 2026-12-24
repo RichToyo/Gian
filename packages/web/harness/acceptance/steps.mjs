@@ -76,6 +76,11 @@ export const botPage = async page => {
   await page.locator('[data-testid^="bots8-bot:"][data-testid$=":open"]').first().click({ timeout: 8000 });
   await page.waitForSelector(tid('bot-page'), { timeout: 8000 });
 };
+/** The first bot's page from the Bots sidebar already on screen (v0.8.4 WS-B1). */
+export const botPageClick = async page => {
+  await page.locator('[data-testid^="bots8-bot:"][data-testid$=":open"]').first().click({ timeout: 8000 });
+  await page.waitForSelector(tid('bot-page'), { timeout: 8000 });
+};
 /** Bots scope, then the `cart` session in the acme repo (needs `&panels=1`). */
 export const cartSession = async page => {
   const row = page.locator(tid('bots8-session:cart'));

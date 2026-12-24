@@ -315,18 +315,14 @@ func (s *Service) RegisterRoutesWithOptions(mux *http.ServeMux, opts HTTPOptions
 	mux.HandleFunc("GET /api/profile", guard(queryDisallowAll, s.handleGetProfile))
 	mux.HandleFunc("PUT /api/profile", guard(queryDisallowAll, s.handlePutProfile))
 
-	// --- S3 / S5 Company IM Status, Enrollment & Bot Lifecycle (PRs #18, #20) ---
+	// --- S3 / S5 IM Status & Bot Lifecycle ---
 	mux.HandleFunc("GET /api/im/status", guard(queryDisallowAll, s.handleStatus))
-	mux.HandleFunc("POST /api/im/enroll", guard(queryDisallowAll, s.handleEnroll))
 	mux.HandleFunc("GET /api/im/bots", guard(queryDisallowAll, s.handleListBots))
 	mux.HandleFunc("POST /api/im/bots/publish", guard(queryDisallowAll, s.handlePublishBots))
 	mux.HandleFunc("POST /api/im/bots/reconcile", guard(queryDisallowAll, s.handleReconcileBots))
 	mux.HandleFunc("GET /api/im/bots/{id}/dm-policy", guard(queryDisallowAll, s.handleGetBotDMPolicy))
 	mux.HandleFunc("PUT /api/im/bots/{id}/dm-policy", guard(queryDisallowAll, s.handlePutBotDMPolicy))
 	mux.HandleFunc("POST /api/im/bots/{id}/dm-sync", guard(queryDisallowAll, s.handleSetBotDMSync))
-	mux.HandleFunc("POST /api/im/disconnect", guard(queryDisallowAll, s.handleDisconnect))
-	mux.HandleFunc("POST /api/im/reconnect", guard(queryDisallowAll, s.handleReconnect))
-	mux.HandleFunc("POST /api/im/unenroll", guard(queryDisallowAll, s.handleUnenroll))
 
 	// --- S6 Directory & Room Reads (PRs #22, #23) ---
 	mux.HandleFunc("GET /api/im/members", guard(queryDisallowAll, s.handleListMembers))
@@ -405,20 +401,6 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
-	var body EnrollInput
-	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
-		writeHostError(w, err)
-		return
-	}
-	st, err := s.Enroll(r.Context(), body)
-	if err != nil {
-		writeHostError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, st)
-}
-
 func (s *Service) handleListBots(w http.ResponseWriter, r *http.Request) {
 	res, err := s.ListBots(r.Context())
 	if err != nil {
@@ -454,50 +436,6 @@ func (s *Service) handleReconcileBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.ReconcileBots(r.Context(), body.LocalBotIDs)
-	if err != nil {
-		writeHostError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleDisconnect(w http.ResponseWriter, r *http.Request) {
-	var body struct{}
-	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
-		writeHostError(w, err)
-		return
-	}
-	res, err := s.Disconnect(r.Context())
-	if err != nil {
-		writeHostError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleReconnect(w http.ResponseWriter, r *http.Request) {
-	var body struct{}
-	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
-		writeHostError(w, err)
-		return
-	}
-	st, err := s.Reconnect(r.Context())
-	if err != nil {
-		writeHostError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (s *Service) handleUnenroll(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Confirmed bool `json:"confirmed"`
-	}
-	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
-		writeHostError(w, err)
-		return
-	}
-	res, err := s.Unenroll(r.Context(), body.Confirmed)
 	if err != nil {
 		writeHostError(w, err)
 		return

@@ -37,6 +37,7 @@ const (
 	Agy1531Digest = "e130e3cffb6889ae5ecde7e156f88d1cad228d453c9ee1992970f64865998dd8"
 	Agy1532Digest = "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5"
 	Agy161Digest  = "dac8e7543ff4327494157505beac2f0ceb9f4f36c8a2040a7508da451c3c202f"
+	Agy164Digest  = "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926"
 )
 
 // DefaultRelayQualifiedBuilds extends qualified-agy.json with ACP-probed CLI binaries.
@@ -50,6 +51,7 @@ var DefaultRelayQualifiedBuilds = []QualifiedBuild{
 	{ArchiveVersion: "1.5.31", ACPVersion: "1.5.31", Platform: "darwin-arm64", SHA256: Agy1531Digest, QualifiedOn: "2026-12-17"},
 	{ArchiveVersion: "1.5.32", ACPVersion: "1.5.32", Platform: "darwin-arm64", SHA256: Agy1532Digest, QualifiedOn: "2026-12-17"},
 	{ArchiveVersion: "1.6.1", ACPVersion: "1.6.1", Platform: "darwin-arm64", SHA256: Agy161Digest, QualifiedOn: "2026-12-22"},
+	{ArchiveVersion: "1.6.4", ACPVersion: "1.6.4", Platform: "darwin-arm64", SHA256: Agy164Digest, QualifiedOn: "2026-12-24"},
 }
 
 // DefaultSubscriptionOnlyBuild is the baseline audited subscription-only build.
@@ -70,6 +72,7 @@ var DefaultIsolatedWorkerDigests = map[string]bool{
 	Agy1531Digest: true,
 	Agy1532Digest: true,
 	Agy161Digest:  true,
+	Agy164Digest:  true,
 }
 
 // Worker isolation does not prove subscription-only billing behavior.

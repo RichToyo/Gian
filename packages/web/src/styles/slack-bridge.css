@@ -170,12 +170,6 @@
 .slb-cid { width: 170px; height: 28px; }
 .slb-map-error { flex-basis: 100%; padding-left: 234px; color: var(--danger); font-size: var(--type-caption); }
 .slb-addmap { min-height: 44px; gap: 12px; }
-.slb-footnote {
-  display: flex; align-items: center; gap: 8px;
-  margin: 14px var(--space-1) 0;
-  color: var(--text-3); font-size: var(--type-caption);
-}
-.slb-footnote svg { width: 14px; height: 14px; }
 
 /* ---------- Save bar ---------- */
 .slb-savebar {

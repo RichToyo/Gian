@@ -47,7 +47,12 @@ const ALIAS_TABLE: ReadonlyArray<[old: string, item: SettingsItemKey, section: s
   ['notifications', 'notifications', 'notifications'],
   ['updates', 'updates', 'updates'],
   ['account', 'profile', null],
-  ['companyIm', 'company-im', null],
+  // v0.8.4 WS-A: Company IM and GitHub sign-in are gone; their old keys
+  // land on a valid page (General, and Profile's account card).
+  ['companyIm', 'general', null],
+  ['company-im', 'general', null],
+  ['github', 'profile', null],
+  ['githubAccount', 'profile', null],
   ['remote', 'general', null],
   ['custom', 'connectors', null],
   // v0.8.3 WS-4: the Slack Bridge search key (shown behind features.slackBridge).
@@ -58,7 +63,7 @@ const ALIAS_TABLE: ReadonlyArray<[old: string, item: SettingsItemKey, section: s
 afterEach(() => resetSlackBridgeCapability());
 
 /** The 0.8.1 sidebar keys still open the same place. */
-const V081_SECTIONS: ReadonlyArray<SettingsItemKey> = ['general', 'appearance', 'chat', 'agents', 'automations', 'connectors', 'company-im', 'profile'];
+const V081_SECTIONS: ReadonlyArray<SettingsItemKey> = ['general', 'appearance', 'chat', 'agents', 'automations', 'connectors', 'profile'];
 
 const host: SettingsHost = {
   renderAgents: () => <div data-testid="agents-page" />,
@@ -82,15 +87,17 @@ function shownSections(): string[] {
 }
 
 describe('Settings registry', () => {
-  it('has the 18 keys once each, in five groups (4 · 4 · 3 · 4 · 2) plus the profile row', () => {
+  it('has the 17 keys once each, in five groups (4 · 3 · 3 · 4 · 2) plus the profile row', () => {
     const keys = SETTINGS_ITEMS.map(item => item.key);
-    expect(keys).toHaveLength(18);
-    expect(new Set(keys).size).toBe(18);
+    expect(keys).toHaveLength(17);
+    expect(new Set(keys).size).toBe(17);
+    // v0.8.4 WS-A: no Company IM item.
+    expect(keys).not.toContain('company-im');
     expect([...keys].sort()).toEqual([...SETTINGS_ITEM_KEYS].sort());
     expect(SETTINGS_ITEMS.filter(item => item.group === null).map(item => item.key)).toEqual(['profile']);
     expect(SETTINGS_GROUPS.map(group => settingsGroupItems(group.key).map(item => item.key))).toEqual([
       ['general', 'appearance', 'notifications', 'shortcuts'],
-      ['chat', 'translation', 'company-im', 'slack-bridge'],
+      ['chat', 'translation', 'slack-bridge'],
       ['agents', 'automations', 'connectors'],
       ['files', 'browser', 'terminal', 'openwith'],
       ['archive', 'updates'],

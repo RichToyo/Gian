@@ -60,12 +60,14 @@ func init() {
 		}
 	}
 	shortcodeToUnicode["thumbsup"] = "👍"
+	shortcodeToUnicode["thumbs_up"] = "👍"
 	shortcodeToUnicode["thumbsdown"] = "👎"
+	shortcodeToUnicode["thumbs_down"] = "👎"
 	shortcodeToUnicode["heavy_check_mark"] = "✅"
 }
 
-// UnicodeToSlackShortcode converts a Unicode emoji (or :shortcode:) to a Slack reaction name
-// without surrounding colons.
+// UnicodeToSlackShortcode converts a Unicode emoji (or :shortcode: / alias) to a canonical Slack
+// reaction name without surrounding colons.
 func UnicodeToSlackShortcode(emoji string) string {
 	e := strings.TrimSpace(emoji)
 	if e == "" {
@@ -78,11 +80,20 @@ func UnicodeToSlackShortcode(emoji string) string {
 	if sc, ok := unicodeToShortcode[stripped]; ok {
 		return sc
 	}
-	return strings.Trim(e, ":")
+	if canonical := SlackShortcodeToUnicode(e); canonical != "" {
+		if sc, ok := unicodeToShortcode[canonical]; ok {
+			return sc
+		}
+	}
+	n := strings.Trim(e, ":")
+	if idx := strings.Index(n, "::"); idx > 0 {
+		n = n[:idx]
+	}
+	return n
 }
 
-// SlackShortcodeToUnicode converts a Slack reaction shortcode (e.g. "+1" or "+1::skin-tone-2")
-// into its canonical Unicode emoji. Unknown shortcodes are returned as-is.
+// SlackShortcodeToUnicode converts a Slack reaction shortcode (e.g. "+1", "-1", "thumbsdown", or
+// "+1::skin-tone-2") into its canonical Unicode emoji. Unknown shortcodes are returned as-is.
 func SlackShortcodeToUnicode(name string) string {
 	n := strings.Trim(strings.TrimSpace(name), ":")
 	if n == "" {
@@ -93,6 +104,12 @@ func SlackShortcodeToUnicode(name string) string {
 	}
 	if u, ok := shortcodeToUnicode[strings.ToLower(n)]; ok {
 		return u
+	}
+	stripped := strings.ReplaceAll(n, "\ufe0f", "")
+	if sc, ok := unicodeToShortcode[stripped]; ok {
+		if u, ok := shortcodeToUnicode[sc]; ok {
+			return u
+		}
 	}
 	return n
 }

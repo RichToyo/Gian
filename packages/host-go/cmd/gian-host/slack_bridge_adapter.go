@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"strings"
+	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
@@ -29,10 +31,20 @@ func (a *imv2SlackBridgeAdapter) SetSlackDirectory(profiles []slackbridge.Member
 		if !strings.HasPrefix(p.ID, "slack_") {
 			continue
 		}
-		metadata, _ := json.Marshal(map[string]string{"avatar_url": p.AvatarURL})
+		var metadata json.RawMessage
+		if strings.TrimSpace(p.AvatarURL) != "" {
+			metadata, _ = json.Marshal(map[string]string{"avatar_url": p.AvatarURL})
+		}
 		members[p.ID] = imv2.RemoteMemberInfo{ID: p.ID, Handle: p.Handle, DisplayName: p.DisplayName, Kind: im.MemberKind(p.Kind), Metadata: metadata, AvatarURL: p.AvatarURL, HostDeviceID: "slack", HostLabel: "Slack"}
 	}
 	a.rt.SetSlackDirectory(members)
+}
+
+func (a *imv2SlackBridgeAdapter) SyncLocalBotSlackAvatar(ctx context.Context, botID, avatarURL string) {
+	if a == nil || a.rt == nil {
+		return
+	}
+	a.rt.SyncLocalBotSlackAvatar(ctx, botID, avatarURL)
 }
 
 func (a *imv2SlackBridgeAdapter) SlackChannelReady(ctx context.Context, conv contract.Conversation) {
@@ -48,6 +60,13 @@ func (a *imv2SlackBridgeAdapter) LocalClient() sdk.Client {
 		return nil
 	}
 	return a.rt.LocalClient()
+}
+
+func (a *imv2SlackBridgeAdapter) SendLocalMessageAt(ctx context.Context, cmd contract.SendMessageCmd, createdAt time.Time) (contract.Message, error) {
+	if a == nil || a.rt == nil {
+		return contract.Message{}, &contract.Error{Code: contract.Unavailable, Message: "local IM client unavailable"}
+	}
+	return a.rt.SendLocalMessageAt(ctx, cmd, createdAt)
 }
 
 func (a *imv2SlackBridgeAdapter) LocalCompanyID() string {

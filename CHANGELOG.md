@@ -7,6 +7,27 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.4] - 2026-12-24
+
+### Added
+
+- **Themes.** Apply a window gradient to any skin, edit a custom palette, or try Surprise me. Share a theme and import it on another device.
+- **Conversations.** Open Members and Search in side panels, jump between search results, and spot mentions in the composer, message previews and forwarded quotes. Thumbs-down reactions now work in Gian and Slack.
+- **Browser.** The panel has a new address bar, page icons, a loading indicator and quick actions. Switch tabs from the keyboard even when the page has focus.
+- **Assistant feedback.** Evaluation traces link messages to turns and record feedback without storing credentials.
+
+### Changed
+
+- **Tool access.** Computer Use and browser tools are available to all sessions by default, including delegated workers. Personal assistants can schedule work directly from channels and update their own sessions.
+- **Accounts.** Removed GitHub sign-in and Company IM. Hosts with a retired enrollment now fall back to local messaging.
+- **Agents.** Antigravity supports custom launch arguments. Gian bundles six 0.8.1 proxies with USTAR runtime archives and detects managed runtime updates independently of proxy updates.
+
+### Fixed
+
+- **Slack Bridge.** Fixed owner attribution, history timestamps and legacy DM imports. Gian sanitizes app names, supports non-ASCII channel names, sends captions with files and fills missing bot avatars from Slack.
+- **Bots and messages.** New session stays in front when opened from Bots. Pasted text persists as a plain-text attachment. Deleting a bot clears cached membership and archives its remaining work and schedules.
+- **Reliability.** Assistants acknowledge requests sooner and get clearer hints for missing parameters. Messages sent as a turn ends are queued instead of lost. The updater retries transient network failures, and runtime extraction validates archive metadata.
+
 ## [0.8.3] - 2026-12-23
 
 ### Added

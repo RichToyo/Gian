@@ -25,7 +25,7 @@ import {
 } from '../operations/use-operations.js';
 import type { OperationName } from '../operations/types.js';
 import { elementIsLayoutHidden } from '../components/sheet-model.js';
-import { GitHubMark } from '../components/GitHubConnect.js';
+import { GitHubMark } from '../components/GitHubMark.js';
 import { useT } from '../i18n/index.js';
 import type { GianWs } from '../ws.js';
 

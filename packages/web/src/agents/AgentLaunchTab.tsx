@@ -25,7 +25,6 @@ import { StatusWord, fill } from './ProxyProgress.js';
 import { RuntimeCard, absolutePath, runtimeDirty, runtimeLine, savedRuntime, type RuntimeDraft, type RuntimeProbe } from './RuntimeCard.js';
 import { launchEditable, type AgentLaunchTabProps } from './launch-seam.js';
 import {
-  LAUNCH_PROVIDERS,
   buildLaunchPatch,
   buildPreviewPatch,
   draftChanges,
@@ -36,6 +35,7 @@ import {
   hasBlockingIssue,
   hostIssues,
   isDefaultLaunch,
+  launchProviderSupported,
   mergeIssues,
   notSetKeys,
   pendingSecretKeys,
@@ -142,7 +142,7 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
 
   const catalog = host.agentId === agent.id ? host.catalog : null;
   const providerKey = agent.proxy ?? agent.pluginId;
-  const providerSupported = catalog ? catalog.supported : (host.launch?.supported ?? agent.launch?.supported ?? LAUNCH_PROVIDERS.has(providerKey));
+  const providerSupported = launchProviderSupported({ catalog, hostLaunch: host.launch, agentLaunch: agent.launch, providerKey });
 
   // ── Runtime draft ────────────────────────────────────────────────────────
   const savedRt = savedRuntime(agent);

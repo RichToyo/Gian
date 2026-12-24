@@ -17,7 +17,7 @@
 // To add a scene: append one line, then run
 //   node packages/web/harness/acceptance/shoot.mjs --only <id> --probe
 // and check the shot and its page errors before you commit it.
-import { botPage, cartSession, channel, click, clickFirst, composer, fill, hover, hoverMessage, imUtility, key, openThread, palette, pause, scope, scrollSettingsTo, scrollTo, settings, text, type, waitFor } from './steps.mjs';
+import { botPage, botPageClick, cartSession, channel, click, clickFirst, composer, fill, hover, hoverMessage, imUtility, key, openThread, palette, pause, scope, scrollSettingsTo, scrollTo, settings, text, type, waitFor } from './steps.mjs';
 
 const IM = '&im=rich&reactions=1&receipts=full';
 // v0.8.2 WS-5b: #Build with today's times and the mockup's grouping (harness `&grouped=1`).
@@ -109,6 +109,29 @@ export const SCENES = [
   { id: 'im-composer-failed', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&fail=hang`, steps: [channel('build'), composer, type('Great, ship it at 18:00.'), key('Enter'), waitFor('[data-outbox="failed"]'), type('And post the notes in #release.'), key('Enter'), waitFor('[data-outbox="sending"]'), pause(300)], mockup: 'im#failed', note: 'WS-5c: a failed send with Not sent · Retry · Edit · Delete, then one still sending (60 %, clock).' },
   { id: 'im-composer-deleted', surface: 'Toasts', query: `${IM_COMPOSE}&fail=hang`, steps: [channel('build'), composer, type('Great, ship it at 18:00.'), key('Enter'), waitFor('[data-outbox="failed"]'), clickFirst('[data-testid^="outbox-delete-"]'), waitFor('im-toast')], mockup: 'im#failed', note: 'WS-5c: Delete on a failed send: the pane toast "Message deleted · Undo" above the composer.' },
   { id: 'im-composer-edit', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-question"]'), click('act-more-question'), click('act-edit-question'), waitFor('edit-box-question-input')], mockup: 'im#composing', note: 'WS-5c: inline edit is the same composer card in the row ("Esc to cancel · ⌘↵ to save"). The mockup has no edit state: compare the card.' },
+  // v0.8.4 WS-B1: @mentions. The composer highlights the picked @Name in the
+  // words (no "@Review ×" chip by the @ button); sent messages draw pills.
+  { id: 'b1-mention-composer', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1`, keepMouse: true,
+    steps: [channel('build'), composer, click('mention-open'), click('mention-option-review'), type('can you pin the Windows runner? '), click('mention-open'), click('mention-option-inbox'), type('please rebuild the cache'), pause(300)],
+    note: 'WS-B1: picked @Review and @Inbox highlighted in the words; no chips beside @.' },
+  { id: 'b1-mention-sent', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1`, steps: [channel('build')],
+    note: 'WS-B1: @Review, @inbox (handle) and @Inbox as pills, @You stronger, `@Inbox` in code stays code.' },
+  // v0.8.4 WS-B2: one Members pill, the Members and Search panels, the jump flash, and pills in Followed / Saved.
+  { id: 'b2-members', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
+    steps: [channel('build'), click('members-toggle'), waitFor('[data-testid^="member-candidate-"]'), pause(300)],
+    note: 'WS-B2: the one Members pill (avatar stack + count) and the Members drawer: find box, roles, remote and Slack labels, Add.' },
+  { id: 'b2-search', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
+    steps: [channel('build'), click('head-search'), type('runner'), waitFor('[data-testid^="search-result-"]'), click('search-scope-all'), waitFor('search-in'), pause(300)],
+    note: 'WS-B2: Search with live highlights, In: All conversations, From and conversation chips.' },
+  { id: 'b2-jump-thread', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
+    steps: [channel('build'), click('head-search'), type('cache'), click('search-result-g-thread-cont'), waitFor('[data-testid="thread-pane"] [data-focused="true"]'), pause(150)],
+    note: 'WS-B2: a search result inside a thread opens the thread at the reply, which flashes (static under reduced motion).' },
+  { id: 'b2-followed', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
+    steps: [imUtility('threads'), waitFor('[data-testid="followed-build-question"]'), pause(500)],
+    note: 'WS-B2: @mention pills in Followed threads (root, replies, latest reply).' },
+  { id: 'b2-saved', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
+    steps: [imUtility('later'), waitFor('[data-testid="later-body-later-build-question"]'), pause(300)],
+    note: 'WS-B2: @mention pills in Saved; `@Inbox/windows-2025` in code stays code.' },
   { id: 'im-hover-bar', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-g-review"]')], mockup: 'im#hover', note: 'WS-5b: 👍 ✅ 👀 | add reaction, reply in thread, ⋯ More over the row\'s top edge.' },
   { id: 'im-hover-more', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-g-review"]'), click('act-more-g-review')], mockup: 'im#more', note: 'WS-5b: the More menu open (bot message: no Edit or Delete).' },
   { id: 'im-hover-more-own', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-question"]'), click('act-more-question')], mockup: 'im#more', note: 'WS-5b: the More menu on your own message: Edit, then Delete… after an inset separator.' },
@@ -163,13 +186,8 @@ export const SCENES = [
   { id: 'settings-shortcuts-recording', surface: 'Settings › General › Shortcuts', query: '', keepMouse: true, steps: [settings('shortcuts'), click('.shortcut-capture[aria-label="New session"]')], note: 'Recording a binding (WS-3b).' },
   { id: 'settings-chat', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('chat')], note: 'ChatPage (WS-3b); Run bots is not here (owner decision Q6).' },
   { id: 'settings-translation', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('translation')], note: 'TranslationPage (WS-3b).' },
-  { id: 'settings-company-im', surface: 'Settings › Company IM', query: '&companyim=enrolled&cobots=published', steps: [settings('company-im')] },
-  { id: 'settings-company-im-unenrolled', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im')] },
-  // v0.8.2 WS-3c: Company IM states on the WS-2 primitives (explainer as a disclosure, danger zone last).
-  { id: 'settings-company-im-disclosure', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im'), click('[data-testid="coim-visibility"] summary')], note: 'WS-3c: "Who can see what" opened.' },
-  { id: 'settings-company-im-form', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im'), click('coim-setup'), fill('coim-address', 'https://im.example.com')], note: 'WS-3c: the enroll form with the disclosure open under it.' },
-  { id: 'settings-company-im-bots', surface: 'Settings › Company IM', query: '&companyim=enrolled&cobots=mixed', steps: [settings('company-im'), scrollSettingsTo('coim-danger-zone')], note: 'WS-3c: needs-reconcile and removal-failed rows, then the danger zone last.' },
-  { id: 'settings-company-im-revoked', surface: 'Settings › Company IM', query: '&companyim=auth_failed', steps: [settings('company-im')], note: 'WS-3c: Access ended banner.' },
+  // v0.8.4: Settings › Company IM was removed. Its old deep link opens General.
+  { id: 'v084-company-im-deep-link', surface: 'Settings › General', query: '&companyim=enrolled&cobots=published', steps: [settings('company-im')], note: 'v0.8.4: the retired company-im key (and leftover Host enrollment) lands on General.' },
   // Settings › Slack Bridge (0.8.2 WS-3d states, then the 0.8.3 WS-4 ones).
   ...(includeSlackBridge ? [
   { id: 'settings-slack-bridge', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE] },
@@ -196,7 +214,7 @@ export const SCENES = [
   { id: 'slack-bridge-saving', surface: SB_SURFACE, query: '&slack=connected&slackhang=config', steps: [...sbDirty, click('sb-save')], mockup: 'slack-bridge#saving' },
   { id: 'slack-bridge-unbind', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Disconnect from Slack…")'), waitFor('sb-unbind-dialog')], mockup: 'slack-bridge#unbind' },
   // 0.8.3: without `features.slackBridge` the item is hidden (no unavailable page to open from the nav).
-  { id: 'slack-bridge-no-capability', surface: SB_SURFACE, query: '&slack=no-capability', steps: [settings('company-im'), pause(600)], note: '0.8.3 WS-4: features.slackBridge false; Conversations lists no Slack Bridge.' },
+  { id: 'slack-bridge-no-capability', surface: SB_SURFACE, query: '&slack=no-capability', steps: [settings('chat'), pause(600)], note: '0.8.3 WS-4: features.slackBridge false; Conversations lists no Slack Bridge (v0.8.4: opened from Chat, Company IM is gone).' },
   { id: 'slack-bridge-discovery', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE], note: '0.8.3 WS-4: running, owner token and app management pair saved, three discovered channels.' },
   { id: 'slack-bridge-discovery-channels', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: Channels with Slack/Gian ids, relay state, last sync and Sync now.' },
   { id: 'slack-bridge-syncing', surface: SB_SURFACE, query: '&slack=syncing', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: a discovery pass running (status polled every 2 s only now).' },
@@ -272,8 +290,8 @@ export const SCENES = [
   { id: 'agents-px-third-party', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=third-party', steps: [settings('agents'), click('catalog-open-io.acme.relay')], note: 'v0.8.3 WS-2: a Proxy the app ships no logo for (neutral icon) and with no homepage link.' },
   { id: 'agents-px-catalog-stale', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-stale', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-stale' },
   { id: 'agents-px-catalog-error', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-error', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-error' },
-  { id: 'ws7-agents-github-hint', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-rate-limited&github=signedout', steps: [settings('agents'), click('agent-row-ag-claude')], note: 'WS-7: a rate-limited catalog sync while signed out of GitHub offers Sign in with GitHub (opens Profile & Account).' },
-  { id: 'ws7-agents-github-account', surface: 'Settings › Profile & Account', query: '&agents=seed&proxies=catalog-rate-limited&github=signedout', steps: [settings('agents'), click('catalog-github-signin'), pause(200)], note: 'WS-7: the hint\'s link lands on Profile & Account, where GitHub sign-in lives.' },
+  { id: 'ws7-agents-github-hint', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-rate-limited', steps: [settings('agents'), click('agent-row-ag-claude')], note: 'v0.8.4 supersedes WS-7: a rate-limited catalog sync shows the plain catalog note; Sign in with GitHub was removed.' },
+  { id: 'v084-profile-account', surface: 'Settings › Profile & Account', query: '&desktop=1', steps: [settings('profile')], note: 'v0.8.4: the Account card has no GitHub row; Agents keep their own sign-in.' },
 
   // v0.8.2 WS-7: final acceptance fixes (Settings search, the IM keys in Shortcuts).
   { id: 'ws7-search-run-bots', surface: 'Command palette ⌘K', query: '', keepMouse: true, steps: [palette, type('run bots'), pause(300)], note: 'WS-7: Settings search finds Run bots in the Agents page header.' },
@@ -284,6 +302,11 @@ export const SCENES = [
   { id: 'getting-started', surface: 'Getting Started guide', query: '&agents=seed&guide=1', steps: [scope('bots'), pause(800)] },
   { id: 'where-things-moved', surface: 'Where things moved sheet', query: '&moved=1', steps: [pause(600)] },
   { id: 'login', surface: 'Login view', query: '&auth=signedout', ready: 'form', steps: [] },
+  // v0.8.4 WS-B1: New session from the Bots header after a visit to Settings
+  // left a bot page in front (the bug: the old chat came back over the new page).
+  { id: 'b1-bots-new-session', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '&panels=1&agents=seed', keepMouse: true,
+    steps: [cartSession, botPageClick, settings('general'), scope('bots'), waitFor('bot-page'), click('bots8-new'), click('ctx-new-session'), pause(900)],
+    note: 'WS-B1: the New session page is in front (base: the remembered chat reopened over it).' },
   { id: 'dialog-delete-agent', surface: 'Unsaved changes, delete confirms, workspace dialog', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-codex'), click('agent-more'), text('Delete…')] },
 
   // v0.8.3 WS-3: the menubar panel (harness/menubar.html, seeds in menubar-seed.ts)

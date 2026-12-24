@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PortalMenu } from './PortalMenu.js';
 import type { OpenAppPrefs } from '@gian/shared';
 import {
+  Bot,
   CopyPlus,
   EllipsisVertical,
   ExternalLink,
@@ -15,12 +16,15 @@ import {
   ImageIcon,
   LayoutGrid,
   ListChecks,
+  ListFilter,
+  MessageSquare,
   OctagonX,
   Pencil,
   Plus,
   RotateCw,
   Settings,
   SquareTerminal,
+  TriangleAlert,
 } from 'lucide-react';
 import { ICON_SIZE_SMALL, MarkdownText } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
@@ -30,7 +34,10 @@ import type { ContextMenuEntry } from './ContextMenu.js';
 import { languageForFile } from './file-language.js';
 
 export { languageForFile };
-import { TabStrip, closeMenuEntries } from './shell/TabStrip.js';
+import { TabStrip, closeMenuEntries, type StripTab } from './shell/TabStrip.js';
+import type { GianBrowserTabSnapshot } from '@gian/shared';
+import { subscribeBrowserTabCycle, useBrowserTabRegistry } from '../controllers/browser-tab-registry.js';
+import { browserMonogram, browserMonogramTint } from '../presentation/browser-address.js';
 import {
   SHEET_GROUP_ORDER,
   openCategoryFor,
@@ -116,6 +123,14 @@ interface Props {
   onOpenWith?: (tab: SheetTab, target: SheetOpenWith) => void;
   /** Jump to the editor-config settings (footer of the "Open with…" menu). */
   onConfigureEditors?: () => void;
+  /** Browser tab owners: which Session opened each tab (the desktop's
+   *  `sourceSessionId`) and how to name it. Undefined hides owner badges. */
+  browserOwners?: BrowserTabOwners;
+}
+
+export interface BrowserTabOwners {
+  activeSessionId: string | null;
+  label: (sessionId: string) => string | null;
 }
 
 /** Tab-leading icon: one Lucide mark per tab/file type. Colors come from the
@@ -673,13 +688,18 @@ export function SheetDocument({
  *  folder tabs, with Close / Close others / Close all and the group's own
  *  items on right-click, drag to reorder, and "+" as a quiet icon at the
  *  strip's right end. */
-function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavailableReason }: {
+function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavailableReason, decorate, extraActions, className }: {
   group: SheetGroup;
   tabs: SheetTab[];
   activeId: string | null;
   actions: SheetActions;
   onAddTab?: (group: SheetGroup) => void;
   terminalUnavailableReason?: string;
+  /** Per-tab face overrides (the Browser strip's page icon and badges). */
+  decorate?: (tab: SheetTab) => Partial<Pick<StripTab, 'face' | 'after' | 'extraClass'>>;
+  /** Quiet icons placed before the "+" at the strip's right end. */
+  extraActions?: React.ReactNode;
+  className?: string;
 }) {
   const tr = useT();
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -707,16 +727,23 @@ function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavaila
     <TabStrip
       label={tr(group === 'term' ? 'dock.terminal' : group === 'browser' ? 'dock.browser' : 'tabs.strip')}
       testId={`sheet-strip-${group}`}
-      tabs={tabs.map(tab => ({
-        id: tab.id,
-        face: {
-          title: tab.kind === 'commit' && tab.orphaned ? `${tab.name} · ${tr('history.orphaned.tag')}` : tab.name,
-          icon: <ExtIco kind={tab.icoKind} />,
-          tooltip: tab.fullPath || (tab.preview ? `${tab.name} · ${tr('sheet.preview.singleClick')}` : tab.name),
-        },
-        preview: tab.preview,
-        testId: `sheet-tab-${tab.kind}`,
-      }))}
+      {...(className ? { className } : {})}
+      tabs={tabs.map(tab => {
+        const extra = decorate?.(tab) ?? {};
+        return {
+          id: tab.id,
+          face: {
+            title: tab.kind === 'commit' && tab.orphaned ? `${tab.name} · ${tr('history.orphaned.tag')}` : tab.name,
+            icon: <ExtIco kind={tab.icoKind} />,
+            tooltip: tab.fullPath || (tab.preview ? `${tab.name} · ${tr('sheet.preview.singleClick')}` : tab.name),
+            ...extra.face,
+          },
+          preview: tab.preview,
+          testId: `sheet-tab-${tab.kind}`,
+          ...(extra.after !== undefined ? { after: extra.after } : {}),
+          ...(extra.extraClass ? { extraClass: extra.extraClass } : {}),
+        };
+      })}
       activeId={activeId}
       onActivate={actions.activateTab}
       onClose={actions.closeTab}
@@ -735,8 +762,10 @@ function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavaila
       renamingId={renamingId}
       onRename={(id, name) => { actions.setTabName(id, name); setRenamingId(null); }}
       onRenameCancel={() => setRenamingId(null)}
-      actions={canAdd ? (
-        <button
+      actions={canAdd || extraActions ? (
+        <>
+        {extraActions}
+        {canAdd && <button
           className="ib strip-act tab-add"
           type="button"
           data-testid={`sheet-add-${group}`}
@@ -746,13 +775,169 @@ function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavaila
           onClick={() => onAddTab!(group)}
         >
           <Plus aria-hidden />
+        </button>}
+        </>
+      ) : undefined}
+    />
+  );
+}
+
+/** The page icon in a Browser tab: a small activity ring while loading, a
+ *  warning after a failed load, the site's monogram, or a globe when blank.
+ *  Monograms stand in for site icons, which the engine does not report. */
+function BrowserTabIcon({ record }: { record: GianBrowserTabSnapshot | undefined }) {
+  const state = record?.state;
+  if (state?.loading) return <span className="browser-tab-ico is-loading" data-testid="browser-tab-loading"><span /></span>;
+  if (record && (record.lifecycle === 'error' || record.lifecycle === 'crashed')) {
+    return <span className="browser-tab-ico is-failed"><TriangleAlert aria-hidden /></span>;
+  }
+  return <BrowserTabFace url={state?.url ?? ''} faviconUrl={state?.faviconUrl ?? null} />;
+}
+
+/** The page's own icon when it has one (checked and size-capped by the
+ *  desktop); the letter mark otherwise, or when that image fails. */
+function BrowserTabFace({ url, faviconUrl }: { url: string; faviconUrl: string | null }) {
+  const [brokenIcon, setBrokenIcon] = useState<string | null>(null);
+  if (faviconUrl && faviconUrl !== brokenIcon) {
+    return (
+      <img
+        className="browser-tab-ico is-favicon"
+        data-testid="browser-tab-favicon"
+        src={faviconUrl}
+        alt=""
+        draggable={false}
+        referrerPolicy="no-referrer"
+        onError={() => setBrokenIcon(faviconUrl)}
+      />
+    );
+  }
+  const letter = url ? browserMonogram(url) : null;
+  if (!letter) return <ExtIco kind="browser" />;
+  return <span className="browser-tab-ico" data-testid="browser-tab-monogram" data-tint={browserMonogramTint(url)}>{letter}</span>;
+}
+
+/** The Browser strip: the shared Sheet strip with page icons, loading and
+ *  failure marks, owner badges, an owner filter, and Cmd+Option+Left/Right
+ *  to move between Browser tabs while the strip is shown. */
+function BrowserSheetStrip({ tabs, activeId, actions, onAddTab, owners, keyboardActive }: {
+  tabs: SheetTab[];
+  activeId: string | null;
+  actions: SheetActions;
+  onAddTab?: (group: SheetGroup) => void;
+  owners?: BrowserTabOwners;
+  keyboardActive: boolean;
+}) {
+  const tr = useT();
+  const registry = useBrowserTabRegistry();
+  const [onlyThisSession, setOnlyThisSession] = useState(false);
+  const activeSessionId = owners?.activeSessionId ?? null;
+  const ownerOf = (id: string) => registry.get(id)?.sourceSessionId ?? null;
+  const distinctOwners = new Set(tabs.map(tab => ownerOf(tab.id)));
+  const showOwners = !!owners && distinctOwners.size > 1;
+  const canFilter = showOwners && !!activeSessionId && distinctOwners.has(activeSessionId);
+  const filtering = canFilter && onlyThisSession;
+  const shown = filtering
+    ? tabs.filter(tab => tab.id === activeId || ownerOf(tab.id) === activeSessionId)
+    : tabs;
+  const hiddenCount = tabs.length - shown.length;
+
+  const shownIdsRef = useRef<string[]>([]);
+  shownIdsRef.current = shown.map(tab => tab.id);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const activateRef = useRef(actions.activateTab);
+  activateRef.current = actions.activateTab;
+  useEffect(() => {
+    if (!keyboardActive) return;
+    const cycle = (step: -1 | 1): boolean => {
+      const ids = shownIdsRef.current;
+      if (ids.length < 2) return false;
+      const at = Math.max(0, ids.indexOf(activeIdRef.current ?? ''));
+      activateRef.current(ids[(at + step + ids.length) % ids.length]!);
+      return true;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || !event.altKey || event.shiftKey) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (cycle(event.key === 'ArrowLeft' ? -1 : 1)) event.preventDefault();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    // The same keys pressed while the native page has focus, forwarded by
+    // the desktop. Only for a tab this strip shows.
+    const unsubscribe = subscribeBrowserTabCycle((tabId, direction) => {
+      if (shownIdsRef.current.includes(tabId)) cycle(direction);
+    });
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      unsubscribe();
+    };
+  }, [keyboardActive]);
+
+  const decorate = (tab: SheetTab): Partial<Pick<StripTab, 'face' | 'after' | 'extraClass'>> => {
+    const record = registry.get(tab.id);
+    if (!record) return {};
+    const url = record.state.url;
+    const failed = record.lifecycle === 'error' || record.lifecycle === 'crashed';
+    const status = record.state.loading ? tr('browser.tab.loading') : failed ? tr('browser.tab.failed') : '';
+    const owner = record.sourceSessionId;
+    const ownerLabel = owner ? owners?.label(owner) ?? tr('browser.tab.ownerUnknown') : null;
+    const ownerText = ownerLabel ? tr('browser.tab.owner').replace('{owner}', ownerLabel) : '';
+    const controlled = record.control === 'controlled';
+    const tooltip = [tab.name, url, status, ownerText, controlled ? tr('browser.tab.controlled') : '']
+      .filter(Boolean).join('\n');
+    const badge = controlled ? (
+      <span className="browser-tab-owner is-controlled" data-testid="browser-tab-controlled"
+            role="img" aria-label={tr('browser.tab.controlled')} title={tr('browser.tab.controlled')}>
+        <Bot aria-hidden />
+      </span>
+    ) : showOwners && ownerLabel && owner !== activeSessionId ? (
+      // Quiet by default: only tabs from another Session carry a badge; the
+      // tooltip names the owner on every tab.
+      <span className="browser-tab-owner"
+            data-testid="browser-tab-owner" role="img" aria-label={ownerText} title={ownerText}>
+        <MessageSquare aria-hidden />
+      </span>
+    ) : null;
+    return {
+      face: { title: tab.name, icon: <BrowserTabIcon record={record} />, tooltip },
+      after: badge,
+      extraClass: `browser-tab${record.state.loading ? ' is-loading' : ''}${failed ? ' is-failed' : ''}`,
+    };
+  };
+
+  const filterLabel = filtering ? tr('browser.tabs.showAll') : tr('browser.tabs.filterSession');
+  // Reordering a filtered strip would compute indexes against the subset.
+  const { reorderTab: _reorderTab, ...withoutReorder } = actions;
+  return (
+    <SheetStrip
+      group="browser"
+      tabs={shown}
+      activeId={activeId}
+      actions={filtering ? withoutReorder : actions}
+      onAddTab={onAddTab}
+      decorate={decorate}
+      className="browser-strip"
+      extraActions={canFilter ? (
+        <button
+          className={`ib strip-act browser-strip-filter${filtering ? ' is-active' : ''}`}
+          type="button"
+          data-testid="browser-tabs-filter"
+          aria-pressed={filtering}
+          title={filterLabel}
+          aria-label={filterLabel}
+          onClick={() => setOnlyThisSession(value => !value)}
+        >
+          <ListFilter aria-hidden />
+          {filtering && hiddenCount > 0 && (
+            <span className="browser-strip-hidden">{tr('browser.tabs.hidden').replace('{count}', String(hiddenCount))}</span>
+          )}
         </button>
       ) : undefined}
     />
   );
 }
 
-export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, installedApps, onOpenWith, onConfigureEditors }: Props) {
+export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, installedApps, onOpenWith, onConfigureEditors, browserOwners }: Props) {
   const tr = useT();
   const [wrap, toggleWrap] = useWordWrap();
   const byGroup = new Map<SheetGroup, SheetTab[]>();
@@ -810,7 +995,17 @@ export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, on
             data-active-tab-id={tab.id}
             style={g === activeGroup ? undefined : { display: 'none' }}
           >
-            {!hideTabStrip && (
+            {!hideTabStrip && g === 'browser' && (
+              <BrowserSheetStrip
+                tabs={gTabs}
+                activeId={activeId}
+                actions={actions}
+                onAddTab={onAddTab}
+                owners={browserOwners}
+                keyboardActive={g === activeGroup && !hidden}
+              />
+            )}
+            {!hideTabStrip && g !== 'browser' && (
               <SheetStrip
                 group={g}
                 tabs={gTabs}

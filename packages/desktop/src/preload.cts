@@ -223,6 +223,12 @@ contextBridge.exposeInMainWorld(
         ipcRenderer.on('desktop:browser:address-requested', wrapped);
         return () => ipcRenderer.removeListener('desktop:browser:address-requested', wrapped);
       },
+      subscribeTabCycleRequested: (listener: (tabId: string, direction: -1 | 1) => void) => {
+        const wrapped = (_event: Electron.IpcRendererEvent, tabId: string, direction: -1 | 1) =>
+          listener(tabId, direction === -1 ? -1 : 1);
+        ipcRenderer.on('desktop:browser:tab-cycle-requested', wrapped);
+        return () => ipcRenderer.removeListener('desktop:browser:tab-cycle-requested', wrapped);
+      },
       subscribeDownloads: (listener: (snapshot: GianBrowserDownloadsSnapshot) => void) => {
         const wrapped = (
           _event: Electron.IpcRendererEvent,
@@ -278,16 +284,5 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('desktop:remote-transport:socket', handler);
       },
     }),
-    // Packaged GianDev also downloads proxies. Offer optional GitHub
-    // access when configured, without requiring it for Host sign-in.
-    ...(appVariant === 'production' || process.argv.includes('--gian-dev-github-auth') ? {
-      githubAuth: Object.freeze({
-        getState: () => ipcRenderer.invoke('desktop:github-auth:get-state'),
-        start: () => ipcRenderer.invoke('desktop:github-auth:start'),
-        finish: () => ipcRenderer.invoke('desktop:github-auth:finish'),
-        cancel: () => ipcRenderer.invoke('desktop:github-auth:cancel'),
-        signOut: () => ipcRenderer.invoke('desktop:github-auth:sign-out'),
-      }),
-    } : {}),
   }),
 );

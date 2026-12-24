@@ -594,3 +594,100 @@ func TestBE1_BE2_AgentLaunchSecretsPreviewProbeAndStoppedSessions(t *testing.T) 
 		t.Fatalf("expected secret deleted after agent deletion")
 	}
 }
+
+func TestAgentLaunchHTTP_AntigravitySupportedAndValidated(t *testing.T) {
+	srv, _, _, _, tmpDir := setupBE123HTTPTestServer(t)
+
+	fakeAgy := filepath.Join(tmpDir, "agy")
+	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\necho '1.6.1'\n"), 0o700); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+
+	// 1. All-catalogs list and both canonical + alias proxy catalog endpoints report supported=true.
+	allRec := doJSONReq(t, srv, http.MethodGet, "/api/agents/launch-catalog", nil)
+	if allRec.Code != http.StatusOK || !strings.Contains(allRec.Body.String(), `"io.gian.antigravity"`) {
+		t.Fatalf("GET /api/agents/launch-catalog: status=%d body=%s", allRec.Code, allRec.Body.String())
+	}
+	for _, id := range []string{"io.gian.antigravity", "antigravity"} {
+		rec := doJSONReq(t, srv, http.MethodGet, "/api/proxies/"+id+"/launch-catalog", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/proxies/%s/launch-catalog: status=%d body=%s", id, rec.Code, rec.Body.String())
+		}
+		var cat agentlaunch.ProviderLaunchCatalog
+		if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
+			t.Fatalf("decode catalog: %v", err)
+		}
+		if !cat.Supported || cat.PluginID != "io.gian.antigravity" {
+			t.Fatalf("expected supported io.gian.antigravity catalog for %s, got %+v", id, cat)
+		}
+	}
+
+	// 2. Create Antigravity agent with customArgs -> launch.supported == true.
+	createRec := doJSONReq(t, srv, http.MethodPost, "/api/agents", map[string]any{
+		"name":     "Antigravity Custom",
+		"pluginId": "io.gian.antigravity",
+		"runtime":  map[string]any{"kind": "custom", "path": fakeAgy},
+		"launch": map[string]any{
+			"customArgs": []string{"--sandbox", "--add-dir", "/tmp/extra workspace"},
+			"env": []map[string]any{
+				{"key": "HTTP_PROXY", "value": "http://proxy.example.test:8080", "secret": false},
+			},
+		},
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/agents (antigravity): status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created storage.UserAgentStatusWire
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created agent: %v", err)
+	}
+	if created.Launch == nil || !created.Launch.Supported {
+		t.Fatalf("expected launch.supported=true on created antigravity agent, got %+v", created.Launch)
+	}
+	if !slices.Equal(created.Launch.CustomArgs, []string{"--sandbox", "--add-dir", "/tmp/extra workspace"}) {
+		t.Fatalf("unexpected created customArgs: %+v", created.Launch.CustomArgs)
+	}
+
+	// 3. GET /api/agents/{id}/launch and POST /api/agents/{id}/launch-preview reflect customArgs.
+	getLaunchRec := doJSONReq(t, srv, http.MethodGet, "/api/agents/"+created.ID+"/launch", nil)
+	if getLaunchRec.Code != http.StatusOK {
+		t.Fatalf("GET launch: status=%d body=%s", getLaunchRec.Code, getLaunchRec.Body.String())
+	}
+	var launchResp struct {
+		Launch  storage.AgentLaunchConfigWire     `json:"launch"`
+		Catalog agentlaunch.ProviderLaunchCatalog `json:"catalog"`
+	}
+	if err := json.Unmarshal(getLaunchRec.Body.Bytes(), &launchResp); err != nil {
+		t.Fatalf("decode launch resp: %v", err)
+	}
+	if !launchResp.Launch.Supported || !launchResp.Catalog.Supported {
+		t.Fatalf("expected supported=true in GET launch response, got %+v", launchResp)
+	}
+
+	prevRec := doJSONReq(t, srv, http.MethodPost, "/api/agents/"+created.ID+"/launch-preview", map[string]any{})
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("POST launch-preview: status=%d body=%s", prevRec.Code, prevRec.Body.String())
+	}
+	var spec agentlaunch.LaunchSpec
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &spec); err != nil {
+		t.Fatalf("decode launch-preview: %v", err)
+	}
+	wantArgv := []string{fakeAgy, "acp", "--sandbox", "--add-dir", "/tmp/extra workspace"}
+	if !spec.Supported || !spec.Valid || !slices.Equal(spec.Argv, wantArgv) {
+		t.Fatalf("unexpected launch-preview spec: supported=%v valid=%v argv=%v want=%v", spec.Supported, spec.Valid, spec.Argv, wantArgv)
+	}
+
+	// 4. Reject locked flags and unsafe inputs via PUT /api/agents/{id}/launch.
+	badLocked := doJSONReq(t, srv, http.MethodPut, "/api/agents/"+created.ID+"/launch", map[string]any{
+		"customArgs": []string{"--dangerously-skip-permissions"},
+	})
+	if badLocked.Code != http.StatusBadRequest || !strings.Contains(badLocked.Body.String(), "LOCKED_ARG") {
+		t.Fatalf("expected 400 LOCKED_ARG, got status=%d body=%s", badLocked.Code, badLocked.Body.String())
+	}
+	badUnsafe := doJSONReq(t, srv, http.MethodPut, "/api/agents/"+created.ID+"/launch", map[string]any{
+		"customArgsText": `--agent "unclosed`,
+	})
+	if badUnsafe.Code != http.StatusBadRequest || !strings.Contains(badUnsafe.Body.String(), "UNCLOSED_QUOTE") {
+		t.Fatalf("expected 400 UNCLOSED_QUOTE, got status=%d body=%s", badUnsafe.Code, badUnsafe.Body.String())
+	}
+}

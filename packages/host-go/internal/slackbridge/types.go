@@ -11,6 +11,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"time"
 
 	c "github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
@@ -94,8 +95,10 @@ type WorkingStatusEvent struct {
 // and receipt/working-status stream without any loopback HTTP hop or VPS enrollment.
 type HostAdapter interface {
 	SetSlackDirectory([]MemberProfile)
+	SyncLocalBotSlackAvatar(ctx context.Context, botID, avatarURL string)
 	SlackChannelReady(context.Context, c.Conversation)
 	LocalClient() sdk.Client
+	SendLocalMessageAt(ctx context.Context, cmd c.SendMessageCmd, createdAt time.Time) (c.Message, error)
 	LocalChannelMembers(context.Context, string) ([]c.Member, error)
 	LocalCompanyID() string
 	LocalOwner() c.Actor

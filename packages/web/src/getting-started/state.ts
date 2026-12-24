@@ -42,22 +42,3 @@ export function useGettingStartedHidden(): boolean {
   }, []);
   return hidden;
 }
-
-/** The guide's GitHub step was skipped on this Mac (it stays optional). */
-const GITHUB_SKIPPED_KEY = 'gian.gettingStarted.githubSkipped';
-
-export function isGitHubStepSkipped(): boolean {
-  try {
-    return localStorage.getItem(GITHUB_SKIPPED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function skipGitHubStep(): void {
-  try {
-    localStorage.setItem(GITHUB_SKIPPED_KEY, '1');
-  } catch {
-    // Storage may be unavailable; the guide still marks the step for now.
-  }
-}

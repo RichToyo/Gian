@@ -1177,7 +1177,24 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.3"
+	return "0.8.4"
+}
+
+func managedRuntimeUpdateAvailable(active *catalog.ManagedRuntimeGeneration, latest *catalog.CertifiedRuntimeCombination) bool {
+	current, next := active.Runtime, latest.Runtime
+	if current.Ownership != "managed" {
+		return false
+	}
+	cmp, ok := catalog.CompareSemver(next.Version, current.Version)
+	if !ok || cmp < 0 {
+		return false
+	}
+	if cmp > 0 {
+		return true
+	}
+	// Generation IDs are opaque. A new certificate alone is not a runtime rebuild.
+	return latest.GenerationID != active.GenerationID && next.Asset != nil &&
+		(next.RuntimeID != current.RuntimeID || next.Asset.SHA256 != current.ArtifactSHA256)
 }
 
 func (m *Manager) buildProxyCatalogItem(
@@ -1298,7 +1315,7 @@ func (m *Manager) buildProxyCatalogItem(
 		latestVersion = installedVer
 	}
 
-	runtimePath, _ := m.resolvePluginRuntimeBin(ctx, canonID)
+	runtimePath, runtimeSource := m.resolvePluginRuntimeBin(ctx, canonID)
 	runtimeState := "setup_required"
 	var rtPath any = nil
 	var rtVersion any = nil
@@ -1311,6 +1328,11 @@ func (m *Manager) buildProxyCatalogItem(
 	if m.catalogMgr != nil {
 		if gen, err := m.catalogMgr.ActiveRuntimeForPlugin(canonID); err == nil && gen != nil && gen.Runtime != nil && strings.TrimSpace(gen.Runtime.Version) != "" {
 			rtVersion = gen.Runtime.Version
+			// A runtime-only update must not downgrade the installed proxy.
+			if installed && hasManagedCombination && !runtimeNotRequired && runtimeSource == "managed" &&
+				installedVer == catalogEntry.Stable.PluginVersion {
+				updateAvailable = managedRuntimeUpdateAvailable(gen, catalogEntry.Stable.Combination)
+			}
 		}
 	}
 

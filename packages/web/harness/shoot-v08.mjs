@@ -104,7 +104,6 @@ const STEPS = {
     { name: 'settings-agents', mock: '7-settings--agents', run: nav('agents') },
     { name: 'settings-automations-slot', mock: '5-automations (slot until step 3)', run: nav('automations') },
     { name: 'settings-connectors', mock: '6-connectors (0.7.7 MCP page until step 3)', run: nav('connectors') },
-    { name: 'settings-company-im-slot', mock: '7-settings--im (slot; lane 1 fills it)', run: nav('company-im') },
     { name: 'settings-profile', mock: '7-settings--profile', run: nav('profile') },
     { name: 'avatar-popover', mock: '1-im-local-bot-dm--avatar', run: async page => { await page.click('[data-testid="topbar-avatar"]'); } },
     { name: 'avatar-popover-edit', mock: '4b-avatar-flows--owner', run: async page => { await page.click('[data-testid="topbar-avatar"]'); await page.click('[data-testid="avatar-edit"]'); } },

@@ -182,9 +182,13 @@ func TestP1SearchIncludesBotAndWorkerTranscripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	chanFound := map[string]bool{}
 	for _, hit := range result.Results {
 		if hit.Source == "transcript" {
-			t.Fatalf("channel search leaked DM transcript: %+v", hit)
+			chanFound[hit.Scope] = true
 		}
+	}
+	if !chanFound["bot"] || !chanFound["worker"] {
+		t.Fatalf("channel search should match DM scope and include bot/worker transcripts: %+v", result.Results)
 	}
 }

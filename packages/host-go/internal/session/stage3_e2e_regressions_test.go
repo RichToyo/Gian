@@ -124,8 +124,8 @@ func TestStage3_KimiWebVsACPLaneHostServicesAndResumeHistoryNone(t *testing.T) {
 			bySess[r.SessionID] = r
 		}
 	}
-	if got := len(bySess[webSess.ID].HostServices); got != 0 {
-		t.Fatalf("regular kimi session must stay on Web lane with 0 hostServices, got %d", got)
+	if got := len(bySess[webSess.ID].HostServices); got != 1 {
+		t.Fatalf("regular kimi session on Gian-tool-capable proxy must attach 1 hostService, got %d", got)
 	}
 	if got := len(bySess[migrated.ID].HostServices); got != 1 {
 		t.Fatalf("migrated bot requires one session lease, got %d", got)
@@ -145,10 +145,16 @@ func TestStage3_KimiWebVsACPLaneHostServicesAndResumeHistoryNone(t *testing.T) {
 		return mgr.sessionHasPersistedHistory(ctx, acpSess.ID)
 	}, "acp session persisted turn")
 
-	// Verify Antigravity regular sessions omit HostServices (so approvals & session.fork
-	// are NOT disabled by bot mode), while PA/worker sessions attach HostServices.
+	// Verify nil-client sessions still omit HostServices, while live MCP-capable
+	// sessions attach HostServices across normal coding, PA bot, and worker sessions.
 	if shouldAttachHostServices(storage.Session{Executor: "io.gian.antigravity", SessionType: ""}, nil, nil) {
 		t.Fatalf("nil client must return false")
+	}
+	if ls := mgr.getLiveSession(webSess.ID); ls == nil || !shouldAttachHostServices(storage.Session{Executor: "io.gian.antigravity", SessionType: ""}, nil, ls.client) {
+		t.Fatalf("normal coding session on MCP-capable Antigravity proxy must attach HostServices")
+	}
+	if ls := mgr.getLiveSession(webSess.ID); ls == nil || shouldAttachHostServices(storage.Session{Executor: "io.gian.antigravity", SessionType: "translation"}, nil, ls.client) {
+		t.Fatalf("text-only translation session must NOT attach HostServices")
 	}
 	if isPASessionType("") || isPASessionType("regular") || !isPASessionType("pa_worker") || !isPASessionType("manager") {
 		t.Fatalf("unexpected isPASessionType classification")

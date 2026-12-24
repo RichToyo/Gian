@@ -147,14 +147,10 @@ func (r *Runtime) RegisterRoutesWithOptions(mux *http.ServeMux, opts im.HTTPOpti
 		}
 	}
 
-	// --- Profile, Status & Enrollment ---
+	// --- Profile & Status ---
 	mux.HandleFunc("GET /api/profile", guard(r.handleGetProfile))
 	mux.HandleFunc("PUT /api/profile", guard(r.handlePutProfile))
 	mux.HandleFunc("GET /api/im/status", guard(r.handleStatus))
-	mux.HandleFunc("POST /api/im/enroll", guard(r.handleEnroll))
-	mux.HandleFunc("POST /api/im/disconnect", guard(r.handleDisconnect))
-	mux.HandleFunc("POST /api/im/reconnect", guard(r.handleReconnect))
-	mux.HandleFunc("POST /api/im/unenroll", guard(r.handleUnenroll))
 
 	// --- Bots & Company Member Directory ---
 	mux.HandleFunc("GET /api/im/bots", guard(r.handleListBots))
@@ -354,7 +350,7 @@ func (r *Runtime) openOrCreateDM(ctx context.Context, peerMemberID string, joinO
 }
 
 func (r *Runtime) setReactionAs(ctx context.Context, actor contract.Actor, convID, msgID, emoji string, on bool) ([]im.Reaction, error) {
-	emoji = strings.TrimSpace(emoji)
+	emoji = NormalizeReactionEmoji(emoji)
 	if emoji == "" {
 		return nil, &contract.Error{Code: contract.Invalid, Message: "emoji required"}
 	}
@@ -367,34 +363,56 @@ func (r *Runtime) setReactionAs(ctx context.Context, actor contract.Actor, convI
 	if err != nil {
 		return nil, err
 	}
-	currentlyOn := false
+	var matchedRaw []string
 	for _, rx := range msg.Reactions {
-		if rx.Emoji == emoji && slices.Contains(rx.MemberIDs, actor.ID) {
-			currentlyOn = true
-			break
+		if NormalizeReactionEmoji(rx.Emoji) == emoji && slices.Contains(rx.MemberIDs, actor.ID) {
+			matchedRaw = append(matchedRaw, rx.Emoji)
 		}
 	}
+	currentlyOn := len(matchedRaw) > 0
 	if currentlyOn != on {
-		if err := client.ToggleReaction(ctx, contract.ToggleReactionCmd{
-			OpID:           uuid.NewString(),
-			Actor:          actor,
-			ConversationID: convID,
-			MessageID:      msgID,
-			Emoji:          emoji,
-		}); err != nil {
-			return nil, err
+		if on {
+			if err := client.ToggleReaction(ctx, contract.ToggleReactionCmd{
+				OpID:           uuid.NewString(),
+				Actor:          actor,
+				ConversationID: convID,
+				MessageID:      msgID,
+				Emoji:          emoji,
+			}); err != nil {
+				return nil, err
+			}
+		} else {
+			for _, rawEmoji := range matchedRaw {
+				if err := client.ToggleReaction(ctx, contract.ToggleReactionCmd{
+					OpID:           uuid.NewString(),
+					Actor:          actor,
+					ConversationID: convID,
+					MessageID:      msgID,
+					Emoji:          rawEmoji,
+				}); err != nil {
+					return nil, err
+				}
+			}
 		}
 		msg, err = client.GetMessage(readCtx, convID, msgID)
 		if err != nil {
 			return nil, err
 		}
+		normalized := toIMReactions(msg.Reactions)
 		r.broadcast("im:reaction", im.WSReactionEvent{
 			Type:           "im:reaction",
 			ConversationID: convID,
 			MessageID:      msgID,
-			Reactions:      toIMReactions(msg.Reactions),
+			Reactions:      normalized,
 		})
 		r.emitChanged("reaction", convID)
+		if r.onOwnerReaction != nil && actor.Kind != contract.Bot {
+			owner := r.Owner()
+			if actor.ID == owner.ID || actor.ID == DefaultLocalOwnerID || actor.ID == "local_owner" {
+				r.onOwnerReaction(ctx, msgID, emoji, on)
+			}
+		}
+		return normalized, nil
 	}
 	return toIMReactions(msg.Reactions), nil
 }
@@ -825,64 +843,6 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, r.Status())
 }
 
-func (r *Runtime) handleEnroll(w http.ResponseWriter, req *http.Request) {
-	var body im.EnrollInput
-	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
-		return
-	}
-	st, err := r.Enroll(req.Context(), body)
-	if err != nil {
-		writeHostOrSDKError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, st)
-}
-
-func (r *Runtime) handleDisconnect(w http.ResponseWriter, req *http.Request) {
-	var body struct{}
-	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
-		return
-	}
-	res, err := r.Disconnect(req.Context())
-	if err != nil {
-		writeHostOrSDKError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (r *Runtime) handleReconnect(w http.ResponseWriter, req *http.Request) {
-	var body struct{}
-	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
-		return
-	}
-	st, err := r.Reconnect(req.Context())
-	if err != nil {
-		writeHostOrSDKError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (r *Runtime) handleUnenroll(w http.ResponseWriter, req *http.Request) {
-	var body struct {
-		Confirmed bool `json:"confirmed"`
-	}
-	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
-		return
-	}
-	res, err := r.Unenroll(req.Context(), body.Confirmed)
-	if err != nil {
-		writeHostOrSDKError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
 // --- Bot Management & Directory Handlers ---
 
 func disambiguateBotHandle(base, localBotID, deviceID string) string {
@@ -943,11 +903,16 @@ func (r *Runtime) syncLocalBotsFromPA(ctx context.Context) []LocalBot {
 						handle = pm.Handle
 					}
 				}
+				avatarURL := existing.AvatarURL
+				if pb.Look != nil && pb.Look.Kind == "image" && strings.TrimSpace(pb.Look.DataURL) != "" {
+					avatarURL = strings.TrimSpace(pb.Look.DataURL)
+				}
 				r.RegisterLocalBot(LocalBot{
 					ID:          pb.ID,
 					MemberID:    memberID,
 					Handle:      handle,
 					DisplayName: firstNonEmpty(pb.Name, pb.ID),
+					AvatarURL:   avatarURL,
 				})
 			}
 		}
@@ -959,7 +924,7 @@ func (r *Runtime) syncLocalBotsFromPA(ctx context.Context) []LocalBot {
 					if pm.Handle != "" {
 						lb.Handle = pm.Handle
 					}
-					r.RegisterLocalBot(lb)
+					r.registerRemoteLocalBot(snap.enrollmentID, lb)
 				}
 			}
 		}
@@ -1026,11 +991,11 @@ func (r *Runtime) buildBotsResponse(ctx context.Context, allowAsyncSync bool) im
 				if rm.Handle != "" {
 					lb.Handle = rm.Handle
 				}
-				r.RegisterLocalBot(lb)
+				r.registerRemoteLocalBot(snap.enrollmentID, lb)
 			} else if rm, ok := remoteByHandle[strings.ToLower(lb.Handle)]; ok && rm.Status == im.MemberStatusActive {
 				state = im.BotSyncActive
 				lb.MemberID = rm.ID
-				r.RegisterLocalBot(lb)
+				r.registerRemoteLocalBot(snap.enrollmentID, lb)
 			} else if !isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
 				// Persisted remote member ID from im-v2-state.db: keep Active so a
 				// transient /v1/members delay never falsely displays "Local only".
@@ -1169,7 +1134,9 @@ func (r *Runtime) publishOrReconcileBots(ctx context.Context, ids []string) im.B
 				if existing.Handle != "" {
 					lb.Handle = existing.Handle
 				}
-				r.RegisterLocalBot(lb)
+				if !r.registerRemoteLocalBot(snap.enrollmentID, lb) {
+					return r.buildBotsResponse(ctx, false)
+				}
 				if snap.state != nil && snap.deviceID != "" {
 					_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{
 						LocalBotID:     lb.ID,
@@ -1209,7 +1176,9 @@ func (r *Runtime) publishOrReconcileBots(ctx context.Context, ids []string) im.B
 					}
 				}
 				r.mu.Lock()
-				r.remoteMembers[existing.ID] = wireMemberToRemoteInfo(existing)
+				if r.mode == ModeRemote && (snap.enrollmentID == "" || r.enrollmentID == snap.enrollmentID) {
+					r.remoteMembers[existing.ID] = wireMemberToRemoteInfo(existing)
+				}
 				r.mu.Unlock()
 				continue
 			}
@@ -1246,9 +1215,13 @@ func (r *Runtime) publishOrReconcileBots(ctx context.Context, ids []string) im.B
 				if onboarded.Handle != "" {
 					lb.Handle = onboarded.Handle
 				}
-				r.RegisterLocalBot(lb)
+				if !r.registerRemoteLocalBot(snap.enrollmentID, lb) {
+					return r.buildBotsResponse(ctx, false)
+				}
 				r.mu.Lock()
-				r.remoteMembers[onboarded.ID] = wireMemberToRemoteInfo(onboarded)
+				if r.mode == ModeRemote && (snap.enrollmentID == "" || r.enrollmentID == snap.enrollmentID) {
+					r.remoteMembers[onboarded.ID] = wireMemberToRemoteInfo(onboarded)
+				}
 				r.mu.Unlock()
 				if snap.state != nil && snap.deviceID != "" {
 					_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{

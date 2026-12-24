@@ -4,6 +4,7 @@
  * No React and no I/O, so the rules are tested on their own.
  */
 import type { ChannelPage, ChannelReaction, ThreadPage } from '@gian/shared/bot-channel';
+import { normalizeReactionEmoji } from '../../conversations/reactions.js';
 
 export type ChannelRow = ChannelPage['items'][number];
 export type ThreadRow = ThreadPage['items'][number];
@@ -100,25 +101,36 @@ export interface ReactionChip {
   bot: boolean;
 }
 
-/** Reactions by emoji, in first-reacted order. */
-export function reactionChips(reactions: readonly ChannelReaction[], viewerActorId: string, botActorId: string): ReactionChip[] {
+/** Reactions by emoji, in first-reacted order, normalizing aliases and deduplicating per actor. */
+export function reactionChips(reactions: readonly { emoji: string; actorId: string }[], viewerActorId: string, botActorId: string): ReactionChip[] {
   const chips = new Map<string, ReactionChip>();
+  const seenActors = new Map<string, Set<string>>();
   for (const reaction of reactions) {
-    const chip = chips.get(reaction.emoji) ?? { emoji: reaction.emoji, count: 0, mine: false, bot: false };
+    const emoji = normalizeReactionEmoji(reaction.emoji);
+    if (!emoji) continue;
+    let actors = seenActors.get(emoji);
+    if (!actors) {
+      actors = new Set<string>();
+      seenActors.set(emoji, actors);
+    }
+    if (actors.has(reaction.actorId)) continue;
+    actors.add(reaction.actorId);
+    const chip = chips.get(emoji) ?? { emoji, count: 0, mine: false, bot: false };
     chip.count += 1;
     if (reaction.actorId === viewerActorId) chip.mine = true;
     if (reaction.actorId === botActorId) chip.bot = true;
-    chips.set(reaction.emoji, chip);
+    chips.set(emoji, chip);
   }
   return [...chips.values()];
 }
 
 /** Toggles the viewer's reaction locally (until the Host answers). */
 export function toggleReaction(reactions: readonly ChannelReaction[], viewerActorId: string, emoji: ChannelReaction['emoji']): ChannelReaction[] {
-  const mine = reactions.some(reaction => reaction.actorId === viewerActorId && reaction.emoji === emoji);
+  const canonical = normalizeReactionEmoji(emoji) as ChannelReaction['emoji'];
+  const mine = reactions.some(reaction => reaction.actorId === viewerActorId && normalizeReactionEmoji(reaction.emoji) === canonical);
   return mine
-    ? reactions.filter(reaction => !(reaction.actorId === viewerActorId && reaction.emoji === emoji))
-    : [...reactions, { emoji, actorId: viewerActorId }];
+    ? reactions.filter(reaction => !(reaction.actorId === viewerActorId && normalizeReactionEmoji(reaction.emoji) === canonical))
+    : [...reactions, { emoji: canonical, actorId: viewerActorId }];
 }
 
 /** The bot's status reaction on an owner send (replaces "Seen" and
@@ -133,7 +145,7 @@ export function receiptEmoji(receipt: 'pending' | 'picked_up' | 'done' | 'failed
 }
 
 /** The quick reactions in the hover toolbar; the picker offers the rest. */
-export const QUICK_REACTIONS = ['👍', '✅', '👀'] as const;
+export const QUICK_REACTIONS = ['👍', '👎', '✅', '👀'] as const;
 
 /** Highest seq the owner may acknowledge in a page: the newest eligible row
  *  at or under the Host's delivered fence. */

@@ -25,6 +25,7 @@ import { ownRunEnd } from '../im-composer/keys.js';
 import { useT } from '../i18n/index.js';
 import { LiveDeliveryIndicator, RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
 import { Slot, useGroupSlots } from './group-slots.js';
+import { flashRow } from './jump-flash.js';
 import { clearScopeMemory, readScroll, scopeKey, useScopeComposer, writeScroll, type ScopeSend } from './scope-memory.js';
 import { alsoSendLabelKey, messageTitle, threadItems, type ConversationKind } from './thread-model.js';
 import type { ConversationThread } from './shared-types.js';
@@ -81,7 +82,7 @@ export function ThreadHead({ parent, title, follow }: { parent: string | null; t
   );
 }
 
-export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null, disabled = false, offlineNotice = null }: {
+export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null, disabled = false }: {
   thread: ConversationThread;
   kind: ConversationKind;
   bots: ReadonlyMap<string, BotLook>;
@@ -105,8 +106,6 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   extraRows?: ReactNode;
   /** Disables the thread composer (e.g. offline read-only gating). */
   disabled?: boolean;
-  /** Offline notice banner/pill shown directly above the thread composer. */
-  offlineNotice?: ReactNode;
 }) {
   const t = useT();
   const slots = useGroupSlots();
@@ -150,6 +149,8 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
     row.tabIndex = -1;
     row.scrollIntoView({ block: 'center' });
     row.focus({ preventScroll: true });
+    // v0.8.4 WS-B2: a reply jumped to (a search result) flashes for a moment.
+    flashRow(row);
   }, [focusEntryId, items]);
 
 
@@ -206,7 +207,6 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
         <div className="cv-thread-dock" data-testid="thread-dock">
           {/* The ephemeral working bar sits right above the composer (PRD §4.5 B). */}
           <LiveDeliveryIndicator messages={[thread.root, ...thread.items]} bots={bots} testId="thread-live-status" />
-          {offlineNotice}
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
                   inputRef={inputRef} onSent={() => inputRef.current?.focus()} disabled={disabled} {...composerOptions}
                   {...(composerOptions?.rich ? { mode: 'thread' as const } : {})}
@@ -220,7 +220,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
                     </label>
                     {kind === 'group' && (
                       <Slot component={slots.mentionPicker} channelId={thread.channelId} rootId={thread.root.id}
-                            picked={composer.mentions} onPick={composer.mention} onUnpick={composer.unmention} />
+                            picked={composer.mentions} text={composer.text} onPick={composer.mention} />
                     )}
                   </>} />
         </div>

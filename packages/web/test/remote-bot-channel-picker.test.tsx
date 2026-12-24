@@ -18,7 +18,8 @@ import { httpConversations } from '../src/conversations/conversations-http.js';
 import type { ConversationOwnerSend } from '../src/conversations/shared-types.js';
 import { candidates, GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import type { BotView } from '../src/bots/bots-client.js';
-import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../src/company-im/provider.js';
+import { invalidateImDirectory } from '../src/conversations/im-directory.js';
+import { notifyImLiveRefresh } from '../src/conversations/im-live-refresh.js';
 import { __resetBotLooksForTest, storeBotLook } from '../src/identity/looks.js';
 
 type Call = { method: string; path: string; body: unknown };
@@ -242,7 +243,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
         name: 'Analyst D',
       }),
     ];
-    act(() => { invalidateCompanyImDirectory(); });
+    act(() => { invalidateImDirectory(); });
     const liveRow = await within(pop).findByTestId('member-candidate-remote:dev_workstation_d:mem_remote_new_d');
     expect(within(liveRow).getByText('Analyst D')).toBeInTheDocument();
     expect(within(liveRow).getByText('Workstation D')).toBeInTheDocument();
@@ -389,7 +390,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
 
     // Trigger a failing directory refresh -> last-good candidate MUST stay visible AND alert error MUST appear.
     failRemoteBots = true;
-    act(() => { invalidateCompanyImDirectory(); });
+    act(() => { invalidateImDirectory(); });
     expect(await within(form).findByRole('alert')).toHaveTextContent(/Remote bots unavailable/i);
     expect(within(form).getByTestId('channel-create-bot-remote:dev_mac_studio_b:mem_remote_scout')).toBeInTheDocument();
   });
@@ -442,11 +443,11 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
     // Fire 5 bursty directory invalidations while the first read is still in-flight:
     // MUST NOT abort the in-flight request and MUST coalesce into at most 1 trailing fetch.
     act(() => {
-      invalidateCompanyImDirectory();
-      invalidateCompanyImDirectory();
-      invalidateCompanyImDirectory();
-      invalidateCompanyImDirectory();
-      invalidateCompanyImDirectory();
+      invalidateImDirectory();
+      invalidateImDirectory();
+      invalidateImDirectory();
+      invalidateImDirectory();
+      invalidateImDirectory();
     });
     expect(remoteFetchCount).toBe(1);
 
@@ -456,11 +457,11 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
     expect(remoteFetchCount).toBe(2);
     expect(abortedSignals).toEqual([false, false]);
 
-    // Ordinary chat invalidations (messages/reactions/receipts/drafts) MUST NOT refetch /api/pa/remote-bots!
+    // Ordinary chat traffic (live message refreshes) MUST NOT refetch /api/pa/remote-bots!
     act(() => {
-      invalidateCompanyIm();
-      invalidateCompanyIm();
-      invalidateCompanyIm();
+      notifyImLiveRefresh({ type: 'im:changed', conversationId: 'c-1', scope: 'message', revision: 1 });
+      notifyImLiveRefresh({ type: 'im:changed', conversationId: 'c-1', scope: 'reaction', revision: 2 });
+      notifyImLiveRefresh({ type: 'im:message_updated', conversationId: 'c-1', message: {} });
     });
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(remoteFetchCount).toBe(2);
@@ -581,7 +582,8 @@ describe('Members popover avatars, inactive filtering, and inline error visibili
     const alert = await within(pop).findByTestId('members-error');
     expect(alert).toHaveRole('alert');
     expect(alert.textContent).toContain('must be published to Company IM');
-    // Placed before the first heading so it stays visible without scrolling down a long list.
-    expect(pop.firstElementChild).toBe(alert);
+    // v0.8.4 WS-B2: placed above the list (under the find box) so it stays visible without scrolling down a long list.
+    expect(alert.nextElementSibling).toBe(pop.querySelector('.cv-mp-scroll'));
+    expect(pop.querySelector('.cv-mp-scroll')!.contains(alert)).toBe(false);
   });
 });

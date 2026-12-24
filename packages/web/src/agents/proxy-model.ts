@@ -360,14 +360,6 @@ export function catalogNote(source: ProxyCatalogSource | null): CatalogNote {
   }
 }
 
-/** Whether the catalog sync failed in a way GitHub sign-in helps with (rate
- *  limits, or GitHub unreachable while signed out): WS-7's sign-in hint. */
-export function catalogWantsGitHub(source: ProxyCatalogSource | null): boolean {
-  const code = source?.error?.code;
-  return (source?.state === 'stale' || source?.state === 'error')
-    && (code === 'UPSTREAM_RATE_LIMITED' || code === 'NETWORK_UNAVAILABLE');
-}
-
 // ── Agent status (§11.2) ───────────────────────────────────────────────────
 
 export type AgentStatusKind =

@@ -2778,8 +2778,22 @@ test('an exited Proxy is never published after delayed process-group registratio
           env: id === 1 ? { EXIT_EARLY: '1' } : {},
           async reserveProcessGroup() {
             return {
-              async register() {
-                if (id === 1) await new Promise(resolve => setTimeout(resolve, 200));
+              async register(groupId: number) {
+                // Cold Node startup can outlast a fixed delay. Register only
+                // after the first fixture has exited, as the race requires.
+                if (id === 1) {
+                  const deadline = Date.now() + 3_000;
+                  for (;;) {
+                    try {
+                      process.kill(groupId, 0);
+                    } catch (error) {
+                      if ((error as NodeJS.ErrnoException).code === 'ESRCH') break;
+                      throw error;
+                    }
+                    assert.ok(Date.now() < deadline, `${executor} fixture did not exit`);
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                  }
+                }
                 return 'registered' as const;
               },
               async cancelBeforeSpawn() {},

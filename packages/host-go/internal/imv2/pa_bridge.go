@@ -38,6 +38,7 @@ var (
 
 	allowedPAReactionEmojis = map[string]bool{
 		"👍":  true,
+		"👎":  true,
 		"✅":  true,
 		"❌":  true,
 		"👀":  true,
@@ -185,9 +186,18 @@ func (b *PABridge) memberToPAActor(m contract.Member, snap runtimeSnapshot) map[
 				"name": clampLabel(name, bot.ID),
 			}
 		}
+		if b.rt.isDeletedLocalBotActor(memberID, memberHost, snap) {
+			localBotID := strings.TrimPrefix(memberID, "bot_")
+			return map[string]any{
+				"kind": "bot",
+				"id":   clampID(localBotID, memberID),
+				"name": clampLabel(b.rt.deletedLocalBotLabel(memberID), "Deleted bot"),
+			}
+		}
 		envID := memberHost
-		envName := "Company IM"
+		envName := "Remote"
 		name := memberID
+		avatarURL := ""
 		connected := snap.mode == ModeLocal || snap.connState == im.ConnConnected
 		if rm, ok := b.rt.lookupRemoteMember(memberID); ok {
 			if rm.DisplayName != "" {
@@ -204,36 +214,51 @@ func (b *PABridge) memberToPAActor(m contract.Member, snap runtimeSnapshot) map[
 			if rm.Status != "" && rm.Status != im.MemberStatusActive {
 				connected = false
 			}
+			if isSafeRemoteAvatarURL(rm.AvatarURL) {
+				avatarURL = strings.TrimSpace(rm.AvatarURL)
+			}
 		}
 		if envID == "" {
 			envID = envName
 		}
-		return map[string]any{
+		out := map[string]any{
 			"kind": "bot",
 			"id":   clampID(memberID, memberID),
 			"name": clampLabel(name, memberID),
 			"remote": map[string]any{
-				"environmentId":   clampID(envID, "company-im"),
-				"environmentName": clampLabel(envName, "Company IM"),
+				"environmentId":   clampID(envID, "remote"),
+				"environmentName": clampLabel(envName, "Remote"),
 				"remoteBotId":     clampID(memberID, memberID),
 				"connected":       connected,
 			},
 		}
+		if avatarURL != "" {
+			out["avatarUrl"] = avatarURL
+		}
+		return out
 	}
 
 	name := memberID
+	avatarURL := ""
 	if rm, ok := b.rt.lookupRemoteMember(memberID); ok {
 		if rm.DisplayName != "" {
 			name = rm.DisplayName
 		} else if rm.Handle != "" {
 			name = "@" + strings.TrimPrefix(rm.Handle, "@")
 		}
+		if isSafeRemoteAvatarURL(rm.AvatarURL) {
+			avatarURL = strings.TrimSpace(rm.AvatarURL)
+		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"kind": "human",
 		"id":   clampID(memberID, "member"),
 		"name": clampLabel(name, "Member"),
 	}
+	if avatarURL != "" {
+		out["avatarUrl"] = avatarURL
+	}
+	return out
 }
 
 func (b *PABridge) actorFromContractActor(a contract.Actor, members []contract.Member, snap runtimeSnapshot) map[string]any {
@@ -257,14 +282,22 @@ func (b *PABridge) reactionActorID(memberID string, snap runtimeSnapshot) string
 
 func (b *PABridge) projectReactions(reactions []contract.Reaction, snap runtimeSnapshot) []map[string]any {
 	out := make([]map[string]any, 0, len(reactions))
+	seen := make(map[string]struct{}, len(reactions))
 	for _, rx := range reactions {
-		if !allowedPAReactionEmojis[rx.Emoji] {
+		emoji := NormalizeReactionEmoji(rx.Emoji)
+		if !allowedPAReactionEmojis[emoji] {
 			continue
 		}
 		for _, mid := range rx.MemberIDs {
+			actorID := b.reactionActorID(mid, snap)
+			key := emoji + "\x00" + actorID
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
 			out = append(out, map[string]any{
-				"emoji":   rx.Emoji,
-				"actorId": b.reactionActorID(mid, snap),
+				"emoji":   emoji,
+				"actorId": actorID,
 			})
 		}
 	}
@@ -405,13 +438,7 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 
 		projectedMembers := make([]map[string]any, 0, len(members))
 		for _, m := range members {
-			actor := b.memberToPAActor(m, snap)
-			if actor["remote"] != nil {
-				if rm, ok := b.rt.lookupRemoteMember(m.Actor.ID); ok && rm.HostDeviceID == "slack" && strings.HasPrefix(rm.AvatarURL, "https://") && len(rm.AvatarURL) <= 2048 {
-					actor["avatarUrl"] = rm.AvatarURL
-				}
-			}
-			projectedMembers = append(projectedMembers, actor)
+			projectedMembers = append(projectedMembers, b.memberToPAActor(m, snap))
 		}
 
 		unread := 0
@@ -453,7 +480,7 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[string]any {
 	envName := rm.HostLabel
 	if envName == "" {
-		envName = "Company IM"
+		envName = "Remote"
 	}
 	envID := rm.HostDeviceID
 	if envID == "" {
@@ -470,8 +497,8 @@ func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[str
 	canDM := (rm.Status == "" || rm.Status == im.MemberStatusActive) && dmVis == string(im.BotDMVisibilityPublic)
 	out := map[string]any{
 		"memberId":              clampID(rm.ID, rm.ID),
-		"environmentId":         clampID(envID, "company-im"),
-		"environmentName":       clampLabel(envName, "Company IM"),
+		"environmentId":         clampID(envID, "remote"),
+		"environmentName":       clampLabel(envName, "Remote"),
 		"remoteBotId":           clampID(rm.ID, rm.ID),
 		"name":                  clampLabel(rm.DisplayName, rm.Handle),
 		"icon":                  "bot",
@@ -717,10 +744,11 @@ func (b *PABridge) UpdateMembership(ctx context.Context, channelID, botID, actio
 }
 
 type storedComposer struct {
-	Items            []map[string]any `json:"items,omitempty"`
-	ContextItems     []map[string]any `json:"context_items,omitempty"`
-	ComposerDocument map[string]any   `json:"composer_document,omitempty"`
-	EmptyText        bool             `json:"empty_text,omitempty"`
+	Items               []map[string]any `json:"items,omitempty"`
+	ContextItems        []map[string]any `json:"context_items,omitempty"`
+	ComposerDocument    map[string]any   `json:"composer_document,omitempty"`
+	EmptyText           bool             `json:"empty_text,omitempty"`
+	PastedAttachmentIDs []string         `json:"pasted_attachment_ids,omitempty"`
 }
 
 func (b *PABridge) buildBaseMessageItem(
@@ -775,6 +803,21 @@ func (b *PABridge) buildBaseMessageItem(
 			if json.Unmarshal(raw, &sc) == nil {
 				if len(sc.ContextItems) > 0 {
 					item["context_items"] = sc.ContextItems
+					if len(sc.PastedAttachmentIDs) > 0 && len(m.Attachments) > 0 {
+						hidden := make(map[string]bool, len(sc.PastedAttachmentIDs))
+						for _, id := range sc.PastedAttachmentIDs {
+							if trimmed := strings.TrimSpace(id); trimmed != "" {
+								hidden[trimmed] = true
+							}
+						}
+						filtered := make([]contract.AttachmentRef, 0, len(m.Attachments))
+						for _, att := range m.Attachments {
+							if !hidden[strings.TrimSpace(att.ID)] {
+								filtered = append(filtered, att)
+							}
+						}
+						item["attachments"] = b.projectAttachments(filtered)
+					}
 				}
 				if sc.ComposerDocument != nil {
 					item["composer_document"] = sc.ComposerDocument
@@ -1358,10 +1401,11 @@ func (b *PABridge) prepareV2Attachments(
 	channelID string,
 	items []map[string]any,
 	contextItems []map[string]any,
-) ([]contract.AttachmentRef, []map[string]any, error) {
+) ([]contract.AttachmentRef, []map[string]any, []string, error) {
 	var atts []contract.AttachmentRef
 	seenIDs := make(map[string]bool)
 	seenPaths := make(map[string]bool)
+	usedNames := make(map[string]bool)
 
 	addRef := func(ref contract.AttachmentRef) {
 		id := strings.TrimSpace(ref.ID)
@@ -1369,6 +1413,9 @@ func (b *PABridge) prepareV2Attachments(
 			return
 		}
 		seenIDs[id] = true
+		if name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(ref.Name), "\\", "/")); name != "" {
+			usedNames[name] = true
+		}
 		atts = append(atts, ref)
 	}
 
@@ -1425,13 +1472,15 @@ func (b *PABridge) prepareV2Attachments(
 			seenPaths[clean] = true
 			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			addRef(ref)
 		}
 	}
 
 	var remainingContext []map[string]any
+	var pastedAttIDs []string
+	pasteIdx := 0
 	for _, it := range contextItems {
 		if it == nil {
 			continue
@@ -1448,14 +1497,28 @@ func (b *PABridge) prepareV2Attachments(
 			nameVal, _ := it["name"].(string)
 			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			addRef(ref)
 			continue
 		}
+		if typ == "pastedText" {
+			rawText, _ := it["text"].(string)
+			if rawText != "" {
+				filename := nextPastedTextFilename(usedNames, &pasteIdx)
+				ref, err := b.rt.uploadAttachmentBytes(ctx, channelID, filename, []byte(rawText), "text/plain; charset=utf-8")
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				addRef(ref)
+				if id := strings.TrimSpace(ref.ID); id != "" {
+					pastedAttIDs = append(pastedAttIDs, id)
+				}
+			}
+		}
 		remainingContext = append(remainingContext, it)
 	}
-	return atts, remainingContext, nil
+	return atts, remainingContext, pastedAttIDs, nil
 }
 
 // PostMessage sends a root message or thread reply (with optional alsoSend, mentions, attachments).
@@ -1485,12 +1548,12 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 		clientMsgID = uuid.NewString()
 	}
 
-	atts, remainingContext, err := b.prepareV2Attachments(ctx, channelID, req.Items, req.ContextItems)
+	atts, remainingContext, pastedAttIDs, err := b.prepareV2Attachments(ctx, channelID, req.Items, req.ContextItems)
 	if err != nil {
 		return nil, err
 	}
 	// Gian-IM V2 core accepts an empty Body whenever Attachments is non-empty;
-	// only synthesize a fallback label for non-file composer-only payloads (e.g. pastedText/folder).
+	// only synthesize a fallback label for non-file composer-only payloads (e.g. folder).
 	if text == "" && len(atts) == 0 && hasComposer {
 		text = "[Attachment]"
 	}
@@ -1517,11 +1580,12 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 	if entryID == "" {
 		entryID = "pending-" + msg.ClientMsgID
 	}
-	if len(remainingContext) > 0 && snap.state != nil {
+	if (len(remainingContext) > 0 || len(pastedAttIDs) > 0) && snap.state != nil {
 		if raw, mErr := json.Marshal(storedComposer{
-			ContextItems:     remainingContext,
-			ComposerDocument: req.ComposerDocument,
-			EmptyText:        originalText == "",
+			ContextItems:        remainingContext,
+			ComposerDocument:    req.ComposerDocument,
+			EmptyText:           originalText == "",
+			PastedAttachmentIDs: pastedAttIDs,
 		}); mErr == nil {
 			_ = snap.state.SaveComposer(ctx, entryID, raw)
 		}
@@ -2499,6 +2563,9 @@ func (r *Runtime) displayNameForMember(memberID string) string {
 		if rm.Handle != "" {
 			return rm.Handle
 		}
+	}
+	if r.isDeletedLocalBotActor(memberID, "", snap) {
+		return r.deletedLocalBotLabel(memberID)
 	}
 	return memberID
 }

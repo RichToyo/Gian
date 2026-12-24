@@ -1219,8 +1219,8 @@ func TestRemoteBotPicker_P1_2_RejectUnpublishedLocalBotInCompanyChannel(t *testi
 	if err := json.Unmarshal(recBadCreate.Body.Bytes(), &badCreateErr); err != nil {
 		t.Fatalf("decode create error: %v body=%s", err, recBadCreate.Body.String())
 	}
-	if !strings.Contains(badCreateErr.Error, "Unpublished Local") || !strings.Contains(badCreateErr.Error, "Settings > Company IM") {
-		t.Fatalf("expected create error to name bot and explain publish step, got %q", badCreateErr.Error)
+	if !strings.Contains(badCreateErr.Error, "Unpublished Local") || !strings.Contains(badCreateErr.Error, "local channel") || strings.Contains(badCreateErr.Error, "Settings > Company IM") {
+		t.Fatalf("expected create error to name bot and explain local-only channel constraint, got %q", badCreateErr.Error)
 	}
 	for _, rq := range srv.recorded() {
 		if rq.Method == http.MethodPost && rq.Path == "/v1/conversations" {
@@ -1264,8 +1264,8 @@ func TestRemoteBotPicker_P1_2_RejectUnpublishedLocalBotInCompanyChannel(t *testi
 	if err := json.Unmarshal(recBadAdd.Body.Bytes(), &badAddErr); err != nil {
 		t.Fatalf("decode add error: %v body=%s", err, recBadAdd.Body.String())
 	}
-	if !strings.Contains(badAddErr.Error, "Unpublished Local") || !strings.Contains(badAddErr.Error, "Settings > Company IM") {
-		t.Fatalf("expected add error to name bot and explain publish step, got %q", badAddErr.Error)
+	if !strings.Contains(badAddErr.Error, "Unpublished Local") || !strings.Contains(badAddErr.Error, "local channel") || strings.Contains(badAddErr.Error, "Settings > Company IM") {
+		t.Fatalf("expected add error to name bot and explain local-only channel constraint, got %q", badAddErr.Error)
 	}
 
 	// 5. Publish localBot -> now atomic create with [localBot.ID, mem_remote_bot_b] succeeds end-to-end

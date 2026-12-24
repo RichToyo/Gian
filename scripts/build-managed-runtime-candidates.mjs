@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { packRuntimeUstar } from './pack-runtime-ustar.mjs';
 import { proxyReleaseMetadata } from './proxy-release-metadata.mjs';
 import { shippingProxyIds } from './build-proxy-artifacts.mjs';
 import { stageZcodeRuntime } from './build-zcode-runtime.mjs';
@@ -32,29 +33,30 @@ export const ZCODE_RUNTIME_ASSET_NAME = 'zcode.tar.gz';
 
 export const upstreamRuntimeCandidates = Object.freeze({
   claude: Object.freeze({
-    version: '2.1.354',
+    version: '2.1.358',
     format: 'raw',
     entryRelativePath: 'bin/claude',
-    url: 'https://downloads.claude.ai/claude-code-releases/2.1.354/darwin-arm64/claude',
-    sha256: '249230c523fc20284f09e5f944511769cc4662a0e5799b37dbe545bd8d887618',
-    size: 339628400,
+    url: 'https://downloads.claude.ai/claude-code-releases/2.1.358/darwin-arm64/claude',
+    sha256: '82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89',
+    size: 339743312,
     publish: true,
   }),
   codex: Object.freeze({
-    version: '0.179.0',
+    version: '0.180.0',
     format: 'tar.gz',
     entryRelativePath: 'bin/codex',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz',
-    sha256: 'f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333',
-    size: 175895402,
+    url: 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-aarch64-apple-darwin.tar.gz',
+    sha256: '5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1',
+    size: 177929905,
+    publish: true,
   }),
   kimi: Object.freeze({
-    version: '2.10.2',
+    version: '2.11.0',
     format: 'tar.gz',
     entryRelativePath: 'kimi',
-    url: 'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.10.2/kimi-code-darwin-arm64.tar.gz',
-    sha256: '4dd93fc378c358e1f166b3b81e364999255fd48bb3ece71b584b81b06e562221',
-    size: 61889359,
+    url: 'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.11.0/kimi-code-darwin-arm64.tar.gz',
+    sha256: 'bd326c8ebbb84f699dc33fd53878495e37c1a266970f4680c41c9cff9c32e25b',
+    size: 61957754,
     publish: true,
   }),
   grok: Object.freeze({
@@ -108,18 +110,29 @@ async function downloadPinned(candidate, path) {
   return bytes;
 }
 
-async function buildUpstream(provider, candidate, outputDir, workDir) {
-  const assetName = `${provider}-${candidate.version}-${candidate.format === 'raw' ? 'darwin-arm64' : 'darwin-arm64.tar.gz'}`;
+export async function buildUpstream(provider, outputDir, workDir) {
+  const candidate = upstreamRuntimeCandidates[provider];
+  const archive = candidate.format === 'tar.gz';
+  const assetName = `${provider}-${candidate.version}-darwin-arm64${archive ? '.tar.gz' : ''}`;
   const assetPath = join(outputDir, assetName);
-  await downloadPinned(candidate, assetPath);
+  const sourcePath = archive ? join(workDir, `${provider}-upstream.tar.gz`) : assetPath;
+  await downloadPinned(candidate, sourcePath);
   let entryPath = assetPath;
-  if (candidate.format === 'tar.gz') {
+  let { sha256, size } = candidate;
+  if (archive) {
+    // Released Hosts reject upstream PAX timestamps and GNU headers. Keep all
+    // regular files (including Codex helpers and resources), not just the CLI.
     const extracted = join(workDir, provider);
-    await mkdir(extracted, { recursive: true, mode: 0o700 });
-    await execFileAsync('/usr/bin/tar', ['-xzf', assetPath, '-C', extracted]);
+    await mkdir(extracted, { mode: 0o700 });
+    await execFileAsync('/usr/bin/tar', ['-xzf', sourcePath, '-C', extracted]);
+    const paths = await archiveFileList(extracted, '', false);
+    if (!paths.includes(candidate.entryRelativePath)) throw new Error(`Missing ${provider} Runtime entry.`);
     entryPath = join(extracted, candidate.entryRelativePath);
+    const packed = await packRuntimeUstar(extracted, assetPath, join(workDir, `${provider}-runtime-files`), paths);
+    sha256 = digest(packed);
+    size = packed.length;
   }
-  await chmod(entryPath, 0o700);
+  if (!archive) await chmod(entryPath, 0o700);
   const environment = {
     HOME: join(workDir, `${provider}-home`),
     CLAUDE_CONFIG_DIR: join(workDir, 'claude-home'),
@@ -141,25 +154,25 @@ async function buildUpstream(provider, candidate, outputDir, workDir) {
       name: basename(assetPath),
       path: assetPath,
       url: candidate.publish
-        ? `https://github.com/RichToyo/Gian/releases/download/${proxyReleaseMetadata(provider).tag}/${assetName}`
+        ? `https://github.com/RichToyo/Gian-Proxies/releases/download/${proxyReleaseMetadata(provider).tag}/${assetName}`
         : candidate.url,
-      sha256: candidate.sha256,
-      size: candidate.size,
+      sha256,
+      size,
       publish: candidate.publish === true,
     },
     candidateBin: entryPath,
   };
 }
 
-async function archiveFileList(directory, prefix = '') {
+async function archiveFileList(directory, prefix = '', allowLinks = true) {
   const paths = [];
   for (const item of await readdir(directory, { withFileTypes: true })) {
     const relative = prefix ? `${prefix}/${item.name}` : item.name;
     const path = join(directory, item.name);
     if (relative === 'node_modules/.package-lock.json') continue;
-    if (item.isDirectory()) paths.push(...await archiveFileList(path, relative));
+    if (item.isDirectory()) paths.push(...await archiveFileList(path, relative, allowLinks));
     else if (item.isFile()) paths.push(relative);
-    else if (item.isSymbolicLink()) {
+    else if (allowLinks && item.isSymbolicLink()) {
       const target = await stat(path);
       if (!target.isFile()) throw new Error(`Runtime link must resolve to a file: ${relative}`);
       paths.push(relative);
@@ -249,30 +262,7 @@ export async function buildDshRuntimeCandidate(outputDir, workDir) {
   const path = join(outputDir, name);
   const listPath = join(workDir, 'dsh-runtime-files');
   const paths = await archiveFileList(join(runtimeRoot, 'node_modules'), 'node_modules');
-  await normalizeArchiveTimes(runtimeRoot, paths);
-  await writeFile(listPath, Buffer.from(`${paths.join('\0')}\0`, 'utf8'));
-  await execFileAsync('/usr/bin/tar', [
-    '-czhf', path,
-    '--format', 'ustar',
-    '--uid', '0',
-    '--gid', '0',
-    '--uname', 'root',
-    '--gname', 'root',
-    '--numeric-owner',
-    '--no-xattrs',
-    '--no-acls',
-    '--no-fflags',
-    '--no-mac-metadata',
-    '--options', 'gzip:!timestamp',
-    '-C', runtimeRoot,
-    '--null',
-    '-T', listPath,
-  ], {
-    maxBuffer: 1024 * 1024,
-    env: { ...process.env, COPYFILE_DISABLE: '1' },
-  });
-  const bytes = await readFile(path);
-  if (bytes.length > MAX_RUNTIME_ASSET_BYTES) throw new Error('DSH Runtime archive exceeds the size limit.');
+  const bytes = await packRuntimeUstar(runtimeRoot, path, listPath, paths);
   return {
     provider: 'dsh', version, format: 'tar.gz',
     entryRelativePath: 'node_modules/@deepseek-ai/dsh/lib/bin.js', entry,
@@ -338,7 +328,7 @@ export async function buildManagedRuntimeCandidates({ outputDir, githubEnv = nul
     }
     else if (provider === 'dsh') candidates.push(await buildDshRuntimeCandidate(target, workDir));
     else if (provider === 'zcode') candidates.push(await buildZcode(target, workDir));
-    else candidates.push(await buildUpstream(provider, upstreamRuntimeCandidates[provider], target, workDir));
+    else candidates.push(await buildUpstream(provider, target, workDir));
   }
   const manifest = {
     schemaVersion: 1,

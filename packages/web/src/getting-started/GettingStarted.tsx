@@ -18,8 +18,6 @@ import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
 import { sortCatalogItems } from '../agents/catalog-model.js';
 import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
 import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
-import { GitHubConnect } from '../components/GitHubConnect.js';
-import { desktopBridge } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
 import { Button, Card, PageHeader, StatusDot, cx, type Tone } from '../ui/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
@@ -27,7 +25,7 @@ import type { GianWs } from '../ws.js';
 // The guide dispatches agent.create and catalog.installRuntime itself.
 import '../operations/agents.js';
 import '../operations/catalog.js';
-import { isGitHubStepSkipped, setGettingStartedHidden, skipGitHubStep } from './state.js';
+import { setGettingStartedHidden } from './state.js';
 
 type AgentRowState = 'ready' | 'checking' | 'signin' | 'setup';
 type ChoiceState = AgentRowState | 'add';
@@ -112,13 +110,12 @@ export function agentChoices(items: ProxyCatalogItem[], agents: UserAgentStatus[
   return choices;
 }
 
-type StepId = 'github' | 'agent' | 'project' | 'chat';
+type StepId = 'agent' | 'project' | 'chat';
 
 /**
  * The beginner guide on the main page (it replaces the old first-run
  * wizard). Live steps, each checked against real state and finished in
- * place: on production builds, an optional but recommended GitHub sign-in
- * (Gian downloads Agents and updates from GitHub); choosing one Agent and
+ * place: choosing one Agent and
  * getting it ready (any of the Catalog's Agents, on equal footing); a
  * project; a first chat. Then a few short tips. Hiding it is remembered per
  * Mac; Settings › Account shows it again.
@@ -127,7 +124,6 @@ export function GettingStarted({
   ws,
   workspaces,
   sessions,
-  githubConnected,
   terminalPreferences,
   onAddProject,
   onNewChat,
@@ -136,7 +132,6 @@ export function GettingStarted({
   ws: GianWs | null;
   workspaces: Workspace[];
   sessions: Session[];
-  githubConnected: boolean;
   terminalPreferences?: TerminalPreferences;
   onAddProject: () => void;
   onNewChat: () => void;
@@ -153,7 +148,6 @@ export function GettingStarted({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [login, setLogin] = useState<{ agent: UserAgentStatus; termId: string } | null>(null);
   const [checkGraceOver, setCheckGraceOver] = useState(false);
-  const [githubSkipped, setGithubSkipped] = useState(isGitHubStepSkipped);
 
   const refreshAgents = useCallback(async (refresh = false) => {
     const next = await loadAgents({ refresh }).catch(() => null);
@@ -202,15 +196,12 @@ export function GettingStarted({
     choice.agent ? agentRowState(choice.agent, quota, checkGraceOver) : 'add'
   ), [quota, checkGraceOver]);
 
-  // Production builds download Agents from GitHub: offer sign-in first.
-  const githubStep = Boolean(desktopBridge()?.githubAuth);
   const done: Record<StepId, boolean> = {
-    github: githubConnected || githubSkipped,
     agent: choices.some(choice => stateOf(choice) === 'ready'),
     project: workspaces.length > 0,
     chat: sessions.length > 0,
   };
-  const steps: StepId[] = githubStep ? ['github', 'agent', 'project', 'chat'] : ['agent', 'project', 'chat'];
+  const steps: StepId[] = ['agent', 'project', 'chat'];
   const doneCount = steps.filter(step => done[step]).length;
   const allDone = doneCount === steps.length;
 
@@ -293,11 +284,6 @@ export function GettingStarted({
     });
   }
 
-  function skipGitHub() {
-    skipGitHubStep();
-    setGithubSkipped(true);
-  }
-
   const stepNumber = (step: StepId) => steps.indexOf(step) + 1;
 
   return (
@@ -319,22 +305,6 @@ export function GettingStarted({
 
       <Card className="gs-steps">
       <ol className="gs-step-list">
-        {githubStep && (
-          <Step index={stepNumber('github')} done={done.github} testId="getting-started-step-github"
-                title={t('gettingStarted.github.title')}
-                help={githubConnected
-                  ? t('gettingStarted.github.connected')
-                  : githubSkipped ? t('gettingStarted.github.skipped') : t('gettingStarted.github.help')}
-                action={githubConnected ? undefined : (
-                  <div className="gs-github-actions">
-                    <GitHubConnect compact />
-                    {!githubSkipped && (
-                      <button className="gs-link" type="button" onClick={skipGitHub}>{t('gettingStarted.github.skip')}</button>
-                    )}
-                  </div>
-                )} />
-        )}
-
         <Step index={stepNumber('agent')} done={done.agent} testId="getting-started-step-agent"
               title={t('gettingStarted.agents.title')} help={t('gettingStarted.agents.help')}>
           {agents === null ? <p className="gs-muted">{t('gettingStarted.loading')}</p>

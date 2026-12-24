@@ -2,25 +2,25 @@
   {
     "pluginId": "claude",
     "runtimeId": "claude",
-    "version": "2.1.354",
+    "version": "2.1.358",
     "format": "raw",
     "entryRelativePath": "bin/claude",
     "asset": {
-      "sha256": "249230c523fc20284f09e5f944511769cc4662a0e5799b37dbe545bd8d887618",
-      "size": 339628400,
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/darwin-arm64/claude"
+      "sha256": "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89",
+      "size": 339743312,
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/darwin-arm64/claude"
     }
   },
   {
     "pluginId": "codex",
     "runtimeId": "codex",
-    "version": "0.179.0",
+    "version": "0.180.0",
     "format": "tar.gz",
     "entryRelativePath": "bin/codex",
     "asset": {
-      "sha256": "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333",
-      "size": 175895402,
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz"
+      "sha256": "7261f6ab27fd23e574c74466c4a34b6f44bd34a61cbd6e1cda36ea1bdd9c72f2",
+      "size": 185918852,
+      "url": "https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-codex-v0.8.1/codex-0.180.0-darwin-arm64.tar.gz"
     }
   },
   {
@@ -35,8 +35,8 @@
       "lockSha256": "378d88940a904acf06d8202595de8fa07605f537cd45c65b0a135da12245a002"
     },
     "asset": {
-      "sha256": "a0e0ec4725134d12cfcf06588afcfeadfe983ce4bc9ab75f8266939f5da53e10",
-      "size": 193715101
+      "sha256": "62d199e5eda746d2fe89e05dd4fc3912997076579dd013fc252aab65fd45d6c3",
+      "size": 197929880
     }
   },
   {
@@ -54,19 +54,19 @@
   {
     "pluginId": "kimi",
     "runtimeId": "kimi",
-    "version": "2.10.2",
+    "version": "2.11.0",
     "format": "tar.gz",
     "entryRelativePath": "kimi",
     "asset": {
-      "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.10.2/kimi-code-darwin-arm64.tar.gz",
-      "sha256": "4dd93fc378c358e1f166b3b81e364999255fd48bb3ece71b584b81b06e562221",
-      "size": 61889359
+      "sha256": "876431fcd08f6c6aeeb46aa638c8193079fff6d278c7ca3167e3df73ae91fbd2",
+      "size": 63320565,
+      "url": "https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-kimi-v0.8.1/kimi-2.11.0-darwin-arm64.tar.gz"
     }
   },
   {
     "pluginId": "io.gian.antigravity",
     "runtimeId": "antigravity-acp",
-    "version": "1.6.1",
+    "version": "1.6.4",
     "format": "tar.gz",
     "entryRelativePath": "agy",
     "probe": {
@@ -74,11 +74,11 @@
     },
     "build": {
       "kind": "antigravity-cli",
-      "sourceSha256": "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf"
+      "sourceSha256": "3efb2d78bd8f0d22fa8114b04c915b242511fe7c857ebba16ab70a7126fa5ad8"
     },
     "asset": {
-      "sha256": "5571278539d74578dedd56512e7347f4fc2f3c14f2cb8ae041b861a8ee13a795",
-      "size": 106976058
+      "sha256": "1e70866fb057a6fb74adefea784187046709a43f6c525b93853afea3f08a9363",
+      "size": 115856201
     }
   }
 ]

@@ -34,8 +34,33 @@ export const MAX_ENV_VALUE_BYTES = 32 * 1024;
 export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** What the preview and the editor show for any secret value. */
 export const SECRET_MASK = '••••';
-/** Launch Command Management covers these first (owner decision Q11). */
-export const LAUNCH_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex']);
+/**
+ * Providers whose launch the client assumes the Host can customize when the
+ * Host reports nothing about it (an older Host without the launch routes).
+ * Claude Code and Codex came first (owner decision Q11); v0.8.4 adds
+ * Antigravity, whose Host catalog supports custom arguments since #94. The
+ * Antigravity entries are its canonical plugin ID and the aliases the Host
+ * maps onto it (`proxy.CanonicalProviderID`).
+ */
+export const LAUNCH_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex', 'io.gian.antigravity', 'antigravity', 'agy']);
+
+/**
+ * Whether the Launch tab may edit an Agent's arguments and environment.
+ * The Host decides whenever it says anything: its provider catalog first,
+ * then the `supported` flag of the launch config it returned, then the one on
+ * the Agent itself. Only when all three are absent does the client fall back
+ * to {@link LAUNCH_PROVIDERS}. An explicit `supported: false` from the Host
+ * is never overridden by the fallback list.
+ */
+export function launchProviderSupported(input: {
+  catalog: Pick<ProviderLaunchCatalog, 'supported'> | null | undefined;
+  hostLaunch: Pick<AgentLaunchConfig, 'supported'> | null | undefined;
+  agentLaunch: Pick<AgentLaunchConfig, 'supported'> | null | undefined;
+  providerKey: string;
+}): boolean {
+  if (input.catalog) return input.catalog.supported;
+  return input.hostLaunch?.supported ?? input.agentLaunch?.supported ?? LAUNCH_PROVIDERS.has(input.providerKey);
+}
 
 /** Keys the spec reserves on top of the Host catalog (V11): HOME and PATH. */
 const CLIENT_RESERVED_ENV = ['HOME', 'PATH'];

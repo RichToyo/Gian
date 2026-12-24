@@ -68,32 +68,11 @@
   color: var(--text-2);
 }
 
-.cv-offline-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: calc(100% - 48px);
-  max-width: var(--composer-max-width);
-  margin: 0 auto 6px;
-  padding: 6px 10px;
-  border-radius: var(--r-2);
-  font-size: var(--fz-12);
-  line-height: 1.4;
-}
-
-.cv-thread-dock > .cv-offline-banner {
-  width: auto;
-  margin: 0 0 6px;
-}
-
-.cv-offline-banner[data-tone="readonly"] {
-  background: var(--surface-2);
-  color: var(--text-2);
-  box-shadow: inset 0 0 0 1px var(--hairline-2);
-}
-
-.cv-offline-banner[data-tone="sync"] {
-  background: transparent;
-  color: var(--text-3);
-  padding: 2px 4px;
-}
+/* v0.8.4 WS-B1: an @mention in a sent message (MentionText.tsx): a quiet,
+   rounded pill in the skin's mention colours, the body's own type. A
+   mention of you is a little stronger: semibold, with a soft ring. Both
+   pass AA on every skin (test/mention-contrast.test.ts). */
+.cv-mention { padding: 0 3px; border-radius: var(--r-1); background: var(--mention-pill-bg); color: var(--mention-pill-fg);
+  font-weight: 500; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.cv-mention[data-self="true"] { font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--mention-pill-fg) 40%, transparent); }

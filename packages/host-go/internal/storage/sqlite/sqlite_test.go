@@ -223,8 +223,8 @@ func TestSearchWorkspaceClearCompositeFKAndGrokProxyNull(t *testing.T) {
 	`).Scan(&logicalTables); err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if logicalTables != 58 {
-		t.Fatalf("expected exact 58 logical tables (42 M1 domain + 13 M2 usage/queue/sidechat/interaction + search_fts + 2 metadata), got %d", logicalTables)
+	if logicalTables != 60 {
+		t.Fatalf("expected exact 60 logical tables (42 M1 domain + 13 M2 usage/queue/sidechat/interaction + 2 eval telemetry + search_fts + 2 metadata), got %d", logicalTables)
 	}
 
 	// Grok resolves proxy: "grok", Codex resolves proxy: "codex".
@@ -1171,8 +1171,8 @@ func TestHistoricalTerminalPendingUpgradeSequencesAndTwoOpenIdempotency(t *testi
 				if err := store.Reader().QueryRowContext(ctx, `
 					SELECT COUNT(*) FROM sqlite_master
 					WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_fts_%'
-				`).Scan(&logicalTables); err != nil || logicalTables != 58 {
-					t.Fatalf("%s: expected 58 logical tables, got %d err=%v", stage, logicalTables, err)
+				`).Scan(&logicalTables); err != nil || logicalTables != 60 {
+					t.Fatalf("%s: expected 60 logical tables, got %d err=%v", stage, logicalTables, err)
 				}
 				snap, err := store.ReadSnapshot(ctx, 50)
 				if err != nil {

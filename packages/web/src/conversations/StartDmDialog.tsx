@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MessageSquarePlus, Search, X } from 'lucide-react';
 import type { BotView } from '../bots/bots-client.js';
-import { useCompanyImDirectoryVersion } from '../company-im/provider.js';
+import { useImDirectoryVersion } from './im-directory.js';
 import { useT } from '../i18n/index.js';
 import { readRemoteBots } from '../operations/groups.js';
 import { imRequest, ImRequestError } from './host-im-extras.js';
+import { relabelRetiredCompanyIm } from './remote-origin.js';
 
 interface Candidate {
   can_dm: boolean;
@@ -20,7 +21,7 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
   bots: readonly BotView[]; onClose(): void; onOpen(id: string): void;
 }) {
   const t = useT();
-  const directoryVersion = useCompanyImDirectoryVersion();
+  const directoryVersion = useImDirectoryVersion();
   const [query, search] = useState('');
   const [members, setMembers] = useState<Peer[]>([]);
   const [busy, setBusy] = useState(false);
@@ -32,7 +33,7 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
     const { signal } = controller;
     // The remote directory has presence, while DM search checks DM permissions.
     void Promise.allSettled([
-      imRequest<{ dms: Candidate[] }>('dm/search?q=', 'GET', undefined, signal),
+      imRequest<{ dms: Candidate[] }>('dm/search?q=', 'GET', undefined, signal).then(relabelRetiredCompanyIm),
       readRemoteBots(signal),
     ]).then(([dmRes, remoteRes]) => {
       if (signal.aborted) return;

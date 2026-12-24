@@ -150,3 +150,15 @@ button.imc-card-main:focus-visible { outline: 2px solid var(--accent); outline-o
 .imc-toast-undo { padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; opacity: .85; cursor: pointer; }
 .imc-toast-undo:hover { opacity: 1; text-decoration: underline; }
 .imc-toast-undo:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: var(--r-1); }
+
+/* v0.8.4 WS-B1: a picked @Name in the words. RichTextBox draws a soft,
+   rounded pill behind the text (the layer under the editable box) in the
+   skin's mention colours; the text keeps its caret and selection. Where the
+   CSS Custom Highlight API exists the same range takes the pill's text
+   colour; elsewhere the text stays --text, which also passes AA on the pill
+   (test/mention-contrast.test.ts). */
+.imc-mention-layer { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.imc-mention-mark { position: absolute; box-sizing: content-box; margin: -1px 0 0 -3px; padding: 1px 3px;
+  border-radius: var(--r-1); background: var(--mention-pill-bg); }
+.imc-editor:has(> .imc-mention-layer) .imc-input { position: relative; z-index: 1; }
+::highlight(im-mention) { color: var(--mention-pill-fg); }

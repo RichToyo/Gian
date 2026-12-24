@@ -14,7 +14,7 @@ import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { httpConversations } from '../src/conversations/conversations-http.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
-import { PICKER_EMOJI, reactionChipViews, toggled } from '../src/conversations/reactions.js';
+import { normalizePageReactions, normalizeReactionEmoji, PICKER_EMOJI, reactionChipViews, toggled } from '../src/conversations/reactions.js';
 import { fixtureHost, fixtureReactions } from './fixtures/conversation-host.js';
 import { mockFetch } from './setup.js';
 
@@ -92,7 +92,7 @@ describe('reactions in a DM', () => {
     const picker = within(conversation).getByTestId('reaction-picker-update');
     const offered = within(picker).getAllByRole('button').map(button => button.textContent);
     expect(offered).toEqual([...PICKER_EMOJI]);
-    expect(offered).toEqual(['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏']);
+    expect(offered).toEqual(['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏']);
     expect(picker.querySelector('input')).toBeNull();
     // The owner's own reaction is marked in the picker.
     expect(within(picker).getByTestId('pick-update-👍')).toHaveAttribute('aria-pressed', 'true');
@@ -193,7 +193,7 @@ describe('reactions in the live IM surface', () => {
     const action = await within(conversation).findByTestId('react-update');
     await user.click(action);
     const picker = within(conversation).getByTestId('reaction-picker-update');
-    expect(within(picker).getAllByRole('button')).toHaveLength(7);
+    expect(within(picker).getAllByRole('button')).toHaveLength(8);
     await user.click(within(picker).getByTestId('pick-update-🎉'));
     await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/update/reactions/🎉']));
   });
@@ -266,7 +266,60 @@ describe('the reaction model', () => {
   it('the picker offers only emoji the Host accepts', async () => {
     const { reactionEmojiSchema } = await import('@gian/shared/bot-channel');
     for (const emoji of PICKER_EMOJI) expect(reactionEmojiSchema.safeParse(emoji).success).toBe(true);
-    expect(reactionEmojiSchema.safeParse('👎').success).toBe(false);
+    expect(reactionEmojiSchema.safeParse('👎').success).toBe(true);
+    expect(reactionEmojiSchema.safeParse('🤡').success).toBe(false);
+  });
+
+  it('normalizes thumbsdown, -1, and 👎 consistently with no duplicate chips', () => {
+    for (const raw of ['👎', '👎\ufe0f', '-1', ':-1:', '-1::skin-tone-2', 'thumbsdown', ':thumbsdown:', 'thumbs_down', 'THUMBSDOWN']) {
+      expect(normalizeReactionEmoji(raw)).toBe('👎');
+    }
+    for (const raw of ['👍', '👍\ufe0f', '+1', ':+1:', '+1::skin-tone-3', 'thumbsup', ':thumbsup:', 'thumbs_up']) {
+      expect(normalizeReactionEmoji(raw)).toBe('👍');
+    }
+    const chips = reactionChipViews([
+      { emoji: '-1', actorId: 'inbox' },
+      { emoji: 'thumbsdown', actorId: 'owner' },
+      { emoji: '👎', actorId: 'owner' },
+      { emoji: ':-1:', actorId: 'inbox' },
+    ], 'owner', id => (id === 'owner' ? 'You' : 'Inbox'));
+    expect(chips).toEqual([
+      { emoji: '👎', count: 2, mine: true, names: ['Inbox', 'You'] },
+    ]);
+    const page = normalizePageReactions({
+      items: [{
+        id: 'msg-1',
+        reactions: [
+          { emoji: '-1', actorId: 'owner' },
+          { emoji: 'thumbsdown', actorId: 'owner' },
+          { emoji: '👎', actorId: 'inbox' },
+        ],
+      }],
+    }) as { items: Array<{ reactions: Array<{ emoji: string; actorId: string }> }> };
+    expect(page.items[0]!.reactions).toEqual([
+      { emoji: '👎', actorId: 'owner' },
+      { emoji: '👎', actorId: 'inbox' },
+    ]);
+  });
+
+  it('adds and removes 👎 from the picker and renders -1/thumbsdown pages as a single 👎 chip', async () => {
+    const { host, conversation, user } = await open('inbox-dm');
+    await user.click(await within(conversation).findByTestId('react-update'));
+    const picker = within(conversation).getByTestId('reaction-picker-update');
+    const thumbsDownPick = within(picker).getByTestId('pick-update-👎');
+    expect(thumbsDownPick).toHaveAttribute('aria-label', 'React with 👎');
+    await user.click(thumbsDownPick);
+    const chip = await within(conversation).findByTestId('chip-update-👎');
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(chip).toHaveTextContent('👎1');
+    expect(chip.querySelector('.cv-tip')).toHaveTextContent('You reacted with 👎');
+    await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/update/reactions/👎']));
+    await user.click(chip);
+    await waitFor(() => expect(within(conversation).queryByTestId('chip-update-👎')).toBeNull());
+    await waitFor(() => expect(reactionWrites(host)).toEqual([
+      'PUT /api/pa/bots/inbox/entries/update/reactions/👎',
+      'DELETE /api/pa/bots/inbox/entries/update/reactions/👎',
+    ]));
   });
 });
 

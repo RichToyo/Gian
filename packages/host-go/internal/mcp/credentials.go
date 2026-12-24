@@ -283,7 +283,7 @@ func (s *CredentialStore) lookupBotBySessionDB(ctx context.Context, sessionID st
 // resolveTrustedSessionRoleAndGrants derives the authoritative role & grants directly
 // from SQLite pa_assignments/pa_bots independently of optional PA engine wiring,
 // failing closed on DB lookup errors so assigned PA Workers ALWAYS receive strictly
-// the 1-tool worker grant set (P0-3, P2-1).
+// pa.progress + browser.* + cua_* (P0-3, P2-1).
 func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context, opts InternalCredentialOptions) (ActorRole, []string, string, error) {
 	sessID := strings.TrimSpace(opts.SessionID)
 	role := opts.Role
@@ -298,8 +298,9 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 			return "", nil, "", fmt.Errorf("failed to verify worker assignment: %w", err)
 		}
 		if isWorker {
-			// Workers strictly get 1 tool ONLY (pa.progress), regardless of requested role/grants or PA wiring (P0-3).
-			return RolePAWorker, PAWorkerToolGrants(), "", nil
+			// Workers receive pa.progress + browser.* + cua_* by default and never
+			// widen into other PA, session, interaction, IM, or schedule methods (P0-3).
+			return RolePAWorker, append(PAWorkerToolGrants(), cuaGrant), "", nil
 		}
 		dbBotID, isBot, err := s.lookupBotBySessionDB(ctx, sessID)
 		if err != nil {
@@ -313,7 +314,7 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 
 	grants := opts.Grants
 	if role == RolePAWorker {
-		return RolePAWorker, PAWorkerToolGrants(), "", nil
+		return RolePAWorker, append(PAWorkerToolGrants(), cuaGrant), "", nil
 	}
 
 	if len(grants) == 0 {
@@ -327,7 +328,7 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 			// leak into explicitly narrowed session credentials.
 			grants = append(PABotToolGrants(epochReady), cuaGrant)
 		default:
-			grants = DefaultInternalSessionGrants()
+			grants = append(DefaultInternalSessionGrants(), cuaGrant)
 		}
 	} else {
 		for _, g := range grants {
@@ -570,6 +571,9 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 			SearchScope:       prov.searchScope,
 		}
 		s.mu.Unlock()
+		if actor.Role == RolePAWorker {
+			actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
+		}
 		return actor, nil
 	}
 	s.mu.Unlock()
@@ -651,8 +655,8 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 			}
 			if isWorker {
 				actor.Role = RolePAWorker
-				actor.Grants = PAWorkerToolGrants()
 				actor.BotID = ""
+				actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
 			} else {
 				dbBotID, isBot, bErr := s.lookupBotBySessionDB(ctx, actor.SessionID)
 				if bErr != nil {

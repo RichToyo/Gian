@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.3"
+				ver = "0.8.4"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return

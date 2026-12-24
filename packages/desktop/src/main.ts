@@ -898,7 +898,6 @@ function stopDesktopServicesForExit(): void {
   menubarController?.pause();
   attentionClient?.stop();
   appUpdateController?.stop();
-  githubAuthService?.cancel();
 }
 
 function desktopReplacementPending(): boolean {
@@ -1441,7 +1440,6 @@ async function createMainWindow(): Promise<BrowserWindow> {
       preload: preloadPath,
       additionalArguments: [
         `--gian-desktop-variant=${applicationIdentity.variant}`,
-        ...(devArtifact && githubClientId() ? ['--gian-dev-github-auth'] : []),
         `--gian-desktop-signed-release=${signedProductionRelease ? 'true' : 'false'}`,
         `--gian-desktop-version=${app.getVersion()}`,
       ],
@@ -1524,6 +1522,11 @@ async function createMainWindow(): Promise<BrowserWindow> {
     onAddressRequested: tabId => {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
         window.webContents.send('desktop:browser:address-requested', tabId);
+      }
+    },
+    onTabCycleRequested: (tabId, direction) => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('desktop:browser:tab-cycle-requested', tabId, direction);
       }
     },
     onDownloadsChanged: snapshot => {
@@ -2178,44 +2181,6 @@ ipcMain.handle('desktop:browser:set-inspect-mode', async (event, tabId: unknown,
     return EMPTY_BROWSER_STATE;
   }
   return browserController?.setInspectMode(tabId, enabled) ?? EMPTY_BROWSER_STATE;
-});
-
-ipcMain.handle('desktop:github-auth:get-state', async event => {
-  if (!isMainWindowSender(event.sender)) {
-    return { status: 'unavailable', reason: 'not_configured' };
-  }
-  return getGitHubAuthService().getState();
-});
-
-ipcMain.handle('desktop:github-auth:start', async event => {
-  if (!isMainWindowSender(event.sender)) {
-    return { ok: false, error: 'not_configured' };
-  }
-  const result = await getGitHubAuthService().start();
-  if (result.ok) {
-    await shell.openExternal(result.authorization.verificationUri);
-  }
-  return result;
-});
-
-ipcMain.handle('desktop:github-auth:finish', async event => {
-  if (!isMainWindowSender(event.sender)) {
-    return { ok: false, error: 'not_started' };
-  }
-  const result = await getGitHubAuthService().finish();
-  if (result.ok) remoteIdentityBroker?.resumeAccountSessions();
-  return result;
-});
-
-ipcMain.handle('desktop:github-auth:cancel', event => {
-  if (isMainWindowSender(event.sender)) getGitHubAuthService().cancel();
-});
-
-ipcMain.handle('desktop:github-auth:sign-out', async event => {
-  if (isMainWindowSender(event.sender)) {
-    try { await remoteIdentityBroker?.revokeAccountSessions(); }
-    finally { await getGitHubAuthService().signOut(); }
-  }
 });
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();

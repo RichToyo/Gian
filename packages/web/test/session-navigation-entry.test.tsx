@@ -1874,7 +1874,7 @@ describe('P1a session navigation entries', () => {
     const nav = await screen.findByTestId('settings8-nav');
     expect([...nav.querySelectorAll('.set-nav-item')].map(node => node.textContent)).toEqual([
       'General', 'Appearance', 'Notifications', 'Shortcuts',
-      'Chat', 'Translation', 'Company IM',
+      'Chat', 'Translation',
       'Agents', 'Automations', 'Connectors',
       'Files & Git', 'Browser', 'Terminal', 'Open With',
       'Archive', 'Updates & About',

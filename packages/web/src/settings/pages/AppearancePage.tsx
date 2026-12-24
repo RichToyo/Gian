@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Lock, Monitor, Moon, Palette, Sparkles, Sun, X } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { SKIN_CATALOG, getSkinEntry, type AppearanceMode, type SkinCatalogEntry, type SkinId, type SystemConfig } from '@gian/shared';
 import {
   MAX_ZOOM_PERCENT,
@@ -16,11 +17,17 @@ import {
   previewSkin,
   readAppearance,
   resolveMode,
+  themeEnginePatch,
   useSystemDark,
+  windowGradientState,
   type AppearanceConfig,
   type FrameState,
+  type ReadAppearance,
   type SkinMode,
+  type WindowGradientState,
 } from '../../theme.js';
+import { CUSTOM_SKIN_ID, STARTER_CUSTOM_THEME, toCustomThemeSetting, type CustomTheme } from '../../theme-engine/custom.js';
+import { CustomThemeEditor, customPreviewStyle } from './CustomThemeEditor.js';
 import { Card, Row, Section, Segmented, Switch } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SelectRow, SettingsPageBody } from './page-kit.js';
@@ -91,11 +98,22 @@ export function AppearancePage({ config, patch }: SettingsPageProps) {
   );
 }
 
+/** A skin pick: a catalog skin or the custom theme. */
+type SkinPick = SkinId | typeof CUSTOM_SKIN_ID;
+
 interface StoredNote {
   mode: SkinMode;
-  skin: SkinId;
-  previous: SkinId;
+  skin: SkinPick;
+  previous: SkinPick;
 }
+
+/** The pick stored for a mode (the custom theme when it is the skin). */
+function storedPick(settings: ReadAppearance, mode: SkinMode): SkinPick {
+  if (mode === 'dark') return settings.custom_dark ? CUSTOM_SKIN_ID : settings.skin_dark;
+  return settings.custom_light ? CUSTOM_SKIN_ID : settings.skin_light;
+}
+
+const CLEAR_WINDOW_GRADIENT = themeEnginePatch({ window_gradient: null });
 
 function AppearanceBody({ config, patch }: { config: SystemConfig; patch: SettingsPageProps['patch'] }) {
   const t = useT();
@@ -104,11 +122,16 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
   const shownMode = resolveMode(settings.appearance_mode, systemDark);
   const shownSkin = getSkinEntry(shownMode === 'dark' ? settings.skin_dark : settings.skin_light);
   const environment = currentFrameEnvironment();
+  const shownCustom = storedPick(settings, shownMode) === CUSTOM_SKIN_ID ? settings.custom ?? null : null;
   const frame = frameState(shownSkin, settings, environment);
+  const gradient = windowGradientState(shownSkin, settings, environment, shownCustom);
+  /** Whether a grid thumbnail shows the window gradient. */
+  const thumbGradient = (skin: SkinCatalogEntry) => windowGradientState(skin, settings, environment).on;
   const [note, setNote] = useState<StoredNote | null>(null);
   const [pointerOpen, setPointerOpen] = useState(() => !readPointerDismissed() && violetPointerApplies(config));
   const zoomPercent = useZoomPercent();
   const skinName = (skin: SkinCatalogEntry) => t(`skins.${skin.id}.name`);
+  const pickName = (pick: SkinPick) => (pick === CUSTOM_SKIN_ID ? t('settings.customTheme.name') : skinName(getSkinEntry(pick)));
 
   // A stored-for-later note goes once its mode is the one showing.
   useEffect(() => {
@@ -120,10 +143,10 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
     setPointerOpen(false);
   };
 
-  const pick = (mode: SkinMode, skin: SkinId) => {
-    const previous = mode === 'dark' ? settings.skin_dark : settings.skin_light;
+  const pick = (mode: SkinMode, skin: SkinPick) => {
+    const previous = storedPick(settings, mode);
     if (skin === previous) return;
-    patch(mode === 'dark' ? { skin_dark: skin } : { skin_light: skin });
+    patch(themeEnginePatch(mode === 'dark' ? { skin_dark: skin } : { skin_light: skin }));
     if (pointerOpen && (skin === 'wisteria' || skin === 'lantern')) dismissPointer();
     if (mode === shownMode) {
       if (note?.mode === mode) setNote(null);
@@ -131,19 +154,27 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
     }
     // Q18: the other mode's skin is stored for later; the window stays.
     setNote({ mode, skin, previous: note?.mode === mode ? note.previous : previous });
-    toast({ kind: 'success', message: t(`settings.appearance.storedToast.${mode}`).replace('{skin}', skinName(getSkinEntry(skin))) });
+    toast({ kind: 'success', message: t(`settings.appearance.storedToast.${mode}`).replace('{skin}', pickName(skin)) });
   };
 
   const undo = (stored: StoredNote) => {
-    patch(stored.mode === 'dark' ? { skin_dark: stored.previous } : { skin_light: stored.previous });
+    patch(themeEnginePatch(stored.mode === 'dark' ? { skin_dark: stored.previous } : { skin_light: stored.previous }));
     setNote(null);
+  };
+
+  /** The one Window gradient switch drives the window on screen: the
+   *  custom theme's own gradient while it is showing, otherwise the
+   *  app-wide setting the built-in skins follow. */
+  const setWindowGradient = (next: boolean) => {
+    if (shownCustom) patch(themeEnginePatch({ custom_theme: toCustomThemeSetting({ ...shownCustom, windowGradient: next }) }));
+    else patch(themeEnginePatch({ window_gradient: next }));
   };
 
   const modeName = (mode: SkinMode) => t(mode === 'dark' ? 'settings.theme.dark' : 'settings.theme.light');
   const storedNote = (mode: SkinMode) => (note?.mode === mode ? (
     <>
       <span>{t(settings.appearance_mode === 'system' ? 'settings.appearance.storedNote.system' : 'settings.appearance.storedNote.app').replace('{mode}', modeName(mode))}</span>
-      <button type="button" className="apr-link" data-testid={`appearance-preview-${mode}`} onClick={() => previewSkin(document.body, note.skin)}>
+      <button type="button" className="apr-link" data-testid={`appearance-preview-${mode}`} onClick={() => previewSkin(document.body, note.skin, undefined, mode)}>
         {t('settings.appearance.preview')}
       </button>
       <button type="button" className="apr-link" data-testid={`appearance-undo-${mode}`} onClick={() => undo(note)}>
@@ -196,7 +227,10 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
           <Card id={mode === 'light' ? 'settings-control-appearance.accent' : undefined} className="apr-skins">
             <SkinGrid
               mode={mode}
-              value={mode === 'dark' ? settings.skin_dark : settings.skin_light}
+              value={storedPick(settings, mode)}
+              custom={settings.custom ?? null}
+              customGradient={!!settings.custom?.windowGradient && !gradient.forced}
+              thumbGradient={thumbGradient}
               onPick={skin => pick(mode, skin)}
             />
             <div className="apr-note" role="status" aria-live="polite" data-testid={`appearance-note-${mode}`}>
@@ -205,6 +239,33 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
           </Card>
         </Section>
       ))}
+
+      <CustomThemeEditor
+        stored={settings.custom ?? null}
+        starter={STARTER_CUSTOM_THEME}
+        shownMode={shownMode}
+        inUse={!!shownCustom}
+        forcedSolid={gradient.forced}
+        patch={patch}
+      />
+
+      <Section
+        title={t('settings.windowGradient.section')}
+        aside={gradient.overridden ? (
+          <button type="button" className="apr-link" data-testid="appearance-gradient-default" onClick={() => patch(CLEAR_WINDOW_GRADIENT)}>
+            {t('settings.appearance.useSkinDefault')}
+          </button>
+        ) : undefined}
+      >
+        <Card>
+          <WindowGradientRow
+            gradient={gradient}
+            skinName={skinName(shownSkin)}
+            custom={!!shownCustom}
+            onChange={setWindowGradient}
+          />
+        </Card>
+      </Section>
 
       <Section
         title={environment.vibrancy ? t('settings.appearance.sidebarSection') : undefined}
@@ -218,8 +279,10 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
           {environment.vibrancy && (
             <TranslucencyRows
               skin={shownSkin}
-              skinName={skinName(shownSkin)}
-              frame={frame}
+              skinName={shownCustom ? t('settings.customTheme.name') : skinName(shownSkin)}
+              frame={shownCustom ? { ...frame, locked: true } : frame}
+              gradientOn={gradient.on}
+              custom={!!shownCustom}
               storedOpacity={settings.frame_opacity}
               reduced={environment.reducedTransparency}
               patch={patch}
@@ -245,12 +308,24 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
  * and select, Home and End jump. Each thumbnail is drawn from the skin's
  * own tokens (`data-skin-scope`, styles/skins/skins.css).
  */
-function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPick: (skin: SkinId) => void }) {
+function SkinGrid({ mode, value, custom, customGradient, thumbGradient, onPick }: {
+  mode: SkinMode;
+  value: SkinPick;
+  /** The stored custom theme: shown as one "Custom" entry when set. */
+  custom: CustomTheme | null;
+  customGradient: boolean;
+  thumbGradient: (skin: SkinCatalogEntry) => boolean;
+  onPick: (skin: SkinPick) => void;
+}) {
   const t = useT();
   const groupId = useId();
-  const refs = useRef(new Map<SkinId, HTMLButtonElement>());
+  const refs = useRef(new Map<SkinPick, HTMLButtonElement>());
   const skins = SKIN_CATALOG.filter(skin => skin.mode === mode);
-  const ordered = [...skins.filter(skin => skin.kind === 'solid'), ...skins.filter(skin => skin.kind === 'gradient')];
+  const ordered: SkinPick[] = [
+    ...skins.filter(skin => skin.kind === 'solid').map(skin => skin.id),
+    ...skins.filter(skin => skin.kind === 'gradient').map(skin => skin.id),
+    ...(custom ? [CUSTOM_SKIN_ID as SkinPick] : []),
+  ];
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = ordered.length - 1;
@@ -266,8 +341,8 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
     if (target === undefined) return;
     event.preventDefault();
     const next = ordered[Math.min(last, Math.max(0, target))]!;
-    refs.current.get(next.id)?.focus();
-    onPick(next.id);
+    refs.current.get(next)?.focus();
+    onPick(next);
   };
 
   const label = t(mode === 'light' ? 'settings.appearance.lightSkin' : 'settings.appearance.darkSkin');
@@ -280,8 +355,8 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
             {t(`settings.appearance.kind.${kind}`)}
           </div>
           <div className="apr-grid" role="group" aria-labelledby={`${groupId}-${kind}`}>
-            {ordered.filter(skin => skin.kind === kind).map(skin => {
-              const index = ordered.indexOf(skin);
+            {skins.filter(skin => skin.kind === kind).map(skin => {
+              const index = ordered.indexOf(skin.id);
               const checked = skin.id === value;
               const caption = skin.kind === 'gradient' ? 'gradient' : skin.translucency.default ? 'translucent' : 'solid';
               const name = t(`skins.${skin.id}.name`);
@@ -303,20 +378,7 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
                   onKeyDown={event => onKeyDown(event, index)}
                 >
                   <span className="apr-mini">
-                    <span className="apr-mini-paint" data-skin-scope={skin.id} aria-hidden>
-                      <span className="apr-mini-side">
-                        <i className="apr-bar-fg" />
-                        <i className="apr-bar-active" />
-                        <i className="apr-bar-muted" />
-                        <i className="apr-bar-badge" />
-                      </span>
-                      <span className="apr-mini-island">
-                        <i className="apr-bar-text" />
-                        <i className="apr-bar-text3" />
-                        <i className="apr-bar-text2" />
-                        <span className="apr-mini-pill" />
-                      </span>
-                    </span>
+                    <MiniPaint scope={skin.id} gradient={thumbGradient(skin)} />
                   </span>
                   <span className="apr-cap">
                     {name}
@@ -330,7 +392,102 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
           </div>
         </div>
       ))}
+      {custom && (
+        <div className="apr-kind">
+          <div className="apr-kind-label" id={`${groupId}-custom`}>
+            <Palette aria-hidden />
+            {t('settings.customTheme.kind')}
+          </div>
+          <div className="apr-grid" role="group" aria-labelledby={`${groupId}-custom`}>
+            <button
+              ref={element => { if (element) refs.current.set(CUSTOM_SKIN_ID, element); else refs.current.delete(CUSTOM_SKIN_ID); }}
+              type="button"
+              role="radio"
+              aria-checked={value === CUSTOM_SKIN_ID}
+              aria-label={t('settings.customTheme.name')}
+              tabIndex={value === CUSTOM_SKIN_ID ? 0 : -1}
+              className="apr-thumb"
+              data-testid="appearance-skin-custom"
+              onClick={() => onPick(CUSTOM_SKIN_ID)}
+              onKeyDown={event => onKeyDown(event, ordered.indexOf(CUSTOM_SKIN_ID))}
+            >
+              <MiniPaint style={customPreviewStyle(custom, mode, customGradient)} gradient={customGradient} />
+              <span className="apr-cap">
+                {t('settings.customTheme.name')}
+                <small>{custom.colors.join(' ')}</small>
+              </span>
+              <span className="apr-tick" aria-hidden><Check /></span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** A thumbnail's mini window, from a skin's own tokens (`scope`) or from
+ *  inline properties (the custom theme). */
+function MiniPaint({ scope, style, gradient }: { scope?: SkinId; style?: CSSProperties; gradient: boolean }) {
+  return (
+    <span className="apr-mini">
+      <span className="apr-mini-paint" data-skin-scope={scope} data-window-gradient={gradient ? 'on' : 'off'} style={style} aria-hidden>
+        <span className="apr-mini-side">
+          <i className="apr-bar-fg" />
+          <i className="apr-bar-active" />
+          <i className="apr-bar-muted" />
+          <i className="apr-bar-badge" />
+        </span>
+        <span className="apr-mini-island">
+          <i className="apr-bar-text" />
+          <i className="apr-bar-text3" />
+          <i className="apr-bar-text2" />
+          <span className="apr-mini-pill" />
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** The one Window gradient switch on the page: the app-wide setting for a
+ *  built-in skin, the custom theme's own gradient while that theme is on
+ *  screen (the editor has no switch of its own). Forced off by Reduce
+ *  Transparency or Increase Contrast; the switch then stays focusable to
+ *  reach its reason. */
+function WindowGradientRow({ gradient, skinName, custom, onChange }: {
+  gradient: WindowGradientState;
+  skinName: string;
+  /** The custom theme is on screen. */
+  custom: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  const t = useT();
+  const labelId = useId();
+  const helpId = useId();
+  const help = gradient.forced
+    ? <span className="apr-why"><Lock aria-hidden />{t('settings.windowGradient.forced')}</span>
+    : custom
+      ? t(gradient.wanted ? 'settings.customTheme.windowGradient.help' : 'settings.windowGradient.off')
+      : t(gradient.wanted ? 'settings.windowGradient.on' : gradient.defaultOn ? 'settings.windowGradient.offDefaultOn' : 'settings.windowGradient.off').replace('{skin}', skinName);
+  return (
+    <Row
+      id="settings-control-appearance.windowGradient"
+      className={gradient.forced ? 'apr-row-disabled' : undefined}
+      label={t('settings.windowGradient')}
+      help={help}
+      labelId={labelId}
+      helpId={helpId}
+      control={(
+        <Switch
+          checked={gradient.on}
+          aria-labelledby={labelId}
+          aria-describedby={helpId}
+          aria-disabled={gradient.forced || undefined}
+          className={gradient.forced ? 'apr-switch-locked' : undefined}
+          data-testid="appearance-window-gradient"
+          onCheckedChange={next => { if (!gradient.forced) onChange(next); }}
+        />
+      )}
+    />
   );
 }
 
@@ -341,10 +498,14 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
  * its reason is reachable. The slider paints live while dragging and
  * saves on release.
  */
-function TranslucencyRows({ skin, skinName, frame, storedOpacity, reduced, patch }: {
+function TranslucencyRows({ skin, skinName, frame, gradientOn, custom, storedOpacity, reduced, patch }: {
   skin: SkinCatalogEntry;
   skinName: string;
   frame: FrameState;
+  /** The window gradient paints an opaque backdrop: no translucency. */
+  gradientOn: boolean;
+  /** The custom theme is on screen (its frame is always opaque). */
+  custom: boolean;
   storedOpacity: number | undefined;
   reduced: boolean;
   patch: SettingsPageProps['patch'];
@@ -358,8 +519,12 @@ function TranslucencyRows({ skin, skinName, frame, storedOpacity, reduced, patch
   // A different skin (or a saved value) resets the slider to what is stored.
   useEffect(() => { setDraft(null); }, [skin.id, frame.opacity]);
 
-  const unavailable = frame.locked || reduced;
-  const switchHelp = frame.locked ? (
+  const unavailable = frame.locked || reduced || gradientOn;
+  const switchHelp = gradientOn ? (
+    <span className="apr-why"><Lock aria-hidden />{t('settings.appearance.sidebarTranslucency.gradient')}</span>
+  ) : custom ? (
+    <span className="apr-why"><Lock aria-hidden />{t('settings.appearance.sidebarTranslucency.custom')}</span>
+  ) : frame.locked ? (
     <span className="apr-why"><Lock aria-hidden />{t('settings.appearance.sidebarTranslucency.locked').replace('{skin}', skinName)}</span>
   ) : reduced ? (
     <span className="apr-why"><Lock aria-hidden />{t('settings.appearance.sidebarTranslucency.reduced')}</span>
@@ -367,7 +532,9 @@ function TranslucencyRows({ skin, skinName, frame, storedOpacity, reduced, patch
     : t(frame.defaultOn ? 'settings.appearance.sidebarTranslucency.offTranslucent' : 'settings.appearance.sidebarTranslucency.offOpaque').replace('{skin}', skinName);
 
   const value = draft ?? frame.opacity;
-  const sliderHelp = frame.locked ? t('settings.appearance.sidebarOpacity.locked')
+  const sliderHelp = gradientOn ? t('settings.appearance.sidebarOpacity.gradient')
+    : custom ? t('settings.appearance.sidebarOpacity.custom')
+    : frame.locked ? t('settings.appearance.sidebarOpacity.locked')
     : frame.clamped && storedOpacity !== undefined && storedOpacity < frame.min
       ? t('settings.appearance.sidebarOpacity.raised').replace('{value}', String(frame.opacity)).replace('{skin}', skinName).replace('{stored}', String(storedOpacity))
       : t('settings.appearance.sidebarOpacity.range').replace('{skin}', skinName).replace('{min}', String(frame.min)).replace('{max}', String(frame.max));

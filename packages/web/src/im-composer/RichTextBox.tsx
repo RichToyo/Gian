@@ -17,10 +17,11 @@
  *   message (`onArrowUpEmpty`), and a non-empty selection is reported
  *   (`onSelectionChange`) so the format toolbar can show for it.
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LexicalTypeaheadMenuPlugin, MenuOption, useBasicTypeaheadTriggerMatch } from '@lexical/react/LexicalTypeaheadMenuPlugin';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import type { ConversationActor } from '../conversations/shared-types.js';
+import { mentionRanges, type MentionTarget } from '../conversations/mentions.js';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
@@ -61,6 +62,8 @@ export interface RichTextBoxHandle {
 export interface RichTextBoxProps {
   mentionBots?: readonly ConversationActor[];
   onPick?: (id: string, name: string) => void;
+  /** The picked members' names: each `@Name` of them in the words is highlighted (v0.8.4). */
+  mentionNames?: readonly string[];
   value: string;
   onChange: (markdown: string) => void;
   onSubmit: () => void;
@@ -156,6 +159,92 @@ function KeysPlugin({ submit, paste, submitOn, escape, arrowUpEmpty, selection }
   return null;
 }
 
+// ── v0.8.4 WS-B1: picked @Name highlights ──────────────────────────────────
+//
+// The words stay plain text in Lexical (the draft is Markdown; the wire
+// format is unchanged). A layer behind the editable box draws a soft,
+// rounded pill under each picked `@Name`, from the DOM ranges of the text
+// Lexical rendered, so the caret, IME composition, paste, undo and the @
+// menu work exactly as before. Where the CSS Custom Highlight API exists
+// (Chromium, Safari), the same ranges also take the pill's text colour.
+
+interface MentionMark { left: number; top: number; width: number; height: number }
+
+/** Every editor's mention ranges, painted as one `::highlight(im-mention)`. */
+const highlightRanges = new Map<object, Range[]>();
+function paintHighlights(owner: object, ranges: Range[]): void {
+  const registry = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const HighlightType = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (ranges.length) highlightRanges.set(owner, ranges); else highlightRanges.delete(owner);
+  if (!registry || !HighlightType) return;
+  const all = [...highlightRanges.values()].flat();
+  if (all.length) registry.set('im-mention', new HighlightType(...all));
+  else registry.delete('im-mention');
+}
+
+const sameMarks = (a: readonly MentionMark[], b: readonly MentionMark[]) => a.length === b.length
+  && a.every((mark, i) => mark.left === b[i]!.left && mark.top === b[i]!.top && mark.width === b[i]!.width && mark.height === b[i]!.height);
+
+function MentionHighlights({ names }: { names: readonly string[] }) {
+  const [editor] = useLexicalComposerContext();
+  const layer = useRef<HTMLDivElement>(null);
+  const [marks, setMarks] = useState<MentionMark[]>([]);
+  // By value: the caller's list is a new array on every render.
+  const key = names.join('\n');
+  const targets = useMemo<MentionTarget[]>(() => (key ? key.split('\n') : []).map(name => ({ id: name, kind: 'bot', name, labels: [name], self: false })), [key]);
+  const measure = useCallback(() => {
+    const root = editor.getRootElement();
+    const host = layer.current?.parentElement;
+    const ranges: Range[] = [];
+    const next: MentionMark[] = [];
+    if (root && host && targets.length && typeof document.createRange === 'function') {
+      const box = host.getBoundingClientRect();
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? '';
+        // A mention inside code is code.
+        if (!text.includes('@') || node.parentElement?.closest('code, pre, .imc-code, .imc-pre')) continue;
+        for (const found of mentionRanges(text, targets)) {
+          const range = document.createRange();
+          range.setStart(node, found.start);
+          range.setEnd(node, found.end);
+          ranges.push(range);
+          if (typeof range.getClientRects !== 'function') continue;
+          for (const rect of range.getClientRects()) {
+            if (rect.width < 1) continue;
+            next.push({ left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height });
+          }
+        }
+      }
+    }
+    paintHighlights(layer, ranges);
+    setMarks(previous => (sameMarks(previous, next) ? previous : next));
+  }, [editor, targets]);
+  useLayoutEffect(() => {
+    measure();
+    const offUpdate = editor.registerUpdateListener(() => measure());
+    const root = editor.getRootElement();
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => measure()) : null;
+    if (root) resize?.observe(root);
+    root?.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      offUpdate();
+      resize?.disconnect();
+      root?.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+      paintHighlights(layer, []);
+    };
+  }, [editor, measure]);
+  return (
+    <div ref={layer} className="imc-mention-layer" aria-hidden data-testid="imc-mention-layer" data-count={marks.length}>
+      {marks.map((mark, index) => (
+        <span key={index} className="imc-mention-mark" style={{ left: mark.left, top: mark.top, width: mark.width, height: mark.height }} />
+      ))}
+    </div>
+  );
+}
+
 class BotOption extends MenuOption {
   constructor(readonly bot: ConversationActor) { super(bot.id); }
 }
@@ -196,7 +285,7 @@ function BotTypeahead({ bots, pick }: { bots: readonly ConversationActor[]; pick
 }
 
 export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(function RichTextBox({
-  mentionBots, onPick,
+  mentionBots, onPick, mentionNames,
   value, onChange, onSubmit, onPaste, placeholder, disabled = false, testId, submitOn = 'enter', onEscape, onArrowUpEmpty, onSelectionChange,
 }, ref) {
   const editorRef = useRef<LexicalEditor | null>(null);
@@ -271,6 +360,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
     <LexicalComposer initialConfig={initialConfig}>
       <Bridge onReady={onReady} value={value} emitted={emitted} />
       <div className="imc-editor cv-rich-editor">
+        {mentionNames?.length ? <MentionHighlights names={mentionNames} /> : null}
         {mentionBots?.length && onPick ? <BotTypeahead bots={mentionBots} pick={bot => {
           // Commit the replacement before recording the ID so the draft does not append a second tag.
           emitted.current = $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);

@@ -3,7 +3,7 @@
  * v0.8.2 (im.md §6–7): consecutive messages from one author within 5
  * minutes form a group (thread-model.ts `continuesGroup`); a continuation
  * row has no avatar and no name, and shows its time in the gutter on hover.
- * The hover action bar holds 3 quick reactions, Add reaction, Reply in
+ * The hover action bar holds 4 quick reactions, Add reaction, Reply in
  * thread and ⋯ More; everything else is in the More menu. The bar and the
  * menu are positioned over the row, so hovering never changes its height.
  * A post shows its thread summary on one line; a reply also sent to the
@@ -13,7 +13,7 @@
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { Bookmark, Check, ChevronRight, Copy, MessageSquareReply, MoreHorizontal, Pencil, Shield, Trash2 } from 'lucide-react';
 import type { ConversationDeliveryState } from '@gian/shared';
-import { formatTime, MarkdownText } from '@gian/chat-ui';
+import { formatTime } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
 import { GIAN_SECURITY_ACTOR_ID } from './im-sidebar-model.js';
@@ -23,8 +23,9 @@ import { sentParts } from '../im-composer/sent.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
-import { useConversationReactions, type ReactionEmoji } from './reactions.js';
+import { normalizeReactionEmoji, useConversationReactions, type ReactionEmoji } from './reactions.js';
 import { ImEditComposer } from '../im-composer/ImComposer.js';
+import { MentionMarkdown, MentionPlain } from './MentionText.js';
 import { deriveScopePendingStatus } from './delivery-status.js';
 import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap } from './receipts-model.js';
 import { ReceiptChip, SeenBy } from './Receipts.js';
@@ -138,8 +139,10 @@ export function AuthorAvatar({ author, bots, size }: { author: ConversationActor
     );
   }
   if (author.kind === 'owner') return <OwnerAvatar size={size} />;
-  if (author.kind === 'human') return <PeerAvatar id={author.id} name={author.name} size={size} />;
-  return <BotAvatar bot={(!author.remote && botLookFor(bots, author.id)) || { id: author.id, name: author.name }} size={size} />;
+  // v0.8.4 WS-B2: a remote or bridged author's own image when the Host sends one (`avatarUrl`), else the letter.
+  if (author.kind === 'human') return <PeerAvatar id={author.id} name={author.name} size={size} avatarUrl={author.avatarUrl ?? null} />;
+  return <BotAvatar bot={(!author.remote && botLookFor(bots, author.id)) || { id: author.id, name: author.name }} size={size}
+                    {...(author.remote && author.avatarUrl ? { remote: { avatarUrl: author.avatarUrl } } : {})} />;
 }
 
 function authorName(author: ConversationActor, t: (key: string) => string): string {
@@ -288,7 +291,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
               </div>
             ) : (text.trim() !== '' || (!forward && message.attachments.length === 0 && (message.context_items?.length ?? 0) === 0 && !sentParts(message.id))) ? (
               /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
-              <div className="cv-bd msg-text md"><MarkdownText softBreaks>{text}</MarkdownText></div>
+              <div className="cv-bd msg-text md"><MentionMarkdown softBreaks text={text} /></div>
             ) : null}
             {grouped && (edited || editHint) && <div className="cv-cont-meta">{edited}{editHint}</div>}
             {forward && forwards!.render(forward)}
@@ -346,7 +349,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   );
 }
 
-const QUICK_REACTIONS: readonly ReactionEmoji[] = ['👍', '✅', '👀'];
+const QUICK_REACTIONS: readonly ReactionEmoji[] = ['👍', '👎', '✅', '👀'];
 
 function MessageDeliveryStatus({ message, state, error }: {
   message: ConversationMessage;
@@ -470,7 +473,7 @@ export function ImActionMenu({ label, entries, onClose, returnTo, testId, classN
 }
 
 /**
- * The hover action bar (im.md §7): 👍 ✅ 👀, Add reaction, Reply in thread
+ * The hover action bar (im.md §7): 👍 👎 ✅ 👀, Add reaction, Reply in thread
  * and ⋯ More. It sits over the row's top-right corner (absolutely
  * positioned: it never changes the row's layout) and stays while its menu or
  * the emoji picker is open. Tab into the row shows it; ← / → move along it.
@@ -485,7 +488,7 @@ function ImMessageActions(props: MessageMenuProps & {
   const [menu, setMenu] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  const mine = new Set((entry?.reactions ?? []).filter(item => item.actorId === reactions?.viewerId).map(item => item.emoji));
+  const mine = new Set((entry?.reactions ?? []).filter(item => item.actorId === reactions?.viewerId).map(item => normalizeReactionEmoji(item.emoji)));
   const buttons = () => [...(barRef.current?.querySelectorAll<HTMLElement>(':scope > button') ?? [])];
   return (
     <div ref={barRef} className="cv-acts cv-acts-im" role="toolbar" aria-label={t('im.acts.label')}
@@ -894,7 +897,7 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
                                 title={excerpt || undefined} onClick={openParent}>
                           <MessageSquareReply aria-hidden />
                           <span>{t(excerpt ? 'conversations.alsoSent.cue' : 'conversations.alsoSent.cueEmpty')}</span>
-                          {excerpt && <span className="cv-broadcast-excerpt">{excerpt}</span>}
+                          {excerpt && <span className="cv-broadcast-excerpt"><MentionPlain text={excerpt} /></span>}
                         </button>
                       )}>
             <div className="cv-tl" data-active={activeRootId === item.message.rootId ? 'true' : undefined}>

@@ -4,24 +4,25 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
 )
 
-func TestAgy161RelayAndWorkerQualification(t *testing.T) {
-	const digest = "dac8e7543ff4327494157505beac2f0ceb9f4f36c8a2040a7508da451c3c202f"
-	if !DefaultIsolatedWorkerDigests[digest] || subscriptionOnlyDigests[digest] {
-		t.Fatal("agy 1.6.1 is qualified for isolated workers, not subscription-only billing")
-	}
-	for _, build := range DefaultRelayQualifiedBuilds {
-		if build.SHA256 == digest && build.ArchiveVersion == "1.6.1" && build.ACPVersion == "1.6.1" &&
-			build.Platform == "darwin-arm64" && build.QualifiedOn == "2026-12-22" {
-			return
+func TestAgy16RelayAndWorkerQualification(t *testing.T) {
+	for _, want := range []QualifiedBuild{
+		{ArchiveVersion: "1.6.1", ACPVersion: "1.6.1", Platform: "darwin-arm64", SHA256: "dac8e7543ff4327494157505beac2f0ceb9f4f36c8a2040a7508da451c3c202f", QualifiedOn: "2026-12-22"},
+		{ArchiveVersion: "1.6.4", ACPVersion: "1.6.4", Platform: "darwin-arm64", SHA256: "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926", QualifiedOn: "2026-12-24"},
+	} {
+		if !DefaultIsolatedWorkerDigests[want.SHA256] || subscriptionOnlyDigests[want.SHA256] {
+			t.Fatalf("agy %s is qualified for isolated workers, not subscription-only billing", want.ArchiveVersion)
+		}
+		if !slices.Contains(DefaultRelayQualifiedBuilds, want) {
+			t.Fatalf("missing agy %s relay qualification", want.ArchiveVersion)
 		}
 	}
-	t.Fatal("missing agy 1.6.1 relay qualification")
 }
 
 func TestQualifyRelayBuild_CapabilityAndSemverRelaxation(t *testing.T) {

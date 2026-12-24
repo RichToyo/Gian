@@ -226,6 +226,8 @@ type SystemConfig struct {
 	SystemLightTheme       string                  `json:"system_light_theme"`
 	ConversationLinkTarget string                  `json:"conversation_link_target"`
 	FrameOpacity           *int                    `json:"frame_opacity,omitempty"`
+	CustomTheme            *CustomTheme            `json:"custom_theme,omitempty"`
+	WindowGradient         *bool                   `json:"window_gradient,omitempty"`
 	AssistantsEnabled      bool                    `json:"assistants_enabled"`
 	Density                string                  `json:"density"`
 	FontScaleChrome        string                  `json:"font_scale_chrome"`

@@ -510,6 +510,12 @@ func (c *SlackClient) RemoveReaction(ctx context.Context, channel, ts, name stri
 	return err
 }
 
+// ExternalUploadFile describes a single file payload for Slack's external upload v2 API.
+type ExternalUploadFile struct {
+	Filename string
+	Data     []byte
+}
+
 // UploadFile uploads a file to Slack via Slack's v2 external upload flow.
 func (c *SlackClient) UploadFile(ctx context.Context, channelID, threadTS, filename string, data []byte) (string, error) {
 	if !c.HasBotToken() {
@@ -517,7 +523,92 @@ func (c *SlackClient) UploadFile(ctx context.Context, channelID, threadTS, filen
 	}
 	return c.uploadFile(ctx, c.botToken, channelID, threadTS, filename, data)
 }
+
 func (c *SlackClient) uploadFile(ctx context.Context, token, channelID, threadTS, filename string, data []byte) (string, error) {
+	ids, _, err := c.uploadFiles(ctx, token, channelID, threadTS, "", []ExternalUploadFile{{Filename: filename, Data: data}})
+	if err != nil || len(ids) == 0 {
+		return "", err
+	}
+	return ids[0], nil
+}
+
+// uploadFiles uploads one or more files via Slack's external upload v2 flow and completes
+// them in a single files.completeUploadExternal call, optionally attaching initialComment
+// so text and files arrive as one Slack message. It returns the uploaded file IDs and the
+// resulting Slack message ts when Slack populates shares synchronously.
+func (c *SlackClient) uploadFiles(ctx context.Context, token, channelID, threadTS, initialComment string, files []ExternalUploadFile) ([]string, string, error) {
+	if len(files) == 0 {
+		return nil, "", errors.New("no files provided for upload")
+	}
+	completeFiles := make([]map[string]string, 0, len(files))
+	fileIDs := make([]string, 0, len(files))
+	for _, f := range files {
+		filename := sanitizeUploadFilename(f.Filename)
+		form := url.Values{
+			"filename": {filename},
+			"length":   {strconv.Itoa(len(f.Data))},
+		}
+		var urlResp struct {
+			UploadURL string `json:"upload_url"`
+			FileID    string `json:"file_id"`
+		}
+		if err := c.callForm(ctx, "files.getUploadURLExternal", token, form, &urlResp); err != nil {
+			return nil, "", err
+		}
+		if urlResp.UploadURL == "" || urlResp.FileID == "" {
+			return nil, "", errors.New("slack files.getUploadURLExternal returned empty upload_url or file_id")
+		}
+		if err := c.postUpload(ctx, urlResp.UploadURL, f.Data); err != nil {
+			return nil, "", err
+		}
+		completeFiles = append(completeFiles, map[string]string{
+			"id":    urlResp.FileID,
+			"title": filename,
+		})
+		fileIDs = append(fileIDs, urlResp.FileID)
+	}
+
+	completeBody := map[string]any{
+		"files":      completeFiles,
+		"channel_id": channelID,
+	}
+	if threadTS != "" {
+		completeBody["thread_ts"] = threadTS
+	}
+	if strings.TrimSpace(initialComment) != "" {
+		completeBody["initial_comment"] = initialComment
+	}
+	var completeResp struct {
+		Files []struct {
+			ID     string `json:"id"`
+			Shares struct {
+				Public map[string][]struct {
+					TS string `json:"ts"`
+				} `json:"public"`
+				Private map[string][]struct {
+					TS string `json:"ts"`
+				} `json:"private"`
+			} `json:"shares"`
+		} `json:"files"`
+	}
+	if err := c.callJSON(ctx, "files.completeUploadExternal", token, completeBody, &completeResp); err != nil {
+		return nil, "", err
+	}
+	shareTS := ""
+	for _, rf := range completeResp.Files {
+		if entries := rf.Shares.Private[channelID]; len(entries) > 0 && strings.TrimSpace(entries[0].TS) != "" {
+			shareTS = strings.TrimSpace(entries[0].TS)
+			break
+		}
+		if entries := rf.Shares.Public[channelID]; len(entries) > 0 && strings.TrimSpace(entries[0].TS) != "" {
+			shareTS = strings.TrimSpace(entries[0].TS)
+			break
+		}
+	}
+	return fileIDs, shareTS, nil
+}
+
+func sanitizeUploadFilename(filename string) string {
 	filename = strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return ' '
@@ -525,40 +616,9 @@ func (c *SlackClient) uploadFile(ctx context.Context, token, channelID, threadTS
 		return r
 	}, strings.TrimSpace(filename))
 	if filename == "" {
-		filename = "attachment"
+		return "attachment"
 	}
-	form := url.Values{
-		"filename": {filename},
-		"length":   {strconv.Itoa(len(data))},
-	}
-	var urlResp struct {
-		UploadURL string `json:"upload_url"`
-		FileID    string `json:"file_id"`
-	}
-	if err := c.callForm(ctx, "files.getUploadURLExternal", token, form, &urlResp); err != nil {
-		return "", err
-	}
-	if urlResp.UploadURL == "" || urlResp.FileID == "" {
-		return "", errors.New("slack files.getUploadURLExternal returned empty upload_url or file_id")
-	}
-
-	if err := c.postUpload(ctx, urlResp.UploadURL, data); err != nil {
-		return "", err
-	}
-
-	completeBody := map[string]any{
-		"files": []map[string]string{
-			{"id": urlResp.FileID, "title": filename},
-		},
-		"channel_id": channelID,
-	}
-	if threadTS != "" {
-		completeBody["thread_ts"] = threadTS
-	}
-	if err := c.callJSON(ctx, "files.completeUploadExternal", token, completeBody, nil); err != nil {
-		return "", err
-	}
-	return urlResp.FileID, nil
+	return filename
 }
 
 // Replay only the raw bytes, never the allocation or the final share.

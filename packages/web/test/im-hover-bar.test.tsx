@@ -51,13 +51,41 @@ describe('the hover bar (im.md §7)', () => {
     const { root } = await mount();
     const bar = within(root).getByTestId('acts-question');
     const names = within(bar).getAllByRole('button').map(button => button.getAttribute('aria-label'));
-    expect(names.slice(0, 3)).toEqual(['React with 👍', 'React with ✅', 'React with 👀']);
-    expect(names.slice(3)).toEqual(['Add reaction', 'Reply in thread', 'More actions']);
+    expect(names.slice(0, 4)).toEqual(['React with 👍', 'React with 👎', 'React with ✅', 'React with 👀']);
+    expect(names.slice(4)).toEqual(['Add reaction', 'Reply in thread', 'More actions']);
     const more = within(bar).getByTestId('act-more-question');
     expect(more).toHaveAttribute('aria-haspopup', 'menu');
     expect(more).toHaveAttribute('aria-expanded', 'false');
     // Copy, Edit, Translate, Save, Forward and Delete live in the menu, not on the bar.
     for (const id of ['copy', 'edit', 'translate', 'save', 'forward', 'delete']) expect(within(bar).queryByTestId(`act-${id}-question`)).toBeNull();
+  });
+
+  it('toggles 👎 directly from the hover quick-reaction bar', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/reactions/')) {
+        const present = (init?.method ?? 'GET') === 'PUT';
+        return new Response(JSON.stringify({
+          version: 1,
+          entryId: 'question',
+          revision: present ? 2 : 3,
+          reactions: present ? [{ emoji: '👎', actorId: 'owner' }] : [],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { root, user } = await mount();
+    const quickDown = within(root).getByTestId('quick-question-👎');
+    expect(quickDown).toHaveAttribute('aria-label', 'React with 👎');
+    expect(quickDown).toHaveAttribute('aria-pressed', 'false');
+    await user.click(quickDown);
+    const chip = await within(root).findByTestId('chip-question-👎');
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(quickDown).toHaveAttribute('aria-pressed', 'true');
+    await user.click(quickDown);
+    await waitFor(() => expect(within(root).queryByTestId('chip-question-👎')).toBeNull());
+    expect(quickDown).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('offers Edit and Delete… on your own message, Delete last after a separator', async () => {

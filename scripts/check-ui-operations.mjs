@@ -194,12 +194,9 @@ const TRANSPORT_PRIVATE_DIRS = ['src/operations/'];
  * - bridge `setDockIcon` (brand-icon.ts) — effect-driven cosmetic mirror of
  *   theme settings; no user action awaiting a result (inventory §3).
  *   Confirmed: do NOT migrate.
- * - bridge `githubAuth.getState` — auth bootstrap query (GitHubConnect,
- *   use-app-auth); not a mutation, never flagged by the rule.
- * - bridge `githubAuth.cancel` — user abort of the in-flight
- *   auth.githubLogin device flow (GitHubConnect); the operation wraps
- *   start+settle, cancellation settles the run failed with 'cancelled'
- *   (see operations/auth.ts).
+ * - bridge `githubAuth` — v0.8.4 removed the GitHub sign-in bridge and its
+ *   GitHubConnect allowlist entry. The rule still classifies a mutating
+ *   `githubAuth.*` call so a stray one outside operations/** is flagged.
  * - Dead surface (inventory §5 — resolved in Phase 4): api.ts `createTask` /
  *   `createLocalBranch` were deleted with the entry-less `git.createBranch`
  *   operation; bridge `retryConnection` / `openLogs` stay declared on the
@@ -211,7 +208,6 @@ const ALLOWLIST = [
   { rule: 'ws-send', file: 'src/App.tsx', reason: 'protocol exception (§4.4): events:subscribe / events:subscribe_set are not mutations and carry no request_id' },
   // --- bridge-call permanent exceptions (see the doc block above). ---
   { rule: 'bridge-call', file: 'src/brand-icon.ts', reason: 'cosmetic exception (inventory §3): setDockIcon is an effect-driven mirror of theme settings; no user action awaits a result' },
-  { rule: 'bridge-call', file: 'src/components/GitHubConnect.tsx', reason: 'githubAuth.cancel aborts the in-flight auth.githubLogin device flow; the operation wraps start+settle and cancellation settles the run failed (operations/auth.ts)' },
 ];
 
 /**

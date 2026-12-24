@@ -9,6 +9,7 @@ import type {
 } from 'electron-updater';
 import {
   AppUpdateController,
+  isTransientUpdateNetworkError,
   sanitizeUpdateError,
   shouldEnableAppUpdates,
   type AppUpdaterScheduler,
@@ -469,4 +470,186 @@ test('sanitization handles unknown failures and bounds output', () => {
   assert.equal(sanitizeUpdateError({ secret: 'not-stringified' }), 'The update could not be completed.');
   assert.equal(sanitizeUpdateError('  '), 'The update could not be completed.');
   assert.equal(sanitizeUpdateError('x'.repeat(800)).length, 500);
+});
+
+test('transient TLS and network error classifier retries resets but never retries signature or checksum failures', () => {
+  assert.equal(isTransientUpdateNetworkError(new Error('curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL')), true);
+  assert.equal(isTransientUpdateNetworkError(new Error('read ECONNRESET')), true);
+  assert.equal(isTransientUpdateNetworkError(new Error('socket hang up')), true);
+  assert.equal(
+    isTransientUpdateNetworkError(
+      new Error('Client network socket disconnected before secure TLS connection was established'),
+    ),
+    true,
+  );
+  assert.equal(isTransientUpdateNetworkError(Object.assign(new Error('reset'), { code: 'ECONNRESET' })), true);
+  assert.equal(
+    isTransientUpdateNetworkError(new Error('net::ERR_CONNECTION_RESET')),
+    true,
+  );
+
+  // Never retry signature, checksum, integrity, or certificate verification failures.
+  assert.equal(isTransientUpdateNetworkError(new Error('sha512 checksum mismatch')), false);
+  assert.equal(isTransientUpdateNetworkError(new Error('Code signature at URL failed validation')), false);
+  assert.equal(isTransientUpdateNetworkError(new Error('Invalid signature on update package')), false);
+  assert.equal(isTransientUpdateNetworkError(new Error('TLS certificate verification failed')), false);
+  assert.equal(
+    isTransientUpdateNetworkError(
+      Object.assign(new Error('socket hang up: sha512 checksum mismatch'), { code: 'ECONNRESET' }),
+    ),
+    false,
+  );
+  assert.equal(isTransientUpdateNetworkError(new Error('HTTP 404 Not Found')), false);
+});
+
+test('transient network errors retry with bounded exponential backoff and recover without surfacing error state', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  const warnings: string[] = [];
+  const statuses: string[] = [];
+  let attempts = 0;
+
+  updater.check = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      const err = new Error('curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL');
+      updater.emitError(err);
+      throw err;
+    }
+    if (attempts === 2) {
+      const err = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      updater.emitError(err);
+      throw err;
+    }
+    const current = update('0.8.4');
+    updater.emitNotAvailable(current);
+    return checkResult(false, current);
+  };
+
+  const subject = controller(updater, {
+    scheduler,
+    maxCheckAttempts: 3,
+    retryBaseDelayMs: 1_000,
+    logger: { warn: message => warnings.push(message) },
+  });
+  subject.subscribe(state => statuses.push(state.status));
+
+  const pending = subject.checkForUpdates('manual');
+  await flushTasks();
+  assert.equal(updater.checks, 1);
+  assert.deepEqual([...scheduler.timeouts.values()].map(item => item.delayMs), [1_000]);
+  assert.equal(statuses.includes('error'), false, 'retryable attempt must not surface error state');
+
+  scheduler.runTimeout();
+  await flushTasks();
+  assert.equal(updater.checks, 2);
+  assert.deepEqual([...scheduler.timeouts.values()].map(item => item.delayMs), [2_000]);
+  assert.equal(statuses.includes('error'), false, 'second retryable attempt must not surface error state');
+
+  scheduler.runTimeout();
+  const outcome = await pending;
+  assert.equal(updater.checks, 3);
+  assert.equal(outcome.state.status, 'up-to-date');
+  assert.equal(outcome.state.update?.version, '0.8.4');
+  assert.equal(statuses.includes('error'), false);
+  assert.equal(warnings.length, 2);
+});
+
+test('transient network errors stop after bounded max attempts and surface sanitized error', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  const delays: number[] = [];
+
+  updater.check = async () => {
+    const err = new Error('read ECONNRESET https://updates.example.test/latest.yml?token=secret');
+    updater.emitError(err);
+    throw err;
+  };
+
+  const subject = controller(updater, {
+    scheduler,
+    maxCheckAttempts: 3,
+    retryBaseDelayMs: 500,
+  });
+
+  const pending = subject.checkForUpdates('manual');
+  await flushTasks();
+  assert.equal(updater.checks, 1);
+  delays.push(...[...scheduler.timeouts.values()].map(item => item.delayMs));
+  scheduler.runTimeout();
+
+  await flushTasks();
+  assert.equal(updater.checks, 2);
+  delays.push(...[...scheduler.timeouts.values()].map(item => item.delayMs));
+  scheduler.runTimeout();
+
+  const outcome = await pending;
+  assert.equal(updater.checks, 3);
+  assert.deepEqual(delays, [500, 1_000]);
+  assert.equal(scheduler.timeouts.size, 0, 'no retry scheduled after max attempts exhausted');
+  assert.equal(outcome.state.status, 'error');
+  assert.match(outcome.state.error ?? '', /ECONNRESET/u);
+  assert.doesNotMatch(outcome.state.error ?? '', /secret/u);
+});
+
+test('signature and checksum errors fail immediately with zero retries', async () => {
+  for (const message of [
+    'sha512 checksum mismatch for Gian-0.8.4-arm64.zip',
+    'Code signature at URL https://updates.example.test/Gian.zip did not pass validation',
+  ]) {
+    const updater = new FakeUpdater();
+    const scheduler = new FakeScheduler();
+    updater.check = async () => {
+      const err = new Error(message);
+      updater.emitError(err);
+      throw err;
+    };
+
+    const subject = controller(updater, {
+      scheduler,
+      maxCheckAttempts: 3,
+      retryBaseDelayMs: 500,
+    });
+
+    const outcome = await subject.checkForUpdates('manual');
+    assert.equal(updater.checks, 1, `expected 0 retries for ${message}`);
+    assert.equal(scheduler.timeouts.size, 0, `expected no backoff timer for ${message}`);
+    assert.equal(outcome.state.status, 'error');
+  }
+});
+
+test('background download transient TLS disconnect retries with bounded backoff and recovers', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  let attempt = 0;
+
+  updater.check = async () => {
+    attempt += 1;
+    const info = update('0.8.4');
+    updater.emitAvailable(info);
+    if (attempt === 2) {
+      updater.emitDownloaded(info);
+    }
+    return checkResult(true, info);
+  };
+
+  const subject = controller(updater, {
+    scheduler,
+    maxCheckAttempts: 3,
+    retryBaseDelayMs: 750,
+  });
+
+  const first = await subject.checkForUpdates('manual');
+  assert.equal(first.state.status, 'downloading');
+  assert.equal(updater.checks, 1);
+
+  // Asynchronous download fails with a transient TLS reset.
+  updater.emitError(new Error('curl: (35) SSL_connect: connection reset by peer'));
+  assert.equal(subject.getState().status, 'downloading');
+  assert.deepEqual([...scheduler.timeouts.values()].map(item => item.delayMs), [750]);
+
+  scheduler.runTimeout();
+  await flushTasks();
+  assert.equal(updater.checks, 2);
+  assert.equal(subject.getState().status, 'downloaded');
 });

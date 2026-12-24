@@ -1,5 +1,5 @@
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
-import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../company-im/provider.js';
+import { invalidateImDirectory } from '../conversations/im-directory.js';
 import { notifyImLiveRefresh } from '../conversations/im-live-refresh.js';
 import { applyEventsSubscribed, resubscribeFollowedSessions } from './event-subscriptions.js';
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
@@ -470,7 +470,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
       const current = latest.current;
       const rawMessage: unknown = message;
       if (isImV2DeliverySocketMessage(rawMessage)) {
-        invalidateCompanyIm();
         notifyImLiveRefresh({
           type: rawMessage.type,
           ...(typeof rawMessage.conversation_id === 'string' ? { conversationId: rawMessage.conversation_id } : {}),
@@ -493,15 +492,13 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // App start AND every reconnect: re-pull pending schedule create
           // confirmations so the cards survive any socket drop (contract L).
           void hydrateScheduleConfirmations();
-          // Re-sync Company IM state across host WS connect / reconnect.
-          invalidateCompanyIm();
-          invalidateCompanyImDirectory();
+          // Re-sync the IM member directory across host WS connect / reconnect.
+          invalidateImDirectory();
           return;
         case 'state_sync':
-          // A (re)connect: bot hints and Company IM updates sent while away were missed.
+          // A (re)connect: bot hints and IM directory updates sent while away were missed.
           invalidateAllBots();
-          invalidateCompanyIm();
-          invalidateCompanyImDirectory();
+          invalidateImDirectory();
           current.setWorkspaces(message.workspaces);
           // Message handling can continue in the same task before React runs
           // an effect. Keep lifecycle guards on the authoritative sync state,
@@ -901,11 +898,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
           return;
         case 'im:status':
         case 'im:member':
-          invalidateCompanyIm();
-          invalidateCompanyImDirectory();
+          invalidateImDirectory();
           return;
         case 'im:changed':
-          invalidateCompanyIm();
           notifyImLiveRefresh({
             type: 'im:changed',
             ...(message.conversation_id ? { conversationId: message.conversation_id } : {}),
@@ -918,11 +913,10 @@ export function useAppSocket(input: UseAppSocketInput): void {
             message.scope === 'bots' ||
             message.scope === 'sync'
           ) {
-            invalidateCompanyImDirectory();
+            invalidateImDirectory();
           }
           return;
         case 'im:message_updated':
-          invalidateCompanyIm();
           notifyImLiveRefresh({
             type: 'im:message_updated',
             conversationId: message.conversation_id,
@@ -938,7 +932,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
         case 'im:later':
         case 'im:drafts':
         case 'im:home':
-          invalidateCompanyIm();
+          // The local IM views refresh through their own stores; the
+          // removed Company IM adapter was the only listener here (v0.8.4).
           return;
         case 'settings:conversation_link_target':
           current.setSystemConfig(config => config && { ...config, conversation_link_target: message.target });

@@ -25,5 +25,4 @@ The Settings full view (`SettingsView.tsx`, `SettingsNav`) is UI-only. It uses t
 
 `registry.ts` lists the sections. `registerSettingsPage(key, Component)` fills a section; the last registration wins.
 
-- **Company IM** (lane 1): register a page for `'company-im'`. Until then the slot shows one line.
 - **Automations** (M6) and **Connectors & MCP** (M7): filled by the `feat/0.8-ui-automations-connectors` step. Until then, Automations shows a slot that opens today's Automations view, and Connectors & MCP shows today's MCP servers page.

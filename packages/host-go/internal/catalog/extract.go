@@ -13,7 +13,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 )
 
 const (
@@ -24,10 +23,6 @@ const (
 	MaxRuntimeArchiveBytes = 512 * 1024 * 1024 // 512 MiB
 	MaxRuntimeUnpacked     = 768 * 1024 * 1024 // 768 MiB
 	MaxRuntimeEntries      = 100_000
-
-	// Only these reviewed darwin-arm64 archives need non-USTAR metadata.
-	codexPAXMtimeSHA256 = "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333"
-	kimiGNUTarSHA256    = "4dd93fc378c358e1f166b3b81e364999255fd48bb3ece71b584b81b06e562221"
 )
 
 var (
@@ -218,6 +213,13 @@ func openSafeConfinedDest(absDest string) (*os.Root, error) {
 // ExtractTarGzInRoot creates relDest inside an already-trusted os.Root and extracts archiveBytes
 // strictly through root-relative descriptor operations (P1-05).
 func ExtractTarGzInRoot(baseRoot *os.Root, relDest string, archiveBytes []byte, runtime bool) ([]ReceiptFileEntry, error) {
+	maxBytes := MaxPluginArchiveBytes
+	if runtime {
+		maxBytes = MaxRuntimeArchiveBytes
+	}
+	if len(archiveBytes) > maxBytes {
+		return nil, fmt.Errorf("%w: archive exceeds %d bytes", ErrArchiveLimit, maxBytes)
+	}
 	canon, err := ValidateCanonicalRelPath(relDest)
 	if err != nil {
 		return nil, err
@@ -279,11 +281,8 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 	}
 	defer gzr.Close()
 
-	limitedStream := io.LimitReader(gzr, pol.maxUnpackedBytes+1024*1024)
+	limitedStream := &io.LimitedReader{R: gzr, N: pol.maxUnpackedBytes + 1024*1024 + 1}
 	tr := tar.NewReader(limitedStream)
-	// Hash only on a format exception. Never trust the requested runtime ID
-	// or a filename as authority to extend the archive policy.
-	archiveSHA := sync.OnceValue(func() string { return ComputeSHA256Hex(archiveBytes) })
 
 	seenPaths := map[string]bool{}
 	var totalUnpacked int64
@@ -315,6 +314,10 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 
 	for {
 		hdr, err := tr.Next()
+		// Exhausting the stream budget between entries is not a clean tar EOF.
+		if limitedStream.N == 0 {
+			return nil, fmt.Errorf("%w: unpacked tar stream exceeds limit", ErrArchiveLimit)
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -327,21 +330,25 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 			return nil, fmt.Errorf("%w: entry count exceeds %d", ErrArchiveLimit, pol.maxEntries)
 		}
 
-		if hdr.Format == tar.FormatGNU && !(pol.runtimeArchive && hdr.Name == "kimi" && hdr.Typeflag == tar.TypeReg && archiveSHA() == kimiGNUTarSHA256) {
-			return nil, fmt.Errorf("%w: GNU tar extensions are forbidden", ErrPathTraversal)
+		// Go can report bsdtar headers as FormatUnknown, even for USTAR.
+		// Check PAX records independently of that best-effort format guess.
+		if !pol.runtimeArchive && (hdr.Format == tar.FormatGNU || hdr.Format == tar.FormatPAX || len(hdr.PAXRecords) != 0) {
+			return nil, fmt.Errorf("%w: GNU and PAX extensions forbidden in plugin archives", ErrPathTraversal)
 		}
 		if hdr.Linkname != "" {
 			return nil, fmt.Errorf("%w: non-empty linkname %q is forbidden", ErrPathTraversal, hdr.Linkname)
 		}
-		if len(hdr.PAXRecords) > 0 {
-			if !pol.runtimeArchive {
-				return nil, fmt.Errorf("%w: PAX headers forbidden in plugin archives", ErrPathTraversal)
-			}
-			for k := range hdr.PAXRecords {
-				// Codex records fractional timestamps. No timestamps are restored.
-				if k != "path" && !(k == "mtime" && archiveSHA() == codexPAXMtimeSHA256) {
-					return nil, fmt.Errorf("%w: PAX header key %q is forbidden", ErrPathTraversal, k)
+		// archive/tar has applied path and size overrides and GNU long names.
+		// Validate the effective fields below; timestamps are never restored.
+		for k, v := range hdr.PAXRecords {
+			switch k {
+			case "path":
+				if v != hdr.Name {
+					return nil, fmt.Errorf("%w: conflicting archive paths", ErrPathTraversal)
 				}
+			case "size", "mtime", "atime", "ctime":
+			default:
+				return nil, fmt.Errorf("%w: PAX header key %q is forbidden", ErrPathTraversal, k)
 			}
 		}
 
@@ -353,13 +360,13 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 
 		rawName := hdr.Name
 		if hdr.Typeflag == tar.TypeDir {
+			if hdr.Size != 0 {
+				return nil, fmt.Errorf("%w: nonzero directory size for %q", ErrPathTraversal, rawName)
+			}
 			if rawName == "." || rawName == "./" {
 				continue
 			}
 			rawName = strings.TrimSuffix(rawName, "/")
-			if rawName == "" || rawName == "." {
-				continue
-			}
 		}
 		if strings.HasPrefix(rawName, "./") {
 			rawName = strings.TrimPrefix(rawName, "./")

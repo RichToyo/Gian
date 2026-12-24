@@ -3,7 +3,6 @@ import type {
   GianBrowserApi,
   GianResourcePickerApi,
   GianScreenshotApi,
-  GitHubDesktopAuthApi,
   VisibleNotificationSurface,
 } from '@gian/shared';
 
@@ -165,7 +164,6 @@ export interface GianDesktopBridge {
   files?: GianDesktopFilesApi;
   zoom?: GianDesktopZoomApi;
   remoteTransport?: GianDesktopRemoteTransportApi;
-  githubAuth?: GitHubDesktopAuthApi;
 }
 
 declare global {

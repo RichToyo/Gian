@@ -56,8 +56,10 @@ func TestManifestLifecycle(t *testing.T) {
 				t.Error(err)
 			}
 			home := manifest.Features.AppHome
-			if !home.MessagesTabEnabled || home.MessagesTabReadOnlyEnabled || !manifest.Settings.SocketModeEnabled || strings.Contains(raw, "assistant_") || strings.Contains(raw, "assistant:write") {
-				t.Error("not traditional Messages")
+			if !home.MessagesTabEnabled || home.MessagesTabReadOnlyEnabled || !manifest.Settings.SocketModeEnabled ||
+				strings.Contains(raw, "agent_view") || strings.Contains(raw, "assistant_view") ||
+				strings.Contains(raw, "assistant_") || strings.Contains(raw, "assistant:write") {
+				t.Error("not Apps mode")
 			}
 			for _, s := range []string{"files:write", "users:read", "channels:history", "groups:history", "groups:write", "member_joined_channel", "message.im", "reaction_added"} {
 				if !strings.Contains(raw, s) {
@@ -118,6 +120,42 @@ func TestManifestLifecycle(t *testing.T) {
 	}
 }
 
+func TestExistingBoundAppsNotUpdatedWithoutExplicitUpdate(t *testing.T) {
+	var manifestCalls atomic.Int32
+	m := fakeManager(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/apps.manifest.") {
+			manifestCalls.Add(1)
+			fmt.Fprint(w, `{"ok":true,"app_id":"A_EXISTING"}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/auth.test":
+			fmt.Fprint(w, `{"ok":true,"user_id":"U_LOCAL","bot_id":"B_LOCAL"}`)
+		case "/api/users.list":
+			fmt.Fprint(w, `{"ok":true,"members":[]}`)
+		case "/api/users.conversations":
+			fmt.Fprint(w, `{"ok":true,"channels":[]}`)
+		default:
+			fmt.Fprint(w, `{"ok":true}`)
+		}
+	})
+	ctx := context.Background()
+	botTok, appTok, appID := "xoxb-existing", "xapp-existing", "A_EXISTING"
+	if _, _, err := m.UpsertBot(ctx, "one", BotUpsertRequest{
+		SlackAppID: &appID,
+		BotToken:   &botTok,
+		AppToken:   &appTok,
+	}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if manifestCalls.Load() != 0 {
+		t.Fatalf("existing bound apps must not be auto-updated on reconcile, got %d manifest calls", manifestCalls.Load())
+	}
+}
+
 func TestOwnerUploadTransport(t *testing.T) {
 	for _, channel := range []string{"D_FIXTURE", "C_FIXTURE"} {
 		for _, mode := range []string{"owner", "missing_scope", "absent", "failed", "caption"} {
@@ -130,11 +168,10 @@ func TestOwnerUploadTransport(t *testing.T) {
 						posts.Add(1)
 						var post struct{ Text, Channel string }
 						_ = json.NewDecoder(r.Body).Decode(&post)
-						if post.Channel != channel || (mode == "failed" && (uploads.Load() != 1 || !strings.Contains(post.Text, "Shared attachment: image.png"))) ||
-							(mode == "caption" && post.Text != "My caption") {
+						if post.Channel != channel || (mode == "failed" && (uploads.Load() != 1 || !strings.Contains(post.Text, "Shared attachment: image.png"))) {
 							t.Errorf("unexpected post: %+v", post)
 						}
-						if mode == "caption" || mode == "failed" {
+						if mode == "failed" {
 							fmt.Fprint(w, `{"ok":true,"ts":"100.100"}`)
 							return
 						}
@@ -173,6 +210,12 @@ func TestOwnerUploadTransport(t *testing.T) {
 						}
 						if auth != expected || payload["channel_id"] != channel {
 							t.Error("wrong completion identity or destination")
+						}
+						if mode == "caption" && payload["initial_comment"] != "My caption" {
+							t.Errorf("expected bundled initial_comment %q, got %v", "My caption", payload["initial_comment"])
+						}
+						if mode != "caption" && payload["initial_comment"] != nil {
+							t.Errorf("unexpected initial_comment for %s: %v", mode, payload["initial_comment"])
 						}
 						completed.Add(1)
 						if mode == "failed" {
@@ -234,15 +277,15 @@ func TestOwnerUploadTransport(t *testing.T) {
 				if err = m.mirrorGianMessage(ctx, msg, false); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "failed" || mode == "caption" {
+				if mode == "failed" {
 					if posts.Load() != 1 {
 						t.Fatalf("expected one text post, got %d", posts.Load())
 					}
 				} else {
 					if posts.Load() != 0 {
-						t.Fatal("unexpected attachment placeholder")
+						t.Fatalf("expected 0 chat.postMessage calls for mode=%s, got %d", mode, posts.Load())
 					}
-					m.HandleSlackEvent(ctx, SlackEvent{Type: "message", Subtype: "file_share", Channel: channel, TS: "123.456", User: "U_TEST", Files: []SlackFile{{ID: "F_EXAMPLE"}}})
+					m.HandleSlackEvent(ctx, SlackEvent{Type: "message", Subtype: "file_share", Channel: channel, TS: "123.456", User: "U_TEST", Text: body, Files: []SlackFile{{ID: "F_EXAMPLE"}}})
 					if mapping, ok, err := m.store.GetMessageBySlackTS(channel, "123.456"); err != nil || !ok || mapping.GianMsgID != msg.ID {
 						t.Fatal("file share not mapped")
 					}

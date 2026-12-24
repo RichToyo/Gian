@@ -7,7 +7,6 @@ import { createBot, updateBot, updateBotInstructions, type BotView } from '../bo
 import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { botLookOf, type IdentityLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
-import { CompanyImPublishNote } from '../company-im/settings/CompanyImLines.js';
 import '../styles/assistant-dialogs.css';
 
 function useAssistantDirectory() {
@@ -97,7 +96,6 @@ export function NewAssistantDialog({
           <span className="field-lbl">{t('settings8.avatar.label')}</span>
           <AvatarPicker name={name} value={look} onChange={setLook} note={lookNote} />
         </div>
-        <CompanyImPublishNote name={name} />
         <div className="field">
           <label className="field-lbl" htmlFor={agentField}>{t('assistants.field.agent')}</label>
           <select className="select" id={agentField} name="agentId" required disabled={usable.length === 0}

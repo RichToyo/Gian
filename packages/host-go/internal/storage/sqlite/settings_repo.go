@@ -128,6 +128,8 @@ var EditableSettingsKeys = map[string]bool{
 	"conversation_link_target": true,
 	"system_light_theme":       true,
 	"frame_opacity":            true,
+	"custom_theme":             true,
+	"window_gradient":          true,
 	"assistants_enabled":       true,
 	"density":                  true,
 	"font_scale_chrome":        true,
@@ -231,6 +233,20 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 	hasAnyNewAppearance := hasSkinLight || hasSkinDark || hasAppMode || hasSidebarTrans
 	hasAnyLegacyAppearance := hasLegacyTheme || hasLegacyAccent || hasLegacySysLight || hasFrameOpacity
 
+	// v0.8.4: the custom theme (a malformed row reads as none) and the
+	// app-wide window gradient switch.
+	if v, ok := kv["custom_theme"]; ok {
+		if theme, ok := storage.DecodeCustomTheme(v); ok {
+			cfg.CustomTheme = theme
+		}
+	}
+	hasCustom := cfg.CustomTheme != nil
+	if v, ok := kv["window_gradient"]; ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.WindowGradient = &b
+		}
+	}
+
 	if !hasSkinLight && hasAnyLegacyAppearance {
 		oldTheme := "warm"
 		if v, ok := kv["theme"]; ok && validThemes[v] {
@@ -256,7 +272,7 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
 			cfg.AppearanceMode = v
 		}
-		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinID(v) {
+		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinSetting(v, hasCustom) {
 			cfg.SkinDark = v
 		}
 		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
@@ -267,10 +283,10 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
 			cfg.AppearanceMode = v
 		}
-		if v, ok := kv["skin_light"]; ok && storage.IsValidLightSkinID(v) {
+		if v, ok := kv["skin_light"]; ok && storage.IsValidLightSkinSetting(v, hasCustom) {
 			cfg.SkinLight = v
 		}
-		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinID(v) {
+		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinSetting(v, hasCustom) {
 			cfg.SkinDark = v
 		}
 		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
@@ -399,7 +415,7 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 		if !EditableSettingsKeys[key] {
 			return storage.SystemConfig{}, fmt.Errorf("%w: setting %s is not editable", storage.ErrInvalid, key)
 		}
-		if raw == nil && (key == "sidebar_translucency" || key == "frame_opacity") {
+		if raw == nil && (key == "sidebar_translucency" || key == "frame_opacity" || key == "custom_theme" || key == "window_gradient") {
 			deleted[key] = true
 			appearanceTouched = true
 			continue
@@ -423,7 +439,9 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 				if err != nil {
 					return err
 				}
-				applyAppearancePatchToValidated(cur, validated, deleted)
+				if err := applyAppearancePatchToValidated(cur, validated, deleted); err != nil {
+					return fmt.Errorf("%w: %s", storage.ErrInvalid, err.Error())
+				}
 			}
 			if len(deleted) > 0 {
 				delStmt, err := tx.PrepareContext(ctx, `DELETE FROM config WHERE key = ?`)
@@ -485,15 +503,17 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 		return s, true, nil
 
 	case "skin_light":
+		// "custom" is checked against the stored (or patched) custom theme in
+		// applyAppearancePatchToValidated.
 		s, ok := raw.(string)
-		if !ok || !storage.IsValidLightSkinID(s) {
+		if !ok || !(storage.IsValidLightSkinID(s) || s == storage.CustomSkinID) {
 			return "", false, fmt.Errorf("skin_light must be a valid light skin id")
 		}
 		return s, true, nil
 
 	case "skin_dark":
 		s, ok := raw.(string)
-		if !ok || !storage.IsValidDarkSkinID(s) {
+		if !ok || !(storage.IsValidDarkSkinID(s) || s == storage.CustomSkinID) {
 			return "", false, fmt.Errorf("skin_dark must be a valid dark skin id")
 		}
 		return s, true, nil
@@ -504,6 +524,41 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 			return "", false, fmt.Errorf("sidebar_translucency must be one of: on, off (or null to use skin default)")
 		}
 		return s, true, nil
+
+	case "window_gradient":
+		b, ok := raw.(bool)
+		if !ok {
+			return "", false, fmt.Errorf("window_gradient must be a boolean (or null to use each skin's default)")
+		}
+		return strconv.FormatBool(b), true, nil
+
+	case "custom_theme":
+		m, err := requireExactObject(raw, "custom_theme", []string{"colors", "window_gradient", "darker_sidebar"})
+		if err != nil {
+			return "", false, err
+		}
+		list, ok := m["colors"].([]any)
+		if !ok || len(list) != storage.CustomThemeColorCount {
+			return "", false, fmt.Errorf("custom_theme.colors must be an array of exactly %d #RRGGBB colours", storage.CustomThemeColorCount)
+		}
+		colors := make([]string, 0, len(list))
+		for i, entry := range list {
+			color, ok := entry.(string)
+			if !ok || len(color) != 7 {
+				return "", false, fmt.Errorf("custom_theme.colors[%d] must be a #RRGGBB colour", i)
+			}
+			colors = append(colors, color)
+		}
+		gradient, ok1 := m["window_gradient"].(bool)
+		darker, ok2 := m["darker_sidebar"].(bool)
+		if !ok1 || !ok2 {
+			return "", false, fmt.Errorf("custom_theme.window_gradient and custom_theme.darker_sidebar must be booleans")
+		}
+		encoded, err := storage.EncodeCustomTheme(storage.CustomTheme{Colors: colors, WindowGradient: gradient, DarkerSidebar: darker})
+		if err != nil {
+			return "", false, err
+		}
+		return encoded, true, nil
 
 	case "theme":
 		s, ok := raw.(string)
@@ -1119,7 +1174,7 @@ func asInt(v any) (int, bool) {
 func isAppearanceSettingKey(key string) bool {
 	switch key {
 	case "appearance_mode", "skin_light", "skin_dark", "sidebar_translucency",
-		"theme", "accent", "system_light_theme", "frame_opacity":
+		"theme", "accent", "system_light_theme", "frame_opacity", "custom_theme":
 		return true
 	default:
 		return false
@@ -1130,17 +1185,27 @@ func isAppearanceSettingKey(key string) bool {
 // accent, system_light_theme, frame_opacity) into the canonical v0.8.2 keys per
 // skins/settings-ux.md Section 6.6 while letting explicit new keys take precedence.
 // Gradient skins never overwrite or clear stored sidebar_translucency / frame_opacity.
-func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[string]string, deleted map[string]bool) {
+// v0.8.4: skin_light / skin_dark may be "custom" only while a custom theme is
+// stored or set in the same patch; removing the custom theme moves a mode that
+// used it back to that mode's default skin.
+func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[string]string, deleted map[string]bool) error {
 	mode := cur.AppearanceMode
 	if !storage.IsValidAppearanceMode(mode) {
 		mode = storage.DefaultAppearanceMode
 	}
+	hasCustom := cur.CustomTheme != nil
+	if _, ok := validated["custom_theme"]; ok {
+		hasCustom = true
+	}
+	if deleted["custom_theme"] {
+		hasCustom = false
+	}
 	skinLight := cur.SkinLight
-	if !storage.IsValidLightSkinID(skinLight) {
+	if !storage.IsValidLightSkinSetting(skinLight, hasCustom) {
 		skinLight = storage.DefaultLightSkin
 	}
 	skinDark := cur.SkinDark
-	if !storage.IsValidDarkSkinID(skinDark) {
+	if !storage.IsValidDarkSkinSetting(skinDark, hasCustom) {
 		skinDark = storage.DefaultDarkSkin
 	}
 	var sidebarTrans *string
@@ -1228,9 +1293,15 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 	}
 	if hasNewLight {
 		skinLight = validated["skin_light"]
+		if !storage.IsValidLightSkinSetting(skinLight, hasCustom) {
+			return fmt.Errorf("skin_light can be custom only while a custom theme is stored")
+		}
 	}
 	if hasNewDark {
 		skinDark = validated["skin_dark"]
+		if !storage.IsValidDarkSkinSetting(skinDark, hasCustom) {
+			return fmt.Errorf("skin_dark can be custom only while a custom theme is stored")
+		}
 	}
 
 	// Apply translucency and opacity updates (Q22-Q25 / settings-ux.md §4.2, §6.4, §6.6).
@@ -1289,4 +1360,5 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 	validated["theme"] = derivedTheme
 	validated["accent"] = derivedAccent
 	validated["system_light_theme"] = derivedSysLight
+	return nil
 }

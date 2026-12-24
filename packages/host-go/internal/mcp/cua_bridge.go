@@ -46,7 +46,13 @@ var cuaAllowed = []string{
 	"zoom",
 }
 
-var errCUA = errors.New("Cua Driver unavailable or access denied")
+var (
+	errCUA        = errors.New("Cua Driver unavailable or access denied")
+	errCUABusy    = errors.New("Computer Use desktop is currently busy in another session")
+	errCUAProvis  = errors.New("provisional credential cannot invoke cua_* tools until session activation completes")
+	errCUADenied  = errors.New("cua_* tool is not permitted")
+	errCUABadArgs = errors.New("invalid cua_check_permissions arguments")
+)
 
 type cuaTool struct {
 	Name        string          `json:"name"`
@@ -56,8 +62,9 @@ type cuaTool struct {
 }
 
 type cuaBridge struct {
-	mu       sync.Mutex
-	sessions map[string]*cuaClient
+	mu          sync.Mutex
+	desktopBusy sync.Mutex // Global single-desktop execution lock across all sessions
+	sessions    map[string]*cuaClient
 }
 
 // Keep window references and capture tokens on their originating transport.
@@ -109,6 +116,24 @@ func (d *Dispatcher) StopComputerUse() {
 	}
 }
 
+// StopComputerUseForSession immediately stops and removes any active Cua Driver
+// subprocess bound to sessionID without affecting other live sessions.
+func (d *Dispatcher) StopComputerUseForSession(sessionID string) {
+	if d == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	b := &d.cua
+	b.mu.Lock()
+	c := b.sessions[sessionID]
+	if c != nil {
+		delete(b.sessions, sessionID)
+	}
+	b.mu.Unlock()
+	if c != nil {
+		c.stop()
+	}
+}
+
 func (d *Dispatcher) ComputerToolNames() []string {
 	b := &d.cua
 	b.mu.Lock()
@@ -142,7 +167,21 @@ func (d *Dispatcher) openCUA(session string, l computerLease) (*cuaClient, error
 		delete(b.sessions, session)
 	}
 	if len(b.sessions) >= 4 {
-		return nil, errCUA
+		// Reclaim one idle (non-busy) driver session so additional sessions can
+		// use CUA without exceeding the subprocess cap.
+		evicted := false
+		for sid, other := range b.sessions {
+			if other != nil && other.busy.TryLock() {
+				delete(b.sessions, sid)
+				other.busy.Unlock()
+				go other.stop()
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			return nil, errCUA
+		}
 	}
 	cmd := exec.Command(l.Path, "mcp")
 	cmd.Env = []string{}
@@ -235,7 +274,7 @@ func (c *cuaClient) initialize() ([]cuaTool, error) {
 	}
 	if c.rpc("initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.3"},
+		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.4"},
 	}, &init) != nil || init.ProtocolVersion == "" || c.rpc("notifications/initialized", struct{}{}, nil) != nil {
 		return nil, errCUA
 	}
@@ -274,31 +313,60 @@ func (c *cuaClient) initialize() ([]cuaTool, error) {
 	return nil, errCUA
 }
 
-// A single outstanding request per session avoids queuing stale desktop
-// actions. Kill on timeout or transport failure; never retry an action.
+// A single outstanding desktop action across all sessions avoids concurrent
+// desktop control and stale queued actions. Kill on timeout or transport
+// failure; never retry an action.
 func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args map[string]any) ([]cuaTool, json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if name != "" && (a.Provisional || !slices.Contains(cuaAllowed, strings.TrimPrefix(name, "cua_"))) {
-		return nil, nil, errCUA
+	isCall := name != ""
+	auditDeny := func(reason string, err error) ([]cuaTool, json.RawMessage, error) {
+		if isCall {
+			d.logToolAccessAudit(ctx, a, name, "denied", reason)
+		}
+		return nil, nil, err
+	}
+	auditErr := func(reason string, err error) ([]cuaTool, json.RawMessage, error) {
+		if isCall {
+			d.logToolAccessAudit(ctx, a, name, "error", reason)
+		}
+		return nil, nil, err
+	}
+	if isCall {
+		if a.Provisional {
+			return auditDeny("provisional_credential", errCUAProvis)
+		}
+		if !slices.Contains(cuaAllowed, strings.TrimPrefix(name, "cua_")) {
+			return auditDeny("tool_not_allowed", errCUADenied)
+		}
 	}
 	if name == "cua_check_permissions" && (len(args) > 1 || len(args) == 1 && args["session"] == nil) {
-		return nil, nil, errCUA
+		return auditDeny("invalid_argument", errCUABadArgs)
 	}
-	l, ok := d.cuaLease(ctx, a)
-	if !ok {
-		return nil, nil, errCUA
+	l, denyReason, accessErr := d.cuaAccessCheck(ctx, a, isCall)
+	if accessErr != nil {
+		return auditDeny(denyReason, accessErr)
 	}
 	b := &d.cua
+	if isCall {
+		if !b.desktopBusy.TryLock() {
+			return auditDeny("desktop_busy", errCUABusy)
+		}
+		defer b.desktopBusy.Unlock()
+	}
 	b.mu.Lock()
 	c, err := d.openCUA(a.SessionID, l)
-	if err == nil && name == "" && len(c.tools) > 0 {
+	if err == nil && !isCall && len(c.tools) > 0 {
 		b.mu.Unlock()
 		return c.tools, nil, nil
 	}
-	if err != nil || !c.busy.TryLock() {
+	if err != nil {
 		b.mu.Unlock()
-		return nil, nil, errCUA
+		return auditErr("driver_start_failed", errCUA)
+	}
+	if !c.busy.TryLock() {
+		b.mu.Unlock()
+		return auditDeny("session_busy", errCUABusy)
 	}
 	c.idle.Reset(2 * time.Minute)
 	b.mu.Unlock()
@@ -309,7 +377,7 @@ func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args 
 		tools, err := c.initialize()
 		if err != nil {
 			c.stop()
-			return nil, nil, errCUA
+			return auditErr("driver_init_failed", errCUA)
 		}
 		b.mu.Lock()
 		c.tools = tools
@@ -317,16 +385,19 @@ func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args 
 	}
 	// Initialization can take seconds. Never carry a stale authorization
 	// across that delay or a concurrent disable/re-enable.
-	current, active := d.cuaLease(ctx, a)
-	if !active || current.Epoch != l.Epoch || current.Path != l.Path || ctx.Err() != nil {
+	current, reReason, reErr := d.cuaAccessCheck(ctx, a, false)
+	if reErr != nil || current.Epoch != l.Epoch || current.Path != l.Path || ctx.Err() != nil {
 		c.stop()
-		return nil, nil, errCUA
+		if reErr != nil {
+			return auditDeny(reReason, reErr)
+		}
+		return auditDeny("lease_changed", errCUA)
 	}
-	if name == "" {
+	if !isCall {
 		return c.tools, nil, nil
 	}
 	if !slices.ContainsFunc(c.tools, func(t cuaTool) bool { return t.Name == name }) {
-		return nil, nil, errCUA
+		return auditDeny("tool_not_advertised", errCUADenied)
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -334,7 +405,8 @@ func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args 
 	var raw json.RawMessage
 	if c.rpc("tools/call", map[string]any{"name": strings.TrimPrefix(name, "cua_"), "arguments": args}, &raw) != nil || ctx.Err() != nil {
 		c.stop()
-		return nil, nil, errCUA
+		return auditErr("driver_call_failed", errCUA)
 	}
+	d.logToolAccessAudit(ctx, a, name, "allowed", "")
 	return nil, raw, nil
 }

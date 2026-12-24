@@ -15,6 +15,9 @@
  * when the card comes near the viewport; without a store the card shows the
  * followed-thread summary instead. Replying (or focusing the reply box)
  * acknowledges the visible replies, as the thread pane does.
+ *
+ * v0.8.4 WS-B2: @mentions in the root, the replies and the latest-reply
+ * line are pills, with the thread's own conversation's members.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { ArrowUpRight, BellOff, CheckCheck, Hash, MessagesSquare, RotateCw } from 'lucide-react';
@@ -32,6 +35,7 @@ import { BotAvatar } from '../components/AssistantAvatar.js';
 import { ImComposer } from '../im-composer/ImComposer.js';
 import { buildPayload, hasParts, ownerSendFields } from '../im-composer/model.js';
 import { rememberSent } from '../im-composer/sent.js';
+import { ConversationMentions, MentionPlain } from './MentionText.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -244,6 +248,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
     ? [root.author, latestReply?.author].find(actor => actor?.kind === 'bot')
     : undefined;
   const testId = `followed-${followed.channelId}-${root.id}`;
+  const entry = useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.entry(followed.channelId) ?? null);
   const title = messageTitle(root, t('conversations.thread.untitled'));
   const who = (actor: { kind: string; name: string }) => (actor.kind === 'owner' ? t('channel.you') : actor.name);
 
@@ -260,6 +265,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
   };
 
   return (
+    <ConversationMentions entry={entry} bots={bots}>
     <article ref={cardRef} className="cv-followed" data-compact={!expanded || undefined} data-unread={unread ? 'true' : undefined} data-testid={testId}>
       <header className="cv-followed-ctx">
         <button type="button" className="cv-followed-open" onClick={onOpen}
@@ -313,7 +319,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
                     <time dateTime={new Date(root.createdAt).toISOString()}>{formatTime(root.createdAt)}</time>
                   )}
                 </header>
-                {root.text.trim() !== '' && <div className="cv-bd">{root.text.replace(/\s+/g, ' ').trim()}</div>}
+                {root.text.trim() !== '' && <div className="cv-bd"><MentionPlain text={root.text.replace(/\s+/g, ' ').trim()} /></div>}
               </div>
             </div>
           )}
@@ -339,7 +345,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
           )}
           {!thread && latestReply && (
             <p className="cv-followed-latest" data-testid={`${testId}-latest`}>
-              <b>{who(latestReply.author)}:</b> {latestReply.excerpt}
+              <b>{who(latestReply.author)}:</b> <MentionPlain text={latestReply.excerpt} />
             </p>
           )}
           {!thread && status === 'loading' && (
@@ -357,6 +363,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
         {onSend && <InlineReply thread={followed} title={title} testId={testId} onSend={onSend} onActive={markRead} />}
       </div>
     </article>
+    </ConversationMentions>
   );
 }
 

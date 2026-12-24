@@ -5,8 +5,7 @@ import { useT } from '../i18n/index.js';
 
 /**
  * Password login for a browser on a password-protected Host. The desktop
- * never shows it: its own Host needs no password, and GitHub is an optional
- * connection in Settings (components/GitHubConnect.tsx), not a sign-in.
+ * never shows it: its own Host needs no password.
  * Phase 3b (UI Operation Layer): it dispatches the pending `auth.login`
  * operation (entity `auth:current`); the settled identity reaches App
  * through the auth sink wired by use-app-auth.

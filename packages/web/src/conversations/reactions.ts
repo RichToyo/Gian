@@ -21,9 +21,98 @@ import type { ConversationMessage } from './shared-types.js';
 
 export type ReactionEmoji = ChannelReaction['emoji'];
 
-/** The picker's fixed set: the owner's eight, less those the Host's emoji
- *  contract (`reactionEmojiSchema`) refuses (👎 is not in it). */
-export const PICKER_EMOJI: readonly ReactionEmoji[] = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏'];
+/** The picker's fixed set: the owner's eight quick-access reactions. */
+export const PICKER_EMOJI: readonly ReactionEmoji[] = ['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏'];
+
+const REACTION_SHORTCODE_TO_EMOJI: Readonly<Record<string, string>> = {
+  '+1': '👍',
+  thumbsup: '👍',
+  thumbs_up: '👍',
+  '-1': '👎',
+  thumbsdown: '👎',
+  thumbs_down: '👎',
+  white_check_mark: '✅',
+  heavy_check_mark: '✅',
+  x: '❌',
+  eyes: '👀',
+  pray: '🙏',
+  tada: '🎉',
+  heart: '❤️',
+  joy: '😂',
+  rocket: '🚀',
+  double_vertical_bar: '⏸️',
+  repeat: '🔁',
+  question: '❓',
+  fire: '🔥',
+};
+
+const VARIATION_STRIPPED_TO_CANONICAL: Readonly<Record<string, string>> = {
+  '❤': '❤️',
+  '⏸': '⏸️',
+};
+
+/** Normalizes a reaction emoji or Slack shortcode (e.g. `-1`, `thumbsdown`,
+ *  `:-1::skin-tone-2:`) into its canonical Unicode emoji glyph. */
+export function normalizeReactionEmoji(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const uncolon = trimmed.replace(/^:+|:+$/g, '');
+  const withoutSkinTone = uncolon.includes('::') ? uncolon.slice(0, uncolon.indexOf('::')) : uncolon;
+  const fromShortcode = REACTION_SHORTCODE_TO_EMOJI[withoutSkinTone.toLowerCase()];
+  if (fromShortcode) return fromShortcode;
+  const stripped = trimmed.replace(/\ufe0f/g, '');
+  if (VARIATION_STRIPPED_TO_CANONICAL[stripped]) return VARIATION_STRIPPED_TO_CANONICAL[stripped]!;
+  if (stripped === '👍' || stripped === '👎') return stripped;
+  return trimmed;
+}
+
+/** Normalizes and deduplicates raw reaction arrays from Host payloads before schema validation. */
+export function normalizeReactionRecords(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  const seen = new Set<string>();
+  const out: unknown[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      out.push(item);
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.emoji !== 'string') {
+      out.push(rec);
+      continue;
+    }
+    const emoji = normalizeReactionEmoji(rec.emoji);
+    const actorId = typeof rec.actorId === 'string' ? rec.actorId : '';
+    const key = actorId ? `${emoji}\0${actorId}` : '';
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push({ ...rec, emoji });
+  }
+  return out;
+}
+
+/** Normalizes any message `reactions` arrays on a history or thread page before schema validation. */
+export function normalizePageReactions(page: unknown): unknown {
+  if (!page || typeof page !== 'object' || Array.isArray(page)) return page;
+  const rec = page as Record<string, unknown>;
+  const normalizeMsg = (message: unknown): unknown => {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
+    const msg = message as Record<string, unknown>;
+    if (!Array.isArray(msg.reactions)) return message;
+    return { ...msg, reactions: normalizeReactionRecords(msg.reactions) };
+  };
+  let changed = false;
+  const next: Record<string, unknown> = { ...rec };
+  if (Array.isArray(rec.items)) {
+    next.items = rec.items.map(normalizeMsg);
+    changed = true;
+  }
+  if (rec.root && typeof rec.root === 'object' && !Array.isArray(rec.root)) {
+    next.root = normalizeMsg(rec.root);
+    changed = true;
+  }
+  return changed ? next : page;
+}
 
 export interface EntryReactions {
   /** False for messages the Host takes no reactions on. */
@@ -41,12 +130,14 @@ const reactionList = reactionSchema.array();
 
 export const httpReactions: ReactionSource = {
   async set(botId, entryId, emoji, on) {
-    const result = await runSetBotReaction({ botId, entryId, emoji, on }) as { reactions?: unknown } | null;
-    return reactionList.parse(result?.reactions);
+    const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
+    const result = await runSetBotReaction({ botId, entryId, emoji: canonical, on }) as { reactions?: unknown } | null;
+    return reactionList.parse(normalizeReactionRecords(result?.reactions));
   },
   async setInChannel(channelId, entryId, emoji, on) {
-    const result = await runSetChannelReaction({ channelId, entryId, emoji, on }) as { reactions?: unknown } | null;
-    return reactionList.parse(result?.reactions);
+    const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
+    const result = await runSetChannelReaction({ channelId, entryId, emoji: canonical, on }) as { reactions?: unknown } | null;
+    return reactionList.parse(normalizeReactionRecords(result?.reactions));
   },
 };
 
@@ -58,24 +149,40 @@ export interface ReactionChipView {
   names: string[];
 }
 
-/** Chips by emoji, in first-reacted order. */
-export function reactionChipViews(reactions: readonly ChannelReaction[], viewerId: string, nameOf: (actorId: string) => string): ReactionChipView[] {
+export interface RawReaction {
+  emoji: string;
+  actorId: string;
+}
+
+/** Chips by emoji, in first-reacted order, normalizing aliases and deduplicating per actor. */
+export function reactionChipViews(reactions: readonly RawReaction[], viewerId: string, nameOf: (actorId: string) => string): ReactionChipView[] {
   const chips = new Map<string, ReactionChipView>();
+  const seenActors = new Map<string, Set<string>>();
   for (const reaction of reactions) {
-    const chip = chips.get(reaction.emoji) ?? { emoji: reaction.emoji, count: 0, mine: false, names: [] };
+    const emoji = normalizeReactionEmoji(reaction.emoji);
+    if (!emoji) continue;
+    let actors = seenActors.get(emoji);
+    if (!actors) {
+      actors = new Set<string>();
+      seenActors.set(emoji, actors);
+    }
+    if (actors.has(reaction.actorId)) continue;
+    actors.add(reaction.actorId);
+    const chip = chips.get(emoji) ?? { emoji, count: 0, mine: false, names: [] };
     chip.count += 1;
     if (reaction.actorId === viewerId) chip.mine = true;
     chip.names.push(nameOf(reaction.actorId));
-    chips.set(reaction.emoji, chip);
+    chips.set(emoji, chip);
   }
   return [...chips.values()];
 }
 
 export function toggled(reactions: readonly ChannelReaction[], viewerId: string, emoji: ReactionEmoji): { next: ChannelReaction[]; on: boolean } {
-  const mine = reactions.some(reaction => reaction.actorId === viewerId && reaction.emoji === emoji);
+  const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
+  const mine = reactions.some(reaction => reaction.actorId === viewerId && normalizeReactionEmoji(reaction.emoji) === canonical);
   return mine
-    ? { on: false, next: reactions.filter(reaction => !(reaction.actorId === viewerId && reaction.emoji === emoji)) }
-    : { on: true, next: [...reactions, { emoji, actorId: viewerId }] };
+    ? { on: false, next: reactions.filter(reaction => !(reaction.actorId === viewerId && normalizeReactionEmoji(reaction.emoji) === canonical)) }
+    : { on: true, next: [...reactions, { emoji: canonical, actorId: viewerId }] };
 }
 
 export interface ConversationReactions {

@@ -17,10 +17,6 @@ export interface AgentsPageChrome {
   config: SystemConfig | null;
   /** Opens Settings › Updates ("Check for Gian updates", P7). */
   openUpdates?: () => void;
-  /** Whether the owner is signed in to GitHub (the identity Profile & Account shows). */
-  githubSignedIn?: boolean;
-  /** Opens Settings › Profile & Account, where GitHub sign-in lives (WS-7). */
-  openAccount?: () => void;
 }
 
 const ChromeContext = createContext<AgentsPageChrome | null>(null);

@@ -20,6 +20,7 @@ import (
 	c "github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-IM/pkg/core"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
+	"github.com/RichToyo/Gian-IM/pkg/store"
 	v2sqlite "github.com/RichToyo/Gian-IM/pkg/store/sqlite"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
@@ -30,16 +31,62 @@ func (h *testHostAdapter) SetSlackDirectory(p []MemberProfile) {
 	defer h.mu.Unlock()
 	h.directory = p
 }
+func (h *testHostAdapter) SyncLocalBotSlackAvatar(_ context.Context, botID, avatarURL string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.slackBotAvatars == nil {
+		h.slackBotAvatars = make(map[string]string)
+	}
+	b, ok := h.bots[botID]
+	if !ok {
+		return
+	}
+	prev := h.slackBotAvatars[botID]
+	if b.AvatarURL != "" && b.AvatarURL != prev {
+		return
+	}
+	b.AvatarURL = avatarURL
+	h.bots[botID] = b
+	h.slackBotAvatars[botID] = avatarURL
+}
 func (h *testHostAdapter) SlackChannelReady(context.Context, c.Conversation) {}
 
 type testHostAdapter struct {
-	directory  []MemberProfile
-	client     sdk.Client
-	owner      c.Actor
-	bots       map[string]LocalBotInfo
-	localConvs map[string]bool
-	receiptCh  chan WorkingStatusEvent
-	mu         sync.RWMutex
+	directory       []MemberProfile
+	client          sdk.Client
+	owner           c.Actor
+	bots            map[string]LocalBotInfo
+	slackBotAvatars map[string]string
+	localConvs      map[string]bool
+	receiptCh       chan WorkingStatusEvent
+	mu              sync.RWMutex
+}
+
+type testFixedTimeCtxKey struct{}
+
+type clockedTestStore struct {
+	*v2sqlite.Store
+	mu     sync.Mutex
+	active time.Time
+}
+
+func (s *clockedTestStore) Update(ctx context.Context, fn func(store.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ts, ok := ctx.Value(testFixedTimeCtxKey{}).(time.Time); ok && !ts.IsZero() {
+		s.active = ts
+	} else {
+		s.active = time.Time{}
+	}
+	defer func() { s.active = time.Time{} }()
+	return s.Store.Update(ctx, fn)
+}
+
+func (s *clockedTestStore) Now() time.Time {
+	if !s.active.IsZero() {
+		return s.active
+	}
+	return time.Now().UTC()
 }
 
 func newTestHostAdapter(t *testing.T, bots ...LocalBotInfo) *testHostAdapter {
@@ -50,7 +97,8 @@ func newTestHostAdapter(t *testing.T, bots ...LocalBotInfo) *testHostAdapter {
 		t.Fatalf("open local v2sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	coreSvc := core.New(st, nil, nil)
+	clocked := &clockedTestStore{Store: st}
+	coreSvc := core.New(clocked, clocked, nil)
 	client := sdk.NewLocal(coreSvc, sdk.LocalOptions{
 		CompanyID:     "local",
 		LocalHostID:   "host-test",
@@ -77,8 +125,14 @@ func (h *testHostAdapter) LocalChannelMembers(ctx context.Context, id string) ([
 }
 
 func (h *testHostAdapter) LocalClient() sdk.Client { return h.client }
-func (h *testHostAdapter) LocalCompanyID() string  { return "local" }
-func (h *testHostAdapter) LocalOwner() c.Actor     { return h.owner }
+func (h *testHostAdapter) SendLocalMessageAt(ctx context.Context, cmd c.SendMessageCmd, createdAt time.Time) (c.Message, error) {
+	if !createdAt.IsZero() {
+		ctx = context.WithValue(ctx, testFixedTimeCtxKey{}, createdAt.UTC())
+	}
+	return h.client.SendMessage(ctx, cmd)
+}
+func (h *testHostAdapter) LocalCompanyID() string { return "local" }
+func (h *testHostAdapter) LocalOwner() c.Actor    { return h.owner }
 func (h *testHostAdapter) OwnerProfile() MemberProfile {
 	return MemberProfile{ID: h.owner.ID, Kind: c.Human, Handle: "owner", DisplayName: "Owner"}
 }

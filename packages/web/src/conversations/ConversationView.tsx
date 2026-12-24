@@ -13,9 +13,15 @@
  * Closing the thread pane returns focus to the thread link it came from.
  *
  * v0.8.2 head (im.md §5, change #7): `#` or avatar, the title with a ▾
- * conversation menu, the member summary (opens Members), then labelled ghost
- * buttons Members, Search and Threads (icons only under 720 px), and the
- * "N need you" pill. No divider under the head.
+ * conversation menu, then on the right the Members pill and labelled ghost
+ * buttons Search and Threads (icons only under 720 px), and the "N need you"
+ * pill. No divider under the head.
+ *
+ * v0.8.4 WS-B2: one Members control (the avatar-stack pill, MembersPanel.tsx)
+ * replaces the member summary, the group track's Members popover and the
+ * Members button; it opens the Members drawer (the membership slot inside it
+ * when the Host has channels, else a read-only list). Search is SearchPanel;
+ * a result opens where it lives and flashes for a moment (jump-flash.ts).
  *
  * v0.8.2 WS-5c (im.md §9–11): the main composer is `ImComposer` below and
  * the thread's is in ConversationThreadPane; inline edit is the same
@@ -27,17 +33,18 @@
  * it) closes the thread.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MessagesSquare, PanelRight, Search, Shield, Users, X } from 'lucide-react';
+import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
 import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, ImActionMenu, MessageActionsContext, type ImMenuEntry, type MessageMenuItem, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
-import { isTransientImStatus, TRANSIENT_STATUS_POLL_MS, useImResource } from '../company-im/provider.js';
 import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, ThreadHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { memberBots } from '../bots/groups/group-model.js';
+import { mentionTargets, type MentionMember } from './mentions.js';
+import { MentionTargetsContext } from './MentionText.js';
 import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibleReadAck } from './thread-model.js';
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
@@ -75,11 +82,14 @@ import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane
 import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_SIDE_MIN_WIDTH } from '../components/PanelSideDrawer.js';
 import { PanelSideTabs } from '../components/PanelSideTabs.js';
 import { ConversationSidebarContent, type ConversationSearchResult } from './ConversationSidebars.js';
+import { ImSidePanel, MembersPanel, MembersPill, type PanelMember } from './MembersPanel.js';
+import { SearchPanel, type SearchHit } from './SearchPanel.js';
+import { flashRow } from './jump-flash.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
 
-export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | { kind: 'info' } | { kind: 'search' } | { kind: 'threads' } | null;
+export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | { kind: 'info' } | { kind: 'search' } | { kind: 'members' } | { kind: 'threads' } | null;
 /** The open thread: its root, and the reply to show. */
 export interface ThreadRef { rootId: string; focusEntryId?: string }
 /** One top-level entry to show in the timeline (R-UI4: a notification about
@@ -115,6 +125,8 @@ export interface ImSurface {
   onForwarded?(target: ForwardTarget): void;
   /** Leaves a channel (the title menu's Leave). Absent: no Leave item. */
   leave?(channelId: string): Promise<unknown>;
+  /** Opens another conversation at a message (a Search result found there). */
+  openAt?(channelId: string, at: { rootId: string | null; entryId: string }): void;
 }
 
 export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
@@ -167,6 +179,30 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const others = entry?.members.filter(member => member.kind === 'bot' && !botLooks.has(member.id)) ?? [];
     return others.length ? new Map([...botLooks, ...others.map(member => [member.id, { id: member.id, name: member.name }] as const)]) : botLooks;
   }, [botLooks, entry]);
+  // v0.8.4 WS-B1: whom an `@Name` in a message may mean, for its pills:
+  // the members (display name and handle), this Gian's bots, and you.
+  const mentionTargetList = useMemo(() => {
+    const members: MentionMember[] = [
+      ...(entry?.members ?? []).map(member => ({ kind: member.kind, id: member.id, name: member.name })),
+      ...[...botLooks.values()].map(bot => ({ kind: 'bot' as const, id: bot.id, name: bot.name })),
+    ];
+    return mentionTargets(members, t('channel.you'));
+  }, [entry, botLooks, t]);
+  // v0.8.4 WS-B2: everyone in the conversation, for the Members pill and the
+  // read-only Members list (this Gian's bots with their looks; others with
+  // their origin's label and avatar).
+  const panelMembers = useMemo<PanelMember[]>(() => (entry?.members ?? []).map(member => {
+    const look = member.kind === 'bot' && !member.remote ? botLookFor(bots, member.id) : undefined;
+    return {
+      id: member.id,
+      name: member.kind === 'owner' ? t('channel.you') : look?.name ?? member.name,
+      kind: member.kind,
+      color: look?.color ?? null,
+      look: look?.look ?? null,
+      avatarUrl: member.avatarUrl ?? null,
+      remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
+    };
+  }), [entry, bots, t]);
   // Receipts: who each bot is (host on hover, P3) and the phases the Host reports (M2.H).
   const receiptMembers = useMemo(() => new Map<string, ReceiptMember>((entry?.members ?? []).filter(member => member.kind === 'bot')
     .map(member => [member.id, { name: member.name, host: member.remote?.environmentName ?? null }])), [entry]);
@@ -354,7 +390,10 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const viewRef = useRef<HTMLDivElement>(null);
   const statusOpen = pane?.kind === 'status';
   const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
-  const sideKind = pane?.kind === 'info' || pane?.kind === 'search' ? pane.kind : null;
+  const sideKind = pane?.kind === 'info' || pane?.kind === 'search' || pane?.kind === 'members' ? pane.kind : null;
+  // The head's Members pill and Search button get focus back when their panel closes.
+  const membersRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLButtonElement>(null);
   const threadsOpen = pane?.kind === 'threads';
   const [titleMenu, setTitleMenu] = useState(false);
   const titleRef = useRef<HTMLButtonElement>(null);
@@ -640,6 +679,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       row.tabIndex = -1;
       row.scrollIntoView({ block: 'center' });
       row.focus({ preventScroll: true });
+      flashRow(row);
       return;
     }
     if (earlier === 'loading') return;
@@ -661,41 +701,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     [...(viewRef.current?.querySelectorAll<HTMLElement>('.cv-threadlink') ?? [])]
       .find(link => link.dataset.testid === `thread-link-${root}`)?.focus({ preventScroll: true });
   }, [threadRoot]);
-
-  // Dynamic A+ offline read-only composer gating: only applies when Company IM
-  // is enrolled and currently offline; standalone local mode is never locked.
-  // Skip fetching /api/im/status when the Host omits V2 `canSendOffline` metadata.
-  const canSendOffline = history?.canSendOffline ?? entry?.canSendOffline;
-  const imStatusResource = useImResource(canSendOffline !== undefined ? 'status' : null, (api, signal) => api.status(signal));
-  const imStatus = imStatusResource.data;
-  const imStatusTransient = isTransientImStatus(imStatus);
-  const reloadImStatus = imStatusResource.reload;
-  useEffect(() => {
-    if (!imStatusTransient) return;
-    const timer = globalThis.setInterval(() => { reloadImStatus(); }, TRANSIENT_STATUS_POLL_MS);
-    return () => { globalThis.clearInterval(timer); };
-  }, [imStatusTransient, reloadImStatus]);
-  const isCompanyImOffline = imStatus?.state === 'enrolled' && imStatus.connectionState !== 'connected';
-  const offlineReadOnly = isCompanyImOffline && canSendOffline === false;
-  const offlineWillSync = isCompanyImOffline && canSendOffline === true;
-  const offlineNotice = offlineReadOnly ? (
-    <div className="cv-offline-banner" role="status" data-tone="readonly" data-testid="offline-readonly-banner">
-      Offline — conversations with remote members are read-only until reconnected.
-    </div>
-  ) : offlineWillSync ? (
-    <div className="cv-offline-banner" role="status" data-tone="sync" data-testid="offline-sync-pill">
-      Offline — messages will sync when reconnected
-    </div>
-  ) : null;
-  const threadOfflineNotice = offlineReadOnly ? (
-    <div className="cv-offline-banner" role="status" data-tone="readonly" data-testid="thread-offline-readonly-banner">
-      Offline — conversations with remote members are read-only until reconnected.
-    </div>
-  ) : offlineWillSync ? (
-    <div className="cv-offline-banner" role="status" data-tone="sync" data-testid="thread-offline-sync-pill">
-      Offline — messages will sync when reconnected
-    </div>
-  ) : null;
 
   if (state.revoked) {
     return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
@@ -736,8 +741,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         onClose={() => showThread(null)}
         onSend={reply}
         upload={composerUpload}
-        disabled={offlineReadOnly}
-        offlineNotice={threadOfflineNotice}
         extraRows={cards.filter(card => card.target.rootId === thread.root.id && !threadIds.has(card.id)).map(card => <ForwardedRow key={card.id} card={card} bots={bots} />)}
         {...(im ? { composerOptions: { rich: true, mentionBots, capture: captureFor(thread.root.id),
           tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
@@ -747,14 +750,33 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   ) : null;
 
   const openSearchResult = (result: ConversationSearchResult) => {
-    if (result.rootId) openThread(result.rootId, result.entryId);
+    if (result.rootId && result.rootId !== result.entryId) openThread(result.rootId, result.entryId);
+    else if (result.rootId) openThread(result.rootId);
     else setSearchFocus({ entryId: result.entryId, nonce: Date.now() });
   };
-  const infoPane = sideKind ? (
-    <ConversationSidebarContent channelId={channelId} kind={kind} entry={entry} bots={bots} hostRef={viewRef} tab={sideKind}
+  // A result in another conversation opens there (its tab, then the message).
+  const openSearchHit = (hit: SearchHit) => {
+    if (hit.channelId === channelId) openSearchResult(hit);
+    else im?.openAt?.(hit.channelId, { rootId: hit.rootId, entryId: hit.entryId });
+  };
+  const infoPane = sideKind === 'info' ? (
+    <ConversationSidebarContent channelId={channelId} kind={kind} entry={entry} bots={bots} hostRef={viewRef} tab="info"
                                 onClose={() => onPane(null)} onOpenMessage={openSearchResult}
                                 {...(im?.openInBots ? { onOpenBot: im.openInBots } : {})}
+                                {...(kind === 'group' ? { onManageMembers: () => onPane({ kind: 'members' }) } : {})}
                                 onChanged={() => { void store.loadDirectory(); void store.loadHistory(channelId); }} />
+  ) : null;
+  const searchPane = sideKind === 'search' ? (
+    <ImSidePanel hostRef={viewRef} panel="search" title={t('im.search.title')} onClose={() => onPane(null)} returnTo={searchRef}>
+      <SearchPanel channelId={channelId} entry={entry} directory={snapshot.directory} bots={bots} onOpen={openSearchHit} />
+    </ImSidePanel>
+  ) : null;
+  const membersPane = sideKind === 'members' ? (
+    <ImSidePanel hostRef={viewRef} panel="members" title={t('im.members.title')} onClose={() => onPane(null)} returnTo={membersRef}>
+      {kind === 'group' && slots.membership
+        ? <Slot component={slots.membership} channelId={channelId} />
+        : <MembersPanel members={panelMembers} readOnlyNote={kind === 'group' ? t('im.members.readOnly') : null} />}
+    </ImSidePanel>
   ) : null;
 
   // This conversation's threads (the head's Threads button): roots with
@@ -802,6 +824,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     } else if (dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local) im.openInBots(dmBot.id);
   };
 
+  // The head's one Members control (v0.8.4 WS-B2).
+  const botCount = panelMembers.filter(member => member.kind === 'bot').length;
+  const membersPill = entry ? (
+    <MembersPill members={panelMembers} pressed={sideKind === 'members'} buttonRef={membersRef}
+                 summary={kind === 'group' ? (botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })) : null}
+                 onClick={() => onPane(sideKind === 'members' ? null : { kind: 'members' })} />
+  ) : null;
+
   // The title's ▾ menu (im.md §5). Copy link and Mute wait for Host support
   // (no message or conversation link format, no mute field).
   const localBot = dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local ? dmBot : null;
@@ -819,6 +849,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   ] : [];
 
   return (
+    <MentionTargetsContext.Provider value={mentionTargetList}>
     <ReactionsContext.Provider value={reactions}>
     <AuthorProfileContext.Provider value={im && kind === 'group' ? openProfile : null}>
     <ReceiptMembersContext.Provider value={receiptMembers}>
@@ -854,30 +885,20 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               </span>
             ) : <h2>{entry?.title ?? channelId}</h2>}
             {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
-            {kind === 'group' && entry && (() => {
-              const botCount = entry.members.filter(member => member.kind === 'bot').length;
-              const summary = botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount });
-              // The member summary opens Members (im.md §5).
-              return im ? (
-                <button type="button" className="cv-head-btn cv-head-sub" data-testid="head-member-summary" onClick={() => onPane(sideKind === 'info' ? null : { kind: 'info' })}>
-                  <Users aria-hidden />{summary}
-                </button>
-              ) : <span className="cv-head-sub">{summary}</span>;
-            })()}
-            {/* Group track: membership. Inert until groups are negotiated. */}
-            {kind === 'group' && <Slot component={slots.membership} channelId={channelId} />}
             <span className="cv-head-fill" />
             {headNote && <span className="cv-head-note" role="status" data-testid="head-note">{headNote}</span>}
             {im ? (
               <span className="cv-head-actions" role="group" aria-label={t('im.head.actions')}>
-                <HeadButton icon={Users} label={t('im.head.members')} pressed={sideKind === 'info'} testId="head-members"
-                            onClick={() => onPane(sideKind === 'info' ? null : { kind: 'info' })} />
-                <HeadButton icon={Search} label={t('im.head.search')} pressed={sideKind === 'search'} testId="head-search"
+                {membersPill}
+                <HeadButton icon={Search} label={t('im.head.search')} pressed={sideKind === 'search'} testId="head-search" buttonRef={searchRef}
                             onClick={() => onPane(sideKind === 'search' ? null : { kind: 'search' })} />
                 <HeadButton icon={MessagesSquare} label={t('im.head.threads')} pressed={threadsOpen} testId="head-threads"
                             onClick={() => onPane(threadsOpen ? null : { kind: 'threads' })} />
               </span>
-            ) : threadPane && (
+            ) : (
+              membersPill
+            )}
+            {!im && threadPane && (
               <PanelSideTabs<'thread'>
                 className="cv-side-tabs"
                 label={t('im.sidebars.info.title')}
@@ -938,16 +959,15 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             </div>
           ) : (
             <>
-              {offlineNotice}
               <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
-                          className="cv-main-composer" disabled={!history || offlineReadOnly}
+                          className="cv-main-composer" disabled={!history}
                       {...(im ? { rich: true, mentionBots, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker), onEditLast: editLast,
                         tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
                         failure: translateFailure(scope) } : {})}
                       failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
                       extra={<>
                         {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
-                                                       onPick={composer.mention} onUnpick={composer.unmention} />}
+                                                       text={composer.text} onPick={composer.mention} />}
                       </>} />
             </>
           )}
@@ -955,6 +975,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         {threadPane}
         {threadsPane}
         {infoPane}
+        {searchPane}
+        {membersPane}
         {forwarding && im?.forwardTargets && (
           <ForwardDialog extras={extras} bots={bots} messages={forwarding.messages}
                          source={{ channelId, title: entry?.title ?? channelId, kind }}
@@ -1007,16 +1029,18 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </ReceiptMembersContext.Provider>
     </AuthorProfileContext.Provider>
     </ReactionsContext.Provider>
+    </MentionTargetsContext.Provider>
   );
 }
 
 /** A labelled ghost button in the conversation head; under 720 px of main
  *  column it shows its icon only, with the label as its tooltip (im.md §5). */
-function HeadButton({ icon: Icon, label, pressed, testId, onClick }: {
+function HeadButton({ icon: Icon, label, pressed, testId, onClick, buttonRef }: {
   icon: ComponentType<{ 'aria-hidden'?: boolean }>; label: string; pressed: boolean; testId: string; onClick: () => void;
+  buttonRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   return (
-    <button type="button" className="cv-head-btn" aria-pressed={pressed} aria-label={label} title={label} data-testid={testId} onClick={onClick}>
+    <button ref={buttonRef} type="button" className="cv-head-btn" aria-pressed={pressed} aria-label={label} title={label} data-testid={testId} onClick={onClick}>
       <Icon aria-hidden /><span className="cv-head-btn-label">{label}</span>
     </button>
   );

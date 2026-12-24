@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,46 +13,77 @@ import (
 )
 
 func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method string, params map[string]any) ToolResult {
+	deny := func(code, msg, reason string) ToolResult {
+		d.logToolAccessAudit(ctx, actor, method, "denied", reason)
+		return errResult(reqID, code, msg)
+	}
 	if !d.browserUseEnabled(ctx) {
-		return errResult(reqID, ErrCodeExecutorNotReady, "Browser Use is disabled")
+		return deny(ErrCodeExecutorNotReady, "Browser Use is disabled", "browser_use_disabled")
 	}
 	if actor.Kind != ActorInternalSession || actor.SessionID == "" {
-		return errResult(reqID, ErrCodePermissionDenied, "browser.* tools require an internal session caller")
+		return deny(ErrCodePermissionDenied, "browser.* tools require an internal session caller", "non_internal_session")
 	}
 	if actor.Role == RolePABot {
 		if actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel {
-			return errResult(reqID, ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns")
+			return deny(ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns", "external_group_denied")
 		}
 		var optOutsJSON string
 		if err := d.db.Reader().QueryRowContext(ctx, `SELECT mcp_opt_outs_json FROM pa_bots WHERE id = ? AND session_id = ? AND deleted_at IS NULL`, actor.BotID, actor.SessionID).Scan(&optOutsJSON); err != nil {
-			return errResult(reqID, ErrCodePermissionDenied, "browser.* bot permissions could not be verified")
+			return deny(ErrCodePermissionDenied, "browser.* bot permissions could not be verified", "bot_opt_out_check_failed")
 		}
-		var configured []string
-		if err := json.Unmarshal([]byte(optOutsJSON), &configured); err != nil {
-			return errResult(reqID, ErrCodePermissionDenied, "browser.* bot permissions could not be verified")
+		optedOut, err := pa.BotOptsOutOfBrowser(optOutsJSON)
+		if err != nil {
+			return deny(ErrCodePermissionDenied, "browser.* bot permissions could not be verified", "bot_opt_out_check_failed")
 		}
-		for _, id := range configured {
-			if id == "browser-use" || id == "browser.*" || id == "browser" {
-				return errResult(reqID, ErrCodePermissionDenied, "Browser Use is disabled for this bot")
-			}
+		if optedOut {
+			return deny(ErrCodePermissionDenied, "Browser Use is disabled for this bot", "bot_browser_opt_out")
 		}
 		if d.pa != nil {
 			origin, err := d.pa.ActiveTurnOriginChecked(ctx, actor.BotID)
 			if err != nil || (origin.Scope != pa.SearchScopeDM && origin.Scope != pa.SearchScopeChannel) {
-				return errResult(reqID, ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns")
+				return deny(ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns", "external_group_denied")
+			}
+		}
+	}
+	if actor.Role == RolePAWorker && d.db != nil {
+		// Per-bot browser opt-out applies to Workers delegated by that bot.
+		var optOutsJSON sql.NullString
+		err := d.db.Reader().QueryRowContext(ctx, `
+			SELECT b.mcp_opt_outs_json
+			FROM pa_assignments a
+			JOIN pa_bots b ON b.id = a.bot_id
+			WHERE a.session_id = ?
+			ORDER BY a.created_at DESC, a.rowid DESC
+			LIMIT 1
+		`, actor.SessionID).Scan(&optOutsJSON)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return deny(ErrCodePermissionDenied, "browser.* delegating bot permissions could not be verified", "bot_opt_out_check_failed")
+		}
+		if err == nil {
+			optedOut, oErr := pa.BotOptsOutOfBrowser(optOutsJSON.String)
+			if oErr != nil {
+				return deny(ErrCodePermissionDenied, "browser.* delegating bot permissions could not be verified", "bot_opt_out_check_failed")
+			}
+			if optedOut {
+				return deny(ErrCodePermissionDenied, "Browser Use is disabled for the delegating bot", "bot_browser_opt_out")
 			}
 		}
 	}
 	if d.browser == nil {
-		return errResult(reqID, ErrCodeExecutorNotReady, "desktop browser broker is not available")
+		return deny(ErrCodeExecutorNotReady, "desktop browser broker is not available", "browser_unavailable")
 	}
 	raw, err := d.browser.CallBrowser(ctx, method, params, "internal-session:"+actor.SessionID, actor.SessionID)
 	if err != nil {
 		if errors.Is(err, desktop.ErrBrokerUnavailable) {
-			return errResult(reqID, ErrCodeExecutorNotReady, "desktop browser broker is not available")
+			return deny(ErrCodeExecutorNotReady, "desktop browser broker is not available", "browser_unavailable")
 		}
 		var bErr *desktop.BrokerError
 		if errors.As(err, &bErr) {
+			outcome := "error"
+			if bErr.Code == ErrCodePermissionDenied {
+				outcome = "denied"
+			}
+			d.logToolAccessAudit(ctx, actor, method, outcome, "broker_"+strings.ToLower(strings.TrimSpace(bErr.Code)))
 			return ToolResult{
 				OK:        false,
 				RequestID: reqID,
@@ -63,15 +95,19 @@ func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method
 				},
 			}
 		}
+		d.logToolAccessAudit(ctx, actor, method, "error", "broker_call_failed")
 		return errResult(reqID, ErrCodeInternalError, err.Error())
 	}
 	if method == "browser.evaluate" && len(raw) > MaxBrowserEvalRespSize {
+		d.logToolAccessAudit(ctx, actor, method, "denied", "eval_response_too_large")
 		return errResult(reqID, ErrCodeInvalidArgument, "browser.evaluate response exceeds 256 KiB")
 	}
 	var parsed any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
+		d.logToolAccessAudit(ctx, actor, method, "error", "invalid_broker_response")
 		return errResult(reqID, ErrCodeInternalError, "invalid browser broker JSON response")
 	}
+	d.logToolAccessAudit(ctx, actor, method, "allowed", "")
 	return okResult(reqID, parsed)
 }
 

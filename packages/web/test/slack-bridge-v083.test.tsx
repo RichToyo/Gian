@@ -150,7 +150,7 @@ describe('the capability gate (features.slackBridge)', () => {
     const item = await within(nav).findByTestId('settings8-nav-slack-bridge');
     expect(item).toHaveTextContent('Slack Bridge');
     const group = within(nav).getByRole('group', { name: 'Conversations' });
-    expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['Chat', 'Translation', 'Company IM', 'Slack Bridge']);
+    expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['Chat', 'Translation', 'Slack Bridge']);
   });
 
   it.each(['no-capability', 'capabilities-404', 'unavailable-im'])('%s: hides the item, and a deep link opens General', async scenario => {

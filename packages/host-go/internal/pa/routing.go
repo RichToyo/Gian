@@ -2,14 +2,80 @@ package pa
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
+
+const (
+	// HostToolCapabilityCUA is a routing hint selecting agents whose live proxy
+	// supports Gian streamable-HTTP MCP tools (exposing cua_*).
+	HostToolCapabilityCUA = "cua"
+	// HostToolCapabilityBrowser is a routing hint selecting agents whose live proxy
+	// supports Gian streamable-HTTP MCP tools (exposing browser.*).
+	HostToolCapabilityBrowser = "browser"
+)
+
+// SplitHostToolCapabilities separates Host-provided MCP tool routing hints
+// ("cua", "browser") from native agent/runtime capability constraints.
+// Returned hints are canonical, deduplicated, and sorted.
+func SplitHostToolCapabilities(requiredCaps []string) (hints []string, agentCaps []string) {
+	seen := map[string]bool{}
+	for _, raw := range requiredCaps {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		switch c {
+		case HostToolCapabilityCUA, HostToolCapabilityBrowser:
+			if !seen[c] {
+				seen[c] = true
+				hints = append(hints, c)
+			}
+		default:
+			agentCaps = append(agentCaps, c)
+		}
+	}
+	sort.Strings(hints)
+	return hints, agentCaps
+}
+
+// HasStreamableHTTPMCPCapability reports whether a proxy or agent capability
+// list explicitly advertises streamable-HTTP MCP support. Unknown or empty
+// capability lists return false (fail closed for cua/browser routing hints).
+func HasStreamableHTTPMCPCapability(caps []string) bool {
+	for _, raw := range caps {
+		switch strings.TrimSpace(raw) {
+		case proxy.CapIntegrationMCPStreamHTTP, "integration.mcp.stream_http":
+			return true
+		}
+	}
+	return false
+}
+
+// BotOptsOutOfBrowser reports whether a pa_bots.mcp_opt_outs_json payload
+// disables Browser Use for that bot (and its delegated Workers).
+func BotOptsOutOfBrowser(optOutsJSON string) (bool, error) {
+	if strings.TrimSpace(optOutsJSON) == "" {
+		return false, nil
+	}
+	var configured []string
+	if err := json.Unmarshal([]byte(optOutsJSON), &configured); err != nil {
+		return true, err
+	}
+	for _, id := range configured {
+		if id == "browser-use" || id == "browser.*" || id == "browser" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 // RouteAdvisor supplies live runtime facts that are not persisted with Agent rows.
 // A nil advisor is valid: routing then uses the SQLite catalog and reports unknown quota.
@@ -160,11 +226,18 @@ func (e *Engine) routeContext(ctx context.Context, req RouteRequest, agents []st
 }
 
 func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Agent, candidate RouteCandidate, required []string) bool {
+	toolHints, agentCaps := SplitHostToolCapabilities(required)
 	if advisor == nil {
+		if len(toolHints) > 0 {
+			return HasStreamableHTTPMCPCapability(parseAgentCatalogMeta(ag).Capabilities)
+		}
 		return true
 	}
 	cat, err := advisor.RouteCatalog(ctx, ag)
 	if err != nil {
+		return false
+	}
+	if len(toolHints) > 0 && !HasStreamableHTTPMCPCapability(cat.Capabilities) {
 		return false
 	}
 	matches := func(values []string, value string) bool {
@@ -181,7 +254,7 @@ func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Ag
 	if !matches(cat.Models, candidate.Model) || !matches(cat.Efforts, candidate.Effort) {
 		return false
 	}
-	for _, req := range required {
+	for _, req := range agentCaps {
 		if !matches(cat.Capabilities, req) {
 			return false
 		}

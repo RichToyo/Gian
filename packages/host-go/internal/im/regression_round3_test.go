@@ -788,6 +788,7 @@ func TestRegressionR3_P1_5_TranslatedBodyIdempotencyConflictAndRetry(t *testing.
 // item in_flight) MUST NOT strand the intent; a fresh Service starting against the same
 // SQLite DB MUST recover and deliver it cleanly with idempotency preserved.
 func TestRegressionR3_P1_6_PreDispatchCrashRecoversClaimedIntent(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	db := openTestSQLite(t)
 	store, _ := im.NewStore(ctx, db.Writer(), db.Reader())

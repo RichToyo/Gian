@@ -439,6 +439,7 @@
         "packages/desktop/test/browser-project.test.ts",
         "packages/desktop/test/browser-state.test.ts",
         "packages/desktop/test/browser-surface.test.ts",
+        "packages/desktop/test/browser-chrome-signals.test.ts",
         "packages/desktop/test/browser-element.test.ts",
         "packages/desktop/test/computer-use-permissions.test.ts",
         "packages/desktop/test/config.test.ts",

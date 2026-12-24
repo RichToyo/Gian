@@ -1,17 +1,8 @@
-import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Hash, Shield } from 'lucide-react';
 import { ConversationStore, type ConversationAdapter } from '../src/conversations/conversation-store.js';
 import { createRuntime, describeHostTab } from '../src/conversations/HostConversations.js';
 import { buildImSidebar, GIAN_SECURITY_ACTOR_ID } from '../src/conversations/im-sidebar-model.js';
-import { createMockCompanyImApi } from '../src/company-im/index.js';
-import {
-  CompanyImProvider,
-  invalidateCompanyIm,
-  invalidateCompanyImDirectory,
-  useImMembers,
-} from '../src/company-im/provider.js';
-import type { ReactNode } from 'react';
 
 function makeAdapter(overrides: Partial<ConversationAdapter> = {}): ConversationAdapter {
   let listener: ((event: unknown) => void) | null = null;
@@ -158,34 +149,5 @@ describe('ConversationStore.ensureHistoryRevision', () => {
     // Subsequent ensureHistoryRevision for the already-loaded revision & entry does not refetch.
     await store.ensureHistoryRevision('conv_peer', 2, 'msg_2');
     expect(calls).toBe(2);
-  });
-});
-
-describe('useImMembers directory-only invalidation', () => {
-  it('does not refetch on chat invalidations, only on directory invalidations', async () => {
-    const mock = createMockCompanyImApi();
-    const membersSpy = vi.spyOn(mock, 'members');
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <CompanyImProvider api={mock}>{children}</CompanyImProvider>
-    );
-
-    renderHook(() => useImMembers(true), { wrapper });
-    await act(async () => { await Promise.resolve(); });
-    expect(membersSpy).toHaveBeenCalledTimes(1);
-
-    // Chat traffic invalidations must not refetch /api/im/members.
-    act(() => {
-      invalidateCompanyIm();
-      invalidateCompanyIm();
-    });
-    await act(async () => { await Promise.resolve(); });
-    expect(membersSpy).toHaveBeenCalledTimes(1);
-
-    // Directory invalidation must refetch /api/im/members.
-    act(() => {
-      invalidateCompanyImDirectory();
-    });
-    await act(async () => { await Promise.resolve(); });
-    expect(membersSpy).toHaveBeenCalledTimes(2);
   });
 });

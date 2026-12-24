@@ -99,6 +99,7 @@ type liveSession struct {
 	executor           string
 	streamID           string
 	activeTurnID       string
+	finishingTurnID    string
 	activeTurnNumber   int
 	activeTurnStarted  int64
 	workspacePath      string
@@ -107,9 +108,17 @@ type liveSession struct {
 	turnConfigOptions  []proxy.ConfigOption
 	turnConfigRevision string
 	slashCommands      []proxy.SlashCommand
-	stopWaitTurnID     string
-	stopWaitCh         chan error
-	hostLease          *HostServiceLease
+	stopWaitTurnID         string
+	stopWaitCh             chan error
+	hostLease              *HostServiceLease
+	activeTurnContextIn    int64
+	activeTurnOutputTokens int64
+	lastContextUsed        int64
+	lastConvInputTokens    int64
+	hasConvInputCursor     bool
+	lastConvOutputTokens   int64
+	hasConvOutputCursor    bool
+	compactedPending       bool
 }
 
 type clientBindingMeta struct {
@@ -823,6 +832,51 @@ func (m *Manager) CatalogConfigOptionsForAgent(ctx context.Context, agentID, exe
 	return cat.ConfigOptions, nil
 }
 
+// ProxyCapabilitiesForAgent returns the advertised capability map of the live
+// proxy handling agentID/executor, or nil when no live proxy metadata is known.
+func (m *Manager) ProxyCapabilitiesForAgent(ctx context.Context, agentID, executor string) map[string]int {
+	if m == nil {
+		return nil
+	}
+	var client *proxy.Client
+	if agentID != "" && m.supervisor != nil {
+		if c, ok := m.supervisor.Get(agentSupervisorKey(agentID)); ok && c != nil && !c.IsClosed() {
+			client = c
+		}
+	}
+	if client == nil && executor != "" {
+		if c, ok := m.lookupProxyClient(ctx, executor); ok && c != nil && !c.IsClosed() {
+			client = c
+		}
+	}
+	if client != nil {
+		if info, ok := client.ServerInfo(); ok && len(info.Capabilities) > 0 {
+			out := make(map[string]int, len(info.Capabilities))
+			for k, v := range info.Capabilities {
+				out[k] = v
+			}
+			return out
+		}
+	}
+	if executor != "" {
+		canon := proxy.CanonicalProviderID(executor)
+		m.liveMu.RLock()
+		defer m.liveMu.RUnlock()
+		for c, meta := range m.clientMeta {
+			if c != nil && !c.IsClosed() && proxy.CanonicalProviderID(meta.executor) == canon {
+				if info, ok := c.ServerInfo(); ok && len(info.Capabilities) > 0 {
+					out := make(map[string]int, len(info.Capabilities))
+					for k, v := range info.Capabilities {
+						out[k] = v
+					}
+					return out
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Manager) revokeHostServices(ctx context.Context, sessionID string) {
 	if issuer := m.getHostServices(); issuer != nil && strings.TrimSpace(sessionID) != "" {
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -840,17 +894,11 @@ func isPASessionType(sessType string) bool {
 	}
 }
 
-// Claude uses --strict-mcp-config and cannot inherit Gian from local settings.
-// Like Codex, it supports HostServices without changing the session lane.
+// Attach Gian's streamable-HTTP MCP service to every non-text-only session on
+// any proxy that advertises integration.mcp.streamableHttp (PA bots, delegated
+// Workers, and normal coding/chat sessions alike).
 func shouldAttachHostServices(sess storage.Session, sessionCfg map[string]any, client *proxy.Client) bool {
-	if !clientSupportsStreamableHTTPMCP(client) || isTextOnlySession(sess, sessionCfg) {
-		return false
-	}
-	switch proxy.CanonicalProviderID(sess.Executor) {
-	case "codex", "claude":
-		return true
-	}
-	return isPASessionType(sess.SessionType)
+	return clientSupportsStreamableHTTPMCP(client) && !isTextOnlySession(sess, sessionCfg)
 }
 
 func (m *Manager) sessionHasPersistedHistory(ctx context.Context, sessionID string) bool {
@@ -4172,9 +4220,12 @@ type SendMessageInput struct {
 	TranslationID    string            `json:"translation_id,omitempty"`
 	TurnConfig       map[string]any    `json:"turn_config,omitempty"`
 	// Internal stable delivery linkage shared between queue_entry_claims and tool_deliveries (P1-04).
-	DeliveryID    string         `json:"-"`
-	QueueID       string         `json:"-"`
-	DisplayOrigin map[string]any `json:"-"`
+	DeliveryID          string         `json:"-"`
+	QueueID             string         `json:"-"`
+	DisplayOrigin       map[string]any `json:"-"`
+	TriggerKind         string         `json:"-"`
+	TriggerMsgID        string         `json:"-"`
+	CompactedBeforeTurn bool           `json:"-"`
 }
 
 func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (DeliveryReceipt, error) {
@@ -4303,6 +4354,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	isBusy := ls.activeTurnID != ""
 	activeTurnID := ls.activeTurnID
 	activeTurnNum := ls.activeTurnNumber
+	turnFinishing := isBusy && ls.finishingTurnID == activeTurnID
 	client := ls.client
 	streamID := ls.streamID
 	hostLease := ls.hostLease
@@ -4320,6 +4372,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		// Reserve immediately so zero concurrent callers can race into startTurn!
 		ls.activeTurnID = turnID
 		ls.activeTurnStarted = nowMs
+		ls.finishingTurnID = ""
 	}
 	m.liveMu.Unlock()
 
@@ -4343,15 +4396,30 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			if !client.HasCapability(proxy.CapTurnSteer) {
 				return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrCapabilityUnsupported, proxy.CapTurnSteer)
 			}
+			// Guard the end-of-turn steer race: if the active turn is already finishing
+			// or terminal, never steer a dead turn — queue as the next turn instead.
+			if turnFinishing || !m.isTurnStillActive(in.SessionID, activeTurnID) {
+				return m.queueMissedSteer(ctx, in, items, activeTurnID, "")
+			}
 			// Only verified owner IM can interrupt across attention policies.
+			var activeStatus string
 			var activeQuiet bool
 			if err := m.db.Reader().QueryRowContext(ctx, `
-				SELECT `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = ?
-			`, activeTurnID, in.SessionID).Scan(&activeQuiet); err != nil {
+				SELECT status, `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = ?
+			`, activeTurnID, in.SessionID).Scan(&activeStatus, &activeQuiet); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return m.queueMissedSteer(ctx, in, items, activeTurnID, "")
+				}
 				return DeliveryReceipt{}, err
+			}
+			if activeStatus != "running" && activeStatus != "waiting_interaction" {
+				return m.queueMissedSteer(ctx, in, items, activeTurnID, "")
 			}
 			if d := dispatchContext(ctx, in.SessionID); activeQuiet != d.QuietCompletion && !d.OwnerIM {
 				return DeliveryReceipt{}, ErrSessionBusy
+			}
+			if !m.isTurnStillActive(in.SessionID, activeTurnID) {
+				return m.queueMissedSteer(ctx, in, items, activeTurnID, "")
 			}
 			steerDeliveryID := in.DeliveryID
 			if steerDeliveryID == "" {
@@ -4368,6 +4436,9 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 				TurnID:    activeTurnID,
 				Input:     m.providerInput(ctx, in, items),
 			}); err != nil {
+				if !isCapabilityNotSupportedErr(err) && (isTurnEndedSteerErr(err) || (isDefinitePreAckError(err) && !m.isTurnStillActive(in.SessionID, activeTurnID))) {
+					return m.queueMissedSteer(ctx, in, items, activeTurnID, steerDeliveryID)
+				}
 				nextState := "ambiguous"
 				if isDefinitePreAckError(err) {
 					nextState = "pre_dispatch_failed"
@@ -4384,7 +4455,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			}
 			m.writeMu.Lock()
 			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
-				UPDATE tool_deliveries SET state = 'steered', updated_at = datetime('now') WHERE id = ?
+				UPDATE tool_deliveries SET state = 'steered', updated_at = datetime('now') WHERE id = ? AND state = 'dispatching'
 			`, steerDeliveryID)
 			m.writeMu.Unlock()
 			steerData := map[string]any{
@@ -4398,6 +4469,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			}
 			ev, _ := m.events.AppendEvent(ctx, in.SessionID, activeTurnID, activeTurnID, "user.steer", steerData)
 			m.emitEventRecord(ev, sess.Executor)
+			m.recordTurnFeedbackBestEffort(ctx, "steer", activeTurnID, in.SessionID)
 			return DeliveryReceipt{
 				DeliveryID: steerDeliveryID,
 				State:      "steered",
@@ -4425,6 +4497,76 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	}
 
 	return m.dispatchReservedTurn(ctx, sess, ls, client, streamID, turnID, items, in)
+}
+
+func isTurnEndedSteerErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *proxy.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.DomainCodeValue() == proxy.DomainTurnNotFound {
+		return true
+	}
+	return false
+}
+
+var errSteerMissedTurn = errors.New("steer missed finishing turn")
+
+func (m *Manager) isTurnStillActive(sessionID, turnID string) bool {
+	m.liveMu.RLock()
+	ls := m.live[sessionID]
+	ok := ls != nil && ls.activeTurnID == turnID && ls.finishingTurnID != turnID
+	m.liveMu.RUnlock()
+	return ok
+}
+
+// queueMissedSteer deterministically converts a steer that missed a finishing turn
+// into a queued next turn (or preserves an already-queued SendQueueNow head) so
+// the message is never dropped or stranded. Caller must hold lockSessionOp.
+func (m *Manager) queueMissedSteer(
+	ctx context.Context,
+	in SendMessageInput,
+	items []proxy.InputItem,
+	missedTurnID string,
+	priorDeliveryID string,
+) (DeliveryReceipt, error) {
+	if strings.TrimSpace(in.QueueID) != "" {
+		if priorDeliveryID != "" {
+			m.writeMu.Lock()
+			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+				UPDATE tool_deliveries SET state = 'pre_dispatch_failed', updated_at = datetime('now')
+				WHERE id = ? AND session_id = ? AND turn_id = ?
+			`, priorDeliveryID, in.SessionID, missedTurnID)
+			m.writeMu.Unlock()
+		}
+		return DeliveryReceipt{}, errSteerMissedTurn
+	}
+	deliveryID := strings.TrimSpace(priorDeliveryID)
+	if deliveryID != "" {
+		m.writeMu.Lock()
+		_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+			DELETE FROM tool_deliveries WHERE id = ? AND session_id = ? AND turn_id = ?
+		`, deliveryID, in.SessionID, missedTurnID)
+		m.writeMu.Unlock()
+	} else {
+		deliveryID = strings.TrimSpace(in.DeliveryID)
+		if deliveryID == "" {
+			deliveryID = uuid.NewString()
+		}
+	}
+	entry, _, _, err := m.addQueueLocked(ctx, in.SessionID, in.Text, items, in.ContextItems, in.ComposerDocument, in.TranslationID, deliveryID)
+	if err != nil {
+		return DeliveryReceipt{}, err
+	}
+	if !m.hasActiveTurn(in.SessionID) {
+		m.drainNextQueuedTurn(in.SessionID)
+	}
+	return DeliveryReceipt{
+		DeliveryID: deliveryID,
+		State:      "queued",
+		SessionID:  in.SessionID,
+		QueueID:    entry.ID,
+	}, nil
 }
 
 func isCapabilityNotSupportedErr(err error) bool {
@@ -4686,6 +4828,26 @@ func (m *Manager) dispatchReservedTurn(
 	}
 
 	var turnNumber int
+	triggerKind := resolveTurnTriggerKind(in.TriggerKind, d.TriggerKind, d.InternalEventKind, in.DisplayOrigin, d.DisplayOrigin)
+	triggerMsgID := strings.TrimSpace(in.TriggerMsgID)
+	if triggerMsgID == "" {
+		triggerMsgID = strings.TrimSpace(d.TriggerMsgID)
+	}
+	compactedBefore := in.CompactedBeforeTurn || d.CompactedBeforeTurn
+	m.liveMu.Lock()
+	if ls != nil {
+		if ls.compactedPending {
+			compactedBefore = true
+			ls.compactedPending = false
+		}
+		ls.activeTurnContextIn = 0
+		ls.activeTurnOutputTokens = 0
+	}
+	m.liveMu.Unlock()
+	compactedInt := 0
+	if compactedBefore {
+		compactedInt = 1
+	}
 	m.writeMu.Lock()
 	err := func() error {
 		if cfgErr != nil {
@@ -4700,9 +4862,13 @@ func (m *Manager) dispatchReservedTurn(
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO turns (id, session_id, turn_number, source_turn_id, status, input_json, config_json)
-			VALUES (?, ?, ?, ?, 'running', ?, ?)
-		`, turnID, sess.ID, turnNumber, turnID, string(inputBytes), string(cfgBytes)); err != nil {
+			INSERT INTO turns (
+				id, session_id, turn_number, source_turn_id, status, input_json, config_json,
+				trigger_kind, trigger_msg_id, compacted_before_turn
+			)
+			VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
+		`, turnID, sess.ID, turnNumber, turnID, string(inputBytes), string(cfgBytes),
+			nullStr(triggerKind), nullStr(triggerMsgID), compactedInt); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -4766,11 +4932,18 @@ func (m *Manager) dispatchReservedTurn(
 		onTurnReserved(ctx, sess.ID, turnID, inQueueID, deliveryID)
 	}
 
+	provInput, memInjectedBytes := m.providerInputWithMetrics(ctx, in, items)
+	if memInjectedBytes > 0 && m.db != nil {
+		if mErr := m.db.UpdateTurnMemoryInjectedBytes(context.WithoutCancel(ctx), turnID, memInjectedBytes); mErr != nil {
+			slog.Debug("session: failed to record turn memory_injected_bytes", "turn_id", turnID, "error", mErr)
+		}
+	}
+
 	if _, err := client.TurnStart(ctx, proxy.TurnStartParams{
 		SessionID: sess.ID,
 		StreamID:  streamID,
 		TurnID:    turnID,
-		Input:     m.providerInput(ctx, in, items),
+		Input:     provInput,
 		Config:    proxy.ConfigMap(turnCfg),
 	}); err != nil {
 		m.finishTurnTransaction(ctx, sess.ID, turnID, "failed", "other", proxy.RedactDiagnosticText(err.Error()))
@@ -4845,6 +5018,7 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string, expectedRev
 	if activeTurnID == "" {
 		return true, nil
 	}
+	m.recordTurnFeedbackBestEffort(ctx, "stop", activeTurnID, sessionID)
 
 	clearStopWaiter := func() {
 		m.liveMu.Lock()
@@ -5005,7 +5179,15 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 		// Persist the delivery policy before the queue becomes visible to a fast drain.
 		if deliveryID != "" {
 			d := dispatchContext(ctx, sessionID)
-			raw, err := json.Marshal(queueSnapshot{Quiet: d.QuietCompletion, Owner: d.OwnerIM, Kind: d.InternalEventKind, Origin: d.Origin, Display: d.DisplayOrigin})
+			raw, err := json.Marshal(queueSnapshot{
+				Quiet:        d.QuietCompletion,
+				Owner:        d.OwnerIM,
+				Kind:         d.InternalEventKind,
+				TriggerKind:  d.TriggerKind,
+				TriggerMsgID: d.TriggerMsgID,
+				Origin:       d.Origin,
+				Display:      d.DisplayOrigin,
+			})
 			if err != nil {
 				_ = tx.Rollback()
 				return err
@@ -5336,7 +5518,16 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		m.writeMu.Unlock()
 	}
 
-	ctx = WithPADispatch(ctx, PADispatch{SessionID: sessionID, QuietCompletion: snapshot.Quiet, OwnerIM: snapshot.Owner, Origin: snapshot.Origin, InternalEventKind: snapshot.Kind, DisplayOrigin: snapshot.Display})
+	ctx = WithPADispatch(ctx, PADispatch{
+		SessionID:         sessionID,
+		QuietCompletion:   snapshot.Quiet,
+		OwnerIM:           snapshot.Owner,
+		Origin:            snapshot.Origin,
+		InternalEventKind: snapshot.Kind,
+		TriggerKind:       snapshot.TriggerKind,
+		TriggerMsgID:      snapshot.TriggerMsgID,
+		DisplayOrigin:     snapshot.Display,
+	})
 	receipt, err := m.SendMessage(ctx, SendMessageInput{
 		SessionID:        sessionID,
 		Text:             head.Text,
@@ -5347,8 +5538,17 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		Busy:             busyPolicy,
 		DeliveryID:       deliveryID,
 		QueueID:          head.ID,
+		TriggerKind:      snapshot.TriggerKind,
+		TriggerMsgID:     snapshot.TriggerMsgID,
 	})
 	if err != nil {
+		if errors.Is(err, errSteerMissedTurn) {
+			releaseClaim()
+			if !m.hasActiveTurn(sessionID) {
+				m.drainNextQueuedTurn(sessionID)
+			}
+			return "queued", entries, claimedRev, nil
+		}
 		// P1-04 (Round 5): Release claim ONLY on definite pre-ACK rejection; retain claim on
 		// ambiguous transport/timeout errors so an already-accepted turn cannot be duplicated!
 		if errors.Is(err, errPAOriginReservation) || isDefinitePreAckError(err) {
@@ -6377,6 +6577,9 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 		return
 
 	case proxy.HistoryChangedData:
+		if isCompactionHistoryReason(d.Reason) {
+			m.recordCompactionSignal(ctx, sessID, activeTurnID)
+		}
 		m.emit("session:history-rebuilt", sessID, map[string]any{
 			"type":       "session:history-rebuilt",
 			"session_id": sessID,
@@ -6390,6 +6593,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 
 	case proxy.UsageUpdatedData:
 		m.recordProxyUsage(ctx, sess, n, d, usageSourceKey, activeTurnStarted)
+		m.recordTurnUsageTelemetry(ctx, sessID, activeTurnID, n.TurnID, d)
 	}
 
 	// P1-14 + P1-20: Project with workspace CWD BEFORE handleInteractionResolved deletes kindReg metadata!
@@ -6999,6 +7203,16 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 	var quietCompletion, sessionUpdated bool
 	var turnNumber int
 
+	// Mark the turn as finishing before committing so concurrent busy=steer sends
+	// immediately queue as the next turn instead of steering a dying turn.
+	var markedFinishing bool
+	m.liveMu.Lock()
+	if ls := m.live[sessionID]; ls != nil && ls.activeTurnID == turnID && ls.finishingTurnID == "" {
+		ls.finishingTurnID = turnID
+		markedFinishing = true
+	}
+	m.liveMu.Unlock()
+
 	m.writeMu.Lock()
 	txErr := func() error {
 		tx, err := m.db.Writer().BeginTx(txCtx, nil)
@@ -7112,6 +7326,13 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 	m.writeMu.Unlock()
 
 	if txErr != nil || !committed {
+		if markedFinishing {
+			m.liveMu.Lock()
+			if ls := m.live[sessionID]; ls != nil && ls.finishingTurnID == turnID {
+				ls.finishingTurnID = ""
+			}
+			m.liveMu.Unlock()
+		}
 		// P0-03 + P1-04: Commit failed — do NOT clear live activeTurnID, schedule full reconciliation, and propagate error!
 		if scheduleOnFail {
 			m.scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReason, errMsg)
@@ -7122,6 +7343,13 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		return fmt.Errorf("session: terminal turn transaction did not commit")
 	}
 	if !transitioned {
+		if markedFinishing {
+			m.liveMu.Lock()
+			if ls := m.live[sessionID]; ls != nil && ls.finishingTurnID == turnID {
+				ls.finishingTurnID = ""
+			}
+			m.liveMu.Unlock()
+		}
 		return nil
 	}
 
@@ -7135,6 +7363,9 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 	if ls := m.live[sessionID]; ls != nil && ls.activeTurnID == turnID {
 		ls.activeTurnID = ""
 		ls.activeTurnNumber = 0
+		if ls.finishingTurnID == turnID {
+			ls.finishingTurnID = ""
+		}
 	}
 	m.liveMu.Unlock()
 

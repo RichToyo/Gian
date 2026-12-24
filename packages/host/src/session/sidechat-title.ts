@@ -36,7 +36,7 @@ function meaningfulAgentLine(content: string): string | null {
     if (text) lines.push({ text, heading: /^\s{0,3}#{1,6}\s+/.test(raw) });
   }
   const candidate = lines.find(line => line.heading)?.text ?? lines[0]?.text;
-  const genericKey = candidate?.toLocaleLowerCase().replace(/[.!?。！？]+$/u, '').trim();
+  const genericKey = candidate?.toLocaleLowerCase().replace(/[.!?\u3002\uff01\uff1f]+$/u, '').trim();
   if (!candidate || (genericKey && GENERIC_AGENT_TITLES.has(genericKey))) return null;
   return candidate;
 }

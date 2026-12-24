@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { buildDshRuntimeCandidate } from './build-managed-runtime-candidates.mjs';
+import { buildDshRuntimeCandidate, buildUpstream, upstreamRuntimeCandidates } from './build-managed-runtime-candidates.mjs';
 import { antigravityRuntimeSource, buildAntigravityRuntimeCandidate } from './build-antigravity-runtime.mjs';
 
 async function acceptBuiltCandidate(directory, coordinate, prepareAssets, produce) {
@@ -27,9 +27,21 @@ export async function prepareDevSourceRuntimeAssets({
   root, coordinates, directory, prepareAssets,
   build = buildDshRuntimeCandidate,
   buildAntigravity = buildAntigravityRuntimeCandidate,
+  buildArchive = buildUpstream,
   archivePath,
 }) {
-  for (const coordinate of coordinates.filter(item => item.build)) {
+  for (const coordinate of coordinates) {
+    // Prepare the same strict USTAR bytes before the Proxy release exists.
+    const upstream = upstreamRuntimeCandidates[coordinate.pluginId];
+    if (upstream?.format === 'tar.gz') {
+      if (coordinate.version !== upstream.version || coordinate.asset.sha256 === upstream.sha256) {
+        throw new Error('Dev Runtime must pin the repacked upstream archive.');
+      }
+      await acceptBuiltCandidate(directory, coordinate, prepareAssets,
+        (output, work) => buildArchive(coordinate.pluginId, output, work));
+      continue;
+    }
+    if (!coordinate.build) continue;
     const source = coordinate.build;
     if (source.kind === 'dsh-lock') {
       const sourceDir = join(root, 'runtimes/deepseek-harness');

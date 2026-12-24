@@ -164,7 +164,6 @@ export type OperationName =
   | 'agent.probeLaunch'
   | 'auth.login'
   | 'auth.logout'
-  | 'auth.githubLogin'
   // Terminal
   | 'term.spawn'
   | 'term.close'
@@ -345,7 +344,6 @@ export const OPERATION_POLICIES = {
   'agent.probeLaunch': 'pending',
   'auth.login': 'pending',
   'auth.logout': 'pending',
-  'auth.githubLogin': 'pending',
   'term.spawn': 'pending',
   'term.close': 'pending',
   // Schedule mutations are REST-backed with a stable Idempotency-Key minted

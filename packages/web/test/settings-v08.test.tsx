@@ -56,7 +56,7 @@ const NAV_ORDER = [
   'Settings',
   'Profile & Account',
   'App', 'General', 'Appearance', 'Notifications', 'Shortcuts',
-  'Conversations', 'Chat', 'Translation', 'Company IM',
+  'Conversations', 'Chat', 'Translation',
   'Agents', 'Agents', 'Automations', 'Connectors',
   'Workbench', 'Files & Git', 'Browser', 'Terminal', 'Open With',
   'Data', 'Archive', 'Updates & About',
@@ -159,7 +159,7 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
     }
   });
 
-  it('shows Automations, Connectors and registered pages without exposing Slack Bridge', async () => {
+  it('shows Automations and Connectors without exposing Slack Bridge or Company IM', async () => {
     const user = userEvent.setup();
     render(inApp(<Settings />));
     await user.click(screen.getByTestId('settings8-nav-automations'));
@@ -171,9 +171,8 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
     expect(screen.getByTestId('connectors-page')).toHaveTextContent('MCP servers');
     expect(screen.queryByTestId('settings8-nav-slack-bridge')).toBeNull();
     expect(screen.getByTestId('connectors-page')).not.toHaveTextContent('Slack Bridge');
-    registerSettingsPage('company-im', () => <div data-testid="lane1-company-im">enroll</div>);
-    await user.click(screen.getByTestId('settings8-nav-company-im'));
-    expect(screen.getByTestId('lane1-company-im')).toBeInTheDocument();
+    // v0.8.4 WS-A: Company IM is no longer a Settings item.
+    expect(screen.queryByTestId('settings8-nav-company-im')).toBeNull();
   });
 
   it('Profile: display name and the compact Upload | Letter picker with 8 colours', async () => {

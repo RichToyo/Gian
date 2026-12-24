@@ -151,6 +151,9 @@ func (e *Engine) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if req.Look != nil {
+		req.Look.Source = ""
+	}
 	bot, err := e.CreateBot(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
@@ -183,6 +186,10 @@ func (e *Engine) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	if rawWS, present := rawMap["workspaceId"]; present && strings.TrimSpace(string(rawWS)) == "null" {
 		empty := ""
 		req.WorkspaceID = &empty
+	}
+	if req.Look != nil {
+		// Owner edits over HTTP always clear any Slack-filled provenance marker.
+		req.Look.Source = ""
 	}
 	bot, err := e.UpdateBot(r.Context(), r.PathValue("id"), req)
 	if err != nil {

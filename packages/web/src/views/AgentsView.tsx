@@ -639,7 +639,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
         onAddAgent={() => openAddAgent()}
         onGettingStarted={showGettingStarted}
         onSync={() => { void sync(); }}
-        onGitHubSignIn={chrome?.openAccount && !chrome.githubSignedIn ? chrome.openAccount : null}
         headerActions={headerActions}
       />
       {addOpen !== null && (

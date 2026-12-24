@@ -1,0 +1,66 @@
+/* ============================================================
+   Window gradient (v0.8.4 theme engine). Loaded after frame.css and
+   backdrop-skins.css. theme.ts sets data-window-gradient on body: `on`
+   paints the layered backdrop (--wg-image over --wg-base, generated per
+   skin in backdrop-skins.css or set inline for the custom theme), `off`
+   paints the solid frame.
+
+   With the gradient on:
+   - the top bar is transparent over the backdrop and reads its own text
+     tokens (--wg-top-fg / --wg-top-muted, corrected against every colour
+     of the backdrop), not the sidebar's;
+   - the sidebar is a frosted pane (--wg-side: a light or dark frost, or
+     the deep tint of the "darker sidebar") inset into the window like the
+     content islands; its --sb-* tokens are corrected over that pane;
+   - content panes stay opaque (the translucency rule: text on content
+     never sits on a moving background).
+   ============================================================ */
+
+body[data-skin][data-window-gradient="on"] {
+  --bg-frame: var(--wg-base);
+  background-color: var(--wg-base);
+  background-image: var(--wg-image);
+}
+
+/* Off: the solid frame. A gradient skin's own frame gradient is dropped
+   too, so "off" always means one flat colour. */
+body[data-skin][data-window-gradient="off"],
+[data-skin-scope][data-window-gradient="off"] {
+  --sidebar-bg-image: none;
+}
+
+/* The top bar over the backdrop. Same remap as frame.css, from the
+   top-bar tokens; menus inside it still reset to content tokens there. */
+body[data-skin][data-window-gradient="on"] .ide-topbar {
+  --text: var(--wg-top-fg);
+  --text-2: var(--wg-top-muted);
+  --text-3: var(--wg-top-muted);
+  --row-hover: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  --surface-2: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  --surface-3: color-mix(in srgb, var(--wg-top-fg) 13%, transparent);
+  --surface-inset: color-mix(in srgb, var(--wg-top-fg) 7%, transparent);
+  --hairline: color-mix(in srgb, var(--wg-top-fg) 12%, transparent);
+  --hairline-2: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  color: var(--text);
+}
+
+/* The frosted sidebar pane: drawn under the sidebar's content (the
+   sidebar is its own stacking context), inset by the island gap so it
+   floats on the backdrop like the content islands. */
+body[data-skin][data-window-gradient="on"] .ide-sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 var(--ide-gap, 6px) var(--ide-gap, 6px);
+  z-index: -1;
+  border-radius: 10px;
+  background: var(--wg-side);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--sb-fg) 9%, transparent),
+    0 1px 2px color-mix(in srgb, black 8%, transparent);
+  pointer-events: none;
+}
+body[data-skin][data-window-gradient="on"][data-theme="dark"] .ide-sidebar::before {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--sb-fg) 10%, transparent),
+    0 1px 3px color-mix(in srgb, black 30%, transparent);
+}

@@ -18,7 +18,7 @@ beforeEach(() => localStorage.clear());
 describe('worktree display name', () => {
   it('uses the checkout directory instead of its branch or session label', () => {
     expect(worktreeDisplayName({
-      path: '/Users/rich/Coding/worktrees/gian-dev-0.4.1-bug-fix/',
+      path: '/repo/worktrees/gian-dev-0.4.1-bug-fix/',
       label: 'CLI Proxy plugins',
     })).toBe('gian-dev-0.4.1-bug-fix');
   });

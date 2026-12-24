@@ -1,6 +1,5 @@
 import { useT } from '../../i18n/index.js';
 import { desktopBridge } from '../../desktop-bridge.js';
-import { GitHubConnect, GitHubMark } from '../../components/GitHubConnect.js';
 import { showGettingStarted } from '../../getting-started/state.js';
 import { AUTH_ENTITY_KEY } from '../../operations/auth.js';
 import { useOperationPending } from '../../operations/use-operations.js';
@@ -73,19 +72,16 @@ export function ownerWhere(t: ReturnType<typeof useT>, identity: AppIdentity | n
 }
 
 /**
- * The Account card: where this Gian runs, the optional GitHub connection
- * (production desktops), Sign out (a browser session) and the getting
- * started guide (desktop). Same operations as the 0.7.7 Account page:
- * `auth.githubLogin` through GitHubConnect, `auth.logout` through the App's
- * sign-out, busy state from the run.
+ * The Account card: where this Gian runs, Sign out (a browser session) and
+ * the getting started guide (desktop). `auth.logout` runs through the App's
+ * sign-out, busy state from the run. v0.8.4 removed the optional GitHub
+ * sign-in row; on the desktop the card says Agents keep their own sign-in.
  */
 function AccountCard() {
   const t = useT();
   const { identity = null, onSignOut } = useSettingsHost();
   const signingOut = useOperationPending(AUTH_ENTITY_KEY, 'auth.logout');
-  const githubUser = identity?.provider === 'github' ? identity.user : null;
   const desktop = desktopBridge();
-  const githubAvailable = Boolean(desktop?.githubAuth);
 
   return (
     <Card id="settings-section-account" data-settings-section="account" data-testid="settings8-account">
@@ -98,32 +94,7 @@ function AccountCard() {
           </span>
         )}
       />
-      {(githubAvailable || githubUser) && (
-        <Row
-          leading={githubUser
-            ? <img className="set-account-avatar" src={githubUser.avatarUrl} alt="" referrerPolicy="no-referrer" />
-            : <span className="set-account-mark"><GitHubMark /></span>}
-          label={githubUser ? (githubUser.name || githubUser.login) : t('settings8.account.github')}
-          help={githubUser ? (
-            <>
-              <a href={githubUser.profileUrl} target="_blank" rel="noreferrer">@{githubUser.login}</a>
-              {' · '}{t('settings.account.local')}
-            </>
-          ) : t('settings.account.githubOptional')}
-          control={githubUser ? (
-            <Button
-              variant="danger-soft"
-              size="sm"
-              data-testid="settings8-github-disconnect"
-              disabled={signingOut || !onSignOut}
-              onClick={() => onSignOut?.()}
-            >
-              {signingOut ? t('settings.account.disconnecting') : t('settings.account.disconnectGitHub')}
-            </Button>
-          ) : <GitHubConnect compact />}
-        />
-      )}
-      {desktop && !githubAvailable && !githubUser && (
+      {desktop && (
         <Row label={t('settings8.account.agentSignIn')} help={t('settings.account.localHelp')} />
       )}
       {!desktop && (

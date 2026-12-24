@@ -267,6 +267,18 @@ export function TabStrip({
   const tabsRef = useRef<HTMLDivElement>(null);
   const { drag, ghost, suppressClick, start } = useTabDrag();
   useStripMeasure(stripRef, tabsRef, tabs.map(tab => `${tab.id}:${tab.face.title}`).join('\n'));
+  // A strip that scrolls its overflow (the Browser strip) keeps the active
+  // tab in view; strips that never overflow are left untouched.
+  useLayoutEffect(() => {
+    const container = tabsRef.current;
+    if (!container || !activeId || container.scrollWidth <= container.clientWidth) return;
+    const active = [...container.children].find(child => (child as HTMLElement).dataset.tabId === activeId) as HTMLElement | undefined;
+    if (!active) return;
+    const left = active.offsetLeft; // `.tabs` is the offset parent (position: relative)
+    const right = left + active.offsetWidth;
+    if (left < container.scrollLeft) container.scrollLeft = left;
+    else if (right > container.scrollLeft + container.clientWidth) container.scrollLeft = right - container.clientWidth;
+  }, [activeId, tabs.map(tab => `${tab.id}:${tab.face.title}:${tab.extraClass ?? ''}`).join('\n')]);
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     const strip = stripRef.current;

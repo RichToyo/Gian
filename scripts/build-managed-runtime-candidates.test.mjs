@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { proxyReleaseMetadata } from './proxy-release-metadata.mjs';
 import {
   ZCODE_RUNTIME_ASSET_NAME,
   upstreamRuntimeCandidates,
@@ -35,7 +36,7 @@ test('managed Runtime candidates pin exact official Claude, Codex, Kimi, and Gro
   assert.match(upstreamRuntimeCandidates.kimi.url, /^https:\/\/github\.com\/MoonshotAI\/kimi-code\/releases\/download\//);
 });
 
-test('Dev and release coordinates pin the same Manifest version and official asset for each upstream CLI', () => {
+test('Dev pins raw upstream bytes or the published strict USTAR product, never the source tarball', () => {
   const root = new URL('../', import.meta.url);
   const sourceCoordinates = new URL('packages/host/src/runtime/dev-runtime-coordinates.json', root);
   const coordinates = JSON.parse(readFileSync(existsSync(sourceCoordinates) ? sourceCoordinates
@@ -52,7 +53,16 @@ test('Dev and release coordinates pin the same Manifest version and official ass
     assert.equal(coordinate.format, candidate.format, id);
     assert.equal(coordinate.entryRelativePath, candidate.entryRelativePath, id);
     const { url, sha256, size } = candidate;
-    assert.deepEqual(coordinate.asset, { url, sha256, size }, id);
+    if (candidate.format === 'raw') {
+      assert.deepEqual(coordinate.asset, { url, sha256, size }, id);
+    } else {
+      assert.equal(candidate.publish, true);
+      assert.equal(coordinate.asset.url,
+        `https://github.com/RichToyo/Gian-Proxies/releases/download/${proxyReleaseMetadata(id).tag}/${id}-${candidate.version}-darwin-arm64.tar.gz`);
+      assert.match(coordinate.asset.sha256, /^[a-f0-9]{64}$/);
+      assert.notEqual(coordinate.asset.sha256, sha256);
+      assert.ok(coordinate.asset.size > 0);
+    }
   }
 });
 

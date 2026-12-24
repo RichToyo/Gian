@@ -3,7 +3,6 @@ import { ChevronRight, Monitor, Moon, Pencil, Settings, Sun } from 'lucide-react
 import type { AppearanceMode, SystemConfig } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
 import { readAppearance, resolveSkin, useSystemDark, type AppearanceConfig } from '../../theme.js';
-import { CompanyImIdentityLine } from '../../company-im/settings/CompanyImLines.js';
 import { AvatarFace } from '../../settings/AvatarPicker.js';
 import { useOwnerName } from '../../settings/pages/ProfilePage.js';
 import { useV08Prefs } from '../../settings/prefs-adapter.js';
@@ -24,18 +23,15 @@ const POPOVER_MODES = [
 /**
  * The top bar's Avatar and its Quick Popover (Rev 2 B5, mock 1 `--avatar`):
  * who you are with **Edit** (opens Settings › Profile), where this Gian runs
- * (Q6: "Local · this Mac"), the Company IM identity line while enrolled
- * (Rev 6 R6-D5, opens Settings › Company IM), **Appearance** and
+ * (Q6: "Local · this Mac"), **Appearance** and
  * **Settings… ⌘,**. Appearance uses the page's vocabulary (v0.8.2 WS-6a):
  * the mode (Light, Dark, System) and one row with the skin on screen, which
  * opens Settings › Appearance; skins are picked there, not here.
  */
-export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompanyIm, onOpenAppearance, appearance }: {
+export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenAppearance, appearance }: {
   onOpenSettings: () => void;
   /** Opens Settings › Profile (the Edit button). */
   onOpenProfile?: () => void;
-  /** Opens Settings › Company IM (the identity line, R6-D5). */
-  onOpenCompanyIm?: () => void;
   /** Opens Settings › Appearance (the skin row); Settings otherwise. */
   onOpenAppearance?: () => void;
   appearance?: AvatarAppearance;
@@ -110,7 +106,6 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompan
               <span>{t('shell.avatar.edit')}</span>
             </button>
           </div>
-          <CompanyImIdentityLine onOpen={onOpenCompanyIm && (() => { setOpen(false); onOpenCompanyIm(); })} />
           {appearance && (
             <div className="ap-sec" data-testid="avatar-appearance">
               <h3 className="ap-cap">{t('shell.avatar.appearance')}</h3>

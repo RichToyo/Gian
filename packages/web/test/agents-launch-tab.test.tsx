@@ -68,7 +68,8 @@ type EnvWrite = { key: string; secret: boolean; value?: string; unset?: boolean 
 interface Host {
   agents: UserAgentStatus[];
   agentLaunch: boolean;
-  catalog: ProviderLaunchCatalog;
+  /** null plays a Host that reports no launch catalog (an older Host). */
+  catalog: ProviderLaunchCatalog | null;
   impact: number;
   /** A 400 the next PUT answers with. */
   refuse?: { errors: unknown[] };
@@ -409,11 +410,43 @@ describe('Agent launch editor (v0.8.2 WS-4c)', () => {
     expect(host.requests.some(request => request.includes('/launch'))).toBe(false);
   });
 
-  it('keeps the read-only summary for providers outside Claude Code and Codex (Q11)', async () => {
+  it('keeps the read-only summary when the Host’s catalog says supported: false, even for a fallback provider (Q11)', async () => {
     render({
       agents: [agent({ id: 'ag-agy', name: 'Antigravity', pluginId: 'antigravity', proxy: 'antigravity', proxyName: 'Antigravity', launch: undefined })],
       catalog: { ...CATALOG, pluginId: 'antigravity', displayName: 'antigravity', supported: false, lockedArgs: [], suggestedArgs: [] },
     });
+    expect(await screen.findByTestId('agent-launch-summary')).toBeTruthy();
+    expect(screen.queryByTestId('agent-launch-tab')).toBeNull();
+  });
+
+  // v0.8.4: Antigravity joined the fallback list (Host #94). The list only
+  // speaks when the Host reports nothing; an explicit supported: false wins.
+  it('opens the editor for Antigravity when the Host reports no launch support at all (v0.8.4 fallback)', async () => {
+    render({
+      agents: [agent({ id: 'ag-agy', name: 'Antigravity', pluginId: 'io.gian.antigravity', proxy: null, proxyName: 'Antigravity', launch: undefined })],
+      catalog: null,
+    });
+    await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-agy/launch'));
+    expect(await screen.findByTestId('agent-launch-tab')).toBeTruthy();
+    expect(screen.queryByTestId('agent-launch-summary')).toBeNull();
+  });
+
+  it('keeps the summary for Antigravity when the Agent’s own launch says supported: false and no catalog came (v0.8.4)', async () => {
+    render({
+      agents: [agent({ id: 'ag-agy', name: 'Antigravity', pluginId: 'io.gian.antigravity', proxy: null, proxyName: 'Antigravity', launch: { ...SAVED_LAUNCH, supported: false } })],
+      catalog: null,
+    });
+    await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-agy/launch'));
+    expect(await screen.findByTestId('agent-launch-summary')).toBeTruthy();
+    expect(screen.queryByTestId('agent-launch-tab')).toBeNull();
+  });
+
+  it('keeps the summary for a provider outside the fallback list when the Host reports nothing', async () => {
+    render({
+      agents: [agent({ id: 'ag-kimi', name: 'Kimi', pluginId: 'kimi', proxy: 'kimi', proxyName: 'Kimi', launch: undefined })],
+      catalog: null,
+    });
+    await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-kimi/launch'));
     expect(await screen.findByTestId('agent-launch-summary')).toBeTruthy();
     expect(screen.queryByTestId('agent-launch-tab')).toBeNull();
   });

@@ -22,15 +22,15 @@ export type NavKey =
   | 'notifications'
   | 'updates'
   | 'account'
-  | 'companyIm'
   | 'slackBridge';
 
 /**
  * Old Settings deep links (v0.8.2 WS-3a, ia-removal-map.md §2.3). Every key
  * that ever named a Settings place resolves here: the 0.7.7 `NavKey`s
  * (search results, notifications, desktop menu targets, the Open with
- * button), `remote` (removed in 0.8.2, Q3) and the 0.8.1 section keys. New
- * item keys resolve to themselves. Unknown keys open General.
+ * button), `remote` (removed in 0.8.2, Q3), the 0.8.1 section keys, and the
+ * Company IM and GitHub account keys v0.8.4 retired. New item keys resolve
+ * to themselves. Unknown keys open General.
  *
  * This module has no React or page imports, so search, desktop navigation
  * and tests can use it cheaply.
@@ -45,8 +45,11 @@ export interface SettingsLinkAlias {
   notice?: 'remote-removed';
 }
 
+/** Keys that no longer name a Settings page (each resolves to a live one). */
+type RetiredSettingsKey = 'remote' | 'custom' | 'companyIm' | 'company-im' | 'github' | 'githubAccount';
+
 /** Every 0.7.7 `NavKey` and every retired key, with its new home. */
-export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | 'remote' | 'custom', SettingsLinkAlias>> = {
+export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey, SettingsLinkAlias>> = {
   appearance: { section: 'appearance', anchor: 'settings-section-appearance' },
   keymap: { section: 'shortcuts', anchor: 'settings-section-keymap' },
   executors: { section: 'agents' },
@@ -63,11 +66,16 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | 'remote' | 'custom'
   notifications: { section: 'notifications', anchor: 'settings-section-notifications' },
   updates: { section: 'updates', anchor: 'settings-section-updates' },
   account: { section: 'profile', anchor: 'settings-section-account' },
-  companyIm: { section: 'company-im' },
   // v0.8.3 WS-4: Slack Bridge search entries (gated on features.slackBridge).
   slackBridge: { section: 'slack-bridge' },
   remote: { section: 'general', anchor: false, notice: 'remote-removed' },
   custom: { section: 'connectors' },
+  // v0.8.4: Company IM and Sign in with GitHub were removed. Saved links,
+  // search results and menu targets to them open a page that still exists.
+  companyIm: { section: 'general', anchor: false },
+  'company-im': { section: 'general', anchor: false },
+  github: { section: 'profile', anchor: 'settings-section-account' },
+  githubAccount: { section: 'profile', anchor: 'settings-section-account' },
 };
 
 /** The new item keys (compile-time exhaustive against `SettingsItemKey`). */
@@ -79,7 +87,6 @@ const ITEM_KEYS: Readonly<Record<SettingsItemKey, true>> = {
   shortcuts: true,
   chat: true,
   translation: true,
-  'company-im': true,
   'slack-bridge': true,
   agents: true,
   automations: true,

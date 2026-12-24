@@ -35,92 +35,37 @@ function memoryStore(): GitHubCredentialStore & { saved: { token: string; user: 
   };
 }
 
-test('device flow requests no OAuth scopes and returns only public profile data', async () => {
+// v0.8.4 removed "Sign in with GitHub" (#96): the service no longer starts
+// the device flow or signs out, but a token an earlier build saved is kept
+// and still read for release metadata and downloads.
+test('keeps a stored GitHub token: no sign-in or sign-out methods, never saves or clears it', async () => {
+  const token = 'stored-github-token-sentinel';
   const store = memoryStore();
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
-  let tokenPolls = 0;
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    calls.push({ url, init });
-    if (url.endsWith('/login/device/code')) {
-      return Response.json({
-        device_code: 'device-secret',
-        user_code: 'ABCD-EFGH',
-        verification_uri: 'https://github.com/login/device',
-        expires_in: 900,
-        interval: 5,
-      });
-    }
-    if (url.endsWith('/login/oauth/access_token')) {
-      tokenPolls += 1;
-      return tokenPolls === 1
-        ? Response.json({ error: 'authorization_pending' })
-        : Response.json({ access_token: 'access-secret', token_type: 'bearer', scope: '' });
-    }
-    if (url.endsWith('/user')) {
-      return Response.json({
-        id: user.id,
-        login: user.login,
-        name: user.name,
-        avatar_url: user.avatarUrl,
-        html_url: user.profileUrl,
-      });
-    }
-    return Response.json({ error: 'not found' }, { status: 404 });
-  }) as typeof fetch;
+  store.saved = { token, user };
+  const writes: string[] = [];
+  const save = store.save.bind(store);
+  const clear = store.clear.bind(store);
+  store.save = async credential => { writes.push('save'); await save(credential); };
+  store.clear = async () => { writes.push('clear'); await clear(); };
+  const calls: Array<{ url: string; authorization: string | null }> = [];
   const service = new GitHubAuthService({
     clientId: 'Ov23liExampleClient',
     store,
-    fetch: fetchImpl,
-    now: () => 1_000,
-    sleep: async () => {},
+    fetch: (async (input, init) => {
+      calls.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+      return Response.json([]);
+    }) as typeof fetch,
   });
 
-  const started = await service.start();
-  assert.deepEqual(started, {
-    ok: true,
-    authorization: {
-      userCode: 'ABCD-EFGH',
-      verificationUri: 'https://github.com/login/device',
-      expiresAt: new Date(901_000).toISOString(),
-    },
-  });
-  const deviceBody = new URLSearchParams(String(calls[0]?.init?.body));
-  assert.deepEqual([...deviceBody.keys()], ['client_id']);
-  assert.equal(deviceBody.get('scope'), null);
-
-  assert.deepEqual(await service.finish(), { ok: true, user });
-  assert.deepEqual(store.saved, { token: 'access-secret', user });
+  for (const method of ['start', 'finish', 'cancel', 'signOut']) {
+    assert.equal(method in service, false, `GitHubAuthService.${method} is gone`);
+  }
   assert.deepEqual(await service.getState(), { status: 'signed_in', user });
-  const userRequest = calls.find(call => call.url.endsWith('/user'));
-  assert.equal(new Headers(userRequest?.init?.headers).get('authorization'), 'Bearer access-secret');
-});
-
-test('device flow exposes denial without persisting a token', async () => {
-  const store = memoryStore();
-  const fetchImpl = (async (input: string | URL | Request) => {
-    const url = String(input);
-    return url.endsWith('/login/device/code')
-      ? Response.json({
-          device_code: 'device-secret',
-          user_code: 'ABCD-EFGH',
-          verification_uri: 'https://github.com/login/device',
-          expires_in: 900,
-          interval: 5,
-        })
-      : Response.json({ error: 'access_denied' });
-  }) as typeof fetch;
-  const service = new GitHubAuthService({
-    clientId: 'Ov23liExampleClient',
-    store,
-    fetch: fetchImpl,
-    now: () => 1_000,
-    sleep: async () => {},
-  });
-
-  assert.equal((await service.start()).ok, true);
-  assert.deepEqual(await service.finish(), { ok: false, error: 'denied' });
-  assert.equal(store.saved, null);
+  await service.fetchReleaseMetadata({ repository: 'RichLogic/Gian' });
+  await service.fetchReleaseMetadata({ repository: 'RichLogic/Gian', operation: 'latest-catalog' });
+  assert.deepEqual(calls.map(call => call.authorization), [`Bearer ${token}`, `Bearer ${token}`]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(store.saved, { token, user });
 });
 
 test('credential file contains encrypted bytes rather than the GitHub token', async () => {
@@ -178,7 +123,8 @@ test('release metadata requests use the signed-in credential only for exact GitH
     assert.equal(call.init?.redirect, 'error');
   }
 
-  await service.signOut();
+  // Without a stored credential the same request goes out anonymously.
+  store.saved = null;
   assert.deepEqual(await service.getState(), { status: 'signed_out' });
   await service.fetchReleaseMetadata({ repository: 'RichLogic/Gian' });
   assert.equal(new Headers(calls[2]?.init?.headers).get('authorization'), null);

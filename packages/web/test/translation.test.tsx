@@ -316,13 +316,13 @@ describe('translation surfaces', () => {
 
   it('renders CJK-adjacent bold in the reading translation bubble, not literal **', () => {
     const cjkRecord: TranslationRecord = {
-      ...record, text: ("**" + String.fromCodePoint(0x667a, 0x80fd, 0x4f53, 0x7684, 0x8868, 0x73b0, 0x5177, 0x6709, 0x968f, 0x673a, 0x6027) + "。**" + String.fromCodePoint(0x6bcf, 0x4e2a, 0x4efb, 0x52a1, 0x8fd0, 0x884c) + " k " + String.fromCodePoint(0x6b21)),
+      ...record, text: ("**" + String.fromCodePoint(0x667a, 0x80fd, 0x4f53, 0x7684, 0x8868, 0x73b0, 0x5177, 0x6709, 0x968f, 0x673a, 0x6027) + "\u3002**" + String.fromCodePoint(0x6bcf, 0x4e2a, 0x4efb, 0x52a1, 0x8fd0, 0x884c) + " k " + String.fromCodePoint(0x6b21)),
     };
     const { container } = render(wrap(
       <TranslationResult value={{ pending: false, record: cjkRecord }} expanded onRetry={() => {}} />,
     ));
     const bubble = container.querySelector('.translation-bubble')!;
-    expect(bubble.querySelector('strong')?.textContent).toBe((String.fromCodePoint(0x667a, 0x80fd, 0x4f53, 0x7684, 0x8868, 0x73b0, 0x5177, 0x6709, 0x968f, 0x673a, 0x6027) + "。"));
+    expect(bubble.querySelector('strong')?.textContent).toBe((String.fromCodePoint(0x667a, 0x80fd, 0x4f53, 0x7684, 0x8868, 0x73b0, 0x5177, 0x6709, 0x968f, 0x673a, 0x6027) + "\u3002"));
     expect(bubble.textContent).not.toContain('**');
   });
 

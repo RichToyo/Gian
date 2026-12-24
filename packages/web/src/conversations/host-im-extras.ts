@@ -4,7 +4,7 @@ import { desktopBridge } from '../desktop-bridge.js';
 import { unsupportedLocalImExtras, type ForwardCard, type ForwardInput, type LaterItem,
   type LocalEdit, type LocalImExtras, type LocalMention, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
 import type { ConversationActor } from './shared-types.js';
-import type { ImForwardCard, ImHomeItem, ImLaterItem, ImMember, ImMessage } from '../company-im/types.js';
+import type { ImForwardCard, ImHomeItem, ImLaterItem, ImMember, ImMessage } from './im-types.js';
 
 export { ImRequestError, imRequest };
 

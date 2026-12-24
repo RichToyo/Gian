@@ -1,0 +1,113 @@
+/* v0.8.4 WS-B2: the Members pill, the Members and Search panels, and the jump
+   flash. Soft and rounded, quiet states, no full-row dividers; every colour
+   is a skin token. The text pairs pass AA on all 32 skins
+   (test/mention-contrast.test.ts, "IM panels"). */
+
+/* ── The head's Members pill ─────────────────────────────────────────── */
+.cv-head-btn.cv-members-pill { gap: 6px; width: auto; height: 28px; padding: 0 9px 0 4px; border-radius: var(--r-pill); }
+.cv-members-stack { display: inline-flex; align-items: center; }
+.cv-members-face { display: inline-flex; border-radius: 7px; box-shadow: 0 0 0 2px var(--surface); }
+.cv-members-face + .cv-members-face { margin-left: -6px; }
+.cv-members-count { color: var(--text-2); font-size: var(--fz-12); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cv-members-pill:hover .cv-members-count, .cv-members-pill[aria-pressed="true"] .cv-members-count { color: var(--text); }
+
+/* ── Shared panel parts ──────────────────────────────────────────────── */
+.cv-panel-drawer .cv-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.cv-mp, .cv-sp { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.cv-panel-search { display: flex; align-items: center; gap: 8px; flex: none; height: 34px; margin: 10px 12px 8px; padding: 0 6px 0 10px;
+  border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-3); }
+.cv-panel-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus-ring), 0 0 0 3px var(--accent-ring); }
+.cv-panel-search > svg { flex: none; width: 15px; height: 15px; }
+.cv-panel-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--text);
+  font: inherit; font-size: var(--fz-13); }
+.cv-panel-search input::placeholder { color: var(--text-3); }
+.cv-panel-search input::-webkit-search-cancel-button { display: none; }
+.cv-panel-clear { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-pill);
+  background: transparent; color: var(--text-3); cursor: pointer; }
+.cv-panel-clear:hover { background: var(--row-hover); color: var(--text); }
+.cv-panel-clear:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cv-panel-clear svg { width: 13px; height: 13px; }
+.cv-panel-label { margin: 0; padding: 0 8px; color: var(--text-2); font-size: var(--fz-11); font-weight: 600; letter-spacing: .01em; }
+.cv-panel-quiet { margin: 0; padding: 4px 8px; color: var(--text-2); font-size: var(--fz-12); line-height: 1.45; }
+.cv-panel-error { margin: 0 12px 8px; padding: 8px 10px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: var(--fz-12); }
+
+/* ── Members ─────────────────────────────────────────────────────────── */
+.cv-mp-scroll { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; padding: 2px 8px 14px; overflow: auto; }
+.cv-mp-section { display: flex; flex-direction: column; gap: 4px; }
+.cv-mp-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.cv-mp-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px; border-radius: 10px; outline: none; }
+.cv-mp-row:hover { background: var(--row-hover); }
+.cv-mp-row:focus-visible { background: var(--row-hover); box-shadow: inset 0 0 0 1.5px var(--focus-ring); }
+.cv-mp-row[data-offline="true"] > :first-child { opacity: .6; }
+.cv-mp-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.cv-mp-name { overflow: hidden; color: var(--text); font-size: var(--fz-13); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.cv-mp-meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); font-size: var(--fz-11); }
+.cv-mp-badge { flex: none; height: 18px; padding: 0 7px; border-radius: var(--r-pill); background: var(--surface); color: var(--text-2);
+  font-size: var(--fz-11); font-weight: 550; line-height: 18px; }
+.cv-mp-badge[data-role="owner"] { background: var(--accent-soft); color: var(--accent-text); }
+.cv-mp-origin { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-mp-origin > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.cv-mp-origin[data-offline="true"] > i { background: var(--text-3); }
+.cv-mp-act { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; height: 28px; border: 0; border-radius: var(--r-pill);
+  font: inherit; font-size: var(--fz-12); font-weight: 550; cursor: pointer; }
+.cv-mp-act svg { width: 15px; height: 15px; }
+.cv-mp-act:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cv-mp-act:disabled { opacity: .5; cursor: default; }
+.cv-mp-act[data-tone="remove"] { width: 28px; padding: 0; background: transparent; color: var(--text-2); opacity: 0; }
+.cv-mp-row:hover .cv-mp-act[data-tone="remove"], .cv-mp-row:focus-within .cv-mp-act[data-tone="remove"] { opacity: 1; }
+.cv-mp-act[data-tone="remove"]:hover { background: var(--danger-soft); color: var(--danger); }
+.cv-mp-act[data-tone="add"] { padding: 0 11px 0 8px; background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.cv-mp-act[data-tone="add"]:hover { background: var(--accent-soft); color: var(--accent-text); box-shadow: none; }
+.cv-mp-check { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; cursor: pointer; }
+.cv-mp-check input { accent-color: var(--accent); }
+@media (hover: none) { .cv-mp-act[data-tone="remove"] { opacity: 1; } }
+
+/* ── Search ──────────────────────────────────────────────────────────── */
+.cv-sp-filters { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 0 12px 6px; }
+.cv-sp-seg { display: inline-flex; align-self: flex-start; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.cv-sp-seg button { height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--text-2);
+  font: inherit; font-size: var(--fz-12); cursor: pointer; }
+.cv-sp-seg button:hover { color: var(--text); }
+.cv-sp-seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.cv-sp-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cv-sp-chips .cv-panel-label { padding: 0 2px 0 0; }
+.cv-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 0; border-radius: var(--r-pill);
+  background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.cv-chip:hover { color: var(--text); }
+.cv-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; box-shadow: none; }
+.cv-chip-n { font-weight: 400; font-variant-numeric: tabular-nums; }
+.cv-sp-seg button:focus-visible, .cv-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cv-sp-note { margin: 0; color: var(--text-2); font-size: var(--fz-11); }
+.cv-sp-status { flex: none; min-height: 16px; margin: 0; padding: 2px 20px 6px; color: var(--text-2); font-size: var(--fz-11); }
+.cv-sp-results { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; padding: 0 8px 14px; overflow: auto; }
+.cv-sp-result { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; outline: none; }
+.cv-sp-result:hover { background: var(--row-hover); }
+.cv-sp-result:focus-visible { background: var(--row-hover); box-shadow: inset 0 0 0 1.5px var(--focus-ring); }
+.cv-sp-face { display: inline-flex; padding-top: 1px; }
+.cv-sp-noface { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--surface); color: var(--text-2); font-size: var(--fz-12); }
+.cv-sp-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cv-sp-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.cv-sp-head b { overflow: hidden; font-size: var(--fz-13); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.cv-sp-head time { flex: none; margin-left: auto; color: var(--text-2); font-size: var(--fz-11); font-variant-numeric: tabular-nums; }
+.cv-sp-where { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--text-2); font-size: var(--fz-11); }
+.cv-sp-where svg { width: 11px; height: 11px; }
+.cv-sp-snippet { display: -webkit-box; overflow: hidden; color: var(--text-2); font-size: var(--fz-13); line-height: 1.45; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+mark.cv-hit { padding: 0 1px; border-radius: 3px; background: var(--mention-bg); color: var(--text); font-weight: 600; }
+
+/* ── The jump flash (jump-flash.ts) ──────────────────────────────────── */
+/* Fades to the row's own background (no end colour), then the marks clear. */
+.cv-msg[data-flash="true"] { animation: cv-jump-flash 1.6s ease-out; }
+@keyframes cv-jump-flash {
+  0%, 30% { background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  100% { box-shadow: inset 3px 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-msg[data-flash="true"] { animation: none; background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+}
+/* A row a pointer jump focused (no keyboard focus ring) keeps its action bar
+   hidden until hovered, so the bar never covers the message you came to see.
+   Keyboard jumps (:focus-visible) still show it. */
+.cv-msg:focus:not(:focus-visible):not(:hover) > .cv-acts:not(:focus-within):not([data-open="true"]) { opacity: 0; pointer-events: none; }

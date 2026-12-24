@@ -1031,8 +1031,8 @@ func TestOwnerDMChannelTurnIsolation(t *testing.T) {
 					return rt.Dispatcher.Dispatch(ctx, actor, key, "im.messages.send", map[string]any{"conversation_id": conv, "text": "reply"}, key)
 				}
 				if channel {
-					if denied := send(dm.ID); denied.OK || denied.Error == nil || denied.Error.Code != mcp.ErrCodePermissionDenied || !strings.Contains(denied.Error.Message, "channel turns cannot access a different conversation") {
-						t.Fatalf("channel confinement: %+v", denied)
+					if dmSent := send(dm.ID); !dmSent.OK || dmSent.Data.(im.SendResult).Message.ConversationID != dm.ID {
+						t.Fatalf("channel turn should allow cross-conversation DM send: %+v", dmSent)
 					}
 				}
 				if sent := send(target); !sent.OK || sent.Data.(im.SendResult).Message.ConversationID != target {

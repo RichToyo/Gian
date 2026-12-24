@@ -29,28 +29,39 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  CloudOff,
   CodeXml,
+  Copy,
   Download,
   EllipsisVertical,
   ExternalLink,
   FolderOpen,
+  Globe,
+  ImageDown,
+  Laptop,
   Link,
+  Lock,
+  LockOpen,
   Minus,
   Plus,
   Puzzle,
   RotateCw,
   Search,
-  Square,
   SquareMousePointer,
   TextAlignStart,
   Trash2,
+  TriangleAlert,
   X,
 } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { desktopBridge } from '../desktop-bridge.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
-import { normalizeBrowserAddress } from '../presentation/browser-address.js';
+import {
+  describeBrowserAddress,
+  normalizeBrowserAddress,
+  type BrowserAddressSecurity,
+} from '../presentation/browser-address.js';
 import { DEFAULT_BROWSER_TAB_NAME } from '../presentation/browser-tabs.js';
 import {
   browserExternalEntityKey,
@@ -63,6 +74,13 @@ import {
   attachBrowserPageSnapshot,
   attachBrowserTabReference,
 } from '../controllers/browser-panel-context.js';
+import {
+  copyBrowserPageScreenshot,
+  copyBrowserPageUrl,
+  systemClipboard,
+  type BrowserCopyResult,
+} from '../controllers/browser-quick-actions.js';
+import { useBrowserTabLifecycle } from '../controllers/browser-tab-registry.js';
 
 const EMPTY_STATE: GianBrowserState = {
   url: '',
@@ -112,6 +130,41 @@ function readSurfaceColor(): string | null {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
+const SECURITY_ICON: Record<BrowserAddressSecurity, typeof Lock> = {
+  secure: Lock,
+  insecure: LockOpen,
+  local: Laptop,
+  blank: Globe,
+};
+
+/** Connection badge at the start of the address field. */
+function AddressSecurity({ security }: { security: BrowserAddressSecurity }) {
+  const t = useT();
+  const Icon = SECURITY_ICON[security];
+  const label = t(`browser.address.${security}`);
+  return (
+    <span className="browser-address-security" data-security={security} role="img"
+          aria-label={label} title={label}>
+      <Icon aria-hidden />
+    </span>
+  );
+}
+
+/** Resting address: the host in full text colour, the rest softened. The
+ *  real input stays underneath (transparent text) so clicking anywhere
+ *  focuses it and selects the whole URL for editing. */
+function AddressDisplay({ url }: { url: string }) {
+  const display = describeBrowserAddress(url);
+  if (!display.host && !display.rest) return null;
+  return (
+    <span className="browser-address-display" aria-hidden data-testid="browser-address-display">
+      {display.prefix && <span className="browser-address-soft">{display.prefix}</span>}
+      <span className="browser-address-host">{display.host}</span>
+      {display.rest && <span className="browser-address-soft">{display.rest}</span>}
+    </span>
+  );
+}
+
 export function BrowserPanel({
   tabId,
   visible,
@@ -149,7 +202,12 @@ export function BrowserPanel({
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachPending, setAttachPending] = useState<'screenshot' | 'snapshot' | null>(null);
   const [frozenFrame, setFrozenFrame] = useState<string | null>(null);
+  const [copyPending, setCopyPending] = useState(false);
+  // The first pointer click that focuses the address keeps the select-all
+  // from onFocus (the browser's mouseup would otherwise place a caret).
+  const keepSelectionRef = useRef(false);
   const browser = desktopBridge()?.browser;
+  const lifecycle = useBrowserTabLifecycle(tabId);
   const contextTargetRef = useRef(contextTargetSessionId);
   contextTargetRef.current = contextTargetSessionId;
   const previousContextTargetRef = useRef(contextTargetSessionId);
@@ -453,6 +511,9 @@ export function BrowserPanel({
     }
     setInputError(false);
     setEditing(false);
+    // Leave the field like a browser does, so later page-state updates never
+    // race with new typing in a field that is no longer marked as editing.
+    addressInputRef.current?.blur();
     void browser.navigate(tabId, normalized).then(applyState);
   }
 
@@ -554,6 +615,49 @@ export function BrowserPanel({
     }));
   }
 
+  function notifyCopyResult(result: BrowserCopyResult, copiedKey: string): void {
+    if (result === 'copied') toast({ kind: 'success', message: t(copiedKey) });
+    else if (result === 'failed') toast({ kind: 'warning', message: t('browser.copyFailed') });
+  }
+
+  function copyPageUrl(): void {
+    setMenuOpen(false);
+    void copyBrowserPageUrl(state.url, systemClipboard())
+      .then(result => notifyCopyResult(result, 'browser.linkCopied'));
+  }
+
+  function copyPageScreenshot(): void {
+    if (!browser || copyPending) return;
+    setCopyPending(true);
+    afterNativeViewRestored(() => {
+      void copyBrowserPageScreenshot(browser, tabId, systemClipboard())
+        .then(result => notifyCopyResult(result, 'browser.screenshotCopied'))
+        .finally(() => setCopyPending(false));
+    });
+  }
+
+  function openExternally(): void {
+    setMenuOpen(false);
+    dispatch('browser.openExternal', { tabId });
+  }
+
+  function retryPage(): void {
+    void (state.recoverable ? browser?.recover(tabId) : browser?.reload(tabId))?.then(applyState);
+  }
+
+  function handleAddressKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    // Esc first reverts an edit; a second Esc (nothing to revert) leaves the field.
+    if (address !== state.url || inputError) {
+      setAddress(state.url);
+      setInputError(false);
+      requestAnimationFrame(() => addressInputRef.current?.select());
+      return;
+    }
+    addressInputRef.current?.blur();
+  }
+
   function handleFindKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -570,38 +674,64 @@ export function BrowserPanel({
 
   const activeDownloadCount = downloads.filter(download => download.canCancel).length;
   const permissionRequest = permissionRequests.find(request => request.tabId === tabId) ?? null;
+  // A main-frame load failure or a crashed page gets the full failed-load
+  // state; other engine messages (an unsupported URL, a busy page) stay in
+  // the quiet status line above the page.
+  const failed = !state.loading && (lifecycle === 'error' || lifecycle === 'crashed');
+  const security = describeBrowserAddress(state.url).security;
+  const showDisplay = !editing && address === state.url && !!state.url;
+  const failedHost = describeBrowserAddress(state.url).host;
 
   return (
     <div className="browser-panel" data-testid="browser-panel">
       <div className="browser-toolbar">
-        <button type="button" className="browser-tool" disabled={!state.canGoBack}
-                aria-label={t('browser.back')} onClick={() => void browser.goBack(tabId).then(applyState)}>
-          <ArrowLeft aria-hidden />
-        </button>
-        <button type="button" className="browser-tool" disabled={!state.canGoForward}
-                aria-label={t('browser.forward')} onClick={() => void browser.goForward(tabId).then(applyState)}>
-          <ArrowRight aria-hidden />
-        </button>
-        <button type="button" className="browser-tool"
-                aria-label={state.loading ? t('browser.stop') : t('browser.reload')}
-                disabled={!state.url}
-                onClick={() => void (state.loading ? browser.stop(tabId) : browser.reload(tabId)).then(applyState)}>
-          {state.loading ? <Square aria-hidden /> : <RotateCw aria-hidden />}
-        </button>
-        <form className={`browser-address${inputError ? ' invalid' : ''}`} onSubmit={submitAddress}>
-          {state.loading && <span className="browser-loading" aria-hidden />}
+        <div className="browser-nav" role="group" aria-label={t('browser.navigation')}>
+          <button type="button" className="browser-tool" disabled={!state.canGoBack}
+                  aria-label={t('browser.back')} title={t('browser.back')}
+                  onClick={() => void browser.goBack(tabId).then(applyState)}>
+            <ArrowLeft aria-hidden />
+          </button>
+          <button type="button" className="browser-tool" disabled={!state.canGoForward}
+                  aria-label={t('browser.forward')} title={t('browser.forward')}
+                  onClick={() => void browser.goForward(tabId).then(applyState)}>
+            <ArrowRight aria-hidden />
+          </button>
+          <button type="button" className={`browser-tool${state.loading ? ' is-stop' : ''}`}
+                  aria-label={state.loading ? t('browser.stop') : t('browser.reload')}
+                  title={state.loading ? t('browser.stop') : t('browser.reload')}
+                  disabled={!state.url}
+                  onClick={() => void (state.loading ? browser.stop(tabId) : browser.reload(tabId)).then(applyState)}>
+            {state.loading ? <X aria-hidden /> : <RotateCw aria-hidden />}
+          </button>
+        </div>
+        <form className={`browser-address${inputError ? ' invalid' : ''}${showDisplay ? ' is-resting' : ''}`}
+              data-security={state.url ? security : 'blank'}
+              onSubmit={submitAddress}>
+          <AddressSecurity security={state.url ? security : 'blank'} />
           <input
             ref={addressInputRef}
             aria-label={t('browser.address')}
+            aria-invalid={inputError || undefined}
+            title={inputError ? t('browser.address.invalid') : undefined}
             value={address}
             placeholder={t('browser.address.placeholder')}
             spellCheck={false}
             autoCapitalize="none"
             autoCorrect="off"
+            onPointerDown={event => {
+              keepSelectionRef.current = document.activeElement !== event.currentTarget;
+            }}
+            onMouseUp={event => {
+              if (!keepSelectionRef.current) return;
+              keepSelectionRef.current = false;
+              event.preventDefault();
+            }}
             onFocus={event => { setEditing(true); event.currentTarget.select(); }}
             onBlur={() => { setEditing(false); setAddress(state.url); setInputError(false); }}
             onChange={event => { setAddress(event.target.value); setInputError(false); }}
+            onKeyDown={handleAddressKeyDown}
           />
+          {showDisplay && <AddressDisplay url={state.url} />}
         </form>
         <button
           type="button"
@@ -631,6 +761,12 @@ export function BrowserPanel({
                 onClick={toggleMenu}>
           <EllipsisVertical aria-hidden />
         </button>
+        <div className={`browser-progress${state.loading ? ' is-active' : ''}`}
+             data-testid="browser-progress"
+             role="progressbar"
+             aria-label={t('browser.loading')}
+             aria-hidden={!state.loading}
+             aria-busy={state.loading} />
       </div>
       {findOpen && (
         <form className="browser-find" aria-label={t('browser.find')} onSubmit={submitFind}>
@@ -762,11 +898,12 @@ export function BrowserPanel({
           </button>
         </div>
       )}
-      {state.error && (
+      {state.error && !failed && (
         <div className="browser-status" role="status">
+          <TriangleAlert aria-hidden />
           <span>{state.error}</span>
           {state.recoverable && (
-            <button type="button" className="btn secondary"
+            <button type="button" className="btn sm secondary"
                     onClick={() => void browser.recover(tabId).then(applyState)}>
               {t('browser.recover')}
             </button>
@@ -778,8 +915,95 @@ export function BrowserPanel({
         {frozenFrame && (
           <img className="browser-freeze" src={frozenFrame} alt="" aria-hidden="true" draggable={false} />
         )}
+        {failed && (
+          // A stage overlay: the detector hides the native view (which would
+          // otherwise paint the engine's blank error page above it).
+          <div className="browser-failed" role="alert" data-browser-overlay="failed"
+               data-testid="browser-failed">
+            <div className="browser-failed-card">
+              <span className="browser-failed-icon" aria-hidden><CloudOff /></span>
+              <strong>{t(lifecycle === 'crashed' ? 'browser.failed.crashedTitle' : 'browser.failed.title')}</strong>
+              <p>
+                {failedHost
+                  ? t('browser.failed.bodyHost').replace('{host}', failedHost)
+                  : t('browser.failed.body')}
+              </p>
+              {state.error && <code title={state.error}>{state.error}</code>}
+              <div className="browser-failed-actions">
+                <button type="button" className="btn sm primary" onClick={retryPage}
+                        disabled={!state.url}>
+                  <RotateCw aria-hidden />
+                  {t('browser.failed.retry')}
+                </button>
+                <button type="button" className="btn sm secondary"
+                        onClick={() => {
+                          addressInputRef.current?.focus();
+                          addressInputRef.current?.select();
+                        }}>
+                  {t('browser.failed.edit')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {menuOpen && (
           <div className="browser-menu" ref={menuRef} role="menu" aria-label={t('browser.more')}>
+            <div className="browser-menu-quick" role="group" aria-label={t('browser.quickActions')}>
+              <button type="button" className="browser-quick" role="menuitem"
+                      disabled={!state.url}
+                      aria-label={t('browser.copyLink')} title={t('browser.copyLink')}
+                      onClick={copyPageUrl}>
+                <Copy aria-hidden />
+                <span aria-hidden>{t('browser.quick.copyLink')}</span>
+              </button>
+              <button type="button" className="browser-quick" role="menuitem"
+                      disabled={!state.canOpenExternal || openingExternal}
+                      aria-label={t('browser.openDefault')} title={t('browser.openDefault')}
+                      onClick={openExternally}>
+                <ExternalLink aria-hidden />
+                <span aria-hidden>{t('browser.quick.openDefault')}</span>
+              </button>
+              <button type="button" className="browser-quick" role="menuitem"
+                      disabled={!state.url}
+                      aria-label={t('browser.find')} title={t('browser.find')}
+                      onClick={openFind}>
+                <Search aria-hidden />
+                <span aria-hidden>{t('browser.quick.find')}</span>
+              </button>
+              <button type="button" className="browser-quick" role="menuitem"
+                      disabled={!state.url || copyPending}
+                      aria-label={t('browser.copyScreenshot')} title={t('browser.copyScreenshot')}
+                      onClick={copyPageScreenshot}>
+                <ImageDown aria-hidden />
+                <span aria-hidden>{t('browser.quick.screenshot')}</span>
+              </button>
+            </div>
+            <div className="browser-menu-zoom" role="group" aria-label={t('browser.zoom')}>
+              <span>{t('browser.zoom')}</span>
+              <div className="browser-menu-zoom-controls">
+                <button type="button" className="browser-tool"
+                        aria-label={t('browser.zoomOut')}
+                        disabled={state.zoomFactor <= MIN_BROWSER_ZOOM_FACTOR}
+                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, -1))}>
+                  <Minus size={ICON_SIZE_SMALL} aria-hidden />
+                </button>
+                <button type="button" className="browser-tool browser-zoom-level"
+                        aria-label={t('browser.zoomReset')}
+                        title={t('browser.zoomReset')}
+                        disabled={state.zoomFactor === DEFAULT_BROWSER_ZOOM_FACTOR}
+                        onClick={() => applyZoom(DEFAULT_BROWSER_ZOOM_FACTOR)}>
+                  {Math.round(state.zoomFactor * 100)}%
+                </button>
+                <button type="button" className="browser-tool"
+                        aria-label={t('browser.zoomIn')}
+                        disabled={state.zoomFactor >= MAX_BROWSER_ZOOM_FACTOR}
+                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, 1))}>
+                  <Plus size={ICON_SIZE_SMALL} aria-hidden />
+                </button>
+              </div>
+            </div>
+            <div className="browser-menu-separator" />
+            <div className="browser-menu-label" aria-hidden>{t('browser.attachToChat')}</div>
             <button type="button" className="browser-menu-item" role="menuitem"
                     disabled={!state.url || !contextTargetSessionId || attachPending !== null}
                     title={state.url && contextTargetSessionId
@@ -807,37 +1031,6 @@ export function BrowserPanel({
               <Link size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.attachTab')}</span>
             </button>
-            <div className="browser-menu-separator" />
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    disabled={!state.url} onClick={openFind}>
-              <Search size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.find')}</span>
-            </button>
-            <div className="browser-menu-separator" />
-            <div className="browser-menu-zoom" role="group" aria-label={t('browser.zoom')}>
-              <span>{t('browser.zoom')}</span>
-              <div className="browser-menu-zoom-controls">
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.zoomOut')}
-                        disabled={state.zoomFactor <= MIN_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, -1))}>
-                  <Minus size={ICON_SIZE_SMALL} aria-hidden />
-                </button>
-                <button type="button" className="browser-tool browser-zoom-level"
-                        aria-label={t('browser.zoomReset')}
-                        title={t('browser.zoomReset')}
-                        disabled={state.zoomFactor === DEFAULT_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(DEFAULT_BROWSER_ZOOM_FACTOR)}>
-                  {Math.round(state.zoomFactor * 100)}%
-                </button>
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.zoomIn')}
-                        disabled={state.zoomFactor >= MAX_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, 1))}>
-                  <Plus size={ICON_SIZE_SMALL} aria-hidden />
-                </button>
-              </div>
-            </div>
             <div className="browser-menu-separator" />
             <button type="button" className="browser-menu-item" role="menuitem"
                     onClick={toggleDownloads}>

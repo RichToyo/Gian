@@ -149,9 +149,16 @@ func (m *Manager) createAndBind(ctx context.Context, conv c.Conversation, client
 	}
 	ch, err := client.CreateConversation(ctx, name, true)
 	var apiErr *SlackAPIError
+	if errors.As(err, &apiErr) && isSlackChannelNameInvalidError(apiErr.Code) {
+		fallback := sanitizeASCIISlackChannelName(conv.Name)
+		if fallback == "" || fallback == name {
+			fallback = "gian" + suffix
+		}
+		name = fallback
+		ch, err = client.CreateConversation(ctx, name, true)
+	}
 	if errors.As(err, &apiErr) && apiErr.Code == "name_taken" {
-		base := strings.TrimRight(name[:min(len(name), 80-len(suffix))], "-")
-		ch, err = client.CreateConversation(ctx, base+suffix, true)
+		ch, err = client.CreateConversation(ctx, slackChannelNameWithSuffix(name, suffix), true)
 	}
 	if err != nil {
 		return "", err
@@ -172,4 +179,12 @@ func (m *Manager) createAndBind(ctx context.Context, conv c.Conversation, client
 		m.workspace.Unlock()
 	}
 	return ch.ID, nil
+}
+
+func isSlackChannelNameInvalidError(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "invalid_name", "invalid_name_specials", "invalid_name_punctuation", "invalid_name_maxlength", "invalid_name_reserved", "invalid_emoji_not_allowed":
+		return true
+	}
+	return false
 }

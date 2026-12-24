@@ -46,6 +46,26 @@ test('source Runtime preparation pins its lock, builds the declared version and 
   assert.equal(builds, 2);
 });
 
+test('Dev can build both repacked archives before publication and rejects version drift', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gian-ustar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const all = JSON.parse(await readFile(new URL('../packages/host/src/runtime/dev-runtime-coordinates.json', import.meta.url)));
+  const coordinates = all.filter(c => ['codex', 'kimi'].includes(c.pluginId));
+  const built = [];
+  const options = { root, coordinates, directory: root,
+    prepareAssets: async ({ download }) => assert.equal((await download()).toString(), 'repacked'),
+    buildArchive: async (id, output) => {
+      built.push(id);
+      const path = join(output, 'runtime.tar.gz');
+      await writeFile(path, 'repacked');
+      return { ...coordinates.find(c => c.pluginId === id), asset: { path } };
+    } };
+  await prepareDevSourceRuntimeAssets(options);
+  assert.deepEqual(built, ['codex', 'kimi']);
+  coordinates[0].version = '0.0.0';
+  await assert.rejects(prepareDevSourceRuntimeAssets(options), /repacked upstream archive/);
+});
+
 test('the Dev DSH coordinate follows the current Manifest and exact source lock', async () => {
   const root = new URL('../', import.meta.url);
   const coordinates = JSON.parse(await readFile(new URL('packages/host/src/runtime/dev-runtime-coordinates.json', root)));
@@ -85,7 +105,7 @@ test('Antigravity source preparation builds the pinned CLI and stays fail-closed
   let builds = 0;
   const buildAntigravity = async (output, _work, options) => {
     builds += 1;
-    assert.equal(options.archivePath, '/cache/agy-cli-1.6.1.tar.gz');
+    assert.equal(options.archivePath, '/cache/agy-cli-1.6.4.tar.gz');
     const path = join(output, 'runtime.tar.gz');
     await writeFile(path, bytes);
     return {
@@ -96,7 +116,7 @@ test('Antigravity source preparation builds the pinned CLI and stays fail-closed
     };
   };
   const options = {
-    root, coordinates: [coordinate], directory: join(root, 'cache'), archivePath: '/cache/agy-cli-1.6.1.tar.gz',
+    root, coordinates: [coordinate], directory: join(root, 'cache'), archivePath: '/cache/agy-cli-1.6.4.tar.gz',
     prepareAssets: async ({ coordinates, download }) => {
       assert.deepEqual(coordinates, [coordinate]);
       assert.deepEqual(await download(coordinate.asset), bytes);
@@ -163,6 +183,6 @@ test('the Dev Antigravity coordinate follows the Manifest and publishes no asset
   assert.equal(coordinate.build.kind, 'antigravity-cli');
   assert.equal(coordinate.build.sourceSha256, antigravityRuntimeSource.sourceSha256);
   assert.equal(Object.hasOwn(coordinate.build, 'sourceUrl'), false);
-  assert.equal(coordinate.asset.sha256, '5571278539d74578dedd56512e7347f4fc2f3c14f2cb8ae041b861a8ee13a795');
-  assert.equal(coordinate.asset.size, 106976058);
+  assert.equal(coordinate.asset.sha256, '1e70866fb057a6fb74adefea784187046709a43f6c525b93853afea3f08a9363');
+  assert.equal(coordinate.asset.size, 115856201);
 });

@@ -16,8 +16,8 @@ function renderMessage(text: string) {
 
 describe('IM Markdown URL and file links', () => {
   it.each([
-    ['https://example.com/docs。', 'https://example.com/docs', '。'],
-    ['https://example.com/docs，', 'https://example.com/docs', '，'],
+    ['https://example.com/docs\u3002', 'https://example.com/docs', '\u3002'],
+    ['https://example.com/docs\uff0c', 'https://example.com/docs', '\uff0c'],
     ['(https://example.com/docs).', 'https://example.com/docs', ').'],
     ['https://example.com/docs];', 'https://example.com/docs', '];'],
   ])('linkifies a bare web URL and excludes trailing punctuation', (text, url, punctuation) => {

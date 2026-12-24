@@ -8,7 +8,6 @@ import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { useBotLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
 import { BotMcpSummary } from '../connectors8/ConnectorsV8.js';
-import { GearCompanyIm } from './BotCompanyIm.js';
 import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSelect, ExternalChannelsToggle } from './GearRuntime.js';
 
 /**
@@ -19,18 +18,16 @@ import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSe
  * main title row). Avatar (compact Upload | Letter picker, Rev 5), Name,
  * Standing instructions, How it runs, "Allow in other Gians' channels",
  * Connectors & MCP as a **read-only summary** that links to the bot's
- * Connectors tab (Rev 2), and Lifecycle (Pause, Delete…). While this Mac is
- * enrolled in company IM, a Company IM section follows the Name (Rev 6).
+ * Connectors tab (Rev 2), and Lifecycle (Pause, Delete…).
  * The title and close button belong to the drawer, so this is the body only.
  */
-export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, onOpenConnectors, onDelete, onOpenCompanyIm }: {
+export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, onOpenConnectors, onDelete }: {
   bot: BotView;
   workspaceName: string | null;
   workspaces?: ReadonlyArray<{ id: string; name: string }>;
   onEditInstructions: () => void;
   onOpenConnectors: () => void;
   onDelete: () => void;
-  onOpenCompanyIm?: () => void;
 }) {
   const t = useT();
   const activity = useBotActivity(bot.id);
@@ -130,7 +127,6 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
             </div>
           </div>
         </section>
-        <GearCompanyIm bot={bot} onOpenSettings={onOpenCompanyIm} />
         <section className="card8">
           <h4 className="cap8">{t('bots8.gear.instructions')}</h4>
           <div className="row8">

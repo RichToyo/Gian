@@ -21,7 +21,6 @@ import {
   conversationThreadSchema,
 } from '@gian/shared';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CompanyImProvider, createMockCompanyImApi, ok, type CompanyImApi, type ImStatus } from '../src/company-im/index.js';
 import { ConversationStore, type ConversationAdapter } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
 import type { BotLook } from '../src/conversations/ConversationMessages.js';
@@ -79,15 +78,6 @@ function makeReply(overrides: Partial<ConversationReply> & { id: string; seq: nu
     reactions: [],
     alsoSend: false,
     ...overrides,
-  };
-}
-
-function makeStatusApi(status: ImStatus): CompanyImApi {
-  const base = createMockCompanyImApi({ scenario: 'enrolled', connectionState: 'connected' });
-  return {
-    ...base,
-    subscribe: undefined,
-    status: vi.fn(async () => ok(status)),
   };
 }
 
@@ -198,7 +188,6 @@ function makeHarness(options: {
 async function mountView(options: {
   harness: ReturnType<typeof makeHarness>;
   extras?: MockLocalImExtras;
-  status?: ImStatus;
   pane?: RightPane;
   onPane?: (pane: RightPane) => void;
 }) {
@@ -208,7 +197,6 @@ async function mountView(options: {
   });
   const extras = options.extras ?? createMockLocalImExtras();
   const onPane = options.onPane ?? vi.fn();
-  const api = options.status ? makeStatusApi(options.status) : null;
   const content = (
     <LocaleProvider>
       <LocalImExtrasContext.Provider value={extras}>
@@ -224,7 +212,7 @@ async function mountView(options: {
       </LocalImExtrasContext.Provider>
     </LocaleProvider>
   );
-  const rendered = render(api ? <CompanyImProvider api={api}>{content}</CompanyImProvider> : content);
+  const rendered = render(content);
   const root = await screen.findByTestId(`conversation-${options.harness.channelId}`);
   return { root, store, extras, onPane, rendered, user: userEvent.setup() };
 }
@@ -504,76 +492,28 @@ describe('Offline pending / failed delivery badges and Retry UI', () => {
   });
 });
 
-describe('Dynamic A+ offline read-only composer gating', () => {
-  const enrolledOffline: ImStatus = {
-    state: 'enrolled',
-    server_url: 'https://im.acme.example',
-    connectionState: 'disconnected',
-    device_id: 'dev-1',
-    device_label: 'MacBook Pro',
-    member: { id: 'mem-1', handle: 'owner', display_name: 'Owner' },
-  };
-  const enrolledConnected: ImStatus = {
-    ...enrolledOffline,
-    connectionState: 'connected',
-  };
+describe('No Company IM offline gating (v0.8.4)', () => {
+  // Company IM was removed: a Host that still reports `canSendOffline` (an
+  // install enrolled before) never locks the composer, and the view no
+  // longer reads /api/im/status.
+  it('keeps main and thread composers enabled with no offline banners, whatever canSendOffline says', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    for (const canSendOffline of [false, true]) {
+      const post = makeRoot({ id: `m-${canSendOffline}`, seq: 1, text: 'Hello remote channel' });
+      const harness = makeHarness({ channelId: `ch-${canSendOffline}`, items: [post], canSendOffline });
+      const { root, rendered } = await mountView({ harness, pane: { kind: 'thread', rootId: `m-${canSendOffline}` } });
 
-  it('disables main and thread composers and shows read-only banner when enrolled, offline, and canSendOffline === false', async () => {
-    const post = makeRoot({ id: 'm1', seq: 1, text: 'Hello remote channel' });
-    const harness = makeHarness({ items: [post], canSendOffline: false });
-    const { root } = await mountView({ harness, status: enrolledOffline, pane: { kind: 'thread', rootId: 'm1' } });
-
-    const banner = await within(root).findByTestId('offline-readonly-banner');
-    expect(banner).toHaveTextContent('Offline — conversations with remote members are read-only until reconnected.');
-    expect(within(root).queryByTestId('offline-sync-pill')).toBeNull();
-
-    const composerForm = within(root).getByTestId('main-composer');
-    expect(within(composerForm).getByTestId('main-composer-input')).toHaveAttribute('contenteditable', 'false');
-    expect(within(composerForm).getByRole('button', { name: 'Send' })).toBeDisabled();
-
-    const threadBanner = await within(root).findByTestId('thread-offline-readonly-banner');
-    expect(threadBanner).toHaveTextContent('Offline — conversations with remote members are read-only until reconnected.');
-    const threadComposer = within(root).getByTestId('thread-composer');
-    expect(within(threadComposer).getByTestId('thread-composer-input')).toHaveAttribute('contenteditable', 'false');
-  });
-
-  it('keeps composer enabled and shows sync pill when enrolled, offline, and canSendOffline === true', async () => {
-    const post = makeRoot({ id: 'm1', seq: 1, text: 'Local bot DM' });
-    const harness = makeHarness({ kind: 'dm', items: [post], canSendOffline: true });
-    const { root } = await mountView({ harness, status: enrolledOffline });
-
-    const pill = await within(root).findByTestId('offline-sync-pill');
-    expect(pill).toHaveTextContent('Offline — messages will sync when reconnected');
-    expect(within(root).queryByTestId('offline-readonly-banner')).toBeNull();
-
-    const composerForm = within(root).getByTestId('main-composer');
-    expect(within(composerForm).getByTestId('main-composer-input')).toHaveAttribute('contenteditable', 'true');
-  });
-
-  it('does not lock composer when enrolled and connected, even if canSendOffline === false', async () => {
-    const post = makeRoot({ id: 'm1', seq: 1, text: 'Connected channel' });
-    const harness = makeHarness({ items: [post], canSendOffline: false });
-    const { root } = await mountView({ harness, status: enrolledConnected });
-
-    await within(root).findByTestId('post-m1');
-    expect(within(root).queryByTestId('offline-readonly-banner')).toBeNull();
-    expect(within(root).queryByTestId('offline-sync-pill')).toBeNull();
-    const composerForm = within(root).getByTestId('main-composer');
-    expect(within(composerForm).getByTestId('main-composer-input')).toHaveAttribute('contenteditable', 'true');
-  });
-
-  it('never locks pure standalone local mode (unenrolled / disabled) even when canSendOffline === false', async () => {
-    for (const standaloneStatus of [{ state: 'unenrolled' }, { state: 'disabled' }] as const) {
-      const post = makeRoot({ id: `m-${standaloneStatus.state}`, seq: 1, text: 'Local mode' });
-      const harness = makeHarness({ channelId: `ch-${standaloneStatus.state}`, items: [post], canSendOffline: false });
-      const { root, rendered } = await mountView({ harness, status: standaloneStatus });
-
-      await within(root).findByTestId(`post-m-${standaloneStatus.state}`);
-      expect(within(root).queryByTestId('offline-readonly-banner')).toBeNull();
-      expect(within(root).queryByTestId('offline-sync-pill')).toBeNull();
+      await within(root).findByTestId(`post-m-${canSendOffline}`);
+      for (const id of ['offline-readonly-banner', 'offline-sync-pill', 'thread-offline-readonly-banner', 'thread-offline-sync-pill']) {
+        expect(within(root).queryByTestId(id)).toBeNull();
+      }
       const composerForm = within(root).getByTestId('main-composer');
       expect(within(composerForm).getByTestId('main-composer-input')).toHaveAttribute('contenteditable', 'true');
+      const threadComposer = await within(root).findByTestId('thread-composer');
+      expect(within(threadComposer).getByTestId('thread-composer-input')).toHaveAttribute('contenteditable', 'true');
       rendered.unmount();
     }
+    expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/im/status'))).toBe(false);
+    fetchSpy.mockRestore();
   });
 });

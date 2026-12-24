@@ -95,6 +95,7 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		streamID       string
 		turnID         string
 		holdAfterSteer bool
+		missSteer      bool
 	}
 	activeBySession := map[string]*activeTurn{}
 
@@ -516,6 +517,10 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				// Let the caller inspect the acknowledged delivery before completion drains the queue.
 				activeBySession[p.SessionID].holdAfterSteer = true
 
+			case text == "hold:steer-misses-turn":
+				// Simulate a turn that finishes right as turn.steer arrives, rejecting steer with TURN_NOT_FOUND.
+				activeBySession[p.SessionID].missSteer = true
+
 			case strings.HasPrefix(text, "hold:"):
 				// Hold turn open until interrupted, steered, or spoofed.
 
@@ -556,6 +561,24 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "turn.steer":
 			var p proxy.TurnSteerParams
 			_ = json.Unmarshal(req.Params, &p)
+			if cur := activeBySession[p.SessionID]; cur != nil && cur.missSteer {
+				notifyTurn("turn.completed", cur.sessionID, cur.streamID, cur.turnID, map[string]any{
+					"stopReason": "completed",
+				})
+				delete(activeBySession, p.SessionID)
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error": map[string]any{
+						"code":    proxy.RPCDomainError,
+						"message": "Turn is no longer active.",
+						"data":    map[string]any{"domainCode": string(proxy.DomainTurnNotFound)},
+					},
+				})
+				writeMu.Unlock()
+				continue
+			}
 			reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
 			if cur := activeBySession[p.SessionID]; cur != nil {
 				notifyTurn("content.delta", cur.sessionID, cur.streamID, cur.turnID, map[string]any{

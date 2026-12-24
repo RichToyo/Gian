@@ -184,3 +184,96 @@
 .ap-skin-name { flex: 1; min-width: 0; font: 600 13px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ap-skin-open { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font: 500 12px var(--font-sans); }
 .ap-skin-open svg { width: 13px; height: 13px; }
+
+/* ---------- Window gradient on the thumbnails (v0.8.4) ---------- */
+/* A thumbnail shows the gradient when the skin would: the backdrop
+   (backdrop-skins.css, or the custom theme's inline properties) and the
+   sidebar as a frosted pane on it. */
+.apr-mini-paint[data-window-gradient="on"] {
+  background-color: var(--wg-base);
+  background-image: var(--wg-image);
+}
+.apr-mini-paint[data-window-gradient="on"] .apr-mini-side {
+  margin: 4px 0 4px 4px;
+  padding: 4px 4px;
+  border-radius: 5px;
+  background: var(--wg-side);
+}
+
+/* ---------- Custom theme (v0.8.4) ---------- */
+.apr-ct { padding: 14px var(--space-4) 2px; container: apr-ct / inline-size; }
+.apr-ct-top { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@container apr-ct (max-width: 600px) {
+  .apr-ct-top { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The preview: a mini window drawn from the theme's own tokens. */
+.apr-ct-preview {
+  display: grid;
+  grid-template-columns: 38% minmax(0, 1fr);
+  grid-template-rows: 22px minmax(0, 1fr);
+  height: 176px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background-color: var(--sb-bg-solid);
+  background-image: var(--sidebar-bg-image);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.apr-ct-preview[data-window-gradient="on"] { background-color: var(--wg-base); background-image: var(--wg-image); }
+.apr-ct-preview i, .apr-ct-preview em { display: block; font-style: normal; }
+.apr-ct-pv-top { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; }
+.apr-ct-pv-search { width: 42%; height: 9px; border-radius: 5px; background: color-mix(in srgb, var(--sb-fg) 14%, transparent); }
+.apr-ct-preview[data-window-gradient="on"] .apr-ct-pv-search { background: color-mix(in srgb, var(--wg-top-fg) 12%, transparent); }
+.apr-ct-pv-side { display: grid; align-content: start; gap: 6px; padding: 8px 7px; }
+.apr-ct-preview[data-window-gradient="on"] .apr-ct-pv-side { margin: 0 0 6px 6px; border-radius: 7px; background: var(--wg-side); }
+.apr-ct-pv-row { display: flex; align-items: center; gap: 5px; height: 14px; padding: 0 5px; border-radius: 4px; }
+.apr-ct-pv-row i { flex: 1; height: 5px; border-radius: 3px; background: var(--sb-fg); opacity: 0.85; }
+.apr-ct-pv-row i.short { flex: 0 0 45%; }
+.apr-ct-pv-row.is-active { background: var(--sb-active); }
+.apr-ct-pv-row.is-active i { background: var(--sb-active-fg); opacity: 1; }
+.apr-ct-pv-muted { width: 48%; height: 4px; margin: 4px 5px 0; border-radius: 2px; background: var(--sb-muted); }
+.apr-ct-pv-badge { padding: 2px 4px; border-radius: 6px; background: var(--sb-badge-bg); color: var(--sb-badge-fg); font: 700 8px/1 var(--font-sans); }
+.apr-ct-pv-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.apr-ct-pv-island { display: grid; align-content: start; gap: 8px; margin: 0 6px 6px; padding: 11px 10px; border-radius: 7px; background: var(--surface); }
+.apr-ct-pv-text { width: 70%; height: 6px; border-radius: 3px; background: var(--text); }
+.apr-ct-pv-text2 { width: 88%; height: 5px; border-radius: 3px; background: var(--text-2); }
+.apr-ct-pv-text2.short { width: 55%; }
+.apr-ct-pv-mention { display: flex; align-items: center; height: 16px; padding: 0 6px; border-left: 2px solid var(--mention-bar); border-radius: 0 4px 4px 0; background: var(--mention-bg); }
+.apr-ct-pv-mention i { width: 62%; height: 5px; border-radius: 3px; background: var(--text); }
+.apr-ct-pv-button { justify-self: end; width: 38px; height: 14px; border-radius: 5px; background: var(--accent); }
+
+.apr-ct-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
+.apr-ct-slot { display: grid; gap: 5px; min-width: 0; }
+.apr-ct-slot-label { display: grid; color: var(--text); font: 600 13px/1.3 var(--font-sans); }
+.apr-ct-slot-label small { color: var(--text-2); font: 500 11.5px/1.35 var(--font-sans); }
+.apr-ct-slot-controls { display: flex; align-items: center; gap: 8px; }
+.apr-ct-swatch {
+  flex: none;
+  width: 34px; height: 30px; padding: 0;
+  border: 0; border-radius: var(--r-sm);
+  background: none;
+  cursor: pointer;
+}
+.apr-ct-swatch::-webkit-color-swatch-wrapper { padding: 0; }
+.apr-ct-swatch::-webkit-color-swatch { border: 0; border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--hairline); }
+.apr-ct-swatch:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.apr-ct-hex, .apr-ct-import-field {
+  height: 30px; padding: 0 9px;
+  border: 1px solid var(--line-control); border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: 500 13px/1 var(--font-mono);
+}
+.apr-ct-hex { width: 100px; text-transform: uppercase; }
+.apr-ct-hex:focus-visible, .apr-ct-import-field:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.apr-ct-hex[aria-invalid="true"], .apr-ct-import-field[aria-invalid="true"] { border-color: var(--danger); }
+.apr-ct-error { color: var(--danger); font: 500 12px/1.4 var(--font-sans); }
+.apr-ct-note { color: var(--text-2); font: var(--fw-small) 12.5px/1.4 var(--font-sans); }
+.apr-ct-note:not(:empty) { margin-top: 12px; }
+.apr-ct-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 8px; }
+
+/* Import dialog */
+.apr-ct-import-label { display: block; margin-bottom: 6px; color: var(--text); font: 600 13px/1.3 var(--font-sans); }
+.apr-ct-import-field { width: 100%; height: 34px; }
+.apr-ct-import-field + .apr-ct-error { margin-top: 8px; }
+.apr-ct-import-help { margin-top: 8px; color: var(--text-2); font: var(--fw-small) 12.5px/1.45 var(--font-sans); }

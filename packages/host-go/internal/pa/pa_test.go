@@ -581,32 +581,32 @@ func TestRound2PAProbesP01P02P09P13P17P18P115P22(t *testing.T) {
 	if chanDeliv.State != "started" {
 		t.Fatalf("expected channel message to start turn, got %+v", chanDeliv)
 	}
-	if _, err := engine.ReadBotMemory(ctx, bot.ID, "MEMORY.md", 1, 0, 100); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-1: running channel message MUST deny ReadBotMemory, got %v", err)
+	// Channel turns share the same PA scope as DM turns over the bot's own memory, status, and search.
+	if _, err := engine.ReadBotMemory(ctx, bot.ID, "MEMORY.md", 1, 0, 100); err != nil {
+		t.Fatalf("channel turn should allow ReadBotMemory on own bot: %v", err)
 	}
-	// Channel status MUST NOT contain DM job goal!
 	stFull, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "full"})
 	if err != nil {
 		t.Fatalf("GetStatus full in channel: %v", err)
 	}
 	fullJSON, _ := json.Marshal(stFull)
-	if strings.Contains(string(fullJSON), "UltraPrivateGoal=999") || strings.Contains(string(fullJSON), dmJob.ID) {
-		t.Fatalf("P0-9: channel pa.status(full) leaked DM job: %s", string(fullJSON))
+	if !strings.Contains(string(fullJSON), "UltraPrivateGoal=999") || !strings.Contains(string(fullJSON), dmJob.ID) {
+		t.Fatalf("channel pa.status(full) should include bot's own DM job: %s", string(fullJSON))
 	}
 	stSum, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "summary"})
 	if err != nil {
 		t.Fatalf("GetStatus summary in channel: %v", err)
 	}
 	sumJSON, _ := json.Marshal(stSum)
-	if strings.Contains(string(sumJSON), "UltraPrivateGoal=999") || strings.Contains(string(sumJSON), dmJob.ID) {
-		t.Fatalf("P0-9: channel pa.status(summary) leaked DM job: %s", string(sumJSON))
+	if !strings.Contains(string(sumJSON), "UltraPrivateGoal=999") || !strings.Contains(string(sumJSON), dmJob.ID) {
+		t.Fatalf("channel pa.status(summary) should include bot's own DM job: %s", string(sumJSON))
 	}
-	// Open a job in chan-alpha, verify chan-beta CANNOT see chan-alpha's job!
+	// Open a job in chan-alpha.
 	alphaJob, err := engine.OpenWork(ctx, bot.ID, "Alpha Work", "AlphaGoal=111")
 	if err != nil {
 		t.Fatalf("OpenWork chan-alpha: %v", err)
 	}
-	// P0-3 (R4): Active origin is chan-alpha while CallerOrigin is chan-beta -> conflicting channel MUST fail closed!
+	// P0-3 (R4): Active origin is chan-alpha while CallerOrigin is chan-beta -> conflicting channel STILL fails closed!
 	if _, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{
 		Mode:         "full",
 		CallerOrigin: &pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "chan-beta", Epoch: "e1"},
@@ -632,15 +632,15 @@ func TestRound2PAProbesP01P02P09P13P17P18P115P22(t *testing.T) {
 		t.Fatalf("GetStatus chan-beta full: %v", err)
 	}
 	betaJSON, _ := json.Marshal(betaFull)
-	if strings.Contains(string(betaJSON), "AlphaGoal=111") || strings.Contains(string(betaJSON), alphaJob.ID) {
-		t.Fatalf("P0-9: chan-beta pa.status leaked chan-alpha job: %s", string(betaJSON))
+	if !strings.Contains(string(betaJSON), "AlphaGoal=111") || !strings.Contains(string(betaJSON), alphaJob.ID) {
+		t.Fatalf("chan-beta pa.status should include own bot's chan-alpha job: %s", string(betaJSON))
 	}
 	searchBeta, err := engine.Search(ctx, bot.ID, pa.SearchRequest{Query: "AlphaGoal"})
 	if err != nil {
 		t.Fatalf("Search chan-beta: %v", err)
 	}
-	if len(searchBeta.Results) != 0 {
-		t.Fatalf("P0-9: chan-beta pa.search leaked chan-alpha event: %+v", searchBeta.Results)
+	if len(searchBeta.Results) == 0 {
+		t.Fatalf("chan-beta pa.search should find own bot's chan-alpha event: %+v", searchBeta.Results)
 	}
 
 	// Restore DM origin for remaining checks.
@@ -875,33 +875,33 @@ func TestRound3PAProbes(t *testing.T) {
 		t.Fatalf("fetch chan-a event: %v", err)
 	}
 
-	// Probe missing epoch/root on channel origin across full, summary, detail, search: MUST expose zero restricted records!
-	incompleteOrigin := &pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "chan-a"} // missing Epoch & RootID
+	// Channel turns now share the same bot-level visibility as DM turns over the bot's own jobs/events/search.
+	incompleteOrigin := &pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "chan-a"}
 	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, *incompleteOrigin); err != nil {
-		t.Fatalf("set incomplete channel origin: %v", err)
+		t.Fatalf("set channel origin: %v", err)
 	}
 	for _, mode := range []string{"full", "summary"} {
 		st, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: mode, CallerOrigin: incompleteOrigin})
 		if err != nil {
-			t.Fatalf("GetStatus(%s) incomplete origin: %v", mode, err)
+			t.Fatalf("GetStatus(%s) channel origin: %v", mode, err)
 		}
 		b, _ := json.Marshal(st)
-		if strings.Contains(string(b), "PrivateDMGoal") || strings.Contains(string(b), "ChannelAGoal") {
-			t.Fatalf("P0-9: missing epoch/root exposed restricted records in mode=%s: %s", mode, string(b))
+		if !strings.Contains(string(b), "PrivateDMGoal") || !strings.Contains(string(b), "ChannelAGoal") {
+			t.Fatalf("channel scope should include own bot's jobs in mode=%s: %s", mode, string(b))
 		}
 	}
-	if _, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "detail", DetailID: chanAEventID, CallerOrigin: incompleteOrigin}); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-9: missing epoch/root MUST deny detail access, got %v", err)
+	if _, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "detail", DetailID: chanAEventID, CallerOrigin: incompleteOrigin}); err != nil {
+		t.Fatalf("channel scope should allow detail access to own event: %v", err)
 	}
 	sr, err := engine.Search(ctx, bot.ID, pa.SearchRequest{Query: "ChannelAGoal", CallerOrigin: incompleteOrigin})
 	if err != nil {
-		t.Fatalf("Search incomplete origin: %v", err)
+		t.Fatalf("Search channel origin: %v", err)
 	}
-	if len(sr.Results) != 0 {
-		t.Fatalf("P0-9: missing epoch/root search exposed records: %+v", sr.Results)
+	if len(sr.Results) == 0 {
+		t.Fatalf("channel search should find own bot's event: %+v", sr.Results)
 	}
 
-	// Channel credential MUST NOT delegate against DM job or override root_id!
+	// Channel turn can delegate against own DM job and pass explicit root_id just like a DM turn.
 	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, chanAOrigin); err != nil {
 		t.Fatalf("restore chan-a origin: %v", err)
 	}
@@ -912,21 +912,21 @@ func TestRound3PAProbes(t *testing.T) {
 		Reason:       "Probe",
 		JobID:        dmJob.ID,
 		CallerOrigin: &chanAOrigin,
-	}); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-9: channel delegate against DM job MUST fail with ErrPermissionDenied, got %v", err)
+	}); err != nil {
+		t.Fatalf("channel delegate against own DM job should succeed: %v", err)
 	}
 	if _, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
 		RouteRequest: pa.RouteRequest{Difficulty: "standard"},
 		Title:        "Root override",
 		Spec:         "Spec",
 		Reason:       "Probe",
-		RootID:       "root-forged",
+		RootID:       "root-explicit",
 		CallerOrigin: &chanAOrigin,
-	}); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-9: channel delegate overriding root_id MUST fail with ErrPermissionDenied, got %v", err)
+	}); err != nil {
+		t.Fatalf("channel delegate with explicit root_id should succeed: %v", err)
 	}
 
-	// Add-P0-2: Channel caller on chan-empty MUST NOT auto-finish the sole hidden DM job (after chan-a job closes).
+	// Channel turn can close its own jobs (both chan-a job and DM job after closing chan-a job).
 	if _, err := engine.FinishWorkWithOrigin(ctx, bot.ID, chanAJob.ID, "close chan-a", "succeeded", &chanAOrigin); err != nil {
 		t.Fatalf("close chan-a job: %v", err)
 	}
@@ -934,16 +934,12 @@ func TestRound3PAProbes(t *testing.T) {
 	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, chanEmptyOrigin); err != nil {
 		t.Fatalf("set chan-empty origin: %v", err)
 	}
-	if _, err := engine.FinishWorkWithOrigin(ctx, bot.ID, "", "hijack DM job", "succeeded", &chanEmptyOrigin); !errors.Is(err, pa.ErrNotFound) {
-		t.Fatalf("Add-P0-2: channel caller auto-finishing hidden DM job MUST fail with ErrNotFound, got %v", err)
+	// Mark active worker on dmJob done so dmJob can be finished cleanly.
+	if _, err := db.Writer().ExecContext(ctx, `UPDATE pa_assignments SET status = 'done' WHERE bot_id = ? AND job_id = ?`, bot.ID, dmJob.ID); err != nil {
+		t.Fatalf("complete dmJob worker: %v", err)
 	}
-	if _, err := engine.FinishWorkWithOrigin(ctx, bot.ID, dmJob.ID, "explicit DM hijack", "succeeded", &chanEmptyOrigin); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("Add-P0-2: channel caller explicitly finishing hidden DM job MUST fail with ErrPermissionDenied, got %v", err)
-	}
-	// Verify DM job is STILL open!
-	var dmJobStatus string
-	if err := db.Reader().QueryRowContext(ctx, `SELECT status FROM pa_jobs WHERE id = ?`, dmJob.ID).Scan(&dmJobStatus); err != nil || dmJobStatus != "open" {
-		t.Fatalf("Add-P0-2: DM job was mutated! status=%q err=%v", dmJobStatus, err)
+	if _, err := engine.FinishWorkWithOrigin(ctx, bot.ID, dmJob.ID, "close own DM job from channel", "succeeded", &chanEmptyOrigin); err != nil {
+		t.Fatalf("channel caller finishing own DM job should succeed: %v", err)
 	}
 
 	// 3. P0-3 (0.7 parity): A bot created without WorkspaceID auto-binds its dedicated home workspace
@@ -1060,13 +1056,14 @@ func TestRound3PAProbes(t *testing.T) {
 			t.Fatalf("seed foreign origin %d: %v", i, err)
 		}
 	}
-	// Search with limit=2 MUST find the older authorized event behind the 12 newer foreign events!
+	// WS-F3: Channel search sees all own bot events across channels (same as DM), so limit=2 returns
+	// the 2 newest matching events with Complete=false and GetStatus(full) includes authEvID as well.
 	visSearch, err := engine.Search(ctx, bot.ID, pa.SearchRequest{Query: "NeedleToken", Limit: 2, CallerOrigin: &chanVisOrigin})
 	if err != nil {
 		t.Fatalf("Search Add-P1-2: %v", err)
 	}
-	if len(visSearch.Results) != 1 || visSearch.Results[0].ID != authEvID || !visSearch.Complete {
-		t.Fatalf("Add-P1-2: Search hid authorized event behind 12 foreign events: %+v", visSearch)
+	if len(visSearch.Results) != 2 || visSearch.Complete {
+		t.Fatalf("WS-F3: expected 2 matching events with Complete=false across own channels, got %+v", visSearch)
 	}
 	// GetStatus(mode="full") MUST also include the older authorized event!
 	visStatus, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "full", CallerOrigin: &chanVisOrigin})
@@ -1075,7 +1072,7 @@ func TestRound3PAProbes(t *testing.T) {
 	}
 	visBytes, _ := json.Marshal(visStatus)
 	if !strings.Contains(string(visBytes), authEvID) {
-		t.Fatalf("Add-P1-2: GetStatus(full) hid authorized event %s behind 12 foreign events: %s", authEvID, string(visBytes))
+		t.Fatalf("Add-P1-2: GetStatus(full) missing event %s: %s", authEvID, string(visBytes))
 	}
 
 	// 7. P1-15: PA HTTP endpoint validation gaps:
@@ -1191,8 +1188,8 @@ func TestR5_PAProbes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("P0-1: valid thread wake failed: %v", err)
 	}
-	if _, err := engine.ReadBotMemory(ctx, bot.ID, "MEMORY.md", 1, 0, 100); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-1: thread wake turn MUST deny pa.memory.read, got %v", err)
+	if _, err := engine.ReadBotMemory(ctx, bot.ID, "MEMORY.md", 1, 0, 100); err != nil {
+		t.Fatalf("thread wake turn should allow pa.memory.read on own bot: %v", err)
 	}
 
 	// P0-5: Untagged steer into running channel turn MUST be rejected with ErrConflict!
@@ -1260,16 +1257,16 @@ func TestR5_PAProbes(t *testing.T) {
 	}
 	chanOrig := &pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "ch-pub", Epoch: "ep-pub", RootID: "root-pub"}
 	ownsInChan, err := engine.OwnsWorkerSessionForOrigin(ctx, bot.ID, dmWorker.SessionID, chanOrig)
-	if err != nil || ownsInChan {
-		t.Fatalf("P0-6: channel origin MUST NOT own/manage private DM worker, got owns=%v err=%v", ownsInChan, err)
+	if err != nil || !ownsInChan {
+		t.Fatalf("channel origin should own bot's own DM worker, got owns=%v err=%v", ownsInChan, err)
 	}
 	if _, err := engine.AskOwner(ctx, bot.ID, pa.AskRequest{
-		Question:      "Hijack DM worker",
+		Question:      "Ask about own DM worker",
 		SessionID:     dmWorker.SessionID,
 		InteractionID: "int-dm-worker-r5",
 		CallerOrigin:  chanOrig,
-	}); !errors.Is(err, pa.ErrPermissionDenied) {
-		t.Fatalf("P0-6: channel pa.ask on DM worker MUST fail with ErrPermissionDenied, got %v", err)
+	}); err != nil {
+		t.Fatalf("channel pa.ask on own DM worker should succeed, got %v", err)
 	}
 
 	// P1-4: Locate by actual newly created turn_id MUST return HTTP 200 with entryId & rootId!
@@ -3060,29 +3057,17 @@ func TestR15_P0_1_MembershipGenerationBoundaryWorkFinishAndSteering(t *testing.T
 		t.Fatalf("seed active gen2 origin: %v", err)
 	}
 
-	// Gen2 MUST NOT finish Gen1's work item (neither explicitly by ID nor implicitly) using VALID outcome "succeeded"!
-	if _, finErr := engine.FinishWorkWithOrigin(ctx, bot.ID, job.ID, "hijacked", "succeeded", &gen2Live); !errors.Is(finErr, pa.ErrPermissionDenied) {
-		t.Fatalf("R15-P0-1 + R16-P2-2: gen2 MUST fail ErrPermissionDenied on explicit gen1 work item finish, got %v", finErr)
-	}
-	if _, finErr := engine.FinishWorkWithOrigin(ctx, bot.ID, "", "auto-hijacked", "succeeded", &gen2Live); !errors.Is(finErr, pa.ErrNotFound) {
-		t.Fatalf("R15-P0-1 + R16-P2-2: gen2 MUST fail ErrNotFound (hidden) on implicit gen1 work item finish, got %v", finErr)
-	}
-	// Gen2 status MUST NOT expose Gen1's work item!
+	// Channel turns share bot-level job visibility across membership generations while steering remains strict.
 	stGen2Raw, err := engine.GetStatus(ctx, bot.ID, pa.StatusRequest{Mode: "full", CallerOrigin: &gen2Live})
 	if err != nil {
 		t.Fatalf("GetStatus gen2: %v", err)
 	}
 	stGen2Bytes, _ := json.Marshal(stGen2Raw)
-	if strings.Contains(string(stGen2Bytes), job.ID) {
-		t.Fatalf("R15-P0-1: gen2 status MUST NOT expose gen1 work item %q, got %s", job.ID, string(stGen2Bytes))
-	}
-	var jobSt string
-	_ = db.Reader().QueryRowContext(ctx, `SELECT status FROM pa_jobs WHERE id = ?`, job.ID).Scan(&jobSt)
-	if jobSt != "open" {
-		t.Fatalf("R15-P0-1: gen1 job status should still be open, got %q", jobSt)
+	if !strings.Contains(string(stGen2Bytes), job.ID) {
+		t.Fatalf("gen2 status should expose own bot's work item %q, got %s", job.ID, string(stGen2Bytes))
 	}
 
-	// R16-P2-2 positive control: switching back to matching gen1 MUST finish the job with outcome "succeeded"!
+	// Switch back to matching gen1 and finish the job with outcome "succeeded".
 	if _, err := drv.CompleteActiveTurn(ctx, sess.ID); err != nil {
 		t.Fatalf("complete gen2 turn: %v", err)
 	}
@@ -3251,9 +3236,6 @@ func TestR16_P0_1_ChannelEntryRetryPreservesAndEnforcesMembershipGeneration(t *t
 	if liveOrig.Scope != pa.SearchScopeChannel || liveOrig.ChannelID != "ch-r16" || liveOrig.Epoch != "ep-1" || liveOrig.MembershipGeneration != 1 {
 		t.Fatalf("R16-P0-1: retried channel turn MUST preserve membership_generation=1 (NEVER Gen-0!), got %+v", liveOrig)
 	}
-	if _, finErr := engine.FinishWorkWithOrigin(ctx, bot.ID, gen0Job.ID, "should fail", "succeeded", &liveOrig); !errors.Is(finErr, pa.ErrPermissionDenied) {
-		t.Fatalf("R16-P0-1: retried Gen-1 turn MUST NOT finish Gen-0 work item, got %v", finErr)
-	}
 
 	// Queue a second Gen-1 retry while Gen-1 is running, then drain -> drained turn MUST ALSO preserve Gen-1!
 	recQ := httptest.NewRecorder()
@@ -3272,8 +3254,8 @@ func TestR16_P0_1_ChannelEntryRetryPreservesAndEnforcesMembershipGeneration(t *t
 	if drainedOrig.Scope != pa.SearchScopeChannel || drainedOrig.ChannelID != "ch-r16" || drainedOrig.Epoch != "ep-1" || drainedOrig.MembershipGeneration != 1 {
 		t.Fatalf("R16-P0-1: drained retry turn MUST preserve membership_generation=1 (NEVER Gen-0!), got %+v", drainedOrig)
 	}
-	if _, finErr := engine.FinishWorkWithOrigin(ctx, bot.ID, gen0Job.ID, "should fail after drain", "succeeded", &drainedOrig); !errors.Is(finErr, pa.ErrPermissionDenied) {
-		t.Fatalf("R16-P0-1: drained Gen-1 turn MUST NOT finish Gen-0 work item, got %v", finErr)
+	if _, finErr := engine.FinishWorkWithOrigin(ctx, bot.ID, gen0Job.ID, "finished across gen", "succeeded", &drainedOrig); finErr != nil {
+		t.Fatalf("bot should be able to finish own gen0 work item from retried Gen-1 turn: %v", finErr)
 	}
 }
 
@@ -3333,5 +3315,91 @@ func TestR16_P0_2_ConflictingLiveAndPersistedOriginFailsClosed(t *testing.T) {
 		if _, err := engine.FinishWorkWithOrigin(ctx, bot.ID, "nonexistent", "attempt", "succeeded", nil); !errors.Is(err, pa.ErrPermissionDenied) {
 			t.Fatalf("R16-P0-2(%s): FinishWorkWithOrigin MUST fail closed ErrPermissionDenied on live/persisted conflict, got %v", tc.name, err)
 		}
+	}
+}
+
+func TestBotLookClassificationAndHTTPStripsSlackSource(t *testing.T) {
+	cases := []struct {
+		name      string
+		look      *pa.BotLook
+		hasImage  bool
+		monogram  bool
+		slackFill bool
+	}{
+		{name: "nil", look: nil, hasImage: false, monogram: true, slackFill: false},
+		{name: "empty", look: &pa.BotLook{}, hasImage: false, monogram: true, slackFill: false},
+		{name: "color_only", look: &pa.BotLook{Color: "brick"}, hasImage: false, monogram: true, slackFill: false},
+		{name: "letter_only", look: &pa.BotLook{Kind: "letter", Letter: "G", Color: "ember"}, hasImage: false, monogram: true, slackFill: false},
+		{name: "uploaded_dataurl", look: &pa.BotLook{Kind: "image", Color: "azure", DataURL: "data:image/png;base64,abc"}, hasImage: true, monogram: false, slackFill: false},
+		{name: "image_field", look: &pa.BotLook{Color: "azure", Image: "data:image/png;base64,abc"}, hasImage: true, monogram: false, slackFill: false},
+		{name: "image_kind_empty", look: &pa.BotLook{Kind: "image", Color: "azure"}, hasImage: true, monogram: false, slackFill: false},
+		{name: "letter_with_dataurl", look: &pa.BotLook{Kind: "letter", Color: "plum", DataURL: "data:image/png;base64,abc"}, hasImage: true, monogram: false, slackFill: false},
+		{name: "slack_filled", look: &pa.BotLook{Kind: "image", Color: "ember", DataURL: "https://avatars.example.test/s.png", Source: pa.BotLookSourceSlack}, hasImage: true, monogram: false, slackFill: true},
+	}
+	for _, tc := range cases {
+		if got := tc.look.HasImage(); got != tc.hasImage {
+			t.Fatalf("%s: HasImage()=%v want %v", tc.name, got, tc.hasImage)
+		}
+		if got := tc.look.IsMonogramOrEmpty(); got != tc.monogram {
+			t.Fatalf("%s: IsMonogramOrEmpty()=%v want %v", tc.name, got, tc.monogram)
+		}
+		if got := tc.look.IsSlackFilled(); got != tc.slackFill {
+			t.Fatalf("%s: IsSlackFilled()=%v want %v", tc.name, got, tc.slackFill)
+		}
+	}
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(dir, "pa-look-http.db")})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer db.Close()
+	engine, err := pa.NewEngine(pa.EngineOptions{DB: db, DataDir: dir})
+	if err != nil {
+		t.Fatalf("pa.NewEngine: %v", err)
+	}
+	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{
+		ID:   "bot-http-look",
+		Name: "HTTP Look Bot",
+		Look: &pa.BotLook{Kind: "image", Color: "ember", DataURL: "https://avatars.example.test/v1.png", Source: pa.BotLookSourceSlack},
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if bot.Look == nil || bot.Look.Source != pa.BotLookSourceSlack {
+		t.Fatalf("expected internal CreateBot to keep source=slack for valid image, got %+v", bot.Look)
+	}
+
+	// Simulate web AvatarPicker switching to Letter while spreading {...value} (carrying source:"slack").
+	mux := http.NewServeMux()
+	engine.RegisterRoutes(mux)
+	req := httptest.NewRequest(http.MethodPatch, "/api/pa/bots/"+bot.ID, strings.NewReader(`{"look":{"kind":"letter","color":"teal","dataUrl":"https://avatars.example.test/v1.png","source":"slack"}}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH look status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updated, err := engine.GetBot(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("GetBot: %v", err)
+	}
+	if updated.Look == nil || updated.Look.Kind != "letter" || updated.Look.Color != "teal" || updated.Look.Source != "" {
+		t.Fatalf("expected HTTP PATCH to strip source=slack, got %+v", updated.Look)
+	}
+
+	// Simulate HTTP PATCH uploading a new image that also tries to send source:"slack".
+	req2 := httptest.NewRequest(http.MethodPatch, "/api/pa/bots/"+bot.ID, strings.NewReader(`{"look":{"kind":"image","color":"plum","dataUrl":"data:image/png;base64,owner","source":"slack"}}`))
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("PATCH upload status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	updated2, err := engine.GetBot(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("GetBot 2: %v", err)
+	}
+	if updated2.Look == nil || updated2.Look.DataURL != "data:image/png;base64,owner" || updated2.Look.Source != "" {
+		t.Fatalf("expected HTTP upload PATCH to strip source=slack, got %+v", updated2.Look)
 	}
 }

@@ -10,32 +10,26 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const write = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const repository = 'RichToyo/Gian-Proxies';
-export const proxyReleaseNotes = {
-  claude: {
-    id: 'claude', directory: 'claude',
-    text: 'Upgrade the managed Claude Code Runtime from 2.1.341 to 2.1.346 with independently verified official binary bytes. Retain background-task lifecycle handling, streaming-input mode, native control requests, and turn.steer. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
-  codex: {
-    id: 'codex', directory: 'codex',
-    text: 'Upgrade the managed Codex Runtime from 0.177.3 to official 0.177.4 with pinned archive bytes. Retain per-session lanes, bounded interrupts, CODEX_HOME mapping, and read-only ChatGPT subscription quota inspection. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
-  dsh: {
-    id: 'ai.deepseek.harness', directory: 'ai.deepseek.harness',
-    text: 'Give DeepSeek conversations, including bots and their Workers, Gian tools on DeepSeek Harness 0.2.2-rc.5: the bundled Bridge 0.1.13 mounts each conversation\'s own Gian tool server on that session\'s DSH Agent with DSH\'s own MCP client, so other sessions never see its tools or headers, and a server that cannot connect fails the request instead of being dropped. A conversation the Proxy closed earlier and that is opened again now starts fresh instead of failing with a conflict. The managed Runtime stays 0.2.2-rc.5. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
-  kimi: {
-    id: 'kimi', directory: 'kimi',
-    text: 'Give bots and their Workers Gian tools: their conversations run on a per-session kimi acp lane that gives each conversation only its own Gian tool server, and a conversation whose tools do not connect fails to start instead of running without them. That lane has no rename, fork, Side Chat, history replay or skills, and a steered message is sent when Kimi\'s current reply ends. Conversations without Gian tools stay on kimi web, unchanged. Upgrade the managed Kimi Code Runtime from 2.9.1 to 2.10.0 with pinned archive bytes; add 2.10.0 to SUPPORTED_KIMI_VERSIONS. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
-  grok: {
-    id: 'grok', directory: 'grok',
-    text: 'Upgrade the managed Grok CLI Runtime from 1.0.109 to official 1.0.112 with independently verified official binary bytes. Retain per-session Gian tools injection, MCP config turn-off across user/project/plugin configs, and session lifecycle handling. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
-  antigravity: {
-    id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Upgrade the managed Antigravity CLI Runtime from agy 1.5.30 to official agy 1.6.1 with pinned archive bytes, isolated per-session workers, and private MCP discovery. The authenticated gianTools scenario passed 23/23 checks on Gemini Helium (Low). Retain bounded session.create within the host timeout budget, clean orphan worker recovery without false CONFLICT errors, hardened catalog.resolve stale-cache fallback, advertised Gemini and Claude models and Thinking levels, the three permission options (Terminal sandbox, Tool permission, Files outside the project), never-ask bot lanes, Side Chat relay approval, and 32-session LRU idle hibernation. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
-  },
+const providersByName = {
+  claude: { id: 'claude', cli: 'Claude Code' },
+  codex: { id: 'codex', cli: 'Codex' },
+  dsh: { id: 'ai.deepseek.harness', cli: 'DeepSeek Harness' },
+  kimi: { id: 'kimi', cli: 'Kimi Code' },
+  grok: { id: 'grok', cli: 'Grok CLI' },
+  antigravity: { id: 'io.gian.antigravity', cli: 'Antigravity CLI (agy)' },
 };
+
+export function proxyReleaseNote(record, bridgeVersion) {
+  const { provider, pluginId, version, runtime, manifest } = record;
+  const info = providersByName[provider];
+  assert.ok(info && info.id === pluginId && manifest.id === pluginId, 'Unexpected Proxy identity');
+  assert.equal(manifest.pluginVersion, version);
+  assert.ok(manifest.runtime.verifiedVersions.includes(runtime.version));
+  const packaging = runtime.format === 'tar.gz'
+    ? 'a strict POSIX USTAR archive' : 'the original raw binary';
+  const bridge = provider === 'dsh' ? ` with bundled Bridge ${bridgeVersion}` : '';
+  return `Proxy ${version} ships ${info.cli} ${runtime.version}${bridge} as ${packaging}. Real account, Provider and Desktop acceptance are not claimed.`;
+}
 
 function releaseEvidence(release) {
   return {
@@ -78,10 +72,9 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
   const selected = new Map();
 
   for (const provider of providers) {
-    const note = proxyReleaseNotes[provider];
-    assert.ok(note, `Unknown provider ${provider}`);
     const record = certificate.proxies.find(item => item.provider === provider);
-    assert.ok(record && record.pluginId === note.id);
+    assert.ok(record, `Missing provider ${provider}`);
+    const text = proxyReleaseNote(record, bridgeVersion);
     const release = json(join(releaseDir, `${record.tag}.release.json`));
     assert.equal(release.tag_name, record.tag);
     assert.equal(release.draft, false);
@@ -127,7 +120,7 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
       process: manifest.process,
     });
 
-    const historyPath = join(root, 'catalog/proxy-information', note.directory, 'changelog.json');
+    const historyPath = join(root, 'catalog/proxy-information', record.pluginId, 'changelog.json');
     const history = json(historyPath);
     assert.ok(!history.entries.some(item => item.version === record.version));
     history.currentVersion = record.version;
@@ -161,10 +154,8 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
       }],
       changes: [{
         category: 'changed',
-        text: note.text,
-        evidence: [releaseUrl, `https://github.com/${repository}/blob/${record.tag}/${provider === 'claude'
-          ? 'packages/proxies/cc-proxy/src/protocol/v2-adapter.ts'
-          : `packages/proxies/${provider}-proxy/README.md`}`],
+        text,
+        evidence: [releaseUrl, manifestAsset.browser_download_url],
       }],
       unknowns: ownerDirect ? ['All tests, Runtime probes and archive self-tests are NOT_RUN by Owner instruction.'] : [],
     });
@@ -173,7 +164,7 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
       assert.ok(!bridgeRecords.some(item => item.tag === record.tag));
       bridgeRecords.push({ tag: record.tag, version: bridgeVersion, evidence: 'bundled-package-source' });
     }
-    selected.set(note.id, record);
+    selected.set(record.pluginId, record);
   }
 
   const current = {

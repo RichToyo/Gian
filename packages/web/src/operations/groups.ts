@@ -19,6 +19,7 @@ import {
 } from '@gian/shared';
 import { define } from './bots.js';
 import { hostFetch } from '../api.js';
+import { relabelRetiredCompanyIm } from '../conversations/remote-origin.js';
 
 type Op = keyof typeof groupRoutes;
 type Input<K extends Op> = ReturnType<(typeof Schemas)[K]['parse']>;
@@ -127,7 +128,7 @@ export const runUploadChannelAttachment = define(
 export async function readRemoteBots(signal?: AbortSignal): Promise<RemoteBotSummary[]> {
   const response = await hostFetch('/api/pa/remote-bots', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
   if (!response.ok) throw new Error(`Remote bots unavailable (${response.status})`);
-  return remoteBotsListResultSchema.parse(await response.json()).items;
+  return remoteBotsListResultSchema.parse(relabelRetiredCompanyIm(await response.json())).items;
 }
 
 /** Links an opted-in remote bot as a member here (its `memberId` is the

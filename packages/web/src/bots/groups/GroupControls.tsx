@@ -1,14 +1,14 @@
 /**
  * The 0.7.7 channel controls, styled in the 0.7.6 conversation layout
  * (`.cv-*` tokens): the Channels "+" and its channel dialogs, the
- * channel header's Members popover, the composer's @ picker, the no-@ hint
+ * composer's @ picker, the no-@ hint
  * chips and the exchange-cap pause banner. Presentational only: the group
  * bindings (GroupSlotsProvider.tsx) give them data and run the writes.
  * Each bot shows its avatar; a bot on another Gian carries a host pill.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AtSign, Pause, Plus, Users, X } from 'lucide-react';
+import { AtSign, Pause, Plus, X } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
 import { DialogShell } from '../../views/workspace-dialog.js';
 import type { MemberCandidate } from './group-model.js';
@@ -111,6 +111,8 @@ export function ChannelCreateButton({ onOpen }: { onOpen: () => void }) {
 }
 
 // ── Members ────────────────────────────────────────────────────────────────
+// v0.8.4 WS-B2: the Members popover became the Members panel
+// (conversations/MembersPanel.tsx); these rows feed it and the @ picker.
 
 export interface MemberRow {
   id: string;
@@ -122,106 +124,20 @@ export interface MemberRow {
 }
 export interface DeviceRow { id: string; name: string; visible: boolean | null }
 
-export function MembersPopover({ members, candidates, devices, busy, error, onAdd, onRemove, onVisibility, onOpen, onOpenChange }: {
-  members: readonly MemberRow[];
-  candidates: readonly MemberCandidate[];
-  devices: readonly DeviceRow[];
-  busy: boolean;
-  error: string | null;
-  onAdd: (candidate: MemberCandidate) => void;
-  onRemove: (botId: string) => void;
-  onVisibility: (deviceId: string, visible: boolean) => void;
-  /** Each time the popover opens (to read candidates and devices again). */
-  onOpen?: () => void;
-  onOpenChange?: (open: boolean) => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const id = useId();
-  const setOpenState = (next: boolean) => {
-    setOpen(next);
-    onOpenChange?.(next);
-  };
-  useDismiss(ref, open, () => setOpenState(false));
-  return (
-    <div className="grp-wrap" ref={ref}>
-      <button type="button" className="grp-btn" aria-expanded={open} aria-controls={id} data-testid="members-toggle"
-              onClick={() => { if (!open) onOpen?.(); setOpenState(!open); }}>
-        <Users aria-hidden />{t('groups.members.title')}
-      </button>
-      {open && (
-        <div className="grp-pop" id={id} role="dialog" aria-label={t('groups.members.title')} data-testid="members-popover">
-          {error && <p className="cv-fail grp-error" role="alert" data-testid="members-error">{error}</p>}
-          <h4>{t('groups.members.in')}</h4>
-          {members.length === 0 && <p className="grp-note">{t('groups.members.none')}</p>}
-          <ul className="grp-list">
-            {members.map(member => (
-              <li key={member.id} data-testid={`member-${member.id}`}>
-                <BotAvatar
-                  bot={{ id: member.id, name: member.name, color: member.color, look: member.look }}
-                  size={16}
-                  remote={member.remote ? { avatarUrl: member.avatarUrl } : undefined}
-                />
-                <span className="grp-name">{member.name}</span>
-                {member.remote && <HostPill name={member.remote.environmentName} connected={member.remote.connected} />}
-                <button type="button" className="grp-act" disabled={busy} data-testid={`member-remove-${member.id}`}
-                        onClick={() => onRemove(member.id)}>{t('groups.members.remove')}</button>
-              </li>
-            ))}
-          </ul>
-          {candidates.length > 0 && (
-            <>
-              <h4>{t('groups.members.add')}</h4>
-              <ul className="grp-list">
-                {candidates.map(candidate => (
-                  <li key={candidate.key} data-testid={`member-candidate-${candidate.key}`}>
-                    <CandidateAvatar candidate={candidate} />
-                    <span className="grp-name">{candidate.name}</span>
-                    {candidate.remote && <HostPill name={candidate.remote.environmentName} connected={candidate.remote.connected} />}
-                    <button type="button" className="grp-act" disabled={busy} data-testid={`member-add-${candidate.key}`}
-                            onClick={() => onAdd(candidate)}>{t('groups.members.addOne')}</button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {devices.length > 0 && (
-            <>
-              <h4>{t('groups.devices.title')}</h4>
-              <p className="grp-note">{t('groups.devices.note')}</p>
-              <ul className="grp-list">
-                {devices.map(device => (
-                  <li key={device.id}>
-                    <label className="grp-check">
-                      <input type="checkbox" checked={device.visible === true} disabled={busy || device.visible === null}
-                             data-testid={`device-visible-${device.id}`}
-                             onChange={event => onVisibility(device.id, event.target.checked)} />
-                      <span className="grp-name">{device.name}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── @ mentions ─────────────────────────────────────────────────────────────
 
 /**
  * "@" in a channel composer: picks member bots into the draft
  * (`ScopeDraft.mentionedBotIds`, which also writes "@Name" into the text).
  * Only an explicit pick sends an ID, even when two members share a name.
+ * v0.8.4: no "@Name ×" chip beside the button any more: the composer
+ * highlights the `@Name` in the words, and deleting it takes the pick back.
  */
-export function MentionPicker({ members, picked, onPick, onUnpick }: {
+export function MentionPicker({ members, picked, onPick }: {
   members: readonly MemberRow[];
+  /** Picks still named in the draft: not offered again. */
   picked: readonly string[];
   onPick: (botId: string, name: string) => void;
-  onUnpick: (botId: string) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -235,15 +151,8 @@ export function MentionPicker({ members, picked, onPick, onUnpick }: {
     && bot.name.toLocaleLowerCase().includes(query.replace(/^@/, '').toLocaleLowerCase()));
   const active = Math.min(index, options.length - 1);
   const choose = (bot: MemberRow) => { onPick(bot.id, bot.name); close(); };
-  const chips = members.filter(bot => picked.includes(bot.id));
   return (
     <div className="grp-mention" ref={ref}>
-      {chips.map(bot => (
-        <span key={bot.id} className="grp-chip" data-testid={`mention-chip-${bot.id}`}>
-          @{bot.name}
-          <button type="button" aria-label={fill(t('groups.mention.remove'), { name: bot.name })} onClick={() => onUnpick(bot.id)}><X aria-hidden /></button>
-        </span>
-      ))}
       <button type="button" className="grp-at" aria-label={t('groups.mention.open')} title={t('groups.mention.open')} aria-expanded={open}
               data-testid="mention-open" disabled={members.length === 0} onClick={() => (open ? close() : setOpen(true))}>
         <AtSign aria-hidden />

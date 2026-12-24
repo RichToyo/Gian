@@ -14,14 +14,19 @@ export interface MentionPickerProps {
   rootId: string | null;
   /** The members picked so far, by ID. */
   picked: readonly string[];
+  /** The draft's words: a pick counts while its `@Name` is in them (v0.8.4:
+   *  the inline, highlighted `@Name` is the only sign of a pick; deleting it
+   *  takes the mention back). */
+  text: string;
   onPick: (botId: string, name: string) => void;
-  onUnpick: (botId: string) => void;
 }
 
 export interface GroupSlots {
   /** "+" next to Channels: start a channel. */
   channelCreate: ComponentType<object> | null;
-  /** Members in a channel header and Status (owner adds/removes bots). */
+  /** The Members panel's body (v0.8.4 WS-B2: rendered inside the
+   *  conversation's Members drawer while it is open; the owner adds and
+   *  removes bots). Absent: the drawer lists the members read-only. */
   membership: ComponentType<{ channelId: string }> | null;
   /** @ picker over member bots in a channel composer: the composer's draft
    *  owns the picks (`ScopeDraft.mentionedBotIds`). */

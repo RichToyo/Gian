@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	c "github.com/RichToyo/Gian-IM/pkg/contract"
@@ -55,7 +57,8 @@ type ManagerOptions struct {
 	KeyVault        im.KeyVault             // Optional KeyVault override (for tests)
 	SlackAPIBaseURL string                  // Optional override (for mock Slack API tests)
 	HTTPClient      *http.Client            // Optional HTTP client override
-	OnStatusChange  func(StatusChangeEvent) // Optional live status event callback (bus/WS)
+	OnStatusChange  func(StatusChangeEvent)                                     // Optional live status event callback (bus/WS)
+	OnOwnerReaction func(ctx context.Context, messageID, emoji string, added bool) // Optional owner reaction feedback callback
 	Logger          *slog.Logger
 }
 
@@ -92,8 +95,9 @@ type Manager struct {
 	secrets        *SecretStore
 	apiBaseURL     string
 	httpClient     *http.Client
-	onStatusChange func(StatusChangeEvent)
-	logger         *slog.Logger
+	onStatusChange  func(StatusChangeEvent)
+	onOwnerReaction func(ctx context.Context, messageID, emoji string, added bool)
+	logger          *slog.Logger
 
 	mu               sync.RWMutex
 	cfg              BridgeConfig
@@ -211,6 +215,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		apiBaseURL:      apiBase,
 		httpClient:      httpClient,
 		onStatusChange:  opts.OnStatusChange,
+		onOwnerReaction: opts.OnOwnerReaction,
 		logger:          logger,
 		cfg:             cfg,
 		tokens:          tokens,
@@ -1894,13 +1899,60 @@ func (m *Manager) bindLocalDM(ctx context.Context, id string) error {
 	return nil
 }
 
+const maxSlackChannelNameRunes = 80
+
+// sanitizeSlackChannelName produces a deterministic Slack-compatible channel name
+// preserving lowercase Unicode letters (internationalized Slack channel names)
+// alongside ASCII digits and underscores, converting spaces/punctuation/emojis to
+// collapsed hyphens, and clamping safely by rune count to Slack's 80-character limit.
 func sanitizeSlackChannelName(raw string) string {
 	raw = strings.ToLower(strings.TrimSpace(raw))
 	var sb strings.Builder
+	runeCount := 0
 	lastDash := false
+	hasAlnum := false
 	for _, r := range raw {
 		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
+		case unicode.IsLetter(r) || (r >= '0' && r <= '9'):
+			sb.WriteRune(r)
+			runeCount++
+			lastDash = false
+			hasAlnum = true
+		case r == '_':
+			sb.WriteRune(r)
+			runeCount++
+			lastDash = false
+		default:
+			if runeCount > 0 && !lastDash {
+				sb.WriteByte('-')
+				runeCount++
+				lastDash = true
+			}
+		}
+		if runeCount >= maxSlackChannelNameRunes {
+			break
+		}
+	}
+	if !hasAlnum {
+		return ""
+	}
+	return strings.Trim(sb.String(), "-")
+}
+
+// sanitizeASCIISlackChannelName builds a strictly ASCII fallback slug for workspaces
+// or names where Slack rejects a Unicode channel name with invalid_name*.
+func sanitizeASCIISlackChannelName(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	var sb strings.Builder
+	lastDash := false
+	hasAlnum := false
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			sb.WriteRune(r)
+			lastDash = false
+			hasAlnum = true
+		case r == '_':
 			sb.WriteRune(r)
 			lastDash = false
 		default:
@@ -1909,15 +1961,28 @@ func sanitizeSlackChannelName(raw string) string {
 				lastDash = true
 			}
 		}
-		if sb.Len() >= 80 {
+		if sb.Len() >= maxSlackChannelNameRunes {
 			break
 		}
 	}
-	out := strings.Trim(sb.String(), "-")
-	if len(out) > 80 {
-		out = strings.TrimRight(out[:80], "-")
+	if !hasAlnum {
+		return ""
 	}
-	return out
+	return strings.Trim(sb.String(), "-")
+}
+
+// slackChannelNameWithSuffix appends a deterministic collision suffix while clamping
+// the base cleanly by rune count (never slicing mid-UTF-8 rune).
+func slackChannelNameWithSuffix(name, suffix string) string {
+	maxBase := maxSlackChannelNameRunes - utf8.RuneCountInString(suffix)
+	if maxBase < 1 {
+		return clampRunes("gian"+suffix, maxSlackChannelNameRunes)
+	}
+	base := strings.TrimRight(clampRunes(name, maxBase), "-")
+	if base == "" {
+		base = "gian"
+	}
+	return base + suffix
 }
 
 // --- Background Loops: Local IM V2 + Host Receipts ---
@@ -2158,7 +2223,61 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 		}
 	}
 
-	fileOnly := strings.TrimSpace(msg.Body) == "" && len(msg.Attachments) > 0
+	hasText := strings.TrimSpace(msg.Body) != ""
+	hasAttachments := len(msg.Attachments) > 0
+	fileOnly := !hasText && hasAttachments
+
+	// When a message carries both text and attachments (and does not need
+	// reply_broadcast, which files.completeUploadExternal does not support),
+	// bundle them into one Slack message via initial_comment so remote bots
+	// receive the files alongside the text instead of waking prematurely.
+	if hasText && hasAttachments && !replyBroadcast {
+		if fileIDs, shareTS, usedKind, bundleErr := m.mirrorBundledAttachments(ctx, slackChannelID, threadTS, msg); bundleErr == nil && len(fileIDs) > 0 {
+			for _, fileID := range fileIDs {
+				if err := m.store.recordUpload(slackChannelID, fileID); err != nil {
+					return err
+				}
+			}
+			storedTS := shareTS
+			if storedTS == "" {
+				// Slack supplies the final file_share ts asynchronously; record pendingFilePrefix
+				// so resolveFileShare maps it and suppresses any inbound echo.
+				storedTS = pendingFilePrefix + fileIDs[0]
+			}
+			mapping := MessageMapping{
+				GianMsgID:      msg.ID,
+				GianConvID:     msg.ConversationID,
+				GianRootID:     msg.RootID,
+				SlackChannelID: slackChannelID,
+				SlackTS:        storedTS,
+				SlackThreadTS:  threadTS,
+				Origin:         OriginGian,
+				SlackTokenKind: usedKind,
+				LastBody:       msg.Body,
+			}
+			if err := m.store.PutMessageMap(mapping); err != nil {
+				return fmt.Errorf("persist bundled message_map for %s: %w", msg.ID, err)
+			}
+			if shareTS != "" && len(msg.Reactions) > 0 {
+				if err := m.syncGianReactionsLocked(ctx, mapping, msg.Reactions); err != nil {
+					m.logger.Warn("sync initial reactions failed", "msg_id", msg.ID, "error", SanitizeError(err))
+				}
+			}
+			if live {
+				ownerID := m.host.LocalOwner().ID
+				isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+				if isOwner && shareTS != "" {
+					m.onOwnerMessageMirrored(ctx, msg.ConversationID, msg.ID, msg.RootID, slackChannelID, shareTS, threadTS, msg.Mentions)
+				} else if msg.Sender.Kind == c.Bot || (msg.Sender.ID != "" && msg.Sender.ID != ownerID) {
+					m.stopThinking(ctx, msg.ConversationID, msg.RootID, msg.Sender.ID, true)
+				}
+			}
+			return nil
+		} else if bundleErr != nil {
+			m.logger.Warn("bundled attachment upload failed; falling back to separate messages", "msg_id", msg.ID, "error", SanitizeError(bundleErr))
+		}
+	}
+
 	slackTS, tokenKind, uploadClient, err := m.postGianMessageToSlack(ctx, slackChannelID, threadTS, replyBroadcast, msg, fileOnly)
 	if err != nil {
 		return fmt.Errorf("slack chat.postMessage for %s: %w", msg.ID, err)
@@ -2229,6 +2348,77 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 		}
 	}
 	return nil
+}
+
+func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, threadTS string, msg c.Message) ([]string, string, string, error) {
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return nil, "", "", errors.New("attachment transport unavailable")
+	}
+	files := make([]ExternalUploadFile, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		ref, rc, err := lc.DownloadAttachment(ctx, msg.ConversationID, att.ID)
+		if err != nil {
+			return nil, "", "", err
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, maxAttachmentDownloadBytes+1))
+		_ = rc.Close()
+		if err != nil {
+			return nil, "", "", err
+		}
+		if len(data) > maxAttachmentDownloadBytes {
+			return nil, "", "", errors.New("attachment too large")
+		}
+		files = append(files, ExternalUploadFile{
+			Filename: firstText(att.Name, ref.Name, att.ID),
+			Data:     data,
+		})
+	}
+
+	_, kind, uploadClient, err := m.postGianMessageToSlack(ctx, slackChannelID, threadTS, false, msg, true)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	outText := m.prepareOutboundSlackText(msg)
+	comment := MarkdownToSlackMrkdwn(outText)
+	ownerID := m.host.LocalOwner().ID
+	isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+	primary := m.primaryClient()
+
+	if isOwner && primary.HasUserToken() {
+		ids, ts, uErr := primary.uploadFiles(ctx, primary.userToken, slackChannelID, threadTS, comment, files)
+		if uErr == nil {
+			return ids, ts, TokenKindUser, nil
+		}
+		if !isSlackUserTokenFallbackError(uErr) {
+			return nil, "", "", uErr
+		}
+	}
+
+	if !uploadClient.HasBotToken() {
+		return nil, "", "", errors.New("slack bot token unavailable for bundled upload")
+	}
+	botComment := comment
+	if isOwner && m.botAppByDMChannel(slackChannelID) != nil {
+		botComment = formatOwnerDMFallbackText(comment)
+	}
+	ids, ts, uErr := uploadClient.uploadFiles(ctx, uploadClient.botToken, slackChannelID, threadTS, botComment, files)
+	if uErr != nil && primary.HasBotToken() {
+		if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil {
+			botSlackUserID := senderBotApp.config().SlackBotUserID
+			var apiErr *SlackAPIError
+			if botSlackUserID != "" && errors.As(uErr, &apiErr) && apiErr.Code == "not_in_channel" {
+				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
+					ids, ts, uErr = uploadClient.uploadFiles(ctx, uploadClient.botToken, slackChannelID, threadTS, botComment, files)
+				}
+			}
+		}
+	}
+	if uErr != nil {
+		return nil, "", "", uErr
+	}
+	return ids, ts, kind, nil
 }
 
 func (m *Manager) mirrorAttachment(ctx context.Context, bot *SlackClient, kind string, msg c.Message, channel, thread string, att c.AttachmentRef) (string, string, error) {
@@ -2432,7 +2622,7 @@ func (m *Manager) buildSlackPostRequest(slackChannelID, threadTS string, replyBr
 		ReplyBroadcast: replyBroadcast,
 	}
 
-	prof, hasProf := m.resolveMember(msg.Sender.ID)
+	prof, _ := m.resolveMember(msg.Sender.ID)
 	displayName := strings.TrimSpace(prof.DisplayName)
 	if displayName == "" {
 		displayName = strings.TrimSpace(prof.Handle)
@@ -2449,9 +2639,8 @@ func (m *Manager) buildSlackPostRequest(slackChannelID, threadTS string, replyBr
 	}
 
 	req.Username = displayName
-	if hasProf && isPublicHTTPSURL(prof.AvatarURL) {
-		req.IconURL = prof.AvatarURL
-	} else if msg.Sender.Kind == c.Human {
+	// One-way avatar sync: never write or send Gian avatars to Slack.
+	if msg.Sender.Kind == c.Human {
 		req.IconEmoji = ":bust_in_silhouette:"
 	} else {
 		req.IconEmoji = DeterministicBotEmoji(msg.Sender.ID)
@@ -2562,22 +2751,31 @@ func (m *Manager) syncGianReactionsLocked(ctx context.Context, mapping MessageMa
 	ownerID := m.host.LocalOwner().ID
 	desired := make(map[string]bool, len(reactions))
 	for _, r := range reactions {
-		if r.Count <= 0 || strings.TrimSpace(r.Emoji) == "" {
+		canonical := SlackShortcodeToUnicode(r.Emoji)
+		if r.Count <= 0 || canonical == "" {
 			continue
 		}
 		ownerReacted := ownerID != "" && slices.Contains(r.MemberIDs, ownerID)
-		desired[r.Emoji] = ownerReacted
+		desired[canonical] = desired[canonical] || ownerReacted
 	}
-	synced, err := m.store.GetSyncedReactions(mapping.GianMsgID)
+	syncedRaw, err := m.store.GetSyncedReactions(mapping.GianMsgID)
 	if err != nil {
 		return err
+	}
+	syncedCanonical := make(map[string]string, len(syncedRaw))
+	for rawEmoji, tokenKind := range syncedRaw {
+		canonical := SlackShortcodeToUnicode(rawEmoji)
+		if canonical == "" {
+			continue
+		}
+		syncedCanonical[canonical] = tokenKind
 	}
 
 	dmBotApp := m.botAppByDMChannel(mapping.SlackChannelID)
 	primary := m.primaryClient()
 
 	for emoji, ownerReacted := range desired {
-		if _, already := synced[emoji]; already {
+		if _, already := syncedCanonical[emoji]; already {
 			continue
 		}
 		sc := UnicodeToSlackShortcode(emoji)
@@ -2608,19 +2806,21 @@ func (m *Manager) syncGianReactionsLocked(ctx context.Context, mapping MessageMa
 		}
 	}
 
-	for emoji, tokenKind := range synced {
-		if _, stillPresent := desired[emoji]; stillPresent {
+	removedCanonical := make(map[string]bool)
+	for rawEmoji, tokenKind := range syncedRaw {
+		canonical := SlackShortcodeToUnicode(rawEmoji)
+		if _, stillPresent := desired[canonical]; stillPresent {
 			continue
 		}
-		sc := UnicodeToSlackShortcode(emoji)
-		if sc == "" {
-			continue
+		sc := UnicodeToSlackShortcode(canonical)
+		if sc != "" && !removedCanonical[canonical] {
+			client, useUser := m.clientAndUseUserForTokenKind(tokenKind)
+			if err := client.RemoveReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, useUser); err != nil {
+				return err
+			}
+			removedCanonical[canonical] = true
 		}
-		client, useUser := m.clientAndUseUserForTokenKind(tokenKind)
-		if err := client.RemoveReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, useUser); err != nil {
-			return err
-		}
-		if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, emoji); err != nil {
+		if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, rawEmoji); err != nil {
 			return err
 		}
 	}
@@ -2789,6 +2989,7 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		return errors.New("local IM client unavailable")
 	}
 
+	allOwnUploads := len(ev.Files) > 0
 	var attachments []c.AttachmentRef
 	for _, f := range ev.Files {
 		// Slack emits a separate file_share message after external completion.
@@ -2797,6 +2998,7 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		} else if own {
 			continue
 		}
+		allOwnUploads = false
 		dlURL := strings.TrimSpace(f.URLPrivateDownload)
 		if dlURL == "" {
 			dlURL = strings.TrimSpace(f.URLPrivate)
@@ -2819,6 +3021,11 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 			continue
 		}
 		attachments = append(attachments, ref)
+	}
+
+	if allOwnUploads {
+		succeeded = true
+		return nil
 	}
 
 	if strings.TrimSpace(ev.Text) == "" && len(attachments) == 0 {
@@ -2859,7 +3066,7 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		clientMsgID = "slk-history-" + strings.TrimPrefix(clientMsgID, "slk-")
 	}
 
-	sent, err := lc.SendMessage(ctx, c.SendMessageCmd{
+	sendCmd := c.SendMessageCmd{
 		ClientMsgID:    clientMsgID,
 		Actor:          sender,
 		ConversationID: gianConvID,
@@ -2868,7 +3075,17 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		AlsoSend:       alsoSend,
 		Mentions:       mentions,
 		Attachments:    attachments,
-	})
+	}
+	var sent c.Message
+	if ev.history {
+		if origTS, ok := parseSlackTS(ev.TS); ok {
+			sent, err = m.host.SendLocalMessageAt(ctx, sendCmd, origTS)
+		} else {
+			sent, err = lc.SendMessage(ctx, sendCmd)
+		}
+	} else {
+		sent, err = lc.SendMessage(ctx, sendCmd)
+	}
 	if err != nil {
 		return fmt.Errorf("local gian SendMessage: %w", err)
 	}
@@ -3067,13 +3284,17 @@ func (m *Manager) handleSlackReaction(ctx context.Context, ev SlackEvent, added 
 	ownerID := m.host.LocalOwner().ID
 	ownerHas := false
 	othersHave := false
+	var ownerRawEmojis []string
 	for _, r := range gianMsg.Reactions {
-		if r.Emoji != emoji {
+		if SlackShortcodeToUnicode(r.Emoji) != emoji {
 			continue
 		}
 		for _, mid := range r.MemberIDs {
 			if mid == ownerID {
 				ownerHas = true
+				if !slices.Contains(ownerRawEmojis, r.Emoji) {
+					ownerRawEmojis = append(ownerRawEmojis, r.Emoji)
+				}
 			} else {
 				othersHave = true
 			}
@@ -3093,20 +3314,42 @@ func (m *Manager) handleSlackReaction(ctx context.Context, ev SlackEvent, added 
 		if err := m.store.SetSyncedReaction(mapping.GianMsgID, emoji, TokenKindUser); err != nil {
 			return err
 		}
-	} else if !othersHave {
-		if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, emoji); err != nil {
+		if err := lc.ToggleReaction(ctx, c.ToggleReactionCmd{
+			OpID:           newOpID("slk-react"),
+			Actor:          m.host.LocalOwner(),
+			ConversationID: mapping.GianConvID,
+			MessageID:      mapping.GianMsgID,
+			Emoji:          emoji,
+		}); err != nil {
 			return err
 		}
+	} else {
+		if !othersHave {
+			if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, emoji); err != nil {
+				return err
+			}
+			for _, rawEmoji := range ownerRawEmojis {
+				if rawEmoji != emoji {
+					if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, rawEmoji); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		for _, rawEmoji := range ownerRawEmojis {
+			if err := lc.ToggleReaction(ctx, c.ToggleReactionCmd{
+				OpID:           newOpID("slk-react"),
+				Actor:          m.host.LocalOwner(),
+				ConversationID: mapping.GianConvID,
+				MessageID:      mapping.GianMsgID,
+				Emoji:          rawEmoji,
+			}); err != nil {
+				return err
+			}
+		}
 	}
-
-	if err := lc.ToggleReaction(ctx, c.ToggleReactionCmd{
-		OpID:           newOpID("slk-react"),
-		Actor:          m.host.LocalOwner(),
-		ConversationID: mapping.GianConvID,
-		MessageID:      mapping.GianMsgID,
-		Emoji:          emoji,
-	}); err != nil {
-		return err
+	if m.onOwnerReaction != nil {
+		m.onOwnerReaction(ctx, mapping.GianMsgID, emoji, added)
 	}
 	succeeded = true
 	return nil

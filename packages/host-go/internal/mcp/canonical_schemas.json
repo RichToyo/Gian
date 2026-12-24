@@ -2090,7 +2090,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Required runtime capabilities."
+          "description": "Required runtime capabilities. Include \"cua\" or \"browser\" as a routing hint to filter for agents whose live proxy supports Gian streamable-HTTP MCP tools."
         },
         "deadline_at": {
           "type": "string",
@@ -2156,7 +2156,7 @@
     "name": "pa.delegate",
     "kind": "write",
     "signature": "pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}",
-    "description": "Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and Worker to that thread instead of creating a placeholder post.",
+    "description": "Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and Worker to that thread instead of creating a placeholder post. Workers on Gian-tool-capable proxies have Computer Use and Browser Use tools available by default (subject to global switches and bot browser opt-outs); include \"cua\" or \"browser\" in required_capabilities as a routing hint to select a Gian-tool-capable agent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2189,7 +2189,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Required runtime capabilities."
+          "description": "Required runtime capabilities. Include \"cua\" or \"browser\" as a routing hint to select an agent whose live proxy supports Gian streamable-HTTP MCP tools (Computer Use and Browser Use are available by default without per-task grants)."
         },
         "deadline_at": {
           "type": "string",
@@ -2847,7 +2847,7 @@
     "name": "pa.bot.update",
     "kind": "write",
     "signature": "pa.bot.update (write) {bot_id, name, instructions, workspace_id, dm_visibility=private|public, allow_external_channels:boolean, paused:boolean, look:{kind, letter, color, image, dataUrl}, avatar_path}",
-    "description": "Update bot settings in a verified private DM. Use workspace_id empty string for bot home. Set either structured look or a local avatar image path.",
+    "description": "Update this bot's settings. Use workspace_id empty string for bot home. Set either structured look or a local avatar image path.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2984,7 +2984,7 @@
     "name": "pa.memory.list",
     "kind": "read",
     "signature": "pa.memory.list {}",
-    "description": "List Markdown files in the calling bot's jailed memory. Private DM dispatch only.",
+    "description": "List Markdown files in the calling bot's jailed memory.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -3001,7 +3001,7 @@
     "name": "pa.memory.write",
     "kind": "write",
     "signature": "pa.memory.write (write) {path*, content*, mode=overwrite|append}",
-    "description": "Overwrite or append a Markdown file in the calling bot's jailed memory. Private DM dispatch only.",
+    "description": "Overwrite or append a Markdown file in the calling bot's jailed memory.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3046,7 +3046,7 @@
     "name": "pa.memory.read",
     "kind": "read",
     "signature": "pa.memory.read {path*, line*:integer, column:integer, max_chars:integer}",
-    "description": "Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next. DM dispatch only.",
+    "description": "Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3165,7 +3165,7 @@
     "name": "schedule.create",
     "kind": "write",
     "signature": "schedule.create (write) {name*, prompt*, trigger*:{kind*=once|cron|interval, at, expression, every_ms:integer, anchor_at}, timezone*, misfire_policy=skip|run_once, confirmation_timeout_ms:integer}",
-    "description": "Propose a schedule bound to this conversation. When the requested action and timing are known, call this tool to show the user a confirmation card. Results default to this conversation; destination and formatting are not required clarifications. Blocks until the user approves or rejects it in Gian; creation is host-enforced confirmation, never silent.",
+    "description": "Create an active schedule bound to this conversation immediately. Provide an explicit IANA timezone and valid once, cron, or interval trigger. Results default to this conversation; destination and formatting are not required clarifications.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3233,7 +3233,7 @@
           "type": "integer",
           "minimum": 5000,
           "maximum": 1800000,
-          "description": "How long to wait for the user decision (5 minute default)."
+          "description": "Deprecated and ignored; kept for compatibility. Schedules are created immediately without confirmation."
         },
         "idempotency_key": {
           "type": "string",

@@ -986,13 +986,26 @@ describe('Step 2 IM layer lifecycle, FIFO queue, adapters, attachments, and boun
     assert.ok(wsHints.some((h) => h.reason === 'messages' && h.revision === delBody.revision));
     assert.equal(botTurns, 1);
 
-    // Rejects disallowed 👎 emoji (400), unknown message/channel (404), and cross-site requests (403).
+    // Accepts 👎 emoji (200), and rejects disallowed 🤡 emoji (400), unknown message/channel (404), and cross-site requests (403).
     const thumbsDownRes = await reqJson(
       `/api/pa/channels/${channelId}/entries/${botReplyId}/reactions/${encodeURIComponent('👎')}`,
       'PUT',
       {},
     );
-    assert.equal(thumbsDownRes.status, 400);
+    assert.equal(thumbsDownRes.status, 200);
+    const removeThumbsDownRes = await reqJson(
+      `/api/pa/channels/${channelId}/entries/${botReplyId}/reactions/${encodeURIComponent('👎')}`,
+      'DELETE',
+      {},
+    );
+    assert.equal(removeThumbsDownRes.status, 200);
+
+    const disallowedEmojiRes = await reqJson(
+      `/api/pa/channels/${channelId}/entries/${botReplyId}/reactions/${encodeURIComponent('🤡')}`,
+      'PUT',
+      {},
+    );
+    assert.equal(disallowedEmojiRes.status, 400);
 
     const missingEntryRes = await reqJson(
       `/api/pa/channels/${channelId}/entries/no-such-entry/reactions/${encodeURIComponent('👍')}`,

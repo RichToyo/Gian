@@ -47,44 +47,92 @@ func (d *Dispatcher) execIM(ctx context.Context, actor Actor, reqID, method stri
 	if err != nil || !running {
 		return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("%s requires a live running PA turn", method))
 	}
-	if actor.SearchScope != liveOrigin.Scope {
-		return errResult(reqID, ErrCodePermissionDenied, "credential scope does not match the active PA turn")
+	if actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel {
+		return errResult(reqID, ErrCodePermissionDenied, "caller credential has an invalid IM scope")
 	}
 	if liveOrigin.Scope != pa.SearchScopeDM && liveOrigin.Scope != pa.SearchScopeChannel {
 		return errResult(reqID, ErrCodePermissionDenied, "active PA turn has an invalid IM scope")
 	}
-	if liveOrigin.Scope == pa.SearchScopeChannel {
-		if !d.pa.IsChannelEpochReady(ctx, botID) || liveOrigin.ChannelID == "" || liveOrigin.Epoch == "" {
-			return errResult(reqID, ErrCodePermissionDenied, "active channel turn is not ready for IM access")
-		}
-		if err := d.verifyBotChannelMembership(ctx, botID, liveOrigin.ChannelID); err != nil {
-			return errResult(reqID, ErrCodePermissionDenied, err.Error())
-		}
+	// Channel turns share the same cross-channel and DM IM access as DM turns.
+	// Only default omitted conversation_id on send/read to the triggering channel
+	// for ergonomic replies while explicit conversation_id targets any conversation
+	// the bot belongs to (including other channels and DMs).
+	if liveOrigin.Scope == pa.SearchScopeChannel && liveOrigin.ChannelID != "" {
 		conversationID := strings.TrimSpace(strParam(params, "conversation_id"))
-		if conversationID != "" && conversationID != liveOrigin.ChannelID {
-			return errResult(reqID, ErrCodePermissionDenied, "channel turns cannot access a different conversation")
-		}
-		scoped := make(map[string]any, len(params)+1)
-		for key, value := range params {
-			scoped[key] = value
-		}
-		params = scoped
-		if strings.HasPrefix(method, "im.messages.") && conversationID == "" {
-			params["conversation_id"] = liveOrigin.ChannelID
-		}
-		if method == "im.conversations.list" {
-			if strParam(params, "kind") == "dm" {
-				return errResult(reqID, ErrCodePermissionDenied, "channel turns cannot list DMs")
+		if (method == "im.messages.send" || method == "im.messages.read") && conversationID == "" {
+			scoped := make(map[string]any, len(params)+1)
+			for key, value := range params {
+				scoped[key] = value
 			}
-			params["conversation_id"] = liveOrigin.ChannelID
+			scoped["conversation_id"] = liveOrigin.ChannelID
+			params = scoped
 		}
-		if method == "im.conversations.manage" && strParam(params, "action") == "open_dm" {
-			return errResult(reqID, ErrCodePermissionDenied, "channel turns cannot open or access DMs")
+	}
+	if method == "im.messages.manage" && strings.TrimSpace(strParam(params, "action")) == "react" {
+		if rawEmoji, ok := params["emoji"].(string); ok {
+			normalized := normalizeReactionEmoji(rawEmoji)
+			if normalized != rawEmoji {
+				cloned := make(map[string]any, len(params))
+				for key, value := range params {
+					cloned[key] = value
+				}
+				cloned["emoji"] = normalized
+				params = cloned
+			}
 		}
 	}
 	out, err := d.im.CallIM(ctx, botID, liveOrigin.TurnID, method, params)
 	if err != nil {
 		return mapPAError(reqID, err)
 	}
+	if method == "im.messages.send" {
+		d.recordOutboundIMReply(ctx, liveOrigin.TurnID, actor.SessionID, botID, out)
+	}
 	return okResult(reqID, out)
+}
+
+var mcpReactionShortcodeToEmoji = map[string]string{
+	"+1":                  "👍",
+	"thumbsup":            "👍",
+	"thumbs_up":           "👍",
+	"-1":                  "👎",
+	"thumbsdown":          "👎",
+	"thumbs_down":         "👎",
+	"white_check_mark":    "✅",
+	"heavy_check_mark":    "✅",
+	"x":                   "❌",
+	"eyes":                "👀",
+	"pray":                "🙏",
+	"tada":                "🎉",
+	"heart":               "❤️",
+	"joy":                 "😂",
+	"rocket":              "🚀",
+	"double_vertical_bar": "⏸️",
+	"repeat":              "🔁",
+	"question":            "❓",
+	"fire":                "🔥",
+}
+
+func normalizeReactionEmoji(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	uncolon := strings.Trim(trimmed, ":")
+	if idx := strings.Index(uncolon, "::"); idx > 0 {
+		uncolon = uncolon[:idx]
+	}
+	if canonical, ok := mcpReactionShortcodeToEmoji[strings.ToLower(uncolon)]; ok {
+		return canonical
+	}
+	stripped := strings.ReplaceAll(trimmed, "\ufe0f", "")
+	switch stripped {
+	case "❤":
+		return "❤️"
+	case "⏸":
+		return "⏸️"
+	case "👍", "👎":
+		return stripped
+	}
+	return trimmed
 }

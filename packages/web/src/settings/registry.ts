@@ -43,7 +43,6 @@ import {
   Archive,
   Bell,
   Bot,
-  Building2,
   CalendarClock,
   Download,
   Folder,
@@ -77,7 +76,6 @@ import { TranslationPage } from './pages/TranslationPage.js';
 import { UpdatesPage } from './pages/UpdatesPage.js';
 import { AutomationsSettingsItem } from '../automations8/AutomationsSettingsItem.js';
 import { ConnectorsSettingsItem } from '../connectors8/ConnectorsSettingsItem.js';
-import { CompanyImSettingsItem } from '../company-im/settings/CompanyImSettingsItem.js';
 import { AppearancePage } from './pages/AppearancePage.js';
 
 export type SettingsItemKey =
@@ -88,7 +86,6 @@ export type SettingsItemKey =
   | 'shortcuts'
   | 'chat'
   | 'translation'
-  | 'company-im'
   | 'slack-bridge'
   | 'agents'
   | 'automations'
@@ -148,7 +145,6 @@ export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
   { key: 'shortcuts', group: 'app', labelKey: 'settings8.nav.shortcuts', descriptionKey: 'settings8.desc.shortcuts', icon: Keyboard, header: 'form', page: ShortcutsPage },
   { key: 'chat', group: 'conversations', labelKey: 'settings8.nav.chat', descriptionKey: 'settings8.desc.chat', icon: MessagesSquare, header: 'form', page: ChatPage },
   { key: 'translation', group: 'conversations', labelKey: 'settings8.nav.translation', descriptionKey: 'settings8.desc.translation', icon: Languages, header: 'form', page: TranslationPage },
-  { key: 'company-im', group: 'conversations', labelKey: 'settings8.nav.companyIm', descriptionKey: 'settings8.desc.companyIm', icon: Building2, header: 'form', page: CompanyImSettingsItem },
   { key: 'slack-bridge', group: 'conversations', labelKey: 'settings8.nav.slackBridge', descriptionKey: 'slackBridge.subtitle', icon: Waypoints, header: 'form', page: SlackBridgePage, capability: 'slackBridge' },
   { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'list-detail', page: AgentsPage },
   { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'list-detail', page: AutomationsSettingsItem },

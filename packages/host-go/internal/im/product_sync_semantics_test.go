@@ -26,6 +26,7 @@ import (
 //   - Duplicate-retry / lost-ACK protection: server receives the same client_msg_id twice and creates ZERO duplicates.
 //   - Server-assigned IDs & seq numbers cleanly reconcile back into local SQLite preserving thread root links.
 func TestPillar1_OfflineChannelAndDMRestartReconnectIdempotentBackfill(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	srv := newMockGianIMServer(t, "ENR-P1-BACKFILL")
 

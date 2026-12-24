@@ -28,7 +28,6 @@ import {
   scrollRowIntoContainerView,
   subscribeSessionReveal,
 } from '../presentation/session-reveal.js';
-import { BotRemovalRows } from './BotCompanyIm.js';
 import { SessionRow } from './SessionRow.js';
 import { StatusPill, WorkerStatus } from './status.js';
 import { delegatedCallerIds } from '../session-routing.js';
@@ -510,7 +509,7 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   activeKey: string | null;
   history: ReadonlyArray<{ botId: string; sessionId: string; title: string }>;
   actions: BotsSidebarActions;
-  /** Rows after the bots in All (company IM removal rows). */
+  /** Rows after the bots in All. */
   footer?: ReactNode;
   /** Chats that started another chat through Gian MCP (the compass badge). */
   delegatedCallers?: ReadonlySet<string>;
@@ -802,7 +801,6 @@ export function BotsSidebarHost({ runtime, bots, sessions, workspaces, activeKey
       history={historyRows}
       delegatedCallers={delegatedCallers}
       actions={{ ...actions, addBot: actions.addBot ?? (() => setNewBot(true)) }}
-      footer={<BotRemovalRows localIds={model.bots.map(row => row.bot.id)} />}
     />
     {newBot && (
       <NewAssistantDialog

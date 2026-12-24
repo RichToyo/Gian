@@ -147,6 +147,9 @@ func newM4M5Runtime(
 	}
 	paEngine.SetDeadlineScheduler(schedEngine)
 	paEngine.SetMemoryReviewScheduler(&memoryReviewScheduler{schedules: schedEngine})
+	if _, rErr := paEngine.ReconcileDeletedBotOrphans(ctx, logger); rErr != nil && logger != nil {
+		logger.Warn("reconcile deleted bot orphans failed", "error", rErr)
+	}
 
 	sockPath := filepath.Join(cfg.DataDir, "run", "gian-tool-v1.sock")
 	if len(sockPath) >= 100 {
@@ -179,11 +182,15 @@ func newM4M5Runtime(
 		BrowserClient:      browserBroker,
 		InteractionRuntime: &sessionInteractionRuntimeAdapter{sessMgr: sessMgr},
 		SessionFork:        &sessionForkRuntimeAdapter{sessMgr: sessMgr},
+		Logger:             logger,
 		HostInstanceID:     cfg.InstanceID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init mcp dispatcher: %w", err)
 	}
+	paEngine.SetOnAssignmentEnded(func(_ context.Context, _, sessionID, _ string) {
+		dispatcher.StopComputerUseForSession(sessionID)
+	})
 	connSvc.SetRPCHandler(dispatcher)
 
 	udsSrv, err := connector.NewUDSServer(connSvc)
@@ -237,14 +244,6 @@ func newM4M5Runtime(
 	if cfg.IMV2Enabled {
 		account, _ := imStore.GetAccount(ctx)
 		standaloneHostID := im.DeriveDataDirProfileID(cfg.DataDir)
-		localHostID := standaloneHostID
-		var companyID string
-		if account != nil && account.State == im.AccountStateEnrolled {
-			if devID := strings.TrimSpace(account.DeviceID); devID != "" {
-				localHostID = devID
-			}
-			companyID = strings.TrimSpace(account.CompanyID)
-		}
 		var v2WS im.WSBroadcaster
 		if wsHub != nil {
 			v2WS = wsHub
@@ -254,21 +253,24 @@ func newM4M5Runtime(
 			v2Bus = evBus
 		}
 		imv2Rt, err = imv2.NewRuntime(ctx, imv2.Options{
-			DataDir:           cfg.DataDir,
-			V1DBPath:          cfg.DBPath(),
-			LocalHostID:       localHostID,
-			StandaloneHostID:  standaloneHostID,
-			CompanyID:         companyID,
-			RemoteURLOverride: cfg.IMV2RemoteURL,
-			Account:           account,
-			IMStore:           imStore,
-			PAEngine:          paEngine,
-			KeyStore:          keyStore,
-			WSHub:             v2WS,
-			Bus:               v2Bus,
-			WakeFunc:          wakeAdapter.WakeBot,
+			DataDir:          cfg.DataDir,
+			V1DBPath:         cfg.DBPath(),
+			LocalHostID:      standaloneHostID,
+			StandaloneHostID: standaloneHostID,
+			Account:          account,
+			IMStore:          imStore,
+			PAEngine:         paEngine,
+			KeyStore:         keyStore,
+			WSHub:            v2WS,
+			Bus:              v2Bus,
+			WakeFunc:         wakeAdapter.WakeBot,
 			OnExplicitPost: func(botID, convID, rootID string) {
 				wakeTracker.MarkExplicitPostedForRoot(botID, convID, rootID)
+			},
+			OnOwnerReaction: func(rCtx context.Context, messageID, emoji string, added bool) {
+				if err := store.RecordMessageReactionFeedback(context.WithoutCancel(rCtx), messageID, emoji, added, "owner"); err != nil && logger != nil {
+					logger.Debug("imv2: failed to record reaction feedback", "message_id", messageID, "error", err)
+				}
 			},
 			Logger: logger,
 		})
@@ -294,6 +296,11 @@ func newM4M5Runtime(
 			Logger:          logger,
 			LocalMachineID:  cfg.InstanceID,
 			WakeMaxLookback: cfg.IMWakeMaxLookback,
+			OnOwnerReaction: func(rCtx context.Context, messageID, emoji string, added bool) {
+				if err := store.RecordMessageReactionFeedback(context.WithoutCancel(rCtx), messageID, emoji, added, "owner"); err != nil && logger != nil {
+					logger.Debug("im: failed to record reaction feedback", "message_id", messageID, "error", err)
+				}
+			},
 		})
 		if err != nil {
 			_ = udsSrv.Close(ctx)
@@ -362,6 +369,7 @@ func newM4M5Runtime(
 					MemberID:    "bot_" + bot.ID,
 					Handle:      sanitizeLocalBotHandle(bot.Name, bot.ID),
 					DisplayName: bot.Name,
+					AvatarURL:   localBotAvatarURLFromLook(bot.Look),
 				})
 			} else {
 				syncBotToLocalIM(ctx, imSvc, paEngine, bot, logger)
@@ -392,6 +400,11 @@ func newM4M5Runtime(
 						Type:    slackbridge.EventTopicStatus,
 						Payload: ev,
 					})
+				}
+			},
+			OnOwnerReaction: func(rCtx context.Context, messageID, emoji string, added bool) {
+				if err := store.RecordMessageReactionFeedback(context.WithoutCancel(rCtx), messageID, emoji, added, "owner"); err != nil && logger != nil {
+					logger.Debug("slackbridge: failed to record reaction feedback", "message_id", messageID, "error", err)
 				}
 			},
 			Logger: logger,
@@ -472,11 +485,13 @@ func newM4M5Runtime(
 					}
 					if bot, gErr := paEngine.GetBot(bgCtx, botID); gErr == nil {
 						if imv2Rt != nil {
+							imv2Rt.NoteLocalBotLook(bgCtx, bot.ID, bot.Look)
 							localBot := imv2.LocalBot{
 								ID:          bot.ID,
 								MemberID:    "bot_" + bot.ID,
 								Handle:      sanitizeLocalBotHandle(bot.Name, bot.ID),
 								DisplayName: bot.Name,
+								AvatarURL:   localBotAvatarURLFromLook(bot.Look),
 							}
 							imv2Rt.RegisterLocalBot(localBot)
 							rt.bgWG.Add(1)
@@ -573,6 +588,11 @@ func newM4M5Runtime(
 						return
 					}
 					indexFromEvent(ev)
+					if sid := strings.TrimSpace(ev.SessionID); sid != "" {
+						if s, sErr := store.Sessions().Get(bgCtx, sid); sErr == nil && s.Archived {
+							dispatcher.StopComputerUseForSession(sid)
+						}
+					}
 				}
 			}
 		}()
@@ -1047,6 +1067,16 @@ func syncBotToLocalIM(ctx context.Context, imSvc *im.Service, paEng *pa.Engine, 
 	}
 }
 
+func localBotAvatarURLFromLook(look *pa.BotLook) string {
+	if look == nil || !strings.EqualFold(strings.TrimSpace(look.Kind), "image") {
+		return ""
+	}
+	if u := strings.TrimSpace(look.DataURL); u != "" {
+		return u
+	}
+	return strings.TrimSpace(look.Image)
+}
+
 // connectorBotWakerAdapter bridges connector.IngestedEvent -> pa.Engine.
 type connectorBotWakerAdapter struct {
 	pa *pa.Engine
@@ -1066,6 +1096,7 @@ func (a *connectorBotWakerAdapter) HandleConnectorEvent(ctx context.Context, ev 
 		Text:            text,
 		TurnSource:      "connector",
 		SourceLabel:     ev.Kind,
+		TriggerKind:     "connector",
 	})
 	return err
 }
@@ -1092,6 +1123,13 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 			sched.ControlSessionID,
 		).Scan(&botID)
 	}
+	trigKind := "schedule"
+	if a.store != nil && strings.TrimSpace(sched.ID) != "" {
+		var isDeadline string
+		if a.store.Reader().QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, "schedule.deadline."+sched.ID).Scan(&isDeadline) == nil && isDeadline == "true" {
+			trigKind = "deadline"
+		}
+	}
 	if botID != "" {
 		if a.pa == nil {
 			return "", fmt.Errorf("pa engine unavailable")
@@ -1101,6 +1139,7 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 			Text:            sched.Prompt,
 			TurnSource:      "dm",
 			DeliveryID:      run.DeliveryID,
+			TriggerKind:     trigKind,
 		})
 		if err != nil {
 			return "", err
@@ -1130,10 +1169,11 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 	}
 	if a.sessMgr != nil {
 		sendIn := session.SendMessageInput{
-			SessionID:  targetSessionID,
-			Text:       sched.Prompt,
-			Busy:       "queue",
-			DeliveryID: strings.TrimSpace(run.DeliveryID),
+			SessionID:   targetSessionID,
+			Text:        sched.Prompt,
+			Busy:        "queue",
+			DeliveryID:  strings.TrimSpace(run.DeliveryID),
+			TriggerKind: trigKind,
 		}
 		receipt, err := a.sessMgr.SendMessage(ctx, sendIn)
 		if errors.Is(err, session.ErrProxyNotReady) {
@@ -1150,10 +1190,11 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 	}
 	if a.store != nil {
 		deliv, err := pa.NewSQLiteSessionDriver(a.store).SendMessage(ctx, pa.SendMessageRequest{
-			SessionID:  targetSessionID,
-			Text:       sched.Prompt,
-			Busy:       "queue",
-			DeliveryID: strings.TrimSpace(run.DeliveryID),
+			SessionID:   targetSessionID,
+			Text:        sched.Prompt,
+			Busy:        "queue",
+			DeliveryID:  strings.TrimSpace(run.DeliveryID),
+			TriggerKind: trigKind,
 		})
 		if err != nil {
 			return "", err
@@ -1268,6 +1309,10 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 	if len(req.Items) > 0 {
 		items = append(items, req.Items...)
 	}
+	triggerMsgID := strings.TrimSpace(req.Message.ID)
+	if triggerMsgID == "" && len(msgIDs) > 0 {
+		triggerMsgID = msgIDs[0]
+	}
 	msgReq := pa.BotMessageRequest{
 		IMWake:           true,
 		Text:             text,
@@ -1277,11 +1322,14 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		ComposerDocument: fields.ComposerDocument,
 		DeliveryID:       deliveryID,
 		OwnerIM:          ownerSender,
+		TriggerMsgID:     triggerMsgID,
 	}
 	if req.Conversation.Kind == im.ConversationKindDM {
 		msgReq.TurnSource = "dm"
+		msgReq.TriggerKind = "dm"
 	} else {
 		msgReq.TurnSource = "channel"
+		msgReq.TriggerKind = "channel"
 		msgReq.ChannelID = req.Conversation.ID
 		if req.Conversation.Name != nil && strings.TrimSpace(*req.Conversation.Name) != "" {
 			msgReq.ChannelName = strings.TrimSpace(*req.Conversation.Name)
@@ -1510,6 +1558,8 @@ func (d *sessionManagerPADriver) SendMessage(ctx context.Context, req pa.SendMes
 		ComposerDocument: req.ComposerDocument,
 		DeliveryID:       strings.TrimSpace(req.DeliveryID),
 		DisplayOrigin:    req.DisplayOrigin,
+		TriggerKind:      req.TriggerKind,
+		TriggerMsgID:     req.TriggerMsgID,
 	}
 	receipt, err := d.sessMgr.SendMessage(ctx, sendIn)
 	if errors.Is(err, session.ErrProxyNotReady) {
@@ -1964,7 +2014,7 @@ func completeIMV2WakeOnTurnFinished(
 				ID:     botMemberID,
 				HostID: imv2Rt.LocalHostID(),
 			}
-			if _, sendErr := imv2Rt.Client().SendMessage(ctx, contract.SendMessageCmd{
+			if sentMsg, sendErr := imv2Rt.Client().SendMessage(ctx, contract.SendMessageCmd{
 				ClientMsgID:    uuid.NewString(),
 				Actor:          actor,
 				ConversationID: orig.ConversationID,
@@ -1980,6 +2030,12 @@ func completeIMV2WakeOnTurnFinished(
 				}
 			} else {
 				sentTargets[target] = true
+				if store != nil && turnID != "" {
+					_ = store.RecordTurnFirstReply(context.WithoutCancel(ctx), turnID, time.Now().UTC())
+					if sentMsg.ID != "" {
+						_ = store.LinkMessageToTurn(context.WithoutCancel(ctx), sentMsg.ID, orig.ConversationID, turnID, bot.SessionID, bot.ID)
+					}
+				}
 			}
 		}
 

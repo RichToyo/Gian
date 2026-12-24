@@ -23,7 +23,7 @@ export interface SearchPaletteContext {
   activeSessionMirrored?: boolean;
   /** The active session is Done, so "Later" can add it or take it out. */
   activeSessionCanToggleLater?: boolean;
-  /** Local or company IM channel creation is available on this Host. */
+  /** Local IM channel creation is available on this Host. */
   channelCreateAvailable?: boolean;
 }
 

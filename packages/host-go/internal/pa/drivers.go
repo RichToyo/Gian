@@ -55,6 +55,8 @@ type SendMessageRequest struct {
 	// DisplayOrigin carries structured display metadata (dm/channel/thread/automation/connector/workbench)
 	// persisted on user_message events for Bot Page turn origin badges.
 	DisplayOrigin map[string]any
+	TriggerKind   string
+	TriggerMsgID  string
 }
 
 // BuildTurnPayload builds canonical turns.input_json and turns.config_json
@@ -585,8 +587,20 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 				return DeliveryResult{}, fmt.Errorf("failed to insert queue entry %q (affected=%d)", queueID, n)
 			}
 			var cfgSnap sql.NullString
+			snapMap := map[string]any{}
 			if req.Origin != nil {
-				if b, err := json.Marshal(map[string]any{"turn_origin": req.Origin, "owner_im": req.OwnerIM, "internal_event_kind": req.InternalEventKind}); err == nil {
+				snapMap["turn_origin"] = req.Origin
+				snapMap["owner_im"] = req.OwnerIM
+				snapMap["internal_event_kind"] = req.InternalEventKind
+			}
+			if tk := strings.TrimSpace(req.TriggerKind); tk != "" {
+				snapMap["trigger_kind"] = tk
+			}
+			if tm := strings.TrimSpace(req.TriggerMsgID); tm != "" {
+				snapMap["trigger_msg_id"] = tm
+			}
+			if len(snapMap) > 0 {
+				if b, err := json.Marshal(snapMap); err == nil {
 					cfgSnap = sql.NullString{String: string(b), Valid: true}
 				}
 			}
@@ -777,6 +791,12 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 				if err := tx.Commit(); err != nil {
 					return DeliveryResult{}, err
 				}
+				_ = d.db.RecordTurnFeedback(context.WithoutCancel(ctx), sqlite.TurnFeedbackEvent{
+					Kind:      "steer",
+					TurnID:    activeTurnID,
+					SessionID: req.SessionID,
+					ActorKind: session.FeedbackActorKindFromContext(ctx),
+				})
 				return DeliveryResult{
 					DeliveryID: deliveryID,
 					State:      "steered",
@@ -826,10 +846,25 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 		cfgJSON = string(rawCfg)
 	}
 
+	paDisp := session.PADispatchFromContext(ctx, req.SessionID)
+	trigKind := resolveSQLiteDriverTriggerKind(req.TriggerKind, paDisp.TriggerKind, req.InternalEventKind, req.Origin, req.DisplayOrigin)
+	trigMsgID := strings.TrimSpace(req.TriggerMsgID)
+	if trigMsgID == "" {
+		trigMsgID = strings.TrimSpace(paDisp.TriggerMsgID)
+	}
+	memInjected := len(paDisp.Memory)
+	compactedInt := 0
+	if paDisp.CompactedBeforeTurn {
+		compactedInt = 1
+	}
 	tInsRes, err := tx.ExecContext(ctx, `
-		INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json)
-		VALUES (?, ?, ?, 'running', ?, ?)
-	`, turnID, req.SessionID, nextTurn, inputJSON, cfgJSON)
+		INSERT INTO turns (
+			id, session_id, turn_number, status, input_json, config_json,
+			trigger_kind, trigger_msg_id, compacted_before_turn, memory_injected_bytes
+		)
+		VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+	`, turnID, req.SessionID, nextTurn, inputJSON, cfgJSON,
+		sqlNullTrimmed(trigKind), sqlNullTrimmed(trigMsgID), compactedInt, memInjected)
 	if err != nil {
 		return DeliveryResult{}, err
 	}
@@ -987,6 +1022,7 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 	}
 	// R13-P0-1 & R13-P1-2: Strictly validate queued delivery origin JSON — NEVER silently discard malformed origin!
 	var queuedOrigin *TurnOrigin
+	var queuedTrigKind, queuedTrigMsgID string
 	if delivCfgNull.Valid && strings.TrimSpace(delivCfgNull.String) != "" {
 		parsedOrig, hasOrig, pErr := ExtractTurnOriginFromConfigStrict(delivCfgNull.String)
 		if pErr != nil {
@@ -998,6 +1034,18 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 			}
 			queuedOrigin = parsedOrig
 		}
+		var snapMeta struct {
+			TriggerKind       string `json:"trigger_kind"`
+			TriggerMsgID      string `json:"trigger_msg_id"`
+			InternalEventKind string `json:"internal_event_kind"`
+		}
+		if json.Unmarshal([]byte(delivCfgNull.String), &snapMeta) == nil {
+			queuedTrigKind = resolveSQLiteDriverTriggerKind(snapMeta.TriggerKind, "", snapMeta.InternalEventKind, queuedOrigin, nil)
+			queuedTrigMsgID = strings.TrimSpace(snapMeta.TriggerMsgID)
+		}
+	}
+	if queuedTrigKind == "" {
+		queuedTrigKind = resolveSQLiteDriverTriggerKind("", "", "", queuedOrigin, nil)
 	}
 
 	var nextTurn int
@@ -1011,9 +1059,9 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 	items, ctxItems, doc := DecodeQueueStructuredColumns(itemsNull, ctxNull, docNull)
 	inputJSON, cfgJSON := BuildTurnPayload(qText, items, ctxItems, doc, modelNull.String, effortNull.String, queuedOrigin)
 	tInsRes, err := tx.ExecContext(ctx, `
-		INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json)
-		VALUES (?, ?, ?, 'running', ?, ?)
-	`, turnID, sessionID, nextTurn, inputJSON, cfgJSON)
+		INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json, trigger_kind, trigger_msg_id)
+		VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
+	`, turnID, sessionID, nextTurn, inputJSON, cfgJSON, sqlNullTrimmed(queuedTrigKind), sqlNullTrimmed(queuedTrigMsgID))
 	if err != nil {
 		return nil, err
 	}
@@ -1131,6 +1179,10 @@ func (d *SQLiteSessionDriver) StopSession(ctx context.Context, sessionID string)
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM turns WHERE session_id = ? AND status = 'running'`, sessionID).Scan(&runningTurns); err != nil {
 		return false, err
 	}
+	var stoppedTurnID string
+	if runningTurns > 0 {
+		_ = tx.QueryRowContext(ctx, `SELECT id FROM turns WHERE session_id = ? AND status = 'running' ORDER BY turn_number DESC LIMIT 1`, sessionID).Scan(&stoppedTurnID)
+	}
 	alreadyIdle := sessStatus != "running" && runningTurns == 0
 	if !alreadyIdle {
 		if runningTurns > 0 {
@@ -1192,6 +1244,14 @@ func (d *SQLiteSessionDriver) StopSession(ctx context.Context, sessionID string)
 		}
 		if err := tx.Commit(); err != nil {
 			return false, err
+		}
+		if stoppedTurnID != "" {
+			_ = d.db.RecordTurnFeedback(context.WithoutCancel(ctx), sqlite.TurnFeedbackEvent{
+				Kind:      "stop",
+				TurnID:    stoppedTurnID,
+				SessionID: sessionID,
+				ActorKind: session.FeedbackActorKindFromContext(ctx),
+			})
 		}
 	}
 	return alreadyIdle, nil

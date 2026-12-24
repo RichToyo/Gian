@@ -13,10 +13,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { BotView } from '../bots-client.js';
 import type { ConversationStore } from '../../conversations/conversation-store.js';
 import { GroupSlotsContext, INERT_GROUP_SLOTS, type GroupSlots } from '../../conversations/group-slots.js';
-import { nextClientKey } from '../../conversations/scope-memory.js';
+import { nextClientKey, sentMentions } from '../../conversations/scope-memory.js';
 import type { ConversationMessage } from '../../conversations/shared-types.js';
 import { useT } from '../../i18n/index.js';
-import { useCompanyImDirectoryVersion } from '../../company-im/provider.js';
+import { useImDirectoryVersion } from '../../conversations/im-directory.js';
 import {
   readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
   runCreateGroup, runDismissGroupHint, runLinkRemoteBot, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
@@ -25,7 +25,8 @@ import {
 import type { RemoteBotSummary } from '@gian/shared';
 import { ChannelBrowserDialog } from './ChannelBrowserDialog.js';
 import { imRequest } from '../../conversations/host-im-extras.js';
-import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, MembersPopover, MentionPicker, type DeviceRow, type MemberRow } from './GroupControls.js';
+import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, MentionPicker, type DeviceRow, type MemberRow } from './GroupControls.js';
+import { MembersPanel, type PanelMember } from '../../conversations/MembersPanel.js';
 import { exchangePause, hintMessageIds, memberBots, type MemberCandidate } from './group-model.js';
 import { useGroupHints } from './useGroupHints.js';
 
@@ -164,7 +165,7 @@ async function memberIdOf(candidate: MemberCandidate): Promise<string> {
 function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; error: string | null } {
   const [remote, setRemote] = useState<readonly RemoteBotSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const directoryVersion = useCompanyImDirectoryVersion();
+  const directoryVersion = useImDirectoryVersion();
   const inFlightRef = useRef(false);
   const dirtyRef = useRef(false);
   const controllerRef = useRef<AbortController | null>(null);
@@ -311,12 +312,14 @@ function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => vo
   );
 }
 
+/** The Members panel's rows and writes (v0.8.4 WS-B2: rendered inside the
+ *  conversation's Members drawer, which mounts it while it is open). */
 function MembershipSlot({ channelId }: { channelId: string }) {
   const env = useEnv();
+  const t = useT();
   const entry = useEntry(channelId);
   const members = useMembers(channelId);
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const { remote, error: remoteError } = useRemoteBots(popoverOpen);
+  const { remote, error: remoteError } = useRemoteBots(true);
   const [paired, setPaired] = useState<readonly PairedDevice[]>([]);
   const [visible, setVisible] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
@@ -335,8 +338,25 @@ function MembershipSlot({ channelId }: { channelId: string }) {
       ? { ...member, avatarUrl: remoteAvatars.get(member.id) ?? member.avatarUrl ?? null }
       : member));
   }, [members, remote]);
+  // Everyone in the conversation: you, the bots (with their looks) and people.
+  const rows = useMemo<PanelMember[]>(() => {
+    const bots = new Map(memberRows.map(row => [row.id, row]));
+    return (entry?.members ?? []).map(member => {
+      const bot = member.kind === 'bot' ? bots.get(member.id) : undefined;
+      return {
+        id: member.id,
+        name: member.kind === 'owner' ? t('channel.you') : member.name,
+        kind: member.kind,
+        color: bot?.color ?? null,
+        look: bot?.look ?? null,
+        avatarUrl: bot?.avatarUrl ?? member.avatarUrl ?? null,
+        remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
+        removable: member.kind === 'bot',
+      };
+    });
+  }, [entry, memberRows, t]);
   const epoch = entry?.epoch ?? null;
-  const refresh = () => {
+  useEffect(() => {
     setError(null);
     void readPairedDevices().then(async devices => {
       setPaired(devices);
@@ -345,7 +365,7 @@ function MembershipSlot({ channelId }: { channelId: string }) {
         .then(result => [device.id, result.visible] as const, () => null)));
       setVisible(new Map(read.filter((row): row is readonly [string, boolean] => row !== null)));
     }, () => setPaired([]));
-  };
+  }, [channelId, epoch]);
   const run = async (write: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -358,11 +378,17 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const devices: DeviceRow[] = paired.map(device => ({ id: device.id, name: device.name, visible: visible.get(device.id) ?? null }));
   if (!entry || !epoch) return null;
   return (
-    <MembersPopover members={memberRows} candidates={choices} devices={devices} busy={busy} error={error ?? remoteError} onOpen={refresh} onOpenChange={setPopoverOpen}
-      onAdd={candidate => { void run(async () => {
-        const botId = await memberIdOf(candidate);
-        await runSetGroupMembership({ channelId, epoch, botId, action: 'add', clientKey: nextClientKey() });
-      }); }}
+    <MembersPanel members={rows} busy={busy} error={error ?? remoteError} devices={devices}
+      candidates={choices.map(candidate => ({ key: candidate.key, name: candidate.name, color: candidate.color ?? null, look: candidate.look ?? null,
+        avatarUrl: candidate.avatarUrl ?? null, remote: candidate.remote ? { environmentName: candidate.remote.environmentName, connected: candidate.remote.connected } : null }))}
+      onAdd={key => {
+        const candidate = choices.find(item => item.key === key);
+        if (!candidate) return;
+        void run(async () => {
+          const botId = await memberIdOf(candidate);
+          await runSetGroupMembership({ channelId, epoch, botId, action: 'add', clientKey: nextClientKey() });
+        });
+      }}
       onRemove={botId => { void run(() => runSetGroupMembership({ channelId, epoch, botId, action: 'remove', clientKey: nextClientKey() })); }}
       onVisibility={(deviceId, next) => { void run(async () => {
         const result = await runSetGroupVisibility({ channelId, epoch, deviceId, visible: next, clientKey: nextClientKey() });
@@ -371,10 +397,12 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   );
 }
 
-function MentionSlot({ channelId, picked, onPick, onUnpick }: { channelId: string; rootId: string | null; picked: readonly string[];
-  onPick: (botId: string, name: string) => void; onUnpick: (botId: string) => void }) {
+function MentionSlot({ channelId, picked, text, onPick }: { channelId: string; rootId: string | null; picked: readonly string[]; text: string;
+  onPick: (botId: string, name: string) => void }) {
   const members = useMembers(channelId);
-  return <MentionPicker members={members} picked={picked} onPick={onPick} onUnpick={onUnpick} />;
+  // Only the picks still named in the words: one whose @Name was deleted can be picked again.
+  const named = useMemo(() => sentMentions(text, picked, botId => members.find(member => member.id === botId)?.name ?? null), [text, picked, members]);
+  return <MentionPicker members={members} picked={named} onPick={onPick} />;
 }
 
 /** The messages of one hint scope: the top level, or one thread. */

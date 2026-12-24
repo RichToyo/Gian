@@ -37,6 +37,8 @@ import { loadPaResource } from '../api.js';
 import { runAnswerDecision, runMarkChannelRead, runSendChannelMessage } from '../operations/conversations.js';
 import { loadBots } from '../bots/bots-client.js';
 import { normalizeReceiptEvent, type ConversationAdapter, type PageQuery } from './conversation-store.js';
+import { relabelRetiredCompanyIm } from './remote-origin.js';
+import { normalizePageReactions } from './reactions.js';
 import type { FollowedThreadsSocket } from './followed-threads-http.js';
 import type { ConversationDirectory, ConversationOwnerSend, ConversationReadAck, DecisionAnswerEnvelope, DecisionAnswerReceipt, TaskActivityPage, TaskProjection } from './shared-types.js';
 
@@ -71,7 +73,8 @@ function without<T extends Record<string, unknown>>(value: T, ...keys: string[])
 const MAX_PAGES = 20;
 
 export function httpConversations(options: { socket?: ConversationSocket | null } = {}): HttpConversationAdapter {
-  const get = (url: string, signal?: AbortSignal) => loadPaResource<unknown>(url, signal);
+  // Remote members keep rendering; only the retired "Company IM" placeholder label is replaced.
+  const get = (url: string, signal?: AbortSignal) => loadPaResource<unknown>(url, signal).then(relabelRetiredCompanyIm);
   /** The latest directory, for the bot members a channel's tasks come from. */
   let directory: ConversationDirectory | null = null;
   let activeBots: Promise<ReadonlySet<string>> | null = null;
@@ -125,7 +128,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     async history(channelId: string, query: PageQuery, signal?: AbortSignal) {
       const params = conversationLocalMethods.history.params.parse({ ...query, channelId });
       const url = `${fill(conversationRoutes.history, { channelId })}${search(without(params, 'channelId'))}`;
-      const page = conversationLocalMethods.history.result.parse(await get(url, signal));
+      const page = conversationLocalMethods.history.result.parse(normalizePageReactions(await get(url, signal)));
       if (page.channelId !== channelId) throw new Error('Unexpected channel');
       return page;
     },
@@ -133,7 +136,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     async thread(channelId: string, rootId: string, query: PageQuery, signal?: AbortSignal) {
       const params = conversationLocalMethods.thread.params.parse({ ...query, channelId, rootId });
       const url = `${fill(conversationRoutes.thread, { channelId, rootId })}${search(without(params, 'channelId', 'rootId'))}`;
-      const page = conversationLocalMethods.thread.result.parse(await get(url, signal));
+      const page = conversationLocalMethods.thread.result.parse(normalizePageReactions(await get(url, signal)));
       if (page.channelId !== channelId || page.root.id !== rootId) throw new Error('Unexpected thread');
       return page;
     },

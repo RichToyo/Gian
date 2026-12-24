@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentLaunchConfig, AgentLaunchPreview, ProviderLaunchCatalog } from '@gian/shared';
 import {
+  LAUNCH_PROVIDERS,
   SECRET_MASK,
   buildLaunchPatch,
   buildPreviewPatch,
@@ -16,6 +17,7 @@ import {
   hasBlockingIssue,
   hostIssues,
   isNotSet,
+  launchProviderSupported,
   lockedChips,
   looksSecret,
   mergeIssues,
@@ -401,5 +403,42 @@ describe('preview (§4.4)', () => {
     expect(chips[2]!.reason).toBe('Configured from Agent Defaults and per-session mode.');
     expect(reserved).toEqual(['--continue']);
     expect(lockedChips(CLAUDE, null).chips.map(chip => chip.label)).toEqual(['-p', '--output-format stream-json', '--permission-mode ‹from Defaults›', '--session-id ‹per session›', '--continue']);
+  });
+});
+
+describe('launchProviderSupported: the Host decides, the fallback list only fills silence (v0.8.4)', () => {
+  const on = { supported: true };
+  const off = { supported: false };
+  const none = { catalog: null, hostLaunch: null, agentLaunch: undefined };
+
+  it('lists Antigravity, by canonical plugin ID and Host aliases, next to Claude Code and Codex', () => {
+    for (const key of ['claude', 'codex', 'io.gian.antigravity', 'antigravity', 'agy']) {
+      expect(LAUNCH_PROVIDERS.has(key)).toBe(true);
+      expect(launchProviderSupported({ ...none, providerKey: key })).toBe(true);
+    }
+    for (const key of ['kimi', 'grok', 'ai.deepseek.harness', 'com.zhipu.zcode', '']) {
+      expect(launchProviderSupported({ ...none, providerKey: key })).toBe(false);
+    }
+  });
+
+  it('never lets the fallback override an explicit supported: false from the Host', () => {
+    for (const providerKey of ['claude', 'codex', 'io.gian.antigravity', 'antigravity']) {
+      expect(launchProviderSupported({ ...none, catalog: off, providerKey })).toBe(false);
+      expect(launchProviderSupported({ ...none, hostLaunch: off, providerKey })).toBe(false);
+      expect(launchProviderSupported({ ...none, agentLaunch: off, providerKey })).toBe(false);
+    }
+  });
+
+  it('follows the Host’s supported: true even for a provider outside the fallback list', () => {
+    expect(launchProviderSupported({ ...none, catalog: on, providerKey: 'kimi' })).toBe(true);
+    expect(launchProviderSupported({ ...none, hostLaunch: on, providerKey: 'kimi' })).toBe(true);
+    expect(launchProviderSupported({ ...none, agentLaunch: on, providerKey: 'kimi' })).toBe(true);
+  });
+
+  it('ranks the Host’s answers: catalog, then the GET /launch config, then the Agent’s own launch', () => {
+    expect(launchProviderSupported({ catalog: off, hostLaunch: on, agentLaunch: on, providerKey: 'antigravity' })).toBe(false);
+    expect(launchProviderSupported({ catalog: on, hostLaunch: off, agentLaunch: off, providerKey: 'kimi' })).toBe(true);
+    expect(launchProviderSupported({ catalog: null, hostLaunch: off, agentLaunch: on, providerKey: 'antigravity' })).toBe(false);
+    expect(launchProviderSupported({ catalog: null, hostLaunch: null, agentLaunch: off, providerKey: 'antigravity' })).toBe(false);
   });
 });

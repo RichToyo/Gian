@@ -1,0 +1,392 @@
+/**
+ * v0.8.4 WS-B2: one Members control in the conversation head, the Members
+ * panel (find, add, remove, roles, a Slack member's label and avatar) and the
+ * Search panel (live highlighting, From / In filters, jump to the message
+ * and its flash, in the timeline and inside a thread), with their keyboard:
+ * Esc closes, Tab stays in the panel, focus goes back to the opener, and the
+ * lists move with the arrow keys. The Host is a fetch stub.
+ */
+import { readFileSync } from 'node:fs';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { StrictMode, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '../src/i18n/index.js';
+import { ConversationStore } from '../src/conversations/conversation-store.js';
+import { ConversationView, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
+import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { clearScopeMemory } from '../src/conversations/scope-memory.js';
+import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
+import { highlight, queryTerms, SEARCH_ALL_LIMIT, SearchPanel } from '../src/conversations/SearchPanel.js';
+import type { ConversationDirectoryEntry } from '../src/conversations/shared-types.js';
+import { JUMP_FLASH_MS } from '../src/conversations/jump-flash.js';
+import type { BotView } from '../src/bots/bots-client.js';
+
+type Call = { method: string; path: string; body: unknown };
+
+const position = { channelId: 'build', epoch: 'epoch-1', revision: 4 };
+const DANA_AVATAR = 'https://avatars.example.test/dana.png';
+const SEARCH: Record<string, unknown[]> = {
+  '/api/pa/channels/build/search': [
+    { entryId: 'question', senderId: 'owner', sender: 'You', timestamp: '2026-12-20T10:00:00.000Z', snippet: 'Check the build runner before the release', rootId: null },
+    { entryId: 'private-thread', senderId: 'inbox', sender: 'Inbox', timestamp: '2026-12-20T10:05:00.000Z', snippet: 'Build passed. The Windows runner is flaky.', rootId: 'question' },
+  ],
+  '/api/im/conversations/inbox-dm/search': [
+    { entryId: 'update', senderId: 'inbox', sender: 'Inbox', timestamp: '2026-12-20T09:00:00.000Z', snippet: 'Release notes for the runner?', rootId: null },
+    { entryId: 'ask', senderId: 'owner', sender: 'You', timestamp: '2026-12-20T08:00:00.000Z', snippet: 'Can you find the runner notes?', rootId: null },
+  ],
+};
+
+function stubHost() {
+  const calls: Call[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body ?? null;
+    calls.push({ method, path: url, body });
+    const ok = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const [path, query] = url.split('?');
+    if (method === 'GET' && path! in SEARCH) {
+      const q = new URLSearchParams(query).get('q')!.toLowerCase().split(/\s+/);
+      return ok({ items: (SEARCH[path!] as Array<{ snippet: string }>).filter(item => q.some(word => item.snippet.toLowerCase().includes(word))) });
+    }
+    if (method === 'GET' && url === '/api/remote/settings') return ok({ devices: [] });
+    if (method === 'GET' && url === '/api/pa/remote-bots') return ok({ items: [] });
+    if (method === 'POST' && url === '/api/pa/channels/build/hints/query') return ok({ ...position, rootId: (body as { rootId: string | null }).rootId, hints: [] });
+    if (method === 'PUT' && url.startsWith('/api/pa/channels/build/members/')) {
+      const input = body as { botId: string; action: string };
+      return ok({ ...position, botId: input.botId, generation: 2, active: input.action === 'add' });
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+  }));
+  return calls;
+}
+
+const bot = (id: string, name: string) => ({ id, name, icon: 'bot', color: 'blue' }) as unknown as BotView;
+const LOCAL_BOTS = [bot('inbox', 'Inbox'), bot('review', 'Review'), bot('writer', 'Writer')];
+
+/** #Build with a Slack member (a person with a label and an avatar). */
+function scenes() {
+  const rooms = fixtureRooms();
+  rooms[0]!.directory.items[0]!.members.push({ kind: 'human', id: 'slack-dana', name: 'Dana',
+    remote: { environmentId: 'env-slack', environmentName: 'Slack', remoteBotId: 'U-DANA', connected: true }, avatarUrl: DANA_AVATAR });
+  return rooms;
+}
+
+async function setup({ im = true, groups = true, openAt = vi.fn(), strict = false } = {}) {
+  const calls = stubHost();
+  const store = new ConversationStore(fixtureConversations(scenes()));
+  await act(async () => { await store.loadDirectory(); });
+  const runtime: GroupRuntime = { store, bots: LOCAL_BOTS, openChannel: vi.fn() };
+  const probe = groups ? async () => ({ botExchangeCap: 3 }) : async () => { throw new Error('404'); };
+  const surface = { profileOf: () => null, openAt } as unknown as ImSurface;
+  const panes: RightPane[] = [];
+  function View() {
+    const [pane, setPane] = useState<RightPane>(null);
+    return <ConversationView store={store} channelId="build" bots={new Map()} pane={pane} onPane={next => { panes.push(next); setPane(next); }}
+                             onOpenWorker={() => undefined} {...(im ? { im: surface } : {})} />;
+  }
+  const app = <LocaleProvider><GroupSlotsProvider runtime={runtime} probe={probe}><View /></GroupSlotsProvider></LocaleProvider>;
+  render(strict ? <StrictMode>{app}</StrictMode> : app);
+  await screen.findByTestId('timeline');
+  if (groups) await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
+  return { calls, store, openAt, panes, user: userEvent.setup() };
+}
+
+const head = () => document.querySelector<HTMLElement>('.cv-head')!;
+
+beforeEach(() => { clearScopeMemory(); localStorage.clear(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+describe('the conversation head', () => {
+  it.each([['IM', true], ['the 0.7 view', false]])('has exactly one Members control (%s)', async (_name, im) => {
+    await setup({ im });
+    const controls = within(head()).getAllByRole('button').filter(button => /members/i.test(button.getAttribute('aria-label') ?? button.textContent ?? ''));
+    expect(controls).toHaveLength(1);
+    expect(controls[0]).toBe(screen.getByTestId('members-toggle'));
+    expect(screen.queryByTestId('head-members')).toBeNull();
+    expect(screen.queryByTestId('head-member-summary')).toBeNull();
+    // An avatar stack and the count: you, Inbox, Review and Dana.
+    const pill = screen.getByTestId('members-toggle');
+    expect(pill).toHaveAccessibleName('Members: 4');
+    expect(pill.querySelectorAll('.cv-members-face')).toHaveLength(3);
+    expect(pill).toHaveAttribute('title', 'You and 2 bots');
+  });
+
+  it('puts the pill on the right with Search and Threads', async () => {
+    await setup();
+    const actions = within(head()).getByRole('group', { name: 'Conversation actions' });
+    expect([...actions.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['members-toggle', 'head-search', 'head-threads']);
+  });
+});
+
+describe('the Members panel', () => {
+  it('lists everyone with roles, a Slack member with its label and avatar, and finds people as you type', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('members-toggle'));
+    const panel = screen.getByTestId('members-popover');
+    const members = () => [...panel.querySelectorAll('li.cv-mp-row:not([data-testid^="member-candidate-"])')];
+    expect(screen.getByTestId('members-search')).toHaveFocus();
+    expect(screen.getByTestId('members-toggle')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(panel).getByTestId('member-owner')).toHaveTextContent('YouOwner');
+    expect(within(panel).getByTestId('member-inbox')).toHaveTextContent('InboxBot');
+    const dana = within(panel).getByTestId('member-slack-dana');
+    expect(dana).toHaveTextContent('Dana');
+    expect(dana).toHaveTextContent('Person');
+    expect(dana).toHaveTextContent('Slack');
+    expect(dana.querySelector('img')).toHaveAttribute('src', DANA_AVATAR);
+    // Only bots can be removed; nobody removes you or a person here.
+    expect(within(panel).queryByTestId('member-remove-owner')).toBeNull();
+    expect(within(panel).queryByTestId('member-remove-slack-dana')).toBeNull();
+    expect(within(panel).getByTestId('member-remove-review')).toBeInTheDocument();
+    // A bot of this Gian not in the channel yet.
+    expect(await within(panel).findByTestId('member-candidate-writer')).toBeInTheDocument();
+
+    const heading = () => within(panel).getByRole('heading', { name: /^In this conversation/ });
+    const total = members().length;
+    expect(heading()).toHaveTextContent(`In this conversation · ${total}`);
+    expect(heading()).not.toHaveTextContent(' of ');
+    await user.type(screen.getByTestId('members-search'), 'rev');
+    expect(within(panel).getByTestId('member-review')).toBeInTheDocument();
+    // While finding: "N of M"; cleared, back to "M".
+    expect(heading()).toHaveTextContent(`In this conversation · ${members().length} of ${total}`);
+    expect(members().length).toBeLessThan(total);
+    expect(within(panel).queryByTestId('member-inbox')).toBeNull();
+    expect(within(panel).queryByTestId('member-candidate-writer')).toBeNull();
+    await user.clear(screen.getByTestId('members-search'));
+    expect(heading()).toHaveTextContent(`In this conversation · ${total}`);
+    expect(heading()).not.toHaveTextContent(' of ');
+    await user.type(screen.getByTestId('members-search'), 'slack');
+    expect(within(panel).getByTestId('member-slack-dana')).toBeInTheDocument();
+    expect(within(panel).queryByTestId('member-review')).toBeNull();
+    await user.clear(screen.getByTestId('members-search'));
+    await user.type(screen.getByTestId('members-search'), 'zzz');
+    expect(within(panel).getByTestId('members-no-match')).toHaveTextContent('No one matches “zzz”.');
+  });
+
+  it('adds and removes bots with the channel membership operation, by mouse and by keyboard', async () => {
+    const { user, calls } = await setup();
+    await user.click(screen.getByTestId('members-toggle'));
+    const panel = screen.getByTestId('members-popover');
+    await within(panel).findByTestId('member-candidate-writer');
+    await user.click(within(panel).getByTestId('member-remove-review'));
+    await waitFor(() => expect(calls.find(call => call.method === 'PUT' && call.path === '/api/pa/channels/build/members/review')?.body)
+      .toMatchObject({ channelId: 'build', epoch: 'epoch-1', botId: 'review', action: 'remove' }));
+    // Keyboard: find Writer, ↓ into the list, Enter adds it.
+    await waitFor(() => expect(within(panel).getByTestId('member-add-writer')).toBeEnabled());
+    const search = screen.getByTestId('members-search');
+    await user.click(search);
+    await user.type(search, 'wri');
+    await user.keyboard('{ArrowDown}');
+    expect(within(panel).getByTestId('member-candidate-writer')).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(calls.find(call => call.path === '/api/pa/channels/build/members/writer')?.body).toMatchObject({ action: 'add', botId: 'writer' }));
+    // Delete on a member's row removes it.
+    await waitFor(() => expect(within(panel).getByTestId('member-add-writer')).toBeEnabled());
+    await user.clear(search);
+    await user.type(search, 'inbox');
+    await user.keyboard('{ArrowDown}');
+    expect(within(panel).getByTestId('member-inbox')).toHaveFocus();
+    await user.keyboard('{Delete}');
+    await waitFor(() => expect(calls.find(call => call.path === '/api/pa/channels/build/members/inbox')?.body).toMatchObject({ action: 'remove' }));
+  });
+
+  it('closes with Esc, keeps Tab inside, and gives focus back to the pill', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('members-toggle'));
+    const card = screen.getByTestId('conversation-members-pane');
+    await within(card).findByTestId('member-candidate-writer');
+    const focusables = [...card.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')];
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(last).toHaveFocus();
+    // ↑ / ↓ walk the rows; ↑ from the first goes back to the find box.
+    screen.getByTestId('members-search').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(within(card).getByTestId('member-owner')).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(within(card).getByTestId('member-inbox')).toHaveFocus();
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(screen.getByTestId('members-search')).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('conversation-members-pane')).toBeNull();
+    expect(screen.getByTestId('members-toggle')).toHaveFocus();
+  });
+
+  it('puts focus in the find box and keeps it there under StrictMode, and gives it back on close', async () => {
+    // StrictMode re-runs effects on a mounted panel (as the app does in
+    // development); that must not pull focus back to the pill.
+    const { user } = await setup({ strict: true });
+    await user.click(screen.getByTestId('members-toggle'));
+    await within(screen.getByTestId('conversation-members-pane')).findByTestId('member-candidate-writer');
+    expect(screen.getByTestId('members-search')).toHaveFocus();
+    await user.keyboard('rev');
+    expect(within(screen.getByTestId('conversation-members-pane')).queryByTestId('member-inbox')).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('members-toggle')).toHaveFocus();
+    await user.click(screen.getByTestId('head-search'));
+    expect(screen.getByTestId('conversation-search-input')).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('head-search')).toHaveFocus();
+  });
+
+  it('is a read-only list on a Host without channels', async () => {
+    const { user } = await setup({ groups: false });
+    await user.click(screen.getByTestId('members-toggle'));
+    const panel = screen.getByTestId('members-popover');
+    expect(within(panel).getByTestId('member-slack-dana')).toHaveTextContent('Slack');
+    expect(within(panel).queryByTestId(/^member-remove-/)).toBeNull();
+    expect(within(panel).queryByTestId(/^member-add-/)).toBeNull();
+    expect(within(panel).getByTestId('members-read-only')).toBeInTheDocument();
+  });
+
+  it('opens from the details drawer’s Manage members', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('head-title-menu'));
+    await user.click(screen.getByTestId('head-menu-details'));
+    await user.click(await screen.findByTestId('info-manage-members'));
+    expect(screen.getByTestId('members-popover')).toBeInTheDocument();
+    expect(screen.queryByTestId('conversation-info-pane')).toBeNull();
+  });
+});
+
+describe('the Search panel', () => {
+  it('highlights every word live, counts the results, and filters by sender', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('head-search'));
+    const input = screen.getByTestId('conversation-search-input');
+    expect(input).toHaveFocus();
+    expect(screen.getByTestId('search-status')).toHaveTextContent('Type to search');
+    await user.type(input, 'runner flaky');
+    const thread = await screen.findByTestId('search-result-private-thread');
+    const root = screen.getByTestId('search-result-question');
+    expect([...within(root).getAllByTestId('search-hit')].map(mark => mark.textContent)).toEqual(['runner']);
+    expect([...within(thread).getAllByTestId('search-hit')].map(mark => mark.textContent)).toEqual(['runner', 'flaky']);
+    expect(within(thread).getByTestId('search-thread-private-thread')).toHaveTextContent('In a thread');
+    expect(screen.getByTestId('search-status')).toHaveTextContent('2 results');
+    // Newest first.
+    expect([...screen.getByTestId('search-results').children].map(child => (child as HTMLElement).dataset.testid))
+      .toEqual(['search-result-private-thread', 'search-result-question']);
+    // From: Inbox only, then anyone again.
+    await user.click(screen.getByTestId('search-from-inbox'));
+    expect(screen.queryByTestId('search-result-question')).toBeNull();
+    expect(screen.getByTestId('search-status')).toHaveTextContent('1 result');
+    await user.click(screen.getByTestId('search-from-any'));
+    expect(screen.getByTestId('search-result-question')).toBeInTheDocument();
+  });
+
+  it('jumps to a timeline message and flashes it for a moment', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('head-search'));
+    await user.type(screen.getByTestId('conversation-search-input'), 'release');
+    await user.click(await screen.findByTestId('search-result-question'));
+    const row = screen.getByTestId('timeline').querySelector<HTMLElement>('[data-entry-id="question"]')!;
+    await waitFor(() => expect(row).toHaveAttribute('data-focused', 'true'));
+    expect(row).toHaveAttribute('data-flash', 'true');
+    expect(row).toHaveFocus();
+    await waitFor(() => expect(row).not.toHaveAttribute('data-flash'), { timeout: JUMP_FLASH_MS + 1500 });
+    // The jump tint goes with the flash: nothing static is left.
+    expect(row).not.toHaveAttribute('data-focused');
+  });
+
+  it('jumps to a reply inside its thread and flashes it there', async () => {
+    const { user, panes } = await setup();
+    await user.click(screen.getByTestId('head-search'));
+    await user.type(screen.getByTestId('conversation-search-input'), 'flaky');
+    await user.click(await screen.findByTestId('search-result-private-thread'));
+    expect(panes.at(-1)).toEqual({ kind: 'thread', rootId: 'question', focusEntryId: 'private-thread' });
+    const pane = await screen.findByTestId('thread-pane');
+    await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-flash', 'true'));
+    expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-focused', 'true');
+    await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).not.toHaveAttribute('data-flash'), { timeout: JUMP_FLASH_MS + 1500 });
+    expect(pane.querySelector('[data-entry-id="private-thread"]')).not.toHaveAttribute('data-focused');
+  });
+
+  it('has no resting jump tint, and under reduced motion shows the flash without animation (it still clears)', () => {
+    const base = readFileSync('src/styles/conversations.css', 'utf8');
+    const panels = readFileSync('src/conversations/im-panels.css', 'utf8');
+    // No static background on a focused row: only the flash colours it.
+    expect(base).not.toMatch(/\.cv-msg\[data-focused="true"\]\s*\{/);
+    expect(panels).not.toMatch(/\[data-focused="true"\]\s*\{/);
+    // The fade has no end colour, so it lands on the row's own background.
+    const keyframes = /@keyframes cv-jump-flash \{([\s\S]*?)\n\}/.exec(panels)![1]!;
+    expect(keyframes).not.toMatch(/100%[^}]*background/);
+    const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(panels)![1]!;
+    expect(reduced).toMatch(/\.cv-msg\[data-flash="true"\]\s*\{[^}]*animation: none/);
+  });
+
+  it('searches every conversation under All, filters by conversation, and opens a result where it lives', async () => {
+    const { user, calls, openAt } = await setup();
+    await user.click(screen.getByTestId('head-search'));
+    await user.type(screen.getByTestId('conversation-search-input'), 'runner');
+    await screen.findByTestId('search-result-question');
+    expect(screen.queryByTestId('search-result-update')).toBeNull();
+    await user.click(screen.getByTestId('search-scope-all'));
+    expect(screen.getByTestId('search-scope-all')).toHaveAttribute('aria-pressed', 'true');
+    const other = await screen.findByTestId('search-result-update');
+    expect(calls.some(call => call.path.startsWith('/api/im/conversations/inbox-dm/search?q=runner'))).toBe(true);
+    // A DM named after the sender ("Inbox" from Inbox) shows no place; from someone else it does.
+    expect(within(other).queryByTestId('search-where-update')).toBeNull();
+    expect(within(await screen.findByTestId('search-result-ask')).getByTestId('search-where-ask')).toHaveTextContent('Inbox');
+    // Under All, a quiet note says what is searched (here every conversation fits).
+    expect(screen.getByTestId('search-all-note')).toHaveTextContent('Searching all your conversations.');
+    await user.click(screen.getByTestId('search-in-inbox-dm'));
+    expect(screen.queryByTestId('search-result-question')).toBeNull();
+    await user.click(screen.getByTestId('search-result-update'));
+    expect(openAt).toHaveBeenCalledWith('inbox-dm', { rootId: null, entryId: 'update' });
+  });
+
+  it('searches at most the 30 most recent conversations under All, and says so', async () => {
+    const calls = stubHost();
+    const directory = Array.from({ length: SEARCH_ALL_LIMIT + 5 }, (_, i) => ({
+      channelId: `room-${i}`, epoch: 'e', revision: 1, title: `Room ${i}`, kind: 'group', members: [], busy: false, unread: 0, needsYou: 0,
+    })) as unknown as ConversationDirectoryEntry[];
+    const user = userEvent.setup();
+    render(<LocaleProvider><SearchPanel channelId="room-0" entry={directory[0]!} directory={directory} bots={new Map()} onOpen={() => undefined} /></LocaleProvider>);
+    expect(screen.queryByTestId('search-all-note')).toBeNull();
+    await user.click(screen.getByTestId('search-scope-all'));
+    expect(screen.getByTestId('search-all-note')).toHaveTextContent('Searching your 30 most recent conversations.');
+    await user.type(screen.getByTestId('conversation-search-input'), 'runner');
+    await waitFor(() => expect(calls.filter(call => call.path.includes('/search?q=runner'))).toHaveLength(SEARCH_ALL_LIMIT));
+    const searched = calls.filter(call => call.path.includes('/search?q=runner')).map(call => call.path.split('/')[4]);
+    expect(searched).toEqual(directory.slice(0, SEARCH_ALL_LIMIT).map(entry => entry.channelId));
+    await user.click(screen.getByTestId('search-scope-here'));
+    expect(screen.queryByTestId('search-all-note')).toBeNull();
+  });
+
+  it('moves through the results with the arrow keys, opens one with Enter, and closes with Esc', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('head-search'));
+    const input = screen.getByTestId('conversation-search-input');
+    await user.type(input, 'runner');
+    await screen.findByTestId('search-result-private-thread');
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByTestId('search-result-private-thread')).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByTestId('search-result-question')).toHaveFocus();
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(input).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('conversation-search-pane')).toBeNull();
+    expect(screen.getByTestId('head-search')).toHaveFocus();
+    // Again, then Enter on a result jumps to it.
+    await user.click(screen.getByTestId('head-search'));
+    await user.type(screen.getByTestId('conversation-search-input'), 'release');
+    await screen.findByTestId('search-result-question');
+    await user.keyboard('{ArrowDown}{Enter}');
+    await waitFor(() => expect(screen.getByTestId('timeline').querySelector('[data-entry-id="question"]')).toHaveAttribute('data-flash', 'true'));
+  });
+});
+
+describe('highlight', () => {
+  it('marks each word, longest first, without regard to case, and escapes the pattern', () => {
+    expect(queryTerms('  Run  runner RUN ')).toEqual(['runner', 'run']);
+    const parts = highlight('The Runner runs (a+b)', queryTerms('runner (a+b)'));
+    const marks = parts.filter(part => typeof part !== 'string') as Array<{ props: { children: string } }>;
+    expect(marks.map(mark => mark.props.children)).toEqual(['Runner', '(a+b)']);
+    expect(highlight('nothing here', [])).toEqual(['nothing here']);
+  });
+});

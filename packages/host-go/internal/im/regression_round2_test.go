@@ -970,6 +970,7 @@ func TestRegressionR2_10_KeychainNoArgvSecretAndNoOverwriteOnNon44Error(t *testi
 // from flushing pending outbox ops, and cleanly restore workers if Unenroll aborts before
 // committing the clearing marker.
 func TestRegressionR2_11_LifecycleGatesHeldDisabledAndFailedUnenrollRestore(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	var (
 		botPublishHits atomic.Int32

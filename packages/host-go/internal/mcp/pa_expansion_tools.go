@@ -33,12 +33,15 @@ type SessionForkRuntime interface {
 func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, method string, params map[string]any, botID string, origin pa.TurnOrigin) (ToolResult, bool) {
 	switch method {
 	case "pa.bot.update":
-		if actor.Role != RolePABot || actor.SearchScope != pa.SearchScopeDM || origin.Scope != pa.SearchScopeDM {
-			return errResult(reqID, ErrCodePermissionDenied, "pa.bot.update is allowed in private DM dispatch only"), true
+		if actor.Role != RolePABot || !validPAScope(actor.SearchScope) || !validPAScope(origin.Scope) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.bot.update requires a PA bot session with a valid dispatch scope"), true
 		}
 		targetID := strParam(params, "bot_id")
 		if targetID == "" {
 			targetID = botID
+		}
+		if targetID != botID {
+			return errResult(reqID, ErrCodePermissionDenied, "PA bots can only update their own bot settings"), true
 		}
 		return d.updatePABot(ctx, reqID, targetID, params), true
 	case "pa.bots.list":
@@ -62,8 +65,8 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 		}
 		return okResult(reqID, map[string]any{"job": job, "stop_errors": stopErrors}), true
 	case "pa.memory.list":
-		if !d.verifiedPABotDM(ctx, actor, botID, origin) {
-			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.list is allowed in private DM dispatch only"), true
+		if !d.verifiedPABotTurn(ctx, actor, botID, origin) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.list requires a verified active PA bot turn"), true
 		}
 		entries, err := d.pa.ListBotMemory(ctx, botID)
 		if err != nil {
@@ -71,8 +74,8 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 		}
 		return okResult(reqID, map[string]any{"files": entries}), true
 	case "pa.memory.write":
-		if !d.verifiedPABotDM(ctx, actor, botID, origin) {
-			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.write is allowed in private DM dispatch only"), true
+		if !d.verifiedPABotTurn(ctx, actor, botID, origin) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.write requires a verified active PA bot turn"), true
 		}
 		mode := strParam(params, "mode")
 		if mode == "" {
@@ -88,12 +91,16 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 	}
 }
 
-func (d *Dispatcher) verifiedPABotDM(ctx context.Context, actor Actor, botID string, origin pa.TurnOrigin) bool {
-	if actor.Role != RolePABot || actor.SearchScope != pa.SearchScopeDM || origin.Scope != pa.SearchScopeDM {
+func validPAScope(scope pa.SearchScope) bool {
+	return scope == pa.SearchScopeDM || scope == pa.SearchScopeChannel
+}
+
+func (d *Dispatcher) verifiedPABotTurn(ctx context.Context, actor Actor, botID string, origin pa.TurnOrigin) bool {
+	if actor.Role != RolePABot || !validPAScope(actor.SearchScope) || !validPAScope(origin.Scope) {
 		return false
 	}
 	verifiedOrigin, verified, err := d.pa.VerifiedActiveOrigin(ctx, botID)
-	return err == nil && verified && verifiedOrigin.Scope == pa.SearchScopeDM
+	return err == nil && verified && validPAScope(verifiedOrigin.Scope)
 }
 
 func (d *Dispatcher) updatePABot(ctx context.Context, reqID, botID string, params map[string]any) ToolResult {

@@ -1,6 +1,9 @@
-/* Company IM view (M1). Soft and rounded; no full-row dividers (inset day
-   separators inside a conversation only); headers and the sidebar have no
-   dividers. Warm and dark come from the tokens. */
+/* IM view styles (M1; the local IM's receipts, delivery lines and shared
+   pieces). The file name is historical: v0.8.4 removed Company IM, and the
+   local IM still uses these rules. Soft and rounded; no full-row dividers
+   (inset day separators inside a conversation only); headers and the
+   sidebar have no dividers. Warm and dark come from the tokens. */
+@keyframes coim-spin { to { transform: rotate(360deg); } }
 .ima { display: flex; height: 100%; min-height: 0; position: relative; color: var(--text); font-size: var(--fz-14); }
 .ima[data-state='loading'], .ima[data-state='error'], .ima[data-state='unenrolled'], .ima[data-state='disabled'], .ima[data-state='access-ended'] {
   align-items: center; justify-content: center; background: var(--surface); border-radius: var(--r-4, 14px);

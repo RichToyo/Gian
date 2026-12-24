@@ -9,7 +9,7 @@
  * in `styles/conversations.css`), so they never look like reactions.
  */
 import type { ReactNode } from 'react';
-import type { ImReceiptPhase } from '../company-im/index.js';
+import type { ImReceiptPhase } from './im-types.js';
 
 const PHASE: Record<ImReceiptPhase, { emoji: string; label: string }> = {
   picked_up: { emoji: '👀', label: 'Picked up' },

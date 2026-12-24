@@ -70,7 +70,7 @@ test('Proxy product excludes App and private protocol source and reuses the exac
   assert.equal(proxiesExportPath('scripts/check-public-english.mjs'), 'scripts/check-public-english.mjs');
   assert.equal(proxiesExportPath('scripts/media-review.json'), 'scripts/media-review.json');
   for (const path of ['scripts/build-zcode-runtime.mjs', 'scripts/zcode-runtime-source.mjs',
-    'scripts/build-antigravity-runtime.mjs',
+    'scripts/build-antigravity-runtime.mjs', 'scripts/pack-runtime-ustar.mjs',
     'scripts/build-antigravity-runtime.test.mjs',
     'scripts/verify-zcode-runtime-protocol.mjs',
     'scripts/zcode-runtime-integration.mjs',
@@ -90,7 +90,7 @@ test('standalone Runtime builder and verifier import with no private Host tree',
     put('node_modules/esbuild/index.js', 'export function build() { throw Error("unexpected build"); }');
     for (const path of ['scripts/verify-managed-runtime-candidates.mjs', 'scripts/build-proxy-artifacts.mjs',
       'scripts/build-managed-runtime-candidates.mjs', 'scripts/proxy-release-metadata.mjs',
-      'scripts/build-antigravity-runtime.mjs', 'scripts/build-zcode-runtime.mjs',
+      'scripts/build-antigravity-runtime.mjs', 'scripts/pack-runtime-ustar.mjs', 'scripts/build-zcode-runtime.mjs',
       'scripts/verify-zcode-runtime-protocol.mjs', 'scripts/zcode-runtime-source.mjs', 'scripts/zcode-runtime-integration.mjs',
       'packages/proxies/zcode-proxy/src/runtime/source.json', 'packages/host/src/runtime/dev-runtime-coordinates.json']) {
       const destination = proxiesExportPath(path);

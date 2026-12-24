@@ -77,6 +77,7 @@ type Engine struct {
 	routeAdvisor           RouteAdvisor
 	memoryReviewScheduler  MemoryReviewScheduler
 	askLifecycleHook       AskLifecycleHook
+	onAssignmentEnded      func(ctx context.Context, assignmentID, sessionID, reason string)
 	clock                  func() time.Time
 
 	writeMu      sync.Mutex
@@ -115,6 +116,15 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		clock:                  clk,
 		botLocks:               make(map[string]*botLockEntry),
 	}, nil
+}
+
+// SetOnAssignmentEnded registers a lifecycle callback invoked after an
+// assignment ends or is cancelled so Host can immediately tear down
+// session-bound resources such as Cua Driver subprocesses.
+func (e *Engine) SetOnAssignmentEnded(fn func(ctx context.Context, assignmentID, sessionID, reason string)) {
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	e.onAssignmentEnded = fn
 }
 
 // SetCatalogOptionsProvider attaches a live runtime catalog config-option lookup
@@ -581,38 +591,18 @@ func (e *Engine) loadStoredOrigin(ctx context.Context, key string) (TurnOrigin, 
 	return o, true, nil
 }
 
-// originVisibleToCaller enforces strict conversation/channel isolation (P0-9):
-// DM callers can view all bot records; channel callers MUST have exact trusted
-// channel_id AND epoch provenance and exact matching root_id — failing closed
-// whenever channel_id, epoch, or root provenance is missing or mismatched!
+// originVisibleToCaller verifies that the caller carries a valid PA bot scope.
+// In personal-use local IM, channel turns share the same PA tool scope as DM
+// turns, so both SearchScopeDM and SearchScopeChannel can access the calling
+// bot's own jobs, workers, events, and transcripts while invalid scopes fail closed.
 func originVisibleToCaller(rec TurnOrigin, hasRec bool, fallbackTurnSource string, caller TurnOrigin) bool {
-	if caller.Scope == SearchScopeDM {
+	if caller.Scope == SearchScopeDM || caller.Scope == SearchScopeChannel {
+		_ = rec
+		_ = hasRec
+		_ = fallbackTurnSource
 		return true
 	}
-	if caller.Scope != SearchScopeChannel {
-		return false // fail closed on invalid/untrusted caller scope
-	}
-	if !hasRec || rec.Scope != SearchScopeChannel {
-		return false
-	}
-	// P0-9: Fail closed when channel_id or epoch is missing on EITHER caller or record!
-	if caller.ChannelID == "" || rec.ChannelID == "" || rec.ChannelID != caller.ChannelID {
-		return false
-	}
-	if caller.Epoch == "" || rec.Epoch == "" || rec.Epoch != caller.Epoch {
-		return false
-	}
-	// R15-P0-1: Enforce exact membership_generation boundary matching TS pa/engine.ts:1755!
-	if rec.MembershipGeneration != caller.MembershipGeneration {
-		return false
-	}
-	// Exact root_id isolation: thread-scoped records are invisible to non-matching roots or rootless callers,
-	// and channel-root records must match exact root_id.
-	if rec.RootID != caller.RootID {
-		return false
-	}
-	_ = fallbackTurnSource
-	return true
+	return false // fail closed on invalid/untrusted caller scope
 }
 
 func loadOriginTx(ctx context.Context, tx *sql.Tx, key string) (TurnOrigin, bool, error) {
@@ -748,7 +738,11 @@ func (e *Engine) CreateBot(ctx context.Context, req CreateBotRequest) (Bot, erro
 
 	var lookJSON sql.NullString
 	if req.Look != nil {
-		b, err := json.Marshal(req.Look)
+		lookCopy := *req.Look
+		if !lookCopy.IsSlackFilled() {
+			lookCopy.Source = ""
+		}
+		b, err := json.Marshal(&lookCopy)
 		if err != nil {
 			return Bot{}, fmt.Errorf("%w: invalid look: %v", ErrInvalidArgument, err)
 		}
@@ -853,6 +847,24 @@ func (e *Engine) CanAutoWake(ctx context.Context, id string) bool {
 	var active bool
 	err := e.db.Reader().QueryRowContext(ctx, "SELECT paused = 0 AND deleted_at IS NULL FROM pa_bots WHERE id = ?", id).Scan(&active)
 	return err == nil && active
+}
+
+// LookupDeletedBotName returns the last known display name for a soft-deleted
+// local PA bot, if a deleted_at record still exists in pa_bots.
+func (e *Engine) LookupDeletedBotName(ctx context.Context, botID string) (string, bool) {
+	id := strings.TrimSpace(botID)
+	if e == nil || e.db == nil || id == "" {
+		return "", false
+	}
+	var name string
+	err := e.db.Reader().QueryRowContext(ctx,
+		`SELECT COALESCE(name, '') FROM pa_bots WHERE id = ? AND deleted_at IS NOT NULL`,
+		id,
+	).Scan(&name)
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(name), true
 }
 
 // GetBotBySessionID looks up an active bot by its primary session_id.
@@ -972,7 +984,11 @@ func (e *Engine) UpdateBot(ctx context.Context, botID string, req UpdateBotReque
 		bot.AgentID = aid
 	}
 	if req.Look != nil {
-		bot.Look = req.Look
+		lookCopy := *req.Look
+		if !lookCopy.IsSlackFilled() {
+			lookCopy.Source = ""
+		}
+		bot.Look = &lookCopy
 	}
 	if req.Instructions != nil {
 		bot.Instructions = *req.Instructions
@@ -1128,95 +1144,19 @@ func (e *Engine) DeleteBot(ctx context.Context, botID string) error {
 			return fmt.Errorf("unrevoked connectors remain for deleted bot %q (remaining=%d)", botID, stillActive)
 		}
 	}
-	var botSessionID string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(session_id, '') FROM pa_bots WHERE id = ?`, botID).Scan(&botSessionID); err != nil {
+	var botSessionID, botIMMemberID string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(session_id, ''), COALESCE(im_member_id, '') FROM pa_bots WHERE id = ?`, botID).Scan(&botSessionID, &botIMMemberID); err != nil {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
 		return err
 	}
-	// Collect all sessions unambiguously owned by this bot (and not owned by any remaining
-	// active bot) so non-archived ones are archived atomically and running ones are stopped.
-	ownedRows, err := tx.QueryContext(ctx, `
-		SELECT id, status, archived FROM sessions
-		WHERE (archived = 0 OR status IN ('running', 'pending'))
-		  AND (
-		    (? != '' AND id = ?)
-		    OR id IN (
-		      SELECT session_id FROM pa_assignments
-		      WHERE bot_id = ? OR job_id IN (SELECT id FROM pa_jobs WHERE bot_id = ?)
-		    )
-		    OR (
-		      created_by_actor_kind = 'internal_session'
-		      AND (
-		        (? != '' AND created_by_actor_id = ?)
-		        OR created_by_actor_id = ?
-		        OR created_by_actor_id = ?
-		      )
-		    )
-		    OR (
-		      ? != ''
-		      AND session_type = 'subtask'
-		      AND created_by_actor_kind = 'internal_session'
-		      AND task_id IS NOT NULL AND task_id != ''
-		      AND task_id IN (
-		        SELECT s2.task_id FROM sessions s2
-		        WHERE s2.id = ? AND s2.task_id IS NOT NULL AND s2.task_id != ''
-		      )
-		    )
-		  )
-		  AND id NOT IN (SELECT session_id FROM pa_bots WHERE deleted_at IS NULL AND session_id IS NOT NULL AND session_id != '')
-		  AND id NOT IN (
-		    SELECT session_id FROM pa_assignments
-		    WHERE bot_id IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL)
-		       OR job_id IN (SELECT id FROM pa_jobs WHERE bot_id IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL))
-		  )
-		  AND NOT (
-		    COALESCE(created_by_actor_kind, '') = 'internal_session'
-		    AND (
-		      COALESCE(created_by_actor_id, '') IN (SELECT session_id FROM pa_bots WHERE deleted_at IS NULL AND session_id IS NOT NULL AND session_id != '')
-		      OR COALESCE(created_by_actor_id, '') IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL)
-		      OR COALESCE(created_by_actor_id, '') IN (SELECT 'bot:' || id FROM pa_bots WHERE deleted_at IS NULL)
-		    )
-		  )
-	`, botSessionID, botSessionID, botID, botID, botSessionID, botSessionID, botID, "bot:"+botID, botSessionID, botSessionID)
+	// Archive all sessions (primary, workers, legacy remote: actor-ID sessions, and
+	// transitive orphan subtasks) and active schedules unambiguously owned by this bot.
+	archivedIDs, runningIDs, archivedSchedules, err := archiveDeletedBotResourcesTx(ctx, tx, now, botID, botSessionID, botIMMemberID)
 	if err != nil {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
 		return err
-	}
-	var archivedIDs, runningIDs []string
-	for ownedRows.Next() {
-		var sid, status string
-		var archived int
-		if sErr := ownedRows.Scan(&sid, &status, &archived); sErr != nil {
-			_ = ownedRows.Close()
-			_ = tx.Rollback()
-			e.writeMu.Unlock()
-			return sErr
-		}
-		if archived == 0 {
-			archivedIDs = append(archivedIDs, sid)
-		}
-		if status == "running" || status == "pending" {
-			runningIDs = append(runningIDs, sid)
-		}
-	}
-	if err := ownedRows.Err(); err != nil {
-		_ = ownedRows.Close()
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return err
-	}
-	_ = ownedRows.Close()
-	for _, sid := range archivedIDs {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE sessions SET archived = 1, unread = 0, revision = revision + 1, updated_at = ?
-			WHERE id = ? AND archived = 0
-		`, now, sid); err != nil {
-			_ = tx.Rollback()
-			e.writeMu.Unlock()
-			return err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		e.writeMu.Unlock()
@@ -1233,6 +1173,7 @@ func (e *Engine) DeleteBot(ctx context.Context, botID string) error {
 	for _, sid := range archivedIDs {
 		e.emitSessionWorkspaceUpdated(ctx, sid)
 	}
+	e.publishSchedulesArchived(archivedSchedules)
 	for _, fn := range hooks {
 		_ = fn(ctx, botID)
 	}
@@ -1462,6 +1403,8 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	eventTurnSource, displayOrigin := e.buildTurnDisplayOrigin(
 		ctx, turnSource, origin.ChannelID, req.ChannelName, origin.RootID, req.SourceLabel, req.DeliveryID,
 	)
+	triggerKind := normalizePATriggerKind(req.TriggerKind, turnSource)
+	triggerMsgID := strings.TrimSpace(req.TriggerMsgID)
 	sendReq := SendMessageRequest{
 		SessionID:               sess.ID,
 		Text:                    text,
@@ -1472,6 +1415,8 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		Origin:                  &origin,
 		DeliveryID:              strings.TrimSpace(req.DeliveryID),
 		DisplayOrigin:           displayOrigin,
+		TriggerKind:             triggerKind,
+		TriggerMsgID:            triggerMsgID,
 		OwnerIM:                 req.OwnerIM,
 		AllowOwnerDMWorkerSteer: req.AllowOwnerDMWorkerSteer,
 	}
@@ -1480,14 +1425,23 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		sendReq.RequiredBotID = botID
 		sendReq.RequiredChannelOrigin = &origCopy
 	}
-	dispatch := session.PADispatch{SessionID: sess.ID, OwnerIM: req.OwnerIM, QuietCompletion: quietCompletion, Origin: origin, DisplayOrigin: displayOrigin, CanSteer: func(ctx context.Context, turnID string) bool {
-		active, running, err := e.ActiveRunningTurnOrigin(ctx, botID)
-		if err != nil || !running || active.TurnID != turnID {
-			return false
-		}
-		active.TurnID = ""
-		return active == origin
-	}}
+	dispatch := session.PADispatch{
+		SessionID:       sess.ID,
+		OwnerIM:         req.OwnerIM,
+		QuietCompletion: quietCompletion,
+		Origin:          origin,
+		DisplayOrigin:   displayOrigin,
+		TriggerKind:     triggerKind,
+		TriggerMsgID:    triggerMsgID,
+		CanSteer: func(ctx context.Context, turnID string) bool {
+			active, running, err := e.ActiveRunningTurnOrigin(ctx, botID)
+			if err != nil || !running || active.TurnID != turnID {
+				return false
+			}
+			active.TurnID = ""
+			return active == origin
+		},
+	}
 	if origin.Scope == SearchScopeDM && turnSource == "dm" {
 		if mem, err := ReadMemory(e.dataDir, botID, "MEMORY.md", 1, 0, 8192); err == nil {
 			dispatch.Memory = mem.Text
@@ -1960,6 +1914,25 @@ func (e *Engine) CancelJob(ctx context.Context, jobID string) (Job, []string, er
 		return Job{}, nil, err
 	}
 	stopErrors := make([]string, 0)
+	e.writeMu.Lock()
+	cancelEndedFn := e.onAssignmentEnded
+	e.writeMu.Unlock()
+	if cancelEndedFn != nil {
+		if assignRows, aErr := e.db.Reader().QueryContext(ctx, `SELECT id, session_id FROM pa_assignments WHERE bot_id = ? AND job_id = ?`, job.BotID, job.ID); aErr == nil {
+			type assignRef struct{ id, sessionID string }
+			var refs []assignRef
+			for assignRows.Next() {
+				var r assignRef
+				if assignRows.Scan(&r.id, &r.sessionID) == nil {
+					refs = append(refs, r)
+				}
+			}
+			_ = assignRows.Close()
+			for _, ref := range refs {
+				cancelEndedFn(ctx, ref.id, ref.sessionID, "job_cancelled")
+			}
+		}
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, sessionID := range sessionIDs {
@@ -2038,12 +2011,15 @@ func validateAgentCombination(ag storage.Agent, lockedModel, lockedEffort, defau
 	meta := parseAgentCatalogMeta(ag)
 
 	// Validate required capabilities when requested (P1-10).
-	if len(requiredCaps) > 0 {
+	// Host-provided MCP tool hints ("cua", "browser") are routing hints verified
+	// against live proxy MCP support rather than native agent catalog capabilities.
+	_, agentRequiredCaps := SplitHostToolCapabilities(requiredCaps)
+	if len(agentRequiredCaps) > 0 {
 		capSet := map[string]bool{}
 		for _, c := range meta.Capabilities {
 			capSet[c] = true
 		}
-		for _, reqCap := range requiredCaps {
+		for _, reqCap := range agentRequiredCaps {
 			if !capSet[reqCap] {
 				return "", "", fmt.Errorf("%w: agent %q lacks required capability %q", ErrAgentNotReady, ag.ID, reqCap)
 			}
@@ -2241,15 +2217,6 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 	if len(reqRootID) > 128 {
 		return DelegateResult{}, fmt.Errorf("%w: root_id must be <= 128 chars", ErrInvalidArgument)
 	}
-	// P0-9: In channel scope, require trusted channel+epoch provenance and forbid overriding root_id!
-	if origin.Scope == SearchScopeChannel {
-		if origin.ChannelID == "" || origin.Epoch == "" {
-			return DelegateResult{}, fmt.Errorf("%w: channel delegation requires trusted channel_id and epoch provenance", ErrPermissionDenied)
-		}
-		if reqRootID != "" && reqRootID != origin.RootID {
-			return DelegateResult{}, fmt.Errorf("%w: channel delegation cannot override root_id %q with %q", ErrPermissionDenied, origin.RootID, reqRootID)
-		}
-	}
 	if req.JobID != "" {
 		if _, err := e.getJob(ctx, botID, req.JobID); err != nil {
 			return DelegateResult{}, err
@@ -2298,7 +2265,7 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 
 	assignOrigin := origin
 	effectiveRootID := origin.RootID
-	if origin.Scope == SearchScopeDM && reqRootID != "" {
+	if reqRootID != "" {
 		assignOrigin.RootID = reqRootID
 		effectiveRootID = reqRootID
 	}
@@ -2717,9 +2684,13 @@ func (e *Engine) CompleteAssignment(ctx context.Context, assignmentID, outcome, 
 	} else {
 		_ = tx.Rollback()
 	}
+	endedFn := e.onAssignmentEnded
 	e.writeMu.Unlock()
 	if err != nil {
 		return Assignment{}, "", err
+	}
+	if endedFn != nil {
+		endedFn(ctx, assignmentID, workerSessionID, outcome)
 	}
 
 	if botAlive && !botPaused {
@@ -3243,10 +3214,11 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 	if err != nil {
 		return nil, err
 	}
-	isDM := origin.Scope == SearchScopeDM
+	// Both DM and channel turns share full bot-level visibility over the bot's own records.
+	fullScope := origin.Scope == SearchScopeDM || origin.Scope == SearchScopeChannel
 
 	filterJobs := func(in []Job) ([]Job, error) {
-		if isDM {
+		if fullScope {
 			return in, nil
 		}
 		out := make([]Job, 0, len(in))
@@ -3263,7 +3235,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 	}
 
 	filterAssignments := func(in []Assignment) ([]Assignment, error) {
-		if isDM {
+		if fullScope {
 			return in, nil
 		}
 		out := make([]Assignment, 0, len(in))
@@ -3280,7 +3252,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 	}
 
 	var activeConnectors int
-	if isDM {
+	if fullScope {
 		_ = e.db.Reader().QueryRowContext(ctx,
 			`SELECT COUNT(1) FROM pa_connectors WHERE bot_id = ? AND revoked_at IS NULL`, botID,
 		).Scan(&activeConnectors)
@@ -3305,7 +3277,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 			return nil, err
 		}
 		var pendingAsks int
-		if isDM {
+		if fullScope {
 			_ = e.db.Reader().QueryRowContext(ctx,
 				`SELECT COUNT(1) FROM pa_asks WHERE bot_id = ? AND status = 'pending'`, botID,
 			).Scan(&pendingAsks)
@@ -3359,7 +3331,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 			return nil, err
 		}
 		asks := []Ask{}
-		if isDM {
+		if fullScope {
 			asks, err = e.listAsks(ctx, botID, "")
 			if err != nil {
 				return nil, err
@@ -3371,7 +3343,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 		}
 		var events []PAEvent
 		var nextCursor string
-		if isDM {
+		if fullScope {
 			events, _, nextCursor, err = e.queryEventsPage(ctx, `WHERE bot_id = ?`, []any{botID}, offset, defaultPageSize)
 			if err != nil {
 				return nil, err
@@ -3540,7 +3512,7 @@ func extractLosslessEvidenceText(payloadJSON string) string {
 	return payloadJSON
 }
 
-// ReadBotMemory reads a jailed bot memory file with strict path jail & fail-closed DM origin enforcement (P0-1, P0-2).
+// ReadBotMemory reads a jailed bot memory file with strict path jail and valid PA origin enforcement.
 func (e *Engine) ReadBotMemory(ctx context.Context, botID, relPath string, line, column, maxChars int) (MemoryReadResult, error) {
 	if _, err := e.GetBot(ctx, botID); err != nil {
 		return MemoryReadResult{}, err
@@ -3549,8 +3521,8 @@ func (e *Engine) ReadBotMemory(ctx context.Context, botID, relPath string, line,
 	if err != nil {
 		return MemoryReadResult{}, err
 	}
-	if origin.Scope != SearchScopeDM {
-		return MemoryReadResult{}, fmt.Errorf("%w: pa.memory.read is restricted to DM dispatch", ErrPermissionDenied)
+	if origin.Scope != SearchScopeDM && origin.Scope != SearchScopeChannel {
+		return MemoryReadResult{}, fmt.Errorf("%w: pa.memory.read requires a valid PA dispatch origin", ErrPermissionDenied)
 	}
 	return ReadMemory(e.dataDir, botID, relPath, line, column, maxChars)
 }
@@ -3607,9 +3579,11 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 		return SearchResult{}, err
 	}
 
+	fullScope := effectiveOrigin.Scope == SearchScopeDM || effectiveOrigin.Scope == SearchScopeChannel
+
 	if req.Scope == "memory" {
-		if effectiveOrigin.Scope != SearchScopeDM {
-			return SearchResult{}, fmt.Errorf("%w: memory search is restricted to DM scope", ErrPermissionDenied)
+		if !fullScope {
+			return SearchResult{}, fmt.Errorf("%w: memory search requires a valid PA dispatch scope", ErrPermissionDenied)
 		}
 		hits, complete, err := SearchMemory(e.dataDir, botID, q, limit)
 		if err != nil {
@@ -3625,7 +3599,7 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 	hits := []SearchHit{}
 	complete := true
 
-	if effectiveOrigin.Scope == SearchScopeDM {
+	if fullScope {
 		memHits, memComplete, err := SearchMemory(e.dataDir, botID, q, limit)
 		if err != nil {
 			return SearchResult{}, err
@@ -3647,14 +3621,13 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 
 	likePattern := "%" + strings.ToLower(q) + "%"
 	var rows *sql.Rows
-	if effectiveOrigin.Scope == SearchScopeDM {
+	if fullScope {
 		rows, err = e.db.Reader().QueryContext(ctx, `
 			SELECT id, kind, turn_source, payload_json FROM pa_events
 			WHERE bot_id = ? AND (LOWER(kind) LIKE ? OR LOWER(payload_json) LIKE ?)
 			ORDER BY created_at DESC, rowid DESC LIMIT ?
 		`, botID, likePattern, likePattern, remaining+1)
 	} else {
-		// Add-P1-2: Do NOT apply a pre-filter SQL LIMIT before conversation visibility filtering!
 		// Scan matching events in order until `limit + 1` authorized hits are gathered or source is exhausted.
 		rows, err = e.db.Reader().QueryContext(ctx, `
 			SELECT id, kind, turn_source, payload_json FROM pa_events
@@ -3672,7 +3645,7 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 		if err := rows.Scan(&id, &kind, &turnSource, &payload); err != nil {
 			return SearchResult{}, err
 		}
-		if effectiveOrigin.Scope != SearchScopeDM {
+		if !fullScope {
 			recOrig, hasRec, lErr := e.loadStoredOrigin(ctx, paEventOriginPrefix+id)
 			if lErr != nil || !originVisibleToCaller(recOrig, hasRec, turnSource, effectiveOrigin) {
 				continue
@@ -3700,7 +3673,7 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 }
 
 func transcriptOriginVisible(ctx context.Context, e *Engine, origin TurnOrigin, scope, assignmentID, config string) bool {
-	if origin.Scope == SearchScopeDM {
+	if origin.Scope == SearchScopeDM || origin.Scope == SearchScopeChannel {
 		return true
 	}
 	if scope == "worker" && assignmentID != "" {
@@ -3902,11 +3875,15 @@ func (e *Engine) WakeBot(ctx context.Context, botID string, ev WakeEvent) (strin
 			b, _ := json.Marshal(ev.Payload)
 			msg = fmt.Sprintf("[%s] %s", kind, string(b))
 		}
+		wakeTrigKind := normalizePATriggerKind(ev.TriggerKind, turnSource)
+		wakeTrigMsgID := strings.TrimSpace(ev.TriggerMsgID)
 		wakeCtx := session.WithPADispatch(ctx, session.PADispatch{
 			SessionID:       sess.ID,
 			Origin:          wakeOrigin,
 			QuietCompletion: true,
 			DisplayOrigin:   wakeDisplayOrigin,
+			TriggerKind:     wakeTrigKind,
+			TriggerMsgID:    wakeTrigMsgID,
 		})
 		deliv, err := e.sessions.SendMessage(wakeCtx, SendMessageRequest{
 			SessionID:     sess.ID,
@@ -3914,6 +3891,8 @@ func (e *Engine) WakeBot(ctx context.Context, botID string, ev WakeEvent) (strin
 			Busy:          "queue",
 			Origin:        &wakeOrigin,
 			DisplayOrigin: wakeDisplayOrigin,
+			TriggerKind:   wakeTrigKind,
+			TriggerMsgID:  wakeTrigMsgID,
 		})
 		if err != nil {
 			// Never swallow send failures (P1-11).
@@ -4773,18 +4752,21 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 		effectiveOrigin = TurnOrigin{Scope: SearchScopeDM}
 	}
 	effectiveOrigin.TurnID = ""
+	evTriggerKind := normalizePATriggerKind("", kind)
 	sendReq := SendMessageRequest{
 		SessionID:         sess.ID,
 		Text:              text,
 		Busy:              "queue",
 		Origin:            &effectiveOrigin,
 		InternalEventKind: kind,
+		TriggerKind:       evTriggerKind,
 	}
 	dispatch := session.PADispatch{
 		SessionID:         sess.ID,
 		Origin:            effectiveOrigin,
 		QuietCompletion:   quietCompletion,
 		InternalEventKind: kind,
+		TriggerKind:       evTriggerKind,
 	}
 	if effectiveOrigin.Scope == SearchScopeDM {
 		if mem, mErr := ReadMemory(e.dataDir, bot.ID, "MEMORY.md", 1, 0, 8192); mErr == nil {
@@ -5005,7 +4987,7 @@ func (e *Engine) ListVisibleOpenJobs(ctx context.Context, botID string, originAn
 		}
 		j.Outcome = outcome.String
 		j.Summary = summary.String
-		if effectiveOrigin.Scope != SearchScopeDM {
+		if effectiveOrigin.Scope != SearchScopeDM && effectiveOrigin.Scope != SearchScopeChannel {
 			jOrig, hasJOrig, lErr := e.loadStoredOrigin(ctx, paJobOriginPrefix+j.ID)
 			if lErr != nil || !originVisibleToCaller(jOrig, hasJOrig, "dm", effectiveOrigin) {
 				continue

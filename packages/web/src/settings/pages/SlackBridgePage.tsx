@@ -16,7 +16,7 @@
  * reads the Host's presence flags.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Building2, Copy, Hash, KeyRound, MessagesSquare, MoreHorizontal, Plus, RefreshCw, Waypoints, X } from 'lucide-react';
+import { ArrowRight, Copy, Hash, KeyRound, MessagesSquare, MoreHorizontal, Plus, RefreshCw, Waypoints, X } from 'lucide-react';
 import {
   loadSlackBridgeManifest,
   loadSlackBridgePrimaryManifest,
@@ -752,9 +752,6 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
           </Card>
         </Section>
       )}
-
-      {/* 8 · Footnote */}
-      <p className="slb-footnote"><Building2 aria-hidden />{t('slackBridge.footnote')}</p>
 
       {/* Save bar */}
       {(dirty || save.kind === 'failed') && (

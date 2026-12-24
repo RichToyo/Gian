@@ -3,22 +3,15 @@ package imv2_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
-	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
-	"github.com/RichToyo/Gian-IM/pkg/core"
-	"github.com/RichToyo/Gian-IM/pkg/store/sqlite"
-	"github.com/RichToyo/Gian-IM/pkg/transport/httpapi"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
@@ -57,6 +50,18 @@ func doIMJSON(t *testing.T, handler http.Handler, method, path string, body any)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
 }
 
 func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
@@ -409,334 +414,4 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 		t.Fatalf("self-authored bot message triggered unexpected wake: %d", len(wakes))
 	}
 	wakeMu.Unlock()
-}
-
-type signedDeviceAuth struct {
-	companyID string
-	deviceID  string
-	pubKey    ed25519.PublicKey
-	actor     contract.Actor
-}
-
-func (a signedDeviceAuth) Authenticate(r *http.Request) (string, contract.Actor, error) {
-	var body []byte
-	if r.Body != nil {
-		var err error
-		body, err = io.ReadAll(r.Body)
-		if err != nil {
-			return "", contract.Actor{}, &contract.Error{Code: contract.Invalid, Message: "read body failed"}
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-	}
-	devID, _, err := im.VerifyRequestSignature(r, a.pubKey, body, time.Now().UTC())
-	if err != nil || devID != a.deviceID {
-		return "", contract.Actor{}, &contract.Error{Code: contract.Unauthenticated, Message: "invalid signature"}
-	}
-	return a.companyID, a.actor, nil
-}
-
-func TestRemoteModeSignedAuthOfflineQueueAndFailClosed(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-
-	// Real Gian-IM V2 backend (sqlite store + core service + httpapi handler).
-	serverStore, err := sqlite.Open(filepath.Join(dir, "server.db"))
-	if err != nil {
-		t.Fatalf("open server sqlite: %v", err)
-	}
-	defer func() { _ = serverStore.Close() }()
-	serverCore := core.New(serverStore, nil, nil)
-
-	keyPair, err := im.GenerateIdentityKeyPair()
-	if err != nil {
-		t.Fatalf("generate keypair: %v", err)
-	}
-	ownerActor := contract.Actor{Kind: contract.Human, ID: "mem_owner_1", HostID: "mac-1"}
-	handler := httpapi.New(serverCore, signedDeviceAuth{
-		companyID: "comp_1",
-		deviceID:  "dev_1",
-		pubKey:    keyPair.PublicKey,
-		actor:     ownerActor,
-	})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler}}
-	srv.Start()
-	defer func() {
-		if srv != nil {
-			srv.Close()
-		}
-	}()
-
-	var wakeMu sync.Mutex
-	var wakes []im.BotWakeRequest
-	var deliveredMu sync.Mutex
-	var delivered []contract.Message
-
-	rt, err := imv2.NewRuntime(ctx, imv2.Options{
-		DataDir:           filepath.Join(dir, "client"),
-		LocalHostID:       "mac-1",
-		CompanyID:         "comp_1",
-		RemoteURLOverride: "http://" + addr,
-		Account: &im.AccountRecord{
-			State:        im.AccountStateEnrolled,
-			ServerURL:    "http://" + addr,
-			DeviceID:     "dev_1",
-			MemberID:     ownerActor.ID,
-			EnrollmentID: "comp_1",
-		},
-		SignRequest: func(req *http.Request, body []byte) error {
-			return im.SignRequest(req, "dev_1", keyPair.PrivateKey, body, time.Now().UTC())
-		},
-		WakeFunc: func(_ context.Context, req im.BotWakeRequest) (im.BotWakeResult, error) {
-			wakeMu.Lock()
-			wakes = append(wakes, req)
-			wakeMu.Unlock()
-			return im.BotWakeResult{}, nil
-		},
-		OnDelivered: func(msg contract.Message) {
-			deliveredMu.Lock()
-			delivered = append(delivered, msg)
-			deliveredMu.Unlock()
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewRuntime remote: %v", err)
-	}
-	defer func() { _ = rt.Close(ctx) }()
-	rt.RegisterLocalBot(imv2.LocalBot{ID: "localbot", MemberID: "bot_localbot", Handle: "localbot"})
-
-	if rt.Mode() != imv2.ModeRemote {
-		t.Fatalf("expected ModeRemote, got %s", rt.Mode())
-	}
-
-	// Create DM with local-only bot.
-	dm, err := rt.Client().CreateConversation(ctx, contract.CreateConversationCmd{
-		OpID:      "op-dm-1",
-		Actor:     ownerActor,
-		CompanyID: "comp_1",
-		Kind:      contract.DM,
-	})
-	if err != nil {
-		t.Fatalf("create remote dm: %v", err)
-	}
-	if err := rt.Client().UpsertMember(ctx, contract.UpsertMemberCmd{
-		OpID:           "op-dm-mem-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Member: contract.Member{
-			Actor:  contract.Actor{Kind: contract.Bot, ID: "bot_localbot", HostID: "mac-1"},
-			Role:   contract.Participant,
-			HostID: "mac-1",
-		},
-	}); err != nil {
-		t.Fatalf("add local bot to dm: %v", err)
-	}
-	// Warm member snapshot & wake cache.
-	if _, err := rt.RefreshMembers(ctx, dm.ID); err != nil {
-		t.Fatalf("RefreshMembers dm: %v", err)
-	}
-
-	// Create channel with a remote bot (different HostID).
-	ch, err := rt.Client().CreateConversation(ctx, contract.CreateConversationCmd{
-		OpID:      "op-ch-1",
-		Actor:     ownerActor,
-		CompanyID: "comp_1",
-		Kind:      contract.Channel,
-		Name:      "remote-team",
-	})
-	if err != nil {
-		t.Fatalf("create remote ch: %v", err)
-	}
-	if err := rt.Client().UpsertMember(ctx, contract.UpsertMemberCmd{
-		OpID:           "op-ch-mem-1",
-		Actor:          ownerActor,
-		ConversationID: ch.ID,
-		Member: contract.Member{
-			Actor:  contract.Actor{Kind: contract.Bot, ID: "bot_remote", HostID: "linux-other"},
-			Role:   contract.Participant,
-			HostID: "linux-other",
-		},
-	}); err != nil {
-		t.Fatalf("add remote bot to ch: %v", err)
-	}
-	if _, err := rt.RefreshMembers(ctx, ch.ID); err != nil {
-		t.Fatalf("RefreshMembers ch: %v", err)
-	}
-
-	// Online send / edit / reaction round-trip.
-	onlineMsg, err := rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-online-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Body:           "hello online",
-	})
-	if err != nil {
-		t.Fatalf("online send: %v", err)
-	}
-	if err := rt.Client().EditMessage(ctx, contract.EditMessageCmd{
-		OpID:           "op-edit-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		MessageID:      onlineMsg.ID,
-		Body:           "hello online edited",
-	}); err != nil {
-		t.Fatalf("online edit: %v", err)
-	}
-	if err := rt.Client().ToggleReaction(ctx, contract.ToggleReactionCmd{
-		OpID:           "op-rx-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		MessageID:      onlineMsg.ID,
-		Emoji:          "🔥",
-	}); err != nil {
-		t.Fatalf("online reaction: %v", err)
-	}
-
-	// Verify delete works online too.
-	tmpMsg, err := rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-online-del",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Body:           "to be deleted",
-	})
-	if err != nil {
-		t.Fatalf("online send tmp: %v", err)
-	}
-	if err := rt.Client().DeleteMessage(ctx, contract.DeleteMessageCmd{
-		OpID:           "op-del-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		MessageID:      tmpMsg.ID,
-	}); err != nil {
-		t.Fatalf("online delete: %v", err)
-	}
-
-	// --- Simulate OFFLINE (shut down server) ---
-	srv.Close()
-	srv = nil
-
-	// 1. Owner + local-only bot DM: SendMessage queues pending AND invokes WakeFunc immediately.
-	p1, err := rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-off-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Body:           "offline first",
-	})
-	if err != nil || !p1.Pending {
-		t.Fatalf("expected pending offline send 1, got msg=%+v err=%v", p1, err)
-	}
-	p2, err := rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-off-2",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Body:           "offline second",
-	})
-	if err != nil || !p2.Pending {
-		t.Fatalf("expected pending offline send 2, got msg=%+v err=%v", p2, err)
-	}
-	// Duplicate ClientMsgID while pending returns pending without duplicate enqueue or duplicate wake.
-	p1Dup, err := rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-off-1",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		Body:           "offline first",
-	})
-	if err != nil || !p1Dup.Pending {
-		t.Fatalf("expected idempotent pending send, got msg=%+v err=%v", p1Dup, err)
-	}
-
-	wakeMu.Lock()
-	if len(wakes) != 2 || wakes[0].LocalBotID != "localbot" || wakes[1].LocalBotID != "localbot" {
-		t.Fatalf("expected 2 immediate offline wakes for localbot, got %d: %+v", len(wakes), wakes)
-	}
-	wakeMu.Unlock()
-
-	// 2. Channel with remote bot: offline SendMessage MUST fail closed.
-	_, err = rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-		ClientMsgID:    "c-off-remote",
-		Actor:          ownerActor,
-		ConversationID: ch.ID,
-		Body:           "should fail closed",
-	})
-	var ce *contract.Error
-	if !errors.As(err, &ce) || ce.Code != contract.OfflineUnsupported {
-		t.Fatalf("expected OfflineUnsupported on remote-bot channel, got %v", err)
-	}
-
-	// 3. Offline edit & delete MUST fail closed.
-	err = rt.Client().EditMessage(ctx, contract.EditMessageCmd{
-		OpID:           "op-edit-off",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		MessageID:      onlineMsg.ID,
-		Body:           "should fail",
-	})
-	if !errors.As(err, &ce) || ce.Code != contract.OfflineUnsupported {
-		t.Fatalf("expected OfflineUnsupported on offline edit, got %v", err)
-	}
-	err = rt.Client().DeleteMessage(ctx, contract.DeleteMessageCmd{
-		OpID:           "op-del-off",
-		Actor:          ownerActor,
-		ConversationID: dm.ID,
-		MessageID:      onlineMsg.ID,
-	})
-	if !errors.As(err, &ce) || ce.Code != contract.OfflineUnsupported {
-		t.Fatalf("expected OfflineUnsupported on offline delete, got %v", err)
-	}
-
-	// --- Restart server on same address ---
-	ln2, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("re-listen %s: %v", addr, err)
-	}
-	srv = &httptest.Server{Listener: ln2, Config: &http.Server{Handler: handler}}
-	srv.Start()
-
-	if err := rt.FlushOfflineQueue(ctx); err != nil {
-		t.Fatalf("FlushOfflineQueue: %v", err)
-	}
-	// Flushing again is a no-op.
-	if err := rt.FlushOfflineQueue(ctx); err != nil {
-		t.Fatalf("second FlushOfflineQueue: %v", err)
-	}
-
-	deliveredMu.Lock()
-	if len(delivered) != 2 || delivered[0].ClientMsgID != "c-off-1" || delivered[1].ClientMsgID != "c-off-2" {
-		t.Fatalf("expected FIFO delivery of c-off-1 then c-off-2, got %+v", delivered)
-	}
-	deliveredMu.Unlock()
-
-	// Verify server has exact FIFO messages, zero duplicates.
-	allMsgs, err := rt.Client().ListMessages(ctx, dm.ID, "")
-	if err != nil {
-		t.Fatalf("ListMessages after flush: %v", err)
-	}
-	if len(allMsgs) != 4 {
-		t.Fatalf("expected 4 total messages (2 online + 2 flushed), got %d", len(allMsgs))
-	}
-	if allMsgs[2].ClientMsgID != "c-off-1" || allMsgs[3].ClientMsgID != "c-off-2" {
-		t.Fatalf("unexpected FIFO order on server: %+v", allMsgs)
-	}
-
-	// Start remote sync loop: catch-up must advance after_seq and persist it,
-	// and MUST NOT double-wake localbot for c-off-1/c-off-2 already woken on OnPending.
-	rt.Start(ctx)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if rt.AfterSeq() > 0 && rt.Status().ConnectionState == im.ConnConnected {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if rt.AfterSeq() == 0 {
-		t.Fatalf("expected after_seq to advance after remote catch-up")
-	}
-	if st := rt.Status(); st.ConnectionState != im.ConnConnected {
-		t.Fatalf("expected connected state, got %s", st.ConnectionState)
-	}
 }

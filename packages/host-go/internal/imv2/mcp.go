@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -135,9 +136,10 @@ func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadReque
 		msgs = msgs[:limit]
 		hasMore = true
 	}
+	remainingTotal := maxReadTotalPasteBytes
 	out := make([]im.Message, 0, len(msgs))
 	for _, m := range msgs {
-		out = append(out, toIMMessage(m))
+		out = append(out, d.enrichReadMessage(ctx, conv.ID, actor.ID, m, &remainingTotal))
 	}
 	var namePtr *string
 	if conv.Name != "" {
@@ -151,6 +153,58 @@ func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadReque
 		Messages:       out,
 		HasMore:        hasMore,
 	}, nil
+}
+
+func (d *ChannelDriver) enrichReadMessage(ctx context.Context, convID, botMemberID string, m contract.Message, remainingTotal *int) im.Message {
+	imMsg := toIMMessage(m)
+	if len(m.Attachments) == 0 {
+		return imMsg
+	}
+	msgBudget := maxReadInlinePasteBytes
+	var notes []string
+	for _, att := range m.Attachments {
+		if !isPastedTextAttachment(att) {
+			continue
+		}
+		displayName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(att.Name), "\\", "/"))
+		if displayName == "" || displayName == "." || displayName == ".." {
+			displayName = att.ID
+		}
+		allow := min(msgBudget, *remainingTotal)
+		if allow <= 0 {
+			notes = append(notes, fmt.Sprintf("[Pasted text: %s (%d bytes; omitted due to read size limit)]", displayName, att.Size))
+			continue
+		}
+		data, err := d.rt.downloadPastedTextPrefix(ctx, botMemberID, convID, att.ID, allow+1)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("[Pasted text: %s (unavailable)]", displayName))
+			continue
+		}
+		if len(data) == 0 {
+			continue
+		}
+		truncated := len(data) > allow || att.Size > int64(allow)
+		text := truncateUTF8Bytes(data, allow)
+		if !isValidPastedTextPayload(text) {
+			notes = append(notes, fmt.Sprintf("[Pasted text: %s (non-UTF-8 content)]", displayName))
+			continue
+		}
+		total := att.Size
+		if int64(len(data)) > total {
+			total = int64(len(data))
+		}
+		notes = append(notes, formatPastedTextNote(displayName, text, "", truncated, total))
+		if truncated {
+			msgBudget = 0
+		} else {
+			msgBudget -= len(text)
+		}
+		*remainingTotal -= len(text)
+		if *remainingTotal < 0 {
+			*remainingTotal = 0
+		}
+	}
+	return appendWakeAttachmentNotes(imMsg, notes)
 }
 
 // ReactEntry implements pa.ChannelDriver, using the proper bot actor ID and

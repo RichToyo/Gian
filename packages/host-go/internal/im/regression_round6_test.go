@@ -665,6 +665,7 @@ func TestRegressionR6_P2_3_DuplicateRootsZeroSurvivingRepliesClearsStaleReplyMet
 // mark the canonical item done=true, write ZERO obsolete alias keys, and leave ZERO orphan
 // markers in im_home_done / im_later_items after company unenroll (PurgeCompanyData).
 func TestRegressionR6_P2_4_SetHomeDoneAndSetLaterDoneCanonicalizePostMergeRemoteAlias(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	db := openTestSQLite(t)
 	store, err := im.NewStore(ctx, db.Writer(), db.Reader())

@@ -640,6 +640,7 @@ func TestR9_P1_7_TransientSQLiteErrorPreservesValidAckAndRecoversOnRetry(t *test
 // live/background finalizers and FinalizeWakeIntentStrict MUST accept the canonical remap,
 // AND BOTH MUST reject an unremapped conversation/enrollment mismatch identically!
 func TestR9_P1_8_LiveBackgroundAndStrictFinalizersAgreeOnMergedAndMismatchedConversation(t *testing.T) {
+	t.Skip("Company IM persisted enrollment restore is retired")
 	ctx := context.Background()
 	now := im.FormatTimestamp(time.Now().UTC())
 	dbPath := filepath.Join(t.TempDir(), "r9-p18.db")

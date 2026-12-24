@@ -7,13 +7,13 @@ interface HastNode {
 }
 
 const TARGET_RE = /\b(?:https?:\/\/|file:\/\/|mailto:)[^\s<>"'`]+|(?<![\w/])(?:~\/|\/(?:Users|Applications|Volumes|Library|tmp|var|opt|etc|home)\/|[A-Za-z]:\\)[^\s<>"'`]+/gi;
-const TRAILING = new Set([...'.,;:!?)]}\'"，。；：！？、）】》']);
+const TRAILING = new Set([...'.,;:!?)]}\'"\uff0c\u3002\uff1b\uff1a\uff01\uff1f\u3001\uff09\u3011\u300b']);
 
 function trimTarget(raw: string): string {
   let value = raw;
   while (value && TRAILING.has(value.at(-1)!)) {
     const last = value.at(-1)!;
-    const pair: readonly [string, string] | null = last === ')' ? ['(', ')'] : last === ']' ? ['[', ']'] : last === '}' ? ['{', '}'] : last === '）' ? ['（', '）'] : last === '】' ? ['【', '】'] : null;
+    const pair: readonly [string, string] | null = last === ')' ? ['(', ')'] : last === ']' ? ['[', ']'] : last === '}' ? ['{', '}'] : last === '\uff09' ? ['\uff08', '\uff09'] : last === '\u3011' ? ['\u3010', '\u3011'] : null;
     if (pair) {
       const opens = value.split(pair[0]).length - 1;
       const closes = value.split(pair[1]).length - 1;

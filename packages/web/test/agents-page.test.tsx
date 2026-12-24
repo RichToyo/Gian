@@ -322,37 +322,20 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
 
   // WS-7 (owner, 2026-12-21): a rate-limited or offline sync while signed
   // out of GitHub points at Profile & Account, where GitHub sign-in lives.
-  it('offers GitHub sign-in on a rate-limited or offline sync while signed out', async () => {
-    const openAccount = vi.fn();
-    useFixture({ scenario: 'catalog-rate-limited' });
-    stubFetch(routes);
-    const view = renderWithOperations(
-      <AgentsPageChromeProvider value={{ config: config(), githubSignedIn: false, openAccount }}><AgentsView /></AgentsPageChromeProvider>,
-    );
-    const note = await screen.findByTestId('catalog-source-state');
-    expect(within(note).getByTestId('catalog-github-hint').textContent)
-      .toBe('Proxies and updates come from GitHub. Sign in with GitHub to avoid rate limits. Sign in with GitHub');
-    fireEvent.click(within(note).getByTestId('catalog-github-signin'));
-    expect(openAccount).toHaveBeenCalledTimes(1);
-    view.unmount();
-
-    // Signed in: no hint.
-    invalidateAgentCache();
-    useFixture({ scenario: 'catalog-stale' });
-    const signedIn = renderWithOperations(
-      <AgentsPageChromeProvider value={{ config: config(), githubSignedIn: true, openAccount }}><AgentsView /></AgentsPageChromeProvider>,
-    );
-    expect(await screen.findByTestId('catalog-source-state')).toBeInTheDocument();
-    expect(screen.queryByTestId('catalog-github-hint')).toBeNull();
-    signedIn.unmount();
-
-    // Signed out and offline (NETWORK_UNAVAILABLE): the hint again.
-    invalidateAgentCache();
-    useFixture({ scenario: 'catalog-stale' });
-    renderWithOperations(
-      <AgentsPageChromeProvider value={{ config: config(), githubSignedIn: false, openAccount }}><AgentsView /></AgentsPageChromeProvider>,
-    );
-    expect(await screen.findByTestId('catalog-github-hint')).toBeInTheDocument();
+  it('shows no GitHub sign-in hint on a rate-limited or offline sync (v0.8.4)', async () => {
+    for (const scenario of ['catalog-rate-limited', 'catalog-stale'] as const) {
+      invalidateAgentCache();
+      useFixture({ scenario });
+      stubFetch(routes);
+      const view = renderWithOperations(
+        <AgentsPageChromeProvider value={{ config: config() }}><AgentsView /></AgentsPageChromeProvider>,
+      );
+      const note = await screen.findByTestId('catalog-source-state');
+      expect(within(note).queryByTestId('catalog-github-hint')).toBeNull();
+      expect(within(note).queryByTestId('catalog-github-signin')).toBeNull();
+      expect(note.textContent).not.toMatch(/Sign in with GitHub/);
+      view.unmount();
+    }
   });
 
   it('keeps failed update checks quiet with a ready bundled proxy', async () => {

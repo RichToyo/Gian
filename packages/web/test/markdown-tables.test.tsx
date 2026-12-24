@@ -74,8 +74,8 @@ describe('normalizeGfmTables', () => {
   });
 
   it('repairs both defects on the same table', () => {
-    const md = '- Result：\n| a | b | c |\n| --- | --- |\n| 1 | 2 | 3 |';
-    expect(normalizeGfmTables(md)).toBe('- Result：\n\n| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |');
+    const md = '- Result\uff1a\n| a | b | c |\n| --- | --- |\n| 1 | 2 | 3 |';
+    expect(normalizeGfmTables(md)).toBe('- Result\uff1a\n\n| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |');
   });
 });
 

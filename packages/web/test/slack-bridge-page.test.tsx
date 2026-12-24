@@ -188,6 +188,16 @@ describe('the connected page', () => {
     expect(sent('PUT', '/api/slack-bridge/bots/bot-01').map(request => request.body)).toEqual([{ verify: true }]);
   });
 
+  // v0.8.4 retired Company IM: the footnote that named its shared channels is gone.
+  it.each(['setup', 'empty', 'connected', 'error', 'discovery', 'apps'])('%s: no Company IM footnote or text anywhere on the page', async scenario => {
+    setup({ scenario });
+    const root = await page();
+    await waitFor(() => expect(root.getAttribute('aria-busy')).not.toBe('true'));
+    expect(root.querySelector('.slb-footnote')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Company IM/i);
+    expect(document.body.textContent).not.toContain('relayed by your company');
+  });
+
   it('opens Bots from the empty state', async () => {
     const { user } = setup({ scenario: 'empty' });
     await page();

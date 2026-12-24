@@ -3,6 +3,7 @@ package pa
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
@@ -36,12 +37,53 @@ type TurnOrigin struct {
 	MembershipGeneration int         `json:"membership_generation,omitempty"`
 }
 
+// BotLookSourceSlack marks a BotLook image populated one-way from a linked
+// Slack bot's profile photo so subsequent Slack refreshes keep it up to date
+// while owner-uploaded images or owner-chosen monograms (no marker) win.
+const BotLookSourceSlack = "slack"
+
 // BotLook stores optional Rev-4 avatar metadata for a bot.
 type BotLook struct {
 	Kind    string `json:"kind,omitempty"`
 	Letter  string `json:"letter,omitempty"`
 	Color   string `json:"color,omitempty"`
+	Image   string `json:"image,omitempty"`
 	DataURL string `json:"dataUrl,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
+// HasImage reports whether the look carries an image (kind "image", or a
+// non-empty dataUrl or image field).
+func (l *BotLook) HasImage() bool {
+	if l == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(l.Kind), "image") ||
+		strings.TrimSpace(l.DataURL) != "" ||
+		strings.TrimSpace(l.Image) != ""
+}
+
+// IsMonogramOrEmpty reports whether the look is nil/empty or a monogram
+// (letter and/or color only, with no image/dataUrl and kind not "image").
+func (l *BotLook) IsMonogramOrEmpty() bool {
+	if l == nil {
+		return true
+	}
+	if l.HasImage() {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(l.Kind))
+	return kind == "" || kind == "letter"
+}
+
+// IsSlackFilled reports whether the look is an image populated one-way from Slack.
+func (l *BotLook) IsSlackFilled() bool {
+	if l == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(l.Kind), "image") &&
+		strings.TrimSpace(l.DataURL) != "" &&
+		strings.EqualFold(strings.TrimSpace(l.Source), BotLookSourceSlack)
 }
 
 // Bot represents a Layer-2 Personal Assistant bot bound to a primary session.
@@ -566,6 +608,8 @@ type WakeEvent struct {
 	Wake                 bool           `json:"wake"`
 	Summary              string         `json:"summary,omitempty"`
 	Payload              map[string]any `json:"payload,omitempty"`
+	TriggerKind          string         `json:"-"`
+	TriggerMsgID         string         `json:"-"`
 }
 
 // BotMessageRequest carries structured owner or channel messages sent to a bot.
@@ -597,4 +641,7 @@ type BotMessageRequest struct {
 	// DeliveryID optionally specifies a caller-reserved stable delivery ID (e.g. sched-deliv-<runID>)
 	// for idempotent dispatch linkage across schedule/internal callers.
 	DeliveryID string `json:"-"`
+	// TriggerKind and TriggerMsgID record trusted telemetry metadata for the resulting turn.
+	TriggerKind  string `json:"-"`
+	TriggerMsgID string `json:"-"`
 }

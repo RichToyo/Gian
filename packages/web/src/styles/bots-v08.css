@@ -231,33 +231,14 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .gear8 .chip8 { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gear8-quote { flex: 1; margin: 0; font: 13px/1.5 var(--font-sans); color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
-/* ---------- company IM (Rev 6 M5) ---------- */
-.pill8.b8-co { gap: 4px; }
-.pill8.b8-co::before { display: none; }
-.pill8.b8-co svg { width: 12px; height: 12px; }
-.btn8.b8-co-act { height: 24px; padding: 0 9px; font-size: 12.5px; }
-.btn8.b8-co-act svg { width: 13px; height: 13px; }
-.btn8 .spin { animation: coim-spin 0.9s linear infinite; }
-.cog8 .cog8-head { padding-bottom: 4px; }
-.cog8-who { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-weight: 600; }
-.cog8-who svg { width: 14px; height: 14px; flex: none; color: var(--text-3); display: block; }
-.cog8-text { margin: 0 0 10px; font: 13px/1.5 var(--font-sans); color: var(--text-2); }
-.cog8-text b { color: var(--text); font-weight: 600; }
-.cog8[data-state="reconcile"] { box-shadow: inset 0 0 0 1.5px var(--warn); }
-.cog8-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; font-size: 12.5px; color: var(--text-3); }
-.b8-gone { cursor: default; }
-.b8-gone:hover { background: none; }
-.b8-gone .b8-title { color: var(--text-2); }
-.b8-gone-av {
-  width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center; font: 650 13px var(--font-sans);
-  color: var(--text-3); box-shadow: inset 0 0 0 1.5px var(--border);
-}
-.b8-gone-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.b8-gone-line .link8 { font-size: 12.5px; flex: none; }
-.b8-gone-line .link8 svg { width: 13px; height: 13px; }
-.b8-gone-line .link8:disabled { opacity: 0.5; cursor: default; }
+/* ---------- Delete bot confirmation (R6-S14) ---------- */
+.btn8 .spin { animation: b8-spin 0.9s linear infinite; }
+@keyframes b8-spin { to { transform: rotate(360deg); } }
+.b8-del-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.b8-del-dialog p { margin: 0; }
+.b8-del-message { color: var(--text-2); font-size: var(--type-small); }
 .b8-del-ic { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; color: var(--text-3); }
-.b8-gone-line .b8-sub { display: block; min-width: 0; text-overflow: ellipsis; }
+.btn.b8-del-confirm { background: var(--danger); color: var(--on-danger, #fff); }
 
 /* Gear › How it runs (M5.8–9): agent switch with its next-turn note, runtime selects. */
 .gear8-agent-btn { cursor: pointer; border: 0; }
