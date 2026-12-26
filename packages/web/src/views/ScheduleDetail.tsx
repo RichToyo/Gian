@@ -1,340 +1,37 @@
 /**
- * Schedule detail (Issue #51 / ADR-0053): opened in panel 2 of the Timer
- * page (the shared `.p2` shell, same as the Agents/Custom details — the
- * schedule list stays mounted beside it; narrow windows swap the list for
- * the panel and show a Back button). Two tabs:
- *
- * - Definition: edit name / prompt / trigger (once · interval · cron) /
- *   timezone / misfire policy. The conversation binding (control Session,
- *   Agent, Workspace) is immutable and rendered read-only. Saves dispatch
- *   `schedule.update` with the row's expected_revision; a 409 revision
- *   conflict reloads the canonical state and shows a localized notice.
- * - Runs: the durable, cursor-paginated run log. A bound_session Run opens
- *   its control conversation focused on the Turn; a fork Run opens the
- *   hidden Fork transcript inline inside the same panel (never the session
- *   rail) and Back returns here.
+ * The form of an automation (Issue #51 / ADR-0053): name, prompt, how often
+ * (once, interval or custom, never a raw cron), time zone and what happens to
+ * a missed run. The conversation it is bound to is shown and can't be changed.
+ * A save dispatches `schedule.update` with the row's expected_revision; on a
+ * 409 the canonical state is loaded again and a notice says so. The sheets of
+ * automations8/AutomationsV8.tsx show it, whole (Edit) or its frequency (New).
  */
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, Pause, Play, X } from 'lucide-react';
-import type { Executor, Session } from '@gian/shared';
+import { useEffect, useRef, useState } from 'react';
 import type {
   Schedule,
   ScheduleMisfirePolicy,
-  ScheduleRun,
   ScheduleTrigger,
+  Session,
 } from '@gian/shared';
 import { MIN_INTERVAL_MS } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { confirm } from '../feedback.js';
-import { useScheduleDetail } from '../controllers/use-schedules.js';
-import {
-  SCHEDULE_REVISION_CONFLICT_MESSAGE,
-  scheduleEntityKey,
-} from '../operations/schedule.js';
-import {
-  useOperationDispatch,
-  useOperationRun,
-  usePendingOperations,
-} from '../operations/use-operations.js';
+import { SCHEDULE_REVISION_CONFLICT_MESSAGE } from '../operations/schedule.js';
+import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
 import {
   buildCronFromSpec,
   DEFAULT_CUSTOM_FREQUENCY,
-  formatScheduleDateTime,
   instantToLocalInput,
   intervalPartsToMs,
   intervalToParts,
   localInputToInstant,
   misfirePolicyLabelKey,
   parseCronToSpec,
-  runDurationLabel,
-  runErrorLabelKey,
-  runStatusLabelKey,
-  scheduleStatusLabelKey,
   validateScheduleDraft,
   type CustomFrequencySpec,
   type IntervalUnit,
 } from '../presentation/schedule.js';
-import { ScheduleForkTranscript } from './ScheduleForkTranscript.js';
 import { TimeZoneSelect } from '../automations8/TimeZoneSelect.js';
-
-type DetailTab = 'definition' | 'runs';
-
-export function ScheduleDetail({
-  scheduleId,
-  sessions,
-  showBack = false,
-  onBack,
-  onOpenScheduledTurn,
-  onOpenConversation,
-}: {
-  scheduleId: string;
-  sessions: Session[];
-  /** Narrow layout: the panel replaced the list, so the head shows a Back
-   *  chevron (in addition to the always-present Close). */
-  showBack?: boolean;
-  onBack: () => void;
-  onOpenScheduledTurn: (sessionId: string, runId: string) => void;
-  /** Definition "Runs in" row: open the control conversation (no Turn
-   *  focus). The binding itself stays immutable (ADR-0053). */
-  onOpenConversation: (sessionId: string) => void;
-}) {
-  const t = useT();
-  const detail = useScheduleDetail(scheduleId);
-  const [tab, setTab] = useState<DetailTab>('definition');
-  // Hidden Fork transcript overlay state (Run log → inline read-only view).
-  const [forkView, setForkView] = useState<{
-    sessionId: string;
-    runId: string;
-    executor: Executor;
-  } | null>(null);
-
-  useEffect(() => {
-    setTab('definition');
-    setForkView(null);
-  }, [scheduleId]);
-
-  const schedule = detail.schedule;
-  const controlSession = schedule
-    ? sessions.find(session => session.id === schedule.control_session_id) ?? null
-    : null;
-
-  if (forkView && schedule) {
-    return (
-      <ScheduleForkTranscript
-        sessionId={forkView.sessionId}
-        runId={forkView.runId}
-        scheduleId={schedule.id}
-        scheduleName={schedule.name}
-        executor={forkView.executor}
-        onBack={() => setForkView(null)}
-      />
-    );
-  }
-
-  return (
-    <>
-      <div className="p2-head schedule-detail-head">
-        {showBack && (
-          <button
-            type="button"
-            className="btn icon ghost"
-            data-testid="schedule-back"
-            aria-label={t('timer.back')}
-            onClick={onBack}
-          >
-            <ChevronLeft aria-hidden />
-          </button>
-        )}
-        {schedule && (
-          <>
-            <span className="p2-title schedule-detail-name">{schedule.name}</span>
-            <span className={`timer-status is-${schedule.status}`}>
-              {t(scheduleStatusLabelKey(schedule.status))}
-            </span>
-            <span className="spacer" />
-            <ScheduleDetailActions
-              schedule={schedule}
-              onChanged={() => {
-                void detail.refresh();
-                void detail.runs.refresh();
-              }}
-            />
-          </>
-        )}
-        {!schedule && <span className="spacer" />}
-        <button
-          type="button"
-          className="btn icon ghost"
-          data-testid="schedule-close"
-          aria-label={t('common.close')}
-          onClick={onBack}
-        >
-          <X aria-hidden />
-        </button>
-      </div>
-      {schedule && (
-        <div className="schedule-tabs" role="tablist" aria-label={t('timer.detail.tabs')}>
-          {(['definition', 'runs'] as const).map(key => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={tab === key}
-              className={`schedule-tab${tab === key ? ' active' : ''}`}
-              data-testid={`schedule-tab-${key}`}
-              onClick={() => setTab(key)}
-            >
-              {t(`timer.tab.${key}`)}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="p2-body">
-        {detail.error && !schedule && (
-          <div className="spaces-error" role="alert" data-testid="schedule-error">
-            <span>{detail.error}</span>
-            <button type="button" className="btn xs" onClick={() => void detail.refresh()}>
-              {t('timer.retry')}
-            </button>
-          </div>
-        )}
-        {detail.loading && !schedule && (
-          <div className="timer-state" data-testid="schedule-loading">
-            <span className="spinner" />
-            <span>{t('timer.loading')}</span>
-          </div>
-        )}
-        {schedule && (
-          tab === 'definition' ? (
-            <DefinitionForm
-              schedule={schedule}
-              controlSession={controlSession}
-              onOpenConversation={onOpenConversation}
-              onSaved={() => void detail.refresh()}
-            />
-          ) : (
-            <RunsList
-              runs={detail.runs}
-              onOpenRun={run => {
-                if (run.execution_mode === 'fork' && run.target_session_id) {
-                  const resolvedPluginId = run.resolved_config?.proxy;
-                  setForkView({
-                    sessionId: run.target_session_id,
-                    runId: run.id,
-                    executor: typeof resolvedPluginId === 'string' && resolvedPluginId.length > 0
-                      ? resolvedPluginId
-                      : controlSession?.proxy_plugin_id ?? controlSession?.executor ?? 'claude',
-                  });
-                } else if (run.execution_mode === 'bound_session' && run.target_session_id) {
-                  onOpenScheduledTurn(run.target_session_id, run.id);
-                }
-              }}
-            />
-          )
-        )}
-      </div>
-    </>
-  );
-}
-
-/** Header actions mirror the list row: pause/resume · run now · archive
- *  (confirmed). All are pending schedule.* operations keyed to the entity;
- *  a confirmed run refreshes the canonical definition (the Host's
- *  `schedule:changed` broadcast does the same for every other client). */
-export function ScheduleDetailActions({
-  schedule,
-  onChanged,
-  page = false,
-  only,
-}: {
-  schedule: Schedule;
-  onChanged: () => void;
-  /** The automation page (mockup): Run now, then Pause / Resume, as outlined
-   *  buttons with icons; Archive is in its Options instead. */
-  page?: boolean;
-  /** Just this action (the page's Archive). */
-  only?: 'archive';
-}) {
-  const t = useT();
-  const dispatch = useOperationDispatch();
-  const pending = usePendingOperations(scheduleEntityKey(schedule.id));
-  const busy = pending.length > 0;
-  const archived = schedule.status === 'archived';
-  const completed = schedule.status === 'completed';
-  const [runId, setRunId] = useState<string | undefined>(undefined);
-  const run = useOperationRun(runId);
-
-  useEffect(() => {
-    if (run?.phase === 'confirmed' || run?.phase === 'failed' || run?.phase === 'timed-out') {
-      setRunId(undefined);
-      onChanged();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run?.phase]);
-
-  const paused = schedule.status === 'paused';
-  if (page) {
-    return (
-      <span className="schedule-detail-actions">
-        {!archived && (
-          <button type="button" className="btn sm outline" data-testid="schedule-action-run" disabled={busy}
-                  onClick={() => setRunId(dispatch('schedule.runNow', { scheduleId: schedule.id }).id)}>
-            <Play size={14} aria-hidden />{t('timer.action.runNow')}
-          </button>
-        )}
-        {!archived && !completed && (
-          <button type="button" className="btn sm outline" data-testid="schedule-action-toggle" disabled={busy}
-                  onClick={() => setRunId(dispatch(paused ? 'schedule.resume' : 'schedule.pause', {
-                    scheduleId: schedule.id,
-                    expectedRevision: schedule.revision,
-                  }).id)}>
-            {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
-            {paused ? t('timer.action.resume') : t('timer.action.pause')}
-          </button>
-        )}
-      </span>
-    );
-  }
-  return (
-    <span className="schedule-detail-actions">
-      {!archived && !completed && !only && (
-        <button
-          type="button"
-          className="btn sm ghost"
-          data-testid="schedule-action-toggle"
-          disabled={busy}
-          onClick={() => {
-            const dispatched = dispatch(schedule.status === 'paused' ? 'schedule.resume' : 'schedule.pause', {
-              scheduleId: schedule.id,
-              expectedRevision: schedule.revision,
-            });
-            setRunId(dispatched.id);
-          }}
-        >
-          {schedule.status === 'paused' ? t('timer.action.resume') : t('timer.action.pause')}
-        </button>
-      )}
-      {!archived && !only && (
-        <button
-          type="button"
-          className="btn sm ghost"
-          data-testid="schedule-action-run"
-          disabled={busy}
-          onClick={() => setRunId(dispatch('schedule.runNow', { scheduleId: schedule.id }).id)}
-        >
-          {t('timer.action.runNow')}
-        </button>
-      )}
-      {!archived && (
-        <button
-          type="button"
-          className="btn sm danger-ghost"
-          data-testid="schedule-action-archive"
-          disabled={busy}
-          onClick={() => {
-            void confirm({
-              title: t('timer.archive.title'),
-              message: t('timer.archive.message').replace('{name}', schedule.name),
-              confirmLabel: t('timer.archive.confirm'),
-              danger: true,
-            }).then(accepted => {
-              if (accepted) {
-                setRunId(dispatch('schedule.archive', {
-                  scheduleId: schedule.id,
-                  expectedRevision: schedule.revision,
-                }).id);
-              }
-            });
-          }}
-        >
-          {t('timer.action.archive')}
-        </button>
-      )}
-    </span>
-  );
-}
-
-// ── Definition tab ─────────────────────────────────────────────────────────
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 export interface Draft {
   name: string;
@@ -420,9 +117,6 @@ export function emptyScheduleDraft(): Draft {
   };
 }
 
-/** Timezone is not a draft field (2026-09-15 owner): saves always pin the
- *  viewer's system timezone, unless the form shows the 0.8 Time zone
- *  field (C5, `withTimeZone`). */
 function systemTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
@@ -432,14 +126,11 @@ export function DefinitionForm({
   controlSession,
   onOpenConversation,
   onSaved,
-  withTimeZone = false,
 }: {
   schedule: Schedule;
   controlSession: Session | null;
   onOpenConversation: (sessionId: string) => void;
   onSaved: () => void;
-  /** 0.8 (C5): show a Time zone field; saves use the picked zone. */
-  withTimeZone?: boolean;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -454,11 +145,17 @@ export function DefinitionForm({
   const saving = saveRun?.phase === 'pending';
 
   // Re-seed the draft when a different schedule opens, or when canonical
-  // state changes underneath an untouched form. Never clobber local edits.
+  // state changes underneath an untouched form. Never clobber local edits,
+  // nor the first ones: what the form started with isn't seeded again.
+  const version = `${schedule.id}:${schedule.revision}`;
+  const seeded = useRef(version);
   useEffect(() => {
-    if (!dirty) setDraft(draftFromSchedule(schedule));
+    if (dirty || seeded.current === version) return;
+    seeded.current = version;
+    setDraft(draftFromSchedule(schedule));
+    setZone(schedule.timezone || systemTimezone());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schedule.id, schedule.revision, dirty]);
+  }, [version, dirty]);
 
   useEffect(() => {
     if (!saveRun) return;
@@ -513,7 +210,7 @@ export function DefinitionForm({
       name: draft.name.trim(),
       prompt: draft.prompt,
       trigger,
-      timezone: withTimeZone ? zone : systemTimezone(),
+      timezone: zone,
       misfirePolicy: draft.misfirePolicy,
     });
     setSaveRunId(run.id);
@@ -526,6 +223,7 @@ export function DefinitionForm({
 
   return (
     <div className="schedule-form" data-testid="schedule-definition">
+      {dirty && <HoldTab />}
       {conflict && (
         <div className="schedule-conflict" role="alert" data-testid="schedule-conflict">
           {t('schedule.form.conflict')}
@@ -574,13 +272,11 @@ export function DefinitionForm({
         />
       </label>
       <FrequencyEditor draft={draft} readOnly={readOnly} onChange={patch} />
-      {withTimeZone && (
-        <label className="schedule-field">
-          <span className="schedule-label">{t('auto8.timeZone')}</span>
-          <TimeZoneSelect value={zone} disabled={readOnly} testId="schedule-field-timezone"
-                          onChange={next => { setZone(next); setDirty(true); }} />
-        </label>
-      )}
+      <label className="schedule-field">
+        <span className="schedule-label">{t('auto8.timeZone')}</span>
+        <TimeZoneSelect value={zone} disabled={readOnly} testId="schedule-field-timezone"
+                        onChange={next => { setZone(next); setDirty(true); }} />
+      </label>
       <label className="schedule-field">
         <span className="schedule-label">{t('schedule.form.misfire')}</span>
         <select
@@ -869,121 +565,5 @@ export function FrequencyEditor({
         </span>
       )}
     </div>
-  );
-}
-
-// ── Runs tab ───────────────────────────────────────────────────────────────
-
-function RunsList({
-  runs,
-  onOpenRun,
-}: {
-  runs: ReturnType<typeof useScheduleDetail>['runs'];
-  onOpenRun: (run: ScheduleRun) => void;
-}) {
-  const t = useT();
-  const rows = useMemo(() => runs.runs, [runs.runs]);
-
-  if (runs.loading && rows.length === 0) {
-    return (
-      <div className="timer-state" data-testid="schedule-runs-loading">
-        <span className="spinner" />
-        <span>{t('timer.loading')}</span>
-      </div>
-    );
-  }
-  if (runs.error && rows.length === 0) {
-    return (
-      <div className="spaces-error" role="alert" data-testid="schedule-runs-error">
-        <span>{runs.error}</span>
-        <button type="button" className="btn xs" onClick={() => void runs.refresh()}>
-          {t('timer.retry')}
-        </button>
-      </div>
-    );
-  }
-  if (rows.length === 0) {
-    return <div className="timer-state" data-testid="schedule-runs-empty">{t('timer.runs.empty')}</div>;
-  }
-
-  return (
-    <div className="timer-table-wrap" data-testid="schedule-runs">
-      <table className="timer-table schedule-runs-table">
-        <thead>
-          <tr>
-            <th scope="col">{t('timer.runs.col.scheduledFor')}</th>
-            <th scope="col">{t('timer.runs.col.status')}</th>
-            <th scope="col">{t('timer.runs.col.started')}</th>
-            <th scope="col">{t('timer.runs.col.finished')}</th>
-            <th scope="col">{t('timer.runs.col.duration')}</th>
-            <th scope="col">{t('timer.runs.col.mode')}</th>
-            <th scope="col">{t('timer.runs.col.result')}</th>
-            <th scope="col" aria-label={t('timer.col.actions')} />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(run => (
-            <RunRow key={run.id} run={run} onOpenRun={onOpenRun} />
-          ))}
-        </tbody>
-      </table>
-      {runs.nextCursor && (
-        <div className="timer-more">
-          <button
-            type="button"
-            className="btn sm ghost"
-            data-testid="schedule-runs-load-more"
-            disabled={runs.loadingMore}
-            onClick={() => void runs.loadMore()}
-          >
-            {runs.loadingMore ? t('timer.loading') : t('timer.loadMore')}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function RunRow({
-  run,
-  onOpenRun,
-}: {
-  run: ScheduleRun;
-  onOpenRun: (run: ScheduleRun) => void;
-}) {
-  const t = useT();
-  const duration = runDurationLabel(run);
-  const canOpen = (run.execution_mode === 'bound_session' || run.execution_mode === 'fork')
-    && run.target_session_id !== null;
-  return (
-    <tr className="timer-row schedule-run-row" data-testid={`schedule-run-${run.id}`}>
-      <td>{formatScheduleDateTime(run.scheduled_for)}</td>
-      <td>
-        <span className={`timer-status run-${run.status}`}>{t(runStatusLabelKey(run.status))}</span>
-      </td>
-      <td>{run.started_at ? formatScheduleDateTime(run.started_at) : '—'}</td>
-      <td>{run.finished_at ? formatScheduleDateTime(run.finished_at) : '—'}</td>
-      <td>{duration ?? '—'}</td>
-      <td>{run.execution_mode ? t(`schedule.mode.${run.execution_mode}`) : '—'}</td>
-      <td className="schedule-run-result">
-        {run.error_code
-          ? `${t(runErrorLabelKey(run.error_code))}${run.error_message ? `: ${run.error_message}` : ''}`
-          : (run.summary ?? '—')}
-      </td>
-      <td>
-        {canOpen && (
-          <button
-            type="button"
-            className="btn xs ghost"
-            data-testid={`schedule-run-open-${run.id}`}
-            onClick={() => onOpenRun(run)}
-          >
-            {run.execution_mode === 'fork'
-              ? t('timer.runs.openTranscript')
-              : t('timer.runs.openTurn')}
-          </button>
-        )}
-      </td>
-    </tr>
   );
 }

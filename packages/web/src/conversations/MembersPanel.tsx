@@ -9,22 +9,25 @@
  *   card, focus goes back to the opener (panel-keys.ts).
  * - `MembersPanel`: a quick find box over everyone, the members with their
  *   role (Owner, Bot, Person) and, for a member from another Gian or a bridge
- *   such as Slack, its label and avatar; Remove on a member and Add on a
- *   candidate when the conversation can change (the group track's
- *   `runSetGroupMembership`, through the membership slot). ↑ / ↓ move
- *   between rows; Enter adds a candidate, Delete removes a member.
+ *   such as Slack, its label and avatar; Remove on a member. "Add member",
+ *   under the find box, shows a picker in the list's place (MemberPicker.tsx).
+ *   Whom nobody here is called can be added from the find box as well. A
+ *   channel that can't change says why instead. ↑ / ↓ move between rows, Delete
+ *   removes a member, Esc goes one step back.
  *
  * Presentational only: the slot (GroupSlotsProvider) or ConversationView
  * gives the rows and runs the writes. Quiet by design: soft rounded rows,
  * no dividers, skin tokens only (im-panels.css).
  */
-import { useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Plus, Search, UserMinus, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowLeft, Search, UserMinus, UserPlus, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
 import { PanelSideDrawer } from '../components/PanelSideDrawer.js';
 import type { IdentityLook } from '../identity/looks.js';
+import { Button, IconButton } from '../ui/Button.js';
+import { CandidateMain, PickerRows, type AddMembers } from './MemberPicker.js';
 import { moveInList, usePanelKeys } from './panel-keys.js';
 import './im-panels.css';
 
@@ -45,16 +48,6 @@ export interface PanelMember {
   remote: MemberOrigin | null;
   /** Shows Remove (the owner never has it). */
   removable?: boolean;
-}
-
-/** Someone the conversation may take. */
-export interface PanelCandidate {
-  key: string;
-  name: string;
-  color?: string | null;
-  look?: IdentityLook | null;
-  avatarUrl?: string | null;
-  remote: MemberOrigin | null;
 }
 
 export interface PanelDevice { id: string; name: string; visible: boolean | null }
@@ -120,130 +113,231 @@ function PanelKeys({ onClose, returnTo, children }: { onClose: () => void; retur
 const matches = (query: string, ...values: Array<string | null | undefined>) =>
   !query || values.some(value => value?.toLocaleLowerCase().includes(query));
 
-export function MembersPanel({ members, candidates = [], devices = [], busy = false, error = null, onAdd, onRemove, onVisibility, readOnlyNote = null }: {
+/** "Ann, Bo and Cy". */
+const together = (t: (key: string) => string, names: readonly string[]) =>
+  (names.length < 2 ? names.join('') : fill(t('im.members.and'), { names: names.slice(0, -1).join(', '), last: names.at(-1)! }));
+
+export function MembersPanel({ members, adding = null, devices = [], busy = false, error = null, onRemove, onVisibility, readOnlyNote = null }: {
   members: readonly PanelMember[];
-  candidates?: readonly PanelCandidate[];
+  /** Null: nobody can be added here (`readOnlyNote` says why). */
+  adding?: AddMembers | null;
   devices?: readonly PanelDevice[];
   busy?: boolean;
   error?: string | null;
-  onAdd?: (key: string) => void;
-  onRemove?: (id: string) => void;
+  /** Answers whether the member is gone. */
+  onRemove?: (id: string) => Promise<boolean>;
   onVisibility?: (deviceId: string, visible: boolean) => void;
-  /** Shown under the list when nothing here can change. */
+  /** Why nothing here can change. */
   readOnlyNote?: string | null;
 }) {
   const t = useT();
   const [query, setQuery] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  /** What the last change did, and what it didn't. */
+  const [said, setSaid] = useState('');
+  const [failed, setFailed] = useState<readonly string[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   const headingId = useId();
+  const noteId = useId();
+  const candidates = adding?.candidates ?? [];
+  const open = picking && adding !== null;
+  // Out of the picker, the focus goes back to its button, or to the find box
+  // when the button is gone as well.
+  const was = useRef(open);
+  useLayoutEffect(() => {
+    if (was.current && !open) (addRef.current ?? searchRef.current)?.focus();
+    was.current = open;
+  }, [open]);
+  const tick = (key: string, on: boolean) => setTicked(current => {
+    const next = new Set(current);
+    if (on) next.add(key); else next.delete(key);
+    return next;
+  });
+  const made = adding?.made ?? null;
+  useEffect(() => { if (made) tick(made, true); }, [made]);
+
+  const show = (picker: boolean) => { setPicking(picker); setQuery(''); setTicked(new Set()); setFailed([]); };
+  const add = async (keys: readonly string[]) => {
+    const byKey = new Map(candidates.map(who => [who.key, who]));
+    setSaid('');
+    setFailed([]);
+    const result = await adding!.add(keys);
+    const names = (of: readonly string[]) => together(t, of.map(key => byKey.get(key)!.name));
+    if (result.added.length > 0) {
+      const slack = result.added.map(key => byKey.get(key)!.slack);
+      setSaid(fill(t(slack.includes('invited') ? 'im.members.addedSlack' : slack.some(Boolean) ? 'im.members.addedGian' : 'im.members.added'), { names: names(result.added) }));
+    }
+    const reasons = new Map<string, string[]>();
+    for (const { key, reason } of result.failed) reasons.set(reason, [...reasons.get(reason) ?? [], key]);
+    setFailed([...reasons].map(([reason, of]) => fill(t(of.length > 1 ? 'im.members.failed.many' : 'im.members.failed.one'), { names: names(of), reason })));
+    return result.failed.length === 0;
+  };
+  const chosen = candidates.filter(who => ticked.has(who.key)).map(who => who.key);
+  const submit = async () => { if (!busy && chosen.length > 0 && await add(chosen)) { setPicking(false); setQuery(''); } };
+  const remove = async (member: PanelMember) => {
+    if (busy) return;
+    setSaid('');
+    setFailed([]);
+    if (!await onRemove!(member.id)) return;
+    setSaid(fill(t('im.members.removed'), { name: member.name }));
+    // Its row had the focus.
+    if (!document.activeElement || document.activeElement === document.body) searchRef.current?.focus();
+  };
+
   const q = query.trim().toLocaleLowerCase();
   const roleOf = (member: PanelMember) => t(member.kind === 'owner' ? 'im.members.owner' : member.kind === 'bot' ? 'im.members.bot' : 'im.members.person');
   const shown = members.filter(member => matches(q, member.name, member.remote?.environmentName, roleOf(member)));
-  const adds = onAdd ? candidates.filter(candidate => matches(q, candidate.name, candidate.remote?.environmentName)) : [];
-  const noMatch = q !== '' && shown.length === 0 && adds.length === 0;
+  const found = candidates.filter(who => matches(q, who.name, who.remote?.environmentName));
+  const offers = q && shown.length === 0 ? found : [];
+  const nobodyLeft = open && candidates.length === 0;
+  const noMatch = q !== '' && (open ? found : [...shown, ...offers]).length === 0;
+  const searchLabel = t(open ? 'im.members.pickSearch' : 'im.members.search');
+  const errors = [error, ...failed].filter((text): text is string => !!text);
   return (
-    <div className="cv-mp" data-testid="members-popover" onKeyDown={event => { moveInList(event, listRef.current, searchRef.current); }}>
-      <label className="cv-panel-search">
-        <Search aria-hidden />
-        <input ref={searchRef} type="search" autoFocus value={query} aria-label={t('im.members.search')} placeholder={t('im.members.search')}
-               data-testid="members-search" onChange={event => setQuery(event.target.value)} />
-        {query && (
-          <button type="button" className="cv-panel-clear" aria-label={t('common.clear')} title={t('common.clear')}
-                  onClick={() => { setQuery(''); searchRef.current?.focus(); }}><X aria-hidden /></button>
-        )}
-      </label>
-      {error && <p className="cv-panel-error" role="alert" data-testid="members-error">{error}</p>}
-      <div className="cv-mp-scroll" ref={listRef}>
-        {shown.length > 0 && (
-          <section className="cv-mp-section" aria-labelledby={headingId}>
-            <h4 id={headingId} className="cv-panel-label">{q ? fill(t('im.members.inCountOf'), { n: shown.length, total: members.length }) : fill(t('im.members.inCount'), { n: members.length })}</h4>
-            <ul className="cv-mp-list">
-              {shown.map(member => {
-                const removable = Boolean(onRemove && member.removable && member.kind !== 'owner');
-                return (
-                  <li key={member.id} className="cv-mp-row" tabIndex={-1} data-nav-item data-testid={`member-${member.id}`}
-                      data-offline={member.remote && !member.remote.connected ? 'true' : undefined}
-                      onKeyDown={event => {
-                        if (removable && !busy && event.target === event.currentTarget && (event.key === 'Delete' || event.key === 'Backspace')) {
-                          event.preventDefault();
-                          onRemove!(member.id);
-                        }
-                      }}>
-                    <MemberFace member={member} size={28} />
-                    <span className="cv-mp-main">
-                      <span className="cv-mp-name">{member.name}</span>
-                      <span className="cv-mp-meta">
-                        <span className="cv-mp-badge" data-role={member.kind}>{roleOf(member)}</span>
-                        {member.remote && <OriginLabel origin={member.remote} />}
+    <div className="cv-mp" data-testid="members-popover"
+         onKeyDownCapture={event => {
+           if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+           event.preventDefault();
+           event.stopPropagation();
+           show(false);
+         }}
+         onKeyDown={event => { moveInList(event, listRef.current, searchRef.current); }}>
+      {open && (
+        <div className="cv-mp-top">
+          <IconButton size="sm" label={t('im.members.back')} icon={<ArrowLeft size={16} />} onClick={() => show(false)} />
+          <h4>{t('im.members.addTitle')}</h4>
+        </div>
+      )}
+      {!nobodyLeft && (
+        <label key={open ? 'pick' : 'find'} className="cv-panel-search">
+          <Search aria-hidden />
+          <input ref={searchRef} type="search" autoFocus value={query} aria-label={searchLabel} placeholder={searchLabel}
+                 aria-describedby={!adding && readOnlyNote ? noteId : undefined}
+                 data-testid={open ? 'members-pick-search' : 'members-search'} onChange={event => setQuery(event.target.value)}
+                 onKeyDown={event => {
+                   if (!open || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                   event.preventDefault();
+                   // Enter ticks who was looked for, and Enter again adds.
+                   if (q && found[0] && !found.some(who => ticked.has(who.key))) tick(found[0].key, true);
+                   else void submit();
+                 }} />
+          {query && (
+            <button type="button" className="cv-panel-clear" aria-label={t('common.clear')} title={t('common.clear')}
+                    onClick={() => { setQuery(''); searchRef.current?.focus(); }}><X aria-hidden /></button>
+          )}
+        </label>
+      )}
+      {!open && adding && (
+        <Button ref={addRef} className="cv-mp-add" icon={<UserPlus size={16} />} disabled={busy} data-testid="members-add"
+                onClick={() => { setSaid(''); show(true); }}>{t('im.members.add')}</Button>
+      )}
+      {!open && !adding && readOnlyNote && <p id={noteId} className="cv-panel-quiet cv-mp-note" data-testid="members-read-only">{readOnlyNote}</p>}
+      <p className="cv-mp-said" role="status" data-testid="members-status">{said}</p>
+      {errors.length > 0 && <div className="cv-panel-error" role="alert" data-testid="members-error">{errors.map(text => <p key={text}>{text}</p>)}</div>}
+      {open ? (
+        <div className="cv-mp-scroll" ref={listRef} data-testid="members-picker">
+          <PickerRows shown={found} ticked={ticked} busy={busy} onTick={tick} />
+          {noMatch && <p className="cv-panel-quiet">{fill(t('im.members.noMatch'), { q: query.trim() })}</p>}
+          {adding.loading ? <p className="cv-panel-quiet">{t('common.loading')}</p> : nobodyLeft && (
+            <div className="cv-mp-nobody">
+              <p className="cv-panel-quiet">{t('im.members.nobodyLeft')}</p>
+              {adding.newBot && <Button autoFocus onClick={adding.newBot}>{t('im.members.newBot')}</Button>}
+            </div>
+          )}
+          {adding.notes?.map(text => <p key={text} className="cv-panel-quiet">{text}</p>)}
+        </div>
+      ) : (
+        <div className="cv-mp-scroll" ref={listRef}>
+          {shown.length > 0 && (
+            <section className="cv-mp-section" aria-labelledby={headingId}>
+              <h4 id={headingId} className="cv-panel-label">{q ? fill(t('im.members.inCountOf'), { n: shown.length, total: members.length }) : fill(t('im.members.inCount'), { n: members.length })}</h4>
+              <ul className="cv-mp-list">
+                {shown.map(member => {
+                  const removable = Boolean(onRemove && member.removable && member.kind !== 'owner');
+                  return (
+                    <li key={member.id} className="cv-mp-row" tabIndex={-1} data-nav-item data-testid={`member-${member.id}`}
+                        data-offline={member.remote && !member.remote.connected ? 'true' : undefined}
+                        onKeyDown={event => {
+                          if (removable && event.target === event.currentTarget && (event.key === 'Delete' || event.key === 'Backspace')) {
+                            event.preventDefault();
+                            void remove(member);
+                          }
+                        }}>
+                      <MemberFace member={member} size={28} />
+                      <span className="cv-mp-main">
+                        <span className="cv-mp-name">{member.name}</span>
+                        <span className="cv-mp-meta">
+                          <span className="cv-mp-badge" data-role={member.kind}>{roleOf(member)}</span>
+                          {member.remote && <OriginLabel origin={member.remote} />}
+                        </span>
                       </span>
-                    </span>
-                    {removable && (
-                      <button type="button" className="cv-mp-act" data-tone="remove" disabled={busy}
-                              aria-label={fill(t('im.members.removeOne'), { name: member.name })} title={fill(t('im.members.removeOne'), { name: member.name })}
-                              data-testid={`member-remove-${member.id}`} onClick={() => onRemove!(member.id)}>
-                        <UserMinus aria-hidden />
-                      </button>
-                    )}
+                      {removable && (
+                        <button type="button" className="cv-mp-act" data-tone="remove" aria-disabled={busy || undefined}
+                                aria-label={fill(t('im.members.removeOne'), { name: member.name })} title={fill(t('im.members.removeOne'), { name: member.name })}
+                                data-testid={`member-remove-${member.id}`} onClick={() => void remove(member)}>
+                          <UserMinus aria-hidden />
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {!q && members.length <= 1 && <p className="cv-panel-quiet">{t('im.members.none')}</p>}
+          {offers.length > 0 && (
+            <ul className="cv-mp-list">
+              {offers.map(who => {
+                const words = fill(t('im.members.addOne'), { name: who.name });
+                return (
+                  <li key={who.key}>
+                    <button type="button" className="cv-mp-row cv-mp-offer" data-nav-item disabled={busy} aria-label={words}
+                            aria-describedby={`${headingId}-${who.key}`} data-testid={`member-add-${who.key}`}
+                            onClick={() => { void add([who.key]); searchRef.current?.focus(); }}>
+                      <CandidateMain who={who} title={words} id={`${headingId}-${who.key}`} />
+                      <UserPlus aria-hidden />
+                    </button>
                   </li>
                 );
               })}
             </ul>
-          </section>
-        )}
-        {!q && members.length <= 1 && <p className="cv-panel-quiet">{t('im.members.none')}</p>}
-        {adds.length > 0 && (
-          <section className="cv-mp-section">
-            <h4 className="cv-panel-label">{t('im.members.add')}</h4>
-            <ul className="cv-mp-list">
-              {adds.map(candidate => (
-                <li key={candidate.key} className="cv-mp-row" data-candidate tabIndex={-1} data-nav-item data-testid={`member-candidate-${candidate.key}`}
-                    onKeyDown={event => {
-                      if (!busy && event.target === event.currentTarget && event.key === 'Enter') { event.preventDefault(); onAdd!(candidate.key); }
-                    }}>
-                  <MemberFace member={{ ...candidate, id: candidate.key, kind: 'bot' }} size={28} />
-                  <span className="cv-mp-main">
-                    <span className="cv-mp-name">{candidate.name}</span>
-                    <span className="cv-mp-meta">
-                      <span className="cv-mp-badge" data-role="bot">{t('im.members.bot')}</span>
-                      {candidate.remote && <OriginLabel origin={candidate.remote} />}
-                    </span>
-                  </span>
-                  <button type="button" className="cv-mp-act" data-tone="add" disabled={busy} aria-label={fill(t('im.members.addOne'), { name: candidate.name })}
-                          data-testid={`member-add-${candidate.key}`} onClick={() => onAdd!(candidate.key)}>
-                    <Plus aria-hidden /><span>{t('groups.members.addOne')}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {noMatch && <p className="cv-panel-quiet" data-testid="members-no-match">{fill(t('im.members.noMatch'), { q: query.trim() })}</p>}
-        {devices.length > 0 && onVisibility && !q && (
-          <section className="cv-mp-section">
-            <h4 className="cv-panel-label">{t('im.members.devices')}</h4>
-            <p className="cv-panel-quiet">{t('im.members.devicesNote')}</p>
-            <ul className="cv-mp-list">
-              {devices.map(device => (
-                <li key={device.id} className="cv-mp-row cv-mp-device">
-                  <label className="cv-mp-check">
-                    <input type="checkbox" checked={device.visible === true} disabled={busy || device.visible === null}
-                           data-testid={`device-visible-${device.id}`} onChange={event => onVisibility(device.id, event.target.checked)} />
-                    <span className="cv-mp-name">{device.name}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {readOnlyNote && !q && <p className="cv-panel-quiet" data-testid="members-read-only">{readOnlyNote}</p>}
-      </div>
+          )}
+          {noMatch && <p className="cv-panel-quiet" data-testid="members-no-match">{fill(t('im.members.noMatch'), { q: query.trim() })}</p>}
+          {devices.length > 0 && onVisibility && !q && (
+            <section className="cv-mp-section">
+              <h4 className="cv-panel-label">{t('im.members.devices')}</h4>
+              <p className="cv-panel-quiet">{t('im.members.devicesNote')}</p>
+              <ul className="cv-mp-list">
+                {devices.map(device => (
+                  <li key={device.id} className="cv-mp-row cv-mp-device">
+                    <label className="cv-mp-check">
+                      <input type="checkbox" checked={device.visible === true} disabled={busy || device.visible === null}
+                             data-testid={`device-visible-${device.id}`} onChange={event => onVisibility(device.id, event.target.checked)} />
+                      <span className="cv-mp-name">{device.name}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+      {open && !nobodyLeft && (
+        <div className="cv-mp-foot">
+          <Button variant="primary" disabled={chosen.length === 0} aria-disabled={busy || undefined} aria-busy={busy || undefined} data-testid="members-pick-submit" onClick={() => void submit()}>
+            {chosen.length > 1 ? fill(t('im.members.submit.many'), { n: chosen.length }) : t('im.members.submit.one')}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
 
 /** "Studio" or "Slack", with a quiet dot; offline says so. */
-function OriginLabel({ origin }: { origin: MemberOrigin }) {
+export function OriginLabel({ origin }: { origin: MemberOrigin }) {
   const t = useT();
   return (
     <span className="cv-mp-origin" data-offline={origin.connected ? undefined : 'true'}

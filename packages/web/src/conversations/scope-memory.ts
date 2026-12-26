@@ -13,9 +13,12 @@
  */
 import type { RightPane } from './ConversationView.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLatestState } from '../utils/use-latest-state.js';
 import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
 import { imRequest } from '../api.js';
 import type { ImDraft } from './im-types.js';
+import { clearKeptSearches } from './history-client.js';
+import { isAtEnd, roomOf } from '../utils/stay-at-end.js';
 
 export interface ScopeDraft {
   text: string;
@@ -36,7 +39,7 @@ const drafts = new Map<string, ScopeDraft>();
 const draftSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftRevisions = new Map<string, number>();
 let scopeMemoryGeneration = 0;
-const scrolls = new Map<string, number>();
+const scrolls = new Map<string, { top: number; edge: number | null }>();
 /** What each conversation's right sidebar shows (a thread or Status), kept
  *  while the app runs: the conversation tab remounts when another tab comes
  *  forward, and comes back with its sidebar as the owner left it. */
@@ -148,12 +151,20 @@ export function listDrafts(): DraftEntry[] {
   }).sort((a, b) => b.editedAt - a.editedAt);
 }
 
-export function readScroll(scope: string): number | null {
-  return scrolls.get(scope) ?? null;
+/** Where a scope was left. One left at its end is back at the message that was last, however tall the view (`room`) is now. */
+export function readScroll(scope: string, room = Infinity): number | null {
+  const place = scrolls.get(scope);
+  if (!place) return null;
+  return place.edge === null ? place.top : Math.max(place.top, place.edge - room);
 }
 
-export function writeScroll(scope: string, top: number): void {
-  scrolls.set(scope, top);
+/** `edge`: how far down the content could be seen, for a scope left at its end. */
+export function writeScroll(scope: string, top: number, edge: number | null = null): void {
+  scrolls.set(scope, { top, edge });
+}
+
+export function keepScroll(scope: string, element: HTMLElement, dock?: HTMLElement | null): void {
+  writeScroll(scope, element.scrollTop, isAtEnd(element) ? element.scrollTop + roomOf(element, dock) : null);
 }
 
 /** Forget every draft, key and position (tests, sign-out). */
@@ -167,6 +178,7 @@ export function clearScopeMemory(): void {
   draftVersion += 1;
   for (const listener of [...draftListeners]) listener();
   scrolls.clear();
+  clearKeptSearches();
   panes.clear();
   paneVersion += 1;
   for (const listener of [...paneListeners]) listener();
@@ -184,6 +196,10 @@ export interface ScopeComposer {
   parts: ImParts;
   /** Whether the draft can go: words or chips, and no upload still running or failed. */
   ready: boolean;
+  /** The draft as it is now, also when React has not drawn the last letter or
+   *  chip yet. The fields above are the last render's: draw with them, send
+   *  and compare with this. */
+  latest(): { text: string; parts: ImParts };
   edit(next: { text?: string; also?: boolean }): void;
   /** Changes the chips. A new or removed chip is another send (the key goes);
    *  an upload finishing is the same one (`sameSend`). */
@@ -215,15 +231,18 @@ export function useScopeComposer(
   scope: string,
   deliver: (input: ScopeSend) => Promise<unknown>,
 ): ScopeComposer {
-  const [draft, setDraft] = useState<ScopeDraft>(() => readDraft(scope));
-  const [sending, setSending] = useState(false);
+  const [draft, setDraft, latestDraft] = useLatestState<ScopeDraft>(() => readDraft(scope));
+  const [sending, setSending, isSending] = useLatestState(false);
   const [failed, setFailed] = useState(false);
   const shown = useRef(scope);
   useEffect(() => {
     shown.current = scope;
     setDraft(readDraft(scope));
     setFailed(false);
-  }, [scope]);
+  }, [scope, setDraft]);
+
+  // Another scope was just rendered and its draft not taken over yet: that one, not the old scope's.
+  const latest = useCallback(() => (shown.current === scope ? latestDraft() : readDraft(scope)), [scope, latestDraft]);
 
   const edit = useCallback((next: { text?: string; also?: boolean }) => {
     const current = readDraft(scope);
@@ -232,7 +251,7 @@ export function useScopeComposer(
     writeDraft(scope, updated);
     setDraft(updated);
     setFailed(false);
-  }, [scope]);
+  }, [scope, setDraft]);
 
   const mention = useCallback((botId: string, name: string) => {
     const current = readDraft(scope);
@@ -244,7 +263,7 @@ export function useScopeComposer(
     writeDraft(scope, updated);
     setDraft(updated);
     setFailed(false);
-  }, [scope]);
+  }, [scope, setDraft]);
 
   const unmention = useCallback((botId: string) => {
     const current = readDraft(scope);
@@ -252,7 +271,7 @@ export function useScopeComposer(
     writeDraft(scope, updated);
     setDraft(updated);
     setFailed(false);
-  }, [scope]);
+  }, [scope, setDraft]);
 
   const editParts = useCallback((update: (parts: ImParts) => ImParts, options: { sameSend?: boolean } = {}) => {
     // Uploads finish later, maybe after the owner moved on: change the draft
@@ -262,10 +281,11 @@ export function useScopeComposer(
     writeDraft(scope, updated);
     if (shown.current === scope) setDraft(updated);
     if (!options.sameSend) setFailed(false);
-  }, [scope]);
+  }, [scope, setDraft]);
 
   const submit = useCallback(async () => {
-    if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || sending) return false;
+    const draft = latest();
+    if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || isSending()) return false;
     const sent = scope;
     const attempt = { ...draft, key: draft.key ?? nextClientKey() };
     writeDraft(sent, EMPTY);
@@ -290,9 +310,9 @@ export function useScopeComposer(
     } finally {
       setSending(false);
     }
-  }, [draft, sending, scope, deliver]);
+  }, [latest, isSending, scope, deliver, setDraft, setSending]);
 
   const ready = (draft.text.trim().length > 0 || hasParts(draft.parts)) && !uploadsPending(draft.parts);
-  return { text: draft.text, also: draft.also, parts: draft.parts, ready, sending, failed, edit, editParts,
+  return { text: draft.text, also: draft.also, parts: draft.parts, ready, sending, failed, latest, edit, editParts,
     mentions: draft.mentionedBotIds ?? [], mention, unmention, submit };
 }

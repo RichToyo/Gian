@@ -640,9 +640,11 @@ describe('BrowserPanel', () => {
     fireEvent.keyDown(document, { key: 'l', metaKey: true });
     expect(address).toHaveFocus();
     fireEvent.keyDown(document, { key: 'r', metaKey: true });
-    fireEvent.keyDown(document, { key: 't', metaKey: true });
-    fireEvent.keyDown(document, { key: '[', metaKey: true });
-    fireEvent.keyDown(document, { key: ']', metaKey: true });
+    fireEvent.keyDown(document.body, { key: 't', metaKey: true });
+    expect(browser.createTab).not.toHaveBeenCalled(); // The window's new tab.
+    fireEvent.keyDown(address, { key: 't', metaKey: true });
+    fireEvent.keyDown(address, { key: '[', metaKey: true });
+    fireEvent.keyDown(address, { key: ']', metaKey: true });
     await waitFor(() => expect(browser.reload).toHaveBeenCalledWith(TAB_ID));
     expect(browser.createTab).toHaveBeenCalledWith({
       sourceSessionId: 'session-shortcuts',
@@ -654,6 +656,24 @@ describe('BrowserPanel', () => {
     fireEvent.blur(address);
     act(() => addressRequestedListener?.(TAB_ID));
     expect(address).toHaveFocus();
+  });
+
+  it('walks the page back and forward only while the panel has focus (v0.8.4)', async () => {
+    renderPanel(true, 'session-shortcuts');
+    const address = await screen.findByDisplayValue('https://example.com/');
+
+    // Anywhere else these keys and buttons belong to the app's own history.
+    expect(fireEvent.keyDown(document.body, { key: '[', metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: ']', metaKey: true })).toBe(true);
+    expect(fireEvent.mouseUp(document.body, { button: 3 })).toBe(true);
+    expect(browser.goBack).not.toHaveBeenCalled();
+    expect(browser.goForward).not.toHaveBeenCalled();
+
+    expect(fireEvent.mouseUp(address, { button: 3 })).toBe(false);
+    expect(fireEvent.mouseUp(address, { button: 4 })).toBe(false);
+    expect(fireEvent.mouseUp(address, { button: 0 })).toBe(true);
+    expect(browser.goBack).toHaveBeenCalledTimes(1);
+    expect(browser.goForward).toHaveBeenCalledTimes(1);
   });
 
   it('offers main-owned recovery after a Browser renderer failure', async () => {

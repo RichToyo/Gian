@@ -9,6 +9,7 @@
 // profiles can jump to Bots & Sessions and back.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { frontTab, openTabs } from './front-tab.js';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -30,6 +31,7 @@ vi.mock('../src/conversations/host-conversations.js', async importOriginal => {
   };
 });
 
+const EMPTY_IM = 'Pick a channel or a direct message to read it here.';
 const workspace: Workspace = {
   id: 'workspace-cv', name: 'Conversations workspace', path: '/tmp/conversations-workspace', sort_order: 0, hidden: 0, pinned: 0,
   created_at: '2026-08-08T00:00:00.000Z', updated_at: '2026-08-08T00:00:00.000Z',
@@ -150,53 +152,157 @@ describe('App behind the conversations probe', () => {
     expect(host.calls.map(call => call.url)).toContain('/api/pa/channels/build/threads/question');
   });
 
-  it('shares one closable utility tab at index 0 across Threads, Later, and Drafts without Home', async () => {
+  it('shows what is clicked in a tab of its own; Back returns to the one before; Threads, Later and Drafts are pages like any other', async () => {
     const user = userEvent.setup();
     await boot(fixtureHost({ followed: true }));
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
-    expect(within(sidebar).queryByTestId('im-home-entry')).toBeNull();
-    expect(screen.queryByTestId('im-home')).toBeNull();
-    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
-
-    // Open a channel first; utility tab must not auto-open.
     await user.click(await within(sidebar).findByTestId('channel:build'));
     expect(await screen.findByTestId('conversation-build')).toBeInTheDocument();
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['conversation:build']);
+    for (const [entry, page] of [['threads-entry', 'threads'], ['im-later-entry', 'later'], ['im-drafts-entry', 'drafts']] as const) {
+      await user.click(within(sidebar).getByTestId(entry));
+      await waitFor(() => expect(frontTab()).toBe(`im:${page}`));
+    }
+    const tabs = ['conversation:build', 'im:threads', 'im:later', 'im:drafts'];
+    expect(openTabs()).toEqual(tabs);
+    for (const id of ['im:later', 'im:threads', 'conversation:build']) {
+      await user.keyboard('{Meta>}[BracketLeft]{/Meta}');
+      await waitFor(() => expect([openTabs(), frontTab()]).toEqual([tabs, id]));
+    }
+  });
 
-    // Clicking Threads inserts the shared utility tab at index 0 and activates it.
+  it('⌘-click, a middle click and "Open in new tab" open behind', async () => {
+    const user = userEvent.setup();
+    await boot(fixtureHost({ followed: true }));
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    await user.click(await within(sidebar).findByTestId('channel:build'));
+    await user.keyboard('{Meta>}');
     await user.click(within(sidebar).getByTestId('threads-entry'));
-    expect(await screen.findByTestId('threads-view')).toBeInTheDocument();
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
-    const utility = screen.getByTestId('tab-im:utility');
-    expect(utility).toHaveAttribute('aria-selected', 'true');
-    expect(utility).toHaveTextContent('Threads');
-    expect(utility).not.toHaveTextContent('2');
-    expect(within(utility).getByRole('img', { name: /2/ })).toBeInTheDocument();
-
-    // Switching to Later and Drafts reuses the same index-0 tab.
+    await user.keyboard('{/Meta}');
+    expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'im:threads'], 'conversation:build']);
+    const threads = screen.getByTestId('tab-im:threads');
+    expect(threads).toHaveTextContent('Threads');
+    expect(within(threads).getByRole('img', { name: /2/ })).toBeInTheDocument();
+    fireEvent(within(sidebar).getByTestId('im-later-entry'), new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    expect(openTabs()).toEqual(['conversation:build', 'im:threads', 'im:later']);
+    fireEvent.contextMenu(within(sidebar).getByTestId('im-drafts-entry'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Open in new tab' }));
+    expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'im:threads', 'im:later', 'im:drafts'], 'conversation:build']);
+    // The next plain click is one again.
     await user.click(within(sidebar).getByTestId('im-later-entry'));
-    expect(await screen.findByTestId('im-later')).toBeInTheDocument();
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
-    await user.click(within(sidebar).getByTestId('im-drafts-entry'));
-    expect(await screen.findByTestId('im-drafts')).toBeInTheDocument();
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    expect(frontTab()).toBe('im:later');
 
-    // Closable via the close button, and stays closed.
-    await user.click(within(screen.getByTestId('tab-im:utility')).getByRole('button'));
-    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['conversation:build']);
-
-    // Re-open via Later -> back at index 0; closable via middle-click.
-    await user.click(within(sidebar).getByTestId('im-later-entry'));
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
-    fireEvent(screen.getByTestId('tab-im:utility'), new MouseEvent('auxclick', { bubbles: true, button: 1 }));
-    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
-
-    // Re-open via Threads -> back at index 0; closable via Cmd+W.
-    await user.click(within(sidebar).getByTestId('threads-entry'));
-    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    // Closed with the button, a middle click and the keyboard.
+    await user.click(within(screen.getByTestId('tab-im:later')).getByRole('button', { hidden: true }));
+    fireEvent(screen.getByTestId('tab-im:drafts'), new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'im:threads'], 'conversation:build']);
     await user.keyboard('{Meta>}w{/Meta}');
-    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
+    expect(openTabs()).toEqual(['im:threads']);
+  });
+
+  const stored = (tabs: Array<{ ref: unknown; preview?: boolean }>, active: string) => localStorage.setItem('gian.ide.layout.v1', JSON.stringify({
+    workbench: { v: 1, focused: 'p1', split: 0.5, panes: [{ id: 'p1', active, tabs }] },
+  }));
+  const recents = (...places: unknown[]) => localStorage.setItem('gian.nav.recent.v1', JSON.stringify(places.map((place, at) => ({ target: { place }, name: 'x', context: '', at }))));
+  const channel = (channelId: string) => ({ kind: 'conversation', channelId, rootId: null });
+
+  it('first start after the update: every tab is still open, and a click opens one more after the one in front', async () => {
+    const user = userEvent.setup();
+    stored([
+      { ref: { kind: 'conversation', channelId: 'build' }, preview: false },
+      { ref: { kind: 'im', view: 'threads' }, preview: false },
+      { ref: { kind: 'conversation', channelId: 'gone' }, preview: false },
+      { ref: { kind: 'chat', sessionId: 'chat-1' }, preview: true },
+    ], 'conversation:build');
+    await boot(fixtureHost({ followed: true }));
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    await within(sidebar).findByTestId('channel:build');
+    // The channel left or deleted since is gone.
+    await waitFor(() => expect(openTabs()).toEqual(['conversation:build', 'im:threads']));
+    await user.click(within(sidebar).getByTestId('im-later-entry'));
+    expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'im:later', 'im:threads'], 'im:later']);
+    // What is open already comes to the front instead.
+    await user.click(within(sidebar).getByTestId('threads-entry'));
+    expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'im:later', 'im:threads'], 'im:threads']);
+    // The session is in Bots.
+    await user.click(screen.getByTestId('topbar-scope-bots'));
+    expect(openTabs()).toEqual(['chat:chat-1']);
+  });
+
+  it('starts with the conversation that was open last; closing the last tab leaves one sentence', async () => {
+    const user = userEvent.setup();
+    recents(channel('gone'), { kind: 'im', view: 'later' }, channel('build'), { kind: 'session', sessionId: 'chat-1' }, channel('inbox-dm'));
+    await boot(fixtureHost({ followed: true }));
+    expect(screen.queryByText(EMPTY_IM)).toBeNull();
+    // The one gone meanwhile and Later, which is no conversation, don't count.
+    expect(await screen.findByTestId('conversation-build')).toBeInTheDocument();
+    expect(openTabs()).toEqual(['conversation:build']);
+    const row = screen.getByTestId('window-tabs');
+    await user.keyboard('{Meta>}w{/Meta}');
+    expect(await screen.findByText(EMPTY_IM)).toBeInTheDocument();
+    await act(() => new Promise(done => { setTimeout(done, 50); }));
+    // The row stays where it was, and ⌘W has nothing left to close.
+    await user.keyboard('{Meta>}w{/Meta}');
+    expect([openTabs(), screen.getByTestId('window-tabs')]).toEqual([[], row]);
+    await user.click(screen.getByTestId('channel:build'));
+    expect(openTabs()).toEqual(['conversation:build']);
+  });
+
+  it('a view without a tab says in one sentence what goes there', async () => {
+    const user = userEvent.setup();
+    await boot(fixtureHost({ followed: true }));
+    expect(await screen.findByText(EMPTY_IM)).toBeInTheDocument();
+    for (const [view, sentence] of [['bots', 'Pick a bot or a session, or press ⌘T for a new session.'], ['files', 'Pick a file to open it here.']] as const) {
+      await user.click(screen.getByTestId(`topbar-scope-${view}`));
+      expect(screen.getByText(sentence)).toBeInTheDocument();
+      expect(screen.queryByText(EMPTY_IM)).toBeNull();
+    }
+  });
+
+  it('with one tab, the keys, the menu bar and the menu of the tab do what they do with several', async () => {
+    const user = userEvent.setup();
+    const listeners = new Set<(target: unknown) => void>();
+    (window as { gianDesktop?: unknown }).gianDesktop = { navigation: {
+      ready: () => Promise.resolve(null), acknowledge: () => Promise.resolve(true),
+      onTarget: (listener: (target: unknown) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    } };
+    const menuBar = (action: string) => act(() => { for (const listener of listeners) listener({ type: 'tab', action }); });
+    try {
+      await boot(fixtureHost({ followed: true }));
+      const sidebar = await screen.findByTestId('host-conversations-sidebar');
+      await user.click(await within(sidebar).findByTestId('channel:build'));
+      await screen.findByTestId('conversation-build');
+      fireEvent.contextMenu(screen.getByTestId('tab-conversation:build'));
+      expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(expect.arrayContaining(['New tab⌘T', 'Reopen closed tab⌘⇧T']));
+      expect(screen.queryByRole('menuitemcheckbox')).toBeNull(); // Every tab stays: there is nothing to keep.
+      await user.keyboard('{Escape}');
+      // ⌘T: what is picked in the search field opens in front, like any click.
+      const pick = async (name: string) => user.click(await within((await screen.findByRole('dialog')).querySelector<HTMLElement>('.pal-list')!).findByRole('button', { name }));
+      await user.keyboard('{Meta>}t{/Meta}');
+      expect(openTabs()).toEqual(['conversation:build']);
+      await pick('Inbox');
+      expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'conversation:inbox-dm'], 'conversation:inbox-dm']);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      menuBar('previous');
+      expect(frontTab()).toBe('conversation:build');
+      menuBar('next');
+      menuBar('close');
+      expect(openTabs()).toEqual(['conversation:build']);
+      menuBar('reopen');
+      expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'conversation:inbox-dm'], 'conversation:inbox-dm']);
+      menuBar('close');
+      // Without ⌘T the same pick does the same.
+      await user.click(screen.getByTestId('topbar-search'));
+      await user.type(await screen.findByPlaceholderText(/^Search sessions/), 'inb');
+      await pick('Inbox');
+      expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'conversation:inbox-dm'], 'conversation:inbox-dm']);
+      menuBar('new');
+      await pick('Build');
+      expect([openTabs(), frontTab()]).toEqual([['conversation:build', 'conversation:inbox-dm'], 'conversation:build']);
+      // In Bots it is a new session, there and then.
+      await user.click(screen.getByTestId('topbar-scope-bots'));
+      menuBar('new');
+      expect(openTabs()).toEqual(['new-chat:']);
+    } finally { delete (window as { gianDesktop?: unknown }).gianDesktop; }
   });
 
   it('opens a thread from a channel in the right sidebar beside the conversation (no thread tab)', async () => {
@@ -209,9 +315,7 @@ describe('App behind the conversations probe', () => {
     const pane = await within(conversation).findByTestId('thread-pane');
     expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in #Build');
     // One tab: the channel. No thread tab.
-    const tabs = screen.getAllByRole('tab').map(item => item.getAttribute('data-tab-id')).filter(Boolean);
-    expect(tabs).toContain('conversation:build');
-    expect(tabs.some(id => id!.startsWith('thread:'))).toBe(false);
+    expect(openTabs()).toEqual(['conversation:build']);
   });
 
   it('answers a legacy decision (no card target) through approval.resolve with the native option', async () => {

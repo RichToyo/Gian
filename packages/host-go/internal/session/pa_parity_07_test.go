@@ -161,15 +161,15 @@ func TestP01_HandleInteractionRequestedRoutesWorkerAndSuppressesOwnerInbox(t *te
 	}
 	mgr.SetInteractionRouter(router)
 
-	ok := mgr.handleInteractionRequested(ctx, workerSess, &proxy.Notification{TurnID: "t1"}, proxy.InteractionRequestedData{
+	ok, err := mgr.handleInteractionRequested(ctx, workerSess, &proxy.Notification{TurnID: "t1"}, proxy.InteractionRequestedData{
 		InteractionID: "inter-suppressed",
 		Title:         "Run shell",
 		Description:   "Run go test",
 		Presentation:  proxy.InteractionPresentation{Kind: "approval"},
 		Actions:       []proxy.InteractionAction{{ID: "allow_once", Label: "Allow"}},
 	}, nil)
-	if !ok {
-		t.Fatalf("expected handleInteractionRequested to insert interaction")
+	if err != nil || !ok {
+		t.Fatalf("expected handleInteractionRequested to insert interaction: %v", err)
 	}
 	select {
 	case gotEv := <-router.receivedCh:
@@ -190,22 +190,24 @@ func TestP01_HandleInteractionRequestedRoutesWorkerAndSuppressesOwnerInbox(t *te
 	default:
 	}
 
-	// Quiet workers stay out of owner inbox + attention even if supervisor routing disappears.
+	// A quiet session that no assistant put to work stays out of owner inbox + attention even if
+	// supervisor routing disappears. TestUnreachableAssistantLeavesTheRequestToTheOwner covers
+	// the assistants' Workers.
 	router.shouldRoute = false
-	ok2 := mgr.handleInteractionRequested(ctx, workerSess, &proxy.Notification{TurnID: "t1"}, proxy.InteractionRequestedData{
+	ok2, err := mgr.handleInteractionRequested(ctx, workerSess, &proxy.Notification{TurnID: "t1"}, proxy.InteractionRequestedData{
 		InteractionID: "inter-fallback",
 		Title:         "Run shell",
 		Description:   "Run deploy",
 		Presentation:  proxy.InteractionPresentation{Kind: "approval"},
 		Actions:       []proxy.InteractionAction{{ID: "allow_once", Label: "Allow"}},
 	}, nil)
-	if !ok2 {
-		t.Fatalf("expected fallback interaction to insert")
+	if err != nil || !ok2 {
+		t.Fatalf("expected fallback interaction to insert: %v", err)
 	}
 	var fbCnt int
 	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM inbox_items WHERE id = 'approval:inter-fallback' AND unread = 1`).Scan(&fbCnt)
 	if fbCnt != 0 {
-		t.Fatalf("expected quiet worker to stay out of owner inbox when supervisor is paused/deleted, got %d", fbCnt)
+		t.Fatalf("expected a quiet session without an assistant to stay out of owner inbox, got %d", fbCnt)
 	}
 	select {
 	case ev := <-attCh:

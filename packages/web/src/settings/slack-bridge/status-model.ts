@@ -12,6 +12,7 @@ import type {
   SlackConnectionState,
 } from '../../api.js';
 import { fmt, plural, type Translate } from './copy.js';
+import { undeliveredReasonKey } from './error-copy.js';
 
 export type ChipTone = 'neutral' | 'accent' | 'success' | 'danger';
 
@@ -232,6 +233,37 @@ export function relayedMappings(status: Pick<SlackBridgeStatus, 'localChannelMap
 /** A mapped channel's name (`name`, else the `gianConvId`; Q-SB15). */
 export function channelName(channel: { gianConvId: string; name?: string }): string {
   return channel.name?.trim() || channel.gianConvId;
+}
+
+export interface UndeliveredLine {
+  id: string;
+  title: string;
+  /** "09:41 · The Slack channel is archived." */
+  detail: string;
+  /** Null when the conversation is gone. */
+  open: string | null;
+}
+
+/** One line per conversation with messages that never reached Slack. */
+export function undeliveredLines(t: Translate, status: Pick<SlackBridgeStatus, 'undeliveredReplies'>, now?: Date): UndeliveredLine[] {
+  const replies = Array.isArray(status.undeliveredReplies) ? status.undeliveredReplies : [];
+  return replies.map(reply => {
+    const name = reply.name?.trim();
+    const title = reply.deleted ? t('slackBridge.lost.deleted')
+      : !name ? t('slackBridge.lost.unnamed')
+      : reply.kind === 'dm' ? fmt(t, 'slackBridge.lost.dm', { name })
+      : `#${name}`;
+    const at = formatSince(reply.at, now);
+    const when = reply.count > 1
+      ? at ? fmt(t, 'slackBridge.lost.countAt', { n: reply.count, time: at }) : fmt(t, 'slackBridge.lost.count', { n: reply.count })
+      : at;
+    return {
+      id: reply.gianConvId,
+      title,
+      detail: [when, t(undeliveredReasonKey(reply.reason))].filter(Boolean).join(' · '),
+      open: reply.deleted ? null : reply.gianConvId,
+    };
+  });
 }
 
 /** Applies one `slack_bridge:status` event to the last read (§8). */

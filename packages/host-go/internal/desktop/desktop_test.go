@@ -113,6 +113,24 @@ func TestUnavailableBrokersReturnTypedError(t *testing.T) {
 	}
 }
 
+func TestBrokerDoesNotReuseRetiredSocket(t *testing.T) {
+	path := startMockUDS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("[]"))
+	}))
+	client := desktop.NewGitHubBrokerClient(path)
+	req := desktop.GitHubReleaseRequest{Operation: "list", Repository: "test/repo"}
+	if _, err := client.Fetch(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	// Retiring the listener path does not close existing HTTP connections.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Fetch(t.Context(), req); err == nil {
+		t.Fatal("sent a second request to the retired broker")
+	}
+}
+
 func TestGitHubBrokerTimeoutsControlCharsAndJSONValidation(t *testing.T) {
 	// Verify normative timeouts per P1-17: 2s metadata, 4s latest-catalog AND catalog-asset, 30s release-asset.
 	if desktop.TimeoutForOperation("list") != 2*time.Second ||

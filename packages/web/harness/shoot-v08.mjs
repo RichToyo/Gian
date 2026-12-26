@@ -17,9 +17,13 @@ const out = opt('out') ?? join(here, 'shots-v08');
 const step = opt('step') ?? 'settings';
 const only = args.filter((arg, index) => !arg.startsWith('--') && !args[index - 1]?.startsWith('--'));
 
+/** An item of the rail, with the sidebar open (a second click would hide it). */
+const rail = id => async page => {
+  const item = `[data-testid="topbar-scope-${id}"]`;
+  if (await page.getAttribute(item, 'aria-expanded') !== 'true') await page.click(item);
+};
 const openSettings = async page => {
-  await page.click('[data-testid="topbar-avatar"]');
-  await page.click('[data-testid="avatar-settings"]');
+  await rail('settings')(page);
   await page.waitForSelector('[data-testid="settings8-nav"]');
 };
 const nav = (key) => async page => {
@@ -28,7 +32,7 @@ const nav = (key) => async page => {
 };
 
 const bots = async page => {
-  await page.click('[data-testid="topbar-scope-bots"]');
+  await rail('bots')(page);
   await page.waitForSelector('[data-testid="bots8-sidebar"]');
 };
 const botPage = async page => {
@@ -38,7 +42,7 @@ const botPage = async page => {
 };
 const cartSession = async page => {
   const row = page.locator('[data-testid="bots8-session:cart"]');
-  if (!(await row.isVisible())) await page.click('[data-testid="topbar-scope-bots"]');
+  if (!(await row.isVisible())) await rail('bots')(page);
   const repo = page.locator('[data-testid="bots8-repo:acme"] > button.b8-repo-row');
   if (await repo.getAttribute('aria-expanded') !== 'true') await repo.click();
   await row.click();
@@ -88,10 +92,10 @@ const STEPS = {
     { name: 'settings-automations-new', mock: '5-automations--new', query: '&automations=1&caps=mock', run: async page => { await nav('automations')(page); await page.click('[data-testid="auto8-new-button"]'); await page.click('[data-testid="auto8-new-target-session"]'); } },
     { name: 'settings-automations-edit', mock: '5-automations--edit', query: '&automations=1', run: async page => { await nav('automations')(page); await page.waitForSelector('[data-testid="auto8-when"]'); await page.click('[data-testid="auto8-title-menu"]'); await page.getByRole('menuitem', { name: 'Edit…' }).click(); } },
     { name: 'settings-connectors', mock: '6-connectors', query: '&automations=1', run: nav('connectors') },
-    { name: 'settings-connectors-unreachable', mock: '6-connectors--unreachable', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-row-linear"]'); } },
+    { name: 'settings-connectors-unreachable', mock: '6-connectors--unreachable', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-row-tracker"]'); } },
     { name: 'settings-connectors-builtin', mock: '6-connectors--builtin', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-row-gian-builtin"]'); } },
     { name: 'settings-connectors-menu', mock: '6-connectors--menu', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-title-menu"]'); } },
-    { name: 'settings-connectors-add', mock: '6-connectors--add', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-add-button"]'); await page.click('[data-testid="conn8-add-kind-both"]'); } },
+    { name: 'settings-connectors-add', mock: '6-connectors--add', query: '&automations=1&caps=mock', run: async page => { await nav('connectors')(page); await page.click('[data-testid="conn8-add-button"]'); await page.click('[data-testid="conn8-add-kind-mcp"]'); } },
     { name: 'bot-tab-automations', mock: '4-bots-sessions-workbench--automations', query: '&automations=1', run: async page => { await botPage(page); await page.click('[data-testid="bot-tab-automations-button"]'); } },
     { name: 'bot-tab-connectors', mock: '4-bots-sessions-workbench--connectors', query: '&automations=1', run: async page => { await botPage(page); await page.click('[data-testid="bot-tab-connectors-button"]'); } },
     { name: 'bot-gear-mcp', mock: '4-bots-sessions-workbench--gear (Connectors & MCP summary)', query: '&automations=1', run: async page => { await botPage(page); await page.click('[data-testid="botpane-gear"]'); await page.locator('[data-testid="gear-connectors"]').scrollIntoViewIfNeeded(); } },

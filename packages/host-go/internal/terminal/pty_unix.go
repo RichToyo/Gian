@@ -41,6 +41,7 @@ import "C"
 import (
 	"fmt"
 	"os"
+	"syscall"
 )
 
 func openPTY(cols, rows int) (master *os.File, slave *os.File, err error) {
@@ -54,7 +55,26 @@ func openPTY(cols, rows int) (master *os.File, slave *os.File, err error) {
 	if rc, errno := C.gian_openpty(&mfd, &sfd, C.ushort(cols), C.ushort(rows)); rc != 0 {
 		return nil, nil, fmt.Errorf("openpty failed: %w", errno)
 	}
+	// Let the Go poller interrupt reads and writes on Close even if another
+	// process still holds the slave. The shell needs a blocking slave.
+	if err := syscall.SetNonblock(int(mfd), true); err != nil {
+		C.close(mfd)
+		C.close(sfd)
+		return nil, nil, fmt.Errorf("set PTY master nonblocking: %w", err)
+	}
 	return os.NewFile(uintptr(mfd), "pty-master"), os.NewFile(uintptr(sfd), "pty-slave"), nil
+}
+
+func foregroundGroup(master *os.File) int {
+	raw, err := master.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var group int
+	_ = raw.Control(func(fd uintptr) {
+		group = int(C.tcgetpgrp(C.int(fd)))
+	})
+	return group
 }
 
 func resizePTY(master *os.File, cols, rows int) error {
@@ -67,8 +87,18 @@ func resizePTY(master *os.File, cols, rows int) error {
 	if rows <= 0 {
 		rows = 24
 	}
-	if rc, errno := C.gian_set_winsize(C.int(master.Fd()), C.ushort(cols), C.ushort(rows)); rc != 0 {
-		return fmt.Errorf("TIOCSWINSZ failed: %w", errno)
+	raw, err := master.SyscallConn()
+	if err != nil {
+		return err
 	}
-	return nil
+	var resizeErr error
+	if err := raw.Control(func(fd uintptr) {
+		if rc, errno := C.gian_set_winsize(C.int(fd), C.ushort(cols), C.ushort(rows)); rc != 0 {
+			resizeErr = fmt.Errorf("TIOCSWINSZ failed: %w", errno)
+		}
+	}); err != nil {
+		// Control could not acquire a reference because Close won the race.
+		return os.ErrClosed
+	}
+	return resizeErr
 }

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'react';
-import { Check, File as FileIcon, Pencil, X } from 'lucide-react';
+import { Check, CirclePause, File as FileIcon, Pencil, X } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { isNativeImageMime } from '../attachments.js';
 import { useT } from '../i18n/index.js';
@@ -8,6 +8,7 @@ import { ImageZoomContext } from '../transcript/items.js';
 import type { QueueEntry } from '../types.js';
 import { ContextCards } from './composer/context-cards.js';
 import { InlineReferenceDocument } from './composer/InlineReferenceDocument.js';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 /** Host-served URL for a queued attachment: the upload already lives in the
  *  per-session attachment store, so the queue drawer renders the same
@@ -17,6 +18,25 @@ function attachmentUrl(sessionId: string, path: string): string {
   return `/api/sessions/${sessionId}/attachments/${filename}`;
 }
 
+/** The Host's reasons (host-go session/queue_runner.go), by how they start.
+ *  A reason the web doesn't know gets a general sentence. */
+const HOLD_REASONS: readonly (readonly [start: string, key: string])[] = [
+  ['Waited since before the last start of Gian', 'queue.hold.old'],
+  ['Gian doesn\'t know which conversation', 'queue.hold.noOrigin'],
+  ['Gian doesn\'t know whether the agent got this message', 'queue.hold.unknown'],
+  ['The agent didn\'t take this message', 'queue.hold.refused'],
+  ['Waiting: the agent failed', 'queue.hold.failing'],
+];
+
+export function holdReasonKey(reason: string): string {
+  return HOLD_REASONS.find(([start]) => reason.startsWith(start))?.[1] ?? 'queue.hold.other';
+}
+
+/** "Send now" sends every set-aside entry but one that may have arrived. */
+function sendable(entry: QueueEntry): boolean {
+  return !!entry.hold_reason && holdReasonKey(entry.hold_reason) !== 'queue.hold.unknown';
+}
+
 export function QueueList({
   sessionId,
   queue,
@@ -24,6 +44,7 @@ export function QueueList({
   onUpdate,
   onClear,
   onSendNow,
+  onSendHeld,
   readOnly = false,
 }: {
   sessionId: string;
@@ -32,6 +53,9 @@ export function QueueList({
   onUpdate?: (queueId: string, text: string) => void;
   onClear?: () => void;
   onSendNow?: () => void;
+  /** Send now for entries that are set aside, while no turn is running. An
+   *  agent that can't take a message during a turn can still start one. */
+  onSendHeld?: () => void;
   readOnly?: boolean;
 }) {
   const t = useT();
@@ -53,6 +77,8 @@ export function QueueList({
     setEditText('');
   }, [readOnly]);
   if (displayQueue.length === 0) return null;
+  const heldSendable = displayQueue.some(sendable);
+  const sendNow = onSendNow ?? (heldSendable ? onSendHeld : undefined);
 
   function startEdit(entry: QueueEntry) {
     setEditingId(entry.id);
@@ -75,8 +101,8 @@ export function QueueList({
       <div className="qd-head">
         <span className="qd-title">{t('queue.title')}</span>
         <div className="qd-actions">
-          {onSendNow != null ? (
-            <button className="btn xs secondary" onClick={onSendNow} disabled={sendingNow}>
+          {sendNow != null ? (
+            <button className="btn xs secondary" onClick={sendNow} disabled={sendingNow}>
               {sendingNow ? t('queue.sending') : t('queue.sendNow')}
             </button>
           ) : null}
@@ -87,6 +113,7 @@ export function QueueList({
           ) : null}
         </div>
       </div>
+      {heldSendable && sendNow != null && <p className="qd-note">{t('queue.hold.sendNow')}</p>}
       <div className="qd-body">
         {displayQueue.map((entry, i) => {
           const attachments = (entry.items ?? []).filter(
@@ -95,6 +122,7 @@ export function QueueList({
           return (
             <div key={entry.id} className="qd-item">
               <span className="qd-idx">{i + 1}</span>
+              {editingId === entry.id && <HoldTab />}
               {editingId === entry.id && !readOnly ? (
                 <textarea
                   className="qd-edit"
@@ -158,6 +186,12 @@ export function QueueList({
                           </span>
                         );
                       })}
+                    </span>
+                  )}
+                  {entry.hold_reason && (
+                    <span className="qd-hold" title={entry.hold_reason}>
+                      <CirclePause size={ICON_SIZE_SMALL} aria-hidden />
+                      <span>{t(holdReasonKey(entry.hold_reason))}</span>
                     </span>
                   )}
                 </span>

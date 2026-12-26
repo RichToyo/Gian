@@ -2,18 +2,16 @@
  * M5 Files and the editor: a working-tree file as a tab (Monaco, here a
  * stand-in textarea), Markdown / HTML / SVG in Preview with Source |
  * Preview, the unsaved mark, ⌘S through the Host's write API (refusing a
- * file changed on disk), the Save / Don't save / Cancel prompt, and the
- * workspace and worktree pickers shared by the Files, Changes and History
- * views.
+ * file changed on disk), and the Save / Don't save / Cancel prompt. A file
+ * that no working tree has is for reading.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { Workspace } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { FileEditorTab, textSha256 } from '../src/editor/FileEditorTab.js';
 import { UnsavedChangesDialog } from '../src/editor/UnsavedChangesDialog.js';
-import { FilesView, readFilesPick, writeFilesPick, type FilesPage } from '../src/components/shell/FilesView.js';
 import { isTabDirty, saveDirtyTab } from '../src/workbench/dirty-tabs.js';
 import { makeTab, tabKey, type TabRef } from '../src/workbench/model.js';
 import type { WorkingTree } from '../src/api.js';
@@ -208,157 +206,36 @@ describe('UnsavedChangesDialog', () => {
   });
 });
 
-describe('Files view pickers', () => {
-  const workspaces = [
-    { id: 'w1', name: 'gian-app' },
-    { id: 'w2', name: 'gian-remote' },
-  ] as Workspace[];
-  const trees = [
-    { id: 'ws:w1', kind: 'workspace', label: 'gian-app', path: '/r/gian-app', branch: 'main', workspace_id: 'w1', workspace_name: 'gian-app', session_id: null, session_name: null },
-    { id: 'wt:s1', kind: 'worktree', label: 'fix-login', path: '/r/wt/fix-login', branch: 'fix/login', workspace_id: 'w1', workspace_name: 'gian-app', session_id: 's1', session_name: 'Fix' },
-    { id: 'ws:w2', kind: 'workspace', label: 'gian-remote', path: '/r/gian-remote', branch: 'main', workspace_id: 'w2', workspace_name: 'gian-remote', session_id: null, session_name: null },
-  ] as WorkingTree[];
-
-  const requested: string[] = [];
-  const emptyHistory = {
-    items: [], nextCursor: null, snapshot: null, currentRef: null, headSha: null,
-    selectedRef: 'HEAD', availableRefs: [], availableAuthors: [],
-  };
-  const treeUrl = (id: string, what: string) => `/api/working_trees/${encodeURIComponent(id)}/${what}`;
-
-  function renderView(
-    onPick = vi.fn(),
-    pick: { workspaceId: string; workingTreeId: string } | null = null,
-    repo: { onNewWorkspace?: () => void; onEditWorkspace?: (workspace: Workspace) => void } = {},
-    page: FilesPage = 'files',
-  ) {
-    // Lists answer empty; History needs its page shape.
-    requested.length = 0;
-    mockFetch(async input => {
-      const url = String(input);
-      requested.push(url);
-      return new Response(url.includes('/history') ? JSON.stringify(emptyHistory) : '[]');
-    });
-    renderWithOperations(
-      <LocaleProvider locale="en">
-        <ContextMenuProvider>
-        <FilesView
-          {...repo}
-          page={page}
-          workingTreeId="wt:s1"
-          workingTrees={trees}
-          revealFile={null}
-          activeSessionId="s1"
-          selectedCommitSha={null}
-          onOpenFile={vi.fn()}
-          onOpenCommit={vi.fn()}
-          canCommit
-          onComposePrompt={vi.fn()}
-          workspaces={workspaces}
-          pick={pick}
-          onPick={onPick}
-        />
-        </ContextMenuProvider>
-      </LocaleProvider>,
-    );
-    return onPick;
-  }
-
-  it('follows the focused conversation until a workspace is picked by hand', () => {
-    const onPick = renderView();
-    const workspace = screen.getByTestId('files-pick-workspace') as HTMLSelectElement;
-    expect(workspace.value).toBe('');
-    expect(workspace.selectedOptions[0]!.textContent).toBe('Follow the focused chat · gian-app');
-    expect((screen.getByTestId('files-pick-worktree') as HTMLSelectElement).value).toBe('wt:s1');
-    fireEvent.change(workspace, { target: { value: 'w2' } });
-    expect(onPick).toHaveBeenLastCalledWith({ workspaceId: 'w2', workingTreeId: 'ws:w2' });
-  });
-
-  it('offers the picked workspace\'s worktrees', () => {
-    const onPick = renderView(vi.fn(), { workspaceId: 'w1', workingTreeId: 'ws:w1' });
-    const tree = screen.getByTestId('files-pick-worktree') as HTMLSelectElement;
-    expect(Array.from(tree.options).map(option => option.value)).toEqual(['ws:w1', 'wt:s1']);
-    fireEvent.change(tree, { target: { value: 'wt:s1' } });
-    expect(onPick).toHaveBeenLastCalledWith({ workspaceId: 'w1', workingTreeId: 'wt:s1' });
-    fireEvent.change(screen.getByTestId('files-pick-workspace'), { target: { value: '' } });
-    expect(onPick).toHaveBeenLastCalledWith(null);
-  });
-
-  it('holds the repo menu: New repo…, and Edit / Reveal / Remove for the repo shown', async () => {
-    __resetFeedback();
-    const onNewWorkspace = vi.fn();
-    const onEditWorkspace = vi.fn();
-    renderView(vi.fn(), null, { onNewWorkspace, onEditWorkspace });
-    const calls: Array<{ url: string; method: string }> = [];
+describe('a file that no working tree has', () => {
+  const open = (path: string, answers: Record<string, string | null>) => {
+    const calls: string[] = [];
     mockFetch(async (input, init) => {
-      calls.push({ url: String(input), method: init?.method ?? 'GET' });
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      calls.push(`${init?.method ?? 'GET'} ${String(input)}`);
+      const wanted = new URL(String(input), 'http://gian.test').searchParams.get('path');
+      const content = wanted === null ? undefined : answers[wanted];
+      if (content === undefined || content === null) return new Response(JSON.stringify({ error: 'file not found' }), { status: 404 });
+      return new Response(JSON.stringify({ content, size: content.length }));
     });
+    renderWithOperations(<LocaleProvider locale="en"><FileEditorTab tabId={`file::${path}`} workingTreeId={null} path={path} onEdited={vi.fn()} /></LocaleProvider>);
+    return calls;
+  };
 
-    fireEvent.click(screen.getByTestId('files-repo-menu'));
-    fireEvent.click(await screen.findByTestId('ctx-repo-new'));
-    expect(onNewWorkspace).toHaveBeenCalledTimes(1);
-
-    // The repo shown follows the focused conversation (gian-app).
-    fireEvent.click(screen.getByTestId('files-repo-menu'));
-    fireEvent.click(await screen.findByTestId('ctx-repo-edit'));
-    expect(onEditWorkspace).toHaveBeenCalledWith(workspaces[0]);
-
-    fireEvent.click(screen.getByTestId('files-repo-menu'));
-    fireEvent.click(await screen.findByTestId('ctx-repo-reveal'));
-    await waitFor(() => expect(calls.some(call =>
-      call.method === 'POST' && call.url === `/api/working_trees/${encodeURIComponent('ws:w1')}/reveal`)).toBe(true));
-
-    // Remove waits for the danger confirm.
-    fireEvent.click(screen.getByTestId('files-repo-menu'));
-    fireEvent.click(await screen.findByTestId('ctx-repo-remove'));
-    expect(calls.some(call => call.method === 'DELETE')).toBe(false);
-    act(() => resolveConfirm(getSnapshot().confirms[0]!.id, true));
-    await waitFor(() => expect(calls.some(call =>
-      call.method === 'DELETE' && call.url === '/api/workspaces/w1')).toBe(true));
+  it('is for reading: it says so, and ⌘S writes nothing', async () => {
+    const calls = open('/notes/to do.txt', { '/notes/to do.txt': 'Water the plants\n' });
+    const editor = await screen.findByTestId('code-editor');
+    expect(editor).toHaveValue('Water the plants\n');
+    expect(screen.getByTestId('file-read-only')).toHaveAttribute('title', 'This file is in no repo of Gian. Open it in another app to edit it.');
+    fireEvent.keyDown(editor, { key: 's', metaKey: true });
+    await act(async () => { await Promise.resolve(); });
+    expect(calls.filter(call => !call.startsWith('GET '))).toEqual([]);
+    expect(isTabDirty('file::/notes/to do.txt')).toBe(false);
   });
 
-  it('Files, Changes and History are separate views: no page switch; the pickers stay, the repo menu is Files only', () => {
-    const repo = { onNewWorkspace: vi.fn(), onEditWorkspace: vi.fn() };
-    for (const [page, title] of [['files', 'Files'], ['changes', 'Changes'], ['history', 'History']] as const) {
-      renderView(vi.fn(), null, repo, page);
-      const view = screen.getByTestId(`${page}-view`);
-      expect(view.querySelector('.side-head-title')).toHaveTextContent(title);
-      expect(screen.queryByRole('tablist')).toBeNull();
-      expect(screen.queryByTestId('files-page-changes')).toBeNull();
-      expect(screen.getByTestId('files-pick-workspace')).toBeInTheDocument();
-      expect(screen.queryByTestId('files-repo-menu') !== null).toBe(page === 'files');
-      cleanup();
-    }
-  });
-
-  it('shows the picked tree in Changes; git actions stay with the focused conversation\'s own tree', async () => {
-    __resetChangesDiffForTests();
-    renderView(vi.fn(), null, {}, 'changes');
-    await waitFor(() => expect(requested.some(url => url.startsWith(treeUrl('wt:s1', 'changed')))).toBe(true));
-    expect(screen.getByRole('button', { name: /Commit or push/ })).toBeEnabled();
+  it('shows Markdown as a page, and an image by its path', async () => {
+    open('/notes/plan.md', { '/notes/plan.md': '# The plan\n' });
+    expect(await screen.findByRole('heading', { name: 'The plan' })).toBeInTheDocument();
     cleanup();
-
-    renderView(vi.fn(), { workspaceId: 'w2', workingTreeId: 'ws:w2' }, {}, 'changes');
-    await waitFor(() => expect(requested.some(url => url.startsWith(treeUrl('ws:w2', 'changed')))).toBe(true));
-    expect(requested.some(url => url.includes(encodeURIComponent('wt:s1')))).toBe(false);
-    const commit = screen.getByRole('button', { name: /Commit or push/ });
-    expect(commit).toBeDisabled();
-    expect(commit).toHaveAttribute('title', 'Open a session in this working tree to run git actions');
-    expect(screen.getByRole('button', { name: 'Attach diff' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Create PR' })).toBeDisabled();
-  });
-
-  it('shows the picked tree\'s commits in History', async () => {
-    renderView(vi.fn(), { workspaceId: 'w2', workingTreeId: 'ws:w2' }, {}, 'history');
-    await waitFor(() => expect(requested.some(url => url.startsWith(treeUrl('ws:w2', 'history')))).toBe(true));
-    expect(requested.some(url => url.includes(encodeURIComponent('wt:s1')))).toBe(false);
-  });
-
-  it('remembers the pick', () => {
-    writeFilesPick({ workspaceId: 'w2', workingTreeId: 'ws:w2' });
-    expect(readFilesPick()).toEqual({ workspaceId: 'w2', workingTreeId: 'ws:w2' });
-    writeFilesPick(null);
-    expect(readFilesPick()).toBeNull();
+    open('/notes/a b.png', {});
+    await waitFor(() => expect(document.querySelector('img')?.getAttribute('src')).toBe('/api/files/raw?path=%2Fnotes%2Fa%20b.png'));
   });
 });

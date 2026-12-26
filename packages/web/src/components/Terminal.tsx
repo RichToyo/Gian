@@ -44,8 +44,8 @@ export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
     terminalRef.current = term;
     try { fit.fit(); } catch { /* before layout settles */ }
 
-    // Re-paint when the user flips the app theme (light / warm / dark)
-    // or accent. Cheap — xterm exposes `options.theme` as a settable
+    // Re-paint when the theme or the mode changes (a custom theme has its
+    // colours in the style). Cheap — xterm exposes `options.theme` as a settable
     // hook; we hand it the freshly-resolved RGB values from the host
     // element each time.
     const repaintTheme = () => {
@@ -56,7 +56,7 @@ export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
     const themeObserver = new MutationObserver(() => repaintTheme());
     themeObserver.observe(document.body, {
       attributes: true,
-      attributeFilter: ['data-theme', 'data-accent'],
+      attributeFilter: ['data-theme', 'data-accent', 'data-skin', 'style'],
     });
 
     const encoder = new TextEncoder();

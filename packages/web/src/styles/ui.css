@@ -48,7 +48,7 @@
 .ui-section-title {
   flex: 1; min-width: 0; margin: 0;
   color: var(--text-2);
-  font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans);
+  font: 700 var(--type-caption)/var(--lh-caption) var(--font-sans);
 }
 .ui-section-aside { flex: none; color: var(--text-3); font-size: var(--type-caption); }
 
@@ -85,7 +85,7 @@
 .ui-row-label {
   display: block;
   color: var(--text);
-  font: 600 var(--type-body)/var(--lh-body) var(--font-sans);
+  font: 700 var(--type-body)/var(--lh-body) var(--font-sans);
 }
 .ui-row-help {
   margin-top: 1px;
@@ -101,7 +101,7 @@
   height: auto; background: none;
   display: flex; align-items: center; gap: 10px;
   color: var(--text-3);
-  font: 600 var(--type-caption)/var(--lh-caption) var(--font-sans);
+  font: 700 var(--type-caption)/var(--lh-caption) var(--font-sans);
 }
 .ui-sep-labelled::after { content: ""; flex: 1; height: 1px; background: var(--hairline-2); }
 
@@ -110,7 +110,7 @@
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   height: var(--ctl-h); padding: 0 14px;
   border: 0; border-radius: var(--r-sm);
-  font: 600 var(--type-small)/1 var(--font-sans);
+  font: 700 var(--type-small)/1 var(--font-sans);
   white-space: nowrap; cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
 }
@@ -126,7 +126,7 @@
 .ui-btn-ghost:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .ui-btn-danger { background: var(--danger); color: var(--on-danger); }
 .ui-btn-danger:hover:not(:disabled) { background: color-mix(in oklab, var(--danger), var(--text) 12%); }
-.ui-btn-danger-soft { background: var(--danger-soft); color: var(--danger); }
+.ui-btn-danger-soft { background: var(--danger-soft); color: var(--danger-word, var(--danger)); }
 .ui-btn-danger-soft:hover:not(:disabled) { background: color-mix(in oklab, var(--danger-soft), var(--danger) 10%); }
 .ui-btn:disabled { color: var(--text-disabled); cursor: not-allowed; }
 .ui-btn-primary:disabled, .ui-btn-danger:disabled { background: var(--surface-2); }
@@ -205,7 +205,7 @@
   height: 28px; padding: 0 12px;
   border: 0; border-radius: var(--r-sm);
   background: transparent; color: var(--text-2);
-  font: 600 var(--type-small)/1 var(--font-sans);
+  font: 700 var(--type-small)/1 var(--font-sans);
   white-space: nowrap; cursor: pointer;
 }
 .ui-seg-icon { display: inline-flex; }
@@ -213,22 +213,24 @@
 .ui-seg-item:hover:not(:disabled):not(.is-selected) { color: var(--text); }
 .ui-seg-item.is-selected { background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-1); }
 .ui-seg-item:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.ui-seg.is-locked .ui-seg-item { background: none; box-shadow: none; color: var(--text-disabled); cursor: not-allowed; }
+.ui-seg.is-locked .ui-seg-item.is-selected { box-shadow: inset 0 0 0 1px var(--hairline); }
 .ui-seg-sm .ui-seg-item { height: 22px; padding: 0 9px; font-size: var(--type-caption); }
 
 /* ---------- Chips, filter chips, badges, status dots (§6) ---------- */
 .ui-tone-neutral { --ui-tone-bg: var(--surface-2);   --ui-tone-fg: var(--text-2); }
-.ui-tone-accent  { --ui-tone-bg: var(--accent-soft); --ui-tone-fg: var(--accent-text); }
-.ui-tone-success { --ui-tone-bg: var(--ok-soft);     --ui-tone-fg: var(--ok); }
+.ui-tone-accent  { --ui-tone-bg: var(--accent-soft); --ui-tone-fg: var(--accent-word, var(--accent-text)); }
+.ui-tone-success { --ui-tone-bg: var(--ok-soft);     --ui-tone-fg: var(--ok-word, var(--ok)); }
 .ui-tone-warning { --ui-tone-bg: var(--warn-soft);   --ui-tone-fg: var(--warn-text); }
-.ui-tone-danger  { --ui-tone-bg: var(--danger-soft); --ui-tone-fg: var(--danger); }
-.ui-tone-info    { --ui-tone-bg: var(--info-soft);   --ui-tone-fg: var(--info); }
+.ui-tone-danger  { --ui-tone-bg: var(--danger-soft); --ui-tone-fg: var(--danger-word, var(--danger)); }
+.ui-tone-info    { --ui-tone-bg: var(--info-soft);   --ui-tone-fg: var(--info-word, var(--info)); }
 
 .ui-chip {
   display: inline-flex; align-items: center; gap: 5px;
   height: 22px; padding: 0 8px;
   border-radius: var(--r-pill);
   background: var(--ui-tone-bg); color: var(--ui-tone-fg);
-  font: 600 var(--type-caption)/1 var(--font-sans);
+  font: 700 var(--type-caption)/1 var(--font-sans);
   white-space: nowrap;
 }
 .ui-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -240,7 +242,7 @@
   height: 28px; padding: 0 11px;
   border: 0; border-radius: var(--r-pill);
   background: var(--surface-2); color: var(--text-2);
-  font: 600 var(--type-small)/1 var(--font-sans);
+  font: 700 var(--type-small)/1 var(--font-sans);
   white-space: nowrap; cursor: pointer;
 }
 .ui-filter-chip:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
@@ -307,7 +309,8 @@
 /* ---------- Dialog (§6) ---------- */
 .ui-scrim {
   position: fixed; inset: 0; z-index: 1300;
-  display: grid; place-items: center;
+  /* The column may be narrower than the dialog: an auto one grows with it. */
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
   padding: var(--space-6);
   background: var(--scrim);
   animation: ui-fade var(--dur-fast) var(--ease-soft);
@@ -371,6 +374,9 @@
 .ui-list-row-compact { min-height: 48px; padding-top: 6px; padding-bottom: 6px; }
 .ui-list-row:hover { background: var(--row-hover); }
 .ui-list-row.is-selected { background: var(--row-active); }
+/* On a row with the accent's tint the quietest text takes the next tone in
+   dark mode, where the tint is lighter than the canvas. */
+body[data-theme="dark"] :is(.ui-list-row.is-selected, .agp-row.is-selected, .bp8-worker-row.on, .cv-tl[data-active="true"] .cv-threadlink):not(.ide-sidebar *) { --text-3: var(--text-2); }
 .ui-list-row-leading { flex: none; display: grid; place-items: center; }
 .ui-list-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .ui-list-row-title {
@@ -393,6 +399,16 @@
   width: min(440px, calc(100vw - 32px));
   pointer-events: none;
 }
+/* In a pane (components/ToastHost.tsx): centred on it, with at least 12px to
+   each side, so a toast never crosses the split to the next pane. */
+.ui-toast-host { position: absolute; inset: 0; z-index: 1200; container: toast-host / inline-size; pointer-events: none; }
+.ui-toast-host > .ui-toast-region {
+  position: absolute;
+  left: 0; right: 0; bottom: calc(var(--toast-offset-bottom, 96px) - var(--frame-edge));
+  transform: none;
+  width: auto;
+}
+.ui-toast-host > .ui-toast-region > .ui-toast { max-width: min(440px, calc(100% - 24px)); }
 .ui-toast {
   pointer-events: auto;
   display: flex; align-items: center; gap: 10px;
@@ -401,13 +417,13 @@
   border-radius: var(--r-md);
   background: var(--text); color: var(--text-inv);
   box-shadow: var(--shadow-2);
-  font: 550 var(--type-small)/var(--lh-small) var(--font-sans);
+  font: 400 var(--type-small)/var(--lh-small) var(--font-sans);
   animation: ui-rise var(--dur-fast) var(--ease-soft);
 }
 .ui-toast-icon { flex: none; display: inline-flex; }
 .ui-toast-icon svg { width: 16px; height: 16px; }
-.ui-toast-body { flex: 1; min-width: 0; }
-.ui-toast-title { font-weight: 650; }
+.ui-toast-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-toast-title { font-weight: 700; }
 .ui-toast-message { white-space: pre-line; word-break: break-word; }
 .ui-toast-action { flex: none; display: flex; gap: 6px; }
 /* Buttons on the inverse surface. */
@@ -427,6 +443,11 @@
   cursor: pointer;
 }
 .ui-toast-dismiss:hover { color: var(--text-inv); background: color-mix(in oklab, var(--text-inv) 14%, transparent); }
+/* A pane too narrow for text and buttons side by side: the buttons go below. */
+@container toast-host (max-width: 360px) {
+  .ui-toast { flex-wrap: wrap; justify-content: flex-end; }
+  .ui-toast-body { flex: 1 0 calc(100% - 28px); }
+}
 .ui-toast :focus-visible { outline-color: var(--text-inv); }
 
 @keyframes ui-fade { from { opacity: 0; } to { opacity: 1; } }

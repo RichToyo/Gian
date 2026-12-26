@@ -39,39 +39,31 @@ func AppendJournal(dataDir, botID, line string, at time.Time) error {
 	if !utf8.ValidString(line) {
 		return fmt.Errorf("%w: journal must be UTF-8", ErrInvalidArgument)
 	}
+	mu := &locksForBot(botID).write
+	mu.Lock()
+	defer mu.Unlock()
 	root, _, err := openMemoryRoot(dataDir, botID, true)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	for _, sub := range []string{"journal", "notes"} {
-		if err := root.Mkdir(sub, 0o700); err != nil && !os.IsExist(err) {
-			return err
-		}
-	}
-	if info, err := root.Lstat("MEMORY.md"); os.IsNotExist(err) {
-		f, err := root.OpenFile("MEMORY.md", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-		if err != nil {
-			return err
-		}
-		if _, err = f.WriteString("# Memory\n\n"); err != nil {
-			f.Close()
-			return err
-		}
-		if err = f.Close(); err != nil {
-			return err
-		}
-	} else if err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: invalid MEMORY.md", ErrPathOutsideJail)
+	if err := ensureMemoryLayout(root); err != nil {
+		return err
 	}
 	day := at.Format("2006-01-02")
-	journal, err := root.OpenRoot("journal")
+	journal, name, err := openParentRoot(root, "journal/"+day+".md", false)
 	if err != nil {
 		return err
 	}
 	defer journal.Close()
-	name := day + ".md"
-	f, err := journal.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if info, err := journal.Lstat(name); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: invalid journal file", ErrPathOutsideJail)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	f, err := journal.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return err
 	}
@@ -97,7 +89,7 @@ func readPrimerFile(root *os.Root, rel string) string {
 		return ""
 	}
 	defer parent.Close()
-	raw, err := readRootRegularFileBounded(parent, base, PAMemoryFileMaxBytes)
+	raw, err := readRootRegularFile(parent, base, PAMemoryFileMaxBytes, true)
 	if err != nil || !utf8.Valid(raw) {
 		return ""
 	}
@@ -167,8 +159,15 @@ func journalEventLine(kind string, payload json.RawMessage) string {
 	}
 }
 
-// SyncJournal records new key PA events exactly once. It is safe to call before every primer.
+// SyncJournal serializes receipt lookup through publication within this Host.
+// A crash between the file append and receipt commit can still replay a line.
 func (e *Engine) SyncJournal(ctx context.Context, botID string) error {
+	mu := &locksForBot(botID).journalSync
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := e.db.Writer().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pa_journal_receipts(event_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, created_at TEXT NOT NULL)`); err != nil {
 		return err
 	}

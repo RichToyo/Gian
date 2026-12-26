@@ -16,6 +16,7 @@ import { agentIdEntityKey, type CreateAgentOperationResult } from '../operations
 import { useOperationDispatch, useOperationStore, usePendingOperations, waitForRunSettle } from '../operations/use-operations.js';
 import { Button, Card, Chip, Dialog } from '../ui/index.js';
 import '../styles/agents-launch.css';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 import { AgentLaunchSummary } from './AgentLaunchSummary.js';
 import { AgentsConfirmDialog, type AgentsConfirmRequest } from './AgentsConfirmDialog.js';
 import { ArgsEditor } from './ArgsEditor.js';
@@ -479,6 +480,7 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
 
   return (
     <div className="agp-launch agl-launch" data-testid="agent-launch-tab" data-dirty={dirty || undefined}>
+      {dirty && <HoldTab />}
       {runtimeCard}
 
       {!hostLaunch ? (

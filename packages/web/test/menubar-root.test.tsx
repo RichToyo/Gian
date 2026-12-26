@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MenubarSnapshot, OfficialQuotaSnapshot, UsageSelection } from '@gian/shared';
+import type { MenubarAppearance, MenubarSnapshot, MenubarTheme, OfficialQuotaSnapshot, UsageSelection } from '@gian/shared';
 import { MenubarRoot } from '../src/menubar/MenubarRoot.js';
+import { applyAppearance, type AppearanceConfig } from '../src/theme.js';
+import { STARTER_CUSTOM_THEME, toCustomThemeSetting } from '../src/theme-engine/custom.js';
 import type { MenubarSnapshotV2 } from '../src/menubar/v2-types.js';
 import {
   DEMO_NOW, deferred, makeBridge, makeBridgeV2, makeQuotaAccount, makeSnapshot, makeSnapshotV2, quotaOf, type Deferred,
@@ -222,21 +224,124 @@ describe('MenubarRoot — v1 fallback (no getSnapshotV2)', () => {
     expect(document.body.style.getPropertyValue('--frame-opacity')).toBe('100');
   });
 
-  it('mirrors a light or gradient skin with the skin\'s own mode, never the legacy warm theme', async () => {
-    for (const [skin, glass, opacity, kind] of [
-      ['default-light', true, 62, 'solid'],
-      ['opaline', false, 100, 'gradient'],
+  it('mirrors a light skin with the skin\'s own mode, never the legacy warm theme', async () => {
+    for (const [skin, glass, opacity] of [
+      ['default-light', true, 62],
+      ['harbor', false, 100],
     ] as const) {
       const { bridge } = makeBridge({ getAppearance: vi.fn(async () => ({ skin, glass, opacity })) });
       const { unmount } = render(<MenubarRoot bridge={bridge} />);
       await flush();
       expect(document.body.dataset.theme).toBe('light');
       expect(document.body.dataset.skin).toBe(skin);
-      expect(document.body.dataset.sidebarKind).toBe(kind);
       expect(document.body.dataset.glass).toBe(glass ? 'on' : 'off');
       expect(document.body.style.getPropertyValue('--frame-opacity')).toBe(String(opacity));
       unmount();
     }
+  });
+
+  describe('a Slack theme or the custom theme', () => {
+    const slack = (theme: Partial<MenubarTheme> = {}, skin: MenubarAppearance['skin'] = 'default-light'): MenubarAppearance => ({
+      skin, glass: false, opacity: 100, theme: { id: 'slack-jade', custom: null, windowGradient: null, railScrim: null, ...theme },
+    });
+    const custom = (theme: Partial<MenubarTheme> = {}) => slack({ id: 'custom', custom: toCustomThemeSetting(STARTER_CUSTOM_THEME), ...theme });
+    /** What the app window sets on body for the same stored settings. */
+    const app = (config: AppearanceConfig, environment = { vibrancy: true, reducedTransparency: false }) => {
+      const element = document.createElement('div');
+      applyAppearance(element, { appearance_mode: 'light', ...config }, false, environment);
+      return element;
+    };
+    const inline = ({ style }: HTMLElement) => Array.from({ length: style.length }, (_, i) => style.item(i));
+    const look = (element: HTMLElement) => ({ style: Object.fromEntries(inline(element).map(name => [name, element.style.getPropertyValue(name)])), data: { ...element.dataset } });
+    const mount = async (appearance: MenubarAppearance) => {
+      const made = makeBridge({ getAppearance: vi.fn(async () => appearance) });
+      const view = render(<MenubarRoot bridge={made.bridge} />);
+      await flush();
+      return { ...made, ...view };
+    };
+    /** Plays the system settings; returns how to change them. */
+    const system = (...on: string[]) => {
+      const listeners = new Set<() => void>();
+      const active = new Set(on);
+      vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
+        get matches() { return active.has(query); }, media: query,
+        addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+      }) as unknown as MediaQueryList);
+      return { listeners, set: (query: string, value: boolean) => { if (value) active.add(query); else active.delete(query); for (const listener of listeners) listener(); } };
+    };
+    const TRANSPARENCY = '(prefers-reduced-transparency: reduce)';
+    const CONTRAST = '(prefers-contrast: more)';
+
+    it('paints every theme exactly as the app window does', async () => {
+      const surprise = 'slack-surprise-jade-60-indigo-gray-rose';
+      for (const [panel, stored] of [
+        [slack(), { skin_light: 'slack-jade' }],
+        [slack({ windowGradient: false }), { skin_light: 'slack-jade', window_gradient: false }],
+        [slack({ id: 'slack-tritanopia' }), { skin_light: 'slack-tritanopia' }],
+        [slack({ id: surprise, railScrim: 'light' }), { skin_light: surprise, rail_scrims: { [surprise]: { light: 'light' } } }],
+        [custom(), { skin_light: 'custom', custom_theme: toCustomThemeSetting(STARTER_CUSTOM_THEME) }],
+        [custom({ railScrim: 'dark' }), { skin_light: 'custom', custom_theme: toCustomThemeSetting(STARTER_CUSTOM_THEME), rail_scrims: { custom: { light: 'dark' } } }],
+      ] as [MenubarAppearance, Record<string, unknown>][]) {
+        const { unmount } = await mount(panel);
+        expect(look(document.body), panel.theme!.id).toEqual(look(app(stored as AppearanceConfig)));
+        unmount();
+      }
+    });
+
+    it('ignores a pick for one of the 28 themes, as the app does', async () => {
+      await mount(slack({ railScrim: 'dark' }));
+      expect(document.body.dataset.railScrim).toBe('light');
+    });
+
+    it('paints the mode of the reported skin', async () => {
+      await mount(slack({}, 'default-dark'));
+      expect(document.body.dataset).toMatchObject({ theme: 'dark', skin: 'slack-jade', railScrim: 'dark' });
+      expect(document.body.style.colorScheme).toBe('dark');
+    });
+
+    it('follows a change while it is open and leaves nothing behind on a catalog skin', async () => {
+      const { emit } = await mount(slack());
+      const gradient = document.body.style.getPropertyValue('--wg-image');
+      expect(gradient).toContain('conic-gradient');
+      act(() => emit({ type: 'appearance', appearance: slack({ windowGradient: false }) }));
+      expect(document.body.dataset.windowGradient).toBe('off');
+      expect(document.body.dataset.railScrim).toBeUndefined();
+      expect(document.body.style.getPropertyValue('--wg-image')).toBe('none');
+      act(() => emit({ type: 'appearance', appearance: { skin: 'harbor', glass: false, opacity: 100 } }));
+      expect({ ...document.body.dataset }).toEqual({ theme: 'light', skin: 'harbor', sidebarTranslucency: 'adjustable', glass: 'off' });
+      expect(inline(document.body)).toEqual(['--frame-opacity']);
+    });
+
+    it('falls back to the mode\'s default skin for a theme it does not know', async () => {
+      for (const theme of [{ id: 'slack-not-a-theme' }, { id: 'slack-surprise-jade-61-indigo-gray-rose' }]) {
+        const { unmount } = await mount(slack(theme));
+        expect(document.body.dataset.skin).toBe('default-light');
+        expect(document.body.style.getPropertyValue('--wg-image')).toBe('');
+        unmount();
+      }
+    });
+
+    it('is solid, without a scrim, under Reduce Transparency or Increase Contrast, also when that changes', async () => {
+      for (const query of [TRANSPARENCY, CONTRAST]) for (const appearance of [slack(), custom({ railScrim: 'dark' })]) {
+        const { listeners, set } = system(query);
+        const { unmount } = await mount(appearance);
+        const forced = { vibrancy: true, reducedTransparency: query === TRANSPARENCY, increasedContrast: query === CONTRAST };
+        const stored = appearance.theme!.id === 'custom'
+          ? { skin_light: 'custom', custom_theme: toCustomThemeSetting(STARTER_CUSTOM_THEME), rail_scrims: { custom: { light: 'dark' } } } : { skin_light: 'slack-jade' };
+        expect(document.body.dataset.windowGradient).toBe('off');
+        expect(document.body.dataset.railScrim).toBeUndefined();
+        expect(look(document.body)).toEqual(look(app(stored as unknown as AppearanceConfig, forced)));
+        act(() => set(query, false));
+        expect(document.body.dataset.windowGradient).toBe('on');
+        expect(document.body.dataset.railScrim).toBeDefined();
+        act(() => set(query, true));
+        expect(document.body.dataset.windowGradient).toBe('off');
+        unmount();
+        expect(listeners.size).toBe(0);
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   it('maps v1 totals into the active view and ignores the pending (Todo) fields', async () => {

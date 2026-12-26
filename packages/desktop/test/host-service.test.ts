@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  whenHostHealthy,
   DEFAULT_MIGRATION_INACTIVITY_MS,
   ensureHostAvailable,
   isHostHealthy,
@@ -395,4 +396,22 @@ test('Host exiting mid-migration stops immediately with exited=true', async () =
     lastMigrationActivityAt: () => now,
   });
   assert.deepEqual(result, { ready: false, checks: 4, startAttempted: true, exited: true });
+});
+
+test('the first answer of a started Host is noticed, and a Host that is gone is not waited for', async () => {
+  const run = async (answers: boolean[], aliveFor: number, maxStartupMs = 60_000) => {
+    let checks = 0;
+    let now = 0;
+    const healthy = await whenHostHealthy({
+      healthy: async () => answers[checks++] ?? false,
+      alive: () => now < aliveFor,
+      sleep: async delay => { now += delay; },
+      now: () => now,
+      maxStartupMs,
+    });
+    return { healthy, checks, now };
+  };
+  assert.deepEqual(await run([false, false, true], Infinity), { healthy: true, checks: 3, now: 1_000 });
+  assert.deepEqual(await run([], 2_000), { healthy: false, checks: 4, now: 2_000 });
+  assert.deepEqual(await run([], Infinity, 5_000), { healthy: false, checks: 10, now: 5_000 });
 });

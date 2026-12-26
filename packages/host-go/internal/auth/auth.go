@@ -28,6 +28,8 @@ const (
 	pbkdf2Iterations    = 210_000
 	pbkdf2KeyLen        = 32
 	pbkdf2Prefix        = "pbkdf2-sha256"
+	sessionTTL          = 24 * time.Hour
+	maxSessions         = 16
 )
 
 var (
@@ -37,19 +39,23 @@ var (
 )
 
 type sessionEntry struct {
-	username  string
-	createdAt time.Time
+	username   string
+	generation uint64
+	expiresAt  time.Time
+	timer      *time.Timer
 }
 
 // Manager owns ephemeral in-memory session tokens and password verification
 // shared cleanly across HTTP and WebSocket layers via explicit DI.
 type Manager struct {
-	required bool
-	store    storage.Store
-	dataDir  string
-	onRevoke func(token string)
-	mu       sync.RWMutex
-	tokens   map[string]sessionEntry
+	required     bool
+	store        storage.Store
+	dataDir      string
+	onRevoke     func(token string)
+	mu           sync.RWMutex
+	tokens       map[string]sessionEntry
+	generation   uint64
+	revokeSocket func(string)
 }
 
 // ManagerOptions configures Manager via explicit constructor DI.
@@ -93,6 +99,7 @@ func (m *Manager) EnsureConfigured(ctx context.Context, envUsername, envPassword
 	if !m.required || m.store == nil {
 		return nil
 	}
+	generation := m.passwordGeneration()
 	if strings.TrimSpace(envUsername) != "" {
 		if err := m.store.Settings().SetRaw(ctx, authUsernameKey, strings.TrimSpace(envUsername)); err != nil {
 			return fmt.Errorf("auth: save username: %w", err)
@@ -103,7 +110,7 @@ func (m *Manager) EnsureConfigured(ctx context.Context, envUsername, envPassword
 		if err != nil {
 			return err
 		}
-		if err := m.store.Settings().SetRaw(ctx, passwordHashKey, hash); err != nil {
+		if err := m.replacePassword(ctx, generation, hash); err != nil {
 			return err
 		}
 		if p := m.InitialPasswordPath(); p != "" {
@@ -137,7 +144,7 @@ func (m *Manager) EnsureConfigured(ctx context.Context, envUsername, envPassword
 	if err := writeSecretFile0600(credPath, plain+"\n"); err != nil {
 		return fmt.Errorf("auth: write initial password file: %w", err)
 	}
-	if err := m.store.Settings().SetRaw(ctx, passwordHashKey, hash); err != nil {
+	if err := m.replacePassword(ctx, generation, hash); err != nil {
 		_ = os.Remove(credPath)
 		return fmt.Errorf("auth: store initial password hash: %w", err)
 	}
@@ -194,12 +201,17 @@ func (m *Manager) Login(ctx context.Context, username, password string) (string,
 		return "", "", ErrInvalidCredentials
 	}
 	expectedUser := "admin"
-	if storedUser, ok, err := m.store.Settings().GetRaw(ctx, authUsernameKey); err == nil && ok && storedUser != "" {
+	storedUser, ok, err := m.store.Settings().GetRaw(ctx, authUsernameKey)
+	if err != nil {
+		return "", "", ErrInvalidCredentials
+	}
+	if ok && storedUser != "" {
 		expectedUser = storedUser
 	}
 	if subtle.ConstantTimeCompare([]byte(username), []byte(expectedUser)) != 1 {
 		return "", "", ErrInvalidCredentials
 	}
+	generation := m.passwordGeneration()
 	storedHash, ok, err := m.store.Settings().GetRaw(ctx, passwordHashKey)
 	if err != nil || !ok || storedHash == "" {
 		return "", "", ErrInvalidCredentials
@@ -208,7 +220,7 @@ func (m *Manager) Login(ctx context.Context, username, password string) (string,
 		return "", "", ErrInvalidCredentials
 	}
 
-	token, err := m.issueToken(expectedUser)
+	token, err := m.issueToken(expectedUser, generation)
 	if err != nil {
 		return "", "", err
 	}
@@ -226,6 +238,7 @@ func (m *Manager) ChangePassword(ctx context.Context, currentPassword, newPasswo
 	if m.store == nil {
 		return ErrInvalidCredentials
 	}
+	generation := m.passwordGeneration()
 	storedHash, ok, err := m.store.Settings().GetRaw(ctx, passwordHashKey)
 	if err != nil || !ok || storedHash == "" {
 		return ErrInvalidCredentials
@@ -237,13 +250,62 @@ func (m *Manager) ChangePassword(ctx context.Context, currentPassword, newPasswo
 	if err != nil {
 		return err
 	}
-	if err := m.store.Settings().SetRaw(ctx, passwordHashKey, newHash); err != nil {
+	if err := m.replacePassword(ctx, generation, newHash); err != nil {
 		return err
 	}
 	if p := m.InitialPasswordPath(); p != "" {
 		_ = os.Remove(p)
 	}
 	return nil
+}
+
+func (m *Manager) passwordGeneration() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.generation
+}
+
+// Verification can run outside the lock. Only a login or rotation that read
+// the current generation may publish its result.
+func (m *Manager) replacePassword(ctx context.Context, generation uint64, hash string) error {
+	m.mu.Lock()
+	if generation != m.generation {
+		m.mu.Unlock()
+		return ErrInvalidCredentials
+	}
+	if err := m.store.Settings().SetRaw(ctx, passwordHashKey, hash); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.generation++
+	retired := m.tokens
+	m.tokens = make(map[string]sessionEntry)
+	m.mu.Unlock()
+
+	for token, entry := range retired {
+		entry.timer.Stop()
+		m.revoked(token)
+	}
+	return nil
+}
+
+// SetSocketRevoker connects the Host hub after both it and the manager exist.
+func (m *Manager) SetSocketRevoker(revoke func(string)) {
+	m.mu.Lock()
+	m.revokeSocket = revoke
+	m.mu.Unlock()
+}
+
+func (m *Manager) revoked(token string) {
+	m.mu.RLock()
+	revoke := m.revokeSocket
+	m.mu.RUnlock()
+	if revoke != nil {
+		revoke(token)
+	}
+	if m.onRevoke != nil {
+		m.onRevoke(token)
+	}
 }
 
 // ValidateToken resolves an active session token to its authenticated username.
@@ -253,8 +315,12 @@ func (m *Manager) ValidateToken(token string) (string, bool) {
 	}
 	m.mu.RLock()
 	entry, ok := m.tokens[token]
+	valid := ok && entry.generation == m.generation && time.Now().Before(entry.expiresAt)
 	m.mu.RUnlock()
-	if !ok {
+	if !valid {
+		if ok {
+			m.Logout(token)
+		}
 		return "", false
 	}
 	return entry.username, true
@@ -266,23 +332,45 @@ func (m *Manager) Logout(token string) {
 		return
 	}
 	m.mu.Lock()
+	entry, ok := m.tokens[token]
 	delete(m.tokens, token)
-	hook := m.onRevoke
 	m.mu.Unlock()
-	if hook != nil {
-		hook(token)
+	if ok {
+		entry.timer.Stop()
+		m.revoked(token)
 	}
 }
 
-func (m *Manager) issueToken(username string) (string, error) {
+func (m *Manager) issueToken(username string, generation uint64) (string, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", fmt.Errorf("auth: generate session token: %w", err)
 	}
 	token := hex.EncodeToString(raw[:])
 	m.mu.Lock()
-	m.tokens[token] = sessionEntry{username: username, createdAt: time.Now().UTC()}
+	if generation != m.generation {
+		m.mu.Unlock()
+		return "", ErrInvalidCredentials
+	}
+	var oldest string
+	if len(m.tokens) >= maxSessions {
+		for key, entry := range m.tokens {
+			if oldest == "" || entry.expiresAt.Before(m.tokens[oldest].expiresAt) {
+				oldest = key
+			}
+		}
+		m.tokens[oldest].timer.Stop()
+		delete(m.tokens, oldest)
+	}
+	// The timer also retires idle sockets that never make another HTTP request.
+	m.tokens[token] = sessionEntry{
+		username: username, generation: generation, expiresAt: time.Now().Add(sessionTTL),
+		timer: time.AfterFunc(sessionTTL, func() { m.Logout(token) }),
+	}
 	m.mu.Unlock()
+	if oldest != "" {
+		m.revoked(oldest)
+	}
 	return token, nil
 }
 
@@ -318,11 +406,14 @@ func VerifyPassword(plain, stored string) bool {
 	if err != nil || len(salt) == 0 {
 		return false
 	}
-	expected, err := hex.DecodeString(parts[3])
-	if err != nil || len(expected) == 0 {
+	if len(parts[3]) != hex.EncodedLen(pbkdf2KeyLen) {
 		return false
 	}
-	actual, err := pbkdf2.Key(sha256.New, plain, salt, iters, len(expected))
+	expected, err := hex.DecodeString(parts[3])
+	if err != nil {
+		return false
+	}
+	actual, err := pbkdf2.Key(sha256.New, plain, salt, iters, pbkdf2KeyLen)
 	if err != nil {
 		return false
 	}

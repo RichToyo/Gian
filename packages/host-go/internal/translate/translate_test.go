@@ -1201,6 +1201,38 @@ func (b *blockingKeyStore) TranslationKeyGet(ctx context.Context) (*string, erro
 }
 func (b *blockingKeyStore) TranslationKeySet(ctx context.Context, key *string) error { return nil }
 
+type deadlineKeyStore struct{ blockingKeyStore }
+
+func (*deadlineKeyStore) TranslationKeyGet(ctx context.Context) (*string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRequestDeadlineDuringKeyLookup(t *testing.T) {
+	db := openTranslateTestDB(t)
+	if _, err := db.Settings().Patch(t.Context(), map[string]any{
+		"translation": map[string]any{
+			"sending_language": "en", "reading_language": "fr",
+			"agent_id": OpenAIAgentID, "model": "gpt-6-astra",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prov := &countingFailProvider{}
+	svc := NewService(ServiceDeps{
+		DB: db, Keys: &deadlineKeyStore{}, Provider: prov,
+		IMScopeChecker: func(context.Context, string) bool { return true },
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := svc.Translate(ctx, TranslateRequest{
+		ScopeKind: ScopeIM, ScopeID: "channel", RequestID: "deadline", Text: "Hello", Purpose: PurposeRead,
+	})
+	if !errors.Is(err, ErrRequestCanceled) || prov.calls.Load() != 0 {
+		t.Fatalf("expired request: %v, provider calls: %d", err, prov.calls.Load())
+	}
+}
+
 type countingFailProvider struct {
 	calls atomic.Int32
 }

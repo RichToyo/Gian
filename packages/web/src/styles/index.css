@@ -1,4 +1,6 @@
 @import url('./tokens.css');
+/* v0.8.4: the one place for sizes, type and times. */
+@import url('./sizes.css');
 @import url('./shell.css');
 @import url('./components.css');
 @import url('./coding.css');
@@ -12,13 +14,11 @@
 @import url('./shell-v2.css');
 /* Persistent primary navigation from the approved 2026-08-31 sidebar. */
 @import url('./sidebar-navigation.css');
-@import url('./section-page.css');
 /* Legacy Settings rules still in use: helpers the Agents page uses (the
    hosted Appearance section went with SettingsBody in WS-6a). Moved
    verbatim out of the deleted settings-v3.css in v0.8.2 WS-3b, in its
    cascade position. */
 @import url('./settings-legacy-hosted.css');
-/* Settings › Remote — enrollment / pairing / devices / audit. */
 @import url('./getting-started.css');
 /* Workspaces v3 — Inspector list + Workbench detail tab; loaded after V2 so
    the .ws-* list + .ws-detail-tab overrides win. */
@@ -56,6 +56,13 @@
 @import url('./skins/backdrop-skins.css');
 @import url('./skins/backdrop.css');
 @import url('./skins/appearance.css');
+/* v0.8.5: the Slack themes' layering and their picker. */
+@import url('./skins/slack.css');
+@import url('./skins/rail-scrim.css');
+@import url('./skins/sidebar-ink.css');
+/* v0.8.4: the slim rail with IM and Bots, on the frame the skins paint. */
+@import url('./side-rail.css');
+@import url('./history-menu.css');
 
 * {
   box-sizing: border-box;

@@ -5,7 +5,7 @@ import {
   type AttentionMessage,
   type VisibleNotificationSurface,
 } from '@gian/shared';
-import type { WorkbenchState } from './workbench/model.js';
+import type { Pane } from './workbench/model.js';
 import { desktopBridge } from './desktop-bridge.js';
 
 // v2 stores device-level fields only. The user-level master/kind switches
@@ -35,7 +35,7 @@ export type BrowserNotificationPermission = NotificationPermission | 'unsupporte
  * conversation, Settings or anything else is in front, is not visible.
  */
 export function visibleNotificationSurfaces(
-  workbench: Pick<WorkbenchState, 'panes' | 'focusedPaneId'>,
+  workbench: { panes: readonly Pane[]; focusedPaneId: string },
   threadRootOf: (channelId: string) => string | null,
 ): VisibleNotificationSurface[] {
   const panes = [...workbench.panes].sort((a, b) => Number(b.id === workbench.focusedPaneId) - Number(a.id === workbench.focusedPaneId));

@@ -81,6 +81,7 @@ import { ConversationFind } from '../transcript/ConversationFind.js';
 import { TranscriptMinimap } from '../transcript/TranscriptMinimap.js';
 import type { ApprovalActionContext, QueueEntry, TranscriptItem } from '../types.js';
 import { isTurnRunning } from '../session-routing.js';
+import { useStayAtEnd } from '../utils/stay-at-end.js';
 import type { TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
 import type { TranscriptTextSelection } from '../transcript/selection-context.js';
 import {
@@ -233,6 +234,7 @@ export function SessionMain({
   const t = useT();
   const translation = useTranslation(session.id);
   const mainScrollRef = useRef<HTMLDivElement>(null);
+  useStayAtEnd(mainScrollRef, session.id);
   // Conversation find (Issue #168): while the find bar owns navigation, the
   // transcript must not re-pin to the bottom on streaming/new messages.
   const [findActive, setFindActive] = useState(false);
@@ -368,6 +370,13 @@ export function SessionMain({
   const workerReadOnly = parentBot !== null
     || (!isBot && session.type === 'subtask' && session.created_by_actor_kind === 'internal_session');
   const transcriptReadOnly = sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly;
+  // A Worker's chat is read-only, but a request that waits for the owner (not
+  // for the assistant) is answered right here.
+  const workerActivity = useBotActivity(workerReadOnly ? parentBot?.id ?? null : null);
+  const workerRequestsLocked = sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly;
+  const approvalsForOwner = useMemo(() => new Set(workerRequestsLocked ? [] : (workerActivity?.needsYou ?? [])
+    .flatMap(item => (item.kind === 'approval' && item.sessionId === session.id && item.interactionId ? [item.interactionId] : []))),
+  [session.id, workerActivity, workerRequestsLocked]);
   const selectionCreatePending = selectionCreateRun?.phase === 'pending'
     || selectionCreateRun?.phase === 'optimistic';
   const askSelectionEnabled = !transcriptReadOnly
@@ -763,6 +772,7 @@ export function SessionMain({
               approvalsLockedReason={transcriptReadOnly
                 ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
                 : null}
+              approvalsForOwner={approvalsForOwner}
               selectionActions={{
                 translate: {
                   label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
@@ -829,6 +839,7 @@ export function SessionMain({
               steerAdvertised: advertisedSteer,
               completed: sessionCompleted || archivedReadOnly || workerReadOnly,
             }) ? onQueueSendNow : undefined}
+            onSendHeld={turnRunning || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly ? undefined : onQueueSendNow}
             readOnly={sessionCompleted || archivedReadOnly || workerReadOnly}
           />
           {/* Nothing sits above the composer (owner 2026-12-03); scrolled up, a

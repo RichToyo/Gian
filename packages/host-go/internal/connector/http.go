@@ -14,22 +14,29 @@ const maxMgmtBodyBytes = 1 << 20
 // connectors (/api/pa/bots/{id}/connectors*) and PR #24 external connectors
 // (/api/connectors/* backed by mcp_servers).
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
+	// Browser requests that can configure or launch local commands must be same-origin.
+	guard := http.NewCrossOriginProtection()
+	guard.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeConnectorErr(w, ErrForbidden)
+	}))
+
 	// Inbound PA Bot Connectors (both /api/pa/bots/* and /api/bots/* prefixes — P1-15)
 	for _, prefix := range []string{"/api/pa/bots", "/api/bots"} {
 		mux.HandleFunc("GET "+prefix+"/{id}/connectors", s.handleListBotConnectors)
 		mux.HandleFunc("POST "+prefix+"/{id}/connectors", s.handleCreateBotConnector)
+		mux.Handle("PATCH "+prefix+"/{id}/connectors/{binding}", guard.Handler(http.HandlerFunc(s.handleUpdateBotConnector)))
 		mux.HandleFunc("POST "+prefix+"/{id}/connectors/{binding}/rotate", s.handleRotateBotConnector)
 		mux.HandleFunc("POST "+prefix+"/{id}/connectors/{binding}/revoke", s.handleRevokeBotConnector)
 	}
 
 	// External Connector / MCP Server Registry (PR #24)
 	mux.HandleFunc("GET /api/connectors", s.handleListExternalConnectors)
-	mux.HandleFunc("POST /api/connectors", s.handleCreateExternalConnector)
+	mux.Handle("POST /api/connectors", guard.Handler(http.HandlerFunc(s.handleCreateExternalConnector)))
 	mux.HandleFunc("GET /api/connectors/{id}", s.handleGetExternalConnector)
-	mux.HandleFunc("PATCH /api/connectors/{id}", s.handleUpdateExternalConnector)
+	mux.Handle("PATCH /api/connectors/{id}", guard.Handler(http.HandlerFunc(s.handleUpdateExternalConnector)))
 	mux.HandleFunc("DELETE /api/connectors/{id}", s.handleDeleteExternalConnector)
 	mux.HandleFunc("POST /api/connectors/{id}/health", s.handleExternalConnectorHealth)
-	mux.HandleFunc("POST /api/connectors/{id}/test", s.handleExternalConnectorTest)
+	mux.Handle("POST /api/connectors/{id}/test", guard.Handler(http.HandlerFunc(s.handleExternalConnectorTest)))
 }
 
 func (s *Service) handleListBotConnectors(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +45,29 @@ func (s *Service) handleListBotConnectors(w http.ResponseWriter, r *http.Request
 		writeConnectorErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": bindings})
+	total, lastMinute, err := s.usage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+	type listed struct {
+		Binding
+		SendCommand string `json:"send_command,omitempty"`
+		CurlCommand string `json:"curl_command,omitempty"`
+	}
+	out := make([]listed, len(bindings))
+	for i, b := range bindings {
+		out[i].Binding = b
+		out[i].SendCommand, out[i].CurlCommand = s.commands(b)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bindings": out,
+		"limits": map[string]int{
+			"connectors": MaxActiveConnectorsTotal, "connectors_per_bot": MaxActiveConnectorsPerBot,
+			"events_per_minute": EventsPerMinutePerBot, "event_bytes": MaxEventBodyBytes, "data_bytes": MaxEventDataBytes,
+		},
+		"usage": map[string]int{"connectors": total, "events_last_minute": lastMinute},
+	})
 }
 
 func (s *Service) handleCreateBotConnector(w http.ResponseWriter, r *http.Request) {
@@ -47,12 +76,26 @@ func (s *Service) handleCreateBotConnector(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	res, err := s.CreateBinding(r.Context(), r.PathValue("id"), req)
+	res, err := s.CreateBindingByOwner(r.Context(), r.PathValue("id"), req)
 	if err != nil {
 		writeConnectorErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Service) handleUpdateBotConnector(w http.ResponseWriter, r *http.Request) {
+	var req UpdateBindingRequest
+	if err := readMgmtJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	binding, err := s.UpdateBinding(r.Context(), r.PathValue("id"), r.PathValue("binding"), req)
+	if err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"binding": binding})
 }
 
 func (s *Service) handleRotateBotConnector(w http.ResponseWriter, r *http.Request) {

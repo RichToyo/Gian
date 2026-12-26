@@ -417,6 +417,50 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('syncs a fresh catalog, installs and updates a proxy before any agent exists', async () => {
+    routes.agents = [];
+    renderPage(routes, { catalog: { ...fixtureCatalog('catalog-empty'), items: [] }, legacy: [], plugins: [] });
+    const sync = fixture.sync;
+    let offer = fixtureCatalog('available').items[0]!;
+    fixture.sync = async () => {
+      await sync();
+      fixture.setItem(offer);
+    };
+    const row = await screen.findByTestId('catalog-open-claude');
+    expect(fixture.calls).toEqual(['list', 'sync', 'list']);
+    expect(row.getAttribute('data-state')).toBe('not-installed');
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByTestId('proxy-action-install'));
+    await waitFor(() => expect(row.getAttribute('data-state')).toBe('installed'));
+    expect(fixture.calls).toContain('install:claude');
+    offer = fixtureCatalog('update').items[0]!;
+    fireEvent.click(await screen.findByTestId('proxy-action-refresh'));
+    fireEvent.click(await screen.findByTestId('proxy-action-update'));
+    await waitFor(() => expect(toasts()).toContain('Claude Code proxy updated to 0.8.2.'));
+    expect(fixture.calls).toContain('update:claude');
+    expect(routes.creates).toHaveLength(0);
+  });
+
+  it('offers an installed proxy in Add agent before its managed CLI is installed', async () => {
+    routes.agents = [];
+    const catalog = fixtureCatalog('installed');
+    const claude = catalog.items[0]!;
+    claude.runtime.state = 'setup_required';
+    claude.availableActions.push('install_runtime');
+    renderPage(routes, { catalog: { ...catalog, items: [claude] } });
+    fireEvent.click(await screen.findByTestId('agents-empty-add'));
+    const dialog = await screen.findByTestId('agent-create-dialog');
+    expect(within(dialog).getByRole('option', { name: 'Claude Code' })).toBeTruthy();
+    expect(within(dialog).queryByTestId('agent-create-download-hint')).toBeNull();
+  });
+
+  it('keeps catalog retry available without agents or cached proxies', async () => {
+    routes.agents = [];
+    renderPage(routes, { catalog: { ...fixtureCatalog('catalog-error'), items: [] } });
+    fireEvent.click(await screen.findByTestId('catalog-sync'));
+    await waitFor(() => expect(fixture.calls).toContain('sync'));
+  });
+
   it('shows the empty state with Add agent and Open Getting Started', async () => {
     routes.agents = [];
     renderPage(routes, { scenario: 'installed' });

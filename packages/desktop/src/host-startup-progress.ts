@@ -24,6 +24,7 @@ const RUNTIME_NAMES: Readonly<Record<string, string>> = {
 const PROVISIONING = /^\[gian\] provisioning (\S+) \S+ into /;
 const MIGRATION = /^\[gian\] applied migration /;
 const LEGACY_IMPORT = /^\[gian\] legacy-import:\s*(.+)$/;
+const LISTENING = /^\[gian\] listening on /;
 
 function formatLegacyImportDetail(rest: string): string {
   const lower = rest.trim().toLowerCase();
@@ -78,6 +79,8 @@ export class HostStartupProgress {
   private migrating = false;
   private lastMigrationActivityAt: number | null = null;
   private migrationEventCount = 0;
+  private listening = false;
+  private migrated = false;
 
   constructor(
     private readonly logFile: string,
@@ -93,6 +96,8 @@ export class HostStartupProgress {
     this.migrating = false;
     this.lastMigrationActivityAt = null;
     this.migrationEventCount = 0;
+    this.listening = false;
+    this.migrated = false;
     try {
       this.offset = existsSync(this.logFile) ? statSync(this.logFile).size : 0;
     } catch {
@@ -112,8 +117,20 @@ export class HostStartupProgress {
     return this.migrationEventCount;
   }
 
+  /** Whether this launch got as far as answering requests, as of the last poll. */
+  hasListened(): boolean {
+    return this.listening;
+  }
+
+  /** Whether this launch changed data for a new version, as of the last poll. */
+  hasMigrated(): boolean {
+    return this.migrated;
+  }
+
   poll(): HostStartupStatus {
     for (const line of this.readNewLines()) {
+      this.listening ||= LISTENING.test(line);
+      this.migrated ||= MIGRATION.test(line) || LEGACY_IMPORT.test(line);
       const runtime = PROVISIONING.exec(line);
       if (runtime) {
         this.step += 1;

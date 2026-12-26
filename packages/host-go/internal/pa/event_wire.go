@@ -93,9 +93,9 @@ func (ev PAEvent) MarshalJSON() ([]byte, error) {
 	switch state {
 	case "queued", "pending", "failed":
 		delivery = state
-	case "dispatching", "ambiguous":
+	case "dispatching", "ambiguous", deliveryHeldRetry, deliverySending:
 		delivery = "pending"
-	case "pre_dispatch_failed":
+	case "pre_dispatch_failed", deliveryUndeliverable:
 		delivery = "failed"
 	default:
 		seen = &created

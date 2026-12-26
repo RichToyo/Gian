@@ -37,6 +37,7 @@ import './im-v2.css';
 import type { ConversationActor, ConversationDecision, ConversationMessage, ConversationRoot, DecisionAnswerInputs, DecisionChoice, DecisionInput } from './shared-types.js';
 import type { IdentityLook } from '../identity/looks.js';
 import type { ForwardCard } from './local-im-extras.js';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -273,6 +274,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
           <>
             {editing && acts?.edit ? (
               <div className="cv-edit" data-testid={`edit-${message.id}`}>
+                <HoldTab />
                 <ImEditComposer initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
                                 onCancel={() => { setEditing(false); setEditError(null); }}
                                 onSave={async markdown => {
@@ -978,6 +980,7 @@ export function DecisionCard({ card }: { card: ConversationDecision }) {
       {withInputs && inputs.length > 0 && !answered && (
         <fieldset className="cv-decision-inputs" disabled={locked} data-testid={`decision-inputs-${card.occurrenceId}`}>
           <legend className="visually-hidden">{t('conversations.decision.inputs')}</legend>
+          {Object.values(values).some(value => value === true || (value !== false && filled(value))) && <HoldTab />}
           {inputs.map(input => (
             <DecisionField key={input.id} input={input} value={values[input.id] ?? emptyValue(input)} onChange={value => edit(input.id, value)} />
           ))}

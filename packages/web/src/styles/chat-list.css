@@ -18,7 +18,7 @@
   flex: 1;
   min-width: 0;
   margin: 0;
-  font: 650 15px/1.2 var(--font-sans);
+  font: 700 15px/1.2 var(--font-sans);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -41,22 +41,22 @@
 .sidebar .sb-section {
   margin: 10px 2px 2px;
   padding: 3px 8px;
-  font: 600 11px/1.3 var(--font-sans);
+  font: 700 11px/1.3 var(--font-sans);
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .sidebar .sb-section.need { color: var(--warn-text, oklch(0.5 0.14 60)); }
-.sb-section-count { margin-left: 4px; font-weight: 500; letter-spacing: 0; }
+.sb-section-count { margin-left: 4px; font-weight: 400; letter-spacing: 0; }
 /* A repo inside Repos: its name, quieter than the group labels. */
 .sidebar .sb-group {
   margin: 6px 2px 1px;
   padding: 4px 8px;
-  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  font: 700 var(--fz-12)/1.3 var(--font-sans);
   color: var(--text-2);
 }
 .sidebar .sb-group:hover { background: var(--row-hover); }
-.sidebar .sb-group .count { font: 500 11px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.sidebar .sb-group .count { font: 400 11px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
 .sidebar .sb-group .sb-group-ico { width: 14px; }
 
 /* Rows. */
@@ -88,7 +88,7 @@
 :is(.sidebar, .b8-side) .session-row .ri-row1 { padding-right: 0; gap: 4px; }
 :is(.sidebar, .b8-side) .session-row .ri-title {
   flex: 0 1 auto;
-  font: 550 var(--fz-13)/1.3 var(--font-sans);
+  font: 400 var(--fz-13)/1.3 var(--font-sans);
   color: var(--text);
 }
 /* Delegation / timer markers sit right after the title, never in
@@ -100,7 +100,7 @@
   opacity: 1;
   color: var(--text-3);
 }
-:is(.sidebar, .b8-side) .rail-item.session-row.active .ri-title { font-weight: 600; }
+:is(.sidebar, .b8-side) .rail-item.session-row.active .ri-title { font-weight: 700; }
 :is(.sidebar, .b8-side) .session-row.unread .ri-title { font-weight: 700; }
 :is(.sidebar, .b8-side) .session-row.unread .ri-title::after {
   content: "";
@@ -152,7 +152,7 @@
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  font: 500 11px/1.3 var(--font-sans);
+  font: 400 11px/1.3 var(--font-sans);
   color: var(--text-3);
 }
 .ri-state::before {
@@ -165,7 +165,7 @@
 }
 .ri-state.work { color: var(--accent-text); }
 .ri-state.work::before { background: var(--accent); animation: chats-pulse 1.4s ease-in-out infinite; }
-.ri-state.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.ri-state.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 700; }
 .ri-state.need::before { background: var(--warn, oklch(0.72 0.16 70)); }
 .ri-state.done { color: var(--ok); }
 .ri-state.done::before { background: var(--ok); }
@@ -184,12 +184,11 @@
   background: var(--surface);
   box-shadow: var(--shadow-1);
   color: var(--text);
-  font: 500 11px/1.6 var(--font-sans);
+  font: 400 11px/1.6 var(--font-sans);
   cursor: pointer;
 }
 .ri-mini button.go { background: var(--warn, oklch(0.72 0.16 70)); color: var(--on-warn); box-shadow: none; }
 :is(.sidebar, .b8-side) .session-row.deciding:hover .ri-meta { opacity: 1; }
-:is(.sidebar, .b8-side) .session-row.deciding .ri-acts { display: none; }
 
 /* A repo's "N chats ⌄" and a bot's "N Workers ⌄" open and close its
    chats. */
@@ -212,7 +211,7 @@
 .sidebar .bot-history-h {
   margin: 6px 0 2px 36px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -240,20 +239,20 @@
   border-radius: 6px;
   background: none;
   color: var(--text-3);
-  font: 500 12px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
 }
 .msg-filter:hover { color: var(--text); background: var(--row-hover); }
-.msg-filter.on { color: var(--text); background: oklch(from var(--text) l c h / 0.07); font-weight: 600; }
+.msg-filter.on { color: var(--text); background: oklch(from var(--text) l c h / 0.07); font-weight: 700; }
 .msg-filter:focus-visible { outline: 1.5px solid var(--accent); outline-offset: -1px; }
 .msg-filter-n {
-  font: 500 11px/1 var(--font-sans);
+  font: 400 11px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
 .msg-filter.on .msg-filter-n { color: var(--text-2); }
-.msg-filter-n.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 650; }
+.msg-filter-n.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 700; }
 
 .msg-empty {
   margin: 28px 16px;
@@ -277,7 +276,7 @@
   align-items: center;
   gap: 3px;
   vertical-align: bottom;
-  font-weight: 550;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--accent-text);
 }
@@ -297,6 +296,7 @@
 }
 .ri-later-done:hover,
 .ri-later-done:focus-visible { border-color: var(--ok); background: var(--ok); color: #fff; outline: none; }
+[data-theme="dark"] .ri-later-done:is(:hover, :focus-visible) { color: var(--text-inv); }
 
 /* A repo in All: a folder badge, its chats' most pressing state and its
    latest activity on the right. It has no hover

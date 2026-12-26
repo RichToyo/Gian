@@ -5,11 +5,13 @@
  * store is mocked: nothing reaches the network.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import type { PaBotActivityView, Session } from '@gian/shared';
 import type { BotDetail, BotView } from '../src/bots/bots-client.js';
+import { ConnectorsHost, connectorsFetch } from './fixtures/connectors-host.js';
+import { mockFetch } from './setup.js';
 
 const activity: PaBotActivityView = {
   botId: 'b1',
@@ -228,6 +230,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
   it('opens Bot settings in the unified sidebar; its Connectors block is a read-only summary that links to Settings Connectors', async () => {
     const user = userEvent.setup();
     const openConnectorsSettings = vi.fn();
+    mockFetch(connectorsFetch(new ConnectorsHost()));
     const actions = page({ openConnectorsSettings });
     await user.click(screen.getByTestId('bot-side-tab-settings'));
     const gear = screen.getByTestId('gear-sheet');
@@ -240,7 +243,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(screen.queryByTestId('gear-close')).toBeNull();
     expect(within(gear).getByTestId('gear-instructions')).toHaveTextContent('Ship carefully.');
     const connectors = within(gear).getByTestId('gear-connectors');
-    expect(within(connectors).getByTestId('gear-mcp-summary')).toHaveTextContent('Gian Built-in MCPAliveAlways on');
+    await waitFor(() => expect(within(connectors).getByTestId('gear-mcp-summary')).toHaveTextContent('Gian Built-in MCPHealthyAlways on'));
     expect(connectors).toHaveTextContent('CI webhooks · Wakes the bot');
     expect(within(connectors).queryByRole('switch')).toBeNull();
     await user.click(within(gear).getByTestId('gear-delete'));

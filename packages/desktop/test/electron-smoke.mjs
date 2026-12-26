@@ -372,12 +372,12 @@ try {
     const topbarStyle = getComputedStyle(element);
     const actionStyle = getComputedStyle(element.querySelector('button'));
     return {
-      paddingLeft: Number.parseFloat(topbarStyle.paddingLeft),
+      lights: topbarStyle.getPropertyValue('--tb-lights').trim(),
       topbarRegion: topbarStyle.getPropertyValue('-webkit-app-region'),
       actionRegion: actionStyle.getPropertyValue('-webkit-app-region'),
     };
   });
-  assert.ok(titlebarChrome.paddingLeft >= 82);
+  assert.equal(titlebarChrome.lights, '82px');
   assert.equal(titlebarChrome.topbarRegion, 'drag');
   assert.equal(titlebarChrome.actionRegion, 'no-drag');
 

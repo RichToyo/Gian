@@ -445,6 +445,7 @@
         "packages/desktop/test/config.test.ts",
         "packages/desktop/test/github-preload.test.ts",
         "packages/desktop/test/legacy-host-retirement.test.ts",
+        "packages/desktop/test/managed-host-restart.test.ts",
         "packages/desktop/test/managed-host-shutdown.test.ts",
         "packages/desktop/test/managed-host.test.ts",
         "packages/desktop/test/menubar-controller.test.ts",
@@ -452,9 +453,16 @@
         "packages/desktop/test/native-notifications.test.ts",
         "packages/desktop/test/remote-transport.test.ts",
         "packages/desktop/test/resource-picker.test.ts",
+        "packages/desktop/test/screenshot-annotations.test.ts",
+        "packages/desktop/test/screenshot-blur.test.ts",
         "packages/desktop/test/screenshot-controller.test.ts",
+        "packages/desktop/test/screenshot-loupe.test.ts",
+        "packages/desktop/test/screenshot-pins.test.ts",
         "packages/desktop/test/screenshot-preferences.test.ts",
         "packages/desktop/test/secret-codec.test.ts",
+        "packages/desktop/test/tab-menu.test.ts",
+        "packages/desktop/test/renderer-font.test.ts",
+        "packages/desktop/test/titlebar.test.ts",
         "packages/desktop/test/window-lifecycle.test.ts",
         "packages/desktop/test/zoom.test.ts"
       ],
@@ -472,8 +480,32 @@
       "runner": "desktop-node-tsx"
     },
     {
+      "id": "desktop-screenshot-pixels",
+      "patterns": [
+        "packages/desktop/test/screenshot-cover-pixels.test.ts",
+        "packages/desktop/test/screenshot-fill-pixels.test.ts",
+        "packages/desktop/test/screenshot-loupe-pixels.test.ts",
+        "packages/desktop/test/screenshot-pin-pixels.test.ts",
+        "packages/desktop/test/screenshot-stamp-pixels.test.ts",
+        "packages/desktop/test/screenshot-toolbar-layout.test.ts"
+      ],
+      "module": "desktop",
+      "scope": "e2e",
+      "purposes": [
+        "regression"
+      ],
+      "sideEffects": [
+        "browser"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "runner": "desktop-node-tsx"
+    },
+    {
       "id": "desktop-integration",
       "patterns": [
+        "packages/desktop/test/haptics.test.ts",
         "packages/desktop/test/github-auth.test.ts",
         "packages/desktop/test/agent-browser-driver.test.ts",
         "packages/desktop/test/browser-use-broker.test.ts",

@@ -16,7 +16,7 @@ import {
   Badge, Button, Card, Chip, Dialog, DialogPanel, EmptyState, FilterChip, IconButton, ListDetail, ListRow,
   Page, PageHeader, Row, Section, Segmented, Select, Separator, StatusDot, Switch, ToastCard,
 } from '../src/ui/index.js';
-import { SKINS } from '../src/theme.js';
+import { SKIN_CATALOG } from '@gian/shared';
 import '../src/styles/index.css';
 
 const TYPE_ROLES = [
@@ -287,7 +287,7 @@ function Gallery() {
               {['--accent', '--accent-hover', '--ok', '--warn', '--warn-text', '--danger', '--info', '--line-control', '--focus-ring', '--badge-bg'].map(v => <Swatch key={v} name={v.slice(2)} cssVar={v} />)}
             </div>
           </Section>
-          <p className="gal-note">Skins registered: {SKINS.map(s => `${s.name} (${s.kind}, translucency ${s.translucency.locked ? 'locked' : `adjustable ${Math.round(s.translucency.minOpacity * 100)}–${Math.round(s.translucency.maxOpacity * 100)} %, default ${s.translucency.default ? 'on' : 'off'} at ${Math.round(s.translucency.defaultOpacity * 100)} %`})`).join(' · ')}</p>
+          <p className="gal-note">Skins registered: {SKIN_CATALOG.map(s => `${s.name} (translucency ${Math.round(s.translucency.minOpacity * 100)}–${Math.round(s.translucency.maxOpacity * 100)} %, default ${s.translucency.default ? 'on' : 'off'} at ${Math.round(s.translucency.defaultOpacity * 100)} %)`).join(' · ')}</p>
         </Page>
       </div>
 
@@ -311,7 +311,7 @@ function Gallery() {
 const GALLERY_CSS = `
 html, body { overflow: auto !important; height: auto !important; }
 #root { height: auto !important; }
-.gal { display: flex; flex-direction: column; gap: var(--psd-inset); padding: var(--psd-inset); min-height: 100vh; }
+.gal { display: flex; flex-direction: column; gap: 8px; padding: 8px; min-height: 100vh; }
 .gal-island { background: var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1); padding-bottom: var(--space-4); }
 .gal-ld { height: 460px; padding: 0; }
 .gal-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); padding: var(--space-4); }

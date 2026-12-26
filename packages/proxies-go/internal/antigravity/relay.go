@@ -337,7 +337,8 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	for {
 		frag, err := br.ReadSlice('\n')
 		if len(frag) > 0 {
-			if len(buf)+len(frag) > maxBytes+1 {
+			// The payload budget excludes LF and an optional preceding CR.
+			if len(buf)+len(frag) > maxBytes+2 {
 				return nil, errors.New("frame exceeds maximum size")
 			}
 			buf = append(buf, frag...)

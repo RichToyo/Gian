@@ -10,7 +10,7 @@ import { useOperationDispatch } from '../operations/use-operations.js';
 import { frequencySummary } from '../presentation/schedule.js';
 import { Button, EmptyState, StatusDot } from '../ui/index.js';
 import { BotDrawerSkeleton } from './BotSkeleton.js';
-import { WorkerStatus } from './status.js';
+import { StatusPill, WorkerStatus } from './status.js';
 import { workerState } from '../conversations/sidebar-model.js';
 
 interface DrawerJob {
@@ -136,6 +136,8 @@ function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
+  // Set aside: nothing runs, somebody has to send or remove its message.
+  const setAside = !!worker.waitingForDecision;
   const running = activeWorker(worker);
   // B-02: a dot with a tooltip; a chip only for Needs you and Failed.
   const state = worker.status === 'pending' || (worker.status === 'active' && needsAttention)
@@ -148,14 +150,15 @@ function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
       <button type="button" className="bp8-worker-open" onClick={onOpen}>
         <span className="bp8-worker-top">
           <strong>{worker.title}</strong>
-          <span className="bp8-worker-status"><WorkerStatus state={state} /></span>
+          <span className="bp8-worker-status">{setAside ? <StatusPill status="waiting" /> : <WorkerStatus state={state} />}</span>
         </span>
         <span className="bp8-worker-meta">
           {[metadata, duration].filter(Boolean).join(' · ')}
         </span>
+        {setAside && <span className="bp8-worker-report" data-testid="botpane-worker-set-aside">{t('chatStatus.worker.setAsideNow')}</span>}
         {worker.report && <span className="bp8-worker-report">{worker.report}</span>}
       </button>
-      {running && (
+      {running && !setAside && (
         <Button size="sm" variant="ghost" className="bp8-worker-stop" aria-label={t('bots8.pane.stopWorker')}
                 onClick={event => { event.stopPropagation(); void dispatch('session.stop', { sessionId: worker.sessionId }); }}>
           {t('bots8.pane.stop')}

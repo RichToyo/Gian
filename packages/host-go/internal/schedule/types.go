@@ -80,6 +80,7 @@ type Schedule struct {
 	MisfirePolicy       string          `json:"misfire_policy"`
 	Status              string          `json:"status"`
 	StatusReason        *string         `json:"status_reason"`
+	CreatedBy           string          `json:"created_by"`
 	Revision            int             `json:"revision"`
 	NextRunAt           string          `json:"next_run_at,omitempty"`
 	LastRunAt           string          `json:"last_run_at,omitempty"`
@@ -149,6 +150,7 @@ type ScheduleConfirmation struct {
 
 // CreateScheduleRequest creates an active schedule directly (HTTP API / deadlines).
 type CreateScheduleRequest struct {
+	CreatedBy        string          `json:"-"` // Trusted caller only; REST always acts as owner.
 	ControlSessionID string          `json:"control_session_id,omitempty"`
 	Target           *ScheduleTarget `json:"target,omitempty"`
 	Name             string          `json:"name"`

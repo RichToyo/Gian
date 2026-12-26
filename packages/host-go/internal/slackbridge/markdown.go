@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -578,7 +579,7 @@ func splitMarkdownChunks(s string, maxChars int) []string {
 					continue
 				}
 				flush()
-				chunks = append(chunks, splitLongLine(line, maxChars)...)
+				chunks = append(chunks, splitLongLine(line, maxChars, false)...)
 			}
 		}
 	}
@@ -608,9 +609,6 @@ func splitParagraphs(s string) []string {
 
 func splitOversizedCodeBlock(seg mdSegment, maxChars int) []string {
 	lines := strings.Split(seg.text, "\n")
-	if len(lines) <= 2 {
-		return splitLongLine(seg.text, maxChars)
-	}
 	openFence := seg.fenceOpen
 	closeFence := seg.fenceClose
 	inner := lines[1:]
@@ -621,7 +619,7 @@ func splitOversizedCodeBlock(seg mdSegment, maxChars int) []string {
 	overhead := len(openFence) + 1 + 1 + len(closeFence)
 	bodyLimit := maxChars - overhead
 	if bodyLimit < 64 {
-		return splitLongLine(seg.text, maxChars)
+		return splitLongLine(seg.text, maxChars, true)
 	}
 
 	var out []string
@@ -637,7 +635,7 @@ func splitOversizedCodeBlock(seg mdSegment, maxChars int) []string {
 	for _, line := range inner {
 		if len(line) > bodyLimit {
 			flushCode()
-			for _, part := range splitLongLine(line, bodyLimit) {
+			for _, part := range splitLongLine(line, bodyLimit, true) {
 				out = append(out, openFence+"\n"+part+"\n"+closeFence)
 			}
 			continue
@@ -658,7 +656,7 @@ func splitOversizedCodeBlock(seg mdSegment, maxChars int) []string {
 	return out
 }
 
-func splitLongLine(line string, maxChars int) []string {
+func splitLongLine(line string, maxChars int, code bool) []string {
 	if maxChars <= 0 || len(line) <= maxChars {
 		return []string{line}
 	}
@@ -672,7 +670,7 @@ func splitLongLine(line string, maxChars int) []string {
 			_, size := utf8.DecodeRuneInString(line)
 			cut = size
 		}
-		if sp := strings.LastIndexByte(line[:cut], ' '); sp > cut/2 {
+		if sp := strings.LastIndexByte(line[:cut], ' '); !code && sp > cut/2 {
 			parts = append(parts, line[:sp])
 			line = strings.TrimLeft(line[sp+1:], " ")
 			continue
@@ -735,16 +733,34 @@ func newPlaceholderStore(input string) *placeholderStore {
 
 func (p *placeholderStore) add(val string) string {
 	idx := len(p.items)
-	p.items = append(p.items, val)
-	return fmt.Sprintf("%s%d\x00", p.prefix, idx)
+	// A link label can already contain protected inline code. Resolve
+	// earlier tokens here so the final pass never rescans inserted text.
+	p.items = append(p.items, p.restore(val))
+	return p.prefix + strconv.Itoa(idx) + "\x00"
 }
 
 func (p *placeholderStore) restore(s string) string {
-	for i := len(p.items) - 1; i >= 0; i-- {
-		token := fmt.Sprintf("%s%d\x00", p.prefix, i)
-		s = strings.ReplaceAll(s, token, p.items[i])
+	if len(p.items) == 0 || !strings.Contains(s, p.prefix) {
+		return s
 	}
-	return s
+	var out strings.Builder
+	out.Grow(len(s))
+	for {
+		text, rest, found := strings.Cut(s, p.prefix)
+		out.WriteString(text)
+		if !found {
+			return out.String()
+		}
+		digits, tail, closed := strings.Cut(rest, "\x00")
+		i, err := strconv.Atoi(digits)
+		if !closed || err != nil || i < 0 || i >= len(p.items) || digits != strconv.Itoa(i) {
+			out.WriteString(p.prefix)
+			s = rest
+			continue
+		}
+		out.WriteString(p.items[i])
+		s = tail
+	}
 }
 
 func convertNormalMarkdownToMrkdwn(s string) string {
@@ -1085,10 +1101,14 @@ func isCJKOrFullwidth(r rune) bool {
 
 // --- Slack mrkdwn -> Gian-IM Markdown (Reverse Formatting) ---
 
-var reSlackLink = regexp.MustCompile(`<((?:https?://|mailto:)[^>|]+)(?:\|([^>]*))?>`)
+var (
+	reSlackLink      = regexp.MustCompile(`<((?:https?://|mailto:)[^>|\n]+)(?:\|([^>\n]*))?>`)
+	reSlackShortcode = regexp.MustCompile(`:[A-Za-z0-9_+-]+:`)
+	reSlackBullet    = regexp.MustCompile(`^([ \t]*)•[ \t]+`)
+)
 
-// SlackMrkdwnToMarkdown converts Slack-formatted links and HTML entities back to clean
-// Markdown for Gian-IM while preserving fenced code blocks, inline code, and @mentions.
+// SlackMrkdwnToMarkdown restores links, emphasis and emoji for Gian-IM while
+// preserving fenced code blocks, inline code, line breaks and @mentions.
 func SlackMrkdwnToMarkdown(text string) string {
 	if text == "" {
 		return ""
@@ -1132,7 +1152,41 @@ func convertSlackNormalToMarkdown(s string) string {
 	})
 
 	s = unescapeSlackEntities(s)
-	return ph.restore(s)
+	s = protectSlackURLs(s, ph)
+	s = reSlackShortcode.ReplaceAllStringFunc(s, func(match string) string {
+		if emoji, ok := shortcodeToUnicode[strings.ToLower(match[1:len(match)-1])]; ok {
+			return emoji
+		}
+		return ph.add(match)
+	})
+
+	// Gian renders soft breaks. Never pair delimiters across lines or list items.
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		line = reSlackBullet.ReplaceAllString(line, "$1- ")
+		line = replaceDelimited(line, "*", true, func(inner string) string { return "**" + inner + "**" })
+		line = replaceDelimited(line, "_", true, func(inner string) string { return "*" + inner + "*" })
+		line = replaceDelimited(line, "~", true, func(inner string) string { return "~~" + inner + "~~" })
+		lines[i] = line
+	}
+	return ph.restore(strings.Join(lines, "\n"))
+}
+
+func protectSlackURLs(s string, ph *placeholderStore) string {
+	var out strings.Builder
+	last := 0
+	for _, span := range reBareURL.FindAllStringIndex(s, -1) {
+		start, end := span[0], span[1]
+		// Keep a matching outer marker visible without interpreting URL paths.
+		if start > 0 && s[start-1] == s[end-1] && strings.IndexByte("*_~", s[start-1]) >= 0 {
+			end--
+		}
+		out.WriteString(s[last:start])
+		out.WriteString(ph.add(s[start:end]))
+		last = end
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 func unescapeSlackEntities(s string) string {

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Pinned Screenshot</title>
+    <link rel="stylesheet" href="./screenshot-pin.css" />
+    <script src="./screenshot-pin.js" defer></script>
+  </head>
+  <body>
+    <canvas
+      id="pin"
+      tabindex="0"
+      role="img"
+      aria-label="Pinned screenshot. Drag to move, press Escape or double-click to close."
+      aria-keyshortcuts="Escape"
+    ></canvas>
+  </body>
+</html>

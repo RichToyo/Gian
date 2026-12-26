@@ -142,6 +142,9 @@ export class ManagedHostDrainCoordinator {
       let observeExit!: () => void;
       exited = new Promise<void>(resolve => { observeExit = resolve; });
       this.exits.set(child, exited);
+      // The last waiter can time out before the OS delivers the exit.
+      // Cleanup belongs to the child, not to a particular quit attempt.
+      void exited.then(() => this.afterExit(child));
       child.once('exit', observeExit);
       try { hooks.onStopRequested?.(child); } catch {}
       try { child.stdin?.end(); } catch {}
@@ -150,10 +153,7 @@ export class ManagedHostDrainCoordinator {
     }
 
     const waited = await this.waitForExitOrDrain(child, exited, timeoutMs, scheduler, hooks);
-    if (waited === 'exited') {
-      this.afterExit(child);
-      return 'exited';
-    }
+    if (waited === 'exited') return 'exited';
     if (!hooks.forceStop) return 'timed-out';
     this.forced.add(child);
     try { hooks.forceStop(child); } catch {}
@@ -162,9 +162,7 @@ export class ManagedHostDrainCoordinator {
       this.options.forceExitWaitMs ?? MANAGED_HOST_FORCE_EXIT_WAIT_MS,
       scheduler,
     );
-    if (!gone) return 'timed-out';
-    this.afterExit(child);
-    return 'exited';
+    return gone ? 'exited' : 'timed-out';
   };
 
   private afterExit(child: ChildProcess): void {

@@ -33,15 +33,33 @@ const (
 
 // Binding represents a local inbound connector credential bound to a PA bot.
 type Binding struct {
-	ID                string `json:"id"`
-	BotID             string `json:"bot_id"`
-	Name              string `json:"name"`
-	Description       string `json:"description"`
-	Wake              bool   `json:"wake"`
-	CredentialVersion string `json:"credential_version"`
-	RevokedAt         string `json:"revoked_at,omitempty"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	ID                string         `json:"id"`
+	BotID             string         `json:"bot_id"`
+	Name              string         `json:"name"`
+	Description       string         `json:"description"`
+	Icon              string         `json:"icon,omitempty"`
+	LastHeartbeatAt   *string        `json:"lastHeartbeatAt"`
+	LastSeenAt        *string        `json:"lastSeenAt"`
+	LastEventAt       *string        `json:"lastEventAt"`
+	RecentEvents      []EventSummary `json:"recentEvents"`
+	Wake              bool           `json:"wake"`
+	CredentialVersion string         `json:"credential_version"`
+	RevokedAt         string         `json:"revoked_at,omitempty"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+// EventSummary deliberately excludes payloads, routing keys and event IDs.
+// EventSummary is one line of a connector's history: "ok" for an event the bot
+// got (or a heartbeat), "listed" for one it isn't told about because it may not
+// be woken, "pending", "failed" or "ambiguous"; "refused" with the reason and
+// "repeated" for one that wasn't taken. Those two carry how many there were in a row.
+type EventSummary struct {
+	Time   string `json:"time"`
+	Kind   string `json:"kind"`
+	Result string `json:"result"`
+	Reason string `json:"reason,omitempty"`
+	Count  int    `json:"count,omitempty"`
 }
 
 // CreateBindingRequest configures a new inbound connector for a bot.
@@ -49,7 +67,17 @@ type Binding struct {
 type CreateBindingRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	Icon        string `json:"icon,omitempty"`
 	Wake        *bool  `json:"wake,omitempty"`
+}
+
+// UpdateBindingRequest changes what is given and leaves the rest: neither the
+// token nor the files of the connector are touched.
+type UpdateBindingRequest struct {
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Icon        *string `json:"icon,omitempty"`
+	Wake        *bool   `json:"wake,omitempty"`
 }
 
 // ProvisionResult is returned by CreateBinding and RotateBinding.
@@ -57,7 +85,8 @@ type ProvisionResult struct {
 	Binding     Binding `json:"binding"`
 	Token       string  `json:"token,omitempty"`
 	SendCommand string  `json:"send_command"` // Shell-quoted send script path matching TS (P2-3)
-	SendPath    string  `json:"-"`            // Raw filesystem path to send script
+	CurlCommand string  `json:"curl_command,omitempty"`
+	SendPath    string  `json:"-"` // Raw filesystem path to send script
 	Example     string  `json:"example"`
 	IngressURL  string  `json:"ingress_url"`
 }
@@ -106,30 +135,53 @@ type RPCHandler interface {
 // ExternalConnector represents an external MCP/connector registry entry (PR #24)
 // backed by the mcp_servers SQLite table (env var names only, never secret values).
 type ExternalConnector struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Transport string   `json:"transport"` // "stdio" | "streamable-http" | "sse"
-	Command   string   `json:"command,omitempty"`
-	Args      []string `json:"args"`
-	URL       string   `json:"url,omitempty"`
-	EnvKeys   []string `json:"env_keys"`
-	Enabled   bool     `json:"enabled"`
-	CreatedAt string   `json:"created_at"`
-	UpdatedAt string   `json:"updated_at"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Icon        string   `json:"icon,omitempty"`
+	Transport   string   `json:"transport"` // "stdio" | "streamable-http" | "sse"
+	Command     string   `json:"command,omitempty"`
+	Args        []string `json:"args"`
+	URL         string   `json:"url,omitempty"`
+	EnvKeys     []string `json:"env_keys"`
+	Enabled     bool     `json:"enabled"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at"`
 }
 
 // ConnectorHealth is returned by POST /api/connectors/{id}/health.
 type ConnectorHealth struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"` // "healthy" | "unhealthy" | "disabled" | "misconfigured"
-	Detail    string `json:"detail,omitempty"`
-	CheckedAt string `json:"checked_at"`
+	ID         string `json:"id"`
+	Status     string `json:"status"` // "healthy" | "unhealthy" | "disabled" | "misconfigured"
+	Detail     string `json:"detail"`
+	CheckedAt  string `json:"checked_at"`
+	DurationMs int64  `json:"duration_ms"`
+	// Reason names what is wrong for programs: disabled, bad_config, not_found,
+	// no_start, exited, timeout, refused, no_host, certificate, no_connection,
+	// http_status, not_mcp, version or tools. Empty when it is healthy.
+	Reason     string `json:"reason,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	// Scope says how far the check went: "command" only looked the command up,
+	// "mcp" got an answer from the server.
+	Scope string `json:"scope,omitempty"`
+	// For a command: the file that is started, and the names of the variables
+	// the entry asks for, given to it or not set where the Host runs.
+	Command    string   `json:"command,omitempty"`
+	Env        []string `json:"env,omitempty"`
+	EnvMissing []string `json:"env_missing,omitempty"`
 }
 
 // ConnectorTestResult is returned by POST /api/connectors/{id}/test.
 type ConnectorTestResult struct {
-	ID        string `json:"id"`
-	OK        bool   `json:"ok"`
-	LatencyMs int64  `json:"latency_ms"`
-	Message   string `json:"message"`
+	ConnectorHealth
+	OK        bool          `json:"ok"`
+	Tools     []ToolSummary `json:"tools"`
+	LatencyMs int64         `json:"latency_ms"`
+	Message   string        `json:"message"`
+}
+
+type ToolSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }

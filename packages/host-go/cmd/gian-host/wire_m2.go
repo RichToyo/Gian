@@ -395,7 +395,7 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 			entryPath = bundledEntry
 		}
 		if entryPath == "" {
-			return proxy.SpawnSpec{}, fmt.Errorf("%w: no verified proxy plugin installed for %q", session.ErrProxyNotReady, pluginID)
+			return proxy.SpawnSpec{}, fmt.Errorf("%w: no verified proxy installed for %q; open Settings > Agents to install it, then retry", session.ErrProxyNotReady, pluginID)
 		}
 		ext := strings.ToLower(filepath.Ext(entryPath))
 		nodeBin := strings.TrimSpace(cfg.NodeBin)

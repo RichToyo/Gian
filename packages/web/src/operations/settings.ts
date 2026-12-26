@@ -6,9 +6,9 @@
  *   toggle/select and the debounced editor-list autosave render the expected
  *   value immediately as field overlays on the `settings:system` entity
  *   (proposal §4.3). The 500 ms editor-list debounce stays in the view — the
- *   operation only ever sees the final write. The host does NOT broadcast
- *   settings PATCHes (inventory §4 note 7), so `reconcile` pushes the
- *   response entity into canonical state through the injected sink
+ *   operation only ever sees the final write. The host broadcasts only a
+ *   few settings (the appearance, the link target), so `reconcile` pushes
+ *   the response entity into canonical state through the injected sink
  *   (`wireSettingsSink`, wired by App); the overlay absorbs on result
  *   arrival. An explicit failure rolls the overlay back (the prior value is
  *   restored) and toasts — a visible save failure, never a silent wait.
@@ -22,6 +22,7 @@ import type { SystemConfig } from '@gian/shared';
 
 import { saveSettings } from '../api.js';
 import { toast } from '../feedback.js';
+import { foldSavedThemes, type SavedThemesPatch } from '../theme-engine/app-theme.js';
 import { registry } from './registry.js';
 import type { OperationDefinition, OptimisticOverlay } from './types.js';
 
@@ -47,13 +48,18 @@ export function wireSettingsSink(sink: SettingsCanonicalSink | null): void {
   settingsCanonicalSink = sink;
 }
 
+const SAVED_THEMES = 'saved_themes';
+
 const settingsSave: OperationDefinition<{ patch: Partial<SystemConfig> }, SystemConfig> = {
   policy: 'optimistic',
   entityKey: () => SETTINGS_ENTITY_KEY,
   // One overlay per patched field; a repeated write to the same field
-  // supersedes in place (proposal §4.3).
+  // supersedes in place (proposal §4.3). Saved themes are patched one by
+  // one, so each has a field of its own.
   optimisticWrites: input =>
-    Object.entries(input.patch).map(([field, value]) => ({ field, value })),
+    Object.entries(input.patch).flatMap(([field, value]) => (field === SAVED_THEMES
+      ? Object.entries(value as unknown as SavedThemesPatch).map(([id, change]) => ({ field: `${SAVED_THEMES}.${id}`, value: change as unknown }))
+      : [{ field, value: value as unknown }])),
   execute: async input => {
     const saved = await saveSettings(input.patch);
     if (!saved) throw new Error('Settings save failed');
@@ -82,7 +88,10 @@ export function applySettingsOverlays(
     const field = overlay.entityFieldKey.slice(SETTINGS_ENTITY_KEY.length + 1);
     if (!field) continue;
     if (merged === null) merged = { ...config };
-    (merged as unknown as Record<string, unknown>)[field] = overlay.value;
+    const record = merged as unknown as Record<string, unknown>;
+    if (field.startsWith(`${SAVED_THEMES}.`)) {
+      record[SAVED_THEMES] = foldSavedThemes(record[SAVED_THEMES], { [field.slice(SAVED_THEMES.length + 1)]: overlay.value } as SavedThemesPatch);
+    } else record[field] = overlay.value;
   }
   return merged ?? config;
 }

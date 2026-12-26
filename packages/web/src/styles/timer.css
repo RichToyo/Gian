@@ -1,44 +1,6 @@
-/* Timer / conversation-bound Schedules (Issue #51 / ADR-0053) — a quiet,
-   compact management surface: fixed five-column list, the detail in the
-   shared panel 2 (`.p2`), and the create-confirmation card. Loaded after
-   the V2 shell so the timer rules win on shared shells (.view / .sidebar /
-   .main-head). */
-
-/* ── List filters ───────────────────────────────────────────────────────── */
-
-/* ── Main: head + states + the five-column table ────────────────────────── */
-
-/* Head row shares the management-page header height with Agents and Custom
-   (panel-1 + panel-2 heads align); its content sits on the same centered
-   820px column as the scroll area — (100% - 820px)/2 matches the scroller's
-   centered children exactly, 16px is the narrow floor. The spacer absorbs
-   compression so the title and actions never wrap inside the fixed row. */
-.timer-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 8px;
-  height: var(--mgmt-header-h);
-  padding: 0 max(16px, calc((100% - 820px) / 2));
-}
-
-.timer-head > * { flex: none; }
-.timer-head > .timer-head-spacer { flex: 1; }
-
-.timer-title {
-  font: 600 var(--fz-15) var(--font-sans);
-}
-
-.timer-offline {
-  width: calc(100% - 32px);
-  max-width: 820px;
-  margin: 12px auto 0;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--warn-soft);
-  color: var(--text-2);
-  font-size: var(--fz-12);
-}
+/* Automations (Issue #51 / ADR-0053): the form in the New and Edit sheets, the
+   transcript of a run that worked in a copy, and the card that asks before an
+   automation is created. The list and the details are in automations-v08.css. */
 
 .timer-state {
   display: flex;
@@ -49,183 +11,7 @@
   font-size: var(--fz-12);
 }
 
-/* Scroll area: the shared .main-scroll padding gives way to the management
-   column rhythm — 16px gutters and the same centered 820px content column
-   the Agents and Custom pages use (chat panel-1 geometry). */
-.timer-scroll {
-  padding: 16px 16px 12px;
-}
-
-.timer-scroll > * {
-  width: 100%;
-  max-width: 820px;
-  margin-inline: auto;
-}
-
-/* Empty state (design 07-B): alarm glyph + title + the Gian-held semantics
-   paragraph + the primary create CTA, centered in the scroll area. */
-.timer-empty .e-ico { display: inline-flex; color: var(--text-3); opacity: .7; }
-.timer-empty .e-t { font-size: var(--fz-13); font-weight: 600; color: var(--text-2); }
-.timer-empty .e-d { font-size: var(--fz-12); max-width: 400px; }
-.timer-empty .btn { margin-top: 6px; }
-
-/* Horizontal scroll container: narrow windows scroll the table instead of
-   overlapping column text. */
-.timer-table-wrap {
-  overflow-x: auto;
-  padding: 4px 12px 12px;
-}
-
-.timer-table {
-  width: 100%;
-  min-width: 460px;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: var(--fz-12);
-}
-
-/* Four quiet columns (2026-09-15 owner): the owning conversation and the
-   raw cron expression live in the detail, not the list. */
-.timer-col-name { width: 44%; }
-.timer-col-status { width: 20%; }
-.timer-col-next { width: 20%; }
-.timer-col-actions { width: 16%; }
-
-.timer-table th {
-  text-align: left;
-  color: var(--text-3);
-  font-weight: 500;
-  font-size: var(--fz-11);
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--hairline);
-  white-space: nowrap;
-}
-
-.timer-table td {
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--hairline-2);
-  vertical-align: top;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.timer-row {
-  cursor: pointer;
-}
-
-.timer-row:hover td {
-  background: var(--surface-2);
-}
-
-.timer-row:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: -2px;
-}
-
-.timer-cell-name .timer-name {
-  display: block;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.timer-trigger {
-  display: block;
-  color: var(--text-3);
-  font-size: var(--fz-11);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.timer-cell-next {
-  white-space: nowrap;
-  color: var(--text-2);
-}
-
-.timer-status {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: var(--fz-10);
-  white-space: nowrap;
-  background: var(--surface-3);
-  color: var(--text-2);
-}
-
-.timer-status.is-active { background: var(--ok-soft); color: var(--ok); }
-.timer-status.is-paused { background: var(--warn-soft); color: var(--warn-text); }
-.timer-status.is-archived { color: var(--text-3); }
-
-.timer-status-reason {
-  display: block;
-  margin-top: 2px;
-  color: var(--text-3);
-  font-size: var(--fz-10);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Run statuses reuse the same pill; failures stand out. */
-.timer-status.run-failed,
-.timer-status.run-unknown { background: var(--danger-soft); color: var(--danger); }
-.timer-status.run-succeeded { background: var(--ok-soft); color: var(--ok); }
-.timer-status.run-running,
-.timer-status.run-starting,
-.timer-status.run-waiting_interaction { background: var(--accent-soft); color: var(--accent-text); }
-.timer-status.run-skipped_overlap,
-.timer-status.run-missed { background: var(--warn-soft); color: var(--warn-text); }
-
-/* Row actions: icon buttons visible on hover/focus (same affordance as the
-   session rail's .ri-act). */
-.timer-actions {
-  position: static;
-  inset: auto;
-  transform: none;
-  display: inline-flex;
-  gap: 2px;
-}
-
-.timer-row .timer-actions .ri-act {
-  opacity: 0;
-}
-
-.timer-row:hover .timer-actions .ri-act,
-.timer-row:focus-within .timer-actions .ri-act,
-.timer-actions .ri-act:focus-visible,
-.timer-actions .ri-act:disabled {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: none) {
-  .timer-row .timer-actions .ri-act {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-.ri-act.danger:hover {
-  color: var(--danger);
-}
-
-.timer-more {
-  display: flex;
-  justify-content: center;
-  padding: 10px 0 4px;
-}
-
-/* ── Detail: panel-2 (`.p2`) head, tabs, Definition form, Runs table ────────
-   The detail lives in the shared panel-2 shell (clamp 440–640px, same as the
-   Agents/Custom details), never on a full `.main` surface: `.p2-head`/
-   `.p2-body` come from agents-page.css; the rules below only adapt schedule
-   specifics. */
-
 .schedule-detail-head {
-  /* Name + status + three action buttons + close can exceed the panel's
-     440px floor, so the head wraps instead of overflowing. */
   flex-wrap: wrap;
   row-gap: 4px;
   height: auto;
@@ -239,41 +25,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
-}
-
-.schedule-detail-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.schedule-tabs {
-  flex: none;
-  display: flex;
-  gap: 2px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.schedule-tab {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fz-12);
-  padding: 7px 12px;
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-}
-
-.schedule-tab.active {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-}
-
-.schedule-tab:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: -2px;
 }
 
 .schedule-form {
@@ -291,7 +42,7 @@
 .schedule-label {
   font-size: var(--fz-11);
   color: var(--text-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .schedule-static {
@@ -435,21 +186,6 @@
   gap: 8px;
 }
 
-.schedule-runs-table {
-  min-width: 720px;
-}
-
-.schedule-run-result {
-  color: var(--text-2);
-  font-size: var(--fz-12);
-  white-space: normal;
-  word-break: break-word;
-}
-
-.schedule-run-row {
-  cursor: default;
-}
-
 /* ── Create-confirmation card (contract L) ──────────────────────────────── */
 
 .schedule-confirm-overlay {
@@ -485,7 +221,7 @@
 /* Dialog titles share one scale across the management pages' popups:
    confirm-modal / ws-dialog / this card all use 600 --fz-14. */
 .schedule-confirm-title {
-  font: 600 var(--fz-14)/1.3 var(--font-sans);
+  font: 700 var(--fz-14)/1.3 var(--font-sans);
 }
 
 .schedule-confirm-more {
@@ -510,7 +246,7 @@
 .schedule-confirm-row dt {
   flex: 0 0 96px;
   color: var(--text-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .schedule-confirm-row dd {
@@ -563,33 +299,3 @@
 }
 
 /* ── Transcript provenance tag ("sent by a schedule") ───────────────────── */
-
-.msg-schedule-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid var(--hairline);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-3);
-  font-size: 10.5px;
-  padding: 1px 8px;
-  cursor: pointer;
-  max-width: 220px;
-}
-
-button.msg-schedule-tag:hover {
-  color: var(--accent-text);
-  border-color: var(--accent-ring);
-}
-
-.msg-schedule-tag:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 1px;
-}
-
-.msg-schedule-tag-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}

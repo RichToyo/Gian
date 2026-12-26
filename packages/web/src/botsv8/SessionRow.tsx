@@ -12,6 +12,7 @@ import { AlarmClock, Check, Compass, Pin, Timer } from 'lucide-react';
 import type { ApprovalDecision, ProductExecutor, Session } from '@gian/shared';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useChatRowMenu } from '../components/chat-row-menu.js';
+import { OPENS } from '../workbench/open-gesture.js';
 import { usePendingApprovalFor, type PendingApprovalRecord } from '../controllers/pending-approvals.js';
 import { useScheduledSessionIds } from '../controllers/use-schedules.js';
 import { useT } from '../i18n/index.js';
@@ -156,9 +157,9 @@ export function SessionRow({
       data-testid={`session-row-${session.id}${testIdSuffix}`}
       role="button"
       tabIndex={0}
+      {...OPENS}
       title={session.name || undefined}
       onClick={onSelect}
-      onDoubleClick={menu.onDoubleClick}
       onContextMenu={menu.onContextMenu}
       onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }

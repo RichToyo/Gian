@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -230,6 +231,9 @@ func (r *Runtime) upsertConvCache(conv contract.Conversation) {
 
 func (r *Runtime) deleteConvCache(convID string) {
 	r.mu.Lock()
+	if r.history != nil {
+		r.history.forget(convID)
+	}
 	delete(r.convCache, convID)
 	delete(r.memberCache, convID)
 	delete(r.memberFetchedAt, convID)
@@ -284,9 +288,9 @@ func (r *Runtime) cachedConvList() ([]contract.Conversation, time.Time, bool) {
 	return slices.Clone(r.convListCache), r.convListFetchedAt, true
 }
 
-func (r *Runtime) cacheReadCursor(convID string, cur contract.ReadCursor) {
+func (r *Runtime) cacheReadCursor(convID string, cur contract.ReadCursor) int64 {
 	if strings.TrimSpace(convID) == "" {
-		return
+		return cur.Seq
 	}
 	r.mu.Lock()
 	if prev, ok := r.readCursorCache[convID]; ok && prev.Seq > cur.Seq {
@@ -296,6 +300,7 @@ func (r *Runtime) cacheReadCursor(convID string, cur contract.ReadCursor) {
 	r.readCursorCache[convID] = cur
 	r.readCursorValid[convID] = true
 	r.mu.Unlock()
+	return cur.Seq
 }
 
 func (r *Runtime) cachedReadCursor(convID string) (contract.ReadCursor, bool) {
@@ -307,11 +312,11 @@ func (r *Runtime) cachedReadCursor(convID string) (contract.ReadCursor, bool) {
 	return r.readCursorCache[convID], true
 }
 
-func (r *Runtime) cacheThreadReadCursor(convID, rootID string, cur contract.ThreadReadCursor) {
+func (r *Runtime) cacheThreadReadCursor(convID, rootID string, cur contract.ThreadReadCursor) int64 {
 	convID = strings.TrimSpace(convID)
 	rootID = strings.TrimSpace(rootID)
 	if convID == "" || rootID == "" {
-		return
+		return cur.Seq
 	}
 	key := threadCursorKey{convID: convID, rootID: rootID}
 	r.mu.Lock()
@@ -322,6 +327,7 @@ func (r *Runtime) cacheThreadReadCursor(convID, rootID string, cur contract.Thre
 	cur.RootID = rootID
 	r.threadReadCursorCache[key] = cur
 	r.mu.Unlock()
+	return cur.Seq
 }
 
 func (r *Runtime) cachedThreadReadCursor(convID, rootID string) (contract.ThreadReadCursor, bool) {
@@ -368,6 +374,14 @@ func (r *Runtime) upsertCachedMessage(msg contract.Message) {
 	// Never insert thread-only replies into msgCache or they would inflate main-timeline unread counts.
 	if !isMainTimelineMessage(msg) {
 		return
+	}
+	if msg.EditedAt != nil || msg.DeletedAt != nil {
+		r.mu.RLock()
+		history := r.history
+		r.mu.RUnlock()
+		if history != nil {
+			history.forget(msg.ConversationID)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -492,6 +506,13 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 		return []contract.Conversation{}, nil
 	}
 	snap := r.snapshot()
+	// A members-only fetch or a shorter page cannot satisfy a caller that
+	// needs persisted cursors for every visible conversation.
+	scope := "members:"
+	if needUnread {
+		scope = "full:"
+	}
+	scope += strconv.Itoa(limit)
 	if convs, fetchedAt, ok := r.cachedConvList(); ok {
 		filtered := r.filterHostJoined(convs)
 		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
@@ -505,11 +526,11 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 			return filtered, nil
 		}
 		// Only fetch the missing joined conversations.
-		_, _ = r.sf.Do(ctx, "warm-missing-dir", r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
+		_, err := r.sf.Do(ctx, "warm-missing-dir:"+scope, r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 			r.fetchConvDetailsParallel(bgCtx, missing, needUnread, true)
 			return nil, nil
 		})
-		return filtered, nil
+		return filtered, err
 	}
 	if snap.mode == ModeRemote && r.isAuthBlocked() {
 		r.mu.RLock()
@@ -534,11 +555,7 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 		return nil, r.authBlockedError()
 	}
 
-	key := "cold-dir-members"
-	if needUnread {
-		key = "cold-dir-full"
-	}
-	val, err := r.sf.Do(ctx, key, r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
+	val, err := r.sf.Do(ctx, "cold-dir:"+scope, r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 		curSnap := r.snapshot()
 		if curSnap.mode == ModeRemote && r.isAuthBlocked() {
 			return nil, r.authBlockedError()
@@ -599,7 +616,7 @@ func (r *Runtime) missingDirectoryConvs(convs []contract.Conversation, needUnrea
 		if needUnread && !needsMore {
 			if !r.readCursorValid[c.ID] {
 				needsMore = true
-			} else if _, hasMsgs := r.msgCache[c.ID]; !hasMsgs {
+			} else if _, hasMsgs := r.msgCache[c.ID]; !hasMsgs && !r.readsPartsLocked(c.ID) {
 				needsMore = true
 			}
 		}
@@ -638,7 +655,9 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 			ops = append(ops, convFetchOp{convID: c.ID, kind: 0})
 			if needUnread {
 				ops = append(ops, convFetchOp{convID: c.ID, kind: 1})
-				ops = append(ops, convFetchOp{convID: c.ID, kind: 2})
+				if !r.readsPartsLocked(c.ID) {
+					ops = append(ops, convFetchOp{convID: c.ID, kind: 2})
+				}
 			}
 			continue
 		}
@@ -649,7 +668,7 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 			if !r.readCursorValid[c.ID] {
 				ops = append(ops, convFetchOp{convID: c.ID, kind: 1})
 			}
-			if _, ok := r.msgCache[c.ID]; !ok {
+			if _, ok := r.msgCache[c.ID]; !ok && !r.readsPartsLocked(c.ID) {
 				ops = append(ops, convFetchOp{convID: c.ID, kind: 2})
 			}
 		}

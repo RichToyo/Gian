@@ -24,6 +24,7 @@ import { ConversationMentions, MentionMarkdown } from './MentionText.js';
 import type { LaterItem } from './local-im-extras.js';
 import { discardDraft, draftsVersion, listDrafts, subscribeDrafts, type DraftEntry } from './scope-memory.js';
 import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
+import { OPENS } from '../workbench/open-gesture.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -137,7 +138,7 @@ function LaterCard({ item, entry, directory, bots, rootExcerpt, onOpenAt, onSetD
         <Where entry={entry} channelId={item.channelId} rootId={item.rootId} rootText={rootExcerpt} bots={bots} />
         <div className="cv-li-a">
           <button type="button" className="cv-li-btn" data-testid={`later-open-${item.id}`}
-                  onClick={() => onOpenAt(item.channelId, { rootId: item.rootId, entryId: item.entryId })}><ArrowUpRight aria-hidden />{t('im.home.open')}</button>
+                  {...OPENS} onClick={() => onOpenAt(item.channelId, { rootId: item.rootId, entryId: item.entryId })}><ArrowUpRight aria-hidden />{t('im.home.open')}</button>
           <button type="button" className="cv-li-btn" data-testid={`later-done-${item.id}`} onClick={() => onSetDone(!item.done)}>
             <Check aria-hidden />{t(item.done ? 'im.saved.undone' : 'im.home.done')}
           </button>
@@ -243,7 +244,7 @@ export function DraftsView({ directory, bots, onOpenAt, rootText }: {
         </div>
         <div className="cv-li-a">
           <button type="button" className="cv-li-btn primary" data-testid={`draft-resume-${key}`}
-                  onClick={() => onOpenAt(draft.channelId, { rootId: draft.rootId, entryId: null })}><CornerDownRight aria-hidden />{t('im.drafts.resume')}</button>
+                  {...OPENS} onClick={() => onOpenAt(draft.channelId, { rootId: draft.rootId, entryId: null })}><CornerDownRight aria-hidden />{t('im.drafts.resume')}</button>
           <button type="button" className="cv-tr-btn" data-testid={`draft-discard-${key}`} aria-label={t('im.drafts.discard')} title={t('im.drafts.discard')}
                   onClick={() => discardDraft(draft.channelId, draft.rootId)}><Trash2 aria-hidden /></button>
         </div>

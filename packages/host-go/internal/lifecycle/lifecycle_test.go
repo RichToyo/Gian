@@ -123,6 +123,27 @@ func TestRunShutdownCleanAndPartial(t *testing.T) {
 	}
 }
 
+func TestRunShutdownContinuesAfterHookPanic(t *testing.T) {
+	stop := make(chan struct{})
+	stopHook := func(context.Context) error {
+		close(stop)
+		return nil
+	}
+	var logBuf bytes.Buffer
+	var drained atomic.Bool
+	status := RunShutdown([]ShutdownStep{
+		{Name: "stop", Run: stopHook},
+		{Name: "duplicate-stop", Run: stopHook},
+		{Name: "flush", Run: func(context.Context) error {
+			drained.Store(true)
+			return nil
+		}},
+	}, &logBuf)
+	if status != DrainPartial || !drained.Load() || !strings.Contains(logBuf.String(), "duplicate-stop") {
+		t.Fatalf("shutdown status=%q flushed=%v log=%q", status, drained.Load(), logBuf.String())
+	}
+}
+
 func TestWriteDrainedMarkerAtomicFormat(t *testing.T) {
 	markerPath := filepath.Join(t.TempDir(), "run", "host-99.drained")
 	if err := WriteDrainedMarker(markerPath, 4242, DrainClean); err != nil {

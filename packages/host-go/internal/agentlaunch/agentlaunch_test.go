@@ -126,6 +126,23 @@ func TestValidateLaunchConfig_ClaudeAndCodex(t *testing.T) {
 	}
 }
 
+func TestClaudeChromeFlags(t *testing.T) {
+	catalog := CatalogForProvider("claude")
+	for _, flag := range []string{"--chrome", "--no-chrome"} {
+		t.Run(flag, func(t *testing.T) {
+			if !slices.ContainsFunc(catalog.SuggestedArgs, func(arg SuggestedArgSpec) bool {
+				return arg.Flag == flag && !arg.TakesValue
+			}) {
+				t.Fatalf("missing boolean startup argument %s", flag)
+			}
+			result := ValidateLaunchConfig("claude", []string{flag}, nil, nil)
+			if !result.Valid || len(result.Warnings) > 0 {
+				t.Fatalf("unexpected validation result: %+v", result)
+			}
+		})
+	}
+}
+
 func TestAntigravityLaunchCatalogAndValidation(t *testing.T) {
 	for _, id := range []string{"io.gian.antigravity", "antigravity", "agy"} {
 		if !SupportsLaunchCustomization(id) {

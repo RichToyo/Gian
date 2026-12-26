@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
@@ -451,47 +452,47 @@ func (p *Proxy) handleCatalogList(ctx context.Context) (proxysdk.CatalogResult, 
 	return cat, nil
 }
 
-func (p *Proxy) advertisedCatalogOptions() ([]proxysdk.ConfigOption, bool) {
+func (p *Proxy) validationOptions(binding string) []proxysdk.ConfigOption {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.advertisedOptions) > 0 {
-		out := make([]proxysdk.ConfigOption, len(p.advertisedOptions))
-		copy(out, p.advertisedOptions)
-		return out, true
+	opts := append([]proxysdk.ConfigOption(nil), p.advertisedOptions...)
+	p.mu.Unlock()
+	if len(opts) == 0 {
+		// Before catalog.list, model and effort may also be session defaults.
+		opts = append(defaultCatalogOptions(),
+			proxysdk.ConfigOption{ID: "model", Binding: binding, Control: "text"},
+			proxysdk.ConfigOption{ID: "effort", Binding: binding, Control: "text"},
+			proxysdk.ConfigOption{ID: "service_tier", Binding: "turn", Control: "boolean", DefaultValue: false},
+		)
+		return opts
 	}
-	return defaultCatalogOptions(), false
+	// Catalog choices populate the picker but may lag the CLI. Keep the
+	// advertised binding and defaults, relaxing only the local choice check.
+	for i := range opts {
+		if opts[i].ID == "effort" {
+			opts[i].Control = "text"
+			return opts
+		}
+	}
+	return append(opts, proxysdk.ConfigOption{ID: "effort", Binding: "turn", Control: "text"})
 }
 
-func (p *Proxy) validateSessionConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, error) {
-	opts, fromCatalog := p.advertisedCatalogOptions()
-	if fromCatalog {
-		return validateCatalogConfig(opts, cfg, "session")
-	}
-	// Pre-catalog fallback: preserve QA-R1 session-level model/effort passthrough
-	// when catalog.list has not yet been fetched, while strictly validating
-	// baseline options and rejecting unknown or turn-bound options.
-	filtered := make(proxysdk.ConfigMap, len(cfg))
-	passthrough := make(proxysdk.ConfigMap)
-	for k, v := range cfg {
-		if k == "model" || k == "effort" {
-			if v != nil {
-				if _, ok := v.(string); !ok {
-					return nil, proxysdk.ErrConfigValueInvalid(fmt.Sprintf("%s must be a string.", k))
-				}
-			}
-			passthrough[k] = v
-			continue
-		}
-		filtered[k] = v
-	}
-	validated, err := validateCatalogConfig(opts, filtered, "session")
+func validateCodexConfig(opts []proxysdk.ConfigOption, cfg proxysdk.ConfigMap, binding string) (proxysdk.ConfigMap, error) {
+	validated, err := validateCatalogConfig(opts, cfg, binding)
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range passthrough {
-		validated[k] = v
+	if raw, ok := validated["effort"].(string); ok {
+		effort := strings.TrimSpace(raw)
+		if effort == "" || len(effort) > 128 || !utf8.ValidString(effort) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+			return nil, proxysdk.ErrConfigValueInvalid("Effort must be non-blank, at most 128 bytes and contain no control characters.")
+		}
+		validated["effort"] = effort
 	}
 	return validated, nil
+}
+
+func (p *Proxy) validateSessionConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, error) {
+	return validateCodexConfig(p.validationOptions("session"), cfg, "session")
 }
 
 func (p *Proxy) validateTurnConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, proxysdk.ConfigMap, error) {
@@ -527,28 +528,12 @@ func (p *Proxy) validateTurnConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, 
 }
 
 func (p *Proxy) validateCatalogTurnConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, proxysdk.ConfigMap, error) {
-	opts, fromCatalog := p.advertisedCatalogOptions()
-	if fromCatalog {
-		validated, err := validateCatalogConfig(opts, cfg, "turn")
-		if err != nil {
-			return nil, nil, err
-		}
-		resolved := resolveCatalogConfigDefaults(opts, "turn", validated)
-		return validated, resolved, nil
-	}
-	// Pre-catalog fallback: allow string model/effort and bool service_tier
-	// while still validating approval_mode, binding rules, and unknown keys.
-	preOpts := append([]proxysdk.ConfigOption(nil), opts...)
-	preOpts = append(preOpts,
-		proxysdk.ConfigOption{ID: "model", DisplayName: "Model", Binding: "turn", Control: "text"},
-		proxysdk.ConfigOption{ID: "effort", DisplayName: "Effort", Binding: "turn", Control: "text"},
-		proxysdk.ConfigOption{ID: "service_tier", DisplayName: "Fast", Binding: "turn", Control: "boolean", DefaultValue: false},
-	)
-	validated, err := validateCatalogConfig(preOpts, cfg, "turn")
+	opts := p.validationOptions("turn")
+	validated, err := validateCodexConfig(opts, cfg, "turn")
 	if err != nil {
 		return nil, nil, err
 	}
-	resolved := resolveCatalogConfigDefaults(preOpts, "turn", validated)
+	resolved := resolveCatalogConfigDefaults(opts, "turn", validated)
 	return validated, resolved, nil
 }
 
@@ -749,6 +734,10 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 	cfgOverride := map[string]any{}
 	if len(mcpServers) > 0 {
 		cfgOverride["mcp_servers"] = mcpServers
+	}
+	// Unlike turn/start, thread/start takes reasoning effort in config.
+	if effort, ok := validatedCfg["effort"].(string); ok && !hasNative && !textOnly {
+		cfgOverride["model_reasoning_effort"] = effort
 	}
 
 	var (

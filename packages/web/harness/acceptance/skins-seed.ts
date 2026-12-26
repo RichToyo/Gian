@@ -1,7 +1,14 @@
-// 0.8.2 acceptance (WS-6a): theme skins in the harness.
+// The appearance settings in the harness.
 //
 // Parameters (after `?host=…&theme=warm|dark`):
-//   `&lightskin=<id>` / `&darkskin=<id>`  the stored skins (0.8.2 keys);
+//   `&lightskin=<id>` / `&darkskin=<id>`  the stored skins, as an older client
+//                                         wrote them: a skin's theme is in use
+//                                         for both modes;
+//   `&saved=<n>`                          that many of the user's own themes;
+//   `&savedtheme=<n>`                     the n-th of them (from 1) in use;
+//   `&note=<light>,<dark>`                the one-time note about a theme that
+//                                         changed by itself, with the skins
+//                                         there were before;
 //   `&mode=light|dark|system`             the stored mode (default: the
 //                                         `theme` parameter's mode);
 //   `&trans=on|off`, `&op=<20..100>`      the stored sidebar translucency
@@ -19,6 +26,14 @@
 //   `&lightskin=custom` / `&darkskin=custom`  the custom theme as the skin;
 //   `&seeds=<n>,<n>,…`                    the seeds Surprise me rolls with, in
 //                                         order (reproducible shots).
+// Slack themes (v0.8.5): `&slack=…` was taken by the Slack Bridge seeds, so
+//   `&slacktheme=<theme id>`              a Slack theme for both modes, e.g.
+//                                         `aubergine`, or a Surprise me result
+//                                         `surprise-<nav>-<step>-<accent>-<presence>-<badge>`.
+// Rail scrims (v0.8.4):
+//   `&scrim=none|light|dark`              the stored pick, in both modes, for the
+//                                         custom theme and the Surprise me result;
+//   `&solid=1`                            plays macOS Reduce Transparency.
 // Any of the skin parameters makes the fixture config a 0.8.2 one (the
 // Host's `appearance_mode`, `skin_light`, `skin_dark`); without them the
 // fixture keeps its 0.8.1 keys, which the web migrates on read.
@@ -26,9 +41,22 @@
 // so picks persist for the rest of the scene.
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, isDarkSkinId, isLightSkinId, type SystemConfig } from '@gian/shared';
 import { configureFrameEnvironment } from '../../src/theme.js';
+import { savedEntry, savedThemeId, type SavedTheme } from '../../src/theme-engine/app-theme.js';
+import type { SlotColors } from '../../src/theme-engine/custom.js';
+import { readSlackTheme } from '../../src/theme-engine/slack-themes.js';
 import { configureSurpriseSeeds } from '../../src/theme-engine/surprise.js';
 
-const KEYS = ['lightskin', 'darkskin', 'mode', 'trans', 'op', 'wg', 'custom'] as const;
+const KEYS = ['lightskin', 'darkskin', 'mode', 'trans', 'op', 'wg', 'custom', 'slacktheme', 'saved', 'note'] as const;
+
+const four = (...colors: string[]) => ({ colors: colors as unknown as SlotColors, windowGradient: true, darkerSidebar: false });
+/** The user's own themes, newest first (fictional). */
+const SAVED: readonly SavedTheme[] = [
+  { id: 'seed1', name: 'Harbor at Dusk', theme: four('#1F3A5F', '#E8833A', '#3FA796', '#D64545'), scrims: {}, createdAt: 6 },
+  { id: 'seed2', name: 'Ocean and Tangerine', theme: readSlackTheme('slack-surprise-ocean-70-tangerine-jade-tomato')!, scrims: {}, createdAt: 5 },
+  { id: 'seed3', name: 'Paper and Ink', theme: four('#ECE7DD', '#33415C', '#5B8C5A', '#C8553D'), scrims: {}, createdAt: 4 },
+  { id: 'seed4', name: 'Aubergine and Honey', theme: readSlackTheme('slack-surprise-aubergine-80-honeycomb-grass-flamingo')!, scrims: { light: 'light' }, createdAt: 3 },
+  { id: 'seed5', name: 'A Longer Name for a Theme with Quite a Few Words', theme: four('#5B2A86', '#F2A65A', '#7785AC', '#E4572E'), scrims: {}, createdAt: 2 },
+];
 
 /** Mutates the fixture config for the skin parameters. Returns whether any applied. */
 export function seedSkins(params: URLSearchParams, config: SystemConfig): boolean {
@@ -41,6 +69,7 @@ export function seedSkins(params: URLSearchParams, config: SystemConfig): boolea
       ? 'linear-gradient(135deg, #1d2b3a 0%, #3b2f4a 45%, #4c3b2a 100%)'
       : 'linear-gradient(135deg, #b9d3e8 0%, #e7cfe0 45%, #f1d9b8 100%)';
   }
+  if (params.get('solid') === '1') configureFrameEnvironment({ vibrancy: false, reducedTransparency: true });
   const seeds = (params.get('seeds') ?? '').split(',').map(Number).filter(Number.isFinite);
   if (seeds.length > 0) {
     let next = 0;
@@ -63,6 +92,21 @@ export function seedSkins(params: URLSearchParams, config: SystemConfig): boolea
   } else {
     delete target.custom_theme;
   }
+  const slack = readSlackTheme(`slack-${params.get('slacktheme') ?? ''}`);
+  if (slack) {
+    target.skin_light = slack.skinId;
+    target.skin_dark = slack.skinId;
+  }
+  const saved = SAVED.slice(0, Number(params.get('saved')) || 0);
+  target.saved_themes = saved.map(theme => ({ id: theme.id, ...savedEntry(theme) }));
+  const own = saved[Number(params.get('savedtheme')) - 1];
+  if (own) target.app_theme = savedThemeId(own);
+  else delete target.app_theme;
+  const [before, after] = (params.get('note') ?? '').split(',');
+  if (before && after) target.theme_note = { light: before, dark: after };
+  const scrim = params.get('scrim');
+  if (scrim) target.rail_scrims = Object.fromEntries(['custom', ...(slack && !slack.preset ? [slack.skinId] : [])].map(id => [id, { light: scrim, dark: scrim }]));
+  else delete target.rail_scrims;
   const wg = params.get('wg');
   if (wg === 'on' || wg === 'off') target.window_gradient = wg === 'on';
   else delete target.window_gradient;
@@ -73,15 +117,4 @@ export function seedSkins(params: URLSearchParams, config: SystemConfig): boolea
   if (params.has('op') && Number.isFinite(op)) config.frame_opacity = op;
   else delete config.frame_opacity;
   return true;
-}
-
-/** PATCH /api/settings for the fake Host: merges, deleting null keys. */
-export function patchHarnessSettings(config: SystemConfig, body: unknown): SystemConfig {
-  const patch = (typeof body === 'string' ? JSON.parse(body) : {}) as Record<string, unknown>;
-  const target = config as unknown as Record<string, unknown>;
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete target[key];
-    else target[key] = value;
-  }
-  return config;
 }

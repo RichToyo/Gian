@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -51,6 +51,35 @@ test('opaque Side Chat refs reject tampering and persist hashed close tombstones
   });
   assert.equal(readTombstoneText(dataDir).includes(ref.id), false);
   assert.equal(readTombstoneText(dataDir).includes('provider-secret-2'), false);
+});
+
+test('an invalid Side Chat ledger blocks reopening and cannot be overwritten', (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'gian-sidechat-invalid-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = new OpaqueSidechatResumeStore(dataDir);
+  for (const invalid of [
+    '{"closed":', 'null', '{"schemaVersion":2,"closed":{}}', '{"schemaVersion":1,"closed":[]}',
+    '{"schemaVersion":1,"closed":{"bad":null}}',
+    JSON.stringify({ schemaVersion: 1, closed: { ['a'.repeat(64)]: { sidechatId: 'sc-1' } } }),
+  ]) {
+    writeFileSync(join(dataDir, 'sidechat-closed.json'), invalid);
+    assert.throws(() => new OpaqueSidechatResumeStore(dataDir), /Side Chat.*ledger/);
+    assert.throws(() => store.closed('ref'), /Side Chat.*ledger/);
+    assert.throws(() => store.rememberClosed('ref', {
+      sidechatId: 'sc-1', providerDataDeleted: false,
+    }), /Side Chat.*ledger/);
+    assert.equal(readTombstoneText(dataDir), invalid);
+  }
+});
+
+test('only an absent Side Chat ledger is treated as empty', (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'gian-sidechat-unreadable-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = new OpaqueSidechatResumeStore(dataDir);
+  assert.equal(store.closed('ref'), null);
+  mkdirSync(join(dataDir, 'sidechat-closed.json'));
+  assert.throws(() => new OpaqueSidechatResumeStore(dataDir), /Unable to read Side Chat close ledger/);
+  assert.throws(() => store.closed('ref'), /Unable to read Side Chat close ledger/);
 });
 
 function readTombstoneText(dataDir: string): string {

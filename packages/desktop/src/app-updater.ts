@@ -338,11 +338,12 @@ export class AppUpdateController {
   private readonly beforeInstall: () => void;
   private readonly listeners = new Set<AppUpdateStateListener>();
   private state: AppUpdateState;
-  private started = false;
+  // Manual checks are allowed before start(), but stop() suspends retries.
+  private schedule: 'idle' | 'running' | 'stopped' = 'idle';
   private startupTimer: unknown = null;
   private intervalTimer: unknown = null;
-  private downloadRetryTimer: unknown = null;
-  private downloadRetryAttempt = 0;
+  private pendingRetry: { timer: unknown; error: unknown; resolve: (retry: boolean) => void } | null = null;
+  private currentAttempt = 1;
   private activeAttemptCapture: ((error: unknown) => void) | null = null;
   private activeCheck: Promise<AppUpdateState> | null = null;
   private activeTrigger: AppUpdateTrigger | null = null;
@@ -419,23 +420,23 @@ export class AppUpdateController {
    * calls are idempotent. Manual checks do not require start().
    */
   start(): boolean {
-    if (!this.enabled || this.started) return false;
-    this.started = true;
+    if (!this.enabled || this.schedule === 'running') return false;
+    this.schedule = 'running';
     this.startupTimer = this.scheduler.setTimeout(() => {
       this.startupTimer = null;
-      if (!this.started) return;
+      if (this.schedule !== 'running') return;
       this.runScheduledCheck();
-      if (!this.started) return;
+      if (this.schedule !== 'running') return;
       this.intervalTimer = this.scheduler.setInterval(() => {
-        if (this.started) this.runScheduledCheck();
+        if (this.schedule === 'running') this.runScheduledCheck();
       }, this.checkIntervalMs);
     }, this.startupDelayMs);
     return true;
   }
 
-  /** Stops both timers. An already-running updater operation is left intact. */
+  /** Leave native work intact, but never start a retry while quitting. */
   stop(): void {
-    this.started = false;
+    this.schedule = 'stopped';
     if (this.startupTimer !== null) {
       this.scheduler.clearTimeout(this.startupTimer);
       this.startupTimer = null;
@@ -444,10 +445,8 @@ export class AppUpdateController {
       this.scheduler.clearInterval(this.intervalTimer);
       this.intervalTimer = null;
     }
-    if (this.downloadRetryTimer !== null) {
-      this.scheduler.clearTimeout(this.downloadRetryTimer);
-      this.downloadRetryTimer = null;
-    }
+    // A cancelled quit must not leave a failed download stuck in "downloading".
+    if (this.pendingRetry) this.markError(this.pendingRetry.error);
   }
 
   /**
@@ -514,7 +513,7 @@ export class AppUpdateController {
     });
     this.updater.on('update-not-available', info => {
       if (this.state.status === 'downloaded') return;
-      this.downloadRetryAttempt = 0;
+      this.cancelRetry();
       this.transition({
         status: 'up-to-date',
         trigger: this.eventTrigger(),
@@ -534,7 +533,7 @@ export class AppUpdateController {
       });
     });
     this.updater.on('update-downloaded', event => {
-      this.downloadRetryAttempt = 0;
+      this.cancelRetry();
       this.transition({
         status: 'downloaded',
         trigger: this.eventTrigger(),
@@ -552,26 +551,24 @@ export class AppUpdateController {
         this.activeInstall === null
         && this.activeCheck === null
         && this.state.status === 'downloading'
-        && this.downloadRetryAttempt + 1 < this.maxCheckAttempts
+        && this.schedule !== 'stopped'
+        && this.currentAttempt < this.maxCheckAttempts
         && isTransientUpdateNetworkError(error)
       ) {
-        this.downloadRetryAttempt += 1;
-        const delayMs = this.retryDelayMs(this.downloadRetryAttempt);
+        if (this.pendingRetry) return;
+        const attempt = this.currentAttempt;
+        const delayMs = this.retryDelayMs(attempt);
         const retryTrigger = this.eventTrigger();
         this.logger.warn(
-          `[desktop-updater] transient network error during download (attempt ${this.downloadRetryAttempt}/${this.maxCheckAttempts}), retrying in ${delayMs}ms: ${sanitizeUpdateError(error)}`,
+          `[desktop-updater] transient network error during download (attempt ${attempt}/${this.maxCheckAttempts}), retrying in ${delayMs}ms: ${sanitizeUpdateError(error)}`,
         );
-        if (this.downloadRetryTimer !== null) {
-          this.scheduler.clearTimeout(this.downloadRetryTimer);
-        }
-        this.downloadRetryTimer = this.scheduler.setTimeout(() => {
-          this.downloadRetryTimer = null;
-          if (!this.enabled || this.state.status === 'downloaded') return;
-          void this.beginCheck(retryTrigger, this.downloadRetryAttempt + 1);
-        }, delayMs);
+        void this.delay(delayMs, error).then(retry => {
+          if (retry && this.schedule !== 'stopped' && this.state.status === 'downloading' && !this.activeCheck) {
+            void this.beginCheck(retryTrigger, attempt + 1);
+          }
+        });
         return;
       }
-      this.downloadRetryAttempt = 0;
       this.markError(error);
     });
   }
@@ -580,13 +577,6 @@ export class AppUpdateController {
     trigger: AppUpdateTrigger,
     initialAttempt = 1,
   ): Promise<AppUpdateState> {
-    if (initialAttempt === 1) {
-      this.downloadRetryAttempt = 0;
-      if (this.downloadRetryTimer !== null) {
-        this.scheduler.clearTimeout(this.downloadRetryTimer);
-        this.downloadRetryTimer = null;
-      }
-    }
     this.activeTrigger = trigger;
     let resolveOperation: ((state: AppUpdateState) => void) | undefined;
     const operation = new Promise<AppUpdateState>(resolve => {
@@ -623,6 +613,7 @@ export class AppUpdateController {
     });
 
     for (let attempt = initialAttempt; attempt <= this.maxCheckAttempts; attempt += 1) {
+      this.currentAttempt = attempt;
       let attemptError: unknown = null;
       let hasAttemptError = false;
       this.activeAttemptCapture = (error: unknown) => {
@@ -631,6 +622,9 @@ export class AppUpdateController {
       };
       try {
         const result = await this.updater.checkForUpdates();
+        // electron-updater emits the download error and also rejects this
+        // separate promise. The event owns error reporting and retry policy.
+        void result?.downloadPromise?.catch(() => {});
         this.activeAttemptCapture = null;
         if (!hasAttemptError) {
           this.applyCheckResult(result);
@@ -646,13 +640,14 @@ export class AppUpdateController {
 
       if (
         attempt < this.maxCheckAttempts
+        && this.schedule !== 'stopped'
         && isTransientUpdateNetworkError(attemptError)
       ) {
         const delayMs = this.retryDelayMs(attempt);
         this.logger.warn(
           `[desktop-updater] transient network error (attempt ${attempt}/${this.maxCheckAttempts}), retrying in ${delayMs}ms: ${sanitizeUpdateError(attemptError)}`,
         );
-        await this.delay(delayMs);
+        if (!await this.delay(delayMs, attemptError)) return this.state;
         if (this.state.status !== 'checking') {
           this.transition({
             status: 'checking',
@@ -665,7 +660,6 @@ export class AppUpdateController {
         continue;
       }
 
-      this.downloadRetryAttempt = 0;
       this.markError(attemptError);
       return this.state;
     }
@@ -679,10 +673,22 @@ export class AppUpdateController {
     return Math.min(MAX_UPDATE_RETRY_DELAY_MS, this.retryBaseDelayMs * (2 ** exponent));
   }
 
-  private delay(delayMs: number): Promise<void> {
-    return new Promise<void>(resolve => {
-      this.scheduler.setTimeout(resolve, delayMs);
+  private delay(delayMs: number, error: unknown): Promise<boolean> {
+    return new Promise<boolean>(resolve => {
+      const timer = this.scheduler.setTimeout(() => {
+        this.pendingRetry = null;
+        resolve(true);
+      }, delayMs);
+      this.pendingRetry = { timer, error, resolve };
     });
+  }
+
+  private cancelRetry(): void {
+    if (!this.pendingRetry) return;
+    const { timer, resolve } = this.pendingRetry;
+    this.pendingRetry = null;
+    this.scheduler.clearTimeout(timer);
+    resolve(false);
   }
 
   private applyCheckResult(result: ElectronUpdateCheckResult | null): void {
@@ -727,6 +733,7 @@ export class AppUpdateController {
   }
 
   private markError(error: unknown): void {
+    this.cancelRetry();
     const safeError = sanitizeUpdateError(error);
     this.logger.warn(`[desktop-updater] ${safeError}`);
     this.transition({

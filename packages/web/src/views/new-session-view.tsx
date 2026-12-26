@@ -5,7 +5,6 @@ import { createPortal } from 'react-dom';
 import type {
   ApprovalMode,
   ComposerDocument,
-  ComposerReferenceSegment,
   ConfigOption,
   ConfigValue,
   Executor,
@@ -25,7 +24,6 @@ import {
   composerDocumentUserText,
   isApprovalMode,
   isTranslationConfigured,
-  normalizeBrowserElementCapture,
   normalizeComposerDocument,
   usesCliCapabilitySurface,
   usesAgentScopedModePreferences,
@@ -82,9 +80,14 @@ import {
 } from '../components/composer/reference-popover.js';
 import type { ReferenceAnchor } from '../components/composer/reference-popover.js';
 import {
-  InlineComposerEditor,
-  type InlineComposerEditorHandle,
-} from '../components/composer/InlineComposerEditor.js';
+  composerReferenceIds,
+  contextReferenceLabel,
+  draftContextItems,
+  EMPTY_DOCUMENT,
+  legacyDocument,
+} from '../components/composer/draft-document.js';
+import { InlineComposerEditor } from '../components/composer/InlineComposerEditor.js';
+import { useComposerDraft, useStoredDraft } from '../components/composer/use-composer-draft.js';
 import {
   SessionReferencePicker,
   type SessionReferenceChoice,
@@ -95,6 +98,7 @@ import {
   waitForRunSettle,
 } from '../operations/use-operations.js';
 import '../operations/context.js';
+import { useLatestState } from '../utils/use-latest-state.js';
 import {
   clearNewSessionDraftStorage,
   loadNewSessionScreenshotBlob,
@@ -290,92 +294,12 @@ interface NewSessionDraft extends StoredNewSession {
   contextItems?: MessageContextItem[];
 }
 
-const EMPTY_COMPOSER_DOCUMENT: ComposerDocument = { version: 1, segments: [] };
-
-function newSessionContextLabel(item: MessageContextItem): string {
-  if (item.type === 'folder') return item.name;
-  if (item.type === 'file') return item.name;
-  if (item.type === 'session') return item.title;
-  if (item.type === 'browserElement') return item.name || item.selector;
-  const preview = item.text.replace(/\s+/g, ' ').trim();
-  return preview.slice(0, 80) || 'Pasted text';
-}
-
-function newSessionReferenceIds(document: ComposerDocument): Set<string> {
-  return new Set(document.segments.flatMap(segment => (
-    segment.type === 'reference' ? [segment.id] : []
-  )));
-}
-
 function newSessionComposerDocument(draft: NewSessionDraft | null): ComposerDocument {
-  const normalized = normalizeComposerDocument(draft?.document);
-  if (normalized) return normalized;
-  const attachments = draft?.screenshotAttachments ?? [];
-  const contextItems = savedContextItems(draft?.contextItems);
-  const references: ComposerReferenceSegment[] = [
-    ...attachments.map(attachment => ({
-      type: 'reference' as const,
-      id: attachment.id,
-      referenceType: 'attachment' as const,
-      label: attachment.name,
-    })),
-    ...contextItems.map(item => ({
-      type: 'reference' as const,
-      id: item.id,
-      referenceType: 'context' as const,
-      label: newSessionContextLabel(item),
-      ...(item.type === 'file' || item.type === 'session' ? { kind: item.type } : {}),
-    })),
-  ];
-  const text = draft?.message ?? '';
-  const segments: ComposerDocument['segments'] = [];
-  references.forEach((reference, index) => {
-    segments.push(reference);
-    if (index < references.length - 1 || text) segments.push({ type: 'text', text: '\n' });
-  });
-  if (text) segments.push({ type: 'text', text });
-  return normalizeComposerDocument({ version: 1, segments }) ?? EMPTY_COMPOSER_DOCUMENT;
-}
-
-function savedContextItems(value: unknown): MessageContextItem[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item): MessageContextItem[] => {
-    if (!item || typeof item !== 'object') return [];
-    const candidate = item as Record<string, unknown>;
-    if (typeof candidate.id !== 'string') return [];
-    if (candidate.type === 'folder') {
-      return typeof candidate.path === 'string' && typeof candidate.name === 'string'
-        ? [candidate as unknown as MessageContextItem]
-        : [];
-    }
-    if (candidate.type === 'file') {
-      return typeof candidate.path === 'string' && typeof candidate.name === 'string'
-        ? [candidate as unknown as MessageContextItem]
-        : [];
-    }
-    if (candidate.type === 'pastedText'
-      && typeof candidate.text === 'string'
-      && typeof candidate.lineCount === 'number'
-      && typeof candidate.byteSize === 'number') {
-      return [candidate as unknown as MessageContextItem];
-    }
-    if (candidate.type === 'session'
-      && typeof candidate.sessionId === 'string'
-      && typeof candidate.title === 'string') {
-      return [{
-        type: 'session',
-        id: candidate.id,
-        sessionId: candidate.sessionId,
-        title: candidate.title,
-        ...(typeof candidate.workspaceName === 'string' ? { workspaceName: candidate.workspaceName } : {}),
-      }];
-    }
-    if (candidate.type === 'browserElement') {
-      const capture = normalizeBrowserElementCapture(candidate);
-      return capture ? [{ type: 'browserElement', id: candidate.id, ...capture }] : [];
-    }
-    return [];
-  }).slice(0, MAX_MESSAGE_CONTEXT_ITEMS);
+  return normalizeComposerDocument(draft?.document) ?? legacyDocument(
+    draft?.message ?? '',
+    draft?.screenshotAttachments ?? [],
+    draftContextItems(draft?.contextItems),
+  );
 }
 
 export interface NewSessionDraftScope {
@@ -383,6 +307,13 @@ export interface NewSessionDraftScope {
   kind: 'workspace' | 'task';
   id: string;
 }
+
+/** The message part of a draft: the document and the resources its chips stand for. */
+type DraftParts = readonly [
+  document: ComposerDocument,
+  contextItems: MessageContextItem[],
+  screenshots: NewSessionScreenshotDraftAttachment[],
+];
 
 function readJson<T>(key: string): T | null {
   try {
@@ -514,17 +445,18 @@ export function NewSessionView({
   const [draft, setDraft] = useState<NewSessionDraft | null>(initial.draft);
   const [selectedWs, setSelectedWs] = useState(initial.workspaceId);
   const [sessionName, setSessionName] = useState(draft?.sessionName ?? '');
-  const [composerDocument, setComposerDocument] = useState(initial.composerDocument);
-  const [message, setMessage] = useState(() => composerDocumentUserText(initial.composerDocument));
+  const composer = useComposerDraft(initial.composerDocument);
+  const { editorRef, document: composerDocument } = composer;
   const [autoTranslate, setAutoTranslate] = useState(draft?.autoTranslate === true);
   const [checkingTranslation, setCheckingTranslation] = useState(false);
   const [translationSetupError, setTranslationSetupError] = useState('');
-  const [contextItems, setContextItems] = useState<MessageContextItem[]>(
-    () => savedContextItems(draft?.contextItems),
+  const [contextItems, setContextItems, latestContextItems] = useLatestState<MessageContextItem[]>(
+    () => draftContextItems(draft?.contextItems),
   );
-  const [screenshotAttachments, setScreenshotAttachments] = useState<
+  const [screenshotAttachments, setScreenshotAttachments, latestScreenshots] = useLatestState<
     NewSessionScreenshotDraftAttachment[]
   >(() => draft?.screenshotAttachments ?? []);
+  const latestParts = (): DraftParts => [composer.latest(), latestContextItems(), latestScreenshots()];
   const [screenshotPreviews, setScreenshotPreviews] = useState<Record<string, string>>({});
   const [preparingAttachments, setPreparingAttachments] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -581,8 +513,8 @@ export function NewSessionView({
   // Chips preview on hover/focus (2026-09-10 owner call); a plain click
   // performs no action, except image attachments which zoom straight out.
   const referenceHover = useHoverPreview();
-  const editorRef = useRef<InlineComposerEditorHandle>(null);
-  const attachmentIdsRef = useRef(new Set(initial.draft?.screenshotAttachments?.map(item => item.id) ?? []));
+  /** A create is being prepared or sent: a second Enter must not start another. */
+  const submittingRef = useRef(false);
   const catalogResolveSignature = useRef('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const screenshotAvailable = !!desktopBridge()?.screenshot;
@@ -799,20 +731,18 @@ export function NewSessionView({
     return () => { alive = false; };
   }, [executor, catalogExecutor, catalog, catalogValues, model, effort, mode, serviceTier, configuredDefaults]);
 
-  function currentDraft(workspaceId = selectedWs): NewSessionDraft {
-    const referenceIds = newSessionReferenceIds(composerDocument);
+  function currentDraft([document, items, screenshots] = latestParts(), workspaceId = selectedWs): NewSessionDraft {
+    const referenceIds = composerReferenceIds(document);
+    const referencedItems = items.filter(item => referenceIds.has(item.id));
+    const referencedScreenshots = screenshots.filter(item => referenceIds.has(item.id));
     return {
       workspaceId,
       sessionName,
-      message,
-      document: composerDocument,
+      message: composerDocumentUserText(document),
+      document,
       ...(autoTranslate ? { autoTranslate: true } : {}),
-      ...(contextItems.some(item => referenceIds.has(item.id))
-        ? { contextItems: contextItems.filter(item => referenceIds.has(item.id)) }
-        : {}),
-      ...(screenshotAttachments.some(item => referenceIds.has(item.id))
-        ? { screenshotAttachments: screenshotAttachments.filter(item => referenceIds.has(item.id)) }
-        : {}),
+      ...(referencedItems.length > 0 ? { contextItems: referencedItems } : {}),
+      ...(referencedScreenshots.length > 0 ? { screenshotAttachments: referencedScreenshots } : {}),
       ...(agentId ? { agentId } : {}),
       ...(executor ? { executor } : {}),
       ...(model ? { model } : {}),
@@ -830,10 +760,10 @@ export function NewSessionView({
   // Persist continuously, not only during the New Workspace detour. A normal
   // sidebar navigation unmounts this form, so every committed edit must
   // already be recoverable when the user comes back.
-  useEffect(() => {
+  useStoredDraft<DraftParts>([composerDocument, contextItems, screenshotAttachments], latestParts, parts => {
     const owner = activeDraftScope();
     if (owner) {
-      writeJson(newSessionDraftStorageKey(owner), currentDraft());
+      writeJson(newSessionDraftStorageKey(owner), currentDraft(parts));
       if (owner.kind === 'workspace') {
         try { localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, owner.id); } catch { /* best-effort */ }
       }
@@ -841,17 +771,13 @@ export function NewSessionView({
   }, [
     selectedWs,
     sessionName,
-    message,
     autoTranslate,
-    composerDocument,
-    contextItems,
     agentId,
     executor,
     model,
     effort,
     mode,
     serviceTier,
-    screenshotAttachments,
     draftScope?.kind,
     draftScope?.id,
   ]);
@@ -888,8 +814,8 @@ export function NewSessionView({
     const onScreenshot = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (!screenshotEventMatchesScope(detail, currentScope)) return;
-      const additions = detail.attachments.filter(item => !attachmentIdsRef.current.has(item.id));
-      attachmentIdsRef.current = new Set(detail.attachments.map(item => item.id));
+      const known = new Set(latestScreenshots().map(item => item.id));
+      const additions = detail.attachments.filter(item => !known.has(item.id));
       setScreenshotAttachments(detail.attachments);
       setAttachmentError(null);
       for (const attachment of additions) {
@@ -1113,22 +1039,19 @@ export function NewSessionView({
       // current Agent/capability choices as convenient defaults. Once that
       // Workspace has its own draft, its complete choices win instead.
       const nextDraft = savedNextDraft ?? {
-        ...currentDraft(nextWorkspaceId),
+        ...currentDraft(latestParts(), nextWorkspaceId),
         sessionName: '',
         message: '',
-        document: EMPTY_COMPOSER_DOCUMENT,
+        document: EMPTY_DOCUMENT,
       };
       const nextDocument = newSessionComposerDocument(nextDraft);
       setDraft(nextDraft);
       setSelectedWs(nextWorkspaceId);
       setSessionName(nextDraft.sessionName ?? '');
-      setComposerDocument(nextDocument);
-      setMessage(composerDocumentUserText(nextDocument));
+      composer.replace(nextDocument);
       setAutoTranslate(nextDraft.autoTranslate === true);
-      setContextItems(savedContextItems(nextDraft.contextItems));
+      setContextItems(draftContextItems(nextDraft.contextItems));
       setScreenshotAttachments(nextDraft.screenshotAttachments ?? []);
-      attachmentIdsRef.current = new Set(nextDraft.screenshotAttachments?.map(item => item.id) ?? []);
-      editorRef.current?.setDocument(nextDocument);
       setAgentId(nextDraft.agentId ?? null);
       setModel(nextDraft.model ?? '');
       setEffort(nextDraft.thinkingEffort ?? null);
@@ -1138,14 +1061,14 @@ export function NewSessionView({
     wsDrop.setOpen(false);
   }
 
-  const canSend = !!selectedWorkspace
+  const canCreate = !!selectedWorkspace
     && selectedAgent?.ready === true
-    && (composerDocument.segments.length > 0)
     && !creating
     && !checkingTranslation
     && !preparingAttachments
     && !catalogRefreshing
     && !createUnknown;
+  const canSend = canCreate && composerDocument.segments.length > 0;
 
   async function translationSetupReady(): Promise<boolean> {
     try {
@@ -1192,21 +1115,29 @@ export function NewSessionView({
   }
 
   async function submit() {
-    if (!canSend || !executor) return;
+    if (!canCreate || !executor || submittingRef.current) return;
+    // The draft as it is on screen now, not as last rendered: Enter may come
+    // before React drew the last letter.
+    const parts = latestParts();
+    if (parts[0].segments.length === 0) return;
+    submittingRef.current = true;
     setPreparingAttachments(true);
-    if (autoTranslate && !await translationSetupReady()) {
+    try {
+      await createFrom(executor, parts);
+    } finally {
+      submittingRef.current = false;
       setPreparingAttachments(false);
-      return;
     }
+  }
+
+  async function createFrom(executor: Executor, [document, items, screenshots]: DraftParts) {
+    if (autoTranslate && !await translationSetupReady()) return;
     const owner = activeDraftScope();
-    if (!owner) {
-      setPreparingAttachments(false);
-      return;
-    }
+    if (!owner) return;
     setAttachmentError(null);
-    const referenceIds = newSessionReferenceIds(composerDocument);
-    const referencedAttachments = screenshotAttachments.filter(item => referenceIds.has(item.id));
-    const referencedContextItems = contextItems.filter(item => referenceIds.has(item.id));
+    const referenceIds = composerReferenceIds(document);
+    const referencedAttachments = screenshots.filter(item => referenceIds.has(item.id));
+    const referencedContextItems = items.filter(item => referenceIds.has(item.id));
     const firstAttachments: NewSessionFirstAttachment[] = [];
     try {
       for (const attachment of referencedAttachments) {
@@ -1216,7 +1147,6 @@ export function NewSessionView({
       }
     } catch {
       setAttachmentError(t('screenshot.restoreFailed'));
-      setPreparingAttachments(false);
       return;
     }
     const catalogReady = catalog.configOptions.length > 0;
@@ -1258,15 +1188,12 @@ export function NewSessionView({
     });
     onCreate({
       ...payload,
-      firstMessage: composerDocumentUserText(composerDocument).trim(),
+      firstMessage: composerDocumentUserText(document).trim(),
       ...(autoTranslate ? { autoTranslate: true } : {}),
-      ...(composerDocument.segments.some(segment => segment.type === 'reference')
-        ? { composerDocument }
-        : {}),
+      ...(referenceIds.size > 0 ? { composerDocument: document } : {}),
       ...(firstAttachments.length > 0 ? { firstAttachments } : {}),
       ...(referencedContextItems.length > 0 ? { contextItems: referencedContextItems } : {}),
     });
-    setPreparingAttachments(false);
     // The text stays put on failure (the form stays open with the error);
     // CodingView unmounts this view once the create run confirms.
   }
@@ -1290,10 +1217,9 @@ export function NewSessionView({
     return false;
   }
 
-  function handleDocumentChange(nextDocument: ComposerDocument, userText: string): void {
-    setComposerDocument(nextDocument);
-    setMessage(userText);
-    const referenceIds = newSessionReferenceIds(nextDocument);
+  function handleDocumentChange(nextDocument: ComposerDocument): void {
+    composer.record(nextDocument);
+    const referenceIds = composerReferenceIds(nextDocument);
     if (activeReference && !referenceIds.has(activeReference.id)) setActiveReference(null);
   }
 
@@ -1302,7 +1228,6 @@ export function NewSessionView({
     if (!owner) return;
     editorRef.current?.removeReference(id);
     setScreenshotAttachments(previous => previous.filter(item => item.id !== id));
-    attachmentIdsRef.current.delete(id);
     void removeNewSessionScreenshot(owner, id);
   }
 
@@ -1347,8 +1272,8 @@ export function NewSessionView({
     // The draft has no session yet; any existing session may be referenced.
     // The menu row disables at the context cap, and a repeated pick of the
     // same conversation is a no-op.
-    if (contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (contextItems.some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
+    if (latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
+    if (latestContextItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
     const item: MessageContextItem = {
       type: 'session',
       id: crypto.randomUUID(),
@@ -1388,7 +1313,7 @@ export function NewSessionView({
         setAttachmentError(t('composer.context.filesRejected'));
       }
       const folders = result.resources.filter(resource => resource.type === 'folder');
-      const paths = new Set(contextItems.flatMap(item => item.type === 'folder' ? [item.path] : []));
+      const paths = new Set(latestContextItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
       const additions: MessageContextItem[] = folders
         .filter(folder => {
           if (paths.has(folder.path)) return false;
@@ -1401,13 +1326,13 @@ export function NewSessionView({
           path: folder.path,
           name: folder.name,
         }))
-        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - contextItems.length));
+        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - latestContextItems().length));
       setContextItems(previous => [...previous, ...additions]);
       for (const item of additions) {
         editorRef.current?.insertReference({
           id: item.id,
           referenceType: 'context',
-          label: newSessionContextLabel(item),
+          label: contextReferenceLabel(item),
         });
       }
       const files = result.resources.flatMap(resource => resource.type === 'file'
@@ -1445,7 +1370,7 @@ export function NewSessionView({
     const images = items.filter(item => item.kind === 'file' && item.type.startsWith('image/'));
     if (images.length > 0) {
       event.preventDefault();
-      const takenNames = new Set(screenshotAttachments.map(attachment => attachment.name));
+      const takenNames = new Set(latestScreenshots().map(attachment => attachment.name));
       const files = images
         .map(item => item.getAsFile())
         .filter((file): file is File => file !== null)
@@ -1464,7 +1389,7 @@ export function NewSessionView({
     if (
       !pastedText
       || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS
+      || latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
     ) return false;
     const byteSize = new Blob([pastedText]).size;
     if (byteSize > MAX_PASTED_TEXT_BYTES) {
@@ -1489,7 +1414,7 @@ export function NewSessionView({
     editorRef.current?.insertReference({
       id: item.id,
       referenceType: 'context',
-      label: newSessionContextLabel(item),
+      label: contextReferenceLabel(item),
     });
     return true;
   }

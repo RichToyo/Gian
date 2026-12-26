@@ -102,6 +102,27 @@ export function syncErrorLeadKey(code: string | null | undefined): string {
   return DETAIL[value] ?? 'slackBridge.sync.error.generic';
 }
 
+/** Why messages never reached Slack (`undeliveredReplies[].reason`). */
+const UNDELIVERED: Record<string, string> = {
+  channel_archived: 'slackBridge.lost.reason.archived',
+  not_allowed: 'slackBridge.lost.reason.notAllowed',
+  message_too_long: 'slackBridge.lost.reason.tooLong',
+  files: 'slackBridge.lost.reason.files',
+  bad_file: 'slackBridge.lost.reason.badFile',
+  no_app: 'slackBridge.lost.reason.noApp',
+  invalid_auth: 'slackBridge.error.botToken',
+  auth_failed: 'slackBridge.error.botToken',
+  missing_scope: 'slackBridge.lost.reason.scope',
+  rate_limited: 'slackBridge.lost.reason.rateLimited',
+  network: 'slackBridge.lost.reason.network',
+  http_error: 'slackBridge.lost.reason.network',
+};
+
+export function undeliveredReasonKey(reason: string | null | undefined): string {
+  const value = (reason ?? '').trim();
+  return UNDELIVERED[value] ?? DETAIL[value] ?? 'slackBridge.error.detail.slack';
+}
+
 interface RequestFailure {
   status: number;
   code: string;

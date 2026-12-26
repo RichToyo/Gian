@@ -15,6 +15,11 @@ if (reason === 'exited') {
   message.textContent =
     'The background service stopped while it was starting. Open the logs to see why, then try again.';
   target.textContent = host;
+} else if (reason === 'stopped') {
+  title.textContent = 'Gian was stopped';
+  message.textContent =
+    'The background service was stopped from outside the app. Retry starts it again.';
+  target.textContent = host;
 } else if (reason === 'web') {
   title.textContent = 'The Gian interface is unavailable';
   message.textContent =

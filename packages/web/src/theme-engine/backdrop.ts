@@ -20,7 +20,7 @@ import {
   composite, cssOklch, gamutMap, mixOklab, oklchToSrgb, paint, srgbToOklch, toHex,
   type Oklch, type Paint, type Rgb,
 } from './color.js';
-import { correctTokens, evaluate, SIDEBAR_CHECKS, TOP_CHECKS, type CheckResult, type Correction } from './gate.js';
+import { chipSamples, correctTokens, evaluate, SCRIM_CHECKS, SIDEBAR_CHECKS, TOP_CHECKS, type CheckResult, type Correction } from './gate.js';
 
 export type Band = 'light' | 'dark';
 export type SidebarStyle = 'frost-light' | 'frost-dark' | 'deep';
@@ -172,16 +172,17 @@ function withAlpha(hex: string, alpha: number): string {
 }
 
 /**
- * The chrome over a backdrop: the sidebar overlay, then the sidebar and
- * top bar tokens corrected against every colour under them. Hover and
- * field fills are tints of the corrected text colour.
+ * The chrome over a backdrop: the sidebar overlay (the style's own, or the
+ * `scrim` picked for a custom theme), then the sidebar and top bar tokens
+ * corrected against every colour under them. Hover and field fills are tints
+ * of the corrected text colour.
  */
-export function deriveChrome(backdrop: Backdrop, style: SidebarStyle, navigation: Oklch, start: ChromeStart): Chrome {
-  const overlay = sidebarOverlay(style, navigation);
+export function deriveChrome(backdrop: Backdrop, style: SidebarStyle, navigation: Oklch, start: ChromeStart, scrim?: Paint): Chrome {
+  const overlay = scrim ?? sidebarOverlay(style, navigation);
   const sidebarSamples = backdrop.samples.map(sample => composite(overlay, sample));
   const tokens: Record<string, string> = { ...start.sidebar, 'top.fg': start.top.fg, 'top.muted': start.top.muted };
-  const samples = { '@sidebar': sidebarSamples, '@top': backdrop.samples };
-  const checks = [...SIDEBAR_CHECKS, ...TOP_CHECKS];
+  const samples = { '@sidebar': sidebarSamples, '@top': backdrop.samples, ...(scrim && { '@chip': chipSamples(start.sidebar['sidebar.fg'], sidebarSamples) }) };
+  const checks = [...SIDEBAR_CHECKS, ...TOP_CHECKS, ...(scrim ? SCRIM_CHECKS : [])];
   const fills = () => {
     tokens['top.hover'] = withAlpha(tokens['top.fg']!, 0.08);
     tokens['top.field'] = withAlpha(tokens['top.fg']!, 0.08);

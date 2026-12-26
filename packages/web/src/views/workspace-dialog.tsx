@@ -11,7 +11,8 @@ import { NewWorkspaceForm, useNewWorkspace } from './workspace-create.js';
  *  unchanged (same testids/aria-labels); edit mode keeps the same three-row
  *  layout with Directory/Git URL read-only — only the name can change. */
 export type WorkspaceDialogState =
-  | { kind: 'create' }
+  /** `path`: the folder it starts with. `session`: a new session in it follows. */
+  | { kind: 'create'; path?: string; session?: true }
   | { kind: 'edit'; workspace: Workspace };
 
 export function WorkspaceDialog({
@@ -25,7 +26,7 @@ export function WorkspaceDialog({
 }) {
   return createPortal(
     dialog.kind === 'create'
-      ? <CreateWorkspaceDialog onClose={onClose} onChanged={onChanged} />
+      ? <CreateWorkspaceDialog path={dialog.path ?? ''} onClose={onClose} onChanged={onChanged} />
       : <EditWorkspaceDialog workspace={dialog.workspace} onClose={onClose} onChanged={onChanged} />,
     document.body,
   );
@@ -71,9 +72,11 @@ export function DialogShell({
 }
 
 function CreateWorkspaceDialog({
+  path,
   onClose,
   onChanged,
 }: {
+  path: string;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -85,7 +88,7 @@ function CreateWorkspaceDialog({
   const workspace = useNewWorkspace(() => {
     onChanged();
     onClose();
-  });
+  }, path);
   return (
     <DialogShell
       title={t('coding.new.workspace.new')}

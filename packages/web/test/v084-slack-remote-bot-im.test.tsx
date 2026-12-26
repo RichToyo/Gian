@@ -150,7 +150,8 @@ describe('v0.8.4: a Slack remote bot in a local IM channel', () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId('members-toggle'));
     const pop = screen.getByTestId('members-popover');
-    const candidate = await within(pop).findByTestId('member-candidate-remote:env-old:mem_old');
+    await user.click(within(pop).getByTestId('members-add'));
+    const candidate = await within(pop).findByTestId('member-pick-remote:env-old:mem_old');
     expect(within(candidate).getByText('Old Peer')).toBeInTheDocument();
     expect(within(candidate).getByText('Remote')).toBeInTheDocument();
     expect(pop.textContent ?? '').not.toMatch(/Company IM/);

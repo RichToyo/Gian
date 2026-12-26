@@ -4,7 +4,7 @@
 // never changes layout (a hover only toggles visibility/opacity/colors).
 // The rendered check (computed sizes at two settings, 0px hover delta) is
 // harness/check-conversation-layout.mjs.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 // Tests run from packages/web (as the other stylesheet tests).
@@ -12,7 +12,10 @@ const read = (name: string) => readFileSync(`src/styles/${name}`, 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '');
 const rules = (css: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
   .map(([, selector, body]) => ({ selector: selector!.trim().replace(/\s+/g, ' '), body: body! }));
-const CONTAINERS = ['.cv-col', '.cv-pane', '.cv-threads'];
+// Every container that holds text people wrote. The thread drawers (thread
+// and thread list, PanelSideDrawer) dropped .cv-pane in 0.8 and fell back to
+// the UI size; Later, Drafts and Home (.cv-list-view) never followed it.
+const CONTAINERS = ['.cv-col', '.cv-pane', '.cv-threads', '.cv-thread-drawer', '.cv-list-view', '.cv-forward-note'];
 
 describe('conversation typography follows the chat font size', () => {
   const tokens = rules(read('tokens.css'));
@@ -31,6 +34,21 @@ describe('conversation typography follows the chat font size', () => {
   it('gives the containers a chat-scaled base size for text without its own token', () => {
     const base = rules(read('conversations.css')).find(rule => rule.selector === CONTAINERS.join(', '))!;
     expect(base.body).toMatch(/font-size:\s*var\(--fz-13\)/);
+  });
+
+  // The rendered check measures it; this one names the rule when it breaks.
+  it('sets message words and every composer in the Chat font family', () => {
+    const chatFont = 'var(--chat-font-family, var(--font-sans))';
+    const sheets = [...rules(read('conversations.css')), ...rules(readFileSync('src/im-composer/im-composer.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''))];
+    const written = ['.cv-composer textarea', '.cv-composer .cv-rich-editor .imc-input', '.cv-composer.imc-v2 .cv-rich-editor .imc-input',
+      '.cv-composer.imc-v2 .cv-rich-editor .imc-placeholder', '.cv-followed-reply-stub', '.cv-followed-latest',
+      '.cv-li-txt', '.cv-forward-note textarea'];
+    for (const selector of written) {
+      const fonts = sheets.filter(rule => rule.selector.split(',').map(part => part.trim()).includes(selector))
+        .flatMap(rule => [...rule.body.matchAll(/(?:^|[;\s])font(?:-family)?:\s*([^;]+)/g)].map(match => match[1]!));
+      // The last one wins: these selectors are written the same way each time.
+      expect(fonts.at(-1), selector).toContain(chatFont);
+    }
   });
 
   it('uses type tokens, never fixed px, for every font size in conversations.css', () => {
@@ -79,5 +97,24 @@ describe('hovering a conversation row never moves the layout', () => {
     expect(hint.body).not.toMatch(/visibility:\s*hidden/);
     expect(hint.body).not.toMatch(/display:\s*none/);
     expect(hint.body).not.toMatch(/opacity:\s*0/);
+  });
+});
+
+// v0.8.4 removed Company IM; its last rules (.ima-*, .imb-*) went after it.
+describe('company-im-view.css holds only what the local IM uses', () => {
+  const sheet = readFileSync('src/conversations/company-im-view.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const code = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter(file => /\.tsx?$/.test(file))
+    .map(file => readFileSync(`src/${file}`, 'utf8')).join('\n');
+
+  it('has a caller for every class', () => {
+    const classes = new Set([...sheet.matchAll(/\.(im[abc][\w-]*)/g)].map(match => match[1]!));
+    expect(classes.size).toBeGreaterThan(0);
+    expect([...classes].filter(name => !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(code))).toEqual([]);
+  });
+
+  it('keeps every animation it and the typing dots name', () => {
+    const named = [...`${sheet}\n${read('conversations.css')}`.matchAll(/animation:[^;}]*?\b(ima-[a-z]+)/g)].map(match => match[1]!);
+    expect(named).toContain('ima-dot');
+    for (const name of named) expect(sheet).toContain(`@keyframes ${name} `);
   });
 });

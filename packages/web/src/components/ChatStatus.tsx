@@ -18,7 +18,8 @@ import {
   type PaTimer,
 } from '../assistants/pa-client.js';
 import { AssistantAvatar } from './AssistantAvatar.js';
-import { loadBotConnectors, type BotDetail } from '../bots/bots-client.js';
+import type { BotConnector, BotDetail } from '../bots/bots-client.js';
+import { tookIt, useInbound } from '../connectors8/inbound.js';
 import { activityPill, pillTone as activityTone } from '../bots/activity-model.js';
 import { interactionDetail } from '../assistants/AssistantNeedsYou.js';
 import { confirm, toast } from '../feedback.js';
@@ -27,7 +28,7 @@ import { MarkdownText } from '../transcript/items.js';
 import { AgentLogo } from './AgentLogo.js';
 import '../styles/chat-status.css';
 
-export type WorkerState = 'working' | 'needs-you' | 'awaiting-reply' | 'waiting' | 'done' | 'failed' | 'stopped' | 'ended';
+export type WorkerState = 'working' | 'needs-you' | 'awaiting-reply' | 'set-aside' | 'waiting' | 'done' | 'failed' | 'stopped' | 'ended';
 
 export interface WorkerRow {
   id: string;
@@ -46,6 +47,7 @@ export function workerState(assignment: PaAssignment, session: Session | undefin
   if (assignment.status === 'failed') return 'failed';
   if (assignment.status === 'stopped') return 'stopped';
   if (assignment.status === 'unknown') return 'ended';
+  if (assignment.waitingForDecision) return 'set-aside';
   if (session?.status === 'pending') return 'needs-you';
   if (session?.status === 'running') return 'working';
   return 'waiting';
@@ -142,6 +144,7 @@ function workerNow(
     const command = ask ? oneLine(interactionDetail(ask), 80) : '';
     if (command) return t('chatStatus.worker.asks').replace('{command}', command);
   }
+  if (worker.state === 'set-aside') return t('chatStatus.worker.setAsideNow');
   const mine = (job.events ?? []).filter(event => event.source === 'worker'
     && (event.key === `settled:${worker.id}`
       || event.payload['assignmentId'] === worker.id || event.payload['sessionId'] === worker.sessionId));
@@ -258,16 +261,19 @@ function useStatusModel(source: StatusSource, details: boolean) {
     [job, directory],
   );
   const jobId = job?.job.id ?? null;
-  const [connectors, setConnectors] = useState<PaConnectorBinding[]>([]);
+  const own = useMemo(() => (bot && details ? [bot.bot] : []), [bot, details]);
+  const ofBot = useInbound(own).links;
+  const [ofJob, setOfJob] = useState<PaConnectorBinding[]>([]);
   useEffect(() => {
-    setConnectors([]);
-    if (!jobId || !details) return;
+    setOfJob([]);
+    if (!jobId || !details || botJob) return;
     const controller = new AbortController();
-    (botJob ? loadBotConnectors(jobId, controller.signal) : loadPaConnectors(jobId, controller.signal))
-      .then(result => setConnectors(result.bindings))
+    loadPaConnectors(jobId, controller.signal)
+      .then(result => setOfJob(result.bindings))
       .catch(() => undefined);
     return () => controller.abort();
   }, [botJob, jobId, details]);
+  const connectors: BotConnector[] = botJob ? ofBot.map(link => link.binding) : ofJob;
   const running = session.status === 'running';
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -550,13 +556,10 @@ function Sections({ model, source, include, onShowLastTurn, onLeave }: {
   const contextWindow = session.context_window_tokens ?? null;
   const contextShare = contextUsed !== null && contextWindow ? Math.min(1, contextUsed / contextWindow) : null;
   const checklist = context.plan ? planChecklist(context.plan.markdown) : [];
-  const lastConnectorEvent = (bindingId: string) => [...(job?.events ?? [])]
-    .reverse()
-    .find(event => event.source === 'connector' && event.payload['bindingId'] === bindingId);
   // Live Workers first (in the order they started), then the latest
   // finished ones; a bot keeps every Worker, so older ones fold into a count.
   const live = workers.filter(worker => worker.state === 'working' || worker.state === 'needs-you'
-    || worker.state === 'awaiting-reply' || worker.state === 'waiting');
+    || worker.state === 'awaiting-reply' || worker.state === 'set-aside' || worker.state === 'waiting');
   const finished = workers.filter(worker => !live.includes(worker))
     .sort((a, b) => (assignmentOf(b.id)?.updatedAt ?? 0) - (assignmentOf(a.id)?.updatedAt ?? 0));
   const shownWorkers = bot ? [...live, ...finished.slice(0, FINISHED_WORKERS_SHOWN)] : workers;
@@ -580,6 +583,7 @@ function Sections({ model, source, include, onShowLastTurn, onLeave }: {
               assignment?.effort ? assignment.effort.charAt(0).toUpperCase() + assignment.effort.slice(1) : null,
               assignment
                 ? worker.state === 'working' || worker.state === 'needs-you' || worker.state === 'waiting' || worker.state === 'awaiting-reply'
+                  || worker.state === 'set-aside'
                   ? elapsed(now - assignment.createdAt)
                   : t('chatStatus.took').replace('{time}', elapsed(assignment.updatedAt - assignment.createdAt))
                 : null,
@@ -662,7 +666,7 @@ function Sections({ model, source, include, onShowLastTurn, onLeave }: {
         <section className="cs-section" data-testid="cs-connectors">
           <h3 className="cs-h">{t('chatStatus.section.connectors')}</h3>
           {connectors.map(binding => {
-            const last = lastConnectorEvent(binding.id);
+            const last = binding.recentEvents?.find(tookIt);
             return (
               <div key={binding.id} className="cs-line">
                 <Plug className="cs-glyph" size={ICON_SIZE_SMALL} aria-hidden />
@@ -671,7 +675,7 @@ function Sections({ model, source, include, onShowLastTurn, onLeave }: {
                 </span>
                 <span className="r">
                   {last
-                    ? `${kindWords(last.kind.replace(/^connector\./, ''))} · ${t('chatStatus.ago').replace('{time}', elapsed(now - last.createdAt))}`
+                    ? `${kindWords(last.kind)} · ${t('chatStatus.ago').replace('{time}', elapsed(Math.max(0, now - Date.parse(last.time))))}`
                     : t('chatStatus.connector.none')}
                 </span>
               </div>

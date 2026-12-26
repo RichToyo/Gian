@@ -167,6 +167,19 @@ func TestSanitizeAndProxyAndSelfTestChildEnvs(t *testing.T) {
 	}
 }
 
+func TestBracketedLoopbackListenAddress(t *testing.T) {
+	c := Config{Host: "[::1]", Port: 8990}
+	if err := c.ValidateBindSecurity(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ListenAddr(); got != "[::1]:8990" {
+		t.Fatalf("invalid IPv6 listen address: %s", got)
+	}
+	if got := c.DesktopOrigin(); got != "http://[::1]:8990" {
+		t.Fatalf("invalid desktop origin: %s", got)
+	}
+}
+
 func TestIsLoopbackHost(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"} {
 		if !IsLoopbackHost(host) {

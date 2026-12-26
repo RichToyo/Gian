@@ -242,6 +242,21 @@ test('CONTRACT-005: malformed nested model/web fields are rejected at runtime', 
 
 // ── Side Chat / Fork amendment (gian.proxy/2.0 proposal §10.2–§10.6) ──────
 
+test('session rejects a non-string agent identifier', () => {
+  const session = sessionFixture();
+  assert.throws(() => parseSession({ ...session, agent_id: 42 }), RuntimeContractError);
+  for (const agent_id of [null, 'agent-1']) {
+    assert.equal(parseSession({ ...session, agent_id }).agent_id, agent_id);
+  }
+});
+
+test('side chat rejects nested session configuration values', () => {
+  const chat = sideChatFixture();
+  assert.throws(() => parseSideChatInfo({ ...chat, session_config: { model: { id: 'm' } } }), RuntimeContractError);
+  const config = { model: 'm', enabled: false, limit: 4, mode: null };
+  assert.equal(parseSideChatInfo({ ...chat, session_config: config }).session_config, config);
+});
+
 function sideChatFixture() {
   return {
     id: 'sc_01J',

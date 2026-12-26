@@ -47,7 +47,7 @@ func TestSettingsCustomThemeAndWindowGradient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("patch custom theme: %v", err)
 	}
-	if patched.SkinLight != "custom" || patched.SkinDark != "default-dark" || patched.CustomTheme == nil {
+	if patched.SkinLight != "custom" || patched.SkinDark != "custom" || patched.CustomTheme == nil {
 		t.Fatalf("unexpected config: light=%s dark=%s theme=%+v", patched.SkinLight, patched.SkinDark, patched.CustomTheme)
 	}
 	if got := strings.Join(patched.CustomTheme.Colors, ","); got != "#262A6B,#3D5AFE,#455C00,#E53935" {
@@ -58,7 +58,7 @@ func TestSettingsCustomThemeAndWindowGradient(t *testing.T) {
 		t.Fatalf("deprecated keys not derived: %+v", patched)
 	}
 
-	// The dark mode can use it too, once stored.
+	// Dark mode shows it too.
 	patched, err = db.Settings().Patch(ctx, map[string]any{"skin_dark": "custom", "window_gradient": false})
 	if err != nil {
 		t.Fatalf("patch skin_dark custom: %v", err)
@@ -96,12 +96,15 @@ func TestSettingsCustomThemeAndWindowGradient(t *testing.T) {
 		t.Fatalf("clear window_gradient: %v %+v", err, patched.WindowGradient)
 	}
 
-	// Removing the custom theme moves a mode that used it to its default.
+	// Removing the custom theme while it is in use goes to Default.
+	if patched, err = db.Settings().Patch(ctx, map[string]any{"skin_dark": "custom"}); err != nil || patched.SkinLight != "custom" {
+		t.Fatalf("pick custom again: %v %+v", err, patched)
+	}
 	patched, err = db.Settings().Patch(ctx, map[string]any{"custom_theme": nil})
 	if err != nil {
 		t.Fatalf("clear custom theme: %v", err)
 	}
-	if patched.CustomTheme != nil || patched.SkinDark != "default-dark" || patched.SkinLight != "harbor" {
+	if patched.CustomTheme != nil || patched.SkinDark != "default-dark" || patched.SkinLight != "default-light" {
 		t.Fatalf("after clearing: theme=%+v light=%s dark=%s", patched.CustomTheme, patched.SkinLight, patched.SkinDark)
 	}
 	// And custom is rejected again.

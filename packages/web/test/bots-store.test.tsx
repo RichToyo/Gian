@@ -6,7 +6,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ServerToClientMessage } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { useBotDetail, useBotForSession, useBots, useBotsAvailable } from '../src/bots/bots-store.js';
+import { useBotDetail, useBotForSession, useBots } from '../src/bots/bots-store.js';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
@@ -93,18 +93,16 @@ function socket() {
 describe('bots store', () => {
   it('reads the bots once, without deleted ones, and finds a bot by its conversation', async () => {
     const reads = installHost({ activity: 'idle' });
-    const { result } = renderHook(() => ({ bots: useBots(), forChat: useBotForSession('lead-chat'), available: useBotsAvailable() }));
+    const { result } = renderHook(() => ({ bots: useBots(), forChat: useBotForSession('lead-chat') }));
     await waitFor(() => expect(result.current.bots?.map(b => b.id)).toEqual(['lead']));
     expect(result.current.forChat?.name).toBe('lead');
-    expect(result.current.available).toBe(true);
     expect(reads.filter(url => url === '/api/pa/bots')).toHaveLength(1);
   });
 
-  it('says bots are unavailable when the Host has them turned off', async () => {
+  it('has no bots when the Host has them turned off', async () => {
     installHost({ activity: 'idle', enabled: false });
-    const { result } = renderHook(() => ({ bots: useBots(), available: useBotsAvailable() }));
-    await waitFor(() => expect(result.current.bots).toEqual([]));
-    expect(result.current.available).toBe(false);
+    const { result } = renderHook(() => useBots());
+    await waitFor(() => expect(result.current).toEqual([]));
   });
 
   it("re-reads the list and a shown bot's detail on pa:changed", async () => {

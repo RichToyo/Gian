@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,8 +156,10 @@ func (b *PABridge) isOwnerID(memberID string, snap runtimeSnapshot) bool {
 	if memberID == "" {
 		return false
 	}
-	return memberID == snap.owner.ID || memberID == DefaultLocalOwnerID || memberID == "local_owner"
+	return memberID == snap.owner.ID || memberID == DefaultLocalOwnerID || memberID == legacyLocalOwnerID
 }
+
+const legacyLocalOwnerID = "local_owner"
 
 func (b *PABridge) memberToPAActor(m contract.Member, snap runtimeSnapshot) map[string]any {
 	memberID := m.Actor.ID
@@ -443,7 +447,9 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 
 		unread := 0
 		if cur, hasCur := b.rt.cachedReadCursor(conv.ID); hasCur {
-			if msgs, hasMsgs := b.rt.cachedMessagesIfLoaded(conv.ID); hasMsgs {
+			if n, ok := b.countUnread(ctx, snap, conv.ID, cur.Seq); ok {
+				unread = n
+			} else if msgs, hasMsgs := b.rt.cachedMessagesIfLoaded(conv.ID); hasMsgs {
 				for _, m := range msgs {
 					if !isMainTimelineMessage(m) {
 						continue
@@ -913,6 +919,69 @@ func historyReplies(ctx context.Context, snap runtimeSnapshot, channelID string,
 
 // GetHistory returns the V2 main channel timeline (root posts + single-row alsoSend replies, ZERO mirror rows).
 func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
+	return b.historyPage(ctx, channelID, cursor, "", limit)
+}
+
+// GetHistoryAround returns the page of the timeline with entryID in its middle
+// (a search result far back). newerCursor names the first entry after the page:
+// read around it for the next one. ErrNotFound when the timeline has no such entry.
+func (b *PABridge) GetHistoryAround(ctx context.Context, channelID, entryID string, limit int) (map[string]any, error) {
+	return b.historyPage(ctx, channelID, "", entryID, limit)
+}
+
+// readTimeline lists the messages historyPage cuts its page from: a window
+// around the page, or the whole conversation when only the SDK can read it.
+func (b *PABridge) readTimeline(ctx context.Context, snap runtimeSnapshot, channelID, cursor, around string, limit int) (msgs []contract.Message, whole bool, err error) {
+	if history := b.partsOf(ctx, snap, channelID); history != nil {
+		if msgs, err = history.window(ctx, historyScope{conv: channelID}, cursor, around, limit); err == nil {
+			return msgs, false, nil
+		}
+	}
+	msgs, err = snap.client.ListMessages(ctx, channelID, "")
+	return msgs, true, err
+}
+
+// partsOf returns the reader for a conversation whose page can be read by
+// itself. Messages that wait to be sent count as entries after the stored ones,
+// so a conversation that has any is read as a whole.
+func (b *PABridge) partsOf(ctx context.Context, snap runtimeSnapshot, channelID string) *messageHistory {
+	if pend, fail := b.rt.pendingAndFailedForConv(channelID); len(pend)+len(fail) > 0 {
+		return nil
+	}
+	return b.rt.historyOf(ctx, snap.client, channelID)
+}
+
+// countUnread counts the unread messages of a conversation of this Host.
+func (b *PABridge) countUnread(ctx context.Context, snap runtimeSnapshot, convID string, readSeq int64) (int, bool) {
+	history := b.rt.historyOf(ctx, snap.client, convID)
+	if history == nil {
+		return 0, false
+	}
+	n, err := history.unread(ctx, convID, readSeq, snap.owner.ID)
+	if err != nil {
+		if msgs, lErr := snap.client.ListMessages(ctx, convID, ""); lErr == nil {
+			b.rt.cacheMessages(convID, msgs) // counted from there
+		}
+	}
+	return n, err == nil
+}
+
+// threadSummaries describes the threads under these roots.
+func (b *PABridge) threadSummaries(ctx context.Context, snap runtimeSnapshot, channelID string, roots map[string]int64) map[string]threadSummary {
+	isOwner := func(id string) bool { return b.isOwnerID(id, snap) }
+	if history := b.rt.historyOf(ctx, snap.client, channelID); history != nil {
+		if out, err := history.summaries(ctx, channelID, slices.Collect(maps.Keys(roots)), isOwner); err == nil {
+			return out
+		}
+	}
+	out := make(map[string]threadSummary, len(roots))
+	for id, replies := range historyReplies(ctx, snap, channelID, roots) {
+		out[id] = summarizeThread(replies, isOwner)
+	}
+	return out
+}
+
+func (b *PABridge) historyPage(ctx context.Context, channelID, cursor, around string, limit int) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
@@ -921,6 +990,7 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 
 	var (
 		msgs    []contract.Message
+		whole   bool
 		err     error
 		members []contract.Member
 		mErr    error
@@ -930,13 +1000,13 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 		if !freshMem {
 			b.rt.triggerMembersRefreshAsync(channelID)
 		}
-		msgs, err = snap.client.ListMessages(ctx, channelID, "")
+		msgs, whole, err = b.readTimeline(ctx, snap, channelID, cursor, around, limit)
 	} else {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			msgs, err = snap.client.ListMessages(ctx, channelID, "")
+			msgs, whole, err = b.readTimeline(ctx, snap, channelID, cursor, around, limit)
 		}()
 		go func() {
 			defer wg.Done()
@@ -958,7 +1028,7 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 			return nil, mapSDKErrorToPA(err)
 		}
 		msgs = cached
-	} else {
+	} else if whole {
 		b.rt.cacheMessages(channelID, msgs)
 	}
 	b.rt.ensureRemoteMembersForMembers(ctx, members)
@@ -1022,22 +1092,11 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 		})
 	}
 
-	// Cursor pagination (BeforeID).
-	endIdx := len(combined)
-	if cursor != "" {
-		for i, entry := range combined {
-			if entry.msg.ID == cursor {
-				endIdx = i
-				break
-			}
-		}
+	startIdx, endIdx, ok := pageBounds(len(combined), func(i int) string { return combined[i].msg.ID }, cursor, around, limit)
+	if !ok {
+		return nil, fmt.Errorf("%w: message not found", pa.ErrNotFound)
 	}
-	startIdx := 0
-	hasMore := false
-	if endIdx > limit {
-		startIdx = endIdx - limit
-		hasMore = true
-	}
+	hasMore := startIdx > 0
 	page := combined[startIdx:endIdx]
 
 	readCursorSeq := b.resolveReadSeq(ctx, channelID, snap)
@@ -1063,7 +1122,7 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 			}
 		}
 	}
-	replies := historyReplies(ctx, snap, channelID, rootSeq)
+	threads := b.threadSummaries(ctx, snap, channelID, rootSeq)
 
 	items := make([]map[string]any, 0, len(page))
 	lastSeq := 0
@@ -1101,31 +1160,25 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 					item["rootExcerpt"] = excerpt
 				}
 			}
-			if reps := replies[m.RootID]; len(reps) > 0 {
-				item["rootReplyCount"] = len(reps)
+			if n := threads[m.RootID].replies; n > 0 {
+				item["rootReplyCount"] = n
 			}
 		} else {
 			item["kind"] = "post"
-			reps := replies[m.ID]
+			thread := threads[m.ID]
 			var latestReply any
 			hasUnread := false
-			if len(reps) > 0 {
-				last := reps[len(reps)-1]
+			if thread.replies > 0 {
+				last := thread.last
 				latestReply = map[string]any{
 					"id":     clampID(last.ID, last.ID),
 					"author": b.actorFromContractActor(last.Sender, members, snap),
 					"at":     last.CreatedAt.UnixMilli(),
 				}
-				trSeq := b.resolveThreadReadSeq(ctx, channelID, m.ID, snap)
-				for _, rep := range reps {
-					if rep.Seq > trSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
-						hasUnread = true
-						break
-					}
-				}
+				hasUnread = thread.fromOthers > b.resolveThreadReadSeq(ctx, channelID, m.ID, snap)
 			}
 			item["summary"] = map[string]any{
-				"replyCount":       len(reps),
+				"replyCount":       thread.replies,
 				"latestReply":      latestReply,
 				"hasUnreadReplies": hasUnread,
 			}
@@ -1133,9 +1186,12 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 		items = append(items, item)
 	}
 
-	var nextCursor any
+	var nextCursor, newerCursor any
 	if hasMore && len(page) > 0 {
 		nextCursor = page[0].msg.ID
+	}
+	if around != "" && endIdx < len(combined) {
+		newerCursor = combined[endIdx].msg.ID
 	}
 	var visibleFence any
 	if len(items) > 0 {
@@ -1149,18 +1205,77 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 		"deliveredThrough": lastSeq,
 		"visibleFence":     visibleFence,
 		"nextCursor":       nextCursor,
-		"newerCursor":      nil,
+		"newerCursor":      newerCursor,
 		"items":            items,
 	}, nil
 }
 
+// pageBounds finds the page [start, end) of n entries in time order: the last
+// limit before the entry cursor names (or before the end), or limit entries
+// with around in their middle. ok is false when around names no entry.
+func pageBounds(n int, id func(int) string, cursor, around string, limit int) (start, end int, ok bool) {
+	find := func(want string) int {
+		for i := 0; i < n; i++ {
+			if id(i) == want {
+				return i
+			}
+		}
+		return -1
+	}
+	end = n
+	if around != "" {
+		at := find(around)
+		if at < 0 {
+			return 0, 0, false
+		}
+		end = min(n, at+(limit+1)/2)
+	} else if cursor != "" {
+		if at := find(cursor); at >= 0 {
+			end = at
+		}
+	}
+	start = max(0, end-limit)
+	if around != "" {
+		// Near the start of the conversation the page fills up with later entries.
+		end = min(n, start+limit)
+	}
+	return start, end, true
+}
+
 // GetThread returns a V2 thread root plus its replies with all camelCase V2 fields.
 func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor string, limit int) (map[string]any, error) {
+	return b.threadPage(ctx, channelID, rootID, cursor, "", limit)
+}
+
+// GetThreadAround is GetHistoryAround for the replies of one thread.
+func (b *PABridge) GetThreadAround(ctx context.Context, channelID, rootID, entryID string, limit int) (map[string]any, error) {
+	return b.threadPage(ctx, channelID, rootID, "", entryID, limit)
+}
+
+// readThread lists the messages threadPage cuts its page from, like
+// readTimeline. The summary says what the replies outside a window add; it is
+// nil when the list has them all.
+func (b *PABridge) readThread(ctx context.Context, snap runtimeSnapshot, channelID, rootID, cursor, around string, limit int) ([]contract.Message, *threadSummary, error) {
+	if history := b.partsOf(ctx, snap, channelID); history != nil {
+		msgs, err := history.window(ctx, historyScope{conv: channelID, root: rootID}, cursor, around, limit)
+		if err == nil {
+			sums, sErr := history.summaries(ctx, channelID, []string{rootID}, func(id string) bool { return b.isOwnerID(id, snap) })
+			if sErr == nil {
+				sum := sums[rootID]
+				return msgs, &sum, nil
+			}
+		}
+	}
+	msgs, err := snap.client.ListMessages(ctx, channelID, rootID)
+	return msgs, nil, err
+}
+
+func (b *PABridge) threadPage(ctx context.Context, channelID, rootID, cursor, around string, limit int) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
 	snap := b.rt.snapshot()
-	allMsgs, err := snap.client.ListMessages(ctx, channelID, rootID)
+	allMsgs, summary, err := b.readThread(ctx, snap, channelID, rootID, cursor, around, limit)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
@@ -1236,21 +1351,11 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 		})
 	}
 
-	endIdx := len(repliesAll)
-	if cursor != "" {
-		for i, r := range repliesAll {
-			if r.msg.ID == cursor {
-				endIdx = i
-				break
-			}
-		}
+	startIdx, endIdx, ok := pageBounds(len(repliesAll), func(i int) string { return repliesAll[i].msg.ID }, cursor, around, limit)
+	if !ok {
+		return nil, fmt.Errorf("%w: reply not found", pa.ErrNotFound)
 	}
-	startIdx := 0
-	hasMore := false
-	if endIdx > limit {
-		startIdx = endIdx - limit
-		hasMore = true
-	}
+	hasMore := startIdx > 0
 	page := repliesAll[startIdx:endIdx]
 
 	readCursorSeq := b.resolveThreadReadSeq(ctx, channelID, rootID, snap)
@@ -1268,13 +1373,13 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 
 	replyItems := make([]map[string]any, 0, len(page))
 	var latestReply any
-	hasUnread := false
-	for _, entry := range repliesAll {
-		rep := entry.msg
-		if rep.Seq > readCursorSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
-			hasUnread = true
-			break
+	if summary == nil {
+		all := make([]contract.Message, len(repliesAll))
+		for i, entry := range repliesAll {
+			all[i] = entry.msg
 		}
+		sum := summarizeThread(all, func(id string) bool { return b.isOwnerID(id, snap) })
+		summary = &sum
 	}
 	for i, entry := range page {
 		rep := entry.msg
@@ -1303,14 +1408,17 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 	rootItem := b.buildBaseMessageItem(ctx, channelID, *rootMsg, rootSeq, members, deliveries, "sent", "", snap)
 	rootItem["kind"] = "post"
 	rootItem["summary"] = map[string]any{
-		"replyCount":       len(repliesAll),
+		"replyCount":       summary.replies,
 		"latestReply":      latestReply,
-		"hasUnreadReplies": hasUnread,
+		"hasUnreadReplies": summary.fromOthers > readCursorSeq,
 	}
 
-	var nextCursor any
+	var nextCursor, newerCursor any
 	if hasMore && len(page) > 0 {
 		nextCursor = page[0].msg.ID
+	}
+	if around != "" && endIdx < len(repliesAll) {
+		newerCursor = repliesAll[endIdx].msg.ID
 	}
 	return map[string]any{
 		"channelId":        channelID,
@@ -1320,7 +1428,7 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 		"deliveredThrough": lastSeq,
 		"visibleFence":     fmt.Sprintf("im:%s:%s:%d", channelID, rootID, lastSeq),
 		"nextCursor":       nextCursor,
-		"newerCursor":      nil,
+		"newerCursor":      newerCursor,
 		"root":             rootItem,
 		"items":            replyItems,
 	}, nil
@@ -1656,7 +1764,7 @@ func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID 
 		}); err != nil {
 			return nil, mapSDKErrorToPA(err)
 		}
-		b.rt.cacheThreadReadCursor(channelID, trimmedRoot, contract.ThreadReadCursor{
+		seq = b.rt.cacheThreadReadCursor(channelID, trimmedRoot, contract.ThreadReadCursor{
 			ConversationID: channelID,
 			MemberID:       snap.owner.ID,
 			RootID:         trimmedRoot,
@@ -1672,7 +1780,7 @@ func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID 
 		}); err != nil {
 			return nil, mapSDKErrorToPA(err)
 		}
-		b.rt.cacheReadCursor(channelID, contract.ReadCursor{
+		seq = b.rt.cacheReadCursor(channelID, contract.ReadCursor{
 			ConversationID: channelID,
 			MemberID:       snap.owner.ID,
 			Seq:            seq,
@@ -1682,16 +1790,12 @@ func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID 
 	if strings.TrimSpace(epoch) == "" {
 		epoch = "1"
 	}
-	readThrough := throughSeq
-	if readThrough <= 0 && seq > 0 {
-		readThrough = int(seq)
-	}
 	return map[string]any{
 		"channelId":   channelID,
 		"epoch":       epoch,
 		"revision":    int(b.rt.Revision()),
 		"rootId":      rootID,
-		"readThrough": readThrough,
+		"readThrough": int(seq),
 	}, nil
 }
 
@@ -1981,9 +2085,12 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 				follows = fl
 			}
 		}()
+		history := b.rt.historyOf(callCtx, snap.client, conv.ID)
 		go func() {
 			defer wg.Done()
-			topMsgs, mErr = snap.client.ListMessages(callCtx, conv.ID, "")
+			if history == nil {
+				topMsgs, mErr = snap.client.ListMessages(callCtx, conv.ID, "")
+			}
 		}()
 		if hasCachedMem {
 			members = cachedMem
@@ -1999,9 +2106,9 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 		}
 		wg.Wait()
 
-		if mErr == nil {
+		if history == nil && mErr == nil {
 			b.rt.cacheMessages(conv.ID, topMsgs)
-		} else {
+		} else if history == nil {
 			topMsgs = b.rt.cachedMessages(conv.ID)
 		}
 
@@ -2052,16 +2159,15 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 
 		// 2. Discover candidate thread roots from newest to oldest, skipping explicitly unfollowed roots.
 		autoAdded := 0
-		for i := len(topMsgs) - 1; i >= 0; i-- {
-			m := topMsgs[i]
+		consider := func(m contract.Message) (more bool) {
 			if m.RootID != "" {
 				// also_send reply directly tells us m.RootID has replies.
 				rid := m.RootID
 				if explicit, hasExplicit := followState[rid]; hasExplicit && !explicit {
-					continue
+					return true
 				}
 				if seen[rid] {
-					continue
+					return true
 				}
 				seen[rid] = true
 				cand := threadCandidate{
@@ -2074,20 +2180,20 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 					cand.rootMsg = rm
 				}
 				localCands = append(localCands, cand)
-				continue
+				return true
+			}
+			if autoAdded >= maxFollowedThreadRootsPerConv {
+				return false
 			}
 			if m.DeletedAt != nil {
-				continue
+				return true
 			}
 			rid := m.ID
 			if explicit, hasExplicit := followState[rid]; hasExplicit && !explicit {
-				continue
+				return true
 			}
 			if seen[rid] {
-				continue
-			}
-			if autoAdded >= maxFollowedThreadRootsPerConv {
-				continue
+				return true
 			}
 			autoAdded++
 			seen[rid] = true
@@ -2098,6 +2204,17 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 				hasRootMsg: true,
 				rootMsg:    m,
 			})
+			return true
+		}
+		if history != nil && history.threadRoots(callCtx, conv.ID, consider) != nil {
+			if topMsgs, mErr = snap.client.ListMessages(callCtx, conv.ID, ""); mErr == nil {
+				history = nil
+			}
+		}
+		if history == nil {
+			for _, m := range slices.Backward(topMsgs) {
+				consider(m) // also after enough posts: replies are not limited
+			}
 		}
 
 		if len(localCands) > 0 {

@@ -1,0 +1,33 @@
+/* ============================================================
+   The rail scrims (v0.8.4, theme-engine/rail-scrim.ts). Loaded after
+   backdrop.css and slack.css.
+
+   theme.ts sets data-rail-scrim on body where a Slack theme or the custom
+   theme has a scrim on the sidebar. With the window gradient on,
+   backdrop.css already fills the sidebar (--wg-side); this file adds
+   `light` and `dark` over a solid window, where backdrop.css fills none.
+   `none` has no fill. The scrim is a fill and nothing else: no ring, no
+   hairline and no size.
+   ============================================================ */
+
+body[data-skin]:is([data-rail-scrim="light"], [data-rail-scrim="dark"])[data-window-gradient="off"] .ide-sidebar { --side-fill: var(--wg-side); }
+
+/* The custom theme's solid frame gives the top bar the sidebar's colours
+   (frame.css). Under a scrim the sidebar has its own, so the top bar keeps
+   the frame's. */
+body[data-skin="custom"]:is([data-rail-scrim="light"], [data-rail-scrim="dark"])[data-window-gradient="off"] .ide-topbar {
+  --text: var(--wg-top-fg);
+  --text-2: var(--wg-top-muted);
+  --text-3: var(--wg-top-muted);
+  --row-hover: color-mix(in srgb, var(--wg-top-fg) 9%, transparent);
+  --surface-2: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  --surface-3: color-mix(in srgb, var(--wg-top-fg) 13%, transparent);
+  --surface-inset: color-mix(in srgb, var(--wg-top-fg) 7%, transparent);
+  --hairline: color-mix(in srgb, var(--wg-top-fg) 12%, transparent);
+  --hairline-2: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  color: var(--text);
+}
+
+/* The Bots filter's "Needs you" count is the mode's dark amber. Where a scrim
+   has light text on it in light mode (--sb-needs), it takes that text. */
+body[data-skin][data-rail-scrim] .ide-sidebar .b8-seg-item:not(.is-selected) .b8-seg-n.is-needs { color: var(--sb-needs, var(--warn-text)); }

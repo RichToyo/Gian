@@ -20,7 +20,7 @@ import { composite, contrast, gamutMap, luminance, oklchToSrgbRaw, paint, srgbTo
 
 export const TOKEN_KEYS = [
   'bg.app', 'surface.base', 'surface.raised', 'surface.sunken', 'surface.overlay', 'fill.subtle', 'fill.strong',
-  'sidebar.bg', 'sidebar.fallback', 'sidebar.image', 'sidebar.fg', 'sidebar.muted', 'sidebar.hover', 'sidebar.active',
+  'sidebar.bg', 'sidebar.fallback', 'sidebar.fg', 'sidebar.muted', 'sidebar.hover', 'sidebar.active',
   'sidebar.activeFg', 'sidebar.focus', 'sidebar.badgeBg', 'sidebar.badgeFg',
   'line.hairline', 'line.inset', 'line.border', 'line.control',
   'text.primary', 'text.secondary', 'text.tertiary', 'text.disabled', 'text.inverse',
@@ -39,7 +39,7 @@ export type TokenMap = Record<TokenKey, string>;
 export const TOKEN_CSS_VARS: Record<TokenKey, string> = {
   'bg.app': '--bg', 'surface.base': '--surface', 'surface.raised': '--surface-raised', 'surface.sunken': '--surface-inset',
   'surface.overlay': '--surface-overlay', 'fill.subtle': '--surface-2', 'fill.strong': '--surface-3',
-  'sidebar.bg': '--sb-bg', 'sidebar.fallback': '--sb-bg-solid', 'sidebar.image': '--sidebar-bg-image',
+  'sidebar.bg': '--sb-bg', 'sidebar.fallback': '--sb-bg-solid',
   'sidebar.fg': '--sb-fg', 'sidebar.muted': '--sb-muted', 'sidebar.hover': '--sb-hover', 'sidebar.active': '--sb-active',
   'sidebar.activeFg': '--sb-active-fg', 'sidebar.focus': '--sb-focus', 'sidebar.badgeBg': '--sb-badge-bg',
   'sidebar.badgeFg': '--sb-badge-fg', 'line.hairline': '--hairline', 'line.inset': '--hairline-2', 'line.border': '--border',
@@ -58,7 +58,7 @@ export const TOKEN_CSS_VARS: Record<TokenKey, string> = {
 };
 
 /** Tokens that are not plain colours (never checked or corrected). */
-export const NON_COLOR_TOKENS: ReadonlySet<string> = new Set(['sidebar.image', 'shadow.sm', 'shadow.md', 'shadow.lg']);
+export const NON_COLOR_TOKENS: ReadonlySet<string> = new Set(['shadow.sm', 'shadow.md', 'shadow.lg']);
 
 export interface Check {
   id: string;
@@ -125,6 +125,11 @@ export const CONTENT_CHECKS: readonly Check[] = [
 
 /** The sidebar checks: the ones that read `@sidebar`, or a sidebar token. */
 export const SIDEBAR_CHECKS: readonly Check[] = CONTENT_CHECKS.filter(check => check.id.startsWith('sb/'));
+
+/** With a picked rail scrim (rail-scrim.ts) also: the row text on a count or
+ *  a chip, which is a tint of the sidebar text (`chipSamples`). */
+export const SCRIM_CHECKS: readonly Check[] = [c('sb/chip', 'sidebar.muted', ['@chip'], 4.5)];
+export const chipSamples = (fg: string, sidebar: readonly Rgb[]): Rgb[] => sidebar.map(under => composite({ rgb: paint(fg).rgb, alpha: 0.13 }, under));
 
 /** Window gradient on: the transparent top bar's text over the backdrop
  *  (`@top`), next to the sidebar checks over the frosted overlay. */

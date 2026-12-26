@@ -24,6 +24,17 @@ var (
 	}
 )
 
+func validActorRole(kind ActorKind, role ActorRole) bool {
+	switch role {
+	case RoleAdmin, RoleStandard:
+		return kind == ActorInternalSession || kind == ActorExternalController
+	case RolePABot, RolePAWorker:
+		return kind == ActorInternalSession
+	default:
+		return false
+	}
+}
+
 // IsAdminOnlyMethod reports whether method requires RoleAdmin (P2-1).
 func IsAdminOnlyMethod(method string) bool {
 	return adminOnlyMethods[method]
@@ -172,6 +183,9 @@ func derefStr(p *string) string {
 // CanManageSession enforces the exact authority & isolation matrix from
 // 02-proxy-mcp-im-contract.md Section 2.3 and prevents creator-kind collisions (P0-3, P1-2).
 func CanManageSession(ctx context.Context, actor Actor, target storage.Session, paEngine *pa.Engine) bool {
+	if !validActorRole(actor.Kind, actor.Role) {
+		return false
+	}
 	targetCreatorKind := derefStr(target.CreatedByActorKind)
 	targetCreatorID := derefStr(target.CreatedByActorID)
 
@@ -248,6 +262,9 @@ func CanUpdateSession(ctx context.Context, actor Actor, target storage.Session, 
 // live turn is verified) and any Worker session they delegated, while another bot's
 // sessions and unrelated owner sessions remain strictly denied.
 func CanReadSession(ctx context.Context, actor Actor, target storage.Session, paEngine *pa.Engine) bool {
+	if !validActorRole(actor.Kind, actor.Role) {
+		return false
+	}
 	if actor.Kind == ActorInternalSession {
 		switch actor.Role {
 		case RolePAWorker:

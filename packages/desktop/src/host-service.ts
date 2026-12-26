@@ -101,6 +101,26 @@ export async function isHostHealthy(
   }
 }
 
+/**
+ * Resolves with true as soon as a Host that was just started answers, and with
+ * false when it is gone or doesn't answer in `maxStartupMs`.
+ */
+export async function whenHostHealthy({ healthy, alive, sleep = defaultSleep, intervalMs = 500, maxStartupMs = MAX_HOST_STARTUP_MS, now = Date.now }: {
+  healthy: () => Promise<boolean>;
+  alive: () => boolean;
+  sleep?: (delayMs: number) => Promise<void>;
+  intervalMs?: number;
+  maxStartupMs?: number;
+  now?: () => number;
+}): Promise<boolean> {
+  const deadline = now() + maxStartupMs;
+  while (alive() && now() < deadline) {
+    if (await healthy()) return alive();
+    await sleep(intervalMs);
+  }
+  return false;
+}
+
 export async function ensureHostAvailable({
   healthUrl,
   manageHost,

@@ -233,6 +233,11 @@ export class ConversationStore {
   }
 
   // Background reads must not cancel interactive loads or replace a pane's paged history.
+  async historyReadPage(channelId: string, query: PageQuery, signal: AbortSignal) {
+    const page = conversationHistorySchema.parse(await this.adapter.history(channelId, query, signal));
+    return page.channelId === channelId ? page : null;
+  }
+
   async threadReadPage(channelId: string, rootId: string, query: PageQuery, signal: AbortSignal) {
     const page = conversationThreadSchema.parse(await this.adapter.thread(channelId, rootId, query, signal));
     return page.channelId === channelId && page.root.id === rootId ? page : null;

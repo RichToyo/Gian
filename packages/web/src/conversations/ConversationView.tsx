@@ -32,14 +32,14 @@
  * row R replies in thread and E edits your own; Esc (when nothing else took
  * it) closes the thread.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MailCheck, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
 import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, ImActionMenu, MessageActionsContext, type ImMenuEntry, type MessageMenuItem, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
-import { ConversationThreadPane, ThreadHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
+import { ConversationThreadPane, ThreadHead, ThreadPageHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { memberBots } from '../bots/groups/group-model.js';
@@ -48,7 +48,8 @@ import { MentionTargetsContext } from './MentionText.js';
 import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibleReadAck } from './thread-model.js';
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
-import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll, type ScopeSend } from './scope-memory.js';
+import { TabInFrontContext } from '../workbench/dirty-tabs.js';
+import { keepScroll, nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, type ScopeSend } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
 import { imRequest } from '../api.js';
 import { runRetryChannelMessage } from '../operations/conversations.js';
@@ -81,10 +82,14 @@ import { isSecurityConversation } from './im-sidebar-model.js';
 import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
 import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_SIDE_MIN_WIDTH } from '../components/PanelSideDrawer.js';
 import { PanelSideTabs } from '../components/PanelSideTabs.js';
-import { ConversationSidebarContent, type ConversationSearchResult } from './ConversationSidebars.js';
+import { ConversationSidebarContent } from './ConversationSidebars.js';
 import { ImSidePanel, MembersPanel, MembersPill, type PanelMember } from './MembersPanel.js';
-import { SearchPanel, type SearchHit } from './SearchPanel.js';
+import { SearchPanel } from './SearchPanel.js';
+import { closeKeptSearch, type HistoryItem } from './history-client.js';
 import { flashRow } from './jump-flash.js';
+import { usePageWindow, type JumpResult } from './page-window.js';
+import { LaterRow, OlderNote } from './OlderMessages.js';
+import { roomOf, useStayAtEnd } from '../utils/stay-at-end.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -95,9 +100,6 @@ export interface ThreadRef { rootId: string; focusEntryId?: string }
 /** One top-level entry to show in the timeline (R-UI4: a notification about
  *  a post); `nonce` makes the same entry asked for again count again. */
 export interface FocusRequest { entryId: string; nonce: number }
-/** How many older pages the timeline reads back for a requested entry. */
-const FOCUS_PAGES = 5;
-
 const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 
 /** The thread pane's default width (im.md §8: 400 px). */
@@ -125,9 +127,14 @@ export interface ImSurface {
   onForwarded?(target: ForwardTarget): void;
   /** Leaves a channel (the title menu's Leave). Absent: no Leave item. */
   leave?(channelId: string): Promise<unknown>;
-  /** Opens another conversation at a message (a Search result found there). */
-  openAt?(channelId: string, at: { rootId: string | null; entryId: string }): void;
+  /** Marks the conversation read to its end (the title menu, while it isn't). */
+  markRead?(channelId: string): void;
+  /** Looks for these words in every conversation (Cmd+K). */
+  searchEverywhere?(words: string): void;
 }
+
+/** A message in this conversation: in the thread of `rootId`, or in the timeline. */
+export interface MessagePlace { entryId: string; rootId: string | null }
 
 export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
   store: ConversationStore;
@@ -390,11 +397,20 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const viewRef = useRef<HTMLDivElement>(null);
   const statusOpen = pane?.kind === 'status';
   const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
-  const sideKind = pane?.kind === 'info' || pane?.kind === 'search' || pane?.kind === 'members' ? pane.kind : null;
+  // A DM has no Members control and no Members panel, however one was asked for
+  // (a pane kept from before, or handed over from a channel): it is closed.
+  const strayMembers = pane?.kind === 'members' && entry !== null && kind !== 'group';
+  useEffect(() => { if (strayMembers) onPane(null); }, [strayMembers, onPane]);
+  const sideKind = pane?.kind === 'info' || pane?.kind === 'search' || (pane?.kind === 'members' && kind === 'group') ? pane.kind : null;
   // The head's Members pill and Search button get focus back when their panel closes.
   const membersRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLButtonElement>(null);
   const threadsOpen = pane?.kind === 'threads';
+  // v0.8.4: too narrow for both, an open thread is a page over the timeline
+  // (PanelSideDrawer `page`), which stays mounted, in its place, unseen.
+  const [threadCovers, setThreadCovers] = useState(false);
+  const pageTitleRef = useRef<HTMLHeadingElement>(null);
+  const colRef = useRef<HTMLDivElement>(null);
   const [titleMenu, setTitleMenu] = useState(false);
   const titleRef = useRef<HTMLButtonElement>(null);
   const [headNote, setHeadNote] = useState<string | null>(null);
@@ -419,19 +435,35 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [store, channelId]);
   const threadRoot = threadRef?.rootId ?? null;
   const focusEntry = threadRef?.focusEntryId ?? null;
+  // Opened at a message far back, the timeline and the thread show the pages
+  // around it (page-window.ts); else the latest page.
+  const timeline = usePageWindow(channelId, state.history, useCallback((query, signal) => store.historyReadPage(channelId, query, signal), [store, channelId]));
+  const replies = usePageWindow(`${channelId}\u0000${threadRoot ?? ''}`, threadRoot ? state.threads.get(threadRoot) ?? null : null,
+    useCallback((query, signal) => store.threadReadPage(channelId, threadRoot!, query, signal), [store, channelId, threadRoot]));
+  const jumped = useCallback((result: JumpResult) => {
+    if (result === 'missing' || result === 'failed') paneToast({ where: channelId, message: t(result === 'missing' ? 'im.jump.missing' : 'im.jump.failed'), testId: 'jump-toast' });
+  }, [channelId, t]);
+  const { openAt: openMessageAt, close: showLatest, stay } = timeline;
+  const { openAt: openReplyAt, close: showLatestReplies } = replies;
+  // The reply to open at, and the one that was looked for: found or not, the
+  // thread now shows what it will show.
+  const soughtReply = focusEntry !== threadRoot ? focusEntry : null;
+  const [replySought, setReplySought] = useState<string | null>(null);
   useEffect(() => {
     if (!threadRoot) return;
-    // An entry older than the latest replies: read the thread around it.
-    void store.loadThread(channelId, threadRoot).then(page => {
-      if (page && focusEntry && focusEntry !== threadRoot && page.nextCursor && !page.items.some(item => item.id === focusEntry)) {
-        return store.loadThread(channelId, threadRoot, { around: focusEntry });
-      }
-      return null;
-    }).catch(() => undefined);
-  }, [store, channelId, threadRoot, focusEntry]);
+    let live = true;
+    // A live change may have dropped this read for a newer one: look all the same.
+    void store.loadThread(channelId, threadRoot).catch(() => null).then(async page => {
+      if (!live || !soughtReply) return;
+      if (page?.items.some(item => item.id === soughtReply)) showLatestReplies();
+      else jumped(await openReplyAt(soughtReply));
+      if (live) setReplySought(soughtReply);
+    });
+    return () => { live = false; setReplySought(null); };
+  }, [store, channelId, threadRoot, soughtReply, openReplyAt, showLatestReplies, jumped]);
 
-  const history = state.history;
-  const historyRevision = history?.revision ?? null;
+  const history = timeline.page;
+  const historyRevision = state.history?.revision ?? null;
   useEffect(() => {
     if (historyRevision === null) return;
     setDeliveryOverrides(current => (current.size > 0 ? new Map() : current));
@@ -450,7 +482,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [store, channelId, history, followedThreads]);
   const items = useMemo(() => (history ? timelineItems(history) : []), [history]);
   const roots = useMemo(() => new Map((history?.items ?? []).filter((item): item is ConversationRoot => item.kind === 'post').map(root => [root.id, root])), [history]);
-  const thread = threadRoot ? state.threads.get(threadRoot) ?? null : null;
+  const thread = replies.page;
   // Merged forwards (M4.1) live in the timeline: the message that carries one
   // (same ID) shows its card in place; one the history does not hold yet (just
   // sent) is merged in by time. Never appended after the newest message.
@@ -460,10 +492,13 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     render: card => <ForwardedCardBody key={card.id} card={card} bots={bots} />,
   } : null), [cards, bots]);
   const forwardRows = useMemo(() => {
-    const held = new Set((history?.items ?? []).map(item => item.id));
-    return cards.filter(card => card.target.rootId === null && !held.has(card.id))
+    const rows = history?.items ?? [];
+    const held = new Set(rows.map(item => item.id));
+    // Among older messages only the cards of their time.
+    const [from, to] = timeline.detached && rows.length ? [rows[0]!.createdAt, rows[rows.length - 1]!.createdAt] : [0, Infinity];
+    return cards.filter(card => card.target.rootId === null && !held.has(card.id) && card.at >= from && card.at <= to)
       .map(card => ({ key: card.id, at: card.at, node: <ForwardedRow card={card} bots={bots} /> }));
-  }, [cards, history, bots]);
+  }, [cards, history, bots, timeline.detached]);
   const threadIds = new Set(thread ? [thread.root.id, ...thread.items.map(item => item.id)] : []);
   const tasks = useMemo(() => state.tasks.map(task => taskFromProjection(task, agentOf ? { agentOf } : {})), [state.tasks, agentOf]);
 
@@ -482,17 +517,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     ?? entry?.members.find(member => member.id === actorId)?.name ?? actorId), [viewerId, youLabel, bots, entry]);
   const reactions = useReactionsState({ botId: reactionBot, channelId: reactionChannel, reactable: Boolean(im), viewerId, messages: reactionMessages,
     revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
-
-  // Acknowledge only what is on screen, per scope.
-  useEffect(() => {
-    if (!history) return;
-    const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
-    void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
-  }, [store, history, items]);
-  useEffect(() => {
-    if (!thread) return;
-    void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
-  }, [store, thread]);
 
   const openThread = useCallback((rootId: string, focusEntryId?: string) => showThread({ rootId, ...(focusEntryId ? { focusEntryId } : {}) }), [showThread]);
   const taskActions: TaskActions = {
@@ -587,6 +611,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const composerUpload = upload ?? channelUpload;
   const deliverPost = useCallback(async (input: ScopeSend) => {
     if (!epoch) throw new Error('Not loaded');
+    // What you send is at the end of the latest messages.
+    showLatest();
     // Translated first when the toggle is on: the bots receive the translation (I7).
     // A failed translation goes back to the composer (Send original), not the outbox.
     const prepared = await tr.prepare(input.text, scope).catch(error => { throw holdInComposer(error); });
@@ -596,7 +622,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     if (prepared.original) tr.record(receipt.entryId, prepared.original);
     await store.ensureHistoryRevision(channelId, receipt.revision, receipt.entryId).catch(() => undefined);
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [store, channelId, epoch, memberName, tr, scope]);
+  }, [store, channelId, epoch, memberName, tr, scope, showLatest]);
   // IM (im.md §10): the send shows at once; a failure stays in the timeline.
   const outbox = useImOutbox(scope, deliverPost, Boolean(im));
   const composer = useScopeComposer(scope, outbox.deliver);
@@ -606,14 +632,16 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [outboxCount]);
   // ↑ in the empty composer: your last message in the timeline that you can edit.
   const editLast = useCallback(() => {
-    const id = canEdit ? lastEditable(history?.items ?? [], deleted) : null;
+    const id = canEdit ? lastEditable(state.history?.items ?? [], deleted) : null;
     if (!id) return false;
+    if (timeline.detached) showLatest();
     setEditRequest({ id, nonce: Date.now() });
     return true;
-  }, [canEdit, history, deleted]);
+  }, [canEdit, state.history, deleted, timeline.detached, showLatest]);
 
   const reply = async (input: ThreadSend) => {
     if (!thread) return;
+    showLatestReplies();
     const prepared = await tr.prepare(input.text, scopeKey(channelId, thread.root.id)).catch(error => { throw holdInComposer(error); });
     const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: prepared.text, alsoSend: input.alsoSend,
       mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName),
@@ -629,8 +657,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || !shown) return;
-    const saved = readScroll(scope);
-    element.scrollTop = saved ?? element.scrollHeight;
+    element.scrollTop = readScroll(scope, roomOf(element)) ?? element.scrollHeight;
   }, [scope, shown]);
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -646,7 +673,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const element = scrollRef.current;
     if (element) anchor.current = { height: element.scrollHeight, top: element.scrollTop, first: history.items[0]?.id ?? null };
     setEarlier('loading');
-    void store.loadHistory(channelId, { cursor }).then(page => {
+    void (timeline.open ? timeline.readEarlier() : store.loadHistory(channelId, { cursor })).then(page => {
       if (!page) anchor.current = null;
       setEarlier('idle');
     }, () => { anchor.current = null; setEarlier('failed'); });
@@ -654,16 +681,18 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   useEffect(() => setEarlier('idle'), [channelId]);
 
   // A requested top-level entry: read the latest first (the entry may be
-  // newer than what is shown), then find it, paging back a few pages for an
-  // older one; not found, the conversation stays at its latest.
-  const [searchFocus, setSearchFocus] = useState<FocusRequest | null>(null);
-  const requestedFocus = searchFocus ?? focus;
+  // newer than what is shown), then find it, or open the pages around an
+  // older one; not found, the conversation stays where it is and says so.
+  // The newest request wins: a result picked here, or one from elsewhere.
+  const [searchFocus, setSearchFocus] = useState<{ request: FocusRequest; over: FocusRequest | null } | null>(null);
+  const requestedFocus = searchFocus && searchFocus.over === focus ? searchFocus.request : focus;
   const [focusReady, setFocusReady] = useState<number | null>(null);
   const focusDone = useRef<number | null>(null);
-  const focusPages = useRef(0);
+  const focusRead = useRef<number | null>(null);
+  /** The request that was looked for: found or not, the view now shows what it will show. */
+  const [focusSought, setFocusSought] = useState<number | null>(null);
   useEffect(() => {
     if (!requestedFocus) return;
-    focusPages.current = 0;
     let live = true;
     void store.loadHistory(channelId).catch(() => undefined).finally(() => { if (live) setFocusReady(requestedFocus.nonce); });
     return () => { live = false; };
@@ -673,7 +702,9 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const list = scrollRef.current;
     const row = [...(list?.querySelectorAll<HTMLElement>('[data-entry-id]') ?? [])].find(item => item.dataset.entryId === requestedFocus.entryId);
     if (row) {
-      focusDone.current = requestedFocus.nonce;
+      focusDone.current = focusRead.current = requestedFocus.nonce;
+      stay();
+      setFocusSought(requestedFocus.nonce);
       for (const old of list!.querySelectorAll<HTMLElement>('[data-focused="true"]')) delete old.dataset.focused;
       row.dataset.focused = 'true';
       row.tabIndex = -1;
@@ -682,15 +713,66 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       flashRow(row);
       return;
     }
-    if (earlier === 'loading') return;
-    if (history.nextCursor && earlier !== 'failed' && focusPages.current < FOCUS_PAGES) {
-      focusPages.current += 1;
-      showEarlier();
-      return;
-    }
-    focusDone.current = requestedFocus.nonce;
-  }, [requestedFocus, focusReady, history, items, earlier]);
+    if (focusRead.current === requestedFocus.nonce) return;
+    focusRead.current = requestedFocus.nonce;
+    if (timeline.detached && state.history?.items.some(item => item.id === requestedFocus.entryId)) { showLatest(); return; }
+    void openMessageAt(requestedFocus.entryId).then(result => {
+      if (focusRead.current !== requestedFocus.nonce) return;
+      setFocusSought(requestedFocus.nonce);
+      if (result === 'shown' || result === 'cancelled') return;
+      focusDone.current = requestedFocus.nonce;
+      jumped(result);
+    });
+  }, [requestedFocus, focusReady, history, items, timeline.detached, state.history, openMessageAt, showLatest, stay, jumped]);
+  // Acknowledge only what is on screen, per scope. The Host keeps one position
+  // ("read up to here"), so nothing while a jump still looks for its message
+  // (the latest page is about to go) or older messages show: that would mark
+  // the ones it skips as read too.
+  const atLatest = !timeline.detached && (!requestedFocus || focusSought === requestedFocus.nonce);
+  const covered = threadCovers && Boolean(threadRef && thread);
+  const inFront = useContext(TabInFrontContext);
+  // At its end, it follows the messages it marks as read.
+  useStayAtEnd(scrollRef, `${scope} ${shown}`, undefined, atLatest && !covered && inFront ? history?.items.at(-1)?.id : null);
+  useEffect(() => {
+    if (!history || !atLatest || covered || !inFront) return;
+    const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
+    void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
+  }, [store, history, items, atLatest, covered, inFront]);
+  const atLatestReplies = !replies.detached && (!soughtReply || replySought === soughtReply);
+  useEffect(() => {
+    if (!thread || !atLatestReplies || !inFront) return;
+    void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
+  }, [store, thread, atLatestReplies, inFront]);
+  /** From older messages back to the end of the latest ones, and focus with it. */
+  const backToLatest = () => {
+    showLatest();
+    setToEnd(value => value + 1);
+  };
+  const [toEnd, setToEnd] = useState(0);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!toEnd || !element) return;
+    element.scrollTop = element.scrollHeight;
+    const last = [...element.querySelectorAll<HTMLElement>('[data-entry-id]')].at(-1);
+    if (!last) return;
+    last.tabIndex = -1;
+    last.focus({ preventScroll: true });
+  }, [toEnd]);
 
+  // The page takes the keyboard from the timeline it covers, and gives it
+  // back when both fit again; focus in the thread stays where it is.
+  const lentFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const now = document.activeElement;
+    if (covered) {
+      if (now !== document.body && !colRef.current?.contains(now)) return;
+      lentFocus.current = colRef.current?.contains(now) ? now as HTMLElement : null;
+      pageTitleRef.current?.focus({ preventScroll: true });
+    } else if (lentFocus.current) {
+      if (threadRoot && now === document.body) lentFocus.current.focus({ preventScroll: true });
+      lentFocus.current = null;
+    }
+  }, [covered, threadRoot]);
   // Back from a thread: focus returns to its link in the timeline.
   const lastRoot = useRef<string | null>(null);
   useEffect(() => {
@@ -698,8 +780,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const root = lastRoot.current;
     lastRoot.current = null;
     if (!root) return;
-    [...(viewRef.current?.querySelectorAll<HTMLElement>('.cv-threadlink') ?? [])]
-      .find(link => link.dataset.testid === `thread-link-${root}`)?.focus({ preventScroll: true });
+    const link = [...(viewRef.current?.querySelectorAll<HTMLElement>('.cv-threadlink') ?? [])]
+      .find(item => item.dataset.testid === `thread-link-${root}`);
+    if (link) link.focus({ preventScroll: true });
+    else if (document.activeElement === document.body) {
+      // A message without replies has no link: its row.
+      const row = [...(scrollRef.current?.querySelectorAll<HTMLElement>('[data-entry-id]') ?? [])].find(item => item.dataset.entryId === root);
+      if (row) { row.tabIndex = -1; row.focus({ preventScroll: true }); }
+    }
   }, [threadRoot]);
 
   if (state.revoked) {
@@ -710,6 +798,22 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const dmPeer = kind === 'dm' && !dmBot && !securityDm ? entry?.members.find(member => member.kind !== 'owner') ?? null : null;
   const threadTitle = thread ? `${t('channel.thread.title')}: ${(thread.root.deletedAt ? t('im.timeline.deleted') : thread.root.text) || t('channel.thread.title')}` : t('channel.thread.title');
   const threadParent = kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId;
+  // Messages picked to forward: at the bottom of what shows, the timeline or the thread page.
+  const selectBar = selecting && (
+    <div className="cv-selbar" role="toolbar" aria-label={t('im.forward.selecting')} data-testid="forward-selbar">
+      <b>{fill(t('im.forward.selected'), { n: selecting.size })}</b>
+      {selecting.size >= MAX_FORWARD && <span className="cv-composer-note">{fill(t('im.forward.max'), { n: MAX_FORWARD })}</span>}
+      <span className="cv-tr-fill" />
+      <button type="button" className="cv-li-btn" data-testid="forward-cancel" onClick={() => setSelecting(null)}>{t('im.edit.cancel')}</button>
+      <button type="button" className="cv-li-btn primary" data-testid="forward-merge" disabled={selecting.size === 0}
+              onClick={() => {
+                const order = new Map([...(history?.items ?? []), ...(thread ? [thread.root, ...thread.items] : [])].map((item, index) => [item.id, index]));
+                setForwarding({ messages: [...selecting.values()].sort((a, b) => (order.get(a.entryId) ?? a.at) - (order.get(b.entryId) ?? b.at)), single: false });
+              }}>
+        <Forward aria-hidden />{t('im.forward.merge')}
+      </button>
+    </div>
+  );
   const threadPane = threadRef && thread ? (
     <PanelSideDrawer
       hostRef={viewRef}
@@ -725,6 +829,9 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       headerActions={<ThreadHead parent={threadParent} title={threadTitle} follow={follow?.(thread) ?? null} />}
       closeLabel={t('channel.thread.close')}
       closeTestId="thread-close"
+      page={<ThreadPageHead parent={entry?.title ?? channelId} kind={kind} title={threadTitle} follow={follow?.(thread) ?? null}
+                            onBack={() => showThread(null)} headingRef={pageTitleRef} />}
+      onPage={setThreadCovers}
       onClose={() => showThread(null)}
     >
       <ConversationThreadPane
@@ -737,7 +844,12 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         parent={threadParent}
         {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
         follow={follow?.(thread) ?? null}
-        onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
+        onEarlier={() => {
+          if (replies.open) void replies.readEarlier().catch(() => undefined);
+          else if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined);
+        }}
+        older={replies.detached ? replies : null}
+        last={atLatestReplies && inFront ? thread.items.at(-1)?.id ?? thread.root.id : null}
         onClose={() => showThread(null)}
         onSend={reply}
         upload={composerUpload}
@@ -746,18 +858,23 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
           tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
           failure: translateFailure(scopeKey(channelId, thread.root.id)) } } : {})}
       />
+      {covered && im && <ImPaneToast where={channelId} />}
+      {covered && selectBar}
     </PanelSideDrawer>
   ) : null;
 
-  const openSearchResult = (result: ConversationSearchResult) => {
+  const openSearchResult = (result: MessagePlace) => {
     if (result.rootId && result.rootId !== result.entryId) openThread(result.rootId, result.entryId);
     else if (result.rootId) openThread(result.rootId);
-    else setSearchFocus({ entryId: result.entryId, nonce: Date.now() });
+    else setSearchFocus({ request: { entryId: result.entryId, nonce: Date.now() }, over: focus });
   };
-  // A result in another conversation opens there (its tab, then the message).
-  const openSearchHit = (hit: SearchHit) => {
-    if (hit.channelId === channelId) openSearchResult(hit);
-    else im?.openAt?.(hit.channelId, { rootId: hit.rootId, entryId: hit.entryId });
+  // Closed here, a search is over; left with the conversation, it carries on.
+  const searching = pane?.kind === 'search';
+  useEffect(() => { if (!searching) closeKeptSearch(channelId); }, [channelId, searching]);
+  const openFound = (item: HistoryItem, covered: boolean) => {
+    // Over a narrow conversation the panel would hide the row it opens.
+    if (covered && !item.rootId) onPane(null);
+    openSearchResult(item);
   };
   const infoPane = sideKind === 'info' ? (
     <ConversationSidebarContent channelId={channelId} kind={kind} entry={entry} bots={bots} hostRef={viewRef} tab="info"
@@ -768,14 +885,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   ) : null;
   const searchPane = sideKind === 'search' ? (
     <ImSidePanel hostRef={viewRef} panel="search" title={t('im.search.title')} onClose={() => onPane(null)} returnTo={searchRef}>
-      <SearchPanel channelId={channelId} entry={entry} directory={snapshot.directory} bots={bots} onOpen={openSearchHit} />
+      <SearchPanel key={channelId} channelId={channelId} entry={entry} bots={bots} onOpen={openFound} onEverywhere={im?.searchEverywhere} />
     </ImSidePanel>
   ) : null;
   const membersPane = sideKind === 'members' ? (
     <ImSidePanel hostRef={viewRef} panel="members" title={t('im.members.title')} onClose={() => onPane(null)} returnTo={membersRef}>
-      {kind === 'group' && slots.membership
+      {slots.membership
         ? <Slot component={slots.membership} channelId={channelId} />
-        : <MembersPanel members={panelMembers} readOnlyNote={kind === 'group' ? t('im.members.readOnly') : null} />}
+        : <MembersPanel members={panelMembers} readOnlyNote={t('im.members.readOnly')} />}
     </ImSidePanel>
   ) : null;
 
@@ -824,21 +941,26 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     } else if (dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local) im.openInBots(dmBot.id);
   };
 
-  // The head's one Members control (v0.8.4 WS-B2).
+  // The head's one Members control (v0.8.4 WS-B2), in channels only: a DM's
+  // title already says who is in it.
   const botCount = panelMembers.filter(member => member.kind === 'bot').length;
-  const membersPill = entry ? (
+  const membersPill = entry && kind === 'group' ? (
     <MembersPill members={panelMembers} pressed={sideKind === 'members'} buttonRef={membersRef}
-                 summary={kind === 'group' ? (botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })) : null}
+                 summary={botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })}
                  onClick={() => onPane(sideKind === 'members' ? null : { kind: 'members' })} />
   ) : null;
 
-  // The title's ▾ menu (im.md §5). Copy link and Mute wait for Host support
-  // (no message or conversation link format, no mute field).
+  // The title's ▾ menu (im.md §5): all that the menu of its row in the sidebar
+  // has, but "Open in new tab": the conversation is in one already. Copy link and
+  // Mute wait for Host support (no message or conversation link format, no mute
+  // field).
   const localBot = dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local ? dmBot : null;
   const headMenu: ImMenuEntry[] = im ? [
     { id: 'details', label: t('im.head.details'), icon: Info, testId: 'head-menu-details', onSelect: () => { setTitleMenu(false); onPane({ kind: 'info' }); } },
     ...(localBot ? [{ id: 'bots', label: t('im.head.openInBots'), icon: ArrowUpRight, testId: 'head-menu-open-in-bots',
       onSelect: () => { setTitleMenu(false); im!.openInBots!(localBot.id); } }] : []),
+    ...(im.markRead && entry && entry.unread > 0 ? [{ id: 'read', label: t('im.sidebar.row.markRead'), icon: MailCheck, testId: 'head-menu-read',
+      onSelect: () => { setTitleMenu(false); im!.markRead!(channelId); } }] : []),
     ...(kind === 'group' && im.leave ? [{ separator: true as const, id: 'sep-leave' }, {
       id: 'leave', label: t('im.sidebar.row.leave'), icon: LogOut, danger: true, testId: 'head-menu-leave',
       onSelect: () => {
@@ -864,7 +986,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <DecidedContext.Provider value={decided}>
       <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef || sideKind || threadsOpen ? mode : undefined} data-testid={`conversation-${channelId}`}
            style={{ '--cv-pane-width': `${paneWidth.width}px` } as CSSProperties}>
-        <div className="cv-col">
+        <div className="cv-col" ref={colRef} inert={covered} data-covered={covered ? 'true' : undefined}>
           <header className="cv-head" data-im={im ? 'true' : undefined}>
             {kind === 'group' ? <Hash className="cv-head-hash" aria-hidden />
               : securityDm ? <Shield className="cv-head-hash" aria-hidden />
@@ -922,7 +1044,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               </button>
             )}
           </header>
-          <div className="cv-scroll" ref={scrollRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}
+          {/* Coming back shows the latest page again: a place among older messages isn't kept. */}
+          <div className="cv-scroll" ref={scrollRef} onScroll={event => { if (!timeline.open) keepScroll(scope, event.currentTarget); }}
                onKeyDown={im ? event => rowKey(event, { canEdit, onReply: openThread, onEdit: id => setEditRequest({ id, nonce: Date.now() }) }) : undefined}>
             {history?.nextCursor && (
               <div className="cv-earlier-row">
@@ -937,27 +1060,15 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} extra={forwardRows} />}
-            {history && im && <ImOutboxRows outbox={outbox} composer={composer} where={channelId} nameOf={memberName} className="cv-rows"
+            {timeline.detached && <LaterRow window={timeline} />}
+            {history && im && !timeline.detached && <ImOutboxRows outbox={outbox} composer={composer} where={channelId} nameOf={memberName} className="cv-rows"
                                             continues={ownRunEnd(history.items)} />}
           </div>
-          {im && <ImPaneToast where={channelId} />}
+          {im && !covered && <ImPaneToast where={channelId} />}
           {/* The ephemeral working bar above the composer (PRD §4.5 B). */}
-          {history && <LiveDeliveryIndicator messages={history.items} bots={bots} testId="timeline-live-status" />}
-          {selecting ? (
-            <div className="cv-selbar" role="toolbar" aria-label={t('im.forward.selecting')} data-testid="forward-selbar">
-              <b>{fill(t('im.forward.selected'), { n: selecting.size })}</b>
-              {selecting.size >= MAX_FORWARD && <span className="cv-composer-note">{fill(t('im.forward.max'), { n: MAX_FORWARD })}</span>}
-              <span className="cv-tr-fill" />
-              <button type="button" className="cv-li-btn" data-testid="forward-cancel" onClick={() => setSelecting(null)}>{t('im.edit.cancel')}</button>
-              <button type="button" className="cv-li-btn primary" data-testid="forward-merge" disabled={selecting.size === 0}
-                      onClick={() => {
-                        const order = new Map([...(history?.items ?? []), ...(thread ? [thread.root, ...thread.items] : [])].map((item, index) => [item.id, index]));
-                        setForwarding({ messages: [...selecting.values()].sort((a, b) => (order.get(a.entryId) ?? a.at) - (order.get(b.entryId) ?? b.at)), single: false });
-                      }}>
-                <Forward aria-hidden />{t('im.forward.merge')}
-              </button>
-            </div>
-          ) : (
+          {state.history && <LiveDeliveryIndicator messages={state.history.items} bots={bots} testId="timeline-live-status" />}
+          {timeline.detached && <OlderNote onLatest={backToLatest} />}
+          {selecting && !covered ? selectBar : (
             <>
               <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                           className="cv-main-composer" disabled={!history}

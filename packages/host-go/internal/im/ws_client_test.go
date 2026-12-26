@@ -85,6 +85,107 @@ func newTestWSCompanyClient(t *testing.T, baseURL string) *CompanyClient {
 	return cli
 }
 
+func newPollTestClient(t *testing.T, drop <-chan struct{}, hint func(context.Context, uint64) (uint64, error)) *WSClient {
+	t.Helper()
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteJSON(WSReplayCompleteFrame{Type: "replay.complete", ThroughSeq: 1})
+		select {
+		case <-drop:
+		case <-t.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return NewWSClient(WSClientOptions{
+		Client:       newTestWSCompanyClient(t, srv.URL),
+		PollFallback: time.Millisecond,
+		Callbacks:    WSClientCallbacks{OnWakeHint: hint},
+	})
+}
+
+func TestWSFallbackStopsOnTerminalError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want ConnectionState
+	}{
+		{"revoked", &ServerError{Code: CodeAuthDeviceRevoked}, ConnAuthFailed},
+		{"stale", ErrStaleEnrollment, ConnDisconnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repeated := make(chan struct{})
+			var polls int
+			w := newPollTestClient(t, nil, func(_ context.Context, seq uint64) (uint64, error) {
+				if seq != 0 {
+					return seq, nil
+				}
+				polls++
+				if polls == 2 {
+					close(repeated)
+				}
+				return 0, tc.err
+			})
+			w.Start(t.Context())
+			defer w.Stop()
+			select {
+			case <-repeated:
+				t.Fatal("polled again after terminal fallback error")
+			case <-w.done:
+				if w.State() != tc.want {
+					t.Fatalf("state = %v, want %v", w.State(), tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("terminal fallback error did not stop the loop")
+			}
+		})
+	}
+}
+
+func TestWSDisconnectCancelsInFlightPoll(t *testing.T) {
+	drop := make(chan struct{})
+	disconnect := sync.OnceFunc(func() { close(drop) })
+	w := newPollTestClient(t, drop, func(ctx context.Context, seq uint64) (uint64, error) {
+		if seq != 0 {
+			return seq, nil
+		}
+		disconnect()
+		<-ctx.Done()
+		return 0, ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, connected, err := w.runSingleSession(ctx)
+	if !connected || err == nil || ctx.Err() != nil {
+		t.Fatalf("disconnect should drain poll before parent timeout: connected=%v, err=%v, parent=%v", connected, err, ctx.Err())
+	}
+}
+
+func TestWSFatalExitReleasesLoopContext(t *testing.T) {
+	var loopCtx context.Context
+	w := newPollTestClient(t, nil, func(context.Context, uint64) (uint64, error) {
+		return 0, &ServerError{Code: CodeAuthDeviceRevoked}
+	})
+	w.cb.GetLastSeq = func(ctx context.Context) (uint64, error) {
+		loopCtx = ctx
+		return 0, nil
+	}
+	w.Start(t.Context())
+	defer w.Stop()
+	select {
+	case <-w.done:
+		if w.State() != ConnAuthFailed || loopCtx.Err() == nil {
+			t.Fatalf("state=%v, loop context error=%v", w.State(), loopCtx.Err())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fatal session did not exit")
+	}
+}
+
 func TestWSClientBackoffDoesNotResetOnHelloUntilConnConnected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

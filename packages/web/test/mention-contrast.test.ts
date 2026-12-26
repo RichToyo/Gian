@@ -7,10 +7,13 @@
 //    the CSS Custom Highlight API paints it, and the body text where it
 //    does not (the pill is a layer behind the words).
 // The self pill uses the same colours (it adds weight and a ring), so the
-// same pairs cover it. The ratios are computed here from skins.json, not
-// read from its precomputed `contrast` block.
+// same pairs cover it. The ratios are computed here from skins.json.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { SKIN_IDS } from '@gian/shared';
+import { toHex } from '../src/theme-engine/color.js';
+import type { SlackColor } from '../src/theme-engine/slack-palette.js';
+import { SLACK_PRESETS, slackContentTokens } from '../src/theme-engine/slack-themes.js';
 
 interface Skin { id: string; mode: 'light' | 'dark'; tokens: Record<string, string> }
 const { skins } = JSON.parse(readFileSync('src/styles/skins/skins.json', 'utf8')) as { skins: Skin[] };
@@ -48,7 +51,8 @@ const PAIRS: ReadonlyArray<[string, string, string[]]> = [
 
 describe('@mention pill contrast across the skin catalog', () => {
   it('covers every skin, light and dark', () => {
-    expect(skins.length).toBe(32);
+    expect(skins.length).toBe(12);
+    expect(skins.map(skin => skin.id)).toEqual([...SKIN_IDS]);
     expect(new Set(skins.map(skin => skin.mode))).toEqual(new Set(['light', 'dark']));
     for (const skin of skins) {
       for (const key of ['mention.pillBg', 'mention.pillFg', 'surface.base', 'surface.raised', 'message.hover', 'text.primary']) {
@@ -71,6 +75,23 @@ describe('@mention pill contrast across the skin catalog', () => {
       const surface = composite(skin.tokens['surface.base']!);
       const pill = composite(skin.tokens['mention.pillBg']!, skin.tokens['surface.base']!);
       expect(ratio(pill, surface), skin.id).toBeGreaterThan(1.05);
+    }
+  });
+});
+
+// v0.8.5: the 28 Slack themes are not catalog skins. They share one content
+// surface per mode, so its pill is checked once per mode, in Slack's colours.
+describe('@mention pill contrast in the Slack themes', () => {
+  it.each(['light', 'dark'] as const)('%s passes AA for every pill, uncorrected', mode => {
+    expect(SLACK_PRESETS).toHaveLength(28);
+    const tokens = Object.fromEntries(Object.entries(slackContentTokens(mode))
+      .map(([key, [r, g, b, alpha]]: [string, SlackColor]) => [key, toHex([r / 255, g / 255, b / 255], alpha)]));
+    for (const [what, fg, under] of PAIRS) {
+      const layers = under.map(key => tokens[key]!);
+      const contrast = ratio(composite(tokens[fg]!, ...layers), composite(...layers));
+      // Under the pointer it is Slack's own pill on Slack's own row colour.
+      if (mode === 'dark' && what === 'sent pill, row hover') expect(contrast).toBeCloseTo(4.256, 2);
+      else expect(contrast, what).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

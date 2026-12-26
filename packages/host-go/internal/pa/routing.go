@@ -225,8 +225,8 @@ func (e *Engine) routeContext(ctx context.Context, req RouteRequest, agents []st
 	return load, accountLoad, quotas, nil
 }
 
-func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Agent, candidate RouteCandidate, required []string) bool {
-	toolHints, agentCaps := SplitHostToolCapabilities(required)
+func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Agent, candidate RouteCandidate, req RouteRequest) bool {
+	toolHints, agentCaps := SplitHostToolCapabilities(req.RequiredCapabilities)
 	if advisor == nil {
 		if len(toolHints) > 0 {
 			return HasStreamableHTTPMCPCapability(parseAgentCatalogMeta(ag).Capabilities)
@@ -251,7 +251,8 @@ func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Ag
 		}
 		return false
 	}
-	if !matches(cat.Models, candidate.Model) || !matches(cat.Efforts, candidate.Effort) {
+	cliEffort := req.Effort != "" && proxy.CanonicalProviderID(ag.Executor) == "codex"
+	if !matches(cat.Models, candidate.Model) || (!cliEffort && !matches(cat.Efforts, candidate.Effort)) {
 		return false
 	}
 	for _, req := range agentCaps {
@@ -280,7 +281,7 @@ func (e *Engine) enrichRouteCandidates(ctx context.Context, req RouteRequest, ag
 		if q.State == "exhausted" || (q.RemainingRatio != nil && *q.RemainingRatio <= 0) {
 			continue
 		}
-		if !liveCatalogAccepts(ctx, e.routeAdvisor, ag, c, req.RequiredCapabilities) {
+		if !liveCatalogAccepts(ctx, e.routeAdvisor, ag, c, req) {
 			continue
 		}
 		c.Quota = q

@@ -619,12 +619,17 @@ func cascadeCoalescedCompleteTx(ctx context.Context, tx *sql.Tx, primaryIntentID
 // --- Bot On-Demand Channel/DM History Access (for pa.channel.read / post / reply / react) ---
 
 // BotChannelHistoryResponse is the structured response returned to pa.channel.read.
+// Messages is one page in time order, HasMore means that older ones exist, and
+// NextCursor reads the page before this one. Root is the message that started a
+// thread, when a read without a cursor does not have it in Messages.
 type BotChannelHistoryResponse struct {
 	ConversationID string    `json:"conversation_id"`
 	Kind           string    `json:"kind"`
 	Name           *string   `json:"name,omitempty"`
 	Messages       []Message `json:"messages"`
 	HasMore        bool      `json:"has_more"`
+	NextCursor     string    `json:"next_cursor,omitempty"`
+	Root           *Message  `json:"root,omitempty"`
 }
 
 // ReadChannelHistoryForBot allows a local bot member to read full conversation history
@@ -666,15 +671,30 @@ func (s *Service) ReadChannelHistoryForBot(ctx context.Context, localBotID, conv
 		BeforeID: strings.TrimSpace(cursor),
 		Limit:    limit,
 	}
-	res, err := s.store.ListMessages(ctx, conv.ID, strings.TrimSpace(rootID), page)
+	rootID = strings.TrimSpace(rootID)
+	res, err := s.store.ListMessages(ctx, conv.ID, rootID, page)
 	if err != nil {
 		return BotChannelHistoryResponse{}, err
 	}
-	return BotChannelHistoryResponse{
+	out := BotChannelHistoryResponse{
 		ConversationID: conv.ID,
 		Kind:           string(conv.Kind),
 		Name:           conv.Name,
 		Messages:       res.Messages,
 		HasMore:        res.HasMore,
-	}, nil
+	}
+	if res.HasMore && len(res.Messages) > 0 {
+		out.NextCursor = res.Messages[0].ID
+	}
+	// This store lists the replies of a thread without its root.
+	if rootID != "" && page.BeforeID == "" {
+		root, err := s.store.GetMessage(ctx, rootID)
+		if err != nil {
+			return BotChannelHistoryResponse{}, NewHostError(HostErrUnavailable, err)
+		}
+		if root != nil && root.ConversationID == conv.ID {
+			out.Root = root
+		}
+	}
+	return out, nil
 }

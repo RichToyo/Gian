@@ -54,6 +54,24 @@ test('native Remote request ids reject malformed and duplicate values without ne
   await assert.rejects(first, /aborted/);
 });
 
+for (const [field, patch] of Object.entries({
+  id: { id: [request.id] },
+  body: { body: new Uint8Array([1]) },
+  header: { headers: { authorization: ['not a string'] } },
+  headers: { headers: [] },
+  path: { method: 'DELETE', path: ['/api/v1/hosts/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/pairing'] },
+})) {
+  test('native Remote IPC rejects malformed ' + field + ' before fetch', async () => {
+    let calls = 0;
+    const transport = new DesktopRemoteTransport(() => {}, async () => {
+      calls++;
+      return new Response('');
+    });
+    await assert.rejects(transport.request({ ...request, ...patch } as unknown as typeof request));
+    assert.equal(calls, 0);
+  });
+}
+
 test('native Remote request cancellation aborts only the matching request', async () => {
   let signal: AbortSignal | undefined;
   const transport = new DesktopRemoteTransport(() => {}, (_url, init) => {
@@ -68,6 +86,21 @@ test('native Remote request cancellation aborts only the matching request', asyn
   await assert.rejects(pending, /aborted/);
   assert.equal(transport.cancelRequest(request.id), false);
   transport.close();
+});
+
+test('an oversized Remote frame closes with a code the WebSocket client can send', async () => {
+  const codes: Array<number | undefined> = [];
+  const socket = Object.assign(new EventTarget(), {
+    close(code?: number) { codes.push(code); },
+  });
+  const transport = new DesktopRemoteTransport(() => {}, fetch, () => socket as unknown as WebSocket);
+  const opening = transport.openSocket(request.origin);
+  socket.dispatchEvent(new Event('open'));
+  await opening;
+  socket.dispatchEvent(new MessageEvent('message', { data: 'x'.repeat(512 * 1024 + 1) }));
+  assert.equal(codes.length, 1);
+  const [code] = codes;
+  assert.ok(code === undefined || code === 1000 || (code >= 3000 && code <= 4999), 'invalid client close code: ' + code);
 });
 
 test('native Remote WebSocket is fixed to /ws and cleans up messages and close', async () => {

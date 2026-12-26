@@ -1,17 +1,27 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 )
@@ -115,9 +125,10 @@ func TestBundledProxiesDiscoveredUnderManagedPlugins(t *testing.T) {
 func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("starts cleanly when bundled proxies dir is absent or empty", func(t *testing.T) {
+	t.Setenv("GIAN_CATALOG_AUTO_SYNC", "0")
+	checkStartup := func(t *testing.T, bundledDir string) {
+		t.Helper()
 		dataDir := t.TempDir()
-		absentBundledDir := filepath.Join(t.TempDir(), "nonexistent-proxies")
 		cfg, err := config.LoadFromEnv(func(k string) (string, bool) {
 			switch k {
 			case config.EnvDataDir:
@@ -125,7 +136,7 @@ func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 			case config.EnvManagedPlugins:
 				return "1", true
 			case config.EnvBundledProxiesDir:
-				return absentBundledDir, true
+				return bundledDir, true
 			default:
 				return "", false
 			}
@@ -144,9 +155,11 @@ func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 		wsHub := ws.NewHub(ws.HubOptions{})
 		defer wsHub.Close(ctx)
 
-		m2, err := newM2Runtime(ctx, cfg, store, evBus, wsHub, nil, nil)
+		var warnings bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		m2, err := newM2Runtime(ctx, cfg, store, evBus, wsHub, nil, logger)
 		if err != nil {
-			t.Fatalf("newM2Runtime with absent bundled dir must not fail: %v", err)
+			t.Fatal(err)
 		}
 		defer m2.Close(ctx)
 
@@ -159,6 +172,12 @@ func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 		})
 		defer srv.Close()
 
+		health := httptest.NewRecorder()
+		srv.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/health", nil))
+		var result struct{ OK bool }
+		if health.Code != http.StatusOK || json.Unmarshal(health.Body.Bytes(), &result) != nil || !result.OK || warnings.Len() != 0 {
+			t.Fatalf("startup: health=%s warnings=%s", health.Body, &warnings)
+		}
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxies", nil))
 		if rec.Code != http.StatusOK {
@@ -180,6 +199,52 @@ func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 		if payload.Catalog.Source["state"] != "empty" {
 			t.Fatalf("expected catalog.source.state=empty, got %v", payload.Catalog.Source["state"])
 		}
+
+		start := httptest.NewRecorder()
+		srv.ServeHTTP(start, httptest.NewRequest(http.MethodPost, "/api/sessions", strings.NewReader(`{"executor":"codex"}`)))
+		var failure struct{ Code, Error string }
+		if start.Code != http.StatusServiceUnavailable || json.Unmarshal(start.Body.Bytes(), &failure) != nil ||
+			failure.Code != "PROXY_NOT_READY" || !strings.Contains(failure.Error, "Settings > Agents") {
+			t.Fatalf("missing install guidance: %d %s", start.Code, start.Body)
+		}
+
+		// A saved session from a bundled build must get the same guidance on lazy recovery.
+		saved, err := store.Sessions().Create(ctx, storage.Session{ID: "pre-upgrade", Executor: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(wsHub)
+		defer server.Close()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.WriteJSON(map[string]string{"type": "auth", "token": "test"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteJSON(map[string]string{"type": "message:send", "session_id": saved.ID, "text": "test"}); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		for {
+			var frame ws.ErrorMessage
+			if err := conn.ReadJSON(&frame); err != nil {
+				t.Fatal(err)
+			}
+			if frame.Type == "error" {
+				if frame.Code != failure.Code || frame.Message != failure.Error {
+					t.Fatalf("unexpected recovery error: %+v", frame)
+				}
+				break
+			}
+		}
+	}
+	t.Run("missing directory", func(t *testing.T) {
+		checkStartup(t, filepath.Join(t.TempDir(), "Contents", "Resources", "proxies"))
+	})
+	t.Run("empty directory", func(t *testing.T) {
+		checkStartup(t, t.TempDir())
 	})
 
 	t.Run("discovers locally pre-installed proxies under dataDir/proxies without bundled dir", func(t *testing.T) {
@@ -264,4 +329,58 @@ func TestEmptyBundledDirStartupAndUserLocalProxies(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCatalogProxySurvivesRestartWithoutBundleOrCachedIndex(t *testing.T) {
+	t.Setenv("GIAN_CATALOG_AUTO_SYNC", "0")
+	ctx := context.Background()
+	cfg := config.Config{DataDir: t.TempDir(), ManagedPlugins: true}
+	store, err := sqlite.Open(ctx, sqlite.Options{Path: cfg.DBPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	events := bus.New()
+	defer events.Close()
+	hub := ws.NewHub(ws.HubOptions{})
+	defer hub.Close(ctx)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installSignedTestPlugin(t, cfg.DataDir, pub, priv, 1, "codex", "0.8.1", "codex-proxy")
+	if err := os.RemoveAll(filepath.Join(cfg.DataDir, "catalog")); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := newM2Runtime(ctx, cfg, store, events, hub, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Close(ctx)
+	mux := http.NewServeMux()
+	m2.Sessions.RegisterRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxies/codex", nil))
+	var detail struct {
+		Status  string
+		Bundled bool
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &detail) != nil || detail.Status != "installed" || detail.Bundled {
+		t.Fatalf("unexpected installed proxy detail: %d %s", rec.Code, rec.Body)
+	}
+	agent := storage.Agent{ID: "test", PluginID: "codex", Enabled: true, RuntimeJSON: `{"kind":"custom","path":"/usr/bin/true"}`}
+	status := m2.Sessions.HydrateAgent(ctx, agent)
+	if !status.Ready || status.Plugin.Source == nil || *status.Plugin.Source != "github-release" {
+		t.Fatalf("unexpected agent readiness: %+v", status)
+	}
+	spawn := makeProductionProxySpawner(cfg, store, m2.Catalog)
+	spec, err := spawn(ctx, storage.Session{Executor: "codex"}, t.TempDir())
+	if err != nil || !strings.HasPrefix(spec.Command, filepath.Join(cfg.DataDir, "plugins", "codex", "0.8.1")+string(os.PathSeparator)) {
+		t.Fatalf("unexpected launch command %q: %v", spec.Command, err)
+	}
+	out, err := exec.CommandContext(ctx, spec.Command, spec.Args...).Output()
+	if err != nil || string(out) != "ok\n" {
+		t.Fatalf("launch installed proxy: %q %v", out, err)
+	}
 }

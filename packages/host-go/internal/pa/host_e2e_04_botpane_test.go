@@ -220,6 +220,16 @@ func TestHostE2E04_BotPaneActivityAndBotDetailContracts(t *testing.T) {
 	if len(detail.Automations) != 1 || detail.Automations[0].ID != autoSched.ID || detail.Automations[0].Name != "Nightly Digest" {
 		t.Fatalf("expected non-deadline automation on BotDetail.automations, got %+v", detail.Automations)
 	}
+	auto := detail.Automations[0]
+	var trigger map[string]any
+	if auto.CreatedBy != "owner" || auto.StatusReason != nil || json.Unmarshal(auto.Trigger, &trigger) != nil {
+		t.Fatalf("invalid automation metadata: %+v", auto)
+	}
+	for _, field := range []string{"created_by", "status_reason"} {
+		if _, found := trigger[field]; found {
+			t.Fatalf("unexpected %s in public trigger", field)
+		}
+	}
 
 	// --- Answer ask + finish work item -> verify activity.working empties and activity.done populates ---
 	if _, err := paEng.AnswerAsk(ctx, bot.ID, ask.AskID, "Approve", ""); err != nil {

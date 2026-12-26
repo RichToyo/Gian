@@ -1,0 +1,156 @@
+/* ============================================================
+   side-rail.css — the slim rail: IM, Bots, Agents, Automations,
+   Connectors, Files and Settings in one stack, and you at its foot (v0.8.4,
+   components/shell/SideRail.tsx). Loaded after the skin files.
+
+   The rail has no fill and no line of its own: it is the window's
+   frame, like the top bar above it, and reads the top bar's colours.
+   Its items stand 68px apart: 8px, the tile, 4px, the label, 8px. The
+   labels keep their size whatever the text size setting is; page zoom
+   enlarges them with the rail.
+   ============================================================ */
+
+.ide-rail {
+  flex: none;
+  width: var(--frame-rail);
+  box-sizing: border-box;
+  /* The avatar ends 24px above the window's edge. */
+  padding-bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  z-index: 31;
+}
+/* The items have the room above the foot. Seven of them need 476px: below that
+   they move together (56px apart), and below that they scroll. */
+.rail-view { flex: 1 1 0; min-height: 0; width: 100%; container-type: size; }
+.rail-items { max-height: 100%; display: flex; flex-direction: column; align-items: center; overflow: hidden auto; scrollbar-width: none; }
+.rail-items::-webkit-scrollbar { display: none; }
+@container (max-height: 475.9px) {
+  .rail-items .rail-go { height: 56px; padding: 2px 0; }
+  .rail-items .rail-go:focus-visible .rail-ic { outline-offset: -1px; }
+}
+/* A tile with its icon, and the label under it. Only the tile is filled. */
+.rail-go {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 68px;
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: var(--fw-bold) var(--fs-label)/var(--lh-label) var(--font-sans);
+  cursor: pointer;
+  transition: color var(--time-rail);
+}
+.rail-label { white-space: nowrap; }
+.rail-ic {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--tile);
+  height: var(--tile);
+  padding: 8px;
+  display: flex;
+  border-radius: var(--radius-button);
+  transition: background-color var(--time-rail) var(--ease-rail);
+}
+.rail-ic svg { width: 20px; height: 20px; stroke-width: 1.8; transition: transform var(--time-rail) var(--ease-rail); }
+.rail-go:hover, .rail-go.on { color: var(--text); }
+.rail-go:hover .rail-ic { background: var(--row-hover); }
+.rail-go:hover .rail-ic svg { transform: scale(1.15); }
+.rail-go.on .rail-ic, .rail-go.on:hover .rail-ic { background: var(--row-active); color: var(--sb-active-fg, var(--text)); }
+.rail-go:focus-visible { outline: none; }
+.rail-go:focus-visible .rail-ic { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 1px; }
+.rail-ic .tb-badge {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--badge-bg, var(--accent));
+  color: var(--badge-fg, var(--on-accent, #fff));
+  font: var(--fw-bold) 11px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.rail-dot, .rail-status .rail-ic::after { content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--badge-bg, var(--accent)); }
+@media (prefers-reduced-motion: reduce) {
+  .rail-ic svg { transition: none; }
+  .rail-go:hover .rail-ic svg { transform: none; }
+}
+
+/* What the app has to say about itself (StatusChips.tsx): the Host is away, an
+   update is ready. At the foot of the rail, above the avatar, on screen in every
+   state, and filled where the other items are not, so it is noticed without a
+   word on top. */
+.rail-status { color: var(--text); }
+.rail-status .rail-ic { background: var(--row-hover); }
+.rail-status:hover .rail-ic, .rail-status.on .rail-ic { background: var(--row-active); color: var(--text); }
+.rail-status.warn svg { animation: ide-spin 1.6s linear infinite; }
+.rail-status.warn .rail-ic::after { background: var(--warn); }
+.chip-anchor { position: relative; display: inline-flex; }
+.chip-pop { position: absolute; left: calc(100% + 8px); right: auto; bottom: 0; z-index: 90; width: 300px; }
+.chip-pop-note { margin: 6px 0 8px; font-size: var(--fz-12); color: var(--text-2); line-height: 1.45; }
+
+/* You: the avatar, and the dot that says the Host is there. The dot stands in a
+   hole in the avatar's corner, so the ring around it is the ground, whatever
+   the window has there. */
+.rail-you { position: relative; flex: none; margin-top: 12px; }
+.rail-avatar { position: relative; display: block; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.rail-avatar > :first-child { border-radius: 8px; -webkit-mask: radial-gradient(circle at 32px 32px, transparent 6.5px, #000 7px); mask: radial-gradient(circle at 32px 32px, transparent 6.5px, #000 7px); }
+.rail-avatar:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+/* Green, light or dark like the words of the rail. */
+.rail-presence { position: absolute; left: 27.5px; top: 27.5px; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; background: oklch(from var(--text) clamp(0.41, (l - 0.6) * 100, 0.88) 0.14 152); }
+.rail-you[data-connected="false"] .rail-presence { border: 2px solid var(--text-2); background: none; }
+.rail-you[data-connected="false"] .avatar-pop-status .dot { box-shadow: inset 0 0 0 1.6px var(--text-3); background: none; }
+.avatar-pop {
+  position: absolute; left: calc(100% + 12px); bottom: 0; z-index: 90;
+  box-sizing: border-box; width: min(316px, 100vw - var(--frame-rail) - 8px);
+  max-height: calc(100vh - var(--frame-top) - 32px); overflow-y: auto;
+  padding: 14px 8px 8px; border-radius: var(--r-4, 16px);
+  background: var(--surface); box-shadow: var(--shadow-3, 0 12px 36px rgb(0 0 0 / 0.18));
+}
+
+/* ---------- colours ---------- */
+/* The frame's own colours (skins/frame.css gives them to the top bar). */
+body[data-skin] .ide-rail {
+  --text: var(--sb-fg);
+  --text-2: var(--sb-muted);
+  --text-3: var(--sb-muted);
+  --row-hover: var(--sb-hover);
+  --row-active: var(--sb-active);
+  --focus-ring: var(--sb-focus);
+  --badge-bg: var(--sb-badge-bg);
+  --badge-fg: var(--sb-badge-fg);
+  color: var(--text);
+}
+/* Over a window gradient, and wherever the sidebar is a pane with colours of
+   its own, the rail reads what the top bar reads there. */
+body[data-skin]:is([data-window-gradient="on"], [data-skin="custom"]:is([data-rail-scrim="light"], [data-rail-scrim="dark"])) .ide-rail {
+  --text: var(--wg-top-fg);
+  --text-2: var(--wg-top-muted);
+  --text-3: var(--wg-top-muted);
+  --row-hover: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
+  --row-active: color-mix(in srgb, var(--wg-top-fg) 14%, transparent);
+  --sb-active-fg: var(--wg-top-fg);
+}
+body[data-skin^="slack-"][data-window-gradient] .ide-rail {
+  --text: var(--wg-top-fg);
+  --text-2: var(--wg-top-fg);
+  --text-3: var(--wg-top-fg);
+  --row-hover: var(--slk-top-hover);
+  --row-active: var(--slk-top-field);
+  --sb-active-fg: var(--wg-top-fg);
+  --focus-ring: var(--slk-top-focus);
+  --badge-bg: var(--slk-top-badge);
+  --badge-fg: var(--slk-top-badge-text);
+}

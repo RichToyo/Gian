@@ -39,7 +39,7 @@ if (reportAt > 0) {
     const result = engine.skinBackdrop(skin, data);
     const pack = results => results.map(r => ({ id: r.id, ratio: Number(r.ratio.toFixed(3)), min: r.min, pass: r.pass }));
     return {
-      id: skin.id, mode: skin.mode, kind: skin.sidebar.kind, band: result.band, style: result.style,
+      id: skin.id, mode: skin.mode, band: result.band, style: result.style,
       on: pack(result.chrome.results), onCorrections: result.chrome.corrections,
       off: pack(result.off.results), offCorrections: result.off.corrections,
       content: pack(result.content),

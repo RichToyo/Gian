@@ -285,6 +285,33 @@ test('quit stays blocked only when even the force-stop leaves the Host running',
   assert.deepEqual(calls.afterExit, []);
 });
 
+test('a late exit after the force timeout still reaps the Host tree exactly once', async () => {
+  const child = new FakeChild();
+  const timers = schedulerFixture();
+  const cleaned: boolean[] = [];
+  const coordinator = new ManagedHostDrainCoordinator({
+    scheduler: timers.scheduler,
+    hooks: {
+      forceStop: () => { child.kill('SIGKILL'); },
+      afterExit: (_, outcome) => cleaned.push(outcome.forced),
+    },
+  });
+  const pending = coordinator.stop(child as unknown as ChildProcess);
+  timers.fire();
+  await Promise.resolve();
+  assert.deepEqual(child.signals, ['SIGTERM', 'SIGKILL']);
+  timers.fire();
+  assert.equal(await pending, 'timed-out');
+  assert.deepEqual(cleaned, []);
+
+  child.signalCode = 'SIGKILL';
+  child.emit('exit', null, child.signalCode);
+  await Promise.resolve();
+  assert.deepEqual(cleaned, [true]);
+  assert.equal(await coordinator.stop(child as unknown as ChildProcess), 'exited');
+  assert.deepEqual(cleaned, [true]);
+});
+
 test('only a drained marker written by this Host process counts', () => {
   const read = (text: string) => () => text;
   assert.equal(readDrainedMarker('/m', 42, read('42 clean\n')), 'clean');

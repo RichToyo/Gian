@@ -7,7 +7,7 @@ import { useT } from '../i18n/index.js';
 import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { useBotLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
-import { BotMcpSummary } from '../connectors8/ConnectorsV8.js';
+import { BotMcpSummary } from '../connectors8/ConnectorsPage.js';
 import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSelect, ExternalChannelsToggle } from './GearRuntime.js';
 
 /**

@@ -48,6 +48,42 @@ func ValidateCustomTheme(theme CustomTheme) error {
 	return nil
 }
 
+// ParseCustomTheme reads a custom theme from a settings patch, strictly.
+func ParseCustomTheme(raw any) (CustomTheme, error) {
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return CustomTheme{}, fmt.Errorf("custom_theme must be an object")
+	}
+	for _, key := range []string{"colors", "window_gradient", "darker_sidebar"} {
+		if _, ok := fields[key]; !ok {
+			return CustomTheme{}, fmt.Errorf("custom_theme.%s is required", key)
+		}
+	}
+	if len(fields) != 3 {
+		return CustomTheme{}, fmt.Errorf("custom_theme may hold only colors, window_gradient and darker_sidebar")
+	}
+	list, ok := fields["colors"].([]any)
+	if !ok || len(list) != CustomThemeColorCount {
+		return CustomTheme{}, fmt.Errorf("custom_theme.colors must be an array of exactly %d #RRGGBB colours", CustomThemeColorCount)
+	}
+	theme := CustomTheme{Colors: make([]string, len(list))}
+	for i, entry := range list {
+		if theme.Colors[i], ok = entry.(string); !ok {
+			return CustomTheme{}, fmt.Errorf("custom_theme.colors[%d] must be a #RRGGBB colour", i)
+		}
+	}
+	var ok1, ok2 bool
+	theme.WindowGradient, ok1 = fields["window_gradient"].(bool)
+	theme.DarkerSidebar, ok2 = fields["darker_sidebar"].(bool)
+	if !ok1 || !ok2 {
+		return CustomTheme{}, fmt.Errorf("custom_theme.window_gradient and custom_theme.darker_sidebar must be booleans")
+	}
+	if err := ValidateCustomTheme(theme); err != nil {
+		return CustomTheme{}, err
+	}
+	return NormalizeCustomTheme(theme), nil
+}
+
 // NormalizeCustomTheme returns a copy with upper-case colours.
 func NormalizeCustomTheme(theme CustomTheme) CustomTheme {
 	colors := make([]string, len(theme.Colors))
@@ -93,12 +129,12 @@ func DecodeCustomTheme(raw string) (*CustomTheme, bool) {
 }
 
 // IsValidLightSkinSetting reports whether id may be stored as skin_light:
-// a curated light skin, or the custom theme when one is stored.
+// a curated light skin, a Slack theme, or the custom theme when one is stored.
 func IsValidLightSkinSetting(id string, hasCustomTheme bool) bool {
-	return IsValidLightSkinID(id) || (hasCustomTheme && id == CustomSkinID)
+	return IsValidLightSkinID(id) || IsSlackThemeID(id) || (hasCustomTheme && id == CustomSkinID)
 }
 
 // IsValidDarkSkinSetting reports whether id may be stored as skin_dark.
 func IsValidDarkSkinSetting(id string, hasCustomTheme bool) bool {
-	return IsValidDarkSkinID(id) || (hasCustomTheme && id == CustomSkinID)
+	return IsValidDarkSkinID(id) || IsSlackThemeID(id) || (hasCustomTheme && id == CustomSkinID)
 }

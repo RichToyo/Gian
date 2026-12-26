@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,6 +77,88 @@ func drainBusEvents(ch <-chan bus.Event) {
 		default:
 			return
 		}
+	}
+}
+
+type blockedMembers struct {
+	sdk.Client
+	entered chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (c *blockedMembers) ListMembers(ctx context.Context, id string) ([]contract.Member, error) {
+	c.once.Do(func() {
+		close(c.entered)
+		select {
+		case <-c.resume:
+		case <-ctx.Done():
+		}
+	})
+	return c.Client.ListMembers(ctx, id)
+}
+
+// Release the overlapping members-only request when the directory caller starts
+// waiting for its singleflight result, not after an arbitrary sleep.
+type directoryWait struct {
+	context.Context
+	release func()
+}
+
+func (c directoryWait) Done() <-chan struct{} {
+	c.release()
+	return c.Context.Done()
+}
+
+func TestFirstDirectoryUnreadAfterRestart(t *testing.T) {
+	f := newHistoryFixture(t)
+	conv := f.channel("build", "ada")
+	read := f.say(conv, "ada", "", "already read", time.Time{})
+	if _, err := f.bridge.AckRead(f.ctx, conv, "1", nil, int(read.Seq)); err != nil {
+		t.Fatal(err)
+	}
+	f.say(conv, "ada", "", "one", time.Time{})
+	f.say(conv, "ada", read.ID, "thread only", time.Time{})
+	f.say(conv, "", "", "mine", time.Time{})
+	f.say(conv, "ada", "", "two", time.Time{})
+	if err := f.rt.Close(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := newSearchFixture(t, f.dir).rt
+	client := &blockedMembers{Client: rt.LocalClient(), entered: make(chan struct{}), resume: make(chan struct{})}
+	rt.client, rt.localClient = client, client
+	rt.Start(f.ctx)
+	if _, err := rt.ensureConversationsLoaded(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { close(client.resume) })
+	defer release()
+	membersDone := make(chan error, 1)
+	go func() {
+		_, err := rt.warmDirectoryData(f.ctx, false, 0)
+		membersDone <- err
+	}()
+	select {
+	case <-client.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("members request did not start")
+	}
+	bridge := rt.NewPABridge()
+	items, err := bridge.ListDirectoryItems(directoryWait{f.ctx, release}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-membersDone; err != nil {
+		t.Fatal(err)
+	}
+	first := findDirItem(t, items, conv)["unread"]
+	items, err = bridge.ListDirectoryItems(f.ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := findDirItem(t, items, conv)["unread"]; first != 2 || next != 2 {
+		t.Fatalf("unread after restart: first %v, next %v; want 2 both times", first, next)
 	}
 }
 

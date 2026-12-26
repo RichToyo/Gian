@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import {
   dismissToast,
   getSnapshot,
@@ -10,7 +11,8 @@ import {
 } from '../feedback.js';
 import { CircleCheck, CircleX, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { ToastCard, ToastRegion } from '../ui/index.js';
+import { Button, ToastCard, ToastRegion } from '../ui/index.js';
+import { isToastHost, useToastHost } from './ToastHost.js';
 
 const KIND_ICON: Record<ToastKind, LucideIcon> = {
   info: Info,
@@ -46,14 +48,16 @@ function useToastTimers(toasts: readonly ToastRecord[]) {
 function ToastView({ toast }: { toast: ToastRecord }) {
   const t = useT();
   const Glyph = KIND_ICON[toast.kind];
+  const { action } = toast;
   return (
     <ToastCard
       tone={toast.kind}
       icon={<Glyph />}
       title={toast.title}
       message={toast.message}
+      action={action && <Button size="sm" onClick={() => { dismissToast(toast.id); action.run(); }}>{action.label}</Button>}
       dismissLabel={t('ui.toast.dismiss')}
-      onDismiss={() => dismissToast(toast.id)}
+      onDismiss={() => { dismissToast(toast.id); toast.onClose?.(); }}
     />
   );
 }
@@ -105,20 +109,28 @@ function ConfirmModal({ record }: { record: ConfirmRecord }) {
 /** Single mount point for app-wide toasts + confirm dialogs. Place once near
  *  the app root; everything else drives it via `toast()` / `confirm()`.
  *  Toasts (0.8.2, G-08): bottom-centre, one at a time (the newest shows;
- *  older ones keep their timers and reappear only if still due). */
+ *  older ones keep their timers and reappear only if still due). A toast
+ *  shows inside the pane that is active when it appears (ToastHost.tsx) and
+ *  stays there, also when another pane takes the focus. */
 export function Toaster() {
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useToastTimers(snap.toasts);
   const visible = snap.toasts[snap.toasts.length - 1] ?? null;
+  const active = useToastHost();
+  const placed = useRef<{ id: string; host: HTMLElement } | null>(null);
+  const kept = visible && placed.current?.id === visible.id && isToastHost(placed.current.host) ? placed.current.host : null;
+  const host = kept ?? active;
+  placed.current = visible && host ? { id: visible.id, host } : null;
+  const region = visible && (
+    <ToastRegion>
+      <ToastView key={visible.id} toast={visible} />
+    </ToastRegion>
+  );
   // One confirm at a time — show the oldest pending request.
   const activeConfirm = snap.confirms[0] ?? null;
   return (
     <>
-      {visible && (
-        <ToastRegion>
-          <ToastView key={visible.id} toast={visible} />
-        </ToastRegion>
-      )}
+      {region && (host ? createPortal(region, host) : region)}
       {activeConfirm && <ConfirmModal record={activeConfirm} />}
     </>
   );

@@ -83,10 +83,14 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
   const originalFetch = globalThis.fetch;
   let fetchEventsCalls: string[] = [];
   let workerSessionsById = new Map<string, Session>();
+  let needsYou: unknown[] = [];
+  let requests: EventEnvelope[] = [];
 
   beforeEach(() => {
     fetchEventsCalls = [];
     workerSessionsById = new Map();
+    needsYou = [];
+    requests = [];
     __resetBotsStoreForTests();
     __resetBotWorkersForTest();
     putBot(BOT);
@@ -99,7 +103,7 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
       if (eventsMatch) {
         const sid = decodeURIComponent(eventsMatch[1]!);
         fetchEventsCalls.push(sid);
-        return jsonResponse({ events: makeWorkerEvents(sid), hasMore: false, nextCursor: null });
+        return jsonResponse({ events: [...makeWorkerEvents(sid), ...requests], hasMore: false, nextCursor: null });
       }
       const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
       if (sessionMatch) {
@@ -108,6 +112,12 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
         return found ? jsonResponse(found) : jsonResponse({ error: 'not found' }, 404);
       }
       if (path === '/api/pa/bots') return jsonResponse({ bots: [BOT] });
+      if (path === `/api/pa/bots/${BOT.id}/activity` && needsYou.length > 0) {
+        return jsonResponse({
+          botId: BOT.id, activity: 'idle', counts: { working: 0, needsYou: needsYou.length, watching: 0 },
+          needsYou, working: [], watching: [], done: [], memoryUpdatedAt: null, context: null,
+        });
+      }
       if (path === `/api/pa/bots/${BOT.id}/detail`) {
         return jsonResponse({
           bot: BOT,
@@ -286,6 +296,29 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
     const sendButton = within(composerWrap).getByRole('button', { name: 'Send' });
     expect(sendButton).toBeDisabled();
     expect(within(composerWrap).queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('only a request that waits for the owner can be answered in a Worker’s chat', async () => {
+    const waiting = (id: string, turn: number): EventEnvelope => ({
+      session_id: 'sess-worker-running', turn, call_id: `call-${id}`, event: 'approval_requested', ts: 1_766_221_220_000,
+      data: { approvalId: id, category: 'command', title: `Run ${id}`, subject: `./${id}.sh`, risk: 'medium' },
+    });
+    requests = [waiting('for-owner', 1), waiting('for-assistant', 1), waiting('other-worker', 1)];
+    const item = (interactionId: string, kind: string, sessionId = 'sess-worker-running') => ({
+      kind, id: `need-${interactionId}`, title: interactionId, detail: '', options: [], at: 1, taskId: null, sessionId, interactionId,
+    });
+    needsYou = [item('for-owner', 'approval'), item('for-assistant', 'ask'), item('other-worker', 'approval', 'another-session')];
+    const worker = sessionContractFixture({ id: 'sess-worker-running', status: 'awaiting_approval', type: 'subtask',
+      created_by_session_id: BOT.sessionId, created_by_actor_kind: 'internal_session' });
+    render(<BotWorkerHarness workerSession={worker} />);
+    act(() => { setBotWorker(BOT.id, worker.id); });
+
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-transcript-interaction-id="${id}"]`)!;
+    await waitFor(() => expect(within(card('for-owner')).getByRole('button', { name: /allow|approve/i })).toBeEnabled());
+    expect(card('for-owner')).not.toHaveTextContent('read-only');
+    for (const id of ['for-assistant', 'other-worker']) {
+      expect(within(card(id)).queryAllByRole('button').filter(button => !(button as HTMLButtonElement).disabled)).toEqual([]);
+    }
   });
 
   it('hydrates and renders full transcript with a greyed-out read-only composer for a completed/failed worker', async () => {

@@ -428,7 +428,7 @@ const SETTINGS_PATCH_SCHEMA = {
   chat_font_family: (value: unknown, field: string) => parseEnum(
     value,
     field,
-    ['system', 'manrope', 'serif', 'mono'],
+    ['system', 'macos', 'manrope', 'serif', 'mono'],
   ),
   shortcuts: parseShortcuts,
   keymap: parseKeymap,

@@ -51,10 +51,15 @@ describe('Settings › Chat page', () => {
 
   it('switches the chat font family', async () => {
     renderSettingsPage('chat', baseConfig());
-    fireEvent.change(screen.getByRole('combobox', { name: 'Font' }), { target: { value: 'mono' } });
-    await waitFor(() => {
-      expect(api.saveSettings).toHaveBeenCalledWith({ chat_font_family: 'mono' });
-    });
+    const select = screen.getByRole('combobox', { name: 'Font' }) as HTMLSelectElement;
+    expect(Array.from(select.options).map(option => option.textContent)).toEqual(['Lato (default)', 'macOS system font', 'Manrope', 'Instrument Serif', 'JetBrains Mono']);
+    expect(select.selectedOptions[0]).toHaveTextContent('Lato (default)');
+    for (const value of ['mono', 'macos']) {
+      fireEvent.change(select, { target: { value } });
+      await waitFor(() => {
+        expect(api.saveSettings).toHaveBeenCalledWith({ chat_font_family: value });
+      });
+    }
   });
 
   it('keeps the minimap toggle in the Chat section', () => {

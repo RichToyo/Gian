@@ -186,7 +186,7 @@ describe('keyboard (im.md §11)', () => {
   });
 
   it('lists the IM keys for Settings › Shortcuts under Conversations', () => {
-    expect(IM_SHORTCUTS.map(item => item.combo)).toEqual(['up', 'escape', 'alt+up', 'alt+down', 'alt+shift+up', 'alt+shift+down', 'mod+shift+a', 'r', 'e']);
+    expect(IM_SHORTCUTS.map(item => item.combo)).toEqual(['up', 'escape', 'alt+up', 'alt+down', 'alt+shift+up', 'alt+shift+down', 'mod+shift+a', 'r', 'e', 'mod+f']);
     expect(new Set(IM_SHORTCUTS.map(item => item.group))).toEqual(new Set(['im.keys.group']));
   });
 });

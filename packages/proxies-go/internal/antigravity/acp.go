@@ -555,9 +555,15 @@ func (c *ACPClient) startOnce(ctx context.Context) (*ACPInitializeResponse, erro
 		prepared.Cleanup()
 		return nil, proxysdk.ErrRuntimeUnavailable(fmt.Sprintf("failed to spawn Antigravity ACP: %v", err), true)
 	}
-	aw := startACPWriter(sp.Stdin)
-
 	c.mu.Lock()
+	if c.expectedStop {
+		c.mu.Unlock()
+		_ = sp.Stop(c.opts.GracefulStop)
+		sp.CloseOutput()
+		prepared.Cleanup()
+		return nil, proxysdk.ErrCancelled("Antigravity ACP stopped during startup.")
+	}
+	aw := startACPWriter(sp.Stdin)
 	c.generation++
 	gen := c.generation
 	aw.setOnBroken(func(werr error) {
@@ -936,13 +942,17 @@ func (c *ACPClient) writeJSONTracked(ctx context.Context, aw *acpWriter, v any, 
 }
 
 func (c *ACPClient) readLoop(gen int64, sp *proxysdk.SupervisedProcess, aw *acpWriter) {
+	go sp.ReapOnExit(c.opts.GracefulStop)
 	defer func() { _ = sp.Stdout.Close() }()
 	fr := proxysdk.NewFrameReader(sp.Stdout, proxysdk.MaxNDJSONLineBytes)
 	for {
 		line, err := fr.ReadLine()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				waitErr := sp.Wait()
+				waitErr := sp.Stop(c.opts.GracefulStop)
+				if waitErr == nil {
+					waitErr = sp.Wait()
+				}
 				msg := "Antigravity ACP exited."
 				if waitErr != nil {
 					msg = fmt.Sprintf("Antigravity ACP exited: %v", waitErr)

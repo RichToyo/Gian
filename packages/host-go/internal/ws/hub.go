@@ -44,6 +44,9 @@ type CommandError struct {
 
 func (e *CommandError) Error() string { return e.Message }
 
+// SubscribeHandler tells a full-mode client what it can't know about a session it starts to follow.
+type SubscribeHandler func(ctx context.Context, client *Client, sessionID string)
+
 type registeredCommand struct {
 	mutating bool
 	handler  CommandHandler
@@ -87,6 +90,7 @@ type Hub struct {
 	allConns map[*Client]struct{} // ALL upgraded connections (including unauthenticated)
 	clients  map[*Client]struct{} // Broadcast-eligible authenticated clients (including snapshot-buffering)
 	commands map[string]registeredCommand
+	followed SubscribeHandler
 	closed   bool
 }
 
@@ -248,6 +252,25 @@ func (h *Hub) RegisterCommand(cmdType string, mutating bool, handler CommandHand
 	h.mu.Unlock()
 }
 
+// OnSubscribe registers what happens when a full-mode client starts to follow a session.
+func (h *Hub) OnSubscribe(handler SubscribeHandler) {
+	h.mu.Lock()
+	h.followed = handler
+	h.mu.Unlock()
+}
+
+func (h *Hub) clientFollows(ctx context.Context, c *Client, sessionIDs ...string) {
+	h.mu.RLock()
+	handler := h.followed
+	h.mu.RUnlock()
+	if handler == nil {
+		return
+	}
+	for _, id := range sessionIDs {
+		handler(ctx, c, id)
+	}
+}
+
 // ClientCount returns the number of currently authenticated, broadcast-eligible clients.
 func (h *Hub) ClientCount() int {
 	h.mu.RLock()
@@ -401,6 +424,11 @@ func (h *Hub) Close(ctx context.Context) error {
 		select {
 		case <-c.done:
 		case <-ctx.Done():
+			// A stalled write can outlive the shutdown budget. Closing the
+			// transport interrupts both pumps without another protocol write.
+			for _, pending := range conns {
+				_ = pending.conn.Close()
+			}
 			return ctx.Err()
 		}
 	}
@@ -735,6 +763,9 @@ func (c *Client) signalWriter() {
 
 func (c *Client) writeLoop() {
 	defer close(c.writeDone)
+	// A handler may be waiting for cancellation rather than reading the
+	// socket, so closing the transport alone cannot release readLoop.
+	defer c.cancel()
 	pingTicker := time.NewTicker(c.hub.pingInterval)
 	defer pingTicker.Stop()
 
@@ -749,6 +780,7 @@ func (c *Client) writeLoop() {
 		}
 		if len(c.queue) > 0 {
 			frame := c.queue[0]
+			c.queue[0] = queuedFrame{}
 			c.queue = c.queue[1:]
 			c.sendMu.Unlock()
 
@@ -1079,6 +1111,9 @@ func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
 		c.hasSubscription = true
 		c.primarySub = sub.SessionID
 		c.modeMu.Unlock()
+		if sub.SessionID != nil {
+			c.hub.clientFollows(ctx, c, *sub.SessionID)
+		}
 		return true
 
 	case "events:subscribe_set":
@@ -1106,6 +1141,7 @@ func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
 		}
 		ack := c.applySubscribeSet(sub.Op, sub.SessionIDs)
 		c.Send(OutboundMessage{Type: "events:subscribed", Payload: ack})
+		c.hub.clientFollows(ctx, c, ack.Added...)
 		return true
 	}
 

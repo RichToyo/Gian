@@ -214,3 +214,52 @@ describe('QUEUE-003: send-now', () => {
     expect(screen.queryByRole('button', { name: /Send now/i })).toBeNull();
   });
 });
+
+describe('QUEUE-003: entries that are set aside', () => {
+  // The Host's sentences, straight from its source: a rewording there must
+  // not quietly turn into the general sentence here.
+  const source = readFileSync('../host-go/internal/session/queue_runner.go', 'utf8').replaceAll("''", "'");
+  const hostReasons: [text: string, shown: string][] = [
+    ["Waited since before the last start of Gian. It isn't sent by itself any more.", 'Set aside: it had waited for more than an hour when Gian started.'],
+    ["Gian doesn't know which conversation this message came from, so it isn't sent by itself.", 'Set aside: Gian doesn’t know which conversation it belongs to.'],
+    ["Gian doesn't know whether the agent got this message, so it isn't sent again.", 'Set aside: it may already have arrived, so it isn’t sent again. Remove it, or write it again.'],
+    ["The agent didn't take this message: ", 'Set aside: the agent didn’t accept it.'],
+    ['Waiting: the agent failed ', 'Waiting: the agent failed several times in a row.'],
+  ];
+  const hint = '“Send now” still sends messages that are set aside, one at a time.';
+
+  it.each(hostReasons)('%s', (reason, shown) => {
+    expect(source).toContain(reason);
+    renderQueue({ queue: [entry('a', 'first'), entry('b', 'second', { hold_reason: reason })], withSendNow: true });
+    const rows = [...document.querySelectorAll('.qd-item')];
+    expect(rows[0]!.querySelector('.qd-hold')).toBeNull();
+    expect(rows[1]!.querySelector('.qd-hold')).toHaveTextContent(shown);
+    expect(!!screen.queryByText(hint)).toBe(!reason.includes('whether the agent got'));
+  });
+
+  it('a reason from a newer Host gets a general sentence', () => {
+    renderQueue({ queue: [entry('a', 'first', { hold_reason: 'Something new.' })], withSendNow: true });
+    expect(screen.getByText('This message isn’t sent by itself right now.')).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+  });
+
+  it('an entry that just waits its turn looks as before', () => {
+    renderQueue({ queue: [entry('a', 'first')], withSendNow: true });
+    expect(document.querySelector('.qd-hold')).toBeNull();
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('can be sent although the agent takes no messages during a turn', async () => {
+    const user = userEvent.setup();
+    const onSendHeld = vi.fn();
+    const list = (queue: QueueEntry[]) => <QueueList sessionId="sess-1" queue={queue} onSendHeld={onSendHeld} />;
+    const { rerender } = render(list([entry('a', 'first')]));
+    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
+    rerender(list([entry('a', 'first', { hold_reason: hostReasons[0]![0] })]));
+    await user.click(screen.getByRole('button', { name: 'Send now' }));
+    expect(onSendHeld).toHaveBeenCalledTimes(1);
+    // One that may have arrived is never sent again, so there is no button for it.
+    rerender(list([entry('a', 'first', { hold_reason: hostReasons[2]![0] })]));
+    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
+  });
+});

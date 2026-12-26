@@ -46,6 +46,7 @@ import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../atta
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
 import type { ScopeComposer } from '../conversations/scope-memory.js';
+import { useLatestState } from '../utils/use-latest-state.js';
 import { NO_PARTS } from './model.js';
 import { useAutoGrow } from './auto-grow.js';
 import { FileChip, ImageTile, PasteChip, pathChipProps } from './ImChips.js';
@@ -221,7 +222,7 @@ export function ImComposer({
       else pathless.push(file);
     }
     addLocal(local, source);
-    const taken = new Set(parts.uploads.map(item => item.name));
+    const taken = new Set(composer.latest().parts.uploads.map(item => item.name));
     for (const file of pathless) {
       // A picture not on the Host can only be uploaded; another file needs its path.
       if (!file.type.startsWith('image/')) { setNotice(t('imComposer.needsPath')); continue; }
@@ -253,7 +254,7 @@ export function ImComposer({
       return true;
     }
     const text = event.clipboardData?.getData('text/plain') ?? '';
-    const action = classifyPaste(text, parts);
+    const action = classifyPaste(text, composer.latest().parts);
     if (action.kind === 'inline') return false;
     event.preventDefault();
     setNotice(null);
@@ -272,7 +273,7 @@ export function ImComposer({
     try {
       const file = await capture();
       if (!file) return;
-      const taken = new Set(parts.uploads.map(item => item.name));
+      const taken = new Set(composer.latest().parts.uploads.map(item => item.name));
       startUpload(file, 'screenshot', screenshotName(new Date(), taken, file.type));
     } catch {
       setNotice(t('imComposer.captureFailed'));
@@ -316,7 +317,9 @@ export function ImComposer({
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled) return;
-    if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
+    box.current?.flush();
+    const { text, parts } = composer.latest();
+    if (!fitsSendLimit(text, ownerSendFields(buildPayload(text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
     if (await composer.submit()) onSent?.();
   };
 
@@ -506,21 +509,20 @@ export function ImComposer({
 
 /** An edit's draft (im.md §9, D-09): the words only, in memory, saved by `save`. */
 export function useEditDraft(initial: string, save: (markdown: string) => Promise<boolean> | boolean): ScopeComposer {
-  const [text, setText] = useState(initial);
-  const [sending, setSending] = useState(false);
-  const latest = useRef(text);
-  latest.current = text;
+  const [text, setText, latestText] = useLatestState(initial);
+  const [sending, setSending, isSending] = useLatestState(false);
   const submit = useCallback(async () => {
-    const markdown = latest.current.trim();
-    if (!markdown || sending) return false;
+    const markdown = latestText().trim();
+    if (!markdown || isSending()) return false;
     setSending(true);
     try { return await save(markdown); } finally { setSending(false); }
-  }, [save, sending]);
+  }, [save, latestText, isSending, setSending]);
   return useMemo<ScopeComposer>(() => ({
     text, also: false, sending, failed: false, parts: NO_PARTS, ready: text.trim().length > 0, mentions: [],
+    latest: () => ({ text: latestText(), parts: NO_PARTS }),
     edit: next => { if (next.text !== undefined) setText(next.text); },
     editParts: () => undefined, mention: () => undefined, unmention: () => undefined, submit,
-  }), [text, sending, submit]);
+  }), [text, sending, submit, latestText, setText]);
 }
 
 /**

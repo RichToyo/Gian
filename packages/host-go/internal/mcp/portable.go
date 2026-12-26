@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/paprompt"
 )
 
 //go:embed canonical_schemas.json
@@ -173,6 +175,12 @@ func AllMutationMethodNames() []string {
 // BuildGianCallTool constructs the actor-narrowed `gian_call` compatibility dispatcher tool
 // matching TS packages/tool-mcp/src/schemas.ts `dispatcherDefinition` verbatim (P1-14).
 func BuildGianCallTool(granted []string) ToolDefinition {
+	return buildCallTool("gian_call", granted)
+}
+
+const botCall = "gian_pa_call"
+
+func buildCallTool(toolName string, granted []string) ToolDefinition {
 	allowed := make(map[string]bool, len(granted))
 	enumVals := make([]any, 0, len(granted))
 	for _, name := range granted {
@@ -184,15 +192,30 @@ func BuildGianCallTool(granted []string) ToolDefinition {
 	sigs := make([]string, 0, len(allowed))
 	for _, def := range canonicalTools {
 		if allowed[def.Name] {
-			sigs = append(sigs, def.Signature)
+			sig := def.Signature
+			if toolName == botCall {
+				sig = paCallSignature(def)
+			}
+			sigs = append(sigs, sig)
 		}
 	}
 	paramsDesc := "Exact params object of the selected method, with no other fields. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision. Fields per method (* required; strings unless typed; = lists the allowed values; (write) methods also need idempotency_key): " + strings.Join(sigs, "; ")
+	desc := "Call any canonical Gian Tool method with the same params as its method-specific tool. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior. params lists each method's exact fields."
+	keyDesc := "Required for the (write) methods; omit for reads. Reuse only to retry the exact same call."
+	if toolName == botCall {
+		hints := FormatPAParamHints(granted)
+		if hints == "" {
+			hints = paprompt.PAEnvelope
+		}
+		desc = "Session-bound PA bot dispatcher. See params for exact fields.\n" + hints
+		keyDesc = paprompt.PAWriteRule
+		paramsDesc = keyDesc + " " + paramsDesc
+	}
 	return ToolDefinition{
-		Name:        "gian_call",
+		Name:        toolName,
 		Kind:        KindRead,
-		Description: "Call any canonical Gian Tool method with the same params as its method-specific tool. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior. params lists each method's exact fields.",
-		Signature:   "gian_call {method*, params*, idempotency_key}",
+		Description: desc,
+		Signature:   toolName + " {method*, params*, idempotency_key}",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -210,7 +233,7 @@ func BuildGianCallTool(granted []string) ToolDefinition {
 					"type":        "string",
 					"minLength":   float64(1),
 					"maxLength":   float64(256),
-					"description": "Required for the (write) methods; omit for reads. Reuse only to retry the exact same call.",
+					"description": keyDesc,
 				},
 			},
 			"required":             []any{"method", "params"},
@@ -220,6 +243,20 @@ func BuildGianCallTool(granted []string) ToolDefinition {
 	}
 }
 
+func paCallSignature(def ToolDefinition) string {
+	switch def.Name {
+	case "pa.routes":
+		return strings.Replace(def.Signature, "difficulty*", "difficulty", 1) + " " + paprompt.PARoutesDefault
+	case "pa.memory.list":
+		return def.Signature + " " + paprompt.PAMemoryListFilter
+	case "pa.memory.read":
+		return strings.Replace(def.Signature, "line*", "line", 1) + " " + paprompt.PAMemoryDefault
+	case "schedule.preview":
+		return def.Signature + " " + paprompt.PAPreviewLimit
+	}
+	return def.Signature
+}
+
 // topPAParamHintMethods lists the highest-frequency PA methods whose canonical
 // signatures are eagerly surfaced on gian_pa_call and PA onboarding instructions.
 var topPAParamHintMethods = []string{
@@ -227,6 +264,9 @@ var topPAParamHintMethods = []string{
 	"pa.delegate",
 	"pa.work",
 	"pa.routes",
+	"pa.memory.list",
+	"pa.memory.read",
+	"schedule.preview",
 	"session.send",
 }
 
@@ -246,16 +286,29 @@ func FormatPAParamHints(granted []string) string {
 		if !ok {
 			continue
 		}
-		lines = append(lines, "- "+def.Signature)
+		line := "- " + paCallSignature(def)
+		switch name {
+		case "pa.delegate":
+			line += "\n  " + paprompt.PADelegateExample
+		case "pa.routes":
+			// Show the direct tool's contract alongside the PA shorthand.
+			line = "- pa.routes: " + paprompt.PARoutesDefault + "\n  Direct tool - " + def.Signature
+		}
+		lines = append(lines, line)
+	}
+	var writes []string
+	for _, name := range []string{"pa.memory.write", "schedule.create", "session.stop", "pa.connectors.create", "pa.connectors.rotate", "pa.connectors.revoke", "pa.deadline"} {
+		if allowed[name] && canonicalToolByKey[name].Kind == KindWrite {
+			writes = append(writes, name)
+		}
+	}
+	if len(writes) > 0 {
+		lines = append(lines, "- Also (write): "+strings.Join(writes, ", "))
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	out := make([]string, 0, len(lines)+2)
-	out = append(out, "gian_pa_call canonical params (* required; (write) methods also need idempotency_key):")
-	out = append(out, "- envelope: gian_pa_call {method*, params*, idempotency_key}")
-	out = append(out, lines...)
-	return strings.Join(out, "\n")
+	return paprompt.PAEnvelope + "\n" + strings.Join(lines, "\n")
 }
 
 // commonParamAliases maps frequently guessed non-canonical parameter names to
@@ -355,6 +408,9 @@ func ValidateToolParams(def ToolDefinition, params map[string]any) error {
 		}
 		v, exists := params[r]
 		if !exists || v == nil {
+			if def.Name == "pa.delegate" {
+				return fmt.Errorf("missing required parameter %q. Required params: %s. Accepted params: %s", r, paprompt.PADelegateRequired, def.Signature)
+			}
 			return fmt.Errorf("missing required parameter %q. Accepted params: %s", r, def.Signature)
 		}
 	}

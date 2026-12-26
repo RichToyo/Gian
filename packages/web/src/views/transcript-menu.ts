@@ -67,6 +67,6 @@ export function workerLineMenuEntries(input: {
       icon: Columns2,
       onSelect: input.onOpenBeside,
     },
-    { id: 'open-here', label: t('rowMenu.keepOpen'), icon: ExternalLink, onSelect: input.onOpenHere },
+    { id: 'open-here', label: t('rowMenu.newTab'), icon: ExternalLink, onSelect: input.onOpenHere },
   ];
 }

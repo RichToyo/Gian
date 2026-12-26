@@ -17,15 +17,20 @@ import (
 // live events never observe half a users.list pagination pass.
 type workspaceState struct {
 	sync.RWMutex
-	directory  map[string]slackPerson
-	expires    time.Time
-	channels   map[string][]string
-	creators   map[string]string
-	rosters    map[string]channelRoster
-	generation map[string]uint64
-	errCode    string
-	syncing    bool
-	lastSync   string
+	directory   map[string]slackPerson
+	expires     time.Time
+	channels    map[string][]string
+	creators    map[string]string
+	rosters     map[string]channelRoster
+	generation  map[string]uint64
+	errCode     string
+	syncing     bool
+	lastSync    string
+	synced      bool // a pass has finished since the bridge started
+	catchUp     uint64
+	reconciled  uint64
+	solo        soloVerification
+	soloRequest uint64
 }
 type slackPerson struct {
 	MemberProfile
@@ -80,6 +85,13 @@ func (m *Manager) syncStatus() (bool, string, string) {
 	return m.workspace.syncing, m.workspace.lastSync, m.workspace.errCode
 }
 
+// workspaceSynced reports whether the apps in each channel are known.
+func (m *Manager) workspaceSynced() bool {
+	m.workspace.RLock()
+	defer m.workspace.RUnlock()
+	return m.workspace.synced
+}
+
 func (m *Manager) requestSync() {
 	select {
 	case m.syncCh <- struct{}{}:
@@ -109,6 +121,7 @@ func (m *Manager) runWorkspaceSync(ctx context.Context) {
 		cancel()
 		m.workspace.Lock()
 		m.workspace.syncing = false
+		m.workspace.synced = true
 		m.workspace.lastSync = time.Now().UTC().Format(time.RFC3339Nano)
 		m.workspace.errCode = ClassifyErrorCode(err)
 		m.workspace.Unlock()
@@ -408,12 +421,25 @@ func (m *Manager) sender(ev SlackEvent) c.Actor {
 	return actor
 }
 
-// Gather all local memberships before importing anything: a history item can
-// mention multiple local apps even when only the first one received the event.
 func (m *Manager) reconcile(ctx context.Context) error {
+	m.workspace.RLock()
+	generation := m.workspace.catchUp
+	m.workspace.RUnlock()
+	err := m.syncTimelines(ctx)
+	m.workspace.Lock()
+	m.workspace.reconciled = generation
+	m.workspace.Unlock()
+	return errors.Join(err, m.replayInbound(ctx))
+}
+
+func (m *Manager) syncTimelines(ctx context.Context) error {
+	if m.host.LocalClient() == nil {
+		return errors.New("local IM unavailable")
+	}
 	apps := m.botAppConfigs()
+	owner := m.ownerSlackUserID()
 	for _, app := range apps {
-		if app.SlackBotUserID == "" {
+		if app.SlackBotUserID == "" || (owner != "" && app.SlackDMChannelID == "" && app.SlackAppToken != "") {
 			m.initBotApps(ctx)
 			apps = m.botAppConfigs()
 			break
@@ -452,6 +478,21 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	members, _ := m.mentionDirectory()
 	m.host.SetSlackDirectory(members)
 	m.syncLocalBotAvatars(ctx)
+	// Native DMs are not returned by users.conversations. Only the
+	// configured app can read its DM; never enumerate arbitrary IMs.
+	for _, app := range apps {
+		id := app.SlackDMChannelID
+		if owner == "" || !strings.HasPrefix(id, "D") {
+			continue
+		}
+		ba := m.botAppByDMChannel(id)
+		if ba == nil || ba.config().BotID != app.BotID || !ba.client.HasBotToken() {
+			continue
+		}
+		if err := m.backfill(ctx, ba.client, id); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	for id, bots := range channels {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -467,6 +508,27 @@ func (m *Manager) reconcile(ctx context.Context) error {
 		}
 		if err != nil {
 			failures = append(failures, err)
+		}
+	}
+	// Explicit mappings may be visible only to the primary app.
+	if primary := m.primaryClient(); primary.HasBotToken() {
+		maps, err := m.store.ListChannelMaps()
+		if err != nil {
+			failures = append(failures, err)
+		}
+		for _, mapping := range maps {
+			id := mapping.SlackChannelID
+			dm := owner != "" && strings.HasPrefix(id, "D") && m.botAppByDMChannel(id) == nil
+			if (!isChannel(id) && !dm) || len(channels[id]) != 0 || !m.host.IsLocalConversation(mapping.GianConvID) {
+				continue
+			}
+			conv, err := m.host.LocalClient().GetConversation(ctx, mapping.GianConvID)
+			if err == nil && !conv.Archived && ((dm && conv.Kind == c.DM) || (!dm && conv.Kind == c.Channel)) {
+				err = m.backfill(ctx, primary, id)
+			}
+			if err != nil {
+				failures = append(failures, err)
+			}
 		}
 	}
 	return errors.Join(append(failures, directoryErr)...)
@@ -609,19 +671,25 @@ func (m *Manager) addMissingMembers(ctx context.Context, cid string, members []c
 	return nil
 }
 
-func (m *Manager) readTimeline(ctx context.Context, client *SlackClient, id, root string) ([]SlackEvent, error) {
+func (m *Manager) readTimeline(ctx context.Context, client *SlackClient, id, root, watermark string) ([]SlackEvent, error) {
 	method := "conversations.history"
 	q := url.Values{"channel": {id}, "limit": {"100"}}
 	if root != "" {
 		method = "conversations.replies"
 		q.Set("ts", root)
+	} else if !isChannel(id) && watermark != "" {
+		q.Set("oldest", watermark)
 	}
 	token := client.botToken
 	var messages []SlackEvent
+	seen := map[string]bool{}
+	since, _ := parseSlackTS(watermark)
+	scanned := 0
 	for {
 		var page struct {
 			Messages []SlackEvent `json:"messages"`
 			Metadata pageMetadata `json:"response_metadata"`
+			More     bool         `json:"has_more"`
 		}
 		err := client.callGet(ctx, method, token, q, &page)
 		if err != nil && root != "" && isSlackUserTokenFallbackError(err) && m.primaryClient().HasUserToken() && token == client.botToken {
@@ -629,28 +697,85 @@ func (m *Manager) readTimeline(ctx context.Context, client *SlackClient, id, roo
 			continue
 		}
 		if err != nil {
-			return messages, err
+			return nil, err
 		}
-		messages = append(messages, page.Messages...)
-		if page.Metadata.Next == "" || (root == "" && len(messages) >= 100) {
+		if page.Messages == nil || (page.More && page.Metadata.Next == "") {
+			return nil, errors.New("incomplete Slack history page")
+		}
+		for _, ev := range page.Messages {
+			ts, ok := parseSlackTS(ev.TS)
+			if !ok {
+				return nil, errors.New("invalid Slack history timestamp")
+			}
+			// Retain the existing recent channel window for thread repair.
+			// Beyond it, page only as far as the last complete scan.
+			if root == "" {
+				scanned++
+				if !ts.After(since) {
+					if scanned > 100 {
+						return messages, nil
+					}
+					if !isChannel(id) || ev.ReplyCount == 0 {
+						continue
+					}
+				}
+			}
+			messages = append(messages, ev)
+			if root == "" && watermark == "" && scanned == 100 {
+				return messages, nil
+			}
+		}
+		if page.Metadata.Next == "" {
 			break
 		}
+		if seen[page.Metadata.Next] {
+			return nil, errors.New("repeated Slack history cursor")
+		}
+		seen[page.Metadata.Next] = true
 		q.Set("cursor", page.Metadata.Next)
 	}
 	return messages, nil
 }
 
 func (m *Manager) backfill(ctx context.Context, client *SlackClient, id string) error {
-	timeline, err := m.readTimeline(ctx, client, id, "")
-	var failures []error
+	lane := m.channelLock("inbound:" + id)
+	lane.Lock()
+	defer lane.Unlock()
+	key := "inbound-history:" + id
+	watermark, _, err := m.store.GetSyncState(key)
 	if err != nil {
-		failures = append(failures, err)
+		return err
 	}
+	if watermark == "" && !isChannel(id) {
+		// On upgrade, start at the last known DM message. For a new
+		// binding never import an entire pre-bridge DM. Pin the floor
+		// before fetching so a failed first read cannot move it forward.
+		err := m.store.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT slack_ts FROM message_map
+			WHERE slack_channel_id=? AND slack_ts GLOB '[0-9]*'
+			ORDER BY CAST(slack_ts AS REAL) DESC LIMIT 1),?)`, id,
+			slackSeconds(m.clock.Now().Add(-5*time.Minute))).Scan(&watermark)
+		if err != nil {
+			return err
+		}
+		if err := m.store.SetSyncState(key, watermark); err != nil {
+			return err
+		}
+	}
+	timeline, err := m.readTimeline(ctx, client, id, "", watermark)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	newest, _ := parseSlackTS(watermark)
+	next := watermark
 	for _, root := range timeline {
+		if ts, _ := parseSlackTS(root.TS); ts.After(newest) {
+			next, newest = root.TS, ts
+		}
 		if root.ReplyCount < 1 || root.TS == "" {
 			continue
 		}
-		replies, err := m.readTimeline(ctx, client, id, root.TS)
+		replies, err := m.readTimeline(ctx, client, id, root.TS, "")
 		if err != nil {
 			failures = append(failures, err)
 		}
@@ -679,11 +804,20 @@ func (m *Manager) backfill(ctx context.Context, client *SlackClient, id string) 
 		ev.history = true
 		if supportedMessage(ev.Subtype) {
 			if err := m.handleSlackMessageCreated(ctx, ev); err != nil {
-				failures = append(failures, err)
+				return errors.Join(append(failures, err)...)
 			}
 		}
 	}
-	return errors.Join(failures...)
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	if next == "" {
+		next = "0" // Empty channel, not a first import on the next scan.
+	}
+	if next == watermark {
+		return nil
+	}
+	return m.store.SetSyncState(key, next)
 }
 
 // parseSlackTS converts a Slack message timestamp ("<seconds>[.<fraction>]")

@@ -285,6 +285,7 @@ func (c *BridgeClient) launch() {
 	if c.stopped {
 		c.mu.Unlock()
 		_ = sp.Stop(defaultStopGrace)
+		sp.CloseOutput()
 		c.startErr = &BridgeClientError{
 			Code:       proxysdk.CodeDomainError,
 			Message:    "DSH bridge stopped before initialization completed.",
@@ -355,6 +356,8 @@ func (c *BridgeClient) launch() {
 			ioWg.Done()
 		}()
 		c.readStdout(sp.Stdout)
+		// No replies are possible after EOF or a fatal framing error.
+		_ = sp.Stop(defaultStopGrace)
 	}()
 
 	go func() {

@@ -7,16 +7,26 @@
  *   &theme=warm|dark  the appearance the bridge reports
  *   &skin=<id>        (WS-3b) report this catalog skin instead of the
  *                     theme's default skin; when its mode differs from
- *                     &theme, its partner skin (Opaline <-> Moonstone)
+ *                     &theme, its partner skin (Harbor <-> Tidewater)
  *   &glass=on         (WS-3b) report a translucent frame at the skin's default
  *                     opacity. The browser has no native window material, so
  *                     the harness paints a flat stand-in for it behind the
  *                     panel (light or dark by the skin's mode). Harness only.
+ *   &engine=<id>      (0.8.5) report a Slack theme (slack-...) or the custom
+ *                     theme (custom), as the Desktop does, with
+ *                     &gradient=on|off  the stored window gradient
+ *                     &scrim=<name>     the rail scrim picked for it
+ *                     &colors=<4 hex>   the custom theme's colours, no "#"
+ *                     &deep=on          its darker sidebar
+ *
+ * window.menubarEmit(change) sends a change to the open panel, as the
+ * Desktop does when a setting changes.
  *
  * Shoot it at the real panel width (392 px); the Desktop sizes the window to
  * the panel's preferred height, up to 640 px.
  */
-import { getSkinEntry, isSkinId } from '@gian/shared';
+import { getSkinEntry, isSkinId, type MenubarTheme } from '@gian/shared';
+import { STARTER_CUSTOM_THEME, toCustomThemeSetting } from '../src/theme-engine/custom.js';
 import { createSeedBridge, isMenubarSeed } from './acceptance/menubar-seed.js';
 
 const params = new URLSearchParams(location.search);
@@ -28,8 +38,24 @@ const named = isSkinId(requestedSkin) ? getSkinEntry(requestedSkin) : null;
 const skin = named ? ((named.mode === 'dark') === (requestedTheme === 'dark') ? named.id : named.partner) : undefined;
 const theme = skin ? (getSkinEntry(skin).mode === 'dark' ? 'dark' : 'warm') : requestedTheme;
 const glass = params.get('glass') === 'on';
+const engine = params.get('engine');
+const gradient = params.get('gradient');
+const colors = params.get('colors')?.split(',').map(color => `#${color}`);
+const engineTheme: MenubarTheme | undefined = engine ? {
+  id: engine,
+  custom: engine === 'custom' ? {
+    ...toCustomThemeSetting(STARTER_CUSTOM_THEME),
+    ...(colors ? { colors } : {}),
+    window_gradient: gradient !== 'off',
+    darker_sidebar: params.get('deep') === 'on',
+  } : null,
+  windowGradient: gradient ? gradient === 'on' : null,
+  railScrim: params.get('scrim') as MenubarTheme['railScrim'],
+} : undefined;
 
-window.gianMenubar = createSeedBridge(seed, theme, { skin, glass });
+const bridge = createSeedBridge(seed, theme, { skin, glass, theme: engineTheme });
+window.gianMenubar = bridge;
+Object.assign(window, { menubarEmit: bridge.emit });
 document.body.dataset.theme = theme;
 if (glass) {
   // Stand-in for the macOS window material under a translucent panel: a flat

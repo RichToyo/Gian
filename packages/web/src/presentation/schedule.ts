@@ -228,6 +228,17 @@ export function runErrorWords(code: string, message: string | null, t: Translate
   return message ? `${label}: ${message}` : label;
 }
 
+/** What came of a run, in words: why it didn't work, then its summary. The Host
+ *  may send the error as a code, as a message (a short code of its own, or free
+ *  text), or both. A code nobody has words for says less than a summary. */
+export function runOutcomeWords(run: ScheduleRun, t: Translate): string | null {
+  const why = run.error_code ? runErrorWords(run.error_code, run.error_message, t)
+    : run.error_message ? runErrorWords(run.error_message, null, t) : null;
+  if (!why) return run.summary;
+  if (!run.summary || run.summary === why) return why;
+  return why === run.error_code ? run.summary : `${why} · ${run.summary}`;
+}
+
 export function scheduleStatusLabelKey(status: ScheduleStatus): string {
   return `schedule.status.${status}`;
 }

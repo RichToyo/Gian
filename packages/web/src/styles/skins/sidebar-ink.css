@@ -1,0 +1,119 @@
+/* ============================================================
+   Readable text on every sidebar (v0.8.4). Loaded after slack.css.
+
+   The sidebar remaps the text names (--text, --text-2, ...) to its own
+   colours (frame.css). --surface and the status colours stay the content
+   panes'. Where the sidebar's text is light in light mode, that put light
+   text on a white button and dark green on dark blue. theme.ts writes the
+   cases a theme has to body as data-sidebar-ink; theme-engine/sidebar-ink.ts
+   finds them by contrast and explains each word. A theme without them matches
+   nothing here.
+
+   The rule: what has a fill of the content panes takes their text; what has
+   none takes the text of the row it is in. The theme's own sidebar,
+   selection and text colours are never changed here.
+   ============================================================ */
+
+/* ---------- A selected chat ---------- */
+/* The sidebar's own selection, as the bot rows have it (frame.css), instead
+   of a white card under light text. The Slack themes do this already. */
+body[data-sidebar-ink~="rows"]:not([data-skin^="slack-"]) .ide-sidebar :is(.rail-item.session-row.active, .rail-item.session-row.active:hover) {
+  --text: var(--sb-active-fg);
+  --text-2: var(--sb-active-fg);
+  --text-3: var(--sb-active-fg);
+  background: var(--sb-active);
+  color: var(--sb-active-fg);
+}
+
+/* ---------- Deny, and the tick on a Later row ---------- */
+/* White in light mode on every theme, so the label is the panes' text. */
+body[data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-mini button:not(.go),
+body[data-sidebar-ink~="selected"] .ide-sidebar .session-row.active .ri-mini button:not(.go) { color: var(--content-text); }
+body[data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-later-done:not(:hover, :focus-visible),
+body[data-sidebar-ink~="selected"] .ide-sidebar .session-row.active .ri-later-done:not(:hover, :focus-visible) { color: var(--content-text-3); }
+/* The focus ring is on the row, not on the button, with the row between. */
+body[data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-mini button:focus-visible,
+body[data-sidebar-ink~="selected"] .ide-sidebar .session-row.active .ri-mini button:focus-visible { outline-color: var(--text); outline-offset: 2px; }
+
+/* ---------- Status words and chips ---------- */
+/* The built-in skins and the custom theme: the light mode's status colour on
+   the fill it has on a content pane, opaque, as "Needs you" has it
+   (bots-v08.css). theme-engine/gate.ts holds each pair at 4.5 or more. */
+body[data-sidebar-ink~="rows"]:not([data-skin^="slack-"]) .ide-sidebar .session-row .ri-state:is(.work, .need, .done, .fail) {
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(var(--state-soft) 0 0), var(--surface);
+}
+body[data-sidebar-ink~="rows"] .ide-sidebar .ri-state.work { --state-soft: var(--accent-soft); }
+body[data-sidebar-ink~="rows"] .ide-sidebar .ri-state.need { --state-soft: var(--warn-soft); }
+body[data-sidebar-ink~="rows"] .ide-sidebar .ri-state.done { --state-soft: var(--ok-soft); }
+body[data-sidebar-ink~="rows"] .ide-sidebar .ri-state.fail { --state-soft: var(--danger-soft); }
+/* On a fill the dot is the word's colour, as in every chip. */
+body[data-sidebar-ink~="rows"]:not([data-skin^="slack-"]) .ide-sidebar .session-row .ri-state:is(.work, .need, .done, .fail)::before { background: currentColor; }
+body[data-sidebar-ink~="rows"]:not([data-skin^="slack-"]) .ide-sidebar .b8-pill:is(.ui-tone-success, .ui-tone-danger, .ui-tone-info) {
+  background: linear-gradient(var(--ui-tone-bg) 0 0), var(--surface);
+}
+/* The Slack themes: the row's own text next to a dot that carries the status,
+   as their chips have it (slack.css). */
+body[data-skin^="slack-"][data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-state:is(.work, .need, .done, .fail),
+body[data-skin^="slack-"][data-sidebar-ink~="words"] .ide-sidebar .session-row.active .ri-state:is(.work, .need, .done, .fail) { color: var(--text); }
+/* A Later row's reminder has no fill on any theme. */
+body[data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-sub .ri-remind,
+body[data-sidebar-ink~="words"] .ide-sidebar .session-row.active .ri-sub .ri-remind { color: var(--text); }
+
+/* ---------- Status dots without a fill of their own ---------- */
+/* The status colour, moved towards the row's text until it shows. */
+body[data-skin^="slack-"][data-sidebar-ink~="rows"] .ide-sidebar .session-row:not(.active) .ri-state:is(.work, .need, .done, .fail)::before,
+body[data-skin^="slack-"][data-sidebar-ink~="words"] .ide-sidebar .session-row.active .ri-state:is(.work, .need, .done, .fail)::before { background: color-mix(in oklab, var(--state-dot), var(--text) 70%); }
+body[data-sidebar-ink] .ide-sidebar .ri-state.work { --state-dot: var(--accent); }
+body[data-sidebar-ink] .ide-sidebar .ri-state.need { --state-dot: var(--warn); }
+body[data-sidebar-ink] .ide-sidebar .ri-state.done { --state-dot: var(--ok); }
+body[data-sidebar-ink] .ide-sidebar .ri-state.fail { --state-dot: var(--danger); }
+body[data-sidebar-ink~="running"] .ide-sidebar .b8-row:not([aria-current="page"]) .b8-wdot.ui-tone-success,
+body[data-sidebar-ink~="failed"] .ide-sidebar .b8-row:not([aria-current="page"]) .b8-wdot.ui-tone-danger,
+body[data-sidebar-ink~="done"] .ide-sidebar .b8-row:not([aria-current="page"]) .b8-wdot.ui-tone-info { background: color-mix(in oklab, var(--ui-tone-fg), var(--text) 70%); }
+body[data-sidebar-ink~="on-running"] .ide-sidebar .b8-row[aria-current="page"] .b8-wdot.ui-tone-success,
+body[data-sidebar-ink~="on-failed"] .ide-sidebar .b8-row[aria-current="page"] .b8-wdot.ui-tone-danger,
+body[data-sidebar-ink~="on-done"] .ide-sidebar .b8-row[aria-current="page"] .b8-wdot.ui-tone-info { background: color-mix(in oklab, var(--ui-tone-fg), var(--text) 80%); }
+body[data-skin^="slack-"][data-sidebar-ink~="dots"] .ide-sidebar .b8-row:not([aria-current="page"]) :is(.ui-tone-danger, .ui-tone-info) .ui-chip-dot { background: color-mix(in oklab, var(--ui-tone-fg), var(--text) 70%); }
+/* A bot's presence sits in a ring of the sidebar's colour, selected or not. */
+body[data-sidebar-ink~="dots"]:not([data-skin^="slack-"]) .ide-sidebar .ims-presence:is([data-presence="working"], [data-presence="idle"]) { background: color-mix(in oklab, var(--ok), var(--sb-fg) 70%); }
+/* Unread: the sidebar's own badge, as in the rail. "Needs you": the amber of
+   its fill, not of its text. */
+body[data-sidebar-ink~="dots"]:not([data-skin^="slack-"]) .ide-sidebar :is(.b8-unread, .ims-row .ui-dot.ui-tone-accent),
+body[data-sidebar-ink~="dots"]:not([data-skin^="slack-"]) .ide-sidebar .session-row.unread .ri-title::after { background: var(--sb-badge-bg); }
+body[data-sidebar-ink~="dots"]:not([data-skin^="slack-"]) .ide-sidebar :is(.ims-row, .b8-row) .ui-dot.ui-tone-warning { background: var(--warn); }
+body[data-sidebar-ink~="dots"]:not([data-skin^="slack-"]) .ide-sidebar .ims-row[aria-current="page"] .ui-dot.ui-tone-accent,
+body[data-sidebar-ink~="icons"][data-skin="custom"] .ide-sidebar .ims-row[aria-current="page"] .ui-dot.ui-tone-accent { background: var(--sb-active-fg); }
+
+/* ---------- Counts, chips and icons on the selection ---------- */
+/* The selected filter's count, and what a selected row has next to its name,
+   take the selection's text instead of the sidebar's. "Needs you" on a
+   built-in skin has a fill of its own (bots-v08.css). */
+body[data-sidebar-ink~="muted"]:is([data-skin^="slack-"], [data-skin="custom"]) .ide-sidebar .b8-seg-item.is-selected .b8-seg-n,
+body[data-sidebar-ink~="muted"] .ide-sidebar .b8-seg-item.is-selected .b8-seg-n:not(.is-needs),
+body[data-sidebar-ink~="muted"] .ide-sidebar .ims-row[aria-current="page"] :is(.ims-host, .ims-count[data-tone="quiet"]),
+body[data-sidebar-ink~="icons"] .ide-sidebar .ims-row[aria-current="page"] :is(.ims-ic, .ims-draft),
+body[data-sidebar-ink~="icons"][data-skin="custom"] .ide-sidebar .b8-folder svg { color: var(--sb-active-fg); }
+/* Settings: the selected page's icon has the accent, the owner's line under
+   the name the sidebar's quiet text. */
+body[data-sidebar-ink~="accent"] .ide-sidebar .set-nav-item.on svg,
+body[data-sidebar-ink~="muted"] .ide-sidebar .set-nav-profile.on small { color: var(--sb-active-fg); }
+/* A selected bot's second line, age and quiet chip are its text, faded
+   (frame.css): full where the fade does not read, as on a selected chat. */
+body[data-sidebar-ink~="faded"] .ide-sidebar .b8-row[aria-current="page"] { --text-3: var(--sb-active-fg); }
+body[data-sidebar-ink~="faded"]:not([data-sidebar-ink~="dimmed"]) .ide-sidebar .b8-row[aria-current="page"] .b8-wdot { --text-3: color-mix(in srgb, var(--sb-active-fg) 66%, transparent); }
+body[data-sidebar-ink~="dimmed"] .ide-sidebar .b8-row[aria-current="page"] { --text-2: var(--sb-active-fg); }
+/* A fill is a tint of the sidebar's text, which takes contrast away here: an
+   outline instead. */
+body[data-sidebar-ink~="count"] .ide-sidebar .ims-row[aria-current="page"] .ims-count:not([data-tone]) {
+  background: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-active-fg) 40%, transparent);
+  color: var(--sb-active-fg);
+}
+body[data-sidebar-ink~="chip"] .ide-sidebar .b8-row[aria-current="page"] .ui-chip {
+  background: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-active-fg) 40%, transparent);
+}
+body[data-sidebar-ink~="chip"] .ide-sidebar .b8-row[aria-current="page"] .ui-chip-dot,
+body[data-sidebar-ink~="chip-dots"] .ide-sidebar .b8-row[aria-current="page"] .ui-chip-dot { background: color-mix(in oklab, var(--ui-tone-fg), var(--text) 70%); }

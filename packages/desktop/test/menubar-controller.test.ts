@@ -32,30 +32,36 @@ export const screen = Object.assign(new EventEmitter(), {
 });
 export const app = { isPackaged: true };
 export const dialog = {}, Menu = {};
-export const nativeTheme = new EventEmitter(), powerMonitor = new EventEmitter();
+export const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false }), powerMonitor = new EventEmitter();
 export const nativeImage = { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) };
-export const ipcMain = { handle() {}, removeHandler() {} };
-export const session = {
-  fromPartition: () => ({
-    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
-    webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {}, onHeadersReceived() {} },
-  }),
-};
+const handlers = new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>();
+export const ipcMain = { handle(name: string, handler: (event: unknown, value?: unknown) => Promise<unknown>) { handlers.set(name, handler); }, removeHandler() {} };
+const partition = Object.assign(new EventEmitter(), {
+  setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+  webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {}, onHeadersReceived() {} },
+});
+export const session = { fromPartition: () => partition };
 
 let tray: Tray;
 export class Tray extends EventEmitter {
   constructor() { super(); tray = this; }
   getBounds() { return primary; }
   setIgnoreDoubleClickEvents() {}
-  setToolTip() {}
+  tooltip = '';
+  setToolTip(value: string) { this.tooltip = value; }
+  setTitle() {}
   destroy() {}
 }
 
 let panel: BrowserWindow;
 export class BrowserWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), {
-    setWindowOpenHandler() {}, async insertCSS() { return 'style'; }, send() {},
+    setWindowOpenHandler() {}, async insertCSS() { return 'style'; },
+    mainFrame: { url: 'http://example.test/menubar.html' },
+    sent: [] as unknown[], send(_channel: string, change: unknown) { this.sent.push(change); },
   });
+  vibrancy: unknown[] = [];
+  setVibrancy(value: unknown) { this.vibrancy.push(value); }
   loaded = Promise.withResolvers<void>();
   bounds = primary;
   shown: Rectangle[] = [];
@@ -77,21 +83,39 @@ export class BrowserWindow extends EventEmitter {
   destroy() { this.emit('closed'); }
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext, request: (path: string) => Promise<unknown> = async () => null) {
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   t.after(() => Object.defineProperty(process, 'platform', { value: platform }));
   const controller = new MenubarController({
-    webUrl: 'http://localhost', hostUrl: 'http://localhost', preloadPath: '', iconPath: '',
+    webUrl: 'http://example.test', hostUrl: 'http://example.test', preloadPath: '', iconPath: '',
     preferencesPath: '', desktopToken: null, tokenHeader: '',
-    request: async () => null, navigate: async () => {}, quit() {},
+    request, navigate: async () => {}, quit() {},
   });
   t.after(() => controller.dispose());
-  return (bounds: Rectangle) => {
+  return Object.assign((bounds: Rectangle) => {
     tray.emit('mouse-down');
     tray.emit('click', {}, bounds);
-  };
+  }, { controller });
 }
+
+it('releases the download listener on the persistent menubar partition', t => {
+  const before = partition.listenerCount('will-download');
+  const { controller } = setup(t);
+  assert.equal(partition.listenerCount('will-download'), before + 1);
+  controller.dispose();
+  assert.equal(partition.listenerCount('will-download'), before);
+});
+
+it('a failed refresh from before pause cannot overwrite the resumed tray tooltip', async t => {
+  const snapshot = Promise.withResolvers<unknown>();
+  const { controller } = setup(t, () => snapshot.promise);
+  controller.pause();
+  controller.resume();
+  snapshot.reject(new Error('old host closed'));
+  await settle();
+  assert.equal(tray.tooltip, 'Gian');
+});
 
 it('opens a key macOS panel on the latest clicked display without an extra focus call', async t => {
   const click = setup(t);
@@ -141,4 +165,51 @@ it('cancels a pending open on a second click on the same display', async t => {
   panel.loaded.resolve();
   await panel.loaded.promise;
   assert.deepEqual(panel.shown, []);
+});
+
+const totals = { totalTokens: 0, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null };
+const usage = { ...totals, selection: { mode: 'calendar', period: 'day' }, from: 1, to: 2, timezone: 'UTC', asOf: 2, trackingStartedAt: 1,
+  generation: 1, revision: 1, coverage: 'no_data', byAgent: [], byModel: [], buckets: [{ from: 1, to: 2, tokens: null, coverage: 'no_data' }] };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+it('sends an open panel each change of the theme, the mode, the gradient and the scrim, without vibrancy', async t => {
+  const custom = { colors: ['#112233', '#445566', '#778899', '#AABBCC'], window_gradient: true, darker_sidebar: false };
+  let settings: Record<string, unknown> = { appearance_mode: 'system', skin_light: 'harbor', skin_dark: 'slack-lagoon', sidebar_translucency: 'on' };
+  const click = setup(t, async path => (path === '/api/settings' ? settings : { asOf: 2, today: usage, selectedRange: usage, pendingTotal: 0, pending: [] }));
+  await settle();
+  click(primary);
+  panel.loaded.resolve();
+  await settle();
+  const read = () => handlers.get('menubar:appearance')!({ sender: panel.webContents, senderFrame: panel.webContents.mainFrame });
+  const harbor = await read() as { skin: string; glass: boolean };
+  assert.deepEqual([harbor.skin, harbor.glass, 'theme' in harbor], ['harbor', true, false]);
+  const changes = panel.webContents.sent;
+  const update = async (patch: Record<string, unknown>) => {
+    settings = { ...settings, ...patch };
+    changes.length = 0;
+    nativeTheme.emit('updated');
+    await settle();
+    assert.equal(changes.length, 1, JSON.stringify(patch));
+    const { type, appearance } = changes[0] as { type: string; appearance: Record<string, unknown> };
+    assert.equal(type, 'appearance');
+    assert.deepEqual(await read(), appearance);
+    return appearance;
+  };
+  const opaque = { skin: 'default-light', glass: false, opacity: 100 };
+  const jade = { id: 'slack-jade', custom: null, windowGradient: null, railScrim: null };
+  assert.deepEqual(await update({ skin_light: 'slack-jade' }), { ...opaque, theme: jade });
+  assert.equal(panel.vibrancy.at(-1), null);
+  assert.deepEqual(await update({ window_gradient: false }), { ...opaque, theme: { ...jade, windowGradient: false } });
+  assert.deepEqual(await update({ skin_light: 'custom', custom_theme: custom, window_gradient: null }),
+    { ...opaque, theme: { id: 'custom', custom, windowGradient: null, railScrim: null } });
+  assert.deepEqual(await update({ rail_scrims: { custom: { light: 'none', dark: 'dark' } } }),
+    { ...opaque, theme: { id: 'custom', custom, windowGradient: null, railScrim: 'none' } });
+  nativeTheme.shouldUseDarkColors = true;
+  t.after(() => { nativeTheme.shouldUseDarkColors = false; });
+  assert.deepEqual(await update({}), { ...opaque, skin: 'default-dark', theme: { ...jade, id: 'slack-lagoon' } });
+  // Malformed: the catalog skin the app shows, translucent again where it is.
+  nativeTheme.shouldUseDarkColors = false;
+  const fallback = await update({ custom_theme: { ...custom, colors: ['red'] } });
+  assert.deepEqual([fallback.skin, fallback.glass, 'theme' in fallback], ['default-light', true, false]);
+  assert.notEqual(panel.vibrancy.at(-1), null);
 });

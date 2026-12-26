@@ -781,7 +781,7 @@ func (s *Service) Translate(ctx context.Context, req TranslateRequest) (Translat
 		s.mu.Lock()
 		canceled := res.canceled || s.reservations[reqKey] != res
 		s.mu.Unlock()
-		if canceled || errors.Is(ctx.Err(), context.Canceled) {
+		if canceled || ctx.Err() != nil {
 			return TranslationRecord{}, ErrRequestCanceled
 		}
 		if err != nil {

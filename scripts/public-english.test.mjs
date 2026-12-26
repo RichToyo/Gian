@@ -75,6 +75,15 @@ test('encoded Han includes surrogate pairs and uppercase numeric entities', () =
   assert.equal(text('prose.txt', String.fromCodePoint(0x4e2d)).violations[0].kind, 'han-text');
 });
 
+test('padded scalar escapes and numeric entities still encode the same character', () => {
+  const hex = (0x4e2d).toString(16).padStart(10, '0');
+  const decimal = String(0x4e2d).padStart(10, '0');
+  const forms = ['\\u{' + hex + '}', '&#x' + hex + ';', '&#' + decimal + ';'];
+  assert.deepEqual(forms.map(value => text('hidden.txt', value).violations[0]?.kind),
+    forms.map(() => 'han-escape'));
+  assert.equal(text('ascii.txt', '&#0000000065;').ok, true);
+});
+
 test('media review is an exact path and digest, never an extension or SVG waiver', () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const digest = createHash('sha256').update(png).digest('hex');
@@ -91,7 +100,7 @@ test('media review is an exact path and digest, never an extension or SVG waiver
 
 test('reviewed bytes match the manifest and private snapshots stay out', () => {
   const reviews = loadMediaReviews(readFileSync(mediaReviewPath(), 'utf8'));
-  assert.equal(reviews.size, 49);
+  assert.equal(reviews.size, 61);
   assert.ok(reviews.has('packages/desktop/resources/gian-menubarTemplate.png'));
   assert.ok(reviews.has('packages/desktop/resources/gian-menubarTemplate@2x.png'));
   for (const review of reviews.values()) {

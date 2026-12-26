@@ -20,7 +20,6 @@ export interface ManagedHostPaths {
 export interface ResolveManagedHostPathsOptions {
   hostEntry: string;
   hostBinary?: string;
-  bundledProxiesDir?: string;
   resourcesPath: string;
   dataDir: string;
   sourceFirstDev?: boolean;
@@ -45,15 +44,16 @@ export interface StartManagedHostOptions {
 export function resolveManagedHostPaths({
   hostEntry,
   hostBinary,
-  bundledProxiesDir,
   resourcesPath,
   dataDir,
   sourceFirstDev = false,
 }: ResolveManagedHostPathsOptions): ManagedHostPaths {
+  // Only this bundle can supply proxies, even when another desktop launched it.
+  const bundledProxiesDir = join(resourcesPath, 'proxies');
   return {
     hostEntry,
     ...(hostBinary ? { hostBinary } : {}),
-    ...(bundledProxiesDir ? { bundledProxiesDir } : {}),
+    ...(existsSync(bundledProxiesDir) ? { bundledProxiesDir } : {}),
     webDist: join(resourcesPath, 'web'),
     dshBridgePackageDir: join(resourcesPath, 'dsh-bridge'),
     dataDir,
@@ -123,8 +123,11 @@ export function buildManagedHostEnv({
   sourceFirstDev = false,
   env = process.env,
 }: Omit<StartManagedHostOptions, 'electronExecutable' | 'spawnProcess'>): NodeJS.ProcessEnv {
-  const { GIAN_DEV_PROXY_PACKAGES_DIR: _proxyDir, GIAN_DEV_RUNTIME_ASSETS_DIR: _assetsDir,
+  const { GIAN_BUNDLED_PROXIES_DIR: _bundled, GIAN_DEV_RUNTIME_BINS: _bins, GIAN_DEV_RUNTIME_ASSETS_DIR: _assetsDir,
     GIAN_PROVISION_DEV_RUNTIMES: provision, GIAN_DEV_RUNTIME_PROVISION_MODE: mode, ...parentEnv } = env;
+  for (const key of Object.keys(parentEnv)) {
+    if (key.startsWith('GIAN_DEV_PROXY_')) delete parentEnv[key];
+  }
   const bundledNode = paths.hostBinary ? join(dirname(paths.hostBinary), 'node') : undefined;
   const resolvedNodeBin = env.GIAN_NODE_BIN || (bundledNode && existsSync(bundledNode) ? bundledNode : undefined);
   return {
@@ -143,6 +146,8 @@ export function buildManagedHostEnv({
     ...(computerBrokerSocket ? { GIAN_DESKTOP_COMPUTER_BROKER_SOCKET: computerBrokerSocket } : {}),
     GIAN_PARENT_MANAGED: '1',
     GIAN_MANAGED_PLUGINS: sourceFirstDev ? '0' : '1',
+    // Bootstrap the signed catalog even if the Desktop broker is unavailable.
+    ...(paths.hostBinary && !sourceFirstDev ? { GIAN_CATALOG_AUTO_SYNC: '1' } : {}),
     ...(paths.bundledProxiesDir ? { GIAN_BUNDLED_PROXIES_DIR: paths.bundledProxiesDir } : {}),
     ...(sourceFirstDev ? { GIAN_DEV_PROXY_PACKAGES_DIR: paths.devProxyPackagesDir,
       GIAN_DEV_RUNTIME_ASSETS_DIR: paths.devRuntimeAssetsDir,

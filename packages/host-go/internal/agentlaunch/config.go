@@ -396,6 +396,13 @@ func ValidateLaunchConfig(pluginID string, customArgs []string, customEnv map[st
 							Index:   &valIdx,
 							Message: fmt.Sprintf("Argument %d contains a NUL byte.", valIdx+1),
 						})
+					} else if len(customArgs[valIdx]) > MaxCustomArgBytes {
+						addErr(ValidationIssue{
+							Code:    "INVALID_ARG",
+							Field:   "customArgs",
+							Index:   &valIdx,
+							Message: fmt.Sprintf("Argument %d exceeds maximum length (%d bytes).", valIdx+1, MaxCustomArgBytes),
+						})
 					} else if hasUnbalancedInlineQuote(customArgs[valIdx]) {
 						addErr(ValidationIssue{
 							Code:    "UNCLOSED_QUOTE",

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/auth"
@@ -141,6 +143,9 @@ func NewHandler(deps ServerDeps) *Server {
 	if deps.ValidateToken == nil && deps.Auth != nil {
 		deps.ValidateToken = deps.Auth.ValidateToken
 	}
+	if deps.Auth != nil && deps.WSHub != nil {
+		deps.Auth.SetSocketRevoker(deps.WSHub.RevokeToken)
+	}
 	expectedOrigin := deps.ExpectedOrigin
 	if expectedOrigin == "" {
 		expectedOrigin = deps.Config.DesktopOrigin()
@@ -177,6 +182,7 @@ func NewHandler(deps ServerDeps) *Server {
 
 	apiMux := http.NewServeMux()
 	registerCoreRoutes(apiMux, deps)
+	registerLocalFSRoutes(apiMux, deps.Config, expectedOrigin)
 	if deps.RegisterIMRoutes != nil {
 		deps.RegisterIMRoutes(apiMux)
 	} else {
@@ -235,6 +241,21 @@ func writeInternalError(w http.ResponseWriter, logger *slog.Logger, op string, e
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 }
 
+func readJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	// Read through EOF so a valid prefix cannot hide trailing data or an oversized body.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+		return false
+	}
+	if err != nil || json.Unmarshal(raw, dst) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
 func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 	hostFeatures := resolveHostFeatures(deps)
 
@@ -267,8 +288,7 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			Username string `json:"username"`
 			Password string `json:"password"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		if !readJSONBody(w, r, 16*1024, &body) {
 			return
 		}
 		token, username, err := deps.Auth.Login(r.Context(), body.Username, body.Password)
@@ -331,15 +351,7 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 		writeJSON(w, http.StatusOK, map[string]string{"token": tok})
 	})
 
-	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		if tok := extractSessionToken(r); tok != "" {
-			if deps.Auth != nil {
-				deps.Auth.Logout(tok)
-			}
-			if deps.WSHub != nil {
-				deps.WSHub.RevokeToken(tok)
-			}
-		}
+	clearSessionCookie := func(w http.ResponseWriter) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "gian_session",
 			Value:    "",
@@ -348,6 +360,16 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			HttpOnly: true,
 			SameSite: http.SameSiteStrictMode,
 		})
+	}
+	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if tok := extractSessionToken(r); tok != "" {
+			if deps.Auth != nil {
+				deps.Auth.Logout(tok)
+			} else if deps.WSHub != nil {
+				deps.WSHub.RevokeToken(tok)
+			}
+		}
+		clearSessionCookie(w)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -360,8 +382,7 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			CurrentPassword string `json:"current_password"`
 			NewPassword     string `json:"new_password"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		if !readJSONBody(w, r, 16*1024, &body) {
 			return
 		}
 		err := deps.Auth.ChangePassword(r.Context(), body.CurrentPassword, body.NewPassword)
@@ -378,6 +399,7 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			}
 			return
 		}
+		clearSessionCookie(w)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -400,18 +422,17 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "storage unavailable"})
 			return
 		}
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 256*1024+1))
-		if err != nil || len(bodyBytes) > 256*1024 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		var patch map[string]any
+		if !readJSONBody(w, r, 256*1024, &patch) {
 			return
 		}
-		var patch map[string]any
-		if err := json.Unmarshal(bodyBytes, &patch); err != nil || patch == nil {
+		if patch == nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			return
 		}
 		_, translationChanged := patch["translation"]
 		var updated storage.SystemConfig
+		var err error
 		if translationChanged && deps.Translate != nil {
 			type settingsPatchWithHook interface {
 				PatchWithHook(context.Context, map[string]any, func(*sql.Tx) error) (storage.SystemConfig, error)
@@ -441,6 +462,13 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			return
 		}
 
+		// Every open window shows a new theme at once.
+		if deps.WSHub != nil && slices.ContainsFunc(slices.Collect(maps.Keys(patch)), sqlite.IsAppearanceSettingKey) {
+			deps.WSHub.Broadcast(ws.OutboundMessage{
+				Type:    "settings:appearance",
+				Payload: map[string]any{"type": "settings:appearance", "appearance": updated.AppearanceKeys()},
+			})
+		}
 		if _, changed := patch["conversation_link_target"]; changed {
 			if deps.WSHub != nil {
 				deps.WSHub.Broadcast(ws.OutboundMessage{

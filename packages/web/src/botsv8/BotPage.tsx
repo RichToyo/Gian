@@ -118,8 +118,9 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
         <strong>{openWorker?.title ?? t('bots8.worker')}</strong>
         {openWorker && (
           <span className="bot8-status" data-testid="bot-worker-status">
-            <StatusDot tone={openWorker.status === 'active' ? 'success' : 'info'} />
-            {t(openWorker.status === 'active' ? 'bots8.status.running' : 'bots8.status.done')}
+            <StatusDot tone={openWorker.waitingForDecision ? 'warning' : openWorker.status === 'active' ? 'success' : 'info'} />
+            {t(openWorker.waitingForDecision ? 'chatStatus.worker.set-aside'
+              : openWorker.status === 'active' ? 'bots8.status.running' : 'bots8.status.done')}
           </span>
         )}
       </div>

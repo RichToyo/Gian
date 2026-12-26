@@ -14,7 +14,7 @@
   color: var(--text);
   /* Airy rail scale (2026-09-07 owner call): 14px/600 rows carrying 17px
      icons — the same icon size the collapsed left rail uses. */
-  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  font: 700 var(--fz-13)/1.2 var(--font-sans);
   text-align: left;
   cursor: pointer;
 }
@@ -38,7 +38,7 @@
   border: 0;
   border-radius: var(--r-2);
   background: transparent;
-  font: 500 var(--fz-11)/1.2 var(--font-sans);
+  font: 400 var(--fz-11)/1.2 var(--font-sans);
   color: var(--text-3);
   text-align: left;
   cursor: pointer;
@@ -70,7 +70,7 @@
 .session-hover-card .shc-name {
   flex: 1;
   min-width: 0;
-  font: 600 var(--fz-12)/1.35 var(--font-sans);
+  font: 700 var(--fz-12)/1.35 var(--font-sans);
   color: var(--text);
   text-align: left;
   overflow-wrap: anywhere;
@@ -87,7 +87,7 @@
 .session-hover-card .shc-rename {
   flex: 1;
   min-width: 0;
-  font: 600 var(--fz-12)/1.35 var(--font-sans);
+  font: 700 var(--fz-12)/1.35 var(--font-sans);
   color: var(--text);
   background: var(--surface-2);
   border: 0;

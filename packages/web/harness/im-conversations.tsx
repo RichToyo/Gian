@@ -10,6 +10,10 @@ document.body.dataset.theme = params.get('theme') ?? 'warm';
 // Chat text size as the app sets it (App.tsx): px / 14, default 17.5px.
 document.body.style.setProperty('--chat-zone-scale', String(Number(params.get('chatPx') ?? 17.5) / 14));
 
+// The Chat font family setting, as a CSS font stack (`&chatFont=Georgia,serif`).
+const chatFont = params.get('chatFont');
+if (chatFont) document.body.style.setProperty('--chat-font-family', chatFont);
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <GianIconProvider>

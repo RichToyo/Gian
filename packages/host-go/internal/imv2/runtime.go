@@ -1,6 +1,7 @@
 package imv2
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,8 @@ import (
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imwake"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/lanes"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 )
@@ -128,6 +131,9 @@ type Options struct {
 	WSHub          im.WSBroadcaster
 	Bus            im.EventPublisher
 	WakeFunc        WakeFunc
+	// Wakes makes wake-ups survive a restart. Those older than WakeMaxAge at the start are missed.
+	Wakes           *imwake.Store
+	WakeMaxAge      time.Duration
 	OnExplicitPost  func(botID, convID, rootID string)
 	OnOwnerReaction func(ctx context.Context, messageID, emoji string, added bool)
 	OnDelivered     func(contract.Message)
@@ -188,6 +194,8 @@ type Runtime struct {
 	sf          singleflightGroup
 	reconcileMu sync.Mutex
 
+	reactionWrites sync.Map // (conversation, message, actor, emoji) -> completion channel
+
 	mu sync.RWMutex
 	mode                Mode
 	companyID           string
@@ -208,6 +216,10 @@ type Runtime struct {
 	companyClient   *im.CompanyClient
 	localStore      *v2sqlite.Store
 	localClockStore *clockedLocalStore
+	// messageSearch is nil when the index could not be opened.
+	messageSearch *messageSearchIndex
+	// history is nil when the database can only be read through the SDK.
+	history       *messageHistory
 	localConvs      map[string]bool // presence means verified; false is a local store miss
 	routeEpoch    uint64
 	routePending  map[string]chan struct{}
@@ -253,6 +265,11 @@ type Runtime struct {
 	profileMem          *im.OwnerProfile
 	wokenKeys           map[string]struct{}
 	wokenOrder          []string
+	wakes               *lanes.Lanes // one lane per assistant
+	filedWakes          sync.Map     // those in a lane, by message and assistant
+	wakeStore           *imwake.Store
+	wakeMaxAge          time.Duration
+	createdAt           time.Time
 	afterSeq            int64
 
 	started    bool
@@ -344,6 +361,9 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		wsHub:            opts.WSHub,
 		evBus:            opts.Bus,
 		wakeFn:           opts.WakeFunc,
+		wakeStore:        opts.Wakes,
+		wakeMaxAge:       opts.WakeMaxAge,
+		createdAt:        time.Now(),
 		onExplicitPost:   opts.OnExplicitPost,
 		onOwnerReaction:  opts.OnOwnerReaction,
 		onDelivered:      opts.OnDelivered,
@@ -380,6 +400,7 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		botDMVisibility:  make(map[string]im.BotDMVisibility),
 		homeDoneMem:      make(map[string]bool),
 		wokenKeys:        make(map[string]struct{}),
+		wakes:            lanes.New(),
 	}
 
 	if err := rt.initLocalLocked(ctx); err != nil {
@@ -551,6 +572,20 @@ func (r *Runtime) openLocalStoreLocked(ctx context.Context) error {
 	r.localStore = localStore
 	r.localClockStore = clockStore
 	r.localClient = localClient
+	if index, sErr := openMessageSearchIndex(ctx, r.localDBPath, clockStore, r.logger); sErr == nil {
+		clockStore.wrote = index.noteWrite
+		r.messageSearch = index
+	} else if r.logger != nil {
+		// IM works without it; only searching all conversations at once does not.
+		r.logger.Warn("imv2 message search is unavailable", "error", sanitizeErr(sErr))
+	}
+	if history, hErr := openMessageHistory(r.localDBPath, clockStore, r.logger); hErr == nil {
+		clockStore.history.Store(history)
+		r.history = history
+	} else if r.logger != nil {
+		// IM works without it, by reading whole conversations.
+		r.logger.Warn("imv2 reads whole conversations", "error", sanitizeErr(hErr))
+	}
 	if lc, lErr := localClient.ListConversations(ctx, DefaultLocalCompanyID); lErr == nil {
 		r.recordLocalConversationsLocked(lc)
 	}
@@ -848,6 +883,9 @@ func (r *Runtime) repairSlackBackfillTimestampsLocked(ctx context.Context) (Slac
 	if rep.MessagesUpdated > 0 {
 		r.msgCache = make(map[string][]contract.Message)
 		r.msgFetchedAt = make(map[string]time.Time)
+		if r.history != nil {
+			r.history.forgetOrder()
+		}
 		if r.logger != nil {
 			r.logger.Info("imv2 repaired pre-#91 Slack backfill timestamps",
 				"messages_scanned", rep.MessagesScanned,
@@ -941,12 +979,27 @@ func withLocalMessageTime(ctx context.Context, ts time.Time) context.Context {
 // live writes.
 type clockedLocalStore struct {
 	*v2sqlite.Store
-	mu     sync.Mutex
-	active time.Time
+	mu      sync.Mutex
+	active  time.Time
+	waiting atomic.Int32 // writes that wait for mu
+	wrote   func()       // told after each committed transaction
+	history atomic.Pointer[messageHistory]
 }
 
-func (c *clockedLocalStore) Update(ctx context.Context, fn func(store.Tx) error) error {
+// serialize runs fn between two write transactions of this store.
+func (c *clockedLocalStore) serialize(fn func() error) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fn()
+}
+
+// contended reports whether a message write waits for serialize to end.
+func (c *clockedLocalStore) contended() bool { return c.waiting.Load() > 0 }
+
+func (c *clockedLocalStore) Update(ctx context.Context, fn func(store.Tx) error) error {
+	c.waiting.Add(1)
+	c.mu.Lock()
+	c.waiting.Add(-1)
 	defer c.mu.Unlock()
 	if ts, ok := ctx.Value(localMessageTimeCtxKey{}).(time.Time); ok && !ts.IsZero() {
 		c.active = ts
@@ -954,7 +1007,11 @@ func (c *clockedLocalStore) Update(ctx context.Context, fn func(store.Tx) error)
 		c.active = time.Time{}
 	}
 	defer func() { c.active = time.Time{} }()
-	return c.Store.Update(ctx, fn)
+	err := c.Store.Update(ctx, fn)
+	if err == nil && c.wrote != nil {
+		c.wrote()
+	}
+	return err
 }
 
 func (c *clockedLocalStore) Now() time.Time {
@@ -1446,9 +1503,24 @@ func (r *Runtime) startLoopLocked() {
 	r.loopCancel = cancel
 	if startLocal {
 		r.loopWG.Add(1)
+		reader := newLocalReader(loopCtx, r, r.localClient)
 		go func() {
 			defer r.loopWG.Done()
-			r.runLocalEvents(loopCtx)
+			reader.run(loopCtx)
+		}()
+	}
+	if index := r.messageSearch; index != nil {
+		r.loopWG.Add(1)
+		go func() {
+			defer r.loopWG.Done()
+			index.run(loopCtx)
+		}()
+	}
+	if history := r.history; history != nil {
+		r.loopWG.Add(1)
+		go func() {
+			defer r.loopWG.Done()
+			history.run(loopCtx)
 		}()
 	}
 	if startRemote {
@@ -1482,25 +1554,8 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return nil
 	}
 	r.closed = true
-	cancel := r.loopCancel
-	r.loopCancel = nil
 	r.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		r.loopWG.Wait()
-		close(done)
-	}()
-	var firstErr error
-	select {
-	case <-done:
-	case <-ctx.Done():
-		firstErr = ctx.Err()
-	}
+	firstErr := r.StopEvents(ctx)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1515,6 +1570,21 @@ func (r *Runtime) Close(ctx context.Context) error {
 			firstErr = err
 		}
 		r.state = nil
+	}
+	if r.messageSearch != nil {
+		if err := r.messageSearch.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.messageSearch = nil
+	}
+	if r.history != nil {
+		if r.localClockStore != nil {
+			r.localClockStore.history.Store(nil)
+		}
+		if err := r.history.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.history = nil
 	}
 	if r.localStore != nil {
 		if err := r.localStore.Close(); err != nil && firstErr == nil {
@@ -2940,6 +3010,16 @@ func receiptKey(msgID, botMemberID string) string {
 
 // UpdateReceipt stores a bot receipt transition and broadcasts im:changed(scope="receipt").
 func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail string) im.Receipt {
+	return r.updateReceipt(convID, rec, statusDetail, true)
+}
+
+// UpdateReceiptUnlessFinal is for news about a turn that may have ended by now: what comes late
+// must not make a finished message look unfinished.
+func (r *Runtime) UpdateReceiptUnlessFinal(convID string, rec im.Receipt, statusDetail string) im.Receipt {
+	return r.updateReceipt(convID, rec, statusDetail, false)
+}
+
+func (r *Runtime) updateReceipt(convID string, rec im.Receipt, statusDetail string, final bool) im.Receipt {
 	if strings.TrimSpace(convID) == "" || strings.TrimSpace(rec.MessageID) == "" || strings.TrimSpace(rec.BotMemberID) == "" {
 		return rec
 	}
@@ -2956,6 +3036,10 @@ func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail stri
 	}
 	key := receiptKey(rec.MessageID, rec.BotMemberID)
 	if existing, ok := byConv[key]; ok {
+		if !final && existing.Phase != nil && (*existing.Phase == im.PhaseDone || *existing.Phase == im.PhaseFailed) {
+			r.mu.Unlock()
+			return existing
+		}
 		if rec.Phase == nil {
 			rec.Phase = existing.Phase
 		}
@@ -2971,7 +3055,11 @@ func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail stri
 	}
 	byConv[key] = rec
 	rootID := ""
-	if msgs, ok := r.msgCache[convID]; ok {
+	history := r.history
+	if !r.readsPartsLocked(convID) {
+		history = nil
+	}
+	if msgs, ok := r.msgCache[convID]; ok && history == nil {
 		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].ID == rec.MessageID {
 				rootID = msgs[i].RootID
@@ -2980,6 +3068,9 @@ func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail stri
 		}
 	}
 	r.mu.Unlock()
+	if history != nil {
+		rootID = history.broadcastRoot(context.Background(), convID, rec.MessageID)
+	}
 
 	if r.evBus != nil && rec.Phase != nil {
 		localBotID := ""
@@ -3086,6 +3177,7 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 	imMsg = appendWakeAttachmentNotes(imMsg, attNotes)
 	req := im.BotWakeRequest{
 		SelfMemberID:   snap.owner.ID,
+		DeliveryID:     uuid.NewString(),
 		IntentID:       fmt.Sprintf("v2:retry:%s:%s:%s:%d", convID, msgID, bot.ID, time.Now().UnixNano()),
 		Attempt:        2,
 		Conversation:   toIMConversation(conv, members),
@@ -3106,7 +3198,15 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 		LocalBotID: bot.ID,
 		IsRemote:   snap.mode == ModeRemote,
 	}
-	res, wakeErr := r.wakeFn(ctx, req)
+	w := newWake(msg, bot, snap.mode == ModeRemote && !r.IsLocalConversation(convID))
+	if r.wakeStore != nil {
+		if err := r.wakeStore.Again(ctx, w); err != nil {
+			return nil, err
+		}
+	}
+	again := im.PhasePickedUp
+	r.UpdateReceipt(convID, im.Receipt{MessageID: msgID, BotMemberID: bot.MemberID, Phase: &again}, "")
+	res, _, wakeErr := r.callAssistant(context.WithoutCancel(ctx), w, req)
 	if wakeErr != nil {
 		failed := im.PhaseFailed
 		r.UpdateReceipt(convID, im.Receipt{
@@ -3122,7 +3222,7 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 		p := im.PhasePickedUp
 		phase = &p
 	}
-	r.UpdateReceipt(convID, im.Receipt{
+	r.UpdateReceiptUnlessFinal(convID, im.Receipt{
 		MessageID:     msgID,
 		BotMemberID:   bot.MemberID,
 		Phase:         phase,
@@ -3134,31 +3234,6 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 }
 
 // --- Background Sync Loops ---
-
-func (r *Runtime) runLocalEvents(ctx context.Context) {
-	client := r.LocalClient()
-	if client == nil {
-		return
-	}
-	ch, err := client.Subscribe(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			r.logger.Warn("imv2 local subscribe failed", "error", sanitizeErr(err))
-		}
-		return
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-ch:
-			if !ok {
-				return
-			}
-			r.handleEvent(ctx, ev, false)
-		}
-	}
-}
 
 func (r *Runtime) refreshCompanyIDFromMe(ctx context.Context) {
 	r.mu.RLock()
@@ -3331,6 +3406,7 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 		backoff = minReconnectBackoff
 		r.setConnState(im.ConnConnected)
 		r.emitChanged("sync", "")
+		r.wakeWaiting(ctx, true)
 		// Close any race window between the initial catch-up and WS subscription.
 		if err := r.catchUp(ctx); err != nil && ctx.Err() == nil && isRemoteAuthFailure(err) {
 			r.tripAuthFailure(err)
@@ -3409,13 +3485,13 @@ func (r *Runtime) advanceAndHandle(ctx context.Context, ev contract.Event) {
 	st := r.state
 	r.mu.Unlock()
 
-	if st != nil {
+	r.handleEvent(ctx, ev, true)
+	if st != nil && ctx.Err() == nil { // only now is it stored for its assistants
 		_ = st.AdvanceAfterSeq(ctx, ev.Seq)
 	}
-	r.handleEvent(ctx, ev, true)
 }
 
-func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote bool) {
+func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote bool) error {
 	switch ev.Type {
 	case contract.MessageCreated:
 		var msg contract.Message
@@ -3429,7 +3505,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 				Delivery:       im.DeliverySent,
 			})
 			r.emitChanged("message", msg.ConversationID)
-			r.wakeForMessage(ctx, msg, isRemote)
+			return r.offer(ctx, msg, isRemote, nil)
 		}
 	case contract.MessageUpdated, contract.MessageDeleted:
 		var msg contract.Message
@@ -3511,6 +3587,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 	case contract.AskUpdated:
 		r.emitChanged("ask", ev.ConversationID)
 	}
+	return nil
 }
 
 func (r *Runtime) clearPendingAndFailed(convID, clientMsgID string) {
@@ -3565,7 +3642,7 @@ func (r *Runtime) handlePending(msg contract.Message) {
 		Delivery:       im.DeliveryPending,
 	})
 	r.emitChanged("message", msg.ConversationID)
-	r.wakeForMessage(context.Background(), msg, false)
+	r.offer(context.Background(), msg, false, nil)
 }
 
 func (r *Runtime) handleDelivered(msg contract.Message) {
@@ -3643,6 +3720,13 @@ func (r *Runtime) claimWakeKey(convID, clientMsgID, msgID string) bool {
 	return true
 }
 
+// releaseWakeKey lets a message be offered again after a failed lookup.
+func (r *Runtime) releaseWakeKey(convID, clientMsgID, msgID string) {
+	r.mu.Lock()
+	delete(r.wokenKeys, convID+"\x00"+cmp.Or(clientMsgID, msgID))
+	r.mu.Unlock()
+}
+
 // SetSlackSoloResolver supplies authoritative membership for mirrored channels.
 func (r *Runtime) SetSlackSoloResolver(resolve func(context.Context, contract.Message) (string, bool)) {
 	r.mu.Lock()
@@ -3674,13 +3758,20 @@ func (r *Runtime) soloTarget(ctx context.Context, msg contract.Message, members 
 	return sole
 }
 
-func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRemote bool) {
+// wakeForMessage puts a message in the lanes of the assistants it is for. An error means that they
+// couldn't be found out for now. handled, if given, tells which of them have the message already.
+func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRemote bool, handled func(botID, messageID string) bool) (err error) {
 	if r.wakeFn == nil || msg.DeletedAt != nil || strings.HasPrefix(msg.ClientMsgID, "slk-history-") {
-		return
+		return nil
 	}
 	if !r.claimWakeKey(msg.ConversationID, msg.ClientMsgID, msg.ID) {
-		return
+		return nil
 	}
+	defer func() {
+		if err != nil {
+			r.releaseWakeKey(msg.ConversationID, msg.ClientMsgID, msg.ID)
+		}
+	}()
 
 	snap := r.snapshot()
 	conv, members, ok := r.cachedConvAndMembers(msg.ConversationID)
@@ -3688,20 +3779,24 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 	if strings.HasPrefix(msg.ClientMsgID, "slk-") && !isRemote {
 		ok = false
 	}
-	if !ok && !msg.Pending {
-		if fetchedConv, err := snap.client.GetConversation(ctx, msg.ConversationID); err == nil {
-			conv = fetchedConv
-			r.cacheConversation(conv)
-			if fetchedMembers, mErr := snap.client.ListMembers(ctx, msg.ConversationID); mErr == nil {
-				members = fetchedMembers
-				r.cacheMembers(msg.ConversationID, members)
-				freshMembers = true
-				ok = true
-			}
-		}
-	}
 	if !ok {
-		return
+		if msg.Pending {
+			return nil
+		}
+		conv, err = snap.client.GetConversation(ctx, msg.ConversationID)
+		if err == nil {
+			r.cacheConversation(conv)
+			members, err = snap.client.ListMembers(ctx, msg.ConversationID)
+		}
+		var gone *contract.Error
+		if errors.As(err, &gone) && gone.Code == contract.NotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.cacheMembers(msg.ConversationID, members)
+		freshMembers = true
 	}
 
 	mentionSet := make(map[string]struct{}, len(msg.Mentions))
@@ -3717,6 +3812,12 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 		if !freshMembers {
 			if current, err := snap.client.ListMembers(ctx, msg.ConversationID); err == nil {
 				members, freshMembers = current, true
+			} else if !isRemote && !msg.Pending {
+				var gone *contract.Error
+				if errors.As(err, &gone) && gone.Code == contract.NotFound {
+					return nil
+				}
+				return err
 			}
 		}
 		if freshMembers {
@@ -3764,67 +3865,87 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 		targets = append(targets, implicit)
 	}
 	if len(targets) == 0 {
-		return
+		return nil
 	}
 
-	imConv := toIMConversation(conv, members)
-	imMsg := toIMMessage(msg)
-	wakeItems, attNotes := r.materializeWakeAttachments(ctx, targets[0].MemberID, msg)
-	imMsg = appendWakeAttachmentNotes(imMsg, attNotes)
-	now := time.Now().UTC()
+	attachments := sync.OnceValues(func() ([]map[string]any, []string) {
+		return r.materializeWakeAttachments(ctx, targets[0].MemberID, msg)
+	})
 	for _, bot := range targets {
-		intentID := msg.ClientMsgID
-		if intentID == "" {
-			intentID = msg.ID
-		}
-		req := im.BotWakeRequest{
-			SelfMemberID:   snap.owner.ID,
-			IntentID:       fmt.Sprintf("v2:%s:%s:%s", msg.ConversationID, intentID, bot.ID),
-			Attempt:        1,
-			Conversation:   imConv,
-			Message:        imMsg,
-			Messages:       []im.Message{imMsg},
-			Items:          wakeItems,
-			CoalescedCount: 1,
-			DeliveredAt:    now,
-			BotMember: im.Member{
-				ID:          bot.MemberID,
-				Kind:        im.MemberKindBot,
-				Status:      im.MemberStatusActive,
-				Handle:      bot.Handle,
-				DisplayName: bot.DisplayName,
-				IsLocal:     true,
-				LocalBotID:  bot.ID,
-			},
-			LocalBotID: bot.ID,
-			IsRemote:   isRemote,
-		}
-		res, err := r.wakeFn(ctx, req)
-		if err != nil {
-			r.logger.Warn("imv2 bot wake failed", "bot_id", bot.ID, "conversation_id", msg.ConversationID, "error", sanitizeErr(err))
-			failed := im.PhaseFailed
-			r.UpdateReceipt(msg.ConversationID, im.Receipt{
-				MessageID:    msg.ID,
-				BotMemberID:  bot.MemberID,
-				Phase:        &failed,
-				StatusDetail: sanitizeErr(err),
-			}, "")
+		if handled != nil && handled(bot.ID, msg.ID) {
 			continue
 		}
-		phase := res.Phase
-		if phase == nil {
-			p := im.PhasePickedUp
-			phase = &p
+		if err := r.fileWake(ctx, newWake(msg, bot, isRemote), msg, bot, func(ctx context.Context, w imwake.Wake) {
+			items, notes := attachments()
+			r.wakeBot(ctx, w, snap.owner.ID, bot, conv, members, msg, items, notes, isRemote)
+		}); err != nil {
+			return err
 		}
-		r.UpdateReceipt(msg.ConversationID, im.Receipt{
-			MessageID:     msg.ID,
-			BotMemberID:   bot.MemberID,
-			Phase:         phase,
-			Dispatch:      res.Dispatch,
-			QueuePosition: res.QueuePosition,
-			StatusDetail:  res.StatusDetail,
-		}, "")
 	}
+	return nil
+}
+
+// wakeBot hands one message to one assistant. It may wait for the agent.
+func (r *Runtime) wakeBot(ctx context.Context, w imwake.Wake, ownerID string, bot LocalBot, conv contract.Conversation, members []contract.Member, msg contract.Message, items []map[string]any, notes []string, isRemote bool) {
+	imMsg := appendWakeAttachmentNotes(toIMMessage(msg), notes)
+	intentID := msg.ClientMsgID
+	if intentID == "" {
+		intentID = msg.ID
+	}
+	res, called, err := r.callAssistant(ctx, w, im.BotWakeRequest{
+		SelfMemberID:   ownerID,
+		DeliveryID:     uuid.NewString(),
+		IntentID:       fmt.Sprintf("v2:%s:%s:%s", msg.ConversationID, intentID, bot.ID),
+		Attempt:        1,
+		Conversation:   toIMConversation(conv, members),
+		Message:        imMsg,
+		Messages:       []im.Message{imMsg},
+		Items:          items,
+		CoalescedCount: 1,
+		DeliveredAt:    time.Now().UTC(),
+		BotMember: im.Member{
+			ID:          bot.MemberID,
+			Kind:        im.MemberKindBot,
+			Status:      im.MemberStatusActive,
+			Handle:      bot.Handle,
+			DisplayName: bot.DisplayName,
+			IsLocal:     true,
+			LocalBotID:  bot.ID,
+		},
+		LocalBotID: bot.ID,
+		IsRemote:   isRemote,
+	})
+	if err != nil {
+		r.wakeFailed(msg, bot, err)
+		return
+	}
+	if !called {
+		return
+	}
+	phase := res.Phase
+	if phase == nil {
+		p := im.PhasePickedUp
+		phase = &p
+	}
+	r.UpdateReceiptUnlessFinal(msg.ConversationID, im.Receipt{
+		MessageID:     msg.ID,
+		BotMemberID:   bot.MemberID,
+		Phase:         phase,
+		Dispatch:      res.Dispatch,
+		QueuePosition: res.QueuePosition,
+		StatusDetail:  res.StatusDetail,
+	}, "")
+}
+
+func (r *Runtime) wakeFailed(msg contract.Message, bot LocalBot, err error) {
+	r.logger.Warn("imv2 bot wake failed", "bot_id", bot.ID, "conversation_id", msg.ConversationID, "error", sanitizeErr(err))
+	failed := im.PhaseFailed
+	r.UpdateReceipt(msg.ConversationID, im.Receipt{
+		MessageID:    msg.ID,
+		BotMemberID:  bot.MemberID,
+		Phase:        &failed,
+		StatusDetail: sanitizeErr(err),
+	}, "")
 }
 
 func safeWakePathPart(raw string) string {
@@ -3954,7 +4075,8 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 		var downloadedData []byte
 
 		fi, statErr := os.Stat(localPath)
-		if statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+		if statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= maxV2AttachmentBytes &&
+			(att.Size <= 0 || fi.Size() == att.Size) {
 			size = fi.Size()
 			if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") {
 				if f, openErr := os.Open(localPath); openErr == nil {
@@ -3972,6 +4094,9 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 					r.logger.Warn("imv2 wake attachment download failed", "conversation_id", msg.ConversationID, "attachment_id", attID, "error", sanitizeErr(dlErr))
 				}
 				continue
+			}
+			if readErr == nil && ((ref.Size > 0 && int64(len(data)) != ref.Size) || (att.Size > 0 && int64(len(data)) != att.Size)) {
+				readErr = errors.New("attachment size mismatch")
 			}
 			if readErr != nil || len(data) == 0 || len(data) > maxV2AttachmentBytes {
 				if r.logger != nil {

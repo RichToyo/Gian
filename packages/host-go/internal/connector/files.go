@@ -186,6 +186,33 @@ exec /usr/bin/curl -q --noproxy "*" --silent --show-error --fail --max-time 30 -
 	return filepath.Join(absDir, "send"), nil
 }
 
+// commands returns what a script runs to send an event it writes to stdin: the
+// send script, and the same as one curl over the socket. Both read the token
+// from its file, so it is on no command line. Without the files there are none.
+func (s *Service) commands(b Binding) (send, curl string) {
+	if b.RevokedAt != "" || !isSafeSegment(b.CredentialVersion) {
+		return "", ""
+	}
+	root, dir, err := openConnectorRoot(s.dataDir, b.BotID, b.ID, false)
+	if err != nil {
+		return "", ""
+	}
+	defer func() { _ = root.Close() }()
+	there := func(name string) bool {
+		info, err := root.Lstat(name)
+		return err == nil && info.Mode().IsRegular()
+	}
+	if !there(b.CredentialVersion) {
+		return "", ""
+	}
+	if there("send") {
+		send = ShellSingleQuote(filepath.Join(dir, "send"))
+	}
+	curl = fmt.Sprintf(`curl -sS --fail --noproxy '*' --unix-socket %s -H @%s -H 'Content-Type: application/json' --data-binary @- http://localhost/integrations/pa/events`,
+		ShellSingleQuote(s.socketPath), ShellSingleQuote(filepath.Join(dir, b.CredentialVersion)))
+	return send, curl
+}
+
 // removeCredentialFileConfined removes a credential file strictly inside its jailed connector os.Root (P0-2).
 func removeCredentialFileConfined(dataDir, botID, connectorID, filename string) {
 	if !isSafeSegment(filename) {

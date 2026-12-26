@@ -22,6 +22,17 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+func expectedLogicalTables(t *testing.T) int {
+	t.Helper()
+	const count = 63 + 2 // Through 0011, plus pa_connector_recent and pa_connector_refusals.
+	if _, err := os.Stat("migrations/0012_pa_requests.sql"); err == nil {
+		return count + 2 // pa_requests and pa_front can arrive independently.
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return count
+}
+
 func openTestDB(t *testing.T) (*sqlite.DB, *bytes.Buffer) {
 	t.Helper()
 	var logBuf bytes.Buffer
@@ -212,8 +223,7 @@ func TestSearchWorkspaceClearCompositeFKAndGrokProxyNull(t *testing.T) {
 	db, _ := openTestDB(t)
 	ctx := context.Background()
 
-	// Verify exact table inventory (42 domain tables including inbox_meta + 1 search_fts +
-	// 2 metadata = 45 logical tables, excluding internal FTS5 shadow tables search_fts_*).
+	// Verify the exact inventory, excluding internal FTS5 shadow tables.
 	var logicalTables int
 	if err := db.Reader().QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sqlite_master
@@ -223,8 +233,8 @@ func TestSearchWorkspaceClearCompositeFKAndGrokProxyNull(t *testing.T) {
 	`).Scan(&logicalTables); err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if logicalTables != 60 {
-		t.Fatalf("expected exact 60 logical tables (42 M1 domain + 13 M2 usage/queue/sidechat/interaction + 2 eval telemetry + search_fts + 2 metadata), got %d", logicalTables)
+	if want := expectedLogicalTables(t); logicalTables != want {
+		t.Fatalf("expected exactly %d logical tables, got %d", want, logicalTables)
 	}
 
 	// Grok resolves proxy: "grok", Codex resolves proxy: "codex".
@@ -1048,7 +1058,7 @@ func TestParent307867c1Migration0003RepairStrippingWhitespaceAndReadConsistency(
 // TestHistoricalTerminalPendingUpgradeSequencesAndTwoOpenIdempotency verifies Round 6 P2-1:
 // direct e3da3041 -> HEAD, historical e3da3041 -> 307867c1 -> HEAD (0002 recorded), AND
 // historical e3da3041 -> 307867c1 -> cb5b794e -> HEAD (0003 recorded) all converge to
-// identical status='resolved', terminal=true, pending_count=0, 45 logical tables,
+// identical status='resolved', terminal=true, pending_count=0, table inventory,
 // and clean two-open idempotency.
 func TestHistoricalTerminalPendingUpgradeSequencesAndTwoOpenIdempotency(t *testing.T) {
 	ctx := context.Background()
@@ -1168,11 +1178,12 @@ func TestHistoricalTerminalPendingUpgradeSequencesAndTwoOpenIdempotency(t *testi
 
 			verifyConverged := func(stage string, store *sqlite.DB) {
 				var logicalTables int
+				want := expectedLogicalTables(t)
 				if err := store.Reader().QueryRowContext(ctx, `
 					SELECT COUNT(*) FROM sqlite_master
 					WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_fts_%'
-				`).Scan(&logicalTables); err != nil || logicalTables != 60 {
-					t.Fatalf("%s: expected 60 logical tables, got %d err=%v", stage, logicalTables, err)
+				`).Scan(&logicalTables); err != nil || logicalTables != want {
+					t.Fatalf("%s: expected %d logical tables, got %d err=%v", stage, want, logicalTables, err)
 				}
 				snap, err := store.ReadSnapshot(ctx, 50)
 				if err != nil {

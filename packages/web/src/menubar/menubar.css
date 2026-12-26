@@ -17,6 +17,12 @@
    - content sits on cards (--surface, content tokens), slightly translucent
      under glass so they belong to the same material;
    - no full-width dividers; headers carry no rule of their own.
+
+   Under a Slack theme or the custom theme (panel-theme.ts sets their tokens
+   inline) the panel is a small window of that theme. It has no rail, so the
+   rail's scrim is the glass over the whole frame, header included: one
+   surface with the rail's text colours and no seam between two zones. The
+   cards are the content panes, opaque and without an outline.
    ============================================================ */
 
 /* The transparent panel window: body stays unpainted (the BrowserWindow is
@@ -30,7 +36,6 @@ html, body, #root {
 
 body,
 body[data-skin],
-body[data-sidebar-kind="gradient"],
 body[data-skin][data-glass="on"] {
   background: transparent;
   overflow: hidden;
@@ -68,7 +73,6 @@ body[data-skin][data-glass="on"] {
 /* The frame: the skin's opaque frame colour and gradient layers… */
 body[data-skin] .mb-panel {
   background-color: var(--sb-bg-solid);
-  background-image: var(--sidebar-bg-image);
   /* Frame text and fills come from the frame tokens (frame.css does the
      same for the app's top bar and sidebar). */
   --text: var(--sb-fg);
@@ -87,6 +91,19 @@ body[data-skin][data-glass="on"] .mb-panel {
   background-color: color-mix(in srgb, var(--sb-bg-solid) calc(var(--frame-opacity) * 1%), transparent);
   background-image: none;
 }
+
+/* A Slack theme or the custom theme: the window (its gradient, or its solid
+   colour) under the rail's scrim, or under no fill at all. */
+body:is([data-skin^="slack-"], [data-skin="custom"]) .mb-panel {
+  --focus-ring: var(--sb-focus);
+  background-color: var(--wg-base, var(--sb-bg-solid));
+  background-image: linear-gradient(var(--wg-side, transparent), var(--wg-side, transparent)), var(--wg-image, none);
+  box-shadow: none;
+}
+
+/* Slack's own surface, without a scrim fitted to the text: a few themes have
+   row text under 4.5 there, so the small labels take the main text. */
+body[data-skin^="slack-"]:not([data-rail-scrim]) .mb-panel { --text-2: var(--sb-fg); --text-3: var(--sb-fg); }
 
 /* Content surfaces reset to the content tokens from their literal copies
    (skins.css --content-*), never through the remapped frame names. */
@@ -122,6 +139,12 @@ body[data-theme="dark"] .mb-card { box-shadow: 0 0 0 1px var(--hairline-2); }
 body[data-skin][data-glass="on"] .mb-card { --mb-card-bg: color-mix(in srgb, var(--surface) 74%, transparent); }
 body[data-skin][data-glass="on"][data-theme="dark"] .mb-card { --mb-card-bg: color-mix(in srgb, var(--surface) 62%, transparent); }
 
+/* A card of a Slack or custom theme is told from the frame by its fill alone,
+   like the app's panes: no outline and no shadow. The muted card is a content
+   surface too: the frame under it can be any colour. */
+body:is([data-skin^="slack-"], [data-skin="custom"]) .mb-card { --mb-inset-card: var(--content-surface-inset); --focus-ring: var(--content-focus-ring); box-shadow: none; }
+body:is([data-skin^="slack-"], [data-skin="custom"]) .mb-panel :is(.mb-menu, .mb-confirm-modal) { --focus-ring: var(--content-focus-ring); }
+
 /* ---------- Header ---------- */
 .mb-p-head {
   flex: none;
@@ -133,7 +156,7 @@ body[data-skin][data-glass="on"][data-theme="dark"] .mb-card { --mb-card-bg: col
 }
 .mb-p-brand { display: inline-flex; align-items: center; gap: 7px; }
 .mb-p-brand svg { width: 18px; height: 18px; display: block; }
-.mb-p-name { font: 650 14px/1 var(--font-sans); color: var(--text); }
+.mb-p-name { font: 700 14px/1 var(--font-sans); color: var(--text); }
 .mb-p-head-r { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 
 /* Generic icon button */
@@ -175,7 +198,7 @@ body[data-skin][data-glass="on"][data-theme="dark"] .mb-card { --mb-card-bg: col
   margin-bottom: 6px;
   padding-left: 2px;
 }
-.mb-sec-label { font: 600 12px/1 var(--font-sans); color: var(--text-2); }
+.mb-sec-label { font: 700 12px/1 var(--font-sans); color: var(--text-2); }
 .mb-spacer { flex: 1; }
 
 /* ---------- Segmented controls ----------
@@ -192,7 +215,7 @@ body[data-skin][data-glass="on"][data-theme="dark"] .mb-card { --mb-card-bg: col
   height: 22px;
   padding: 0 10px;
   border-radius: 6px;
-  font: 500 11.5px/22px var(--font-sans);
+  font: 400 11.5px/22px var(--font-sans);
   color: var(--text-2);
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -202,7 +225,7 @@ body[data-skin][data-glass="on"][data-theme="dark"] .mb-card { --mb-card-bg: col
 .mb-segm-item.active {
   background: var(--surface-raised, var(--surface));
   color: var(--text);
-  font-weight: 600;
+  font-weight: 700;
   box-shadow: 0 0 0 0.5px var(--hairline), 0 1px 2px oklch(0 0 0 / 0.10);
 }
 body[data-theme="dark"] .mb-segm-item.active { background: var(--surface-3); box-shadow: 0 1px 2px oklch(0 0 0 / 0.30); }
@@ -211,6 +234,12 @@ body[data-theme="dark"] .mb-segm-item.active { background: var(--surface-3); box
 .mb-segm.mini { border-radius: 7px; }
 .mb-segm.mini .mb-segm-item { height: 20px; padding: 0 8px; font-size: 11px; line-height: 20px; border-radius: 5px; }
 body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active); color: var(--sb-active-fg); box-shadow: none; }
+/* Under a Slack theme the switch has no track, like the app's top bar switch
+   there: any tint takes contrast from the text on a mid-tone window. In dark
+   mode a few accents are too light for the text on them; one shade deeper
+   gives every accent 4.5. */
+body[data-skin^="slack-"] .mb-segm.mini { background: none; }
+body[data-skin^="slack-"][data-theme="dark"] .mb-segm.mini .mb-segm-item.active { background: color-mix(in srgb, var(--sb-active) 84%, black); }
 
 /* ---------- Tokens card ---------- */
 .mb-tok-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -220,7 +249,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 500 11px/1.3 var(--font-sans);
+  font: 400 11px/1.3 var(--font-sans);
   color: var(--text-3);
 }
 
@@ -240,9 +269,9 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
 .mb-hero:hover { background: var(--row-hover); }
 .mb-hero:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px; }
 .mb-stat { flex: none; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; }
-.mb-stat-lbl { font: 500 11px/1.2 var(--font-sans); color: var(--text-3); white-space: nowrap; }
+.mb-stat-lbl { font: 400 11px/1.2 var(--font-sans); color: var(--text-3); white-space: nowrap; }
 .mb-tnum {
-  font: 650 26px/1 var(--font-sans);
+  font: 700 26px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--text);
   display: inline-flex;
@@ -250,21 +279,21 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   gap: 2px;
   animation: mb-num-in 180ms var(--ease);
 }
-.mb-tnum-unit { font: 600 15px/1 var(--font-sans); color: var(--text-2); }
+.mb-tnum-unit { font: 700 15px/1 var(--font-sans); color: var(--text-2); }
 @keyframes mb-num-in { from { opacity: 0.35; } to { opacity: 1; } }
 .mb-stat-val {
-  font: 600 15px/1.15 var(--font-sans);
+  font: 700 15px/1.15 var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   white-space: nowrap;
 }
-.mb-stat-val.dim { font-size: 12px; font-weight: 500; color: var(--text-3); }
-.mb-partial { font-size: 11px; font-weight: 500; color: var(--warn-text, var(--warn)); }
+.mb-stat-val.dim { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.mb-partial { font-size: 11px; font-weight: 400; color: var(--warn-text, var(--warn)); }
 
 /* An empty range: one compact line in the same card. */
 .mb-tok-empty { display: flex; flex-direction: column; gap: 3px; padding: 12px 2px 4px; }
-.mb-tok-empty-text { font: 600 12.5px/1.3 var(--font-sans); color: var(--text-2); }
-.mb-tok-empty-sub { font: 500 11px/1.3 var(--font-sans); color: var(--text-3); }
+.mb-tok-empty-text { font: 700 12.5px/1.3 var(--font-sans); color: var(--text-2); }
+.mb-tok-empty-sub { font: 400 11px/1.3 var(--font-sans); color: var(--text-3); }
 
 /* Today's total when another range is selected: one soft inset strip. */
 .mb-today {
@@ -275,12 +304,12 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   padding: 6px 10px;
   border-radius: var(--r-2);
   background: var(--mb-inset);
-  font: 500 11.5px/1.2 var(--font-sans);
+  font: 400 11.5px/1.2 var(--font-sans);
   font-variant-numeric: tabular-nums;
   min-width: 0;
 }
-.mb-today-lbl { color: var(--text-2); font-weight: 600; }
-.mb-today-val { color: var(--text); font-weight: 600; white-space: nowrap; }
+.mb-today-lbl { color: var(--text-2); font-weight: 700; }
+.mb-today-val { color: var(--text); font-weight: 700; white-space: nowrap; }
 .mb-today-sec { margin-left: auto; color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* Per-agent active tokens, below an inset hairline inside the card. */
@@ -293,7 +322,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   box-shadow: inset 0 1px 0 var(--hairline-2);
 }
 .mb-sub-head { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 2px; }
-.mb-sub-label { font: 600 11px/1 var(--font-sans); color: var(--text-3); }
+.mb-sub-label { font: 700 11px/1 var(--font-sans); color: var(--text-3); }
 .mb-sub-head .mb-ghost-link { margin-left: auto; }
 .mb-agent-row {
   display: flex;
@@ -307,11 +336,11 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
 .mb-agent-row:hover { background: var(--row-hover); }
 .mb-agent-ico { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .mb-agent-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.mb-agent-name { font: 600 12.5px/1.3 var(--font-sans); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mb-agent-cache { font: 500 11px/1.3 var(--font-sans); color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-agent-name { font: 700 12.5px/1.3 var(--font-sans); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-agent-cache { font: 400 11px/1.3 var(--font-sans); color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mb-agent-cache.is-unreported { font-style: italic; }
-.mb-agent-val { flex: none; font: 650 13px/1 var(--font-sans); color: var(--text); font-variant-numeric: tabular-nums; }
-.mb-agents-empty { padding: 6px 0 4px; color: var(--text-3); font: 500 12px/1.4 var(--font-sans); }
+.mb-agent-val { flex: none; font: 700 13px/1 var(--font-sans); color: var(--text); font-variant-numeric: tabular-nums; }
+.mb-agents-empty { padding: 6px 0 4px; color: var(--text-3); font: 400 12px/1.4 var(--font-sans); }
 
 .mb-tnum-skel {
   display: block;
@@ -339,7 +368,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font: 500 9.5px/1 var(--font-sans);
+  font: 400 9.5px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
@@ -354,7 +383,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   align-items: center;
   gap: 6px;
   margin-top: 8px;
-  font: 500 11.5px/1.4 var(--font-sans);
+  font: 400 11.5px/1.4 var(--font-sans);
   color: var(--text-2);
 }
 .mb-state-note svg { width: 13px; height: 13px; flex: none; color: var(--warn); }
@@ -368,7 +397,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font: 500 11px/1 var(--font-sans);
+  font: 400 11px/1 var(--font-sans);
   color: var(--text-3);
   padding: 3px 6px;
   border-radius: var(--r-1);
@@ -409,7 +438,7 @@ body[data-skin] .mb-segm.mini .mb-segm-item.active { background: var(--sb-active
   border-radius: inherit;
   background: var(--surface-2);
   color: var(--text-2);
-  font: 650 11px/1 var(--font-sans);
+  font: 700 11px/1 var(--font-sans);
 }
 .agent-logo-dark { display: none; }
 body[data-theme="dark"] .agent-logo-light { display: none; }
@@ -433,8 +462,8 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 .mb-q-head:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px; }
 .mb-q-caret { display: inline-flex; color: var(--text-3); flex: none; }
 .mb-q-caret svg { width: 12px; height: 12px; }
-.mb-q-title { font: 600 12px/1 var(--font-sans); color: var(--text-2); }
-.mb-q-updated { margin-left: auto; font: 500 11px/1 var(--font-sans); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.mb-q-title { font: 700 12px/1 var(--font-sans); color: var(--text-2); }
+.mb-q-updated { margin-left: auto; font: 400 11px/1 var(--font-sans); color: var(--text-3); font-variant-numeric: tabular-nums; }
 
 .mb-q-body { display: flex; flex-direction: column; gap: 8px; }
 
@@ -446,13 +475,13 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 .mb-q-ident { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mb-q-name {
   display: flex; align-items: center; gap: 5px; min-width: 0;
-  font: 600 12.5px/1.3 var(--font-sans); color: var(--text);
+  font: 700 12.5px/1.3 var(--font-sans); color: var(--text);
 }
 .mb-q-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mb-q-agents { font: 500 10.5px/1.3 var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-q-agents { font: 400 10.5px/1.3 var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mb-q-cli {
   flex: none;
-  font: 600 9px/1 var(--font-sans);
+  font: 700 9px/1 var(--font-sans);
   padding: 2px 4px;
   border-radius: var(--r-1);
   background: var(--mb-inset);
@@ -463,17 +492,17 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 .mb-q-meta { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 60%; min-width: 0; }
 .mb-q-badge {
   flex: none;
-  font: 600 10px/1 var(--font-sans);
+  font: 700 10px/1 var(--font-sans);
   padding: 3px 6px;
   border-radius: 999px;
   white-space: nowrap;
 }
 .mb-q-badge.stale { background: var(--warn-soft); color: var(--warn-text, var(--warn)); }
-.mb-q-badge.error { background: var(--danger-soft); color: var(--danger); }
-.mb-q-detail { min-width: 0; font: 500 11px/1.3 var(--font-sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; margin-left: 2px; }
+.mb-q-badge.error { background: var(--danger-soft); color: var(--danger-word, var(--danger)); }
+.mb-q-detail { min-width: 0; font: 400 11px/1.3 var(--font-sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; margin-left: 2px; }
 .mb-q-row:not(.is-fresh) .mb-q-detail { color: var(--text-2); }
-.mb-q-empty { padding: 4px 2px 6px; color: var(--text-3); font: 500 12px/1.4 var(--font-sans); }
-.mb-q-notice { display: flex; align-items: center; gap: 8px; padding: 2px 2px; color: var(--text-2); font: 500 12px/1.4 var(--font-sans); }
+.mb-q-empty { padding: 4px 2px 6px; color: var(--text-3); font: 400 12px/1.4 var(--font-sans); }
+.mb-q-notice { display: flex; align-items: center; gap: 8px; padding: 2px 2px; color: var(--text-2); font: 400 12px/1.4 var(--font-sans); }
 .mb-q-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mb-q-notice button:disabled { opacity: 0.5; cursor: default; }
 .mb-q-refresh.spinning svg { animation: mb-spin 0.7s linear infinite; }
@@ -494,13 +523,13 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font: 500 11.5px/1.3 var(--font-sans);
+  font: 400 11.5px/1.3 var(--font-sans);
   color: var(--text-2);
 }
 .mb-q-win-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mb-q-win-tag {
   flex: none;
-  font: 600 10px/1 var(--font-sans);
+  font: 700 10px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   padding: 2px 5px;
   border-radius: 999px;
@@ -510,7 +539,7 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 }
 .mb-q-win-reset {
   flex: none;
-  font: 500 11px/1.3 var(--font-sans);
+  font: 400 11px/1.3 var(--font-sans);
   color: var(--text-3);
   text-align: right;
   white-space: nowrap;
@@ -523,7 +552,7 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 .mb-q-win-pct {
   flex: none;
   width: 64px;
-  font: 600 11px/1 var(--font-sans);
+  font: 700 11px/1 var(--font-sans);
   color: var(--text);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -531,18 +560,18 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
 }
 .mb-q-win.tone-warn .mb-q-win-pct { color: var(--warn-text, var(--warn)); }
 .mb-q-win.tone-danger .mb-q-win-pct { color: var(--danger); }
-.mb-q-win-pct.dim { color: var(--text-3); font-weight: 500; }
+.mb-q-win-pct.dim { color: var(--text-3); font-weight: 400; }
 .mb-q-bal {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   column-gap: 8px;
   row-gap: 2px;
-  font: 500 11.5px/1.25 var(--font-sans);
+  font: 400 11.5px/1.25 var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 .mb-q-bal-lbl { color: var(--text-2); }
-.mb-q-bal-val { color: var(--text); font-weight: 650; margin-left: auto; }
+.mb-q-bal-val { color: var(--text); font-weight: 700; margin-left: auto; }
 .mb-q-bal-detail { flex-basis: 100%; text-align: right; color: var(--text-3); font-size: 10.5px; }
 
 /* Accounts with no quota data (sign-in required, not supported, not checked
@@ -564,12 +593,12 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   min-width: 0;
   max-width: 100%;
   min-height: 22px;
-  font: 500 11px/1.3 var(--font-sans);
+  font: 400 11px/1.3 var(--font-sans);
   color: var(--text-3);
 }
 .mb-q-unavail-ico { width: 14px; height: 14px; flex: none; opacity: 0.75; filter: saturate(0.4); }
 .mb-q-unavail-ico.agent-logo { border-radius: 4px; }
-.mb-q-unavail-name { color: var(--text-2); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-q-unavail-name { color: var(--text-2); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mb-q-unavail-reason { white-space: nowrap; }
 .mb-q-unavail-reason::before { content: "· "; }
 .mb-q-unavail-item .mb-q-refresh { margin-left: -2px; width: 20px; height: 20px; }
@@ -595,14 +624,14 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   height: 26px;
   padding: 0 11px;
   border-radius: var(--r-2);
-  font: 500 12px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
   color: var(--text);
   background: var(--surface-2);
   transition: background var(--dur-fast) var(--ease);
   white-space: nowrap;
 }
 .mb-btn:hover { background: var(--surface-3); }
-.mb-btn.danger { background: var(--danger-soft); color: var(--danger); }
+.mb-btn.danger { background: var(--danger-soft); color: var(--danger-word, var(--danger)); }
 .mb-btn.danger:hover { filter: brightness(0.96); }
 .mb-btn.ghosty { background: transparent; color: var(--text-2); }
 .mb-btn.ghosty:hover { background: var(--surface-2); color: var(--text); }
@@ -623,6 +652,8 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   gap: 1px;
   animation: mb-panel-in 120ms var(--ease);
 }
+/* In dark mode a menu is raised, as in the app (styles/skins/frame.css). */
+body[data-theme="dark"] .mb-menu { --surface: var(--surface-overlay); }
 .mb-menu-toggle {
   display: flex;
   align-items: center;
@@ -684,31 +715,31 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   height: 44px;
   padding: 0 calc(var(--mb-x) + 2px) 0 calc(var(--mb-x) - 4px);
 }
-.mb-d-title { font: 650 14px/1 var(--font-sans); color: var(--text); }
-.mb-d-period { margin-left: auto; font: 500 11px/1 var(--font-sans); color: var(--text-3); }
+.mb-d-title { font: 700 14px/1 var(--font-sans); color: var(--text); }
+.mb-d-period { margin-left: auto; font: 400 11px/1 var(--font-sans); color: var(--text-3); }
 .mb-d-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 0 var(--mb-x) var(--mb-x); display: flex; flex-direction: column; gap: 8px; }
 .mb-d-body::-webkit-scrollbar { width: 8px; }
 .mb-d-body::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
 .mb-d-counters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .mb-d-counter { display: flex; flex-direction: column; gap: 5px; padding: 9px var(--mb-card-x); }
-.mb-d-counter-lbl { font: 500 11px/1 var(--font-sans); color: var(--text-3); }
-.mb-d-counter-val { font: 650 15px/1 var(--font-sans); color: var(--text); font-variant-numeric: tabular-nums; }
-.mb-d-counter-val.dim { font-size: 11.5px; font-weight: 500; color: var(--text-3); }
+.mb-d-counter-lbl { font: 400 11px/1 var(--font-sans); color: var(--text-3); }
+.mb-d-counter-val { font: 700 15px/1 var(--font-sans); color: var(--text); font-variant-numeric: tabular-nums; }
+.mb-d-counter-val.dim { font-size: 11.5px; font-weight: 400; color: var(--text-3); }
 .mb-d-sec { padding-top: 8px; padding-bottom: 8px; }
 .mb-d-row { padding: 5px 0 3px; }
 .mb-d-line { display: flex; align-items: center; gap: 8px; }
 .mb-d-ico { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .mb-d-name {
   flex: 1; min-width: 0;
-  font: 500 12.5px/1.3 var(--font-sans);
+  font: 400 12.5px/1.3 var(--font-sans);
   color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.mb-d-pct { font: 500 11px/1 var(--font-sans); color: var(--text-3); flex: none; width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
-.mb-d-val { font: 600 12px/1 var(--font-sans); color: var(--text); flex: none; width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
+.mb-d-pct { font: 400 11px/1 var(--font-sans); color: var(--text-3); flex: none; width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.mb-d-val { font: 700 12px/1 var(--font-sans); color: var(--text); flex: none; width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 .mb-d-track { display: block; margin: 5px 0 3px 24px; height: 3px; border-radius: 2px; background: var(--mb-track); overflow: hidden; }
 .mb-d-track i { display: block; height: 100%; border-radius: 2px; background: var(--mb-fill); }
-.mb-d-empty { padding: 4px 0 4px; color: var(--text-3); font: 500 12px/1.4 var(--font-sans); }
+.mb-d-empty { padding: 4px 0 4px; color: var(--text-3); font: 400 12px/1.4 var(--font-sans); }
 
 /* ---------- Confirm clear ---------- */
 .mb-confirm-overlay {
@@ -731,7 +762,7 @@ body[data-theme="dark"] img.agent-logo-dark { display: block; }
   color: var(--text);
   animation: mb-panel-in 140ms var(--ease);
 }
-.mb-confirm-title { font: 600 14px/1.3 var(--font-sans); margin-bottom: 6px; }
+.mb-confirm-title { font: 700 14px/1.3 var(--font-sans); margin-bottom: 6px; }
 .mb-confirm-msg { font: 12.5px/1.55 var(--font-sans); color: var(--text-2); }
 .mb-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 

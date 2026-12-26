@@ -94,8 +94,8 @@ describe('Bots filter bar (G-06)', () => {
     expect(onFilter).toHaveBeenLastCalledWith('needs');
     await user.click(screen.getByTestId('bots8-filter-more'));
     const menu = await screen.findByRole('menu');
-    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent?.replace(/\d+$/, ''))).toEqual(['Running', 'Unread']);
-    await user.click(within(menu).getByRole('menuitem', { name: /Unread/ }));
+    expect(within(menu).getAllByRole('menuitemcheckbox').map(item => item.textContent?.replace(/\d+$/, ''))).toEqual(['Running', 'Unread']);
+    await user.click(within(menu).getByRole('menuitemcheckbox', { name: /Unread/ }));
     expect(onFilter).toHaveBeenLastCalledWith('unread');
   });
 

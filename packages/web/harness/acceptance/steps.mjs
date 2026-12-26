@@ -34,14 +34,18 @@ export const scrollTo = selector => async page => {
 };
 export const text = (value, exact = true) => async page => { await page.getByText(value, { exact }).first().click(); };
 
-/** Top-bar scope: `im` or `bots`. */
-export const scope = name => click(`topbar-scope-${name}`);
+/** The rail: `im`, `bots`, `files` or `settings`, with the sidebar open (a
+ *  second click on the same item would hide it). */
+export const scope = name => async page => {
+  const item = tid(`topbar-scope-${name}`);
+  await page.waitForSelector(item);
+  if ((await page.getAttribute(item, 'aria-expanded')) !== 'true') await page.click(item);
+};
 
-/** Opens Settings from the avatar, then a sidebar item (a registry key,
+/** Opens Settings from the rail, then a sidebar item (a registry key,
  *  `profile` for the profile row). */
 export const settings = key => async page => {
-  await click('topbar-avatar')(page);
-  await click('avatar-settings')(page);
+  await scope('settings')(page);
   await page.waitForSelector(tid('settings8-nav'));
   if (key) await page.click(tid(`settings8-nav-${key}`));
   if (key) await page.waitForSelector(`${tid('settings-page')}[data-section="${key}"]`);

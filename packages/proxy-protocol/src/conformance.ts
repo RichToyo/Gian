@@ -218,7 +218,7 @@ export function parseProxyRequest(value: unknown): ProxyRequest {
   }
   const parsed = proxyRequestSchema.safeParse(value);
   if (parsed.success) return parsed.data;
-  if (!(record.method in resultSchemas)) {
+  if (!Object.hasOwn(resultSchemas, record.method)) {
     throw jsonRpcRequestViolation('METHOD_NOT_FOUND', `Unknown method ${record.method}.`);
   }
   throw jsonRpcRequestViolation('INVALID_PARAMS', formatIssues(parsed.error));

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
@@ -123,7 +124,10 @@ func (defaultPlatformRunner) RunCommand(ctx context.Context, command string, arg
 	}
 	cmd := exec.CommandContext(ctx, trimmedCmd, args...)
 	cmd.Env = config.SanitizeChildEnv(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// An editor can inherit a successful launcher's output pipes and keep
+	// them open for its entire lifetime. Do not wait for the editor itself.
+	cmd.WaitDelay = 500 * time.Millisecond
+	if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return formatExecFailure("failed to launch editor", out, err)
 	}
 	return nil

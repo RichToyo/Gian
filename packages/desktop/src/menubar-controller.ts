@@ -6,7 +6,7 @@ import {
   isUsageClearRequest, isUsageSelection, lookupSkin, resolveSkinFrameState,
   type MenubarAppearance, type MenubarChange, type MenubarPreferences, type SkinId,
 } from '@gian/shared';
-import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
+import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, menubarTheme, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
 
 const CHANNELS = ['snapshot', 'snapshot-v2', 'pending', 'quota', 'quota-refresh', 'preferences', 'preferences-set', 'appearance', 'navigate', 'clear', 'hide'];
 
@@ -31,6 +31,7 @@ export class MenubarController {
   private readonly panelAnchor = new MenubarPanelAnchor();
   private opening: { display: number | null } | null = null;
   private readonly resumed = () => { void this.refreshLocal(); };
+  private readonly denyDownload = (event: Electron.Event) => event.preventDefault();
   private readonly displayChanged = () => { if (this.panel?.isVisible()) this.positionPanel(); };
 
   constructor(private readonly options: {
@@ -46,7 +47,7 @@ export class MenubarController {
     this.partition = session.fromPartition('gian-menubar');
     this.partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     this.partition.setPermissionCheckHandler(() => false);
-    this.partition.on('will-download', event => event.preventDefault());
+    this.partition.on('will-download', this.denyDownload);
     this.partition.webRequest.onBeforeRequest((details, callback) => {
       callback({ cancel: !isMenubarResource(details.url, this.entry) });
     });
@@ -176,6 +177,7 @@ export class MenubarController {
     screen.removeListener('display-metrics-changed', this.displayChanged);
     for (const name of CHANNELS) ipcMain.removeHandler(`menubar:${name}`);
     this.panel?.destroy();
+    this.partition.removeListener('will-download', this.denyDownload);
     this.tray.destroy();
   }
 
@@ -312,6 +314,9 @@ export class MenubarController {
         sidebar_translucency?: unknown;
         frame_opacity?: unknown;
         theme?: unknown;
+        custom_theme?: unknown;
+        window_gradient?: unknown;
+        rail_scrims?: unknown;
       };
       if (this.disposed || this.suspended || revision !== this.lifecycleRevision) return;
       const mode = isAppearanceMode(settings.appearance_mode)
@@ -332,15 +337,19 @@ export class MenubarController {
         ? settings.frame_opacity
         : undefined;
       const frame = resolveSkinFrameState(skin, storedTrans, storedOpacity);
-      const glass = process.platform === 'darwin' && frame.glass;
-      const next: MenubarAppearance = { skin, glass, opacity: glass ? frame.opacity : 100 };
+      // A Slack theme or the custom theme paints an opaque frame, as in the app.
+      const theme = menubarTheme(settings, resolvedDark ? 'dark' : 'light');
+      const glass = process.platform === 'darwin' && frame.glass && !theme;
+      const next: MenubarAppearance = { skin, glass, opacity: glass ? frame.opacity : 100, ...(theme ? { theme } : {}) };
       if (isMenubarAppearance(next) && JSON.stringify(next) !== JSON.stringify(this.appearance)) {
         this.appearance = next;
         if (process.platform === 'darwin') this.panel?.setVibrancy(glass ? frame.vibrancy : null);
         this.changed({ type: 'appearance', appearance: { ...next } });
       }
     } catch {
-      if (!this.disposed) this.tray.setToolTip('Gian: local Host unavailable');
+      if (!this.disposed && !this.suspended && revision === this.lifecycleRevision) {
+        this.tray.setToolTip('Gian: local Host unavailable');
+      }
     } finally { this.refreshing = false; }
   }
 }

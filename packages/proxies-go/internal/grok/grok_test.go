@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1468,6 +1469,10 @@ func TestGrokProxyEndToEnd(t *testing.T) {
 	if scRes.Sidechat.ResumeRef.ID == "" {
 		t.Fatalf("expected non-empty sidechat resumeRef: %+v", scRes)
 	}
+	proxy.mu.Lock()
+	original := proxy.sessions["sc-1"].client
+	proxy.mu.Unlock()
+	defer original.Stop()
 	if _, err := dispatchGrok(t, proxy, proxysdk.MethodSidechatResume, map[string]any{
 		"sidechatId":      "sc-1",
 		"parentSessionId": "sess-1",
@@ -1481,6 +1486,9 @@ func TestGrokProxyEndToEnd(t *testing.T) {
 		"resumeRef":  scRes.Sidechat.ResumeRef,
 	}, nil); err != nil {
 		t.Fatalf("sidechat.close: %v", err)
+	}
+	if original.Running() {
+		t.Error("sidechat resume leaked the original ACP process after close")
 	}
 	if _, err := dispatchGrok(t, proxy, proxysdk.MethodSidechatResume, map[string]any{
 		"sidechatId":      "sc-1",
@@ -4421,6 +4429,48 @@ func TestR14_P1_3_ACPInteractionCompactsLosslesslyAndFailsClosed(t *testing.T) {
 	})
 }
 
+func TestConcurrentAuxClientOwnership(t *testing.T) {
+	home := t.TempDir()
+	var first atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	p, err := NewProxy(ProxyOptions{
+		BinaryPath: makeFakeGrokWrapper(t, ""), DataDir: t.TempDir(),
+		Getenv: func(key string) string {
+			if key != "GIAN_AGENT_HOME" {
+				return ""
+			}
+			if first.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+			return home
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	done := make(chan struct{})
+	var a *acp.Client
+	var aErr error
+	go func() {
+		defer close(done)
+		a, aErr = p.ensureAuxClient(t.Context())
+	}()
+	<-entered
+	b, bErr := p.ensureAuxClient(t.Context())
+	close(release)
+	<-done
+	if aErr != nil || bErr != nil {
+		t.Fatalf("startup: %v, %v", aErr, bErr)
+	}
+	defer a.Stop()
+	defer b.Stop()
+	if a != b {
+		t.Fatal("concurrent auxiliary clients escaped single ownership")
+	}
+}
+
 func TestGrokCustomizationSingularPathDuplicateIDsAndFlatMCP(t *testing.T) {
 	t.Setenv("FAKE_GROK_REAL_SHAPES", "1")
 	workDir := t.TempDir()
@@ -4442,7 +4492,7 @@ func TestGrokCustomizationSingularPathDuplicateIDsAndFlatMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProxy: %v", err)
 	}
-	defer func() { _, _ = dispatchGrok(t, proxy, proxysdk.MethodShutdown, map[string]any{}, nil) }()
+	defer proxy.Close()
 
 	if _, err := dispatchGrok(t, proxy, proxysdk.MethodInitialize, map[string]any{
 		"protocol": map[string]any{"name": proxysdk.ProtocolName, "versions": []string{proxysdk.ProtocolV23}},

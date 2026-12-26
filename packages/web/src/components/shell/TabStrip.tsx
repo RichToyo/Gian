@@ -35,12 +35,28 @@ const DOT_CLASS: Record<string, string> = {
   failed: 'st-fail',
   dirty: 'dirty',
 };
+/** Gives a tab the colour of its status dot (ide-shell.css `--dot`). */
+export const dotClass = (face: TabFace): string => (face.dot ? ` dotted ${DOT_CLASS[face.dot]}` : '');
+
+/** What a tab says after its title: unread, how many, and its status in words. */
+export function TabMarks({ id, face }: { id: string; face: TabFace }) {
+  const t = useT();
+  return (
+    <>
+      {face.unreadLabel && <span className="cv-dot" data-tone="unread" role="img" aria-label={face.unreadLabel} />}
+      {typeof face.badge === 'number' && face.badge > 0 && (
+        <span className="tab-badge" data-testid={`tab-badge-${id}`} aria-label={face.badgeLabel}>
+          {face.badge > 99 ? '99+' : face.badge}
+        </span>
+      )}
+      {face.dot && <span className="visually-hidden">{t(`tabs.dot.${face.dot}`)}</span>}
+    </>
+  );
+}
 
 /**
- * One folder tab (style B), the same everywhere a strip of tabs appears:
- * the main panes, the right panel (Browser, Terminal) and the side chats.
- * A status dot takes its own small space; the × replaces it on hover and
- * takes no width otherwise.
+ * One folder tab (style B) of the right panel (Browser, Terminal). The window's
+ * own tabs are in WindowTabs.tsx, and only those show a status or a count.
  */
 export function TabItem({
   id,
@@ -86,7 +102,6 @@ export function TabItem({
   children?: ReactNode;
 }) {
   const t = useT();
-  const dotClass = face.dot ? ` dotted ${DOT_CLASS[face.dot]}` : '';
   return (
     <div
       role="tab"
@@ -94,7 +109,7 @@ export function TabItem({
       aria-selected={on}
       data-tab-id={id}
       data-testid={testId}
-      className={`tab${on ? ' on' : ''}${preview ? ' preview' : ''}${dotClass}${dragSource ? ' drag-src' : ''}${extraClass}`}
+      className={`tab${on ? ' on' : ''}${preview ? ' preview' : ''}${dragSource ? ' drag-src' : ''}${extraClass}`}
       style={shift ? { transform: `translateX(${shift}px)` } : undefined}
       title={face.tooltip ?? face.title}
       onPointerDown={event => {
@@ -117,16 +132,9 @@ export function TabItem({
       {renaming ? (
         <RenameInput initial={face.title} onDone={name => onRename?.(name)} onCancel={() => onRenameCancel?.()} />
       ) : (
-        <span className="tt" style={face.unreadLabel ? { fontWeight: 700 } : undefined} title={face.tooltip ?? face.title}>{face.title}</span>
+        <span className="tt" title={face.tooltip ?? face.title}>{face.title}</span>
       )}
       {children}
-      {face.unreadLabel && <span className="cv-dot" data-tone="unread" role="img" aria-label={face.unreadLabel} />}
-      {typeof face.badge === 'number' && face.badge > 0 && (
-        <span className="tab-badge" data-testid={`tab-badge-${id}`} aria-label={face.badgeLabel}>
-          {face.badge > 99 ? '99+' : face.badge}
-        </span>
-      )}
-      {face.dot && <span className="visually-hidden">{t(`tabs.dot.${face.dot}`)}</span>}
       {closable && onClose && (
         <button
           type="button"
@@ -173,31 +181,10 @@ function RenameInput({ initial, onDone, onCancel }: { initial: string; onDone: (
   );
 }
 
-/** Keep the right end flush when the tabs fill the strip. */
-export function useStripMeasure(
-  stripRef: RefObject<HTMLElement | null>,
-  tabsRef: RefObject<HTMLElement | null>,
-  key: unknown,
-): void {
-  useLayoutEffect(() => {
-    const strip = stripRef.current;
-    const tabs = tabsRef.current;
-    if (!strip || !tabs) return;
-    const measure = () => {
-      strip.classList.toggle('full', tabs.scrollWidth >= strip.clientWidth - 2 && tabs.children.length > 0);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(strip);
-    return () => observer.disconnect();
-  }, [stripRef, tabsRef, key]);
-}
-
 export function TabGhost({ ghost, width, preview, face }: {
   ghost: RefObject<HTMLDivElement | null>;
   width: number;
-  preview: boolean | undefined;
+  preview?: boolean;
   face: TabFace;
 }) {
   return createPortal(
@@ -223,9 +210,8 @@ export interface StripTab {
 }
 
 /**
- * A strip of folder tabs for a panel (the right panel's Browser and
- * Terminal, the side chats): the main panes' tabs and style, a right-click
- * menu per tab and on the strip, drag to reorder within the strip (the
+ * A strip of folder tabs for the right panel's Browser and Terminal: a
+ * right-click menu per tab and on the strip, drag to reorder within the strip (the
  * others slide aside), inline rename, and the panel's actions as quiet
  * icons at the right end.
  */
@@ -266,9 +252,7 @@ export function TabStrip({
   const stripRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const { drag, ghost, suppressClick, start } = useTabDrag();
-  useStripMeasure(stripRef, tabsRef, tabs.map(tab => `${tab.id}:${tab.face.title}`).join('\n'));
-  // A strip that scrolls its overflow (the Browser strip) keeps the active
-  // tab in view; strips that never overflow are left untouched.
+  // More tabs than fit scroll in the strip: the active one is kept in view.
   useLayoutEffect(() => {
     const container = tabsRef.current;
     if (!container || !activeId || container.scrollWidth <= container.clientWidth) return;

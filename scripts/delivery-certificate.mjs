@@ -10,7 +10,7 @@ export const DESKTOP_CHECKS = ['packaged-lifecycle', 'gatekeeper', 'notification
 export function sha256(data) { return createHash('sha256').update(data).digest('hex'); }
 export { isHistoricalProxyEvidence, isPublicPath } from './public-english.mjs';
 export function publicManifest(revision = 'HEAD', cwd = process.cwd(), includePrivate = false) {
-  const result = spawnSync('git', ['ls-tree', '-r', '-z', revision], { cwd, encoding: 'utf8' });
+  const result = spawnSync('git', ['ls-tree', '--full-tree', '-r', '-z', revision], { cwd, encoding: 'utf8' });
   if (result.status !== 0) throw new Error('Cannot read curated source tree');
   return result.stdout.split('\0').filter(Boolean).map(entry => {
     const tab = entry.indexOf('\t');
@@ -54,8 +54,25 @@ export function assertDesktopAcceptance(receipt, build, assets) {
     || Date.now() - Date.parse(receipt.completedAt) > 7 * 86400000) throw new Error('Invalid/stale Desktop acceptance');
   const required = build.version === '0.6.0' ? DESKTOP_CHECKS : [...DESKTOP_CHECKS, 'auto-update'];
   for (const id of required) if (receipt.checks?.[id] !== 'PASS') throw new Error(`Missing Desktop evidence: ${id}`);
-  if (JSON.stringify(build.assets) !== JSON.stringify(assets)
+  if (!assets.length || JSON.stringify(build.assets) !== JSON.stringify(assets)
     || JSON.stringify(receipt.assets) !== JSON.stringify(assets)) throw new Error('Accepted assets were replaced or rebuilt');
+}
+// The build directory also contains packaging intermediates. Only the
+// downloaded draft must consist entirely of accepted assets and receipts.
+function verifyDraft(directory, acceptancePath, buildPath) {
+  const assets = releaseAssets(directory);
+  assertDesktopAcceptance(json(acceptancePath), json(buildPath), assets);
+  const accepted = new Set(assets.map(asset => asset.name));
+  for (const name of readdirSync(directory)) {
+    if (accepted.has(name)) continue;
+    const path = join(directory, name);
+    if (name === 'desktop-acceptance.json' && resolve(path) === resolve(acceptancePath)) continue;
+    if (name === 'release-build-receipt.json') {
+      if (!readFileSync(path).equals(readFileSync(buildPath))) throw new Error('Draft build receipt differs from build evidence');
+      continue;
+    }
+    throw new Error(`Unexpected draft attachment: ${name}`);
+  }
 }
 function json(path) { return JSON.parse(readFileSync(path, 'utf8')); }
 export function main(args = process.argv.slice(2)) {
@@ -76,7 +93,7 @@ export function main(args = process.argv.slice(2)) {
     writeFileSync(values[1], JSON.stringify({ schema: 1, plan: DESKTOP_PLAN, status: 'NOT_RUN', sha: build.sha, version: build.version, buildRunId: build.runId, bundleId: 'com.gian.desktop', platform: 'darwin', arch: 'arm64', macos: '', completedAt: '', checks, assets: build.assets }, null, 2) + '\n', { flag: 'wx' });
   } else if (mode === 'verify-acceptance') {
     if (!/^[a-f0-9]{64}$/.test(values[3] ?? '') || sha256(readFileSync(values[0])) !== values[3]) throw new Error('Acceptance receipt differs from maintainer-approved hash');
-    assertDesktopAcceptance(json(values[0]), json(values[1]), releaseAssets(values[2]));
+    verifyDraft(values[2], values[0], values[1]);
   } else throw new Error(`Unknown certificate operation: ${basename(mode ?? '')}`);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

@@ -186,6 +186,17 @@ export function seedStatus(scenario: string, now: Date = new Date()): SlackBridg
       return { ...discovery, syncing: true };
     case 'sync-error':
       return { ...discovery, syncErrorCode: 'missing_scope' };
+    case 'undelivered': {
+      const lost = (hours: number, minutes: number) => { const when = new Date(now); when.setHours(hours, minutes, 0, 0); return when.toISOString(); };
+      return {
+        ...discovery,
+        undeliveredReplies: [
+          { gianConvId: 'ch-design-review', name: 'design-review', kind: 'channel', at: lost(9, 38), reason: 'channel_archived', count: 1 },
+          { gianConvId: 'dm-research', name: 'Research', kind: 'dm', at: lost(9, 21), reason: 'network', count: 3 },
+          { gianConvId: 'ch-old-plan', deleted: true, at: lost(8, 5), reason: 'channel_not_found', count: 1 },
+        ],
+      };
+    }
     case 'apps':
       return { ...discovery, hasUserToken: false };
     case 'setup':
@@ -315,7 +326,7 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
       if (scenario === 'load-error') return answer({ code: 'INTERNAL_ERROR', error: 'The bridge state could not be read.' }, 500);
       if (host.status.syncing && scenario !== 'syncing') {
         if (syncReadsLeft > 0) syncReadsLeft -= 1;
-        else host.status = { ...host.status, syncing: false, lastSyncAt: nowIso(), syncErrorCode: undefined };
+        else host.status = { ...host.status, syncing: false, lastSyncAt: nowIso(), syncErrorCode: undefined, undeliveredReplies: undefined };
       }
       return answer(host.status);
     }

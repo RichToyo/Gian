@@ -1,3 +1,4 @@
+import { notifyConnectorsChanged } from '../bots/connectors-changed.js';
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
 import { invalidateImDirectory } from '../conversations/im-directory.js';
 import { notifyImLiveRefresh } from '../conversations/im-live-refresh.js';
@@ -29,6 +30,7 @@ import { invalidateAllChangesDiffs } from './use-changes-diff.js';
 import { isQuietSession } from '../presentation/messages-inbox.js';
 import { toast } from '../feedback.js';
 import { EN } from '../i18n/en.js';
+import { newerConfig } from '../theme.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { beginTranslationEcho, dispatchAttachmentUpload, dispatchMessageSend, removeTranslationEcho } from '../operations/message.js';
 import { cancelTranslation, setAutoTranslation, translateText } from '../operations/translation.js';
@@ -478,6 +480,12 @@ export function useAppSocket(input: UseAppSocketInput): void {
           ...(typeof rawMessage.client_msg_id === 'string' ? { clientMsgId: rawMessage.client_msg_id } : {}),
           ...(typeof rawMessage.error === 'string' ? { error: rawMessage.error } : {}),
         });
+        return;
+      }
+      // A connector's history changed: an event came, or a page or a bot edited it.
+      if ((rawMessage as { type?: unknown }).type === 'connectors:changed') {
+        const { bot_id: botId } = rawMessage as { bot_id?: unknown };
+        notifyConnectorsChanged(typeof botId === 'string' ? botId : null);
         return;
       }
       switch (message.type) {
@@ -937,6 +945,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
           return;
         case 'settings:conversation_link_target':
           current.setSystemConfig(config => config && { ...config, conversation_link_target: message.target });
+          break;
+        case 'settings:appearance':
+          current.setSystemConfig(config => config && newerConfig(config, { ...config, ...message.appearance }));
           break;
         case 'translation:updated':
           // Host-canonical translation change (switch, automatic progress,

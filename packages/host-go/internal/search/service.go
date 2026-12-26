@@ -937,6 +937,10 @@ func (s *Service) FindInSession(ctx context.Context, sessionID, query string, li
 		return FindPage{}, err
 	}
 
+	// Budget breaks leave rows open. Coverage needs a reader of its own.
+	if err := rows.Close(); err != nil {
+		return FindPage{}, err
+	}
 	coverage, err := s.Coverage(ctx, stoppedByBudget)
 	if err != nil {
 		return FindPage{}, err

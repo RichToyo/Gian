@@ -146,6 +146,25 @@ func TestDispatchLegacyThinkingEffortMappingAndPrecedence(t *testing.T) {
 			wantConfig: map[string]any{"effort": "low"},
 		},
 		{
+			name:           "codex_effort_missing_from_choices",
+			thinkingEffort: "ultra",
+			advertisedOpts: []proxy.ConfigOption{{ID: "effort", Binding: "turn", Control: "select", Choices: choices}},
+			wantConfig:     map[string]any{"effort": "ultra"},
+		},
+		{
+			name:           "codex_effort_missing_from_catalog",
+			thinkingEffort: "Future-Tier.v2",
+			advertisedOpts: []proxy.ConfigOption{{ID: "model", Binding: "turn", Control: "select"}},
+			wantConfig:     map[string]any{"effort": "Future-Tier.v2"},
+		},
+		{
+			name:           "explicit_codex_effort_wins_over_unlisted_session_effort",
+			thinkingEffort: "max",
+			advertisedOpts: []proxy.ConfigOption{{ID: "effort", Binding: "turn", Control: "select", Choices: choices}},
+			turnConfig:     map[string]any{"effort": "none"},
+			wantConfig:     map[string]any{"effort": "none"},
+		},
+		{
 			name:           "explicit_thinking_wins_over_legacy_effort",
 			thinkingEffort: "low",
 			advertisedOpts: []proxy.ConfigOption{

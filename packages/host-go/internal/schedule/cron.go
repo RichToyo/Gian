@@ -203,19 +203,8 @@ func (c *CronExpr) matchDay(t time.Time) bool {
 	return domMatch || dowMatch
 }
 
-// nextLocalDate advances to the earliest valid local instant on calendar date (y, m, d)
-// in loc that is strictly after prev, avoiding infinite loops on midnight DST spring-forward
-// transitions such as America/Santiago 2026-09-06 where 00:00 normalizes to 2026-09-05 23:00 (P1-9).
-func nextLocalDate(y int, m time.Month, d int, loc *time.Location, prev time.Time) time.Time {
-	cal := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	ty, tm, td := cal.Year(), cal.Month(), cal.Day()
-	cand := time.Date(ty, tm, td, 0, 0, 0, 0, loc)
-	// If local midnight did not exist (DST gap normalized backward to previous day or <= prev),
-	// step forward in 15-minute increments until we land on the target local date strictly after prev.
-	for !cand.After(prev) || cand.Year() < ty || (cand.Year() == ty && cand.Month() < tm) || (cand.Year() == ty && cand.Month() == tm && cand.Day() < td) {
-		cand = cand.Add(15 * time.Minute)
-	}
-	return cand
+func (c *CronExpr) matches(t time.Time) bool {
+	return c.months[t.Month()] && c.matchDay(t) && c.hours[t.Hour()] && c.minutes[t.Minute()]
 }
 
 // Next returns the next instant strictly after `after` in `loc` matching the cron schedule.
@@ -224,33 +213,49 @@ func (c *CronExpr) Next(after time.Time, loc *time.Location) (time.Time, error) 
 		loc = time.UTC
 	}
 	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	if !t.After(after) {
-		t = after.In(loc).Add(time.Minute).Truncate(time.Minute)
-	}
 	limit := t.AddDate(cronSearchHorizonYears, 0, 0)
 
 	for !t.After(limit) {
-		prev := t
-		if !c.months[int(t.Month())] {
-			t = nextLocalDate(t.Year(), t.Month()+1, 1, loc, prev)
-			continue
-		}
-		if !c.matchDay(t) {
-			t = nextLocalDate(t.Year(), t.Month(), t.Day()+1, loc, prev)
-			continue
-		}
-		if !c.hours[t.Hour()] {
-			t = t.Add(time.Hour - time.Duration(t.Minute())*time.Minute)
-			if !t.After(prev) {
-				t = prev.Add(time.Minute)
+		start, end := t.ZoneBounds()
+		if !start.IsZero() {
+			_, oldOffset := start.Add(-time.Nanosecond).Zone()
+			_, offset := t.Zone()
+			shift := time.Duration(offset-oldOffset) * time.Second
+			switch {
+			case shift < 0 && t.Before(start.Add(-shift)):
+				// Only the first copy of a repeated wall minute fires.
+				t = start.Add(-shift)
+				continue
+			case shift > 0 && t.Before(start.Add(shift)):
+				// A missing wall minute shifts forward by the gap. Match both
+				// clocks at this instant, coalescing any collision into one run.
+				missing := t.UTC().Add(time.Duration(oldOffset) * time.Second)
+				if c.matches(t) || c.matches(missing) {
+					return t, nil
+				}
+				t = t.Add(time.Minute)
+				continue
 			}
-			continue
 		}
-		if !c.minutes[t.Minute()] {
-			t = t.Add(time.Minute)
-			continue
+
+		// Skip unmatched wall time only as far as the next offset change.
+		// Transitions need not be on the hour (e.g. Chatham at 02:45).
+		var step time.Duration
+		switch {
+		case !c.months[t.Month()] || !c.matchDay(t):
+			step = time.Duration(24-t.Hour())*time.Hour - time.Duration(t.Minute())*time.Minute
+		case !c.hours[t.Hour()]:
+			step = time.Hour - time.Duration(t.Minute())*time.Minute
+		case !c.minutes[t.Minute()]:
+			step = time.Minute
+		default:
+			return t, nil
 		}
-		return t, nil
+		if end.After(t) && end.Before(t.Add(step)) {
+			t = end
+		} else {
+			t = t.Add(step)
+		}
 	}
 	return time.Time{}, fmt.Errorf("%w: no matching fire time within %d years for %q", ErrInvalidArgument, cronSearchHorizonYears, c.raw)
 }
@@ -389,9 +394,10 @@ func NextFire(tr ScheduleTrigger, tz string, after time.Time) (time.Time, bool, 
 		if anchor.After(after) {
 			return anchor.UTC(), true, nil
 		}
-		elapsed := after.Sub(anchor)
-		steps := int64(elapsed/step) + 1
-		candidate := anchor.Add(time.Duration(steps) * step)
+		// Reduce in milliseconds before converting to a duration: the full
+		// distance to an old anchor can exceed time.Duration's range.
+		remainder := (after.UnixMilli() - anchor.UnixMilli()) % norm.EveryMs
+		candidate := time.UnixMilli(after.UnixMilli() - remainder).Add(time.Duration(anchor.Nanosecond()) % time.Millisecond)
 		if !candidate.After(after) {
 			candidate = candidate.Add(step)
 		}

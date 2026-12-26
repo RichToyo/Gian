@@ -90,6 +90,47 @@ func TestMarkdownToSlackMrkdwnAndReverse(t *testing.T) {
 	}
 }
 
+func TestSlackMrkdwnToMarkdown(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{
+			"line breaks and lists",
+			"*Status*\r\nNext steps:\n- _Build_\n- ~Wait~\n  • :point_right: *Ship*\n\n1. First\n2. Second",
+			"**Status**\nNext steps:\n- *Build*\n- ~~Wait~~\n  - 👉 **Ship**\n\n1. First\n2. Second",
+		},
+		{
+			"emoji and unknown workspace shortcodes",
+			":point_right::white_check_mark: :warning: :question: :+1: :-1: :thumbsup: :team_logo: :_custom_:",
+			"👉✅ ⚠️ ❓ 👍 👎 👍 :team_logo: :_custom_:",
+		},
+		{
+			"protected code",
+			"Use `*bold* _raw_ ~raw~ :+1:` and *this*\n```go\n*bold* :warning: <https://example.org|raw>\n```\n_Italic_",
+			"Use `*bold* _raw_ ~raw~ :+1:` and **this**\n```go\n*bold* :warning: <https://example.org|raw>\n```\n*Italic*",
+		},
+		{
+			"URLs and Slack links",
+			"https://example.org/_a_/*b*/~c~/:fire: <https://example.org/_a_?x=1&amp;y=2|Docs> *after*",
+			"https://example.org/_a_/*b*/~c~/:fire: [Docs](https://example.org/_a_?x=1&y=2) **after**",
+		},
+		{
+			"emphasis around URLs and code",
+			"*https://example.org/_path_/:fire:* _<https://example.org/~me|Docs>_ ~`a_b :fire:`~",
+			"**https://example.org/_path_/:fire:** *[Docs](https://example.org/~me)* ~~`a_b :fire:`~~",
+		},
+		{
+			"literal markers, identifiers and existing Markdown",
+			"* item_name_here\n* **already bold** and ~~deleted~~\n*open\nclose*\n*bold _and italic_*",
+			"* item_name_here\n* **already bold** and ~~deleted~~\n*open\nclose*\n**bold *and italic***",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SlackMrkdwnToMarkdown(tc.in); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMentionsBidirectionalRewrite(t *testing.T) {
 	members := []MemberProfile{
 		{ID: "bot_alpha", Kind: c.Bot, Handle: "alpha", DisplayName: "Alpha Bot"},

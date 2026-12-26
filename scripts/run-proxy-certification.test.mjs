@@ -180,7 +180,7 @@ test('artifact certificate binds the downloadable Runtime to the exact exercised
   );
 });
 
-test('Proxy publication accepts a fresh full-shipping artifact certificate for the exact revision', () => {
+test('Proxy publication accepts a fresh full-shipping artifact certificate for the exact revision', async t => {
   const revision = 'c'.repeat(40);
   const candidatePackages = proxyDefinitions
     .filter(definition => definition.shipping)
@@ -264,6 +264,23 @@ test('Proxy publication accepts a fresh full-shipping artifact certificate for t
     runAttempt: '1',
     repository: 'RichLogic/Gian',
   }), []);
+
+  // Coordinate preparation uses the first match, while a Map lookup uses the last one.
+  for (const key of ['shippingProxyIds', 'providers', 'candidatePackages', 'candidateTuple', 'runtimeArtifacts']) {
+    await t.test(`rejects duplicate providers in ${key}`, () => {
+      const duplicate = structuredClone(certificate);
+      const rows = duplicate[key];
+      if (typeof rows[0] === 'string') rows[1] = rows[0];
+      else rows.unshift({ provider: rows[0].provider });
+      assert.ok(validateProxyReleaseCertificate(duplicate, { revision }).length > 0);
+    });
+  }
+  await t.test('reports malformed evidence tables instead of crashing on a null row', () => {
+    const malformed = { ...certificate, candidatePackages: [null], candidateTuple: {} };
+    const issues = validateProxyReleaseCertificate(malformed, { revision }).join('\n');
+    assert.match(issues, /candidatePackages/);
+    assert.match(issues, /candidateTuple/);
+  });
 
   const forged = structuredClone(certificate);
   forged.providers.pop();

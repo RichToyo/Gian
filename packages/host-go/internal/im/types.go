@@ -1077,6 +1077,7 @@ type EventPublisher interface {
 // PromptEnvelope carrying immutable minute-level absolute timestamps and a pa.channel.read hint.
 type BotWakeRequest struct {
 	SelfMemberID   string `json:"-"`
+	DeliveryID     string // set by the caller when it keeps track of the delivery
 	IntentID       string
 	Attempt        int
 	Conversation   Conversation

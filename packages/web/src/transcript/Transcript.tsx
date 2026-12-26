@@ -103,6 +103,7 @@ export function Transcript({
   scrollerSelector,
   returnToLatestGeneration = 0,
   approvalsLockedReason = null,
+  approvalsForOwner = null,
   translation,
   userMessageStatus = null,
 }: {
@@ -179,6 +180,8 @@ export function Transcript({
   /** Read-only transcript (archived, Issue #168): approval/question cards
    *  render but cannot submit; the reason replaces the resolving note. */
   approvalsLockedReason?: string | null;
+  /** Requests that wait for the owner: never locked by `approvalsLockedReason`. */
+  approvalsForOwner?: ReadonlySet<string> | null;
   translation?: TranslationController;
 }) {
   const t = useT();
@@ -315,11 +318,11 @@ export function Transcript({
   // Read-only transcripts (archived): approval/question cards render their
   // state but cannot submit — the lock replaces the live onApprove path.
   const renderWithLock = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
-    if (item.kind === 'approval' && approvalsLockedReason) {
+    if (item.kind === 'approval' && approvalsLockedReason && !approvalsForOwner?.has(item.approvalId)) {
       return <ApprovalCard key={transcriptItemIdentity(item)} item={item} onApprove={ctx.onApprove} lockedReason={approvalsLockedReason} />;
     }
     return renderWithTranslation(item, ctx);
-  }, [approvalsLockedReason, renderWithTranslation]);
+  }, [approvalsForOwner, approvalsLockedReason, renderWithTranslation]);
   return (
     <ChatTranscript
       items={items}

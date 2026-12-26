@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react';
+import { InSlot, usePageSlots } from '../workbench/page-slots.js';
 import { cx } from './cx.js';
 
 export interface ListDetailProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -15,14 +16,18 @@ export interface ListDetailProps extends Omit<HTMLAttributes<HTMLDivElement>, 'c
 /**
  * List-detail page variant (Automations, Connectors, Agents): one title row,
  * a list column of ListRows and a detail well. No dividers; the columns are
- * separated by space and the detail surface.
+ * separated by space and the detail surface. Opened from the rail, the list is
+ * in the sidebar and the detail has the main pane.
  */
 export function ListDetail({ header, list, detail, listWidth = 320, listLabel, className, style, ...rest }: ListDetailProps) {
+  const slots = usePageSlots();
+  const nav = <nav className="ui-ld-list" aria-label={listLabel}>{list}</nav>;
+  if (slots) return <><InSlot to={slots.list}>{nav}</InSlot><div className="page-detail">{detail}</div></>;
   return (
     <div className={cx('ui-ld', className)} style={{ ...style, '--ui-ld-list-w': `${listWidth}px` } as CSSProperties} {...rest}>
       {header && <div className="ui-ld-header">{header}</div>}
       <div className="ui-ld-body">
-        <nav className="ui-ld-list" aria-label={listLabel}>{list}</nav>
+        {nav}
         <div className="ui-ld-detail">{detail}</div>
       </div>
     </div>

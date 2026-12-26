@@ -168,13 +168,14 @@ describe('Members', () => {
     const pop = screen.getByTestId('members-popover');
     expect(within(pop).getByTestId('member-inbox')).toHaveTextContent('Inbox');
     expect(within(pop).getByTestId('member-review')).toHaveTextContent('Review');
-    // A bot of this Gian not in the channel yet.
-    expect(within(pop).getByTestId('member-candidate-writer')).toHaveTextContent('Writer');
     await user.click(within(pop).getByTestId('member-remove-review'));
     await waitFor(() => expect(calls.some(call => call.method === 'PUT' && call.path === '/api/pa/channels/build/members/review')).toBe(true));
     expect(calls.find(call => call.path === '/api/pa/channels/build/members/review')!.body).toMatchObject({ channelId: 'build', epoch: 'epoch-1', action: 'remove' });
-    await waitFor(() => expect(within(pop).getByTestId('member-add-writer')).toBeEnabled());
-    await user.click(within(pop).getByTestId('member-add-writer'));
+    // A bot of this Gian not in the channel yet.
+    await waitFor(() => expect(within(pop).getByTestId('members-add')).toBeEnabled());
+    await user.click(within(pop).getByTestId('members-add'));
+    await user.click(within(pop).getByRole('checkbox', { name: 'Writer' }));
+    await user.click(within(pop).getByTestId('members-pick-submit'));
     await waitFor(() => expect(calls.find(call => call.path === '/api/pa/channels/build/members/writer')?.body).toMatchObject({ action: 'add' }));
     // Paired devices: revoked ones are not listed; a channel starts hidden.
     const visible = await within(pop).findByTestId('device-visible-d1');

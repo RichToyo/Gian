@@ -97,6 +97,26 @@ test('stops orphaned Hosts of this app with their trees, and nothing else', () =
   assert.deepEqual(kills, [[1222, 'SIGKILL'], [-2000, 'SIGKILL'], [2000, 'SIGKILL']]);
 });
 
+test('an orphan PID reused during the tree snapshot cannot target the replacement or its children', () => {
+  const host = '/app/runtime/host';
+  const { ops, kills } = fakeOps([
+    { pid: 1222, ppid: 1, pgid: 1222, started: 'new' },
+    { pid: 2000, ppid: 1222, pgid: 2000, started: 'later' },
+  ]);
+  let command = host;
+  ops.commands = () => [{ pid: 1222, ppid: 1, command }];
+  const list = ops.list;
+  ops.list = () => {
+    command = '/other/app';
+    return list();
+  };
+  const tree = new ManagedHostProcessTree(ops);
+  const reaped = tree.reapOrphanedHosts(host);
+  assert.deepEqual(kills, []);
+  assert.deepEqual(reaped, []);
+  assert.deepEqual(tree.reap(), []);
+});
+
 test('parses full command lines with spaces', () => {
   assert.deepEqual(parseCommandList('  12     1 /bin/zsh -l\n'), [{ pid: 12, ppid: 1, command: '/bin/zsh -l' }]);
 });

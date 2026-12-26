@@ -1,8 +1,6 @@
 // 0.8.2 acceptance (WS-6a): the skin sweep. Shoots every skin of the
 // catalog on five hero screens, each skin in its own mode, then composes
-// contact sheets (one row per skin, one column per screen): a full sheet
-// per mode, and per mode one sheet for the solid and one for the gradient
-// skins (easier to read).
+// contact sheets (one row per skin, one column per screen), one per mode.
 //
 //   node packages/web/harness/acceptance/skins-sweep.mjs [--out <dir>] [--only skin,skin] [--glass]
 //
@@ -40,7 +38,7 @@ try {
       const query = `${scene.query ?? ''}&${skin.mode === 'dark' ? 'darkskin' : 'lightskin'}=${skin.id}&mode=${skin.mode}${args.glass ? '&glass=mac' : ''}`;
       const file = `${skin.id}--${scene.id}.png`;
       const result = await shootBuildScene(browser, server, { ...scene, query }, skin.mode, join(out, file));
-      records.push({ skin: skin.id, mode: skin.mode, kind: skin.sidebar.kind, scene: scene.id, file, ok: result.ok, stepError: result.stepError, pageErrors: result.pageErrors });
+      records.push({ skin: skin.id, mode: skin.mode, scene: scene.id, file, ok: result.ok, stepError: result.stepError, pageErrors: result.pageErrors });
       console.log(`${result.ok ? 'ok  ' : 'FAIL'} ${skin.id} ${scene.id}${result.stepError ? ` STEP ${result.stepError}` : ''}${result.pageErrors.length ? ` PAGEERRORS ${JSON.stringify(result.pageErrors)}` : ''}`);
     }
   }
@@ -51,10 +49,7 @@ try {
     await composeContact(browser, { out: join(out, name), items, columns: scenes.length, width: 400 });
   };
   for (const mode of ['light', 'dark']) {
-    const inMode = skins.filter(skin => skin.mode === mode);
-    await sheet(`sweep-${mode}.png`, inMode);
-    await sheet(`sweep-${mode}-solid.png`, inMode.filter(skin => skin.sidebar.kind === 'solid'));
-    await sheet(`sweep-${mode}-gradient.png`, inMode.filter(skin => skin.sidebar.kind === 'gradient'));
+    await sheet(`sweep-${mode}.png`, skins.filter(skin => skin.mode === mode));
   }
 } finally {
   await browser.close();
@@ -68,9 +63,9 @@ await writeFile(join(out, 'SWEEP.md'), [
   '',
   `Commit \`${shortSha(head)}\`, 1440 x 900, ${skins.length} skins x ${scenes.length} screens, each skin in its own mode, ${args.glass ? 'macOS frame (glass)' : 'opaque frame (browser)'}.`,
   '',
-  `| Skin | Mode | Sidebar | ${scenes.map(scene => `\`${scene.id}\``).join(' | ')} |`,
-  `|---|---|---|${scenes.map(() => '---').join('|')}|`,
-  ...skins.map(skin => `| ${skin.name} | ${skin.mode} | ${skin.sidebar.kind} | ${scenes.map(scene => {
+  `| Skin | Mode | ${scenes.map(scene => `\`${scene.id}\``).join(' | ')} |`,
+  `|---|---|${scenes.map(() => '---').join('|')}|`,
+  ...skins.map(skin => `| ${skin.name} | ${skin.mode} | ${scenes.map(scene => {
     const record = records.find(entry => entry.skin === skin.id && entry.scene === scene.id);
     return record ? `[${record.ok ? 'png' : 'png (failed)'}](${record.file})` : '';
   }).join(' | ')} |`),

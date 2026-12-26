@@ -168,6 +168,7 @@ export function SessionFrame({
   renderGitHistory,
   renderGit,
   folderNav,
+  onOpenFile,
   children,
 }: {
   sessionId: string;
@@ -188,6 +189,8 @@ export function SessionFrame({
   /** Legacy fallback if caller passes a combined `renderGit`. */
   renderGit?: () => ReactNode;
   folderNav?: FolderNav | null;
+  /** A file picked in a folder other than the Session's own. */
+  onOpenFile?: (path: string, permanent: boolean) => void;
   children: ReactNode;
 }) {
   const t = useT();
@@ -247,7 +250,8 @@ export function SessionFrame({
             {side === 'file' && (
               <>
                 {nav && current && (
-                  <FolderBar sessionId={sessionId} nav={nav} current={current} home={home} overlay={overlay} setOverlay={setOverlay} />
+                  <FolderBar nav={nav} current={current} home={home} overlay={overlay} setOverlay={setOverlay}
+                             onGo={path => setSessionFolder(sessionId, path, nav.root)} testId="session-side-root" />
                 )}
                 {!nav && root && (
                   <div className="s8-crumb" data-testid="session-side-root" title={root}>
@@ -257,7 +261,7 @@ export function SessionFrame({
                 )}
                 <div className={`psd-inspector-body s8-side-body${overlay ? ' dimmed' : ''}`}>
                   {away
-                    ? <FolderListing path={folder!} trees={nav!.trees} onOpenFile={nav!.onOpenFile}
+                    ? <FolderListing path={folder!} trees={nav!.trees} onOpenFile={onOpenFile ?? (() => undefined)}
                                      onNavigate={path => setSessionFolder(sessionId, path, nav!.root)}
                                      onHome={() => setSessionFolder(sessionId, null)} />
                     : renderFiles()}

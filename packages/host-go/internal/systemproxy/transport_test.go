@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestZonedLoopbackBypassesSystemProxy(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		t.Setenv(key, "")
+	}
+	resolve := resolveProxy(func(origin string) *url.URL {
+		t.Fatalf("loopback sent to system proxy lookup: %s", origin)
+		return nil
+	})
+	req := httptest.NewRequest("GET", "http://[::1%25lo0]:8990/", nil)
+	if proxy, err := resolve(req); proxy != nil || err != nil {
+		t.Fatalf("expected direct connection: %v, %v", proxy, err)
+	}
+}
+
 func TestSystemProxy(t *testing.T) {
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		t.Setenv(key, "")

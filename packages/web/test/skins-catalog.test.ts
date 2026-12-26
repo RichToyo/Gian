@@ -1,21 +1,19 @@
 // v0.8.2 WS-6a: the skin token maps (styles/skins/skins.css) are
-// generated from skins.json, the skin catalog: the 0.8.2 design spec's 20
-// skins (frozen) plus the 12 gradient skins of 0.8.3, which
-// catalog/build-catalog.mjs generates from catalog/skins-0.8.3.mjs.
+// generated from skins.json, the skin catalog: Default Light and Dark and
+// the ten plain skins of the 0.8.2 design spec. The eight gradient skins of
+// 0.8.2 and the twelve of 0.8.3 went in 0.8.4, and their generator, their
+// contrast proof and their distance checks with them.
 // These checks keep the CSS, the JSON, the shared catalog the Host and the
 // web resolve skins with, and the English names in step.
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GRADIENT_TRANSLUCENCY_REASON, SKIN_CATALOG, SKIN_IDS } from '@gian/shared';
+import { PLAIN_THEMES, SKIN_CATALOG, SKIN_IDS } from '@gian/shared';
 import { EN } from '../src/i18n/en.js';
+import { presetSkinId, SLACK_PRESETS } from '../src/theme-engine/slack-themes.js';
 // @ts-expect-error: plain ESM build script without types (tests are not typechecked).
 import { CONTENT_COPIES, renderSkinsCss, srgbFromOklch } from '../src/styles/skins/build-skins.mjs';
-// @ts-expect-error: plain ESM build script without types (tests are not typechecked).
-import { FROZEN_082_IDS, buildCatalog, frameDistance, measure } from '../src/styles/skins/catalog/build-catalog.mjs';
-// @ts-expect-error: plain ESM module without types (tests are not typechecked).
-import { SKINS_083 } from '../src/styles/skins/catalog/skins-0.8.3.mjs';
 
 // Vitest runs from packages/web.
 const read = (file: string) => readFileSync(`src/styles/skins/${file}`, 'utf8');
@@ -24,7 +22,7 @@ const data = JSON.parse(read('skins.json')) as {
   skins: {
     id: string; name: string; mode: 'light' | 'dark'; character: string; partner: string;
     accentHue: number; accentChroma: number;
-    sidebar: { kind: string; material: string; vibrancy: string | null; translucency: Record<string, unknown> };
+    sidebar: { material: string; vibrancy: string | null; translucency: Record<string, unknown> };
     tokens: Record<string, string>;
   }[];
 };
@@ -51,10 +49,12 @@ describe('skin token maps', () => {
     expect(css).toBe(renderSkinsCss(data));
   });
 
-  it('has the 32 shared skin ids, in the same order as the JSON (append-only: the 0.8.2 skins first)', () => {
-    expect(data.skins).toHaveLength(32);
+  it('has the 12 shared skin ids, in the same order as the JSON, and no gradient skin', () => {
+    expect(data.skins).toHaveLength(12);
     expect(data.skins.map(skin => skin.id)).toEqual([...SKIN_IDS]);
-    expect(tokenVars.length).toBeGreaterThanOrEqual(64);
+    expect(new Set(SKIN_IDS).size).toBe(12);
+    expect(tokenVars).toHaveLength(63);
+    expect(read('skins.json') + css + read('backdrop-skins.css')).not.toMatch(/linear-gradient|sidebar\.image|--sidebar-bg-image/);
   });
 
   it.each([...SKIN_IDS])('%s resolves to every token, scoped to body and to a preview', id => {
@@ -95,28 +95,25 @@ describe('skin token maps', () => {
         if (Number(c) < 0.00005) expect(h).toBe('none');
       }
     }
-    expect(colours).toBeGreaterThan(20 * 40);
+    expect(colours).toBeGreaterThan(12 * 40);
   });
 
-  it('matches the shared catalog: mode, kind, material, vibrancy, partner, accent and translucency range', () => {
+  it('matches the shared catalog: mode, material, vibrancy, partner, accent and translucency range', () => {
     for (const entry of SKIN_CATALOG) {
       const skin = data.skins.find(candidate => candidate.id === entry.id)!;
       expect({
-        name: entry.name, mode: entry.mode, partner: entry.partner, kind: entry.kind, material: entry.material,
+        name: entry.name, mode: entry.mode, partner: entry.partner, material: entry.material,
         vibrancy: entry.vibrancy, accentHue: entry.accentHue, accentChroma: entry.accentChroma,
       }).toEqual({
-        name: skin.name, mode: skin.mode, partner: skin.partner, kind: skin.sidebar.kind, material: skin.sidebar.material,
+        name: skin.name, mode: skin.mode, partner: skin.partner, material: skin.sidebar.material,
         vibrancy: skin.sidebar.vibrancy, accentHue: skin.accentHue, accentChroma: skin.accentChroma,
       });
-      const { reason: _sharedReason, ...shared } = entry.translucency as Record<string, unknown>;
-      const { reason: _jsonReason, ...json } = skin.sidebar.translucency;
-      expect(shared).toEqual(json);
+      expect(entry.translucency).toEqual(skin.sidebar.translucency);
     }
   });
 
-  it('clamps the slider ranges as skins.json says (Harbor/Spruce 80–95, Terracotta 90–95, other solid skins 40–95)', () => {
+  it('clamps the slider ranges as skins.json says (Harbor/Spruce 80–95, Terracotta 90–95, the others 40–95)', () => {
     const ranges = Object.fromEntries(data.skins
-      .filter(skin => skin.sidebar.kind === 'solid')
       .map(skin => [skin.id, [skin.sidebar.translucency.minOpacity, skin.sidebar.translucency.maxOpacity]]));
     expect(ranges.harbor).toEqual([0.8, 0.95]);
     expect(ranges.spruce).toEqual([0.8, 0.95]);
@@ -124,64 +121,44 @@ describe('skin token maps', () => {
     for (const [id, range] of Object.entries(ranges)) {
       if (!['harbor', 'spruce', 'terracotta'].includes(id)) expect(range, id).toEqual([0.4, 0.95]);
     }
-    for (const skin of data.skins.filter(entry => entry.sidebar.kind === 'gradient')) {
-      expect(skin.sidebar.translucency).toMatchObject({ adjustable: false, locked: true, default: false });
+  });
+
+  it('pairs a light and a dark skin to one theme, each skin once', () => {
+    expect(PLAIN_THEMES).toHaveLength(6);
+    expect(PLAIN_THEMES.flatMap(pair => [pair.light, pair.dark]).sort()).toEqual([...SKIN_IDS].sort());
+    for (const { light, dark } of PLAIN_THEMES) {
+      const [day, night] = [light, dark].map(id => SKIN_CATALOG.find(skin => skin.id === id)!);
+      expect([day!.mode, day!.partner, night!.mode, night!.partner]).toEqual(['light', dark, 'dark', light]);
     }
   });
 
-  it('skins.json is the catalog generator output (run catalog/build-catalog.mjs after editing skins-0.8.3.mjs)', () => {
-    expect(`${JSON.stringify(buildCatalog(data), null, 2)}\n`).toBe(read('skins.json'));
-  });
-
-  it('keeps the 20 skins of 0.8.2 and the catalog schema byte for byte (saved settings and the 0.8.2 look stay as shipped)', () => {
+  it('keeps the light skins as they were shipped with 0.8.2 (without the gradient token)', () => {
     const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-    const old = data.skins.filter(skin => (FROZEN_082_IDS as string[]).includes(skin.id));
-    expect(old.map(skin => skin.id)).toEqual(FROZEN_082_IDS);
-    expect(sha(old)).toBe('dc3721b4e43aa537aa8d29ebddb689a3325d62b0dc8f3a9cafcdfa1b4d799c33');
-    const full = data as unknown as Record<string, unknown>;
-    expect(sha({
-      checks: full.checks, tokens: full.tokens, gradientSampling: full.gradientSampling,
-      translucency: full.translucency, vibrancyBackdrops: full.vibrancyBackdrops, defaults: full.defaults,
-    })).toBe('955af5d92ec0ed12655cf877d069a76520954d20b57dcfba7e94106c1dd16ccc');
+    expect(sha(data.skins.filter(skin => skin.mode === 'light'))).toBe('2764a2481290e1eddcb816e54318be983554e437b1657d43cba8d7c249082383');
   });
 
-  describe('the 12 gradient skins of 0.8.3', () => {
-    const added = data.skins.filter(skin => !(FROZEN_082_IDS as string[]).includes(skin.id));
-
-    it('are 7 light and 5 dark gradient skins, locked opaque with the 0.8.2 reason', () => {
-      expect(added.map(skin => skin.id)).toEqual((SKINS_083 as { id: string }[]).map(def => def.id));
-      expect(added.filter(skin => skin.mode === 'light')).toHaveLength(7);
-      expect(added.filter(skin => skin.mode === 'dark')).toHaveLength(5);
-      for (const skin of added) {
-        expect(skin.sidebar).toMatchObject({ kind: 'gradient', material: 'gradient', vibrancy: null });
-        expect(skin.sidebar.translucency).toEqual({ adjustable: false, locked: true, default: false, reason: GRADIENT_TRANSLUCENCY_REASON });
-        expect(skin.tokens['sidebar.image']).toMatch(/linear-gradient\(/);
+  it('the 28 Slack themes are a set of their own, outside the catalog and its stylesheets', () => {
+    expect(SLACK_PRESETS).toHaveLength(28);
+    const catalogIds = new Set<string>(data.skins.map(skin => skin.id));
+    for (const theme of SLACK_PRESETS) {
+      expect(catalogIds.has(theme.id) || catalogIds.has(presetSkinId(theme)), theme.id).toBe(false);
+    }
+    for (const file of ['skins.json', 'skins.css', 'backdrop-skins.css']) expect(read(file), file).not.toMatch(/slack/i);
+    // slack.css never reaches another skin: each selector asks for a slack- skin.
+    const rules = read('slack.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    const selectors = [...rules.matchAll(/([^{}]+)\{/g)].map(match => match[1]!.trim()).filter(selector => !selector.startsWith('@'));
+    expect(selectors.length).toBeGreaterThan(40);
+    for (const selector of selectors) {
+      // Commas inside :is(...) do not separate selectors.
+      let depth = 0;
+      const parts = [...selector.replace(/\s*\n\s*/g, ' ')].map(char => {
+        depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+        return char === ',' && depth === 0 ? '\n' : char;
+      }).join('').split(/\n+/).map(part => part.trim()).filter(Boolean);
+      for (const part of parts) {
+        expect(part, selector).toMatch(/^body\[data-skin\^="slack-"\]/);
       }
-    });
-
-    it.each(added.map(skin => skin.id))('%s passes all 50 WCAG checks on every frame sample (text 4.5:1, UI 3:1)', id => {
-      const skin = data.skins.find(entry => entry.id === id)!;
-      const results = measure(skin, data) as { id: string; min: number; ratio: number; pass: boolean; samples: number }[];
-      expect(results).toHaveLength(50);
-      expect(results[0]!.samples).toBe(539);
-      expect(results.filter(result => !result.pass).map(result => `${result.id} ${result.ratio.toFixed(2)}`)).toEqual([]);
-      for (const check of ['sb/fg', 'sb/muted', 'sb/hover', 'sb/active', 'sb/badge-text', 'accent/fg', 'accent/fg-hover', 'badge']) {
-        expect(results.find(result => result.id === check)!.ratio, check).toBeGreaterThanOrEqual(4.5);
-      }
-      for (const check of ['sb/focus', 'sb/badge', 'focus/base', 'accent/ui', 'control/base']) {
-        expect(results.find(result => result.id === check)!.ratio, check).toBeGreaterThanOrEqual(3);
-      }
-      expect((skin as unknown as { contrast: { failures: string[] } }).contrast.failures).toEqual([]);
-    });
-
-    it('each frame stays clearly apart from every other gradient skin of its mode (mean OKLab distance >= 5)', () => {
-      const gradients = data.skins.filter(skin => skin.sidebar.kind === 'gradient');
-      for (const skin of added) {
-        for (const other of gradients.filter(entry => entry.mode === skin.mode && entry.id !== skin.id)) {
-          expect(frameDistance(skin, other), `${skin.id} vs ${other.id}`).toBeGreaterThanOrEqual(5);
-        }
-      }
-    });
+    }
   });
 
   it('names and describes every skin in English exactly as skins.json does', () => {

@@ -280,6 +280,10 @@ func TestP116FailClosedNilDispatcherAndDeliveryReconciliation(t *testing.T) {
 	if rDone.Status != "succeeded" || rUnc.Status != "unknown" || rNone.Status != "failed" {
 		t.Fatalf("P1-16 reconciliation mismatch: done=%q unc=%q none=%q", rDone.Status, rUnc.Status, rNone.Status)
 	}
+	paused, err := eng.Get(ctx, sched.ID)
+	if err != nil || paused.Status != "paused" || paused.StatusReason == nil || *paused.StatusReason != "unknown_run" || paused.CreatedBy != "owner" {
+		t.Fatalf("unexpected recovery pause: %+v err=%v", paused, err)
+	}
 }
 
 func TestP05ConfirmationExpectedInboxAndAtomicApproval(t *testing.T) {

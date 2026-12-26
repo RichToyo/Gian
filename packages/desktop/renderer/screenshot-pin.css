@@ -1,0 +1,28 @@
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #1e2025;
+  user-select: none;
+}
+
+#pin {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+#pin:active {
+  cursor: grabbing;
+}
+
+/* Only the active window has focus: this is the pin that Esc closes. */
+#pin:focus {
+  outline: 1px solid #27d885;
+  outline-offset: -1px;
+}

@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 )
@@ -129,60 +131,75 @@ func openMemoryRoot(dataDir, botID string, createDirs bool) (*os.Root, string, e
 	return cur, filepath.Join(dataDir, "bots", botID, "memory"), nil
 }
 
+// Bound lock storage independently of bot churn. Key on the bot, not a file
+// name: different spellings can name the same file on case-insensitive disks.
+var memoryLockSeed = maphash.MakeSeed()
+var memoryLocks [64]memoryLock
+
+type memoryLock struct {
+	write       sync.Mutex
+	journalSync sync.Mutex
+}
+
+func locksForBot(botID string) *memoryLock {
+	return &memoryLocks[maphash.String(memoryLockSeed, botID)%uint64(len(memoryLocks))]
+}
+
 // EnsureMemoryDir creates the bot's memory directory tree safely via descriptor-rooted
 // os.Root operations and seeds MEMORY.md if absent without following symlinks (P0-2).
 func EnsureMemoryDir(dataDir, botID string) (string, error) {
+	mu := &locksForBot(botID).write
+	mu.Lock()
+	defer mu.Unlock()
+
 	memRoot, absDir, err := openMemoryRoot(dataDir, botID, true)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = memRoot.Close() }()
 
+	if err := ensureMemoryLayout(memRoot); err != nil {
+		return "", err
+	}
+	return absDir, nil
+}
+
+func ensureMemoryLayout(memRoot *os.Root) error {
 	for _, sub := range []string{"journal", "notes"} {
 		info, lErr := memRoot.Lstat(sub)
 		if lErr != nil {
 			if os.IsNotExist(lErr) {
 				if err := memRoot.Mkdir(sub, 0o700); err != nil && !os.IsExist(err) {
-					return "", err
+					return err
 				}
 				info, lErr = memRoot.Lstat(sub)
 				if lErr != nil {
-					return "", lErr
+					return lErr
 				}
 			} else {
-				return "", lErr
+				return lErr
 			}
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", fmt.Errorf("%w: invalid memory subdirectory %q", ErrPathOutsideJail, sub)
+			return fmt.Errorf("%w: invalid memory subdirectory %q", ErrPathOutsideJail, sub)
 		}
 	}
 
 	info, err := memRoot.Lstat("MEMORY.md")
 	if os.IsNotExist(err) {
-		f, fErr := memRoot.OpenFile("MEMORY.md", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-		if fErr != nil && !os.IsExist(fErr) {
-			return "", fErr
+		err = publishMemoryFile(memRoot, "MEMORY.md", "# Memory\n\n", true)
+		if !os.IsExist(err) {
+			return err
 		}
-		if f != nil {
-			_, wErr := f.WriteString("# Memory\n\n")
-			cErr := f.Close()
-			if wErr != nil {
-				return "", wErr
-			}
-			if cErr != nil {
-				return "", cErr
-			}
-		}
-	} else if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: MEMORY.md must be a regular file", ErrPathOutsideJail)
-		}
-	} else {
-		return "", err
+		info, err = memRoot.Lstat("MEMORY.md")
 	}
-
-	return absDir, nil
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: MEMORY.md must be a regular file", ErrPathOutsideJail)
+	}
+	return nil
 }
 
 // normalizeMemoryRelPath validates and canonicalizes a relative memory file path.
@@ -269,6 +286,10 @@ func openParentRoot(memRoot *os.Root, cleanRel string, createDirs bool) (*os.Roo
 // opening with O_NOFOLLOW|O_NONBLOCK so a TOCTOU swap to a FIFO never blocks, and
 // re-verifying Fstat regular file & size bounds on the opened descriptor (P0-2, Add-P1-1, P2-4).
 func readRootRegularFileBounded(parentRoot *os.Root, baseName string, maxBytes int64) ([]byte, error) {
+	return readRootRegularFile(parentRoot, baseName, maxBytes, false)
+}
+
+func readRootRegularFile(parentRoot *os.Root, baseName string, maxBytes int64, allowTail bool) ([]byte, error) {
 	info, err := parentRoot.Lstat(baseName)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -303,7 +324,19 @@ func readRootRegularFileBounded(parentRoot *os.Root, baseName string, maxBytes i
 		return nil, fmt.Errorf("%w: memory target must be a regular file", ErrPathOutsideJail)
 	}
 	if fi.Size() > maxBytes {
-		return nil, fmt.Errorf("%w: memory file exceeds %d bytes limit", ErrInvalidArgument, maxBytes)
+		if !allowTail {
+			return nil, fmt.Errorf("%w: memory file exceeds %d bytes limit", ErrInvalidArgument, maxBytes)
+		}
+		// A journal can grow beyond the whole-file read limit. Read only
+		// the suffix at the observed size, dropping a partial leading rune.
+		raw := make([]byte, maxBytes)
+		if _, err := f.ReadAt(raw, fi.Size()-maxBytes); err != nil {
+			return nil, err
+		}
+		for i := 0; i < utf8.UTFMax-1 && len(raw) > 0 && !utf8.RuneStart(raw[0]); i++ {
+			raw = raw[1:]
+		}
+		return raw, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
@@ -365,6 +398,9 @@ func ListMemoryTree(dataDir, botID string) ([]MemoryTreeEntry, error) {
 				_ = subRoot.Close()
 				if wErr != nil {
 					return wErr
+				}
+				if len(entries) >= PAMemoryMaxFiles {
+					return nil
 				}
 				continue
 			}
@@ -541,6 +577,10 @@ func WriteMemoryMode(dataDir, botID, relPath, content, mode string) (string, err
 		return "", err
 	}
 
+	// Rename alone cannot serialize the read-modify-write of an append.
+	mu := &locksForBot(botID).write
+	mu.Lock()
+	defer mu.Unlock()
 	memRoot, _, err := openMemoryRoot(dataDir, botID, true)
 	if err != nil {
 		return "", err
@@ -571,34 +611,47 @@ func WriteMemoryMode(dataDir, botID, relPath, content, mode string) (string, err
 		return "", lErr
 	}
 
+	if err := publishMemoryFile(parentRoot, baseName, content, false); err != nil {
+		return "", err
+	}
+	return cleanRel, nil
+}
+
+func publishMemoryFile(parentRoot *os.Root, baseName, content string, createOnly bool) error {
 	var randBuf [12]byte
 	if _, err := rand.Read(randBuf[:]); err != nil {
-		return "", err
+		return err
 	}
 	tmpName := ".gian-mem-" + hex.EncodeToString(randBuf[:]) + ".tmp"
 	f, err := parentRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("pa memory: create exclusive temp file: %w", err)
+		return fmt.Errorf("pa memory: create exclusive temp file: %w", err)
 	}
+	defer func() {
+		if tmpName != "" {
+			_ = parentRoot.Remove(tmpName)
+		}
+	}()
 	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
-		_ = parentRoot.Remove(tmpName)
-		return "", err
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		_ = parentRoot.Remove(tmpName)
-		return "", err
+		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = parentRoot.Remove(tmpName)
-		return "", err
+		return err
+	}
+	if createOnly {
+		// Publish a complete seed without replacing a concurrently created file.
+		return parentRoot.Link(tmpName, baseName)
 	}
 	if err := parentRoot.Rename(tmpName, baseName); err != nil {
-		_ = parentRoot.Remove(tmpName)
-		return "", err
+		return err
 	}
-	return cleanRel, nil
+	tmpName = ""
+	return nil
 }
 
 // SearchMemory performs case-insensitive substring search across the bot's jailed
@@ -648,10 +701,7 @@ func SearchMemory(dataDir, botID, query string, limit int) ([]SearchHit, bool, e
 					complete = false
 					return hits, complete, nil
 				}
-				snippet := strings.TrimSpace(ln)
-				if len(snippet) > 200 {
-					snippet = snippet[:200]
-				}
+				snippet := utf8Prefix(strings.TrimSpace(ln), 200)
 				hits = append(hits, SearchHit{
 					Source:  "memory",
 					Path:    entry.Path,

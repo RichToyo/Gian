@@ -6,11 +6,11 @@
  * The app connects it once, next to the socket (a one-line patch for the
  * App.tsx owner, see the PR):
  *
- *   useEffect(() => connectSlackBridgeApp({ events: ws, openBots: () => ide.setSidebarScope('bots') }), [ws]);
+ *   useEffect(() => connectSlackBridgeApp({ events: ws, openBots: () => ide.showView('bots') }), [ws]);
  *
  * Until it is connected the page behaves as if the socket were down: it
  * reads the status every 15 s while it is visible (slack-bridge.md §8), and
- * Open Bots uses the top bar's Bots button.
+ * Open Bots uses the rail's Bots button.
  */
 import { useSyncExternalStore } from 'react';
 import type { SlackBridgeStatusEvent, SlackConnectionState } from '../../api.js';
@@ -26,6 +26,8 @@ export interface SlackBridgeEventSource {
 export interface SlackBridgeAppBridge {
   events?: SlackBridgeEventSource | null;
   openBots?: (() => void) | null;
+  /** Opens a conversation of this Mac in its tab. */
+  openConversation?: ((channelId: string) => void) | null;
 }
 
 let current: SlackBridgeAppBridge = {};
@@ -52,10 +54,11 @@ export function useSlackBridgeApp(): SlackBridgeAppBridge {
   return useSyncExternalStore(subscribe, () => current, () => current);
 }
 
-/** Opens Bots: the app's handler, else the top bar's Bots scope button. */
+/** Opens Bots: the app's handler, else the rail's Bots button. */
 export function openBots(bridge: SlackBridgeAppBridge): void {
   if (bridge.openBots) { bridge.openBots(); return; }
-  document.querySelector<HTMLElement>('[data-testid="topbar-scope-bots"]')?.click();
+  // Not while Bots is open: there the button hides the sidebar.
+  document.querySelector<HTMLElement>('[data-testid="topbar-scope-bots"]:not([aria-expanded="true"])')?.click();
 }
 
 const STATES = new Set<SlackConnectionState>(['unconfigured', 'stopped', 'connecting', 'connected', 'error']);

@@ -14,7 +14,7 @@ func TestQuietWorkerApprovalStaysInspectableWithoutOwnerAttention(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	inserted := mgr.handleInteractionRequested(ctx, worker, &proxy.Notification{
+	inserted, err := mgr.handleInteractionRequested(ctx, worker, &proxy.Notification{
 		SessionID: worker.ID,
 	}, proxy.InteractionRequestedData{
 		InteractionID: "quiet-approval",
@@ -22,8 +22,8 @@ func TestQuietWorkerApprovalStaysInspectableWithoutOwnerAttention(t *testing.T) 
 		Description:   "Run the worker command",
 		Presentation:  proxy.InteractionPresentation{Kind: "approval"},
 	}, NewInteractionKindRegistry())
-	if !inserted {
-		t.Fatal("expected quiet approval to be persisted")
+	if err != nil || !inserted {
+		t.Fatalf("expected quiet approval to be persisted: %v", err)
 	}
 	if _, err := mgr.GetInteraction(ctx, "quiet-approval"); err != nil {
 		t.Fatalf("worker approval must remain inspectable: %v", err)

@@ -53,8 +53,12 @@ func (s *Service) handleGetOpenAIKey(w http.ResponseWriter, r *http.Request) {
 // handleSetOpenAIKey strictly distinguishes absent "key" (400!) from explicit {"key": null} (clear) (P1-07).
 func (s *Service) handleSetOpenAIKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	rawMap := map[string]json.RawMessage{}
-	if err := decodeJSON(r, &rawMap); err != nil {
+	raw, ok := readRequestBody(w, r, "Invalid API key.")
+	if !ok {
+		return
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid API key."})
 		return
 	}
@@ -97,7 +101,11 @@ func (s *Service) handlePatchState(scopeKind, pathParam string) http.HandlerFunc
 		var body struct {
 			Enabled *bool `json:"enabled"`
 		}
-		if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
+		raw, ok := readRequestBody(w, r, "enabled must be boolean")
+		if !ok {
+			return
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.Enabled == nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "enabled must be boolean"})
 			return
 		}
@@ -115,9 +123,8 @@ func (s *Service) handlePatchState(scopeKind, pathParam string) http.HandlerFunc
 
 func (s *Service) handlePostRequest(scopeKind, pathParam string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rawBytes, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
-		if err != nil || len(rawBytes) > maxRequestBodyBytes {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid translation request"})
+		rawBytes, ok := readRequestBody(w, r, "Invalid translation request")
+		if !ok {
 			return
 		}
 		var rawMap map[string]json.RawMessage
@@ -204,8 +211,10 @@ func writeTranslateErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": ErrKeyNotConfigured.Error()})
 	case errors.Is(err, ErrConfigChanged):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": ErrConfigChanged.Error()})
-	case errors.Is(err, ErrKeyStoreUnavail), errors.Is(err, ErrProviderUnavail):
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrKeyStoreUnavail):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrKeyStoreUnavail.Error()})
+	case errors.Is(err, ErrProviderUnavail):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrProviderUnavail.Error()})
 	case errors.Is(err, ErrQueueFull):
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": ErrQueueFull.Error()})
 	case errors.Is(err, ErrRequestCanceled):
@@ -215,12 +224,18 @@ func writeTranslateErr(w http.ResponseWriter, err error) {
 	}
 }
 
-func decodeJSON(r *http.Request, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
-	if err != nil || len(raw) > maxRequestBodyBytes {
-		return errors.New("invalid request body")
+func readRequestBody(w http.ResponseWriter, r *http.Request, invalid string) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+	if err == nil {
+		return raw, true
 	}
-	return json.Unmarshal(raw, dst)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+	} else {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": invalid})
+	}
+	return nil, false
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

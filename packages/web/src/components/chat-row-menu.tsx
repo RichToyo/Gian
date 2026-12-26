@@ -6,7 +6,6 @@ import {
   Bookmark,
   BookmarkX,
   Columns2,
-  ExternalLink,
   GitFork,
   MailOpen,
   Pencil,
@@ -15,14 +14,14 @@ import {
 } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { useContextMenu, type ContextMenuEntry } from './ContextMenu.js';
+import { newTabEntry, useContextMenu, type ContextMenuEntry } from './ContextMenu.js';
 import { canMarkUnread, canToggleLater } from '../workbench/tab-status.js';
 import { clockTime, formatRemindAt, remindPresets, type RemindPreset } from '../presentation/messages-inbox.js';
 
 /** What a conversation row can ask the workbench for (App provides it). */
 export interface ChatRowActions {
-  /** Open the conversation: a preview tab, a kept tab, or in the other pane. */
-  open: (sessionId: string, options: { preview: boolean; split?: boolean }) => void;
+  /** Open the conversation here, or in the other pane. */
+  open: (sessionId: string, options: { split?: boolean }) => void;
   /** Which side "Open in split" lands on, for the menu label. */
   splitSide: () => 'left' | 'right';
   rename: (sessionId: string) => void;
@@ -103,14 +102,14 @@ export function chatRowMenuEntries(
   const entries: ContextMenuEntry[] = [];
   if (actions) {
     entries.push(
-      { id: 'open', label: t('rowMenu.open'), onSelect: () => actions.open(session.id, { preview: true }) },
-      { id: 'keep-open', label: t('rowMenu.keepOpen'), icon: ExternalLink, onSelect: () => actions.open(session.id, { preview: false }) },
+      { id: 'open', label: t('rowMenu.open'), onSelect: () => actions.open(session.id, {}) },
+      newTabEntry(t, () => actions.open(session.id, {})),
       {
         id: 'open-split',
         label: t(actions.splitSide() === 'left' ? 'rowMenu.openLeft' : 'rowMenu.openRight'),
         icon: Columns2,
         shortcut: '⌘\\',
-        onSelect: () => actions.open(session.id, { preview: false, split: true }),
+        onSelect: () => actions.open(session.id, { split: true }),
       },
       { kind: 'separator', id: 'sep-open' },
     );
@@ -150,16 +149,14 @@ export function chatRowMenuEntries(
   return entries;
 }
 
-/** Row handlers: right-click opens the menu, double-click keeps the tab. */
+/** Right-click opens the row's menu. */
 export function useChatRowMenu(session: Session, base: ChatRowMenuBase): {
   onContextMenu: (event: MouseEvent) => void;
-  onDoubleClick: () => void;
 } {
   const t = useT();
   const actions = useContext(ChatRowActionsContext);
   const openMenu = useContextMenu();
   return {
     onContextMenu: event => openMenu(event, () => chatRowMenuEntries(session, base, actions, t)),
-    onDoubleClick: () => actions?.open(session.id, { preview: false }),
   };
 }

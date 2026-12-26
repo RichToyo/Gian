@@ -93,6 +93,11 @@ func RunShutdown(steps []ShutdownStep, logWriter io.Writer) DrainStatus {
 		stepCtx, cancel := context.WithTimeout(context.Background(), timeout)
 		errCh := make(chan error, 1)
 		go func(fn func(context.Context) error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					errCh <- fmt.Errorf("shutdown hook panicked: %v", recovered)
+				}
+			}()
 			errCh <- fn(stepCtx)
 		}(step.Run)
 

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
 import type { OfficialQuotaSnapshot, TerminalPreferences, UserAgentStatus } from '@gian/shared';
 import {
   AGENT_DISABLE_BLOCKED_PREFIX,
@@ -17,8 +16,7 @@ import { useT } from '../i18n/index.js';
 import { agentIdEntityKey, type CreateAgentOperationResult } from '../operations/agents.js';
 import { useOperationDispatch, useOperationStore, usePendingOperations, waitForRunSettle } from '../operations/use-operations.js';
 import type { OperationRun } from '../operations/types.js';
-import { SettingsHeaderActions } from '../settings/SettingsView.js';
-import { Button } from '../ui/index.js';
+import { ListDetailHeaderActions } from '../automations8/settings-frame.js';
 import { AgentDetail, type AgentTab } from '../agents/AgentDetail.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
 import { AgentsConfirmDialog, type AgentsConfirmRequest } from '../agents/AgentsConfirmDialog.js';
@@ -38,6 +36,7 @@ import {
   agentStatus,
   formatSize,
   itemForAgent,
+  offersRuntimeInstall,
   proxyHomepage,
   rollbackOffered,
   type AgentStatus,
@@ -46,6 +45,7 @@ import {
 import { useProxies } from '../agents/use-proxies.js';
 import type { GianWs } from '../ws.js';
 import { AgentDialog, type AgentDialogFieldErrors, type CreateAgentDialogInput } from './agent-dialog.js';
+import { useKeptState } from '../workbench/kept-state.js';
 
 function statusText(t: (key: string) => string, status: AgentStatus): string {
   if (status.kind === 'proxy-installing') {
@@ -62,7 +62,7 @@ function proxyOnDisk(view: ProxyView | null): boolean {
 
 /**
  * How the Add dialog offers an item: `installed` (managed Agent now: the Host
- * projects `create_agent` and the runtime is usable, as before 0.8.2),
+ * projects `create_agent` and the runtime is usable or installable),
  * `installable` (Q29: the Proxy downloads right after the Agent is created),
  * or not at all.
  */
@@ -70,7 +70,7 @@ function addable(item: ProxyItem, view: ProxyView | null): 'installed' | 'instal
   if (item.compatibility.state !== 'compatible') return null;
   if (proxyOnDisk(view)) {
     const runtimeUsable = item.runtime.state === 'ready' || item.runtime.state === 'not_required';
-    return item.availableActions.includes('create_agent') && runtimeUsable ? 'installed' : null;
+    return item.availableActions.includes('create_agent') && (runtimeUsable || offersRuntimeInstall(item)) ? 'installed' : null;
   }
   const state = view?.state;
   if ((state === 'not-installed' || state === 'failed') && item.installation.latestVersion) return 'installable';
@@ -83,13 +83,16 @@ function addable(item: ProxyItem, view: ProxyView | null): 'installed' | 'instal
  * the data (Agents, quota, Host capabilities, Proxies via `useProxies`), the
  * operations and the dialogs; the layout is `AgentsListDetail`.
  */
-export function AgentsView({ ws, terminalPreferences, focusAgent }: {
+export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agents' }: {
   ws?: GianWs;
   /** Kept for App.tsx's call site; the page has one layout since 0.8.2. */
   layout?: 'settings' | 'section';
   terminalPreferences?: TerminalPreferences;
   /** Search deep link (Issue #168): select this exact Agent row. */
   focusAgent?: { id: string; nonce: number } | null;
+  /** What it keeps its place under (`useKeptState`): Settings and the page of
+   *  the rail each have their own. */
+  keeps?: string;
 } = {}) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -100,8 +103,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [hostLaunch, setHostLaunch] = useState(false);
-  const [selection, setSelection] = useState<AgentsSelection>(null);
-  const [tab, setTab] = useState<AgentTab>('launch');
+  const [selection, setSelection] = useKeptState<AgentsSelection>(keeps, null);
+  const [tab, setTab] = useKeptState<AgentTab>(`${keeps}:tab`, 'launch');
   const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
   const [refreshingQuota, setRefreshingQuota] = useState<ReadonlySet<string>>(() => new Set());
   const [addOpen, setAddOpen] = useState<string | null>(null);
@@ -601,18 +604,10 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
     );
   };
 
-  const addButton = (
-    <Button variant="primary" size="sm" icon={<Plus />} data-testid="agents-add" onClick={() => openAddAgent()}>
-      {t('settings.agents.add')}
-    </Button>
-  );
-  const headerActions = chrome ? (
-    <SettingsHeaderActions>
-      <RunBotsSwitch config={chrome.config} />
-      {addButton}
-    </SettingsHeaderActions>
-  ) : (
-    <div className="agp-inline-head">{addButton}</div>
+  const headerActions = (
+    <ListDetailHeaderActions add={{ label: t('settings.agents.add'), name: t('settings.agents.add'), testId: 'agents-add', onClick: () => openAddAgent() }}>
+      {chrome && <RunBotsSwitch config={chrome.config} />}
+    </ListDetailHeaderActions>
   );
 
   const addHint = Object.fromEntries(installableOffers.map(item => [

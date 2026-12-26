@@ -24,7 +24,7 @@
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--hairline);
   color: var(--text-2);
-  font: 500 var(--fz-12)/1 var(--font-sans);
+  font: 400 var(--fz-12)/1 var(--font-sans);
   cursor: pointer;
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
@@ -78,8 +78,8 @@
 }
 .cs-part :is(.add, .del) { margin-inline-start: 5px; }
 .cs-part[data-tone="busy"] { color: var(--accent-text); }
-.cs-part[data-tone="attention"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
-.cs-part[data-tone="failed"] { color: var(--danger, #d33); font-weight: 600; }
+.cs-part[data-tone="attention"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 700; }
+.cs-part[data-tone="failed"] { color: var(--danger, #d33); font-weight: 700; }
 .cs-part .add { color: var(--ok); }
 .cs-part .del { color: var(--danger); }
 
@@ -102,7 +102,7 @@
   font: 400 var(--fz-13)/1.3 var(--font-sans);
   color: var(--text);
 }
-.cs-top-text b { font-weight: 600; }
+.cs-top-text b { font-weight: 700; }
 .cs-top-text span { font-size: var(--fz-12); color: var(--text-3); }
 .cs-section { padding: 0; }
 .cs-h {
@@ -111,19 +111,19 @@
   gap: 6px;
   margin: 0;
   padding: 9px 12px 3px;
-  font: 600 var(--fz-10)/1.3 var(--font-sans);
+  font: 700 var(--fz-10)/1.3 var(--font-sans);
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--text-3);
 }
-.cs-h .n { font-weight: 500; letter-spacing: 0; text-transform: none; }
+.cs-h .n { font-weight: 400; letter-spacing: 0; text-transform: none; }
 .cs-h-act {
   margin-left: auto;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--text-3);
-  font: 500 var(--fz-10)/1.3 var(--font-sans);
+  font: 400 var(--fz-10)/1.3 var(--font-sans);
   letter-spacing: 0;
   text-transform: none;
   cursor: pointer;
@@ -154,7 +154,7 @@ button.cs-wk:disabled { cursor: default; }
 .cs-wk-text b,
 .cs-wk-text .now,
 .cs-wk-text .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cs-wk-text b { font-weight: 550; }
+.cs-wk-text b { font-weight: 700; }
 .cs-wk-text .now { font-size: var(--fz-12); color: var(--text-2); }
 .cs-wk-text .meta { font-size: var(--fz-10); color: var(--text-3); }
 .cs-agent-glyph { display: inline-flex; color: var(--text-3); }
@@ -163,7 +163,7 @@ button.cs-wk:disabled { cursor: default; }
   align-items: center;
   gap: 4px;
   margin-top: 2px;
-  font: 500 var(--fz-10)/1.3 var(--font-sans);
+  font: 400 var(--fz-10)/1.3 var(--font-sans);
   white-space: nowrap;
   color: var(--text-3);
 }
@@ -179,7 +179,7 @@ button.cs-wk:disabled { cursor: default; }
 .cs-state[data-state="working"]::before,
 .cs-state[data-state="running"]::before { background: var(--accent); }
 .cs-state[data-state="needs-you"],
-.cs-state[data-state="awaiting-reply"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.cs-state[data-state="awaiting-reply"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 700; }
 .cs-state[data-state="needs-you"]::before,
 .cs-state[data-state="awaiting-reply"]::before { background: var(--warn, oklch(0.72 0.16 70)); }
 .cs-state[data-state="done"] { color: var(--ok); }
@@ -189,6 +189,7 @@ button.cs-wk:disabled { cursor: default; }
 .cs-state[data-state="failed"]::before,
 .cs-state[data-state="error"]::before { background: var(--danger, #d33); }
 .cs-state[data-state="waiting"]::before,
+.cs-state[data-state="set-aside"]::before,
 .cs-state[data-state="stopped"]::before,
 .cs-state[data-state="ended"]::before { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
 

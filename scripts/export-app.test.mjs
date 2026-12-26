@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
@@ -56,7 +57,7 @@ function appFiles(desktopBytes = desktop) {
   };
 }
 
-function assertClosure(root) {
+function outputFiles(root) {
   const files = new Set();
   const walk = (directory, prefix) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -66,6 +67,11 @@ function assertClosure(root) {
     }
   };
   walk(root, '');
+  return files;
+}
+
+function assertClosure(root) {
+  const files = outputFiles(root);
   const specifier = /(?:import|export)\s+(?:[^'"\n]*?\s+from\s+)?['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
   for (const relative of files) {
     if (!relative.endsWith('.mjs')) continue;
@@ -95,6 +101,27 @@ test('app metadata validation copies owner bytes unchanged', () => {
   assert.equal(isPublicPath('packages/proxies/zcode-proxy/test/capabilities.test.ts'), true);
   assert.equal(isPublicPath('.github/workflows/ci.yml'), false);
   assert.equal(isPublicPath('.github/workflows/public-english.yml'), true);
+});
+
+test('app export replaces tracked provenance and hashes exactly the other output files', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-app-provenance-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const output = join(root, 'output');
+  const name = '.gian-source.json';
+  writeTree(source, { ...appFiles(), [name]: '{"files":[]}' });
+  git(source, ['init', '-q']);
+  commitAll(source);
+
+  exportApp({ source, output });
+  const { files } = JSON.parse(readFileSync(join(output, name), 'utf8'));
+  assert.ok(!files.some(file => file.path === name), 'the manifest must not hash itself');
+  const paths = outputFiles(output);
+  paths.delete(name);
+  assert.deepEqual(files.map(file => file.path).sort(), [...paths].sort());
+  for (const { path, sha256 } of files) {
+    assert.equal(sha256, createHash('sha256').update(readFileSync(join(output, path))).digest('hex'), path);
+  }
 });
 
 test('fresh app export keeps provenance, public tests, and the English gate', async t => {

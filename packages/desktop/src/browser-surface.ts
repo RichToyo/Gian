@@ -30,7 +30,7 @@ export function setBrowserSurfaceVisible(window: BrowserWindow, tab: BrowserSurf
 
 // Start copying before the next layout IPC detaches the view. Completion
 // never changes visibility, even when capture outlives the overlay.
-export async function captureBrowserFrame(contents: WebContents, width: number): Promise<string | null> {
+export async function captureBrowserFrame(contents: WebContents, dipWidth: number, displayScale = 1): Promise<string | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (contents.isDestroyed()) return null;
@@ -39,11 +39,17 @@ export async function captureBrowserFrame(contents: WebContents, width: number):
       new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 200); }),
     ]);
     if (!image || image.isEmpty() || contents.isDestroyed()) return null;
-    const dipWidth = Math.max(1, Math.round(width));
-    if (image.getSize().width > dipWidth) {
-      image = image.resize({ width: dipWidth, quality: 'good' });
+    const scale = Math.min(3, Math.max(1, displayScale));
+    const pixelLimit = Math.round(dipWidth * scale);
+    // A capture can be a raw 1x bitmap or a scale-tagged image with logical dimensions.
+    // For fractional displays, prefer reducing a larger native representation to upscaling.
+    const factors = image.getScaleFactors().sort((a, b) => a - b);
+    const scaleFactor = factors.find(factor => factor >= scale) ?? factors.at(-1) ?? 1;
+    const maxWidth = Math.max(1, Math.floor(pixelLimit / scaleFactor));
+    if (image.getSize(scaleFactor).width > maxWidth) {
+      image = image.resize({ width: maxWidth, quality: 'good' });
     }
-    return `data:image/png;base64,${image.toPNG().toString('base64')}`;
+    return `data:image/png;base64,${image.toPNG({ scaleFactor }).toString('base64')}`;
   } catch {
     return null;
   } finally {

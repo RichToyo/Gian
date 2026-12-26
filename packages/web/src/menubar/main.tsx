@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../styles/tokens.css';
+import '../styles/sizes.css';
 // The selected skin's token maps (WS-3b): without them the panel fell back to
 // the legacy warm palette under a cool glass tint (cream cards on gray).
 import '../styles/skins/skins.css';

@@ -104,14 +104,14 @@ describe('search registry', () => {
   it('names the Appearance controls in the 0.8.2 vocabulary, old words as aliases', () => {
     const first = (query: string) => matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, query, englishTitles)[0]?.entry.id;
     expect(first('appearance mode')).toBe('appearance.mode');
-    expect(first('light skin')).toBe('appearance.lightSkin');
-    expect(first('dark skin')).toBe('appearance.darkSkin');
+    for (const query of ['light skin', 'dark skin', 'saved themes', 'Harbor', 'Tidewater']) expect(first(query), query).toBe('appearance.themes');
+    expect(first('Aubergine')).toBe('appearance.slackThemes');
     expect(first('translucent sidebar')).toBe('appearance.sidebarTranslucency');
     expect(first('sidebar opacity')).toBe('appearance.sidebarOpacity');
     expect(first('zoom')).toBe('appearance.zoom');
     const ids = (query: string) => matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, query, englishTitles).map(match => match.entry.id);
-    expect(ids('theme')).toEqual(expect.arrayContaining(['appearance.mode', 'appearance.lightSkin', 'appearance.darkSkin']));
-    expect(ids('accent')).toEqual(expect.arrayContaining(['appearance.lightSkin']));
+    expect(ids('theme')).toEqual(expect.arrayContaining(['appearance.mode', 'appearance.themes']));
+    expect(ids('accent')).toContain('appearance.themes');
     expect(ids('frame transparency')).toContain('appearance.sidebarTranslucency');
     const titles = SETTINGS_SEARCH_REGISTRY.map(entry => entry.titleKey);
     for (const old of ['settings.appearance.theme', 'settings.appearance.accent', 'settings.appearance.frameOpacity']) expect(titles).not.toContain(old);

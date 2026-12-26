@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/App.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
-import { __resetFeedback } from '../src/feedback.js';
+import { __resetFeedback, dismissToast, getSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { resolveSettingsLink } from '../src/settings/aliases.js';
 import { SETTINGS_ITEMS } from '../src/settings/registry.js';
@@ -140,7 +140,7 @@ describe('an old Remote & Devices deep link', () => {
     expect(localStorage.getItem(REMOTE_REMOVED_NOTICE_SEEN_KEY)).toBe('1');
 
     // The same link again: General again, no second toast.
-    act(() => { __resetFeedback(); });
+    act(() => { for (const shown of getSnapshot().toasts) dismissToast(shown.id); });
     act(() => app.push(remoteLink));
     await waitFor(() => expect(screen.getByTestId('settings-page')).toHaveAttribute('data-section', 'general'));
     expect(notices()).toHaveLength(0);

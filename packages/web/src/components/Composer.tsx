@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ApprovalMode, ComposerDocument, ComposerReferenceSegment, ConfigOption, ConfigValue, Executor, MessageContextItem, PickComposerResourcesResult, NativeConfigValue, ProductExecutor, ProxyModeCapabilities, Session, SlashCommand, ThinkingEffort } from '@gian/shared';
-import { MAX_MESSAGE_CONTEXT_ITEMS, MAX_PASTED_TEXT_BYTES, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeBrowserElementCapture, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
+import { MAX_MESSAGE_CONTEXT_ITEMS, MAX_PASTED_TEXT_BYTES, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, fmtBytes, isNativeImageMime, servedAttachmentUrl } from '../attachments.js';
 import type { UploadedAttachment } from '../api.js';
 import {
@@ -33,6 +33,7 @@ import {
   waitForRunSettle,
 } from '../operations/use-operations.js';
 import '../operations/context.js';
+import { useLatestState } from '../utils/use-latest-state.js';
 import { ImageZoomContext } from '../transcript/items.js';
 import { publishScreenshotTarget, startScreenshotCapture } from '../screenshot-target.js';
 import { AgentLogo } from './AgentLogo.js';
@@ -50,9 +51,15 @@ import {
 } from './composer/reference-popover.js';
 import type { ReferenceAnchor } from './composer/reference-popover.js';
 import {
-  InlineComposerEditor,
-  type InlineComposerEditorHandle,
-} from './composer/InlineComposerEditor.js';
+  composerReferenceIds,
+  contextReferenceKind,
+  contextReferenceLabel,
+  draftContextItems,
+  EMPTY_DOCUMENT,
+  legacyDocument,
+} from './composer/draft-document.js';
+import { InlineComposerEditor } from './composer/InlineComposerEditor.js';
+import { useComposerDraft, useStoredDraft } from './composer/use-composer-draft.js';
 import {
   SessionReferencePicker,
   SESSION_PICKER_WIDTH,
@@ -126,7 +133,6 @@ interface ComposerDraft {
   contextItems: MessageContextItem[];
 }
 
-const EMPTY_DOCUMENT: ComposerDocument = { version: 1, segments: [] };
 const EMPTY_DRAFT: ComposerDraft = {
   text: '',
   document: EMPTY_DOCUMENT,
@@ -134,55 +140,6 @@ const EMPTY_DRAFT: ComposerDraft = {
   contextItems: [],
 };
 
-function contextReferenceLabel(item: MessageContextItem): string {
-  if (item.type === 'folder') return item.name;
-  if (item.type === 'file') return item.name;
-  if (item.type === 'session') return item.title;
-  if (item.type === 'browserElement') return item.name || item.selector;
-  const preview = item.text.replace(/\s+/g, ' ').trim();
-  return preview.slice(0, 80) || 'Pasted text';
-}
-
-/** Chip discriminator kept on the composer segment so file/session chips
- *  keep their glyph through drafts, injection, and history replay. */
-function contextReferenceKind(item: MessageContextItem): 'file' | 'session' | undefined {
-  return item.type === 'file' || item.type === 'session' ? item.type : undefined;
-}
-
-function composerReferenceIds(document: ComposerDocument): Set<string> {
-  return new Set(document.segments.flatMap(segment => (
-    segment.type === 'reference' ? [segment.id] : []
-  )));
-}
-
-function legacyDocument(
-  text: string,
-  attachments: DraftAttachment[],
-  contextItems: MessageContextItem[],
-): ComposerDocument {
-  const segments: ComposerDocument['segments'] = [];
-  const references: ComposerReferenceSegment[] = [
-    ...attachments.map(attachment => ({
-      type: 'reference' as const,
-      id: attachment.id,
-      referenceType: 'attachment' as const,
-      label: attachment.name,
-    })),
-    ...contextItems.map(item => ({
-      type: 'reference' as const,
-      id: item.id,
-      referenceType: 'context' as const,
-      label: contextReferenceLabel(item),
-      ...(contextReferenceKind(item) ? { kind: contextReferenceKind(item) } : {}),
-    })),
-  ];
-  references.forEach((reference, index) => {
-    segments.push(reference);
-    if (index < references.length - 1 || text) segments.push({ type: 'text', text: '\n' });
-  });
-  if (text) segments.push({ type: 'text', text });
-  return normalizeComposerDocument({ version: 1, segments }) ?? EMPTY_DOCUMENT;
-}
 
 function appendReference(
   document: ComposerDocument,
@@ -195,47 +152,6 @@ function appendReference(
     version: 1,
     segments: [...document.segments, { type: 'reference', ...reference }, { type: 'text', text: ' ' }],
   }) ?? document;
-}
-
-function draftContextItems(value: unknown): MessageContextItem[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item): MessageContextItem[] => {
-    if (!item || typeof item !== 'object') return [];
-    const candidate = item as Record<string, unknown>;
-    if (typeof candidate.id !== 'string') return [];
-    if (candidate.type === 'folder') {
-      return typeof candidate.path === 'string' && typeof candidate.name === 'string'
-        ? [candidate as unknown as MessageContextItem]
-        : [];
-    }
-    if (candidate.type === 'file') {
-      return typeof candidate.path === 'string' && typeof candidate.name === 'string'
-        ? [candidate as unknown as MessageContextItem]
-        : [];
-    }
-    if (candidate.type === 'pastedText'
-      && typeof candidate.text === 'string'
-      && typeof candidate.lineCount === 'number'
-      && typeof candidate.byteSize === 'number') {
-      return [candidate as unknown as MessageContextItem];
-    }
-    if (candidate.type === 'session'
-      && typeof candidate.sessionId === 'string'
-      && typeof candidate.title === 'string') {
-      return [{
-        type: 'session',
-        id: candidate.id,
-        sessionId: candidate.sessionId,
-        title: candidate.title,
-        ...(typeof candidate.workspaceName === 'string' ? { workspaceName: candidate.workspaceName } : {}),
-      }];
-    }
-    if (candidate.type === 'browserElement') {
-      const capture = normalizeBrowserElementCapture(candidate);
-      return capture ? [{ type: 'browserElement', id: candidate.id, ...capture }] : [];
-    }
-    return [];
-  }).slice(0, MAX_MESSAGE_CONTEXT_ITEMS);
 }
 
 function readDraft(sessionId: string): ComposerDraft {
@@ -300,14 +216,27 @@ function writeDraft(sessionId: string, draft: ComposerDraft): void {
  *  draft (e.g. the Changes inspector dropping a "commit and push" prompt into
  *  the active session's input for the user to review before sending). */
 const COMPOSER_INJECT_EVENT = 'gian:composer-inject';
+/** Asks a mounted Composer to store what it has not stored yet. */
+const COMPOSER_STORE_EVENT = 'gian:composer-store';
 let pendingComposerFocusSessionId: string | null = null;
+
+/** A session's draft to add to: with everything typed so far, also what an
+ *  open Composer has on screen but has not stored yet. */
+function currentDraft(sessionId: string): ComposerDraft {
+  try {
+    window.dispatchEvent(new CustomEvent(COMPOSER_STORE_EVENT, { detail: { sessionId } }));
+  } catch {
+    // no window (SSR/tests): the stored draft is all there is.
+  }
+  return readDraft(sessionId);
+}
 
 /** Append `text` to the given session's draft and notify a mounted Composer
  *  to re-read it. The text is NOT auto-sent — it lands in the textarea so the
  *  user can edit/confirm. Appends (with a blank line) rather than clobbering an
  *  existing draft. */
 export function injectComposerDraft(sessionId: string, text: string): void {
-  const existing = readDraft(sessionId);
+  const existing = currentDraft(sessionId);
   const next = existing.text ? `${existing.text}\n\n${text}` : text;
   const document = normalizeComposerDocument({
     version: 1,
@@ -332,7 +261,7 @@ export function injectComposerAttachment(
   sessionId: string,
   attachment: Pick<UploadedAttachment, 'path' | 'name' | 'mime' | 'size'>,
 ): void {
-  const existing = readDraft(sessionId);
+  const existing = currentDraft(sessionId);
   const existingAttachment = existing.attachments.find(item => item.path === attachment.path);
   const nextAttachment: DraftAttachment = {
     id: existingAttachment?.id ?? crypto.randomUUID(),
@@ -370,7 +299,7 @@ export function injectComposerContextItems(
   contextItems: MessageContextItem[],
 ): boolean {
   if (contextItems.length === 0) return true;
-  const existing = readDraft(sessionId);
+  const existing = currentDraft(sessionId);
   const byId = new Map(existing.contextItems.map(item => [item.id, item]));
   for (const item of contextItems) byId.set(item.id, item);
   if (byId.size > MAX_MESSAGE_CONTEXT_ITEMS) return false;
@@ -403,7 +332,7 @@ export function injectComposerDocumentDraft(
   attachments: DraftAttachment[],
   injectedContextItems: MessageContextItem[],
 ): void {
-  const existing = readDraft(sessionId);
+  const existing = currentDraft(sessionId);
   const document = normalizeComposerDocument({
     version: 1,
     segments: [
@@ -490,6 +419,18 @@ function persistableDraftAttachments(files: PendingFile[]): DraftAttachment[] {
   return files
     .filter((f): f is PendingFile & { path: string } => f.path !== null && !f.uploading && !f.error)
     .map(f => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, path: f.path }));
+}
+
+/** What is stored of a draft: the document and the resources its chips stand for. */
+type DraftParts = readonly [document: ComposerDocument, files: PendingFile[], contextItems: MessageContextItem[]];
+function storedDraft([document, files, contextItems]: DraftParts): ComposerDraft {
+  const referenceIds = composerReferenceIds(document);
+  return {
+    text: composerDocumentUserText(document),
+    document,
+    attachments: persistableDraftAttachments(files.filter(file => referenceIds.has(file.id))),
+    contextItems: contextItems.filter(item => referenceIds.has(item.id)),
+  };
 }
 
 /** A concrete Claude id like `claude-opus-4-8` (synced from the native
@@ -623,12 +564,13 @@ export function Composer({
   // before v2 only the text survived a session switch and the chips vanished
   // even though their uploads still existed in the host attachment store.
   const [initialDraft] = useState(() => readDraft(session.id));
-  const [composerDocument, setComposerDocument] = useState(initialDraft.document);
-  const [text, setText] = useState(() => composerDocumentUserText(initialDraft.document));
-  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>(
+  const draft = useComposerDraft(initialDraft.document);
+  const { editorRef, document: composerDocument, text } = draft;
+  const [pendingFiles, setPendingFiles, latestFiles] = useLatestState<PendingFile[]>(
     () => draftAttachmentsToPending(session.id, initialDraft.attachments),
   );
-  const [contextItems, setContextItems] = useState<MessageContextItem[]>(initialDraft.contextItems);
+  const [contextItems, setContextItems, latestContextItems] = useLatestState<MessageContextItem[]>(initialDraft.contextItems);
+  const latestParts = (): DraftParts => [draft.latest(), latestFiles(), latestContextItems()];
 
   // Session swap: snapshot current draft under the OUTGOING session's key,
   // then load the INCOMING session's draft. We use the React-blessed
@@ -642,18 +584,11 @@ export function Composer({
     // Switching sessions invalidates every in-flight catalog.resolve: the
     // old session's overlay must never bleed into the new session's menu.
     resolveGenerationRef.current += 1;
-    const referencedIds = composerReferenceIds(composerDocument);
-    writeDraft(lastSessionRef.current, {
-      text,
-      document: composerDocument,
-      attachments: persistableDraftAttachments(pendingFiles.filter(file => referencedIds.has(file.id))),
-      contextItems: contextItems.filter(item => referencedIds.has(item.id)),
-    });
-    for (const f of pendingFiles) URL.revokeObjectURL(f.previewUrl);
+    writeDraft(lastSessionRef.current, storedDraft(latestParts()));
+    for (const f of latestFiles()) URL.revokeObjectURL(f.previewUrl);
     const incoming = readDraft(session.id);
     lastSessionRef.current = session.id;
-    setText(composerDocumentUserText(incoming.document));
-    setComposerDocument(incoming.document);
+    draft.record(incoming.document);
     setPendingFiles(draftAttachmentsToPending(session.id, incoming.attachments));
     setContextItems(incoming.contextItems);
   }
@@ -672,12 +607,12 @@ export function Composer({
   const referenceHover = useHoverPreview();
   const [resourcePicking, setResourcePicking] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
-  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashOpen, setSlashOpen, latestSlashOpen] = useLatestState(false);
   const [slashDismissedInput, setSlashDismissedInput] = useState<{
     sessionId: string;
     text: string;
   } | null>(null);
-  const [slashIdx, setSlashIdx] = useState(0);
+  const [slashIdx, setSlashIdx, latestSlashIdx] = useLatestState(0);
   const [slashLoading, setSlashLoading] = useState(false);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>(
     () => cliExecutor
@@ -727,10 +662,9 @@ export function Composer({
     error?: string | null;
   } | null>(null);
 
-  function handleDocumentChange(nextDocument: ComposerDocument, userText: string): void {
+  function handleDocumentChange(nextDocument: ComposerDocument): void {
     setSlashDismissedInput(null);
-    setComposerDocument(nextDocument);
-    setText(userText);
+    draft.record(nextDocument);
     const referenceIds = composerReferenceIds(nextDocument);
     if (activeReference && !referenceIds.has(activeReference.id)) setActiveReference(null);
   }
@@ -1042,28 +976,34 @@ export function Composer({
   // send, so queued turns and restored sessions never depend on the original.
   // (pendingFiles itself is declared up top — the session-swap block needs it.)
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const editorRef = useRef<InlineComposerEditorHandle>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
   // Persist the draft on every text / attachment change so refreshes,
   // accidental closes and session switches don't lose unsent input. The
   // session-swap render-time block above already swaps state to the incoming
-  // session's draft, so this effect always writes against the current
-  // session id.
+  // session's draft, so this always writes against the current session id.
+  const storeDraftNow = useStoredDraft<DraftParts>(
+    [composerDocument, pendingFiles, contextItems],
+    latestParts,
+    parts => writeDraft(session.id, storedDraft(parts)),
+    [session.id],
+  );
   useEffect(() => {
-    const referencedIds = composerReferenceIds(composerDocument);
-    writeDraft(session.id, {
-      text,
-      document: composerDocument,
-      attachments: persistableDraftAttachments(pendingFiles.filter(file => referencedIds.has(file.id))),
-      contextItems: contextItems.filter(item => referencedIds.has(item.id)),
-    });
-  }, [session.id, text, composerDocument, pendingFiles, contextItems]);
+    const onStore = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === session.id) storeDraftNow();
+    };
+    window.addEventListener(COMPOSER_STORE_EVENT, onStore);
+    return () => window.removeEventListener(COMPOSER_STORE_EVENT, onStore);
+  }, [session.id, storeDraftNow]);
 
-  useEffect(() => {
+  // Only session replacement is externally controlled; ordinary edits are
+  // owned by Lexical and flow upward through onChange. In the same step as the
+  // swap: a key pressed after it belongs to the incoming draft.
+  const shownSessionRef = useRef(session.id);
+  useLayoutEffect(() => {
+    if (shownSessionRef.current === session.id) return;
+    shownSessionRef.current = session.id;
     editorRef.current?.setDocument(composerDocument);
-    // Only session replacement is externally controlled; ordinary edits are
-    // owned by Lexical and flow upward through onChange.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
@@ -1104,9 +1044,15 @@ export function Composer({
         }
       } else {
         const incoming = readDraft(session.id);
-        setText(composerDocumentUserText(incoming.document));
-        setComposerDocument(incoming.document);
-        editorRef.current?.setDocument(incoming.document);
+        setPendingFiles(previous => [...previous, ...draftAttachmentsToPending(
+          session.id,
+          incoming.attachments.filter(attachment => !previous.some(file => file.id === attachment.id)),
+        )]);
+        setContextItems(previous => [
+          ...previous,
+          ...incoming.contextItems.filter(item => !previous.some(known => known.id === item.id)),
+        ]);
+        draft.replace(incoming.document);
       }
       requestAnimationFrame(() => {
         editorRef.current?.focus();
@@ -1192,19 +1138,10 @@ export function Composer({
   const fastControlVisible = fixed ? showFast : Boolean(showFast && onSetServiceTier);
 
   function replaceEditorText(nextText: string): void {
-    const nextDocument = normalizeComposerDocument({
+    draft.replace(normalizeComposerDocument({
       version: 1,
       segments: nextText ? [{ type: 'text', text: nextText }] : [],
-    }) ?? EMPTY_DOCUMENT;
-    setText(nextText);
-    setComposerDocument(nextDocument);
-    editorRef.current?.setDocument(nextDocument);
-  }
-
-  function clearEditor(): void {
-    setText('');
-    setComposerDocument(EMPTY_DOCUMENT);
-    editorRef.current?.clear();
+    }) ?? EMPTY_DOCUMENT);
   }
 
   const hasReferences = composerDocument.segments.some(segment => segment.type === 'reference');
@@ -1213,8 +1150,13 @@ export function Composer({
   const slashPrefix = !hasReferences && text.startsWith('/') ? text : '';
   const filteredGroups = slashOpen ? slashFilterGrouped(slashCommands, slashPrefix) : [];
   const filtered = flatFiltered(filteredGroups);
+  const opensSlashMenu = (value: string) => value === '/'
+    || (value.startsWith('/') && slashFilterGrouped(slashCommands, value).length > 0);
 
+  /** The text the menu's state was last worked out for. */
+  const slashTextRef = useRef('');
   useEffect(() => {
+    slashTextRef.current = text;
     // Fixed variant has no slash UI — never auto-open the popover.
     if (fixed || hardDisabled) {
       setSlashOpen(false);
@@ -1228,19 +1170,11 @@ export function Composer({
     // Auto-open / auto-filter the popover based on what the user types.
     // Empty input is a no-op. Typing `/` is the only entry point; the visible
     // slash button was intentionally removed from the composer.
-    if (text === '/') {
+    if (opensSlashMenu(text)) {
       setSlashOpen(true);
       setSlashIdx(0);
-    } else if (text.startsWith('/') && text.length > 1) {
-      const groups = slashFilterGrouped(slashCommands, text);
-      if (groups.length > 0) {
-        setSlashOpen(true);
-        setSlashIdx(0);
-      } else {
-        setSlashOpen(false);
-      }
     } else if (text.length > 0) {
-      // Non-slash text → close. Empty text is a no-op (button-controlled).
+      // Other text → close. Empty text is a no-op (button-controlled).
       setSlashOpen(false);
     }
   }, [text, slashCommands, fixed, hardDisabled, session.id, slashDismissedInput]);
@@ -1282,6 +1216,18 @@ export function Composer({
     });
   }, [slashOpen]);
 
+  /** The command Enter or Tab takes, for the text on screen: undefined with an
+   *  empty menu, null without a menu. The menu opens and filters one render
+   *  after the text; a key that comes first gets the menu this text will have. */
+  function slashCommandNow(): SlashCommand | undefined | null {
+    const document = draft.latest();
+    const newest = composerDocumentUserText(document);
+    const settled = !newest || newest === slashTextRef.current;
+    if (settled ? !latestSlashOpen() : fixed || !opensSlashMenu(newest)) return null;
+    const prefix = newest.startsWith('/') && composerReferenceIds(document).size === 0 ? newest : '';
+    return flatFiltered(slashFilterGrouped(slashCommands, prefix))[settled ? latestSlashIdx() : 0];
+  }
+
   function pickCommand(cmd: SlashCommand) {
     // Disabled entries (e.g. a configured-but-disabled Codex skill) are
     // visible for parity with the Custom inventory but never dispatch:
@@ -1305,7 +1251,7 @@ export function Composer({
       && !!cmd.filePath;
     if (isCodexSkill) {
       setSlashOpen(false);
-      clearEditor();
+      draft.replace(EMPTY_DOCUMENT);
       onSendSkill(cmd.name.replace(/^\//, ''), cmd.filePath!);
       return;
     }
@@ -1315,113 +1261,94 @@ export function Composer({
     requestAnimationFrame(() => editorRef.current?.focus());
   }
 
-  async function submit() {
-    if (preparingSendRef.current) return;
-    const trimmed = composerDocumentUserText(composerDocument).trim();
-    const referenceIds = composerReferenceIds(composerDocument);
-    const referencedPendingFiles = pendingFiles.filter(file => referenceIds.has(file.id));
-    const referencedContextItems = contextItems.filter(item => referenceIds.has(item.id));
-    // Wait for in-flight uploads to land before sending. We allow the send if
-    // there's any text OR at least one ready attachment.
-    const ready = referencedPendingFiles.filter(f => !f.uploading && !f.error && f.path);
-    if (!trimmed && ready.length === 0 && referencedContextItems.length === 0) return;
-    if (referencedPendingFiles.some(f => f.uploading)) return; // inline reference spinner indicates wait
-    if (referencedPendingFiles.some(f => f.error)) return;
-
-    const attachments = ready.map(f => ({
-      path: f.path!,
-      name: f.name,
-      mime: f.mime,
-      size: f.size,
-      previewUrl: f.previewUrl,
-    }));
+  /** The draft as it goes out, or null while it can't go: nothing in it, or an
+   *  upload still running or failed (its chip shows that). Always the newest
+   *  draft, not the last render: Enter may come before React drew the last letter. */
+  function outgoingDraft() {
+    const [document, files, items] = latestParts();
+    const text = composerDocumentUserText(document).trim();
+    const referenceIds = composerReferenceIds(document);
+    const referencedFiles = files.filter(file => referenceIds.has(file.id));
+    const referencedItems = items.filter(item => referenceIds.has(item.id));
+    if (referencedFiles.some(f => f.uploading || f.error)) return null;
+    const attachments = referencedFiles.flatMap(({ path, name, mime, size, previewUrl }) => (
+      path ? [{ path, name, mime, size, previewUrl }] : []
+    ));
+    if (!text && attachments.length === 0 && referencedItems.length === 0) return null;
     // Image chips go out labelled image<N>, N = the attachment's document
     // position — the same N the Host compile emits as [Attached resource N].
     // The stored file keeps its original name; this is presentation/compile
     // level only, so drafts are untouched.
-    const imageIds = new Set(referencedPendingFiles.filter(f => isNativeImageMime(f.mime)).map(f => f.id));
-    const outgoingDocument = hasReferences
-      ? numberImageAttachmentLabels(composerDocument, id => imageIds.has(id))
-      : undefined;
-    if (disabled) {
-      if (disabledSubmitBehavior === 'block') return;
-      const queuedAttachments = attachments.map(({ path, name, mime, size }) => ({ path, name, mime, size }));
-      onQueueAdd(
-        trimmed,
-        queuedAttachments,
-        referencedContextItems.length > 0 ? referencedContextItems : undefined,
-        outgoingDocument,
-      );
-      // Queue path doesn't transfer ownership — revoke previews now.
-      for (const f of pendingFiles) URL.revokeObjectURL(f.previewUrl);
-    } else {
-      const opts: {
-        oneShotBypass?: true;
-        attachments?: Array<{ path: string; name: string; mime: string; size: number; previewUrl: string }>;
-        contextItems?: MessageContextItem[];
-        composerDocument?: ComposerDocument;
-      } = {};
-      if (oneShotBypass) opts.oneShotBypass = true;
-      if (attachments.length > 0) opts.attachments = attachments;
-      if (referencedContextItems.length > 0) opts.contextItems = referencedContextItems;
-      if (outgoingDocument) opts.composerDocument = outgoingDocument;
-      preparingSendRef.current = true;
-      try {
-        const sent = onSend(trimmed, Object.keys(opts).length > 0 ? opts : undefined);
-        if (sent) { setPreparingSend(true); await sent; }
-      } catch {
-        // Translation cancelled/failed before dispatch: retain the entire draft.
-        return;
-      } finally { preparingSendRef.current = false; setPreparingSend(false); }
-      if (oneShotBypass) setOneShotBypass(false);
-      // App owns the sent attachments' previewUrls now — revoke only the
-      // unsent ones (failed uploads / still in flight when user pressed
-      // send was blocked above, so this is the failed-upload subset).
-      const sentIds = new Set(ready.map(f => f.id));
-      for (const f of pendingFiles) {
-        if (!sentIds.has(f.id)) URL.revokeObjectURL(f.previewUrl);
-      }
-    }
+    const imageIds = new Set(referencedFiles.filter(f => isNativeImageMime(f.mime)).map(f => f.id));
+    return {
+      text,
+      attachments,
+      ...(referencedItems.length > 0 ? { contextItems: referencedItems } : {}),
+      ...(referenceIds.size > 0
+        ? { composerDocument: numberImageAttachmentLabels(document, id => imageIds.has(id)) }
+        : {}),
+    };
+  }
+
+  /** Empties the composer after a send. `keep`: attachments whose preview the App shows from now on. */
+  function clearDraft(keep: ReadonlyArray<{ previewUrl: string }> = []) {
+    const kept = new Set(keep.map(attachment => attachment.previewUrl));
+    for (const f of latestFiles()) if (!kept.has(f.previewUrl)) URL.revokeObjectURL(f.previewUrl);
     setPendingFiles([]);
     setContextItems([]);
-    clearEditor();
+    draft.replace(EMPTY_DOCUMENT);
+  }
+
+  async function submit() {
+    if (preparingSendRef.current) return;
+    const outgoing = outgoingDraft();
+    if (!outgoing) return;
+    const { text, attachments, ...references } = outgoing;
+    if (disabled) {
+      if (disabledSubmitBehavior === 'block') return;
+      onQueueAdd(
+        text,
+        attachments.map(({ path, name, mime, size }) => ({ path, name, mime, size })),
+        references.contextItems,
+        references.composerDocument,
+      );
+      clearDraft();
+      return;
+    }
+    const opts = {
+      ...(oneShotBypass ? { oneShotBypass } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...references,
+    };
+    preparingSendRef.current = true;
+    try {
+      const sent = onSend(text, Object.keys(opts).length > 0 ? opts : undefined);
+      if (sent) { setPreparingSend(true); await sent; }
+    } catch {
+      // Translation cancelled/failed before dispatch: retain the entire draft.
+      return;
+    } finally { preparingSendRef.current = false; setPreparingSend(false); }
+    if (oneShotBypass) setOneShotBypass(false);
+    clearDraft(attachments);
   }
 
   /** Codex ⌘/Ctrl+Enter-while-running: append the draft to the ACTIVE turn via
-   *  `turn/steer` instead of queueing it for the next one. Same payload
-   *  discipline as submit() — wait for uploads, carry attachments, clear the
-   *  draft. No optimistic echo; the host records the user message on the
+   *  `turn/steer` instead of queueing it for the next one. Same draft as
+   *  submit(). No optimistic echo; the host records the user message on the
    *  active turn and broadcasts it back. */
   function steerSubmit() {
     if (!onSteer) return;
-    const trimmed = composerDocumentUserText(composerDocument).trim();
-    const referenceIds = composerReferenceIds(composerDocument);
-    const referencedPendingFiles = pendingFiles.filter(file => referenceIds.has(file.id));
-    const referencedContextItems = contextItems.filter(item => referenceIds.has(item.id));
-    const ready = referencedPendingFiles.filter(f => !f.uploading && !f.error && f.path);
-    if (!trimmed && ready.length === 0 && referencedContextItems.length === 0) return;
-    if (referencedPendingFiles.some(f => f.uploading)) return;
-    if (referencedPendingFiles.some(f => f.error)) return;
-    const attachments = ready.map(f => ({
-      path: f.path!,
-      name: f.name,
-      mime: f.mime,
-      size: f.size,
-    }));
-    const imageIds = new Set(referencedPendingFiles.filter(f => isNativeImageMime(f.mime)).map(f => f.id));
-    const outgoingDocument = hasReferences
-      ? numberImageAttachmentLabels(composerDocument, id => imageIds.has(id))
-      : undefined;
+    const outgoing = outgoingDraft();
+    if (!outgoing) return;
+    const { text, attachments, ...references } = outgoing;
     const steerOptions = {
-      ...(attachments.length > 0 ? { attachments } : {}),
-      ...(referencedContextItems.length > 0 ? { contextItems: referencedContextItems } : {}),
-      ...(outgoingDocument ? { composerDocument: outgoingDocument } : {}),
+      ...(attachments.length > 0
+        ? { attachments: attachments.map(({ path, name, mime, size }) => ({ path, name, mime, size })) }
+        : {}),
+      ...references,
     };
-    onSteer(trimmed, Object.keys(steerOptions).length > 0 ? steerOptions : undefined);
-    for (const f of pendingFiles) URL.revokeObjectURL(f.previewUrl);
-    setPendingFiles([]);
-    setContextItems([]);
-    clearEditor();
+    onSteer(text, Object.keys(steerOptions).length > 0 ? steerOptions : undefined);
+    clearDraft();
   }
 
   function isCatalogRevisionConflict(error: unknown): boolean {
@@ -1625,8 +1552,8 @@ export function Composer({
     setSessionPickerAnchor(null);
     // The menu row disables at the context cap; the picker itself closes on
     // selection. Referencing the same conversation twice is a no-op.
-    if (contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (contextItems.some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
+    if (latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
+    if (latestContextItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
     const item: MessageContextItem = {
       type: 'session',
       id: crypto.randomUUID(),
@@ -1665,7 +1592,7 @@ export function Composer({
       if (result.rejectedFiles.length > 0) {
         setContextError(t('composer.context.filesRejected'));
       }
-      const paths = new Set(contextItems.flatMap(item => item.type === 'folder' ? [item.path] : []));
+      const paths = new Set(latestContextItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
       const additions = result.resources
         .filter(resource => resource.type === 'folder')
         .flatMap(folder => {
@@ -1678,7 +1605,7 @@ export function Composer({
             name: folder.name,
           }];
         })
-        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - contextItems.length));
+        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - latestContextItems().length));
       if (additions.length > 0) {
         setContextItems(previous => [...previous, ...additions]);
         for (const item of additions) {
@@ -1766,7 +1693,7 @@ export function Composer({
         return false;
       }
       e.preventDefault();
-      const takenNames = new Set(pendingFiles.map(file => file.name));
+      const takenNames = new Set(latestFiles().map(file => file.name));
       for (const it of images) {
         const file = it.getAsFile();
         if (!file || file.size > MAX_FILE_BYTES) continue;
@@ -1784,7 +1711,7 @@ export function Composer({
     if (
       !pastedText
       || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS
+      || latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
     ) return false;
 
     const byteSize = new Blob([pastedText]).size;
@@ -1830,21 +1757,19 @@ export function Composer({
         setSlashIdx(i => (filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0));
         return true;
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        if (filtered[slashIdx]) pickCommand(filtered[slashIdx]);
-        return true;
-      }
-      // Tab accepts like Enter; swallowing it keeps focus inside the editor.
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        if (!e.shiftKey && filtered[slashIdx]) pickCommand(filtered[slashIdx]);
-        return true;
-      }
       if (e.key === 'Escape') {
         e.preventDefault();
-        setSlashDismissedInput({ sessionId: session.id, text });
+        setSlashDismissedInput({ sessionId: session.id, text: composerDocumentUserText(draft.latest()) });
         setSlashOpen(false);
+        return true;
+      }
+    }
+    // Tab accepts like Enter; swallowing it keeps focus inside the editor.
+    if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') {
+      const command = slashCommandNow();
+      if (command !== null) {
+        e.preventDefault();
+        if (command && !e.shiftKey) pickCommand(command);
         return true;
       }
     }
@@ -1853,9 +1778,10 @@ export function Composer({
     // idle it submits like plain Enter. With no draft it bubbles to the
     // document-level queue-drain handler.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (e.metaKey || e.ctrlKey)) {
-      const hasDraft = text.trim().length > 0
-        || pendingFiles.some(f => !f.uploading && !f.error && f.path)
-        || contextItems.length > 0;
+      const [document, files, items] = latestParts();
+      const hasDraft = composerDocumentUserText(document).trim().length > 0
+        || files.some(f => !f.uploading && !f.error && f.path)
+        || items.length > 0;
       if (!hasDraft) return false;
       e.preventDefault();
       if (onSteer && steerEnabled && disabled) steerSubmit();

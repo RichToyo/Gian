@@ -37,6 +37,7 @@ import { buildPayload, hasParts, ownerSendFields } from '../im-composer/model.js
 import { rememberSent } from '../im-composer/sent.js';
 import { ConversationMentions, MentionPlain } from './MentionText.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
+import { OPENS } from '../workbench/open-gesture.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -268,7 +269,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
     <ConversationMentions entry={entry} bots={bots}>
     <article ref={cardRef} className="cv-followed" data-compact={!expanded || undefined} data-unread={unread ? 'true' : undefined} data-testid={testId}>
       <header className="cv-followed-ctx">
-        <button type="button" className="cv-followed-open" onClick={onOpen}
+        <button type="button" className="cv-followed-open" {...OPENS} onClick={onOpen}
                 aria-label={fill(t('conversations.threads.open'), { title, where: followed.channelTitle })}>
           <span className="cv-followed-where">
             {followed.channelKind === 'group'
@@ -286,7 +287,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
         )}
         <span className="cv-followed-fill" />
         <time className="cv-followed-time" dateTime={new Date(followed.lastActivityAt).toISOString()}>{formatTime(followed.lastActivityAt)}</time>
-        <button type="button" className="cv-followed-jump" data-testid={`${testId}-open`} onClick={onOpen}>
+        <button type="button" className="cv-followed-jump" data-testid={`${testId}-open`} {...OPENS} onClick={onOpen}>
           <ArrowUpRight aria-hidden />
           {t(followed.channelKind === 'group' ? 'conversations.threads.viewInChannel' : 'conversations.threads.viewInDm')}
         </button>
@@ -319,7 +320,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
                     <time dateTime={new Date(root.createdAt).toISOString()}>{formatTime(root.createdAt)}</time>
                   )}
                 </header>
-                {root.text.trim() !== '' && <div className="cv-bd"><MentionPlain text={root.text.replace(/\s+/g, ' ').trim()} /></div>}
+                {root.text.trim() !== '' && <div className="cv-bd msg-text"><MentionPlain text={root.text.replace(/\s+/g, ' ').trim()} /></div>}
               </div>
             </div>
           )}

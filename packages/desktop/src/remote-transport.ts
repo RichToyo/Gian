@@ -51,14 +51,18 @@ export class DesktopRemoteTransport {
   ) {}
 
   async request(input: RemoteNativeRequest): Promise<RemoteNativeResponse> {
-    if (this.closed || this.requests.has(input.id) || !/^[A-Za-z0-9-]{16,64}$/.test(input.id)) {
+    if (this.closed || typeof input?.id !== 'string' || this.requests.has(input.id)
+      || !/^[A-Za-z0-9-]{16,64}$/.test(input.id)
+      || (input.body !== undefined && typeof input.body !== 'string')
+      || !input.headers || typeof input.headers !== 'object' || Array.isArray(input.headers)) {
       throw new Error('invalid remote request');
     }
     const origin = remoteOrigin(input.origin);
-    if (!remotePathAllowed(input.method, input.path)) throw new Error('remote path denied');
+    if (typeof input.path !== 'string' || !remotePathAllowed(input.method, input.path)) throw new Error('remote path denied');
     if (input.body && Buffer.byteLength(input.body) > MAX_BODY_BYTES) throw new Error('remote request too large');
     const headers = new Headers();
     for (const [name, value] of Object.entries(input.headers)) {
+      if (typeof value !== 'string') throw new Error('remote header denied');
       const lower = name.toLowerCase();
       if (lower === 'origin') {
         if (remoteOrigin(value) !== origin) throw new Error('remote origin mismatch');
@@ -110,7 +114,8 @@ export class DesktopRemoteTransport {
     socket.addEventListener('message', event => {
       const data = String(event.data);
       if (Buffer.byteLength(data) > MAX_FRAME_BYTES) {
-        socket.close(1009, 'frame_too_large');
+        // WebSocket clients may only initiate a close with 1000 or 3000-4999.
+        socket.close(4009, 'frame_too_large');
         return;
       }
       this.emit({ id, type: 'message', data });

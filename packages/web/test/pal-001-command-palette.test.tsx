@@ -220,12 +220,13 @@ describe('PAL-001: global search palette', () => {
     expect(calls).toBe(2);
   });
 
-  it('names the scopes with the 0.8 surfaces: IM and Automations (D-10)', () => {
+  it('names the scopes with the 0.8 surfaces: what was said in sessions, and Automations (D-10)', () => {
     openPalette();
     const labels = [...document.querySelectorAll<HTMLButtonElement>('.pal-filters .pal-chip:not([data-testid="pal-filter-archived"])')]
       .map(chip => chip.textContent);
-    expect(labels).toEqual(['All', 'Sessions', 'IM', 'Agents', 'Automations', 'Inbox', 'Settings', 'Commands']);
-    expect(screen.getByTestId('pal-filter-message')).toHaveTextContent('IM');
+    expect(labels).toEqual(['All', 'Sessions', 'In sessions', 'Agents', 'Automations', 'Inbox', 'Settings', 'Commands']);
+    expect(screen.getByTestId('pal-filter-message')).toHaveTextContent('In sessions');
+    // Messages of channels and direct messages need conversations: palette-messages.test.tsx.
     expect(screen.getByTestId('pal-filter-schedule')).toHaveTextContent('Automations');
     expect(labels).not.toContain('Messages');
     expect(labels).not.toContain('Timer');
@@ -353,5 +354,31 @@ describe('PAL-001: global search palette', () => {
     const row = await screen.findByText('Font size');
     await user.click(row);
     expect(onOpenSetting).toHaveBeenCalledWith('chat', 'settings-control-chat.fontSize');
+  });
+
+  it('finds channels and direct messages by name: first in IM, after the messages elsewhere', async () => {
+    mockFetch(async () => Response.json(searchPage([makeResult({ title: 'Release planning' })])));
+    const groups = () => [...document.querySelectorAll('.pal-section-head')].map(label => label.textContent);
+    const conversations = ['Prerelease', 'release', 'Build'].map(title => ({ id: title, title, icon: '#' }));
+    const onOpenConversation = vi.fn();
+    const palette = (first: boolean) => (
+      <CommandPalette open onClose={vi.fn()} sessions={[makeSession()]} workspaces={[]} context={CONTEXT}
+        onNavigate={vi.fn()} onOpenSetting={vi.fn()} onCommand={vi.fn()}
+        conversations={conversations} conversationsFirst={first} onOpenConversation={onOpenConversation} />
+    );
+    const view = render(palette(false));
+    const user = userEvent.setup();
+    expect(groups()).toEqual(['Recent', 'Commands']);
+    view.rerender(palette(true));
+    expect(groups()).toEqual(['Channels and direct messages', 'Recent', 'Commands']);
+    await user.type(screen.getByPlaceholderText(/Search sessions, messages/), 'rel');
+    await screen.findByText('Release planning');
+    expect(groups().slice(0, 2)).toEqual(['Channels and direct messages', 'Sessions']);
+    // What starts with it comes before what only has it somewhere.
+    expect([...document.querySelectorAll('.pal-row-label')].slice(0, 2).map(row => row.textContent)).toEqual(['release', 'Prerelease']);
+    view.rerender(palette(false));
+    expect(groups().slice(0, 2)).toEqual(['Sessions', 'Channels and direct messages']);
+    await user.click(screen.getByRole('button', { name: /Prerelease/ }));
+    expect(onOpenConversation).toHaveBeenCalledWith('Prerelease');
   });
 });

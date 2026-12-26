@@ -189,7 +189,7 @@ func readInboxSnapshotFrom(ctx context.Context, q queryContext, limit int) (stor
 		WHERE status = 'pending'
 		ORDER BY updated_at DESC, id ASC
 		LIMIT ?
-	`, limit+1)
+	`, limit)
 	if err != nil {
 		return storage.InboxSyncSnapshot{}, err
 	}
@@ -229,15 +229,10 @@ func readInboxSnapshotFrom(ctx context.Context, q queryContext, limit int) (stor
 		return storage.InboxSyncSnapshot{}, err
 	}
 
-	truncated := false
-	if len(items) > limit {
-		truncated = true
-		items = items[:limit]
-	}
 	return storage.InboxSyncSnapshot{
 		InboxRevision: inboxRev,
 		PendingCount:  pendingCount,
 		Items:         items,
-		Truncated:     truncated,
+		Truncated:     pendingCount > limit,
 	}, nil
 }

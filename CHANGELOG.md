@@ -20,7 +20,7 @@ Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 
 - **Tool access.** Computer Use and browser tools are available to all sessions by default, including delegated workers. Personal assistants can schedule work directly from channels and update their own sessions.
 - **Accounts.** Removed GitHub sign-in and Company IM. Hosts with a retired enrollment now fall back to local messaging.
-- **Agents.** Antigravity supports custom launch arguments. Gian bundles six 0.8.1 proxies with USTAR runtime archives and detects managed runtime updates independently of proxy updates.
+- **Agents.** Antigravity supports custom launch arguments. The desktop app no longer bundles proxies. Before resuming saved sessions, go online and install any missing providers in Settings > Agents.
 
 ### Fixed
 

@@ -21,23 +21,25 @@
  * `&longhistory=N` gives every channel's history N posts;
  * `&filter=needs` starts the sidebar on Needs you; `&files=1` attaches two
  * files to the Build root. Two bots (Inbox, Review).
- * v0.8.4 removed Company IM and its mock (`&companyim=` / `&cobots=` are
- * ignored). `&remotelabel=company-im` makes the remote members of
+ * `&remotelabel=company-im` makes the remote members of
  * `&receipts=` and `&im=rich` carry the Host's placeholder label
  * "Company IM" (what an install enrolled before still reports);
  * `&slackbot=1` adds a Slack Bridge peer, Deploy Bot @ Slack with an
  * avatar, to #Build's members, its history (a post from it and an owner
  * post that @mentions it) and the remote bot directory.
- * `&automations=1` (0.8 M6/M7) serves schedules with runs, inbound bindings
- * per bot and a sample MCP registry ("Team chat bridge", R6-D11); with
+ * `&automations=1` (0.8 M6/M7) serves schedules with runs and connectors
+ * (harness/acceptance/connectors-seed.ts, which has `&connectors=`); with
  * `&schedules=none` (v0.8.2 WS-3c) it serves no schedules. On its own
- * it plays today's Host: Create, Delete, mounts, health and Test are gated.
- * `&caps=mock` swaps in the fixture adapters that can do them (S02): New
- * creates into the served list, Delete removes from it, registered MCPs
- * mount and Check health / Test answer.
+ * it plays today's Host for schedules: Create and Delete are gated.
+ * `&caps=mock` swaps in the fixture adapter that can do them (S02): New
+ * creates into the served list, Delete removes from it. `&slow=1` answers
+ * the writes of a connector after four seconds.
  * `&folders=1` (0.8 S12) seeds Settings › General's Default Workspace and a
- * Pinned folder, a Recent folder and a second Gian Workspace for the File
- * folder switcher; with `&caps=mock` those folders list from a fixture tree.
+ * Pinned folder, a Recent folder and a second Gian Workspace for the
+ * folder switcher.
+ * `&files=` plays another Host for Files (harness/local-files.ts): `old` has
+ * no local folders, `browser` is not the desktop app, `denied` lets nobody
+ * read Documents, `big` has a folder with 10,000 files.
  * `&im=rich` (0.8 lane B): remote and offline DMs, presence, an owner
  * mention and a draft for the local IM sidebar and Home (see below).
  * 0.8.2 acceptance (WS-0, harness/acceptance/): `&agents=seed` serves three
@@ -58,14 +60,21 @@
  * (display name, handle, in a list, in code, and @You).
  * v0.8.4 WS-B2: with `&mentions=1` the @mentions also reach #Build's thread,
  * Followed threads and Saved; `&b2=1` adds a Slack member (Dana, with an
- * avatar URL) to #Build and serves message search in every conversation
- * (a fixed set of today's messages, matched by any word of the query).
+ * avatar URL) to #Build.
+ * v0.8.4: `&history=full|empty|fail|slow|building|old` answers the Search
+ * panel's five tabs and Cmd+K's messages (acceptance/history-demo.ts).
+ * v0.8.4 chat size: `&richthread=1` (with `&grouped=1`) gives #Build's thread a
+ * code block, a table and a long link, the widest things a reply can hold.
  * v0.8.2 WS-6b: `&bots6=work|empty|loading` seeds Inbox's work, Workers and
  * Task drawer (acceptance/bots-seed.ts); `&botpane=<px>` starts the bot
  * sidebar that wide; `&sidebarw=<px>` starts the app sidebar that wide.
+ * v0.8.4 UI polish: `&nativebrowser=1` opens the Browser beside IM with a
+ * stand-in for its native view and a screenshot error to raise;
+ * `&members=<n>` / `&longtitle=1` fill #Build's head
+ * (acceptance/native-browser-seed.ts).
  */
 import { StrictMode } from 'react';
-import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
+import { DEFAULT_CHAT_FONT_SIZE, DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
 import { createRoot } from 'react-dom/client';
 import { GianIconProvider } from '@gian/chat-ui';
 import { App } from '../src/App.js';
@@ -81,14 +90,18 @@ import { IM_TRANSLATE_TIMEOUT } from '../src/conversations/ImTranslation.js';
 import { scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import { NO_PARTS } from '../src/im-composer/model.js';
 import { configureAutomationsApi, createMockAutomationsApi } from '../src/automations8/automations-adapter.js';
-import { configureConnectorsApi, createMockConnectorsApi } from '../src/connectors8/connectors-adapter.js';
+import { seedConnectors } from './acceptance/connectors-seed.js';
 import type { Schedule } from '@gian/shared';
-import { configureFolderApi, createMockFolderApi } from '../src/panels8/folder-nav.js';
+import { OWNER_HOME, fakeLocalFiles, fakeText } from './local-files.js';
 import { agentsSeedResponse } from './acceptance/agents-seed.js';
 import { applyBotsSeed, botsSeedResponse, botsSeedScenario } from './acceptance/bots-seed.js';
+import { setUpMembersSeed } from './acceptance/members-seed.js';
 import { createSlackBridgeFakeHost } from './acceptance/slack-bridge-seed.js';
+import { setUpHistorySeed } from './acceptance/history-demo.js';
+import { headSeed, setUpNativeBrowserSeed } from './acceptance/native-browser-seed.js';
 import { setUpProxiesSeed } from './acceptance/proxies-seed.js';
-import { patchHarnessSettings, seedSkins } from './acceptance/skins-seed.js';
+import { seedSkins } from './acceptance/skins-seed.js';
+import { patchSettings } from './acceptance/settings-host.js';
 import { toast } from '../src/feedback.js';
 import '../src/styles/index.css';
 
@@ -171,6 +184,8 @@ const mentionThread = (page: { items: Array<Record<string, unknown>>; root: Reco
   ...page, root: { ...page.root, text: mentionWords.question },
   items: page.items.map(item => (typeof item.id === 'string' && mentionReplies[item.id] ? { ...item, text: mentionReplies[item.id] } : item)),
 });
+const richReply = 'Build passed, see https://ci.example.test/acme/web/runs/20261214/windows-2025/summary\n\n```sh\npnpm --filter @acme/web test -- --reporter=dot --retry=2 --shard=1/3\n```\n\n| Runner | Minutes | Result |\n| --- | ---: | --- |\n| windows-2025 | 14 | passed on retry |\n| ubuntu-24.04 | 6 | passed |';
+const richThread = (page: { items: Array<Record<string, unknown>> }) => ({ ...page, items: page.items.map(item => (item.id === 'g-thread-cont' ? { ...item, text: richReply } : item)) });
 const mentionFollowed = (page: { items?: Array<{ channelId: string; root: { id: string; text: string; summary: { latestReply: { excerpt: string } | null } } }> }) => ({
   ...page, items: (page.items ?? []).map(row => (row.channelId === 'build' && row.root.id === 'question' ? { ...row, root: { ...row.root, text: mentionWords.question!,
     summary: { ...row.root.summary, latestReply: row.root.summary.latestReply && { ...row.root.summary.latestReply, excerpt: mentionReplies.public! } } } } : row)),
@@ -183,35 +198,16 @@ const mentionLater: Record<string, string> = {
 const b2 = params.get('b2') === '1';
 const slackDana = { kind: 'human', id: 'slack-dana', name: 'Dana Whitfield', avatarUrl: 'https://avatars.example.test/dana.png',
   remote: { environmentId: 'env-slack', environmentName: 'Slack', remoteBotId: 'U-DANA', connected: true } };
-const searchCorpus = (): Record<string, Array<{ entryId: string; senderId: string; sender: string; minutes: number; snippet: string; rootId: string | null }>> => ({
-  build: [
-    { entryId: 'question', senderId: 'owner', sender: 'You', minutes: 15 * 60 + 59, snippet: 'Also the Windows runner, please. It was slow yesterday.', rootId: null },
-    { entryId: 'g-review', senderId: 'review', sender: 'Review', minutes: 16 * 60, snippet: 'Reviewed. Two flaky tests in checkout; both pass on retry.', rootId: null },
-    { entryId: 'g-review-2', senderId: 'review', sender: 'Review', minutes: 16 * 60, snippet: 'I opened a Worker to pin the Windows runner to the previous image.', rootId: null },
-    { entryId: 'g-thread-cont', senderId: 'inbox', sender: 'Inbox', minutes: 16 * 60, snippet: 'Build passed. Windows took 14 min.', rootId: 'question' },
-    { entryId: 'g-inbox', senderId: 'inbox', sender: 'Inbox', minutes: 16 * 60 + 4, snippet: 'Build passed on all three runners. Ready when you are.', rootId: null },
-  ],
-  release: [
-    { entryId: 'r-1', senderId: 'inbox', sender: 'Inbox', minutes: 14 * 60 + 30, snippet: 'Release notes drafted; the Windows runner fix is in the list.', rootId: null },
-    { entryId: 'r-2', senderId: 'review', sender: 'Review', minutes: 14 * 60 + 42, snippet: 'Flaky checkout tests are tagged for the next release.', rootId: null },
-  ],
-  'inbox-dm': [
-    { entryId: 'update', senderId: 'inbox', sender: 'Inbox', minutes: 11 * 60 + 5, snippet: 'Should I pin the runner image before the release?', rootId: null },
-  ],
-});
-const searchReply = (url: string) => {
-  const match = /^\/api\/(?:pa\/channels|im\/conversations)\/([^/]+)\/search\?q=(.*)$/.exec(url);
-  if (!match) return null;
-  const words = decodeURIComponent(match[2]!).toLowerCase().split(/\s+/).filter(Boolean);
-  const channelId = decodeURIComponent(match[1]!);
-  const shown: Record<string, string> = channelId === 'build' && params.get('mentions') === '1' ? { ...mentionWords, ...mentionReplies } : {};
-  const items = (searchCorpus()[channelId] ?? [])
-    // With `&mentions=1` the snippet is the words #Build shows (list marks dropped).
-    .map(item => (shown[item.entryId] ? { ...item, snippet: shown[item.entryId]!.replace(/\n- /g, ' ').replace(/`/g, '') } : item))
-    .filter(item => words.some(word => item.snippet.toLowerCase().includes(word)))
-    .map(({ minutes, ...item }) => ({ ...item, timestamp: new Date(at(Math.floor(minutes / 60), minutes % 60)).toISOString() }));
-  return { items };
-};
+// v0.8.4: `&many=30` adds that many channels (each with #Build's messages),
+// sessions and Markdown files (`~/Weekly`, with `&files=mac`), for many tabs.
+const many = Number(params.get('many') ?? 0);
+const MANY = ['design review', 'on-call', 'cart', 'checkout', 'search ranking', 'mobile', 'docs', 'billing', 'accessibility', 'performance'];
+const manyNames = Array.from({ length: many }, (_, index) => `${MANY[index % MANY.length]}${index < MANY.length ? '' : ` ${Math.floor(index / MANY.length) + 1}`}`);
+const manyChannel = /\/api\/pa\/channels\/(many-\d+)\//;
+// v0.8.4: `&members=<scenario>`, who can join #Build: see acceptance/members-seed.ts.
+const membersSeed = setUpMembersSeed(params.get('members'));
+// v0.8.4: `&history=<scenario>`, what search finds: see acceptance/history-demo.ts.
+const historySeed = setUpHistorySeed(params.get('history'));
 const longHistory = Number(params.get('longhistory') ?? 0);
 const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
   const sample = page.items.find(item => item.kind === 'post');
@@ -269,7 +265,8 @@ const slackHistory = (page: { items: Array<Record<string, unknown>>; readThrough
     post('slack-reply', top + 2, { kind: 'bot', id: SLACK_BOT_ID, name: 'Deploy Bot', remote: slackRemote }, 'Posted the release notes to #launch on Slack.'),
   ] };
 };
-const tamper = (url: string, body: unknown): unknown => {
+const tamper = (url: string, body: unknown): unknown => headSeed(params, url, tamperBody(url, body));
+const tamperBody = (url: string, body: unknown): unknown => {
   if (slackBot && url === '/api/pa/channels') {
     const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
     body = { ...page, items: page.items.map(entry => (entry.channelId === 'build' ? { ...entry, members: [...entry.members, slackMember] } : entry)) };
@@ -292,6 +289,11 @@ const tamper = (url: string, body: unknown): unknown => {
     const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
     body = { ...page, items: page.items.map(entry => (entry.channelId === 'build' ? { ...entry, members: [...entry.members, slackDana] } : entry)) };
   }
+  if (membersSeed && url === '/api/pa/channels') body = membersSeed.directory(body);
+  if (many && url === '/api/pa/channels') {
+    const page = body as { items: Array<Record<string, unknown>> };
+    body = { ...page, items: [...page.items, ...manyNames.map((title, index) => ({ ...page.items[0], channelId: `many-${index}`, epoch: `many-${index}-epoch`, title, unread: index % 9 === 4 ? 3 : 0, needsYou: 0 }))] };
+  }
   if (imRich && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
     return { ...page, items: [...page.items,
@@ -305,6 +307,7 @@ const tamper = (url: string, body: unknown): unknown => {
   if (grouped && url.endsWith('/build/threads/question')) body = groupThread(body as Parameters<typeof groupThread>[0]);
   if (grouped && params.get('mentions') === '1' && url.endsWith('/build/history')) body = mentionHistory(body as Parameters<typeof mentionHistory>[0]);
   if (grouped && params.get('mentions') === '1' && url.endsWith('/build/threads/question')) body = mentionThread(body as Parameters<typeof mentionThread>[0]);
+  if (grouped && params.get('richthread') === '1' && url.endsWith('/build/threads/question')) body = richThread(body as Parameters<typeof richThread>[0]);
   if (params.get('mentions') === '1' && url.startsWith('/api/pa/followed-threads')) body = mentionFollowed(body as Parameters<typeof mentionFollowed>[0]);
 
   if (longThread > 0 && url.includes('/threads/')) body = lengthen(body as Parameters<typeof lengthen>[0]);
@@ -365,6 +368,7 @@ if (params.get('desktop') === '1') {
         { kind: 'folder', path: `${root}/build/logs`, name: 'logs', mime: null },
         { kind: 'file', path: `${root}/docs/release-notes.md`, name: 'release-notes.md', mime: 'text/markdown' },
       ] }),
+      openPrivacySettings: async () => true,
     },
   };
 }
@@ -381,6 +385,7 @@ const bots = host ? [
     ...(imRich ? { activity: 'working', instructions: 'Review pull requests before each release.' } : {}) },
   ...(busySidebar ? [{ ...botView('scout', 'Scout', 'amber'), conversationError: 'Pick a home repo before Scout can talk.' }] : []),
   ...(imRich ? [{ ...botView('scribe', 'Scribe', 'plum'), pausedAt: 1 }] : []),
+  ...(membersSeed?.here ?? []).map(bot => botView(bot.id, bot.name, bot.color)),
 ] : [];
 if (receipts === 'full') configureLocalImExtras(createMockLocalImExtras({ phases: fixturePhases() }));
 if (imRich) {
@@ -401,7 +406,7 @@ const schedule = (id: string, name: string, extra: Record<string, unknown>) => (
   agent_name: 'Claude Code', workspace_id: 'acme', workspace_name: 'acme-web', prompt: 'Run the full e2e suite. If anything fails, open a Worker to find the cause and post a summary to #release.',
   trigger: { kind: 'cron', expression: '0 2 * * *' }, timezone: 'Europe/Lisbon', overlap_policy: 'skip', misfire_policy: 'run_once',
   next_run_at: new Date(Date.now() + 14 * 3_600_000).toISOString(), last_run_at: new Date(Date.now() - 10 * 3_600_000).toISOString(),
-  creator_kind: 'internal_session', creator_actor_id: null, created_at: '2026-12-01T08:00:00.000Z', updated_at: '2026-12-01T08:00:00.000Z',
+  creator_kind: 'internal_session', creator_actor_id: 'internal:inbox-session', created_at: '2026-12-01T08:00:00.000Z', updated_at: '2026-12-01T08:00:00.000Z',
   archived_at: null, revision: 1, ...extra,
 });
 const schedules = params.get('schedules') === 'none' ? [] : [
@@ -409,45 +414,24 @@ const schedules = params.get('schedules') === 'none' ? [] : [
   schedule('bump', 'Weekly dependency bump', { control_session_id: 'cart', control_session_title: 'Refactor the cart store', trigger: { kind: 'cron', expression: '0 9 * * 1' }, timezone: 'UTC', prompt: 'Run pnpm audit and open a PR for any patch-level fixes.' }),
   schedule('digest', 'Weekly release digest', { trigger: { kind: 'cron', expression: '0 16 * * 5' }, misfire_policy: 'skip' }),
   schedule('triage', 'Morning triage digest', { control_session_id: 'review-session', trigger: { kind: 'cron', expression: '30 8 * * 1-5' } }),
-  schedule('sweep', 'Flaky test sweep', { status: 'paused', control_session_id: 'playwright', trigger: { kind: 'interval', every_ms: 6 * 3_600_000, anchor_at: '2026-12-01T00:00:00.000Z' } }),
+  schedule('sweep', 'Flaky test sweep', { status: 'paused', status_reason: 'unknown_run', control_session_id: 'playwright', trigger: { kind: 'interval', every_ms: 6 * 3_600_000, anchor_at: '2026-12-01T00:00:00.000Z' } }),
   schedule('notes', 'Release notes draft', { status: 'completed', trigger: { kind: 'once', at: '2026-12-11T15:00:00.000Z' } }),
   schedule('old', 'Stale branch cleanup', { status: 'archived', archived_at: '2026-12-02T00:00:00.000Z' }),
 ];
 if (params.get('caps') === 'mock') {
   configureAutomationsApi(createMockAutomationsApi({ schedules: schedules as unknown as Schedule[] }));
-  configureConnectorsApi(createMockConnectorsApi());
 }
-const run = (id: string, hoursAgo: number, status: string, summary: string) => ({
+const run = (id: string, hoursAgo: number, status: string, summary: string | null, extra: Record<string, unknown> = {}) => ({
   id, schedule_id: 'nightly', trigger_kind: 'scheduled', scheduled_for: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), status,
   execution_mode: 'bound_session', target_session_id: 'inbox-session', fork_anchor: null, turn_id: `turn-${id}`, missed_count: 0, missed_from: null,
   missed_until: null, resolved_config: null, summary, error_code: status === 'failed' ? 'TURN_FAILED' : null, error_message: null,
   created_at: '2026-12-01T00:00:00.000Z', started_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
-  finished_at: new Date(Date.now() - hoursAgo * 3_600_000 + 14 * 60_000).toISOString(), updated_at: '2026-12-01T00:00:00.000Z', revision: 1,
+  finished_at: new Date(Date.now() - hoursAgo * 3_600_000 + 14 * 60_000).toISOString(), updated_at: '2026-12-01T00:00:00.000Z', revision: 1, ...extra,
 });
-const runs = [run('r1', 10, 'succeeded', '212 passed'), run('r2', 34, 'succeeded', '212 passed'), run('r3', 106, 'failed', '1 failed: checkout.spec.ts (WebKit)')];
-const bindings: Record<string, unknown[]> = {
-  inbox: [
-    { id: 'bind-chat', name: 'Team chat bridge', wake: true, description: '@mentions in #eng-alerts', lastEventAt: Date.now() - 60_000 },
-    { id: 'bind-ci', name: 'CI webhooks', wake: true, description: 'Failed builds on main', lastEventAt: Date.now() - 4 * 60_000 },
-  ],
-  review: [{ id: 'bind-dm', name: 'Team chat bridge', wake: false, description: 'All direct messages', lastEventAt: null }],
-};
-if (automations) {
-  const minute = 60_000;
-  localStorage.setItem('gian.v08.mcpRegistry', JSON.stringify([
-    { id: 'team-chat-bridge', name: 'Team chat bridge', icon: 'chat', enabled: true,
-      description: 'Pushes team chat messages into Gian and gives agents tools to send and search messages. One entry, two capabilities.',
-      mcp: { transport: 'stdio', command: 'team-chat-mcp --stdio', envKeys: ['CHAT_TOKEN'], tools: ['send_message', 'search_messages', 'list_channels', 'get_thread'] },
-      health: { state: 'alive', checkedAt: Date.now() - minute, latencyMs: 42 } },
-    { id: 'linear', name: 'Linear', icon: 'list', enabled: true, mcp: { transport: 'http', url: 'http://127.0.0.1:7801/mcp', envKeys: ['LINEAR_API_KEY'], tools: [] },
-      health: { state: 'unreachable', checkedAt: Date.now() - 3 * minute, error: 'ECONNREFUSED 127.0.0.1:7801', lastAliveAt: Date.now() - 26 * 3_600_000, failedChecks: 4 } },
-    { id: 'sentry', name: 'Sentry', icon: 'pulse', enabled: true, mcp: { transport: 'stdio', command: 'sentry-mcp', envKeys: [], tools: [] },
-      health: { state: 'checking', checkedAt: Date.now() } },
-    { id: 'postgres', name: 'Postgres (staging)', icon: 'db', enabled: false, mcp: { transport: 'stdio', command: 'pg-mcp --readonly', envKeys: ['PGURL'], tools: [] } },
-  ]));
-} else {
-  localStorage.removeItem('gian.v08.mcpRegistry');
-}
+const runs = [run('r1', 10, 'succeeded', '212 passed'), run('r2', 34, 'succeeded', '212 passed', { trigger_kind: 'manual' }),
+  run('r3', 106, 'failed', '1 failed: checkout.spec.ts (WebKit)'), run('r4', 130, 'failed', null, { error_code: null, error_message: 'host_restarted_during_execution' })];
+let socket: HarnessSocket | null = null;
+const connectors = automations || params.has('connectors') ? seedConnectors(params.get('connectors'), frame => socket?.tell(frame)) : null;
 if (params.get('filter')) localStorage.setItem('gian.conversations.filter', params.get('filter')!);
 else localStorage.removeItem('gian.conversations.filter');
 const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_order: 0, hidden: 0, pinned: 0,
@@ -455,6 +439,8 @@ const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_or
 const sync = stateSyncFixture();
 sync.config.locale = 'en';
 (sync.config as { theme: string }).theme = theme;
+// The app's own default text size, not the test fixture's: `&chatPx=` picks another.
+sync.config.chat_font_size = Number(params.get('chatPx') ?? DEFAULT_CHAT_FONT_SIZE);
 // v0.8.2 WS-6a: `&lightskin`, `&darkskin`, `&mode`, `&trans`, `&op`, `&glass=mac` (acceptance/skins-seed.ts).
 seedSkins(params, sync.config);
 // 0.8 lane B (S06): the rich IM scene has the Settings › Chat language pair set up (I7).
@@ -465,17 +451,6 @@ sync.workspaces = folders ? [workspace, infraWorkspace] : [workspace];
 if (folders) {
   updateV08Prefs(prefs => ({ ...prefs, defaultWorkspace: '/Users/owner/Workspace', pinnedFolders: ['/Users/owner/Design/0.8 mockups'] }));
   localStorage.setItem('gian.v08.recentFolders', JSON.stringify(['/Users/owner/Downloads']));
-  if (params.get('caps') === 'mock') {
-    configureFolderApi(createMockFolderApi({
-      '/Users/owner': ['Code/', 'Design/', 'Downloads/', 'Workspace/'],
-      '/Users/owner/Code': ['acme-web/', 'infra/'],
-      '/Users/owner/Code/infra': ['terraform/', 'README.md'],
-      '/Users/owner/Workspace': ['notes/', 'scratch/', 'todo.md'],
-      '/Users/owner/Design': ['0.8 mockups/'],
-      '/Users/owner/Design/0.8 mockups': ['session-file.png', 'switcher.png'],
-      '/Users/owner/Downloads': ['playwright-report.zip', 'Screenshot 2026-12-10 at 18.02.png'],
-    }));
-  }
 } else {
   localStorage.removeItem('gian.v08.recentFolders');
 }
@@ -483,6 +458,7 @@ sync.sessions = [
   sessionContractFixture({ id: 'cart', name: 'Refactor the cart store', workspace_id: 'acme', executor: 'codex', updated_at: '2026-12-08T09:40:00.000Z' }),
   sessionContractFixture({ id: 'playwright', name: 'Upgrade Playwright', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-08T08:40:00.000Z' }),
 ];
+manyNames.forEach((name, index) => sync.sessions.push(sessionContractFixture({ id: `many-${index}`, name: `Tidy up ${name}`, workspace_id: 'acme', executor: index % 2 ? 'codex' : 'claude', updated_at: '2026-12-08T06:00:00.000Z', ...(index % 9 === 4 ? { unread: 1 } : index === 7 ? { status: 'running' } : {}) })));
 if (busySidebar) {
   const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
   sync.workspaces.push({ ...workspace, id: 'docs', name: 'docs-site', path: '/tmp/docs-site', sort_order: 1 });
@@ -518,6 +494,7 @@ const botsSeed = botsSeedScenario(params.get('bots6'));
 if (botsSeed) applyBotsSeed(botsSeed, bots as unknown as Parameters<typeof applyBotsSeed>[1], sync);
 if (params.get('botpane')) localStorage.setItem('gian.pane.width.panel-side-bot', params.get('botpane')!);
 if (params.get('sidebarw')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { width: Number(params.get('sidebarw')) } }));
+setUpNativeBrowserSeed(params);
 if (params.get('guide') === '1') localStorage.removeItem('gian.gettingStarted.hidden');
 else localStorage.setItem('gian.gettingStarted.hidden', '1');
 const agentsSeed = params.get('agents');
@@ -623,6 +600,16 @@ if (panels) {
   }];
 }
 
+// The home folder of Files and of the folder bar (v0.8.4). `&files=old` plays a
+// Host without local folders, `=browser` a browser instead of the desktop app,
+// `=denied` a Documents that macOS keeps closed, `=big` a folder of 10,000 files.
+const localFiles = fakeLocalFiles(OWNER_HOME());
+const filesMode = params.get('files');
+if (filesMode === 'old' || filesMode === 'browser') localFiles.mode = filesMode;
+if (filesMode === 'denied') localFiles.files.Documents = { denied: true };
+if (filesMode === 'big') localFiles.files.Archive = Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`scan ${index + 1}.txt`, '']));
+if (many) localFiles.files.Weekly = Object.fromEntries(manyNames.map((name, index) => [`${String(index + 1).padStart(2, '0')} ${name}.md`, `# ${name}\n\n${'- One thing we agreed on\n'.repeat(40)}`]));
+(window as unknown as { localFiles: typeof localFiles }).localFiles = localFiles;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -630,17 +617,23 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const answer = slackHost.handle(url, init, new Error().stack);
     if (answer) return answer.then(result => json(result.body, result.status));
   }
+  const local = localFiles.respond(url, init?.signal);
+  if (local) return local.then(({ status, body }) => json(body, status));
+  if (url.startsWith('/api/files/content?')) {
+    const content = fakeText(localFiles, new URL(url, location.origin).searchParams.get('path') ?? '');
+    return content === null ? json({ error: 'not found' }, 404) : json({ content, size: content.length });
+  }
   const proxied = proxiesSeed?.respond(url, init);
   if (proxied) return proxied;
   // v0.8.4 WS-B1: `&groups=1` plays a Host with group channels (the @ picker
   // and the other group controls show).
   if (params.get('groups') === '1' && url === '/api/pa/group-settings') return json({ botExchangeCap: 3 });
+  const history = historySeed?.(url, init);
+  if (history) return history.then(({ status, body, text }) => (text === undefined ? json(body, status) : new Response(text, { status })));
+  const joining = membersSeed?.respond(url, init);
+  if (joining) return json(joining.body, joining.status);
   if (b2 && url === '/api/pa/remote-bots') return json({ items: [] });
   if (b2 && url === '/api/remote/settings') return json({ devices: [] });
-  if (b2 && url.includes('/search?q=')) {
-    const found = searchReply(url);
-    if (found) return json(found);
-  }
   if (agentsSeed) {
     const seeded = agentsSeedResponse(agentsSeed, url, init);
     if (seeded) return typeof seeded.body === 'string'
@@ -684,9 +677,13 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ? '# Inbox\n- Owns acme-web releases and the e2e suite.\n- Never change e2e timeouts; fix waits instead.\n- Safari runs need --project=webkit.\n\n## People\n- You prefer short status updates in #release.'
       : `# ${path}\n- Notes for ${path}.` });
   }
+  const connected = connectors?.respond(url, init);
+  if (connected) {
+    // `&slow=1`: long enough to see that something is on its way.
+    if (params.get('slow') === '1' && init?.method === 'POST') await new Promise(resolve => setTimeout(resolve, 4000));
+    return json(connected.body, connected.status);
+  }
   if (automations) {
-    const connectors = /^\/api\/pa\/bots\/([^/]+)\/connectors$/.exec(url);
-    if (connectors && (init?.method ?? 'GET') === 'GET') return json({ available: true, bindings: bindings[connectors[1]!] ?? [] });
     if (url.startsWith('/api/schedules?')) return json({ schedules, next_cursor: null });
     const runsMatch = /^\/api\/schedules\/([^/?]+)\/runs/.exec(url);
     if (runsMatch) return json({ runs: runsMatch[1] === 'nightly' ? runs : [], next_cursor: null });
@@ -700,6 +697,11 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       hangSeen += 1;
       if (hangSeen === 1) return json({ error: 'Host unavailable' }, 503);
       return new Promise<Response>(() => undefined);
+    }
+    const room = manyChannel.exec(url)?.[1];
+    if (host && room) {
+      const answer = await host.fn(url.replace(room, 'build'), init);
+      return new Response((await answer.text()).replace(/"build(-epoch)?"/g, `"${room}$1"`), { status: answer.status, headers: answer.headers });
     }
     return host ? host.fn(input, init) : json({ error: 'Not found' }, 404);
   }
@@ -733,7 +735,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url === '/api/auth/me') return json({ user: 'owner' });
   if (url === '/api/auth/ws-token') return json({ token: 'harness' });
-  if (url === '/api/settings') return json(init?.method === 'PATCH' ? patchHarnessSettings(sync.config, init.body) : sync.config);
+  if (url === '/api/settings') return json(init?.method === 'PATCH' ? Object.assign(sync, { config: patchSettings(sync.config, JSON.parse(String(init.body))) }).config : sync.config);
   if (url.startsWith('/api/agents')) return json({ agents: [] });
   if (url === '/api/apps') return json({ apps: [] });
   if (url === '/api/workspaces') return json(sync.workspaces);
@@ -787,8 +789,29 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ enabled: false, revision: 0, configRevision: 0, preferences: { ...DEFAULT_TRANSLATION_PREFERENCES }, results: [], automatic: {} });
   }
   if (url === '/api/pa/jobs') return json({ jobs: [] });
+  // A short conversation for every Session without one of its own.
+  const talk = /^\/api\/sessions\/([^/]+)\/events/.exec(url)?.[1];
+  if (talk) return json(shortTalk(talk));
   return json({ error: 'Not served by the harness' }, 404);
 }) as typeof fetch;
+
+const TALKS: Record<string, Array<[string, string]>> = {
+  cart: [
+    ['Move the cart lines into one store.', 'Done. `store.ts` now holds the lines, and `selectors.ts` the count and the total.'],
+    ['Does anything still read the old file?', 'Nothing does, so I deleted `legacy-cart.ts`. All 46 cart tests pass.'],
+  ],
+  playwright: [
+    ['Upgrade Playwright, and keep the snapshots as they are.', 'Upgraded. Two snapshots differ by one pixel in WebKit; I have not touched them.'],
+    ['Show me those two first.', 'They are the checkout button and the empty cart. Both moved because of a new default font size.'],
+  ],
+};
+function shortTalk(id: string) {
+  const start = Date.parse('2026-12-08T09:00:00.000Z');
+  return (TALKS[id] ?? [['Tidy this up, please.', 'Done. No behaviour changed, and the tests pass.']]).flatMap(([ask, answer], index) => [
+    { session_id: id, turn: index + 1, call_id: `u${index}`, event: 'user_message', ts: start + index * 600_000, data: { text: ask } },
+    { session_id: id, turn: index + 1, call_id: `a${index}`, event: 'assistant_text', ts: start + index * 600_000 + 60_000, data: { text: answer, itemId: `a${index}` } },
+  ]);
+}
 
 /** Signs in and sends the state sync; swallows everything else. */
 class HarnessSocket extends EventTarget {
@@ -800,6 +823,7 @@ class HarnessSocket extends EventTarget {
   onerror: ((ev: Event) => void) | null = null;
   constructor(readonly url: string) {
     super();
+    socket = this;
     setTimeout(() => { this.readyState = 1; this.fire('open', new Event('open')); }, 10);
   }
   private fire(type: string, ev: Event) {
@@ -809,6 +833,8 @@ class HarnessSocket extends EventTarget {
   private deliver(payload: unknown) {
     setTimeout(() => this.fire('message', new MessageEvent('message', { data: JSON.stringify(payload) })), 0);
   }
+  /** Something the Host says by itself. */
+  tell(frame: unknown) { this.deliver(frame); }
   send(data: string) {
     const frame = JSON.parse(data) as { type?: string };
     if (frame.type === 'auth') { this.deliver({ type: 'auth_ok', user: 'owner' }); this.deliver(sync); }

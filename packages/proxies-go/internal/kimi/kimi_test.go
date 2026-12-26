@@ -581,12 +581,14 @@ func runFakeKimiWeb() {
 		}()
 	})
 
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
-
 	origin := "http://" + ln.Addr().String()
 	ready, _ := json.Marshal(map[string]any{"origin": origin, "token": token})
 	fmt.Println(string(ready))
+	if os.Getenv("FAKE_KIMI_POST_READY_OUTPUT") == "1" {
+		fmt.Println(strings.Repeat("x", 512*1024))
+	}
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
 
 	<-shutdown
 	_ = srv.Close()

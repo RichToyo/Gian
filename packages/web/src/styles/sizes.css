@@ -1,0 +1,83 @@
+/* ============================================================
+   sizes.css: the one place for the app's sizes, type and times
+   (v0.8.4). Measured, in px and ms at 100% zoom. Colours belong to the
+   skins (styles/skins/), sizes belong here: a component reads a name
+   from this file, a skin never sets one.
+
+   The frame reads it today (ide-shell.css, side-rail.css); rows,
+   headers, messages, composers, menus and dialogs follow, each with its
+   own part. workbench/frame.ts has the frame's numbers for the layout's
+   sums; test/frame-sizes.test.ts keeps the two equal.
+   ============================================================ */
+
+:root {
+  /* ---------- Frame ---------- */
+  /* The window's width. Without the desktop app, page zoom is CSS zoom and
+     100vw is not it (display-prefs.ts). */
+  --frame-w: var(--gian-browser-viewport-width, 100vw);
+  --frame-top: 40px;
+  --frame-rail: 60px;
+  /* The two boxes: the sidebar with the main pane, and Panel 2. Their corners,
+     their distance to the window's right and bottom edge, and the gutter
+     between them, where the window shows. */
+  --frame-radius: 6px;
+  --frame-edge: 4px;
+  --frame-gutter: 4px;
+  /* Search in the top bar starts this far right of the rail: a share of the
+     window without the rail, whatever the sidebar does. */
+  --frame-search: clamp(180px, round((var(--frame-w) - var(--frame-rail)) * 0.2395, 1px), 560px);
+  /* The sidebar nobody has dragged: 18% of the same, from 220px to 320px, and
+     in a small window no more than Search has. */
+  --frame-side: min(var(--frame-search), clamp(220px, round((var(--frame-w) - var(--frame-rail)) * 0.18, 1px), 320px));
+  /* The handle between two panes, centred on their edge. */
+  --frame-handle: 8px;
+  /* The soft edge of a box over the window. In a box, one line parts a pane
+     from the next. */
+  --frame-shadow: -4px -4px 16px rgb(0 0 0 / 0.09);
+  --frame-line: 1px;
+
+  /* ---------- Rows ---------- */
+  --row-inset: 8px;
+  --row-radius: 6px;
+  --head-h: 49px;
+  --tabs-h: 38px;
+
+  /* ---------- Controls ---------- */
+  --bar-button: 26px;
+  --bar-field: 28px;
+  --bar-icon: 20px;
+  --button-h: 36px;
+  --button-sm-h: 28px;
+  --tile: 36px;
+
+  /* ---------- Type ---------- */
+  /* Lato is bundled (tokens.css) in 400, 700 and 900: ask for no other weight.
+     It has Latin only; every other script comes from the system. */
+  --font-sans: "Lato", -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif;
+  --fs-label: 11px;   --lh-label: 12px;
+  --fs-meta: 12px;    --lh-meta: 1.5;
+  --fs-small: 13px;   --lh-small-text: 1.25;
+  --fs-text: 15px;    --lh-text: 1.5;
+  --fs-head: 18px;    --lh-head: 1.33;
+  --fs-dialog: 22px;  --lh-dialog: 1.36;
+  --fw-regular: 400;
+  --fw-bold: 700;
+  --fw-black: 900;
+
+  /* ---------- Radii ---------- */
+  --radius-control: 4px;
+  --radius-button: 8px;
+  --radius-float: 12px;
+
+  /* ---------- Times ---------- */
+  --time-control: 80ms;
+  --time-rail: 125ms;
+  --time-line: 150ms;
+  --time-field: 160ms;
+  --ease-rail: cubic-bezier(0.17, 0.67, 0.55, 1.09);
+}
+
+/* The density setting changes the rows only; `cozy` is the measured size. */
+body { --row-h: 28px; }
+body[data-density="compact"] { --row-h: 24px; }
+body[data-density="roomy"] { --row-h: 32px; }

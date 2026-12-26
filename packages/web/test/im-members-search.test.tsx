@@ -1,8 +1,8 @@
 /**
  * v0.8.4 WS-B2: one Members control in the conversation head, the Members
  * panel (find, add, remove, roles, a Slack member's label and avatar) and the
- * Search panel (live highlighting, From / In filters, jump to the message
- * and its flash, in the timeline and inside a thread), with their keyboard:
+ * Search panel as an older Host answers it (live highlighting, the sender,
+ * jump to the message and its flash, in the timeline and inside a thread), with their keyboard:
  * Esc closes, Tab stays in the panel, focus goes back to the opener, and the
  * lists move with the arrow keys. The Host is a fetch stub.
  */
@@ -17,8 +17,7 @@ import { ConversationView, type ImSurface, type RightPane } from '../src/convers
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
-import { highlight, queryTerms, SEARCH_ALL_LIMIT, SearchPanel } from '../src/conversations/SearchPanel.js';
-import type { ConversationDirectoryEntry } from '../src/conversations/shared-types.js';
+import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { JUMP_FLASH_MS } from '../src/conversations/jump-flash.js';
 import type { BotView } from '../src/bots/bots-client.js';
 
@@ -30,10 +29,6 @@ const SEARCH: Record<string, unknown[]> = {
   '/api/pa/channels/build/search': [
     { entryId: 'question', senderId: 'owner', sender: 'You', timestamp: '2026-12-20T10:00:00.000Z', snippet: 'Check the build runner before the release', rootId: null },
     { entryId: 'private-thread', senderId: 'inbox', sender: 'Inbox', timestamp: '2026-12-20T10:05:00.000Z', snippet: 'Build passed. The Windows runner is flaky.', rootId: 'question' },
-  ],
-  '/api/im/conversations/inbox-dm/search': [
-    { entryId: 'update', senderId: 'inbox', sender: 'Inbox', timestamp: '2026-12-20T09:00:00.000Z', snippet: 'Release notes for the runner?', rootId: null },
-    { entryId: 'ask', senderId: 'owner', sender: 'You', timestamp: '2026-12-20T08:00:00.000Z', snippet: 'Can you find the runner notes?', rootId: null },
   ],
 };
 
@@ -72,24 +67,24 @@ function scenes() {
   return rooms;
 }
 
-async function setup({ im = true, groups = true, openAt = vi.fn(), strict = false } = {}) {
+async function setup({ im = true, groups = true, strict = false, more = {} as Partial<ImSurface> } = {}) {
   const calls = stubHost();
   const store = new ConversationStore(fixtureConversations(scenes()));
   await act(async () => { await store.loadDirectory(); });
   const runtime: GroupRuntime = { store, bots: LOCAL_BOTS, openChannel: vi.fn() };
   const probe = groups ? async () => ({ botExchangeCap: 3 }) : async () => { throw new Error('404'); };
-  const surface = { profileOf: () => null, openAt } as unknown as ImSurface;
+  const surface = { profileOf: () => null, ...more } as unknown as ImSurface;
   const panes: RightPane[] = [];
   function View() {
     const [pane, setPane] = useState<RightPane>(null);
     return <ConversationView store={store} channelId="build" bots={new Map()} pane={pane} onPane={next => { panes.push(next); setPane(next); }}
                              onOpenWorker={() => undefined} {...(im ? { im: surface } : {})} />;
   }
-  const app = <LocaleProvider><GroupSlotsProvider runtime={runtime} probe={probe}><View /></GroupSlotsProvider></LocaleProvider>;
+  const app = <LocaleProvider><ContextMenuProvider><GroupSlotsProvider runtime={runtime} probe={probe}><View /></GroupSlotsProvider></ContextMenuProvider></LocaleProvider>;
   render(strict ? <StrictMode>{app}</StrictMode> : app);
   await screen.findByTestId('timeline');
   if (groups) await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
-  return { calls, store, openAt, panes, user: userEvent.setup() };
+  return { calls, store, panes, user: userEvent.setup() };
 }
 
 const head = () => document.querySelector<HTMLElement>('.cv-head')!;
@@ -119,12 +114,120 @@ describe('the conversation head', () => {
   });
 });
 
+describe('the title’s menu has all that the menu of the row in the sidebar has', () => {
+  it('marks it read while it isn’t, and leaves', async () => {
+    const [markRead, leave] = [vi.fn(), vi.fn(async () => undefined)];
+    const { store, user } = await setup({ more: { markRead, leave } });
+    const unread = store.entry('build')!.unread;
+    expect(unread).toBeGreaterThan(0);
+    await user.click(screen.getByTestId('head-title-menu'));
+    const names = () => within(screen.getByTestId('head-menu')).getAllByRole('menuitem').map(item => item.textContent);
+    expect(names()).toEqual(['View details', 'Mark as read', 'Leave channel']);
+    await user.click(screen.getByTestId('head-menu-read'));
+    expect(markRead).toHaveBeenCalledWith('build');
+    expect(screen.queryByTestId('head-menu')).toBeNull();
+  });
+});
+
+describe('a DM has no Members control (v0.8.4)', () => {
+  /** One mounted view, as an IM pane is: the conversation and its pane are props. */
+  async function openDm({ im = true, pane: first = null as RightPane, keepPane = false } = {}) {
+    stubHost();
+    const store = new ConversationStore(fixtureConversations(scenes()));
+    await act(async () => { await store.loadDirectory(); });
+    const surface = { profileOf: () => null } as unknown as ImSurface;
+    const panes: RightPane[] = [];
+    let show!: (channelId: string) => void;
+    function View() {
+      const [channelId, setChannelId] = useState('inbox-dm');
+      const [pane, setPane] = useState<RightPane>(first);
+      show = setChannelId;
+      return <ConversationView store={store} channelId={channelId} bots={new Map()} pane={pane} onPane={next => { panes.push(next); if (!keepPane) setPane(next); }}
+                               onOpenWorker={() => undefined} {...(im ? { im: surface } : {})} />;
+    }
+    const runtime: GroupRuntime = { store, bots: LOCAL_BOTS, openChannel: vi.fn() };
+    render(<LocaleProvider><GroupSlotsProvider runtime={runtime} probe={async () => ({ botExchangeCap: 3 })}><View /></GroupSlotsProvider></LocaleProvider>);
+    await waitFor(() => expect(head()).toHaveTextContent('Inbox'));
+    return { panes, show: (channelId: string) => act(() => { show(channelId); }), user: userEvent.setup() };
+  }
+  const noMembers = () => {
+    expect(screen.queryByTestId('members-toggle')).toBeNull();
+    expect(screen.queryByTestId('members-popover')).toBeNull();
+    expect(screen.queryByTestId('conversation-members-pane')).toBeNull();
+    expect(document.querySelector('.cv-members-pill, .cv-members-stack')).toBeNull();
+  };
+
+  it.each([['IM', true], ['the 0.7 view', false]])('shows no pill (%s)', async (_name, im) => {
+    await openDm({ im });
+    noMembers();
+    expect(within(head()).queryAllByRole('button', { name: /member/i })).toEqual([]);
+  });
+
+  it('offers no way in from the title menu or the details drawer', async () => {
+    const { user } = await openDm();
+    await user.click(screen.getByTestId('head-title-menu'));
+    expect(screen.queryByRole('menuitem', { name: /member/i })).toBeNull();
+    await user.click(screen.getByTestId('head-menu-details'));
+    await screen.findByTestId('conversation-info-pane');
+    expect(screen.queryByTestId('info-manage-members')).toBeNull();
+    noMembers();
+  });
+
+  it('closes a Members panel it was handed instead of showing it', async () => {
+    const { panes } = await openDm({ pane: { kind: 'members' } });
+    noMembers();
+    expect(panes).toEqual([null]);
+  });
+
+  it('never draws the panel, not even until the pane is closed', async () => {
+    const { panes } = await openDm({ pane: { kind: 'members' }, keepPane: true });
+    expect(panes[0]).toBeNull();
+    noMembers();
+  });
+
+  it('closes the panel when you go from a channel to a DM', async () => {
+    const { user, show, panes } = await openDm();
+    show('build');
+    await user.click(await screen.findByTestId('members-toggle'));
+    expect(screen.getByTestId('members-popover')).toBeInTheDocument();
+    show('inbox-dm');
+    await waitFor(() => expect(panes.at(-1)).toBeNull());
+    noMembers();
+    show('build');
+    expect(await screen.findByTestId('members-toggle')).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+describe('the pill in a narrow head (v0.8.4)', () => {
+  // jsdom has no layout; the browser probe measures the boxes. These are the
+  // rules it depends on.
+  const rule = (file: string, selector: string) => {
+    const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const at = css.indexOf(`${selector} {`);
+    expect(at, selector).toBeGreaterThanOrEqual(0);
+    return css.slice(at, css.indexOf('}', at));
+  };
+
+  it('keeps its size, and the icon-button rule leaves it alone', () => {
+    expect(rule('src/conversations/im-panels.css', '.cv-head-btn.cv-members-pill')).toMatch(/flex-shrink: 0;.*gap: 6px; width: auto;.*padding: 0 9px 0 4px;/);
+    const css = readFileSync('src/styles/conversations.css', 'utf8');
+    const squeezed = [...css.matchAll(/([^{}\n]*\.cv-head-btn[^{}\n]*)\{[^}]*width: 28px/g)].map(match => match[1]!.trim());
+    expect(squeezed).toEqual(['.cv-head-actions .cv-head-btn:not(.cv-members-pill)']);
+  });
+
+  it('lets the title give way', () => {
+    expect(rule('src/styles/conversations.css', '.cv-head-title-wrap')).toContain('min-width: 0');
+    expect(readFileSync('src/styles/conversations.css', 'utf8')).toContain('.cv-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }');
+    expect(rule('src/styles/conversations.css', '.cv-head .cv-pill')).toMatch(/flex: none; white-space: nowrap/);
+  });
+});
+
 describe('the Members panel', () => {
   it('lists everyone with roles, a Slack member with its label and avatar, and finds people as you type', async () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('members-toggle'));
     const panel = screen.getByTestId('members-popover');
-    const members = () => [...panel.querySelectorAll('li.cv-mp-row:not([data-testid^="member-candidate-"])')];
+    const members = () => [...panel.querySelectorAll('li.cv-mp-row')];
     expect(screen.getByTestId('members-search')).toHaveFocus();
     expect(screen.getByTestId('members-toggle')).toHaveAttribute('aria-pressed', 'true');
     expect(within(panel).getByTestId('member-owner')).toHaveTextContent('YouOwner');
@@ -138,8 +241,9 @@ describe('the Members panel', () => {
     expect(within(panel).queryByTestId('member-remove-owner')).toBeNull();
     expect(within(panel).queryByTestId('member-remove-slack-dana')).toBeNull();
     expect(within(panel).getByTestId('member-remove-review')).toBeInTheDocument();
-    // A bot of this Gian not in the channel yet.
-    expect(await within(panel).findByTestId('member-candidate-writer')).toBeInTheDocument();
+    // Only who is in it: a bot that isn't yet is behind "Add member".
+    expect(within(panel).queryByText('Writer')).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Add member' })).toBeEnabled();
 
     const heading = () => within(panel).getByRole('heading', { name: /^In this conversation/ });
     const total = members().length;
@@ -151,7 +255,6 @@ describe('the Members panel', () => {
     expect(heading()).toHaveTextContent(`In this conversation · ${members().length} of ${total}`);
     expect(members().length).toBeLessThan(total);
     expect(within(panel).queryByTestId('member-inbox')).toBeNull();
-    expect(within(panel).queryByTestId('member-candidate-writer')).toBeNull();
     await user.clear(screen.getByTestId('members-search'));
     expect(heading()).toHaveTextContent(`In this conversation · ${total}`);
     expect(heading()).not.toHaveTextContent(' of ');
@@ -167,21 +270,20 @@ describe('the Members panel', () => {
     const { user, calls } = await setup();
     await user.click(screen.getByTestId('members-toggle'));
     const panel = screen.getByTestId('members-popover');
-    await within(panel).findByTestId('member-candidate-writer');
     await user.click(within(panel).getByTestId('member-remove-review'));
     await waitFor(() => expect(calls.find(call => call.method === 'PUT' && call.path === '/api/pa/channels/build/members/review')?.body)
       .toMatchObject({ channelId: 'build', epoch: 'epoch-1', botId: 'review', action: 'remove' }));
     // Keyboard: find Writer, ↓ into the list, Enter adds it.
-    await waitFor(() => expect(within(panel).getByTestId('member-add-writer')).toBeEnabled());
+    await waitFor(() => expect(within(panel).getByTestId('members-add')).toBeEnabled());
     const search = screen.getByTestId('members-search');
     await user.click(search);
     await user.type(search, 'wri');
     await user.keyboard('{ArrowDown}');
-    expect(within(panel).getByTestId('member-candidate-writer')).toHaveFocus();
+    expect(within(panel).getByTestId('member-add-writer')).toHaveFocus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls.find(call => call.path === '/api/pa/channels/build/members/writer')?.body).toMatchObject({ action: 'add', botId: 'writer' }));
     // Delete on a member's row removes it.
-    await waitFor(() => expect(within(panel).getByTestId('member-add-writer')).toBeEnabled());
+    await waitFor(() => expect(within(panel).getByTestId('members-add')).toBeEnabled());
     await user.clear(search);
     await user.type(search, 'inbox');
     await user.keyboard('{ArrowDown}');
@@ -194,7 +296,6 @@ describe('the Members panel', () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('members-toggle'));
     const card = screen.getByTestId('conversation-members-pane');
-    await within(card).findByTestId('member-candidate-writer');
     const focusables = [...card.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')];
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
@@ -221,7 +322,6 @@ describe('the Members panel', () => {
     // development); that must not pull focus back to the pill.
     const { user } = await setup({ strict: true });
     await user.click(screen.getByTestId('members-toggle'));
-    await within(screen.getByTestId('conversation-members-pane')).findByTestId('member-candidate-writer');
     expect(screen.getByTestId('members-search')).toHaveFocus();
     await user.keyboard('rev');
     expect(within(screen.getByTestId('conversation-members-pane')).queryByTestId('member-inbox')).toBeNull();
@@ -259,7 +359,7 @@ describe('the Search panel', () => {
     await user.click(screen.getByTestId('head-search'));
     const input = screen.getByTestId('conversation-search-input');
     expect(input).toHaveFocus();
-    expect(screen.getByTestId('search-status')).toHaveTextContent('Type to search');
+    expect(screen.getByTestId('search-status')).toHaveTextContent('Type to find messages and file names');
     await user.type(input, 'runner flaky');
     const thread = await screen.findByTestId('search-result-private-thread');
     const root = screen.getByTestId('search-result-question');
@@ -271,11 +371,13 @@ describe('the Search panel', () => {
     expect([...screen.getByTestId('search-results').children].map(child => (child as HTMLElement).dataset.testid))
       .toEqual(['search-result-private-thread', 'search-result-question']);
     // From: Inbox only, then anyone again.
-    await user.click(screen.getByTestId('search-from-inbox'));
-    expect(screen.queryByTestId('search-result-question')).toBeNull();
+    await user.click(screen.getByTestId('search-from'));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: /Inbox$/ }));
+    await waitFor(() => expect(screen.queryByTestId('search-result-question')).toBeNull());
     expect(screen.getByTestId('search-status')).toHaveTextContent('1 result');
-    await user.click(screen.getByTestId('search-from-any'));
-    expect(screen.getByTestId('search-result-question')).toBeInTheDocument();
+    await user.click(screen.getByTestId('search-from'));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Anyone' }));
+    expect(await screen.findByTestId('search-result-question')).toBeInTheDocument();
   });
 
   it('jumps to a timeline message and flashes it for a moment', async () => {
@@ -318,45 +420,6 @@ describe('the Search panel', () => {
     expect(reduced).toMatch(/\.cv-msg\[data-flash="true"\]\s*\{[^}]*animation: none/);
   });
 
-  it('searches every conversation under All, filters by conversation, and opens a result where it lives', async () => {
-    const { user, calls, openAt } = await setup();
-    await user.click(screen.getByTestId('head-search'));
-    await user.type(screen.getByTestId('conversation-search-input'), 'runner');
-    await screen.findByTestId('search-result-question');
-    expect(screen.queryByTestId('search-result-update')).toBeNull();
-    await user.click(screen.getByTestId('search-scope-all'));
-    expect(screen.getByTestId('search-scope-all')).toHaveAttribute('aria-pressed', 'true');
-    const other = await screen.findByTestId('search-result-update');
-    expect(calls.some(call => call.path.startsWith('/api/im/conversations/inbox-dm/search?q=runner'))).toBe(true);
-    // A DM named after the sender ("Inbox" from Inbox) shows no place; from someone else it does.
-    expect(within(other).queryByTestId('search-where-update')).toBeNull();
-    expect(within(await screen.findByTestId('search-result-ask')).getByTestId('search-where-ask')).toHaveTextContent('Inbox');
-    // Under All, a quiet note says what is searched (here every conversation fits).
-    expect(screen.getByTestId('search-all-note')).toHaveTextContent('Searching all your conversations.');
-    await user.click(screen.getByTestId('search-in-inbox-dm'));
-    expect(screen.queryByTestId('search-result-question')).toBeNull();
-    await user.click(screen.getByTestId('search-result-update'));
-    expect(openAt).toHaveBeenCalledWith('inbox-dm', { rootId: null, entryId: 'update' });
-  });
-
-  it('searches at most the 30 most recent conversations under All, and says so', async () => {
-    const calls = stubHost();
-    const directory = Array.from({ length: SEARCH_ALL_LIMIT + 5 }, (_, i) => ({
-      channelId: `room-${i}`, epoch: 'e', revision: 1, title: `Room ${i}`, kind: 'group', members: [], busy: false, unread: 0, needsYou: 0,
-    })) as unknown as ConversationDirectoryEntry[];
-    const user = userEvent.setup();
-    render(<LocaleProvider><SearchPanel channelId="room-0" entry={directory[0]!} directory={directory} bots={new Map()} onOpen={() => undefined} /></LocaleProvider>);
-    expect(screen.queryByTestId('search-all-note')).toBeNull();
-    await user.click(screen.getByTestId('search-scope-all'));
-    expect(screen.getByTestId('search-all-note')).toHaveTextContent('Searching your 30 most recent conversations.');
-    await user.type(screen.getByTestId('conversation-search-input'), 'runner');
-    await waitFor(() => expect(calls.filter(call => call.path.includes('/search?q=runner'))).toHaveLength(SEARCH_ALL_LIMIT));
-    const searched = calls.filter(call => call.path.includes('/search?q=runner')).map(call => call.path.split('/')[4]);
-    expect(searched).toEqual(directory.slice(0, SEARCH_ALL_LIMIT).map(entry => entry.channelId));
-    await user.click(screen.getByTestId('search-scope-here'));
-    expect(screen.queryByTestId('search-all-note')).toBeNull();
-  });
-
   it('moves through the results with the arrow keys, opens one with Enter, and closes with Esc', async () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('head-search'));
@@ -378,15 +441,5 @@ describe('the Search panel', () => {
     await screen.findByTestId('search-result-question');
     await user.keyboard('{ArrowDown}{Enter}');
     await waitFor(() => expect(screen.getByTestId('timeline').querySelector('[data-entry-id="question"]')).toHaveAttribute('data-flash', 'true'));
-  });
-});
-
-describe('highlight', () => {
-  it('marks each word, longest first, without regard to case, and escapes the pattern', () => {
-    expect(queryTerms('  Run  runner RUN ')).toEqual(['runner', 'run']);
-    const parts = highlight('The Runner runs (a+b)', queryTerms('runner (a+b)'));
-    const marks = parts.filter(part => typeof part !== 'string') as Array<{ props: { children: string } }>;
-    expect(marks.map(mark => mark.props.children)).toEqual(['Runner', '(a+b)']);
-    expect(highlight('nothing here', [])).toEqual(['nothing here']);
   });
 });

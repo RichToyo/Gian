@@ -1,6 +1,7 @@
 package pa
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -146,6 +147,8 @@ type BotAutomation struct {
 	OverlapPolicy    string          `json:"overlap_policy"`
 	MisfirePolicy    string          `json:"misfire_policy"`
 	Status           string          `json:"status"`
+	StatusReason     *string         `json:"status_reason"`
+	CreatedBy        string          `json:"created_by"`
 	Revision         int             `json:"revision"`
 	NextRunAt        string          `json:"next_run_at,omitempty"`
 	LastRunAt        string          `json:"last_run_at,omitempty"`
@@ -302,6 +305,9 @@ type Assignment struct {
 	Effort    string `json:"effort,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
+	// WaitingForDecision says why the message of an open assignment was set aside. It stays in
+	// the Worker's queue until somebody sends or removes it.
+	WaitingForDecision string `json:"waitingForDecision,omitempty"`
 }
 
 // Ask represents an owner question surfaced via pa.ask.
@@ -638,6 +644,9 @@ type BotMessageRequest struct {
 	OwnerIM                   bool `json:"-"`
 	// AllowOwnerDMWorkerSteer is set only by trusted owner DM entry points.
 	AllowOwnerDMWorkerSteer bool `json:"-"`
+	// MaySteer keeps a message out of a running turn it doesn't belong to, although the origin is
+	// the same: threads of a direct conversation share theirs. nil allows every such turn.
+	MaySteer func(ctx context.Context, turnID string) bool `json:"-"`
 	// DeliveryID optionally specifies a caller-reserved stable delivery ID (e.g. sched-deliv-<runID>)
 	// for idempotent dispatch linkage across schedule/internal callers.
 	DeliveryID string `json:"-"`

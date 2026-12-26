@@ -11,7 +11,7 @@
 .b8-dot[data-tone="failed"] { background: var(--danger); }
 .pill8 {
   display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 7px; flex: none;
-  font: 600 12px/1 var(--font-sans); white-space: nowrap; background: var(--hairline); color: var(--text-2);
+  font: 700 12px/1 var(--font-sans); white-space: nowrap; background: var(--hairline); color: var(--text-2);
 }
 .pill8::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.9; }
 .pill8[data-tone="running"] { background: var(--ok-soft); color: color-mix(in oklch, var(--ok) 80%, var(--text)); }
@@ -19,7 +19,7 @@
 .pill8[data-tone="done"] { background: var(--info-soft); color: var(--info); }
 .pill8[data-tone="failed"] { background: var(--danger-soft); color: var(--danger); }
 .pill8[data-tone="kind"]::before, .pill8[data-tone="paused"]::before, .pill8[data-tone="stopped"]::before { display: none; }
-.pill8[data-tone="kind"] { font-weight: 550; }
+.pill8[data-tone="kind"] { font-weight: 400; }
 
 /* ---------- sidebar ---------- */
 .b8-side { display: flex; flex-direction: column; min-height: 0; flex: 1; container: b8side / inline-size; }
@@ -29,7 +29,7 @@
 .b8-sec-hd h3 { margin: 0; }
 .b8-sec-hd h3 button {
   display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; cursor: pointer;
-  font: 650 var(--type-caption)/1 var(--font-sans); color: var(--text-2);
+  font: 700 var(--type-caption)/1 var(--font-sans); color: var(--text-2);
 }
 .b8-sec-hd svg { width: 14px; height: 14px; }
 .b8-add { border: 0; background: none; color: var(--text-3); cursor: pointer; border-radius: 6px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
@@ -46,8 +46,12 @@
 .b8-av-dot[data-tone="running"] { background: var(--ok); }
 .b8-av-dot[data-tone="needs"] { background: var(--warn); }
 .b8-av-dot[data-tone="idle"], .b8-av-dot[data-tone="paused"] { background: var(--bg); box-shadow: inset 0 0 0 2px var(--text-3); }
+/* In dark mode the page behind the content is lighter than the sidebar: the
+   ring is cut out in the sidebar's own colour. */
+body[data-theme="dark"] .ide-sidebar .b8-av-dot { border-color: var(--sb-bg-solid); }
+body[data-theme="dark"] .ide-sidebar .b8-av-dot:is([data-tone="idle"], [data-tone="paused"]) { background: var(--sb-bg-solid); }
 .b8-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.b8-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b8-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Line 1 (design-v1 bsSide .l1): name, then the state, age and unread dot at the end. */
 .b8-l1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .b8-l1 .b8-title { flex: 1; min-width: 0; }
@@ -72,8 +76,8 @@
 .b8-children { list-style: none; margin: 0 0 4px 22px; padding: 0 0 0 10px; position: relative; }
 .b8-children::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; border-radius: 1px; background: var(--hairline); }
 .b8-child { padding: 6px 8px; gap: 8px; font-size: 13.5px; }
-.b8-child .b8-title { flex: 1; font-weight: 500; color: var(--text-2); }
-.b8-earlier .b8-title, .b8-more { color: var(--text-3); font-weight: 550; }
+.b8-child .b8-title { flex: 1; font-weight: 400; color: var(--text-2); }
+.b8-earlier .b8-title, .b8-more { color: var(--text-3); font-weight: 400; }
 .b8-folder { width: 30px; height: 30px; flex: none; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); }
 .b8-folder svg { width: 15px; height: 15px; color: var(--text-3); }
 .b8-age { color: var(--text-3); font-size: 12.5px; flex: none; }
@@ -91,7 +95,7 @@
   flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0;
   height: var(--pane-head-h, 48px); padding: 0 var(--pane-head-pad-r, 14px) 0 var(--pane-head-pad-l, 20px);
 }
-.bot8-title { display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: none; padding: 3px 6px; margin-left: -2px; border-radius: 8px; cursor: pointer; font: 650 var(--fz-15)/1.2 var(--font-sans); color: var(--text); }
+.bot8-title { display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: none; padding: 3px 6px; margin-left: -2px; border-radius: 8px; cursor: pointer; font: 700 var(--fz-15)/1.2 var(--font-sans); color: var(--text); }
 .bot8-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot8-title svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
 .bot8-title:hover { background: var(--msg-hover); }
@@ -108,11 +112,11 @@
 .tabs8 { display: flex; gap: 18px; padding: 0 18px; }
 .tabs8 button {
   position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px; border: 0; background: none;
-  color: var(--text-2); font: 550 14px/1 var(--font-sans); cursor: pointer;
+  color: var(--text-2); font: 400 14px/1 var(--font-sans); cursor: pointer;
 }
-.tabs8 button.on { color: var(--text); font-weight: 650; }
+.tabs8 button.on { color: var(--text); font-weight: 700; }
 .tabs8 button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 2px; height: 2.5px; border-radius: 2px; background: var(--accent); }
-.tab8-n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--hairline); font: 650 11.5px/18px var(--font-sans); text-align: center; color: var(--text-2); }
+.tab8-n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--hairline); font: 700 11.5px/18px var(--font-sans); text-align: center; color: var(--text-2); }
 .tab8-n.warn8 { background: var(--warn-soft); color: var(--warn-text); }
 .bot8-activity, .bot8-worker { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .bot8-embed { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -130,7 +134,7 @@
 .src8[data-kind="unknown"] { color: var(--text-3); }
 .bot8-crumb { display: flex; align-items: center; gap: 8px; padding: 8px var(--pane-head-pad-r, 14px) 8px var(--pane-head-pad-l, 20px); font-size: 14px; }
 .bot8-crumb-sep { color: var(--text-3); }
-.link8 { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent-text); font: 600 13px var(--font-sans); }
+.link8 { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent-text); font: 700 13px var(--font-sans); }
 .link8 svg { width: 14px; height: 14px; }
 
 /* ---------- .botpane (inside unified PanelSideDrawer) ---------- */
@@ -149,7 +153,7 @@
   display: flex; flex-direction: column; gap: 5px; padding: 11px 12px; border: 0; border-radius: 12px; background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--hairline); text-align: left; font: 13px/1.4 var(--font-sans); color: var(--text);
 }
-.bp8-card strong { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 650; }
+.bp8-card strong { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 700; }
 .bp8-worker { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; cursor: pointer; }
 .bp8-worker.on { box-shadow: inset 0 0 0 1.5px var(--accent-ring); }
 .bp8-wide { flex-basis: 100%; }
@@ -158,7 +162,7 @@
 .bp8-ask { display: flex; flex-direction: column; gap: 6px; padding: var(--space-3) 14px; box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--warn) 45%, transparent), var(--shadow-1); font-size: var(--type-small); }
 .bp8-ask strong { font: var(--fw-heading) var(--type-heading)/var(--lh-heading) var(--font-sans); }
 .bp8-ask-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
-.btn8.primary8 { background: var(--accent); color: var(--text-inv); box-shadow: none; }
+.btn8.primary8 { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .btn8.danger8 { color: var(--danger); }
 .bp8-line { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 10px; background: none; text-align: left; font: 13.5px var(--font-sans); color: var(--text); width: 100%; }
 .bp8-line svg { width: 15px; height: 15px; color: var(--text-3); flex: none; }
@@ -168,7 +172,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .bp8-empty { margin: 2px 0; color: var(--text-3); font-size: 13px; }
 /* Compact Automations & Connectors summaries inside Plugin. */
 .bp8-section { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-.bp8-manage { font-size: 12px; font-weight: 550; }
+.bp8-manage { font-size: 12px; font-weight: 700; }
 .bp8-manage svg { width: 13px; height: 13px; }
 .bp8-compact-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .bp8-compact-row {
@@ -178,7 +182,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
 }
 .bp8-compact-ic { width: 14px; height: 14px; color: var(--text-3); flex: none; }
 .bp8-compact-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.bp8-compact-name { font: 600 13px/1.3 var(--font-sans); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-compact-name { font: 700 13px/1.3 var(--font-sans); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp8-compact-sub { font: 12px/1.3 var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp8-compact-pill { height: 20px; padding: 0 7px; font-size: 11px; flex: none; }
 /* History (day-grouped) and Memory (structured browser), M5.7. */
@@ -186,7 +190,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .bp8-hrow { align-items: flex-start; }
 .bp8-hrow .b8-dot { margin-top: 6px; }
 .bp8-hist-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.bp8-hist-t strong { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-hist-t strong { font-size: 13.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp8-hist-t .bp8-dim { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp8-mem { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }
 .bp8-mprev { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; padding: 10px 12px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); }
@@ -210,7 +214,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .bp8-mf .bp8-line > .bp8-dim { flex: none; }
 .bp8-mf-kids { margin-left: 16px; padding-left: 8px; position: relative; display: flex; flex-direction: column; }
 .bp8-mf-kids::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; border-radius: 1px; background: var(--hairline); }
-.bp8-more span { color: var(--text-3); font-weight: 550; }
+.bp8-more span { color: var(--text-3); font-weight: 400; }
 
 /* ---------- Bot settings (a panel of the unified PanelSideDrawer) ---------- */
 /* In flow inside the drawer card, like the bot views: no sheet overlay, no
@@ -280,14 +284,14 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .bp8-worker-open { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 7px 8px; border: 0; border-radius: inherit; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .bp8-worker-open:hover { background: var(--row-hover); }
 .bp8-worker-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.bp8-worker-top > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--type-small)/var(--lh-small) var(--font-sans); }
+.bp8-worker-top > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 var(--type-small)/var(--lh-small) var(--font-sans); }
 .bp8-worker-status { flex: none; display: inline-flex; align-items: center; }
 .bp8-worker-meta { display: block; min-width: 0; padding-right: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: var(--type-caption)/var(--lh-caption) var(--font-sans); }
 .ui-btn.bp8-worker-stop { position: absolute; right: 4px; bottom: 4px; height: 20px; padding: 0 7px; color: var(--text-3); }
 .ui-btn.bp8-worker-stop:hover:not(:disabled) { color: var(--danger); }
 .bp8-worker-report { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-right: 44px; color: var(--text-2); font: var(--type-caption)/1.4 var(--font-sans); }
 .bp8-standalone { padding: var(--space-2); }
-.bp8-standalone > h5 { margin: 4px 8px 4px; color: var(--text-2); font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans); }
+.bp8-standalone > h5 { margin: 4px 8px 4px; color: var(--text-2); font: 700 var(--type-caption)/var(--lh-caption) var(--font-sans); }
 .bp8-section-toggle { width: 100%; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
 .bp8-section-toggle > svg:last-child { margin-left: auto; }
 .bp8-schedule-list, .bp8-completed-list { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
@@ -300,7 +304,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .bp8-completed-icon[data-failed] { color: var(--danger); }
 .bp8-completed-icon svg { width: 14px; height: 14px; }
 .bp8-completed-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.bp8-completed-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12.5px/1.4 var(--font-sans); }
+.bp8-completed-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 12.5px/1.4 var(--font-sans); }
 .bp8-completed-main .bp8-dim { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .bp8-completed-time { flex: none; font-size: 11px; white-space: nowrap; }
 .bp8-completed-toggle > svg { flex: none; width: 13px; height: 13px; color: var(--text-3); }
@@ -330,7 +334,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
   height: 26px; padding: 0 10px;
   border: 0; border-radius: var(--r-sm);
   background: transparent; color: var(--text-2);
-  font: 600 var(--type-small)/1 var(--font-sans);
+  font: 700 var(--type-small)/1 var(--font-sans);
   white-space: nowrap; cursor: pointer;
 }
 .b8-htab svg { width: 14px; height: 14px; flex: none; }
@@ -356,7 +360,7 @@ button.bp8-line:hover { background: var(--msg-hover); }
     padding: 5px 8px;
     border-radius: var(--r-sm);
     background: var(--text); color: var(--text-inv);
-    font: 550 var(--type-caption)/1.4 var(--font-sans);
+    font: 700 var(--type-caption)/1.4 var(--font-sans);
     box-shadow: var(--shadow-2);
     pointer-events: none;
   }
@@ -370,14 +374,46 @@ button.bp8-line:hover { background: var(--msg-hover); }
 .b8-seg .b8-seg-item { flex: 1 1 auto; justify-content: center; min-width: 0; padding: 0 7px; gap: 4px; }
 .b8-seg .b8-seg-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .b8-seg-label { white-space: nowrap; }
-.b8-seg-n { color: var(--text-3); font-weight: 650; font-variant-numeric: tabular-nums; }
+.b8-seg-n { color: var(--text-3); font-weight: 700; font-variant-numeric: tabular-nums; }
 .b8-seg-item.is-selected .b8-seg-n { color: var(--text-2); }
 .b8-seg-n.is-needs { color: var(--warn-text); }
+/* In light mode a sidebar with light text under a Slack theme or the custom
+   theme sets --sb-needs: the dark amber would vanish there. */
+.ide-sidebar .b8-seg-item:not(.is-selected) .b8-seg-n.is-needs { color: var(--sb-needs, var(--warn-text)); }
+/* The built-in skins with a dark frame in light mode (skins/frame.css). Their
+   frame can be translucent, and no amber text reads on it in every state. So
+   the count, the "Needs you" chip and a chat's state keep the light mode's
+   amber on the fill it has on a content pane, opaque: `warn/soft` in
+   theme-engine/gate.ts holds that pair at 4.5 or more. */
+body:is([data-skin="harbor"], [data-skin="spruce"], [data-skin="terracotta"]) .ide-sidebar :is(.b8-seg-n.is-needs, .b8-pill.ui-tone-warning, .session-row .ri-state.need) {
+  background: linear-gradient(var(--warn-soft) 0 0), var(--surface);
+  color: var(--warn-text);
+}
+body:is([data-skin="harbor"], [data-skin="spruce"], [data-skin="terracotta"]) .ide-sidebar .b8-seg-n.is-needs {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 16px;
+  margin-left: -1px;
+  padding: 0 3px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+body:is([data-skin="harbor"], [data-skin="spruce"], [data-skin="terracotta"]) .ide-sidebar .session-row .ri-state.need {
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+}
 .b8-seg .b8-seg-more { display: none; flex: none; padding: 0 8px; }
 .b8-seg-more svg { width: 14px; height: 14px; }
-/* Narrower than the default width: Running and Unread keep their names
+/* Narrower than 280px: Running and Unread keep their names
    only (the count stays in each tab's accessible name). */
 @container b8side (max-width: 279px) {
+  /* A repo that needs you or runs: the time goes under the state, as in a session's row, and the name has the room. */
+  .b8-repo-row .b8-main:has(.b8-pill) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; align-items: center; }
+  .b8-repo-row .b8-main:has(.b8-pill) .b8-l1 { display: contents; }
+  .b8-repo-row .b8-main:has(.b8-pill) .b8-sub { grid-area: 2 / 1 / auto / -1; padding-right: 36px; }
+  .b8-repo-row .b8-main:has(.b8-pill) .b8-age { grid-area: 2 / 1 / auto / -1; justify-self: end; }
   .b8-seg-item:not([data-filter="needs"]) .b8-seg-n { display: none; }
 }
 /* The narrowest sidebar: Running and Unread fold into "More". */
@@ -397,10 +433,10 @@ button.bp8-line:hover { background: var(--msg-hover); }
   width: 100%; margin: var(--space-2) 0 0; padding: 0 4px;
   border: 0; background: none;
   color: var(--text-2); text-align: left;
-  font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans);
+  font: 700 var(--type-caption)/var(--lh-caption) var(--font-sans);
 }
 .bp8-sec-head svg { width: 13px; height: 13px; flex: none; color: var(--text-3); }
-.bp8-sec-n { color: var(--text-3); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bp8-sec-n { color: var(--text-3); font-weight: 700; font-variant-numeric: tabular-nums; }
 .bp8-section-toggle { cursor: pointer; border-radius: var(--r-xs); }
 .bp8-section-toggle:hover { color: var(--text); }
 .bp8-section-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

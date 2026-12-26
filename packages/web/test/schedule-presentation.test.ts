@@ -17,6 +17,9 @@ import {
   nextRunLong,
   nextRunWords,
   runErrorWords,
+  runOutcomeWords,
+  runStatusLabelKey,
+  scheduleStatusReasonLabelKey,
   runTimeWords,
   dayMonthWords,
   intervalPartsToMs,
@@ -164,6 +167,35 @@ describe('buildCronFromSpec / parseCronToSpec', () => {
     expect(parseCronToSpec('0 25 * * *')).toBeNull();
     expect(parseCronToSpec('0 9 32 * *')).toBeNull();
     expect(parseCronToSpec('0 9 1 13 *')).toBeNull();
+  });
+});
+
+describe('what came of a run, and why an automation stands still', () => {
+  const run = (over: Partial<ScheduleRun>) => ({ status: 'failed', summary: null, error_code: null, error_message: null, ...over }) as ScheduleRun;
+  const words = (over: Partial<ScheduleRun>) => runOutcomeWords(run(over), t);
+
+  it('words the error, whether the Host sends a code, a message or both', () => {
+    expect(words({ error_code: 'SCHEDULE_SEND_FAILED', error_message: 'no answer' })).toBe('Send failed: no answer');
+    expect(words({ error_message: 'The Agent did not answer' })).toBe('The Agent did not answer');
+    expect(words({ error_message: 'host_restarted_during_execution' })).toBe('Gian restarted while it ran');
+    expect(words({ error_message: 'delivery_outcome_uncertain_after_restart' })).toBe('Gian restarted before it knew how it ended');
+    expect(words({ status: 'skipped' as ScheduleRun['status'], error_message: 'misfire_skipped' })).toBe('Gian wasn’t running at that time');
+  });
+
+  it('the summary comes after the error, and stands for a code without words', () => {
+    expect(words({ status: 'succeeded', summary: '212 passed' })).toBe('212 passed');
+    expect(words({ error_code: 'SCHEDULE_FORK_FAILED', summary: 'Half done' })).toBe('Fork failed · Half done');
+    expect(words({ error_code: 'TURN_FAILED' as ScheduleRun['error_code'], summary: '1 failed: checkout.spec.ts' })).toBe('1 failed: checkout.spec.ts');
+    expect(words({ error_code: 'TURN_FAILED' as ScheduleRun['error_code'] })).toBe('TURN_FAILED');
+    expect(words({ error_message: 'No room', summary: 'No room' })).toBe('No room');
+    expect(words({})).toBeNull();
+  });
+
+  it('every state and every reason the Host may send has words', () => {
+    const states = ['scheduled', 'starting', 'running', 'waiting_interaction', 'succeeded', 'failed', 'interrupted', 'skipped_overlap', 'skipped', 'missed', 'unknown'];
+    for (const state of states) expect(t(runStatusLabelKey(state as ScheduleRun['status'])), state).not.toContain('schedule.');
+    for (const reason of ['manual', 'unknown_run', 'lifecycle_blocked', 'invalid_definition'] as const) expect(t(scheduleStatusReasonLabelKey(reason)!), reason).not.toContain('schedule.');
+    expect(scheduleStatusReasonLabelKey(null)).toBeNull();
   });
 });
 

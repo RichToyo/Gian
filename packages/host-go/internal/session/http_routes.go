@@ -794,7 +794,7 @@ func (m *Manager) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.SessionID = r.PathValue("id")
-	receipt, err := m.SendMessage(r.Context(), in)
+	receipt, err := m.SendMessage(WithOwnerComposer(r.Context()), in)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -1695,21 +1695,20 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if m.localProxies != nil {
-		if entryPath, ok := m.localProxies[canonID]; ok && entryPath != "" {
-			for _, meta := range canonicalBundledProxyCatalog {
-				if proxy.CanonicalProviderID(meta.PluginID) == canonID {
-					item := m.buildProxyCatalogItem(r.Context(), meta, nil, idx)
-					writeJSON(w, http.StatusOK, map[string]any{
-						"pluginId": meta.PluginID,
-						"proxy":    item,
-						"status":   item["status"],
-						"version":  item["version"],
-						"sha256":   item["sha256"],
-						"bundled":  item["installation"].(map[string]any)["bundled"],
-					})
-					return
-				}
+	// Match the list and launch paths when the catalog cache is unavailable.
+	if installed, _, _, _ := m.resolvePluginInstallState(canonID); installed {
+		for _, meta := range canonicalBundledProxyCatalog {
+			if proxy.CanonicalProviderID(meta.PluginID) == canonID {
+				item := m.buildProxyCatalogItem(r.Context(), meta, nil, idx)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"pluginId": meta.PluginID,
+					"proxy":    item,
+					"status":   item["status"],
+					"version":  item["version"],
+					"sha256":   item["sha256"],
+					"bundled":  item["installation"].(map[string]any)["bundled"],
+				})
+				return
 			}
 		}
 	}

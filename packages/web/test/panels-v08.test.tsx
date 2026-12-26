@@ -89,6 +89,16 @@ describe('Preview model', () => {
     __resetPreviewForTests({ keepStorage: true });
     expect(getPreview().tabs.map(tab => tab.id)).toEqual(['file:wt:src/a.ts', 'sidechat:sc1']);
   });
+
+  it('drops a stored tab that shows Settings, Automations or Connectors', () => {
+    const page = (kind: string) => ({ id: `split:${kind}:`, ref: { kind: 'split', key: `${kind}:`, name: kind, tab: { kind } }, ephemeral: false });
+    localStorage.setItem('gian.v08.preview', JSON.stringify({
+      tabs: [page('settings'), { id: 'file:wt:src/a.ts', ref: fileA, ephemeral: false }, page('automations'), page('connectors')],
+      activeId: 'split:settings:',
+    }));
+    __resetPreviewForTests({ keepStorage: true });
+    expect(getPreview()).toEqual({ tabs: [{ id: 'file:wt:src/a.ts', ref: fileA, ephemeral: false }], activeId: 'file:wt:src/a.ts' });
+  });
 });
 
 describe('PreviewPanel', () => {

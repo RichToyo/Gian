@@ -318,6 +318,23 @@ func TestProductionAuthRequiredEndToEndHTTPAndWS(t *testing.T) {
 		t.Fatalf("expected WS #2 to receive settings broadcast, got %q err=%v", string(bcastRaw), err)
 	}
 
+	// A theme picked in one window reaches the others, with everything that
+	// belongs to it and null for what isn't set.
+	themeReq, _ := http.NewRequest(http.MethodPatch, baseURL+"/api/settings",
+		bytes.NewBufferString(`{"app_theme":"saved-a","saved_themes":{"a":{"name":"Rose","kind":"slack","value":"slack-surprise-rose-10-jade-lagoon-tomato"}}}`))
+	themeReq.Header.Set("Content-Type", "application/json")
+	themeResp, err := client2.Do(themeReq)
+	if err != nil || themeResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH a theme: resp=%v err=%v", themeResp, err)
+	}
+	themeResp.Body.Close()
+	_, themeRaw, err := ws2.ReadMessage()
+	for _, want := range []string{`"settings:appearance"`, `"app_theme":"saved-a"`, `"name":"Rose"`, `"custom_theme":null`, `"theme_note":null`, `"rail_scrims":null`, `"theme_rev":1`} {
+		if err != nil || !strings.Contains(string(themeRaw), want) {
+			t.Fatalf("the appearance event has no %s: %q err=%v", want, string(themeRaw), err)
+		}
+	}
+
 	// Revoked token #1 cannot open a new WS either.
 	afterHTTP, _ := client1.Get(baseURL + "/api/settings")
 	afterHTTP.Body.Close()

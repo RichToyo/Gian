@@ -284,6 +284,8 @@ type ZCodeTransport struct {
 
 	mu              sync.Mutex
 	generation      uint64
+	starting        bool
+	cancelStart     bool
 	proc            *proxysdk.SupervisedProcess
 	ioDone          chan struct{}
 	writeCh         chan *innerWriteReq
@@ -326,11 +328,18 @@ func (t *ZCodeTransport) RegisterReverseHandler(method string, fn ReverseHandler
 // Start spawns the ZCode app-server child process.
 func (t *ZCodeTransport) Start() error {
 	t.mu.Lock()
-	if t.proc != nil && !t.exited {
+	if t.starting || (t.proc != nil && !t.exited) {
 		t.mu.Unlock()
 		return fmt.Errorf("ZCode transport already started")
 	}
+	t.starting = true
+	t.cancelStart = false
 	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		t.starting = false
+		t.mu.Unlock()
+	}()
 
 	var launchArgs []string
 	if t.opts.LaunchMode == "legacy-cwd" {
@@ -395,6 +404,12 @@ func (t *ZCodeTransport) Start() error {
 	wstop := make(chan struct{})
 	ioDone := make(chan struct{})
 	t.mu.Lock()
+	if t.cancelStart {
+		t.mu.Unlock()
+		_ = sp.Stop(defaultTransportStopGrace)
+		sp.CloseOutput()
+		return fmt.Errorf("ZCode transport stopped during startup")
+	}
 	t.generation++
 	t.proc = sp
 	t.ioDone = ioDone
@@ -450,6 +465,7 @@ func (t *ZCodeTransport) Start() error {
 			ioWg.Done()
 		}()
 		t.readStdout(sp, sp.Stdout)
+		_ = sp.Stop(defaultTransportStopGrace)
 	}()
 	go func() {
 		defer func() {
@@ -478,7 +494,7 @@ func (t *ZCodeTransport) Start() error {
 // reverse handlers and callbacks.
 func (t *ZCodeTransport) Restart() error {
 	t.mu.Lock()
-	if t.proc != nil && !t.exited {
+	if t.starting || (t.proc != nil && !t.exited) {
 		t.mu.Unlock()
 		return fmt.Errorf("ZCode transport is still running")
 	}
@@ -549,6 +565,7 @@ func (t *ZCodeTransport) StderrTail() string {
 // parent-owned pipe descriptors are deterministically closed.
 func (t *ZCodeTransport) Stop() error {
 	t.mu.Lock()
+	t.cancelStart = true
 	sp := t.proc
 	ioDone := t.ioDone
 	if t.writerStop != nil {

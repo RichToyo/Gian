@@ -201,16 +201,19 @@ func TestR8_P1_2_CloseBoundedUnderBlockedSyncEventsWakeBot(t *testing.T) {
 				return
 			}
 			serveEvent.Store(false)
+			// Timestamp the message after the bot joins. Slow setup can otherwise
+			// put it outside the channel watermark's clock skew allowance.
+			eventTime := im.NowTimestamp()
 			evPayload, _ := json.Marshal(im.WireMessageCreatedPayload{
 				Message: im.WireMessage{
 					ID: "msg_sync_p12", ConversationID: "conv_r8_p12",
 					SenderMemberID: "mem_peer_p12", SenderDeviceID: "dev_peer",
 					ClientMsgID: "cmsg_sync_p12", Body: "@botr8p12 wake via sync",
-					Mentions: []string{"bot_bot-r8-p12"}, CreatedAt: now,
+					Mentions: []string{"bot_bot-r8-p12"}, CreatedAt: eventTime,
 				},
 			})
 			writeTestJSON(w, http.StatusOK, im.WireListEventsResponse{
-				Events:    []im.WireEvent{{Seq: 1, EventID: "ev_r8_p12_1", Type: im.WireEventMessageCreated, OccurredAt: now, Payload: evPayload}},
+				Events:    []im.WireEvent{{Seq: 1, EventID: "ev_r8_p12_1", Type: im.WireEventMessageCreated, OccurredAt: eventTime, Payload: evPayload}},
 				NextSeq:   1,
 				LatestSeq: 1,
 				HasMore:   false,
@@ -252,7 +255,10 @@ func TestR8_P1_2_CloseBoundedUnderBlockedSyncEventsWakeBot(t *testing.T) {
 	if _, err := svc.Enroll(ctx, im.EnrollInput{ServerURL: srv.URL, EnrollmentCode: "c12", DeviceLabel: "Mac"}); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
-	acc, _ := store.GetAccount(ctx)
+	acc, err := store.GetAccount(ctx)
+	if err != nil || acc == nil {
+		t.Fatalf("GetAccount after enrollment: %v", err)
+	}
 	name := "sync-p12"
 	if err := store.UpsertConversationScoped(ctx, im.Conversation{
 		ID: "conv_r8_p12", Kind: im.ConversationKindChannel, Name: &name,
@@ -262,14 +268,16 @@ func TestR8_P1_2_CloseBoundedUnderBlockedSyncEventsWakeBot(t *testing.T) {
 	}
 
 	serveEvent.Store(true)
-	syncDone := make(chan struct{})
+	syncDone := make(chan error, 1)
 	go func() {
-		_, _ = svc.SyncEvents(ctx)
-		close(syncDone)
+		_, err := svc.SyncEvents(ctx)
+		syncDone <- err
 	}()
 
 	select {
 	case <-wakeEntered:
+	case err := <-syncDone:
+		t.Fatalf("SyncEvents returned before WakeBot: %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for SyncEvents WakeBot")
 	}
@@ -283,7 +291,9 @@ func TestR8_P1_2_CloseBoundedUnderBlockedSyncEventsWakeBot(t *testing.T) {
 	}
 
 	doReleaseWake()
-	<-syncDone
+	if err := <-syncDone; err != nil {
+		t.Fatalf("SyncEvents: %v", err)
+	}
 }
 
 // R8 P1-3: Corrupted, truncated, unreadable, temp-only acknowledgments, as well as failed

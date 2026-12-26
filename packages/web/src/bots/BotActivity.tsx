@@ -83,6 +83,7 @@ import {
 import { handleUrlClick } from '../links/external-link-click.js';
 import '../styles/chat-status.css';
 import '../styles/bot-activity.css';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 type Bot = Pick<BotView, 'id' | 'name' | 'icon' | 'color' | 'sessionId' | 'agentId'>;
 
@@ -194,7 +195,7 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
                                 sub={needWhere(item, t)} onGo={() => channel.onFocus(item.focus!)}
                                 testId={`activity-need-${item.id}`} />
               ) : (
-                <NeedsYouCard key={item.id} botId={bot.id} item={item}
+                <NeedsYouCard key={item.id} botId={bot.id} botSessionId={bot.sessionId} item={item}
                               onShowConversation={onShowConversation ?? leave} onLeave={leave} />
               )))}
             </section>
@@ -318,8 +319,9 @@ function ChannelLinkRow({ title, sub, onGo, need, state, testId }: {
     : <div className={`av-row av-link${need ? ' need' : ''}`} data-testid={testId}>{body}</div>;
 }
 
-function NeedsYouCard({ botId, item, onShowConversation, onLeave }: {
+function NeedsYouCard({ botId, botSessionId, item, onShowConversation, onLeave }: {
   botId: string;
+  botSessionId: string | null;
   item: PaNeedsYouItem;
   onShowConversation: () => void;
   onLeave: () => void;
@@ -348,6 +350,14 @@ function NeedsYouCard({ botId, item, onShowConversation, onLeave }: {
       setBusy(false);
     }
   };
+  // A Worker's request is answered in the Worker's own chat, the bot's in the
+  // bot's conversation.
+  const showRequest = () => {
+    const { sessionId, interactionId } = item;
+    if (!directory || !sessionId || !interactionId || sessionId === botSessionId) { onShowConversation(); return; }
+    onLeave();
+    directory.open(sessionId, { interactionId, unavailable: onShowConversation });
+  };
   return (
     <div className="av-need" role="group" aria-label={item.title} data-testid={`activity-need-${item.id}`}>
       <div className="h">
@@ -375,6 +385,7 @@ function NeedsYouCard({ botId, item, onShowConversation, onLeave }: {
           </div>
         ) : (
           <form className="btns" onSubmit={event => { event.preventDefault(); void answer(text); }}>
+            {text.trim() && <HoldTab />}
             <input className="input" value={text} placeholder={t('activity.needs.placeholder')}
                    aria-label={t('activity.needs.placeholder')} onChange={event => setText(event.target.value)} />
             <button type="submit" className="btn sm primary" disabled={busy || !text.trim()}
@@ -386,7 +397,7 @@ function NeedsYouCard({ botId, item, onShowConversation, onLeave }: {
       ) : (
         <div className="btns">
           <span className="hint">{t('activity.needs.approval')}</span>
-          <button type="button" className="btn sm secondary" onClick={onShowConversation}>
+          <button type="button" className="btn sm secondary" onClick={showRequest}>
             {t('activity.needs.show')}
           </button>
         </div>

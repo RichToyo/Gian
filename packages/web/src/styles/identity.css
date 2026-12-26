@@ -3,17 +3,17 @@
   --id-s: 28px;
   position: relative; flex: none; display: inline-grid; place-items: center; overflow: hidden;
   width: var(--id-s); height: var(--id-s); border-radius: calc(var(--id-s) * 0.28);
-  font-family: var(--font-sans); font-weight: 650; line-height: 1; user-select: none;
+  font-family: var(--font-sans); font-weight: 700; line-height: 1; user-select: none;
 }
 .id8.round { border-radius: 50%; }
 .id8.mono {
   background: color-mix(in oklch, var(--id-c) 18%, var(--surface));
-  color: oklch(from var(--id-c) calc(l - 0.08) c h);
+  color: oklch(from var(--id-c) calc(l - 0.12) c h);
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--id-c) 30%, transparent);
 }
 [data-theme="dark"] .id8.mono {
   background: color-mix(in oklch, var(--id-c) 34%, var(--surface));
-  color: oklch(from var(--id-c) calc(l + 0.22) c h);
+  color: oklch(from var(--id-c) calc(l + 0.25) c h);
 }
 .id8.pic { background: var(--surface-2); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 .id8 img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -36,7 +36,7 @@
   box-shadow: 0 0 0 999px oklch(0 0 0 / 0.45), inset 0 0 0 2px white;
 }
 .crop8-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.crop8-k { font: 650 11.5px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.crop8-k { font: 700 11.5px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
 .crop8-prev { display: flex; align-items: flex-end; gap: 14px; }
 .crop8-prev span { position: relative; overflow: hidden; flex: none; background-repeat: no-repeat; box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 .crop8-lab { display: flex; gap: 14px; white-space: nowrap; font-size: 10.5px; color: var(--text-3); }

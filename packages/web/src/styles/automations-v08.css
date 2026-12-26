@@ -29,7 +29,7 @@
 .a8-group-hd {
   display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 var(--space-2); border: 0; border-radius: var(--r-sm);
   background: none; cursor: pointer; color: var(--text-3);
-  font: 500 var(--fz-11)/1 var(--font-sans);
+  font: 400 var(--fz-11)/1 var(--font-sans);
 }
 .a8-group-hd:hover { color: var(--text-2); }
 .a8-group-hd:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -48,25 +48,28 @@
   color: var(--text); font: var(--fw-heading) var(--type-title)/var(--lh-title) var(--font-sans);
 }
 .a8-dh-actions { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-2); flex: none; }
+/* Why it is paused or stopped, under its state; and who made it, last. */
+.a8-why { margin: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.a8-made { margin: var(--space-4) 0 0; color: var(--text-3); font: var(--fw-caption) var(--type-caption)/var(--lh-caption) var(--font-sans); }
 .a8-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); margin-top: 10px; align-items: stretch; }
 .a8-card { display: flex; flex-direction: column; gap: 4px; }
-.a8-cap { margin: 0 0 2px; color: var(--text-2); font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans); }
-.a8-big { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font: 600 var(--type-heading)/var(--lh-heading) var(--font-sans); }
+.a8-cap { margin: 0 0 2px; color: var(--text-2); font: 700 var(--type-caption)/var(--lh-caption) var(--font-sans); }
+.a8-big { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font: 700 var(--type-heading)/var(--lh-heading) var(--font-sans); }
 .a8-line { margin: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
-.a8-line strong { color: var(--text); font-weight: 600; }
+.a8-line strong { color: var(--text); font-weight: 700; }
 .a8-prompt { margin: 0; color: var(--text); font: var(--fw-body) var(--type-body)/var(--lh-body) var(--font-sans); white-space: pre-wrap; }
 .a8-link {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 4px;
   margin-top: 4px; padding: 2px 4px; margin-left: -4px; border: 0; border-radius: var(--r-xs);
   background: none; cursor: pointer; color: var(--accent-text);
-  font: 600 var(--type-small)/var(--lh-small) var(--font-sans);
+  font: 700 var(--type-small)/var(--lh-small) var(--font-sans);
 }
 .a8-link svg { width: 13px; height: 13px; }
 .a8-link:hover { background: var(--row-hover); }
 .a8-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .ui-row-control .a8-link, .ui-section-aside .a8-link { margin: 0; }
 .a8-st { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font: var(--fw-small) var(--type-small)/1 var(--font-sans); white-space: nowrap; }
-.a8-run .ui-row-label { font-weight: 500; }
+.a8-run .ui-row-label { font-weight: 400; }
 .a8-run-none .ui-row-label { color: var(--text-3); font-weight: 400; }
 .a8-detail-empty { flex: 1; }
 
@@ -77,16 +80,16 @@
   box-shadow: var(--shadow-3, 0 18px 50px oklch(0 0 0 / 0.2)), inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
 }
 .a8-sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 16px 18px 6px; }
-.a8-sheet-head h2 { flex: 1; margin: 0; font: 650 17px/1.3 var(--font-sans); color: var(--text); }
+.a8-sheet-head h2 { flex: 1; margin: 0; font: 700 17px/1.3 var(--font-sans); color: var(--text); }
 .a8-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 18px 18px; display: flex; flex-direction: column; gap: 16px; }
 .a8-sheet-foot { flex: none; display: flex; justify-content: flex-end; gap: 10px; padding: 12px 18px 16px; }
 .a8-sheet .schedule-form { gap: 14px; }
 .a8-sheet .schedule-field { display: flex; flex-direction: column; gap: 6px; }
 .a8-radios { border: 0; padding: 0; margin: 0; gap: 8px; }
-.a8-radios label { display: flex; align-items: center; gap: 9px; font: 450 14px var(--font-sans); color: var(--text); }
+.a8-radios label { display: flex; align-items: center; gap: 9px; font: 400 14px var(--font-sans); color: var(--text); }
 .a8-radios input { accent-color: var(--accent); width: 16px; height: 16px; }
 .a8-textarea { min-height: 84px; resize: vertical; padding: 8px 10px; }
-.a8-fixed { display: inline-flex; align-items: center; gap: 8px; font: 600 14px var(--font-sans); color: var(--text); }
+.a8-fixed { display: inline-flex; align-items: center; gap: 8px; font: 700 14px var(--font-sans); color: var(--text); }
 .a8-note {
   margin: 4px 0 0; display: flex; gap: 8px; padding: 10px 12px; border-radius: var(--r-sm);
   background: var(--surface-2); color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
@@ -97,7 +100,7 @@
 .a8-bot { display: flex; flex-direction: column; gap: 16px; max-width: 1080px; padding: 6px 4px 32px; position: relative; min-height: 100%; }
 .a8-bot-head { display: flex; align-items: flex-start; gap: 16px; }
 .a8-bot-head > div { flex: 1; min-width: 0; }
-.a8-bot-head h2 { margin: 0 0 4px; font: 650 17px/1.3 var(--font-sans); color: var(--text); }
+.a8-bot-head h2 { margin: 0 0 4px; font: 700 17px/1.3 var(--font-sans); color: var(--text); }
 .a8-bot-head p { margin: 0; font: 14px/1.5 var(--font-sans); color: var(--text-3); }
 .a8-bot-card { padding: 12px 18px 12px; display: flex; flex-direction: column; }
 .a8-bot-card .cap8 { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }

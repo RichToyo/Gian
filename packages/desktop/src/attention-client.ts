@@ -88,6 +88,16 @@ export class AttentionClient {
     socket?.close(1000, 'desktop_shutdown');
   }
 
+  /** The Host is known to answer now: don't sit out the waiting time. */
+  connectNow(): void {
+    if (!this.running) return;
+    this.reconnectAttempt = 0;
+    if (!this.reconnectTimer) return;
+    this.clearTimer(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.connect();
+  }
+
   private connect(): void {
     if (!this.running || this.socket) return;
     const generation = ++this.generation;

@@ -3,8 +3,8 @@
  *
  * - Esc closes the panel (and nothing behind it takes the key).
  * - Tab and Shift+Tab stay inside the panel card while focus is in it.
- * - On close, focus goes back to the control that opened the panel (or the
- *   element that had focus before the panel took it).
+ * - On close, focus goes back to the element that had it before the panel took
+ *   it, else to the control that opens the panel.
  * - ↑ / ↓ move between the panel's list items (`[data-nav-item]`), from the
  *   search box into the list and back; Home / End jump to the ends.
  *
@@ -26,8 +26,9 @@ function cardOf(inner: HTMLElement): HTMLElement {
 
 /**
  * Esc, the focus trap and focus restore for a panel whose content root is
- * `ref`. `returnTo` is the control that opened it; without one, the element
- * focused when the panel mounted.
+ * `ref`. In the end the focus goes back to where it was when the panel mounted
+ * (the composer, for one opened with Cmd+F), else to `returnTo`, the control
+ * that opens it.
  */
 export function usePanelKeys(ref: RefObject<HTMLElement | null>, onClose: () => void, returnTo?: RefObject<HTMLElement | null>) {
   const closeRef = useRef(onClose);
@@ -68,7 +69,7 @@ export function usePanelKeys(ref: RefObject<HTMLElement | null>, onClose: () => 
       // a click that moved focus elsewhere keeps it there.
       const active = document.activeElement;
       const lost = !active || active === document.body || !active.isConnected;
-      const target = returnTo?.current ?? before;
+      const target = before && before !== document.body && before.isConnected ? before : returnTo?.current;
       if (lost && target?.isConnected) target.focus({ preventScroll: true });
     };
   }, [ref, returnTo]);

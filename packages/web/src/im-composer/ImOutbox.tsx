@@ -31,7 +31,8 @@ const partCount = (item: OutboxItem) => item.send.parts.uploads.length + item.se
 /** Puts a failed send back into the composer (Edit): another send, new key. */
 export function refill(composer: ScopeComposer, item: OutboxItem, nameOf?: (botId: string) => string | null): void {
   const { text, also, parts, mentionedBotIds } = item.send;
-  composer.edit({ text: composer.text.trim() ? `${composer.text.replace(/\s+$/, '')}\n${text}` : text, also });
+  const shown = composer.latest().text;
+  composer.edit({ text: shown.trim() ? `${shown.replace(/\s+$/, '')}\n${text}` : text, also });
   if (parts.uploads.length + parts.pastes.length + parts.paths.length > 0) {
     composer.editParts(current => ({
       uploads: [...current.uploads, ...parts.uploads],

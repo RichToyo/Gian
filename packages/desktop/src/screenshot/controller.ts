@@ -10,7 +10,16 @@ import type {
   GianScreenshotTarget,
 } from '@gian/shared';
 
-import { captureMacScreen, MAX_SCREENSHOT_BYTES, ScreenPermissionError } from './native.js';
+import {
+  captureMacScreen,
+  captureMacDisplaySources,
+  macDisplayPng,
+  MAX_SCREENSHOT_BYTES,
+  saveScreenshot,
+  ScreenPermissionError,
+  withScreenPermission,
+} from './native.js';
+import { ScreenshotPins, type ScreenshotPinWindow } from './pins.js';
 
 export { MAX_SCREENSHOT_BYTES };
 // Go accepts 25 MiB, but the IM relay and Remote protocol both stop at 20.
@@ -36,13 +45,16 @@ export type ScreenPermissionStatus =
 export interface ScreenshotDisplay {
   id: number;
   bounds: Rectangle;
+  /** The part that the menu bar and the Dock leave free. */
+  workArea?: Rectangle;
   scaleFactor: number;
 }
 
 export interface ScreenshotImage {
   isEmpty(): boolean;
   getSize(): { width: number; height: number };
-  toPNG(): Buffer;
+  getScaleFactors(): number[];
+  toPNG(options?: { scaleFactor: number }): Buffer;
 }
 
 export interface ScreenshotSource {
@@ -88,16 +100,20 @@ export interface ScreenshotOverlayCapture {
 
 export interface ScreenshotControllerDependencies {
   platform: NodeJS.Platform;
-  captureMacScreen?: (signal: AbortSignal) => Promise<Uint8Array | null>;
+  executeMacCapture?: Parameters<typeof captureMacScreen>[2];
+  saveScreenshot?: typeof saveScreenshot;
   /** User-remapped accelerator from the persisted preferences; falls back
    *  to the platform default when absent. */
   initialShortcut?: string | null;
   overlayHtmlPath: string;
   overlayPreloadPath: string;
+  pinHtmlPath: string;
+  pinPreloadPath: string;
   listDisplays(): ScreenshotDisplay[];
   getCursorPoint(): { x: number; y: number };
   captureScreens(thumbnailSize: { width: number; height: number }): Promise<ScreenshotSource[]>;
   createOverlayWindow(options: BrowserWindowConstructorOptions): ScreenshotOverlayWindow;
+  createPinWindow(options: BrowserWindowConstructorOptions): ScreenshotPinWindow;
   getScreenPermissionStatus(): ScreenPermissionStatus;
   showScreenPermissionHelp(): Promise<void>;
   /** Hide Gian and return an opaque token used to restore its exact prior state. */
@@ -119,6 +135,7 @@ export interface ScreenshotControllerDependencies {
 interface OverlayBinding {
   captureId: string;
   displayId: number;
+  display: ScreenshotDisplay;
   imagePngBytes: Uint8Array;
   window: ScreenshotOverlayWindow;
 }
@@ -132,7 +149,9 @@ interface ReusableOverlay {
 
 interface ActiveCapture {
   id: string;
-  nativeAbort?: AbortController;
+  abort: AbortController;
+  /** A save dialog is open or a pin is being drawn. Nothing else may finish. */
+  saving?: boolean;
   target: GianScreenshotTarget | null;
   restoreToken?: unknown;
   stopWatchingDisplays?: () => void;
@@ -273,15 +292,48 @@ export function validatedPngBytes(value: unknown): Uint8Array | null {
   } else {
     return null;
   }
-  if (bytes.byteLength < PNG_SIGNATURE.length || bytes.byteLength > MAX_SCREENSHOT_BYTES) {
+  if (bytes.byteLength > MAX_SCREENSHOT_BYTES || !hasPngSignature(bytes)) {
     return null;
-  }
-  for (let index = 0; index < PNG_SIGNATURE.length; index += 1) {
-    if (bytes[index] !== PNG_SIGNATURE[index]) return null;
   }
   // Own the data after the IPC invocation returns; never retain a view into a
   // renderer-owned backing store.
-  return new Uint8Array(bytes);
+  const png = new Uint8Array(bytes);
+  const size = pngSize(png);
+  if (!size || size.width * size.height > MAX_CAPTURE_TOTAL_PIXELS) return null;
+
+  // Check chunk framing without inflating untrusted image data in main.
+  const view = new DataView(png.buffer);
+  if (view.getUint32(8) !== 13) return null; // Fixed IHDR length.
+  let hasData = false;
+  for (let offset = 33; offset + 12 <= png.length;) {
+    const length = view.getUint32(offset);
+    const type = view.getUint32(offset + 4);
+    offset += length + 12;
+    if (type === 0x49444154 && length > 0) hasData = true; // IDAT
+    if (type === 0x49454e44) { // IEND
+      return hasData && length === 0 && offset === png.length ? png : null;
+    }
+  }
+  return null;
+}
+
+/** Width and height from a PNG header, or null if it has none. */
+export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength < 24 || !hasPngSignature(bytes)) return null;
+  const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (header.getUint32(12) !== 0x49484452) return null; // "IHDR"
+  const [width, height] = [header.getUint32(16), header.getUint32(20)];
+  return width && height ? { width, height } : null;
+}
+
+/** The crop that a pin came from, or null if it does not fit in its image. */
+function pinCrop(origin: unknown, bytes: Uint8Array, image: { width: number; height: number }): Rectangle | null {
+  const size = pngSize(bytes);
+  if (!size || !origin || typeof origin !== 'object') return null;
+  const { x, y } = origin as Record<string, unknown>;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isInteger(x) || !Number.isInteger(y)) return null;
+  if (x < 0 || y < 0 || x + size.width > image.width || y + size.height > image.height) return null;
+  return { x, y, ...size };
 }
 
 function cloneTarget(target: GianScreenshotTarget): GianScreenshotTarget {
@@ -305,6 +357,7 @@ export class ScreenshotController {
   private target: GianScreenshotTarget | null = null;
   private active: ActiveCapture | null = null;
   private readonly overlays = new Map<number, ReusableOverlay>();
+  readonly pins: ScreenshotPins;
   private warmUpPromise: Promise<void> | null = null;
   private shortcutRegistered = false;
   private disposed = false;
@@ -312,6 +365,14 @@ export class ScreenshotController {
   constructor(private readonly dependencies: ScreenshotControllerDependencies) {
     this.shortcut = dependencies.initialShortcut
       ?? screenshotShortcutForPlatform(dependencies.platform);
+    this.pins = new ScreenshotPins({
+      pinHtmlPath: dependencies.pinHtmlPath,
+      pinPreloadPath: dependencies.pinPreloadPath,
+      createPinWindow: dependencies.createPinWindow,
+      getCursorPoint: dependencies.getCursorPoint,
+      listWorkAreas: () => dependencies.listDisplays().map(display => display.workArea ?? display.bounds),
+      watchDisplayChanges: dependencies.watchDisplayChanges,
+    });
   }
 
   registerShortcut(): boolean {
@@ -359,7 +420,7 @@ export class ScreenshotController {
   /** Keep the hidden overlay renderer processes ready so a shortcut does not
    * pay BrowserWindow startup cost on every capture. */
   warmUp(): Promise<void> {
-    if (this.disposed || this.dependencies.platform === 'darwin') return Promise.resolve();
+    if (this.disposed) return Promise.resolve();
     if (this.warmUpPromise) return this.warmUpPromise;
     const displays = this.dependencies.listDisplays();
     const windows = this.overlayWindowsFor(displays);
@@ -389,6 +450,7 @@ export class ScreenshotController {
     }
     const capture: ActiveCapture = {
       id: this.dependencies.randomId(),
+      abort: new AbortController(),
       target: target ? cloneTarget(target) : null,
       bindings: new Map(),
       windows: [],
@@ -400,40 +462,29 @@ export class ScreenshotController {
 
     try {
       if (this.warmUpPromise) await this.warmUpPromise.catch(() => undefined);
+      if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       capture.restoreToken = await this.dependencies.prepareMainWindow();
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       await this.dependencies.waitForDesktopToSettle(capture.restoreToken);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
 
-      if (this.dependencies.platform === 'darwin') {
-        capture.nativeAbort = new AbortController();
-        const png = await (this.dependencies.captureMacScreen ?? captureMacScreen)(capture.nativeAbort.signal);
-        if (capture.cleaned) return { ok: false, error: 'capture-failed' };
-        if (!png) {
-          const status = this.dependencies.getScreenPermissionStatus();
-          if (status === 'denied' || status === 'restricted') throw new ScreenPermissionError();
-          await this.cleanupCapture(capture, 'cancel');
-          return { ok: true };
-        }
-        if (!hasPngSignature(png) || png.byteLength > MAX_SCREENSHOT_BYTES) {
-          throw new Error('Invalid screenshot');
-        }
-        if (!await this.finishCapture(capture, png)) throw new Error('Could not publish screenshot');
-        return { ok: true };
-      }
-
       const displays = this.dependencies.listDisplays();
       const thumbnailSize = thumbnailSizeForDisplays(displays);
+      const expectedPixels = displays.reduce((sum, { bounds, scaleFactor }) =>
+        sum + Math.ceil(bounds.width * scaleFactor) * Math.ceil(bounds.height * scaleFactor), 0);
+      if (expectedPixels > MAX_CAPTURE_TOTAL_PIXELS) throw new Error('Desktop exceeds pixel budget');
       capture.stopWatchingDisplays = this.dependencies.watchDisplayChanges(() => {
         void this.abortCapture(capture, 'capture-failed');
       });
       const windows = this.overlayWindowsFor(displays);
+      // A renderer may exit before its capture source has arrived.
+      capture.windows.push(...windows);
 
       // Capture the desktop and prepare the overlay pages concurrently: the
       // system screen grab does not depend on the overlay, and loading the
       // page (first capture only) does not depend on the grab.
-      const [sources] = await Promise.all([
-        this.dependencies.captureScreens(thumbnailSize),
+      const [frames] = await Promise.all([
+        this.freezeDisplays(displays, thumbnailSize, capture.abort.signal),
         (async () => {
           const fresh = windows.filter(window => !this.isOverlayLoaded(window));
           await Promise.all(fresh.map(window =>
@@ -444,30 +495,14 @@ export class ScreenshotController {
         })(),
       ]);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
-      const sourceByDisplay = matchDisplaySources(displays, sources);
-
-      const totalPixels = sources.reduce((total, source) => {
-        const size = source.thumbnail.getSize();
-        return total + size.width * size.height;
-      }, 0);
-      if (!Number.isSafeInteger(totalPixels) || totalPixels > MAX_CAPTURE_TOTAL_PIXELS) {
-        throw new Error('captured desktop exceeds pixel budget');
-      }
-
-      let totalPngBytes = 0;
 
       for (const [index, display] of displays.entries()) {
-        const source = sourceByDisplay.get(display.id)!;
-        const imagePngBytes = new Uint8Array(source.thumbnail.toPNG());
-        totalPngBytes += imagePngBytes.byteLength;
-        if (totalPngBytes > MAX_CAPTURE_PNG_BYTES || !hasPngSignature(imagePngBytes)) {
-          throw new Error('captured desktop exceeds encoded image budget');
-        }
+        const imagePngBytes = frames[index]!;
         const window = windows[index]!;
-        capture.windows.push(window);
         capture.bindings.set(window.webContents.id, {
           captureId: capture.id,
           displayId: display.id,
+          display,
           imagePngBytes,
           window,
         });
@@ -491,7 +526,7 @@ export class ScreenshotController {
       focused?.focus();
       return { ok: true };
     } catch (cause) {
-      if (this.disposed) return { ok: false, error: 'capture-failed' };
+      if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       const currentPermission = this.dependencies.getScreenPermissionStatus();
       const error: GianScreenshotErrorCode =
         this.dependencies.platform === 'darwin'
@@ -503,6 +538,43 @@ export class ScreenshotController {
       this.reportError(error);
       return { ok: false, error };
     }
+  }
+
+  private async freezeDisplays(
+    displays: ScreenshotDisplay[],
+    thumbnailSize: { width: number; height: number },
+    signal: AbortSignal,
+  ): Promise<Uint8Array[]> {
+    const deps = this.dependencies;
+    const mac = deps.platform === 'darwin';
+    if (mac && displays.length === 1) {
+      const png = await withScreenPermission(deps.getScreenPermissionStatus,
+        () => captureMacScreen(displays[0]!, signal, deps.executeMacCapture));
+      if (!hasPngSignature(png)) throw new Error('Invalid screenshot');
+      return [new Uint8Array(png)];
+    }
+    const sources = mac
+      ? await captureMacDisplaySources(displays, deps.captureScreens, deps.getScreenPermissionStatus, signal)
+      : await deps.captureScreens(thumbnailSize);
+    signal.throwIfAborted();
+    const matched = matchDisplaySources(displays, sources);
+    const totalPixels = sources.reduce((total, source) => {
+      const size = source.thumbnail.getSize();
+      return total + size.width * size.height;
+    }, 0);
+    if (!Number.isSafeInteger(totalPixels) || totalPixels > MAX_CAPTURE_TOTAL_PIXELS) {
+      throw new Error('captured desktop exceeds pixel budget');
+    }
+    let totalPngBytes = 0;
+    return displays.map(display => {
+      const source = matched.get(display.id)!;
+      const png = mac ? macDisplayPng(display, source) : source.thumbnail.toPNG();
+      totalPngBytes += png.byteLength;
+      if (totalPngBytes > MAX_CAPTURE_PNG_BYTES || !hasPngSignature(png)) {
+        throw new Error('captured desktop exceeds encoded image budget');
+      }
+      return new Uint8Array(png);
+    });
   }
 
   getOverlayCapture(senderId: number): ScreenshotOverlayCapture | null {
@@ -552,7 +624,7 @@ export class ScreenshotController {
 
   async cancelFromOverlay(senderId: number): Promise<boolean> {
     const capture = this.active;
-    if (!capture || capture.cleaned || capture.finishing) return false;
+    if (!capture || capture.cleaned || capture.finishing || capture.saving) return false;
     const binding = capture.bindings.get(senderId);
     if (!binding || binding.captureId !== capture.id) return false;
     capture.finishing = true;
@@ -564,12 +636,13 @@ export class ScreenshotController {
     senderId: number,
     captureId: unknown,
     value: unknown,
-  ): Promise<boolean> {
+  ): Promise<boolean | 'cancelled' | 'pin-limit'> {
     const capture = this.active;
     if (
       !capture
       || capture.cleaned
       || capture.finishing
+      || capture.saving
       || typeof captureId !== 'string'
       || captureId !== capture.id
     ) return false;
@@ -579,17 +652,93 @@ export class ScreenshotController {
       || binding.captureId !== capture.id
       || capture.ownerSenderId !== senderId
     ) return false;
-    const bytes = validatedPngBytes(value);
+    // Existing confirm calls pass the PNG directly. Explicit alternatives
+    // share the same sender, ownership, capture ID and byte validation.
+    const request = value && typeof value === 'object' && 'action' in value ? value : null;
+    if (request && request.action !== 'copy' && request.action !== 'save' && request.action !== 'pin') return false;
+    const bytes = validatedPngBytes(request && 'bytes' in request ? request.bytes : value);
     if (!bytes) return false;
-    return this.finishCapture(capture, bytes);
+    if (request?.action === 'save') return this.saveFromOverlay(capture, binding.window, bytes);
+    if (request?.action === 'pin') {
+      return this.pinFromOverlay(capture, binding, bytes, 'origin' in request ? request.origin : null);
+    }
+    return this.finishCapture(capture, bytes, request?.action === 'copy');
   }
 
-  private async finishCapture(capture: ActiveCapture, bytes: Uint8Array): Promise<boolean> {
+  private async saveFromOverlay(
+    capture: ActiveCapture,
+    owner: ScreenshotOverlayWindow,
+    bytes: Uint8Array,
+  ): Promise<boolean | 'cancelled'> {
+    capture.saving = true;
+    try {
+      // A screen-saver-level panel would obscure the native save dialog.
+      for (const window of capture.windows) window.hide();
+      const saved = await (this.dependencies.saveScreenshot ?? saveScreenshot)(
+        screenshotFilename(this.dependencies.now(), 'image/png'), bytes, capture.abort.signal,
+      );
+      if (capture.cleaned) return false;
+      if (!saved) return 'cancelled';
+      await this.cleanupCapture(capture, 'cancel');
+      return true;
+    } catch {
+      return false;
+    } finally {
+      capture.saving = false;
+      if (!capture.cleaned) {
+        for (const window of capture.windows) window.showInactive();
+        owner.show();
+        owner.focus();
+      }
+    }
+  }
+
+  /** Float the flattened crop where it was. Like save, this neither copies nor
+   * sends it. A pin that cannot be shown leaves the capture open. */
+  private async pinFromOverlay(
+    capture: ActiveCapture,
+    { display, imagePngBytes }: OverlayBinding,
+    bytes: Uint8Array,
+    origin: unknown,
+  ): Promise<boolean | 'pin-limit'> {
+    const image = pngSize(imagePngBytes);
+    const crop = image && pinCrop(origin, bytes, image);
+    if (!crop) return false;
+    if (this.pins.full) return 'pin-limit';
+    capture.saving = true;
+    let pinId: number | undefined;
+    try {
+      const { bounds, workArea = bounds } = display;
+      const pin = await this.pins.open(bytes, crop, image, { bounds, workArea });
+      if (!pin) return false;
+      pinId = pin.webContents.id;
+      if (capture.cleaned) {
+        this.pins.close(pinId);
+        return false;
+      }
+      // Show it under the overlay first, so nothing flashes as that one goes.
+      pin.showInactive();
+      await this.cleanupCapture(capture, 'cancel');
+      if (!pin.isDestroyed()) {
+        pin.show();
+        pin.focus();
+      }
+      return true;
+    } catch {
+      if (pinId !== undefined) this.pins.close(pinId);
+      return false;
+    } finally {
+      capture.saving = false;
+    }
+  }
+
+  private async finishCapture(capture: ActiveCapture, bytes: Uint8Array, copyOnly: boolean): Promise<boolean> {
+    const target = !copyOnly && capture.target ? cloneTarget(capture.target) : null;
     let mime: GianScreenshotCapture['mime'] = 'image/png';
     try {
       const image = this.dependencies.writePngToClipboard(bytes);
       if (!image) return false;
-      if (capture.target && bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
+      if (target && bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
         bytes = image.toJPEG(92);
         mime = 'image/jpeg';
         if (!bytes.byteLength || bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
@@ -603,7 +752,6 @@ export class ScreenshotController {
     }
 
     capture.finishing = true;
-    const target = capture.target ? cloneTarget(capture.target) : null;
     await this.cleanupCapture(capture, target ? 'success' : 'clipboard');
     if (target) {
       await this.dependencies.onCaptured({
@@ -628,7 +776,8 @@ export class ScreenshotController {
     this.active = null;
     if (capture) {
       capture.cleaned = true;
-      capture.nativeAbort?.abort();
+      capture.abort.abort();
+      capture.paintedResolve?.();
       capture.stopWatchingDisplays?.();
       capture.bindings.clear();
       capture.windows.length = 0;
@@ -638,6 +787,7 @@ export class ScreenshotController {
     for (const window of windows) {
       if (!window.isDestroyed()) window.destroy();
     }
+    this.pins.closeAll();
   }
 
   private async abortCapture(
@@ -653,13 +803,14 @@ export class ScreenshotController {
 
   private async waitForOverlaysPainted(capture: ActiveCapture): Promise<void> {
     if (capture.painted.size >= capture.bindings.size) return;
-    const pending = new Promise<void>(resolve => {
-      capture.paintedResolve = resolve;
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, OVERLAY_PAINT_TIMEOUT_MS);
+      capture.paintedResolve = () => {
+        clearTimeout(timer);
+        resolve();
+      };
     });
-    const timedOut = new Promise<void>(resolve => {
-      setTimeout(resolve, OVERLAY_PAINT_TIMEOUT_MS);
-    });
-    await Promise.race([pending, timedOut]);
+    capture.paintedResolve = undefined;
   }
 
   private async cleanupCapture(
@@ -668,18 +819,23 @@ export class ScreenshotController {
   ): Promise<void> {
     if (capture.cleaned) return;
     capture.cleaned = true;
+    capture.abort.abort();
+    capture.paintedResolve?.();
     capture.stopWatchingDisplays?.();
     capture.stopWatchingDisplays = undefined;
     capture.bindings.clear();
     for (const window of capture.windows) {
-      if (!window.isDestroyed()) window.hide();
+      if (!window.isDestroyed()) {
+        window.hide();
+        if (!window.webContents.isDestroyed()) window.webContents.send('desktop:screenshot-overlay:clear');
+      }
     }
     capture.windows.length = 0;
     try {
       await this.dependencies.restoreMainWindow(capture.restoreToken, outcome);
     } finally {
       if (this.active === capture) this.active = null;
-      if (outcome === 'cancel' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.();
+      if (outcome !== 'success' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.();
     }
   }
 
@@ -698,7 +854,8 @@ export class ScreenshotController {
     return false;
   }
 
-  private overlayWindowsFor(displays: readonly ScreenshotDisplay[]): ScreenshotOverlayWindow[] {    const activeIds = new Set(displays.map(display => display.id));
+  private overlayWindowsFor(displays: readonly ScreenshotDisplay[]): ScreenshotOverlayWindow[] {
+    const activeIds = new Set(displays.map(display => display.id));
     for (const [displayId, overlay] of this.overlays) {
       const display = displays.find(item => item.id === displayId);
       if (
@@ -770,10 +927,13 @@ export class ScreenshotController {
       if (capture && capture.windows.includes(window)) {
         void this.abortCapture(capture, 'capture-failed');
       }
-      if (!window.isDestroyed() && window.webContents.isDestroyed()) window.destroy();
     };
     window.once('closed', removeOverlay);
-    window.webContents.once('render-process-gone', removeOverlay);
+    window.webContents.once('render-process-gone', () => {
+      // Losing the renderer does not necessarily destroy its WebContents.
+      if (!window.isDestroyed()) window.destroy();
+      removeOverlay();
+    });
     window.setAlwaysOnTop(true, 'screen-saver', 1);
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     return window;

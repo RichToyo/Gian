@@ -21,6 +21,41 @@ versioned proxy asset from the Gian GitHub Release, verifies its SHA-256 digest,
 and activates it under `~/.gian/plugins/`. Agent CLIs are detected from
 configured and common official paths or installed through vendor installers.
 
+## Screenshot overlay
+
+A screenshot freezes each display, and everything after that happens on the
+frozen image. All tools work in its physical pixels, and the preview and the
+finished PNG are drawn by the same code. The finished PNG is one flat image
+without the pixels underneath an annotation.
+
+- **Numbered stamps (N).** The next number is the highest one on the canvas
+  plus one. Undo gives the number back, and deleting a stamp from the middle
+  does not renumber the others. Drag a stamp or use the arrow keys to move it,
+  and press Delete to remove it.
+- **Mosaic (M) and blur (B).** Both replace the pixels. The blur averages cells
+  of 4 points and smooths them over about 10 points, so normal-size text cannot
+  be read. To hide a secret, use the filled rectangle: it is safer than either.
+- **Filled rectangle (F).** Hides what is below it with one opaque color, black
+  unless you pick another. Its edges move outward to whole image pixels. Drag it
+  or use the arrow keys to move it, and press Delete to remove it. Mosaic, blur
+  and the loupe read the frozen image with the rectangles already painted in, so
+  nothing a rectangle hides reaches a block or a blur next to it. A mosaic or blur
+  stroke across a rectangle leaves the rectangle as it is; an arrow, text or
+  stamp drawn later goes on top.
+- **Loupe.** Enlarges 15 x 15 image pixels around the pointer and shows the
+  color of the middle one, with the crop's size in the pixels of the PNG.
+- **Pin to desktop (Cmd+P).** Shows the finished image in an always-on-top
+  window, where the crop was. Drag it to move it, drag an edge to resize it, and
+  close it with Esc or a double-click. Up to eight can be open. They stay visible
+  in every Space and over full-screen apps, move back into view when their
+  display is removed, and close when the App quits. A pin lives in memory only:
+  it is never written to disk and does not come back after a restart.
+
+The pages are `renderer/screenshot.html` and `renderer/screenshot-pin.html`. Each
+runs sandboxed with its own preload, and neither can navigate, open windows or
+use the network. Tests load them in a headless browser with synthetic images, so
+they need no Screen Recording permission.
+
 ## Commands
 
 ```sh

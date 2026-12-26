@@ -1,6 +1,8 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
+import { MarkdownText } from '@gian/chat-ui';
 import { Download, ExternalLink } from 'lucide-react';
 import { useT } from '../i18n/index.js';
+import { checkFile, previewKind, readFileText, useFileGone } from './shared-file.js';
 
 /**
  * Where a click in a conversation goes (PRD §§4.4, 5.4, Q20; M1.12, M9.7):
@@ -14,6 +16,8 @@ export interface AttachmentPreview {
   key: string;
   name: string;
   url: string;
+  /** Its MIME type, when the message says it. */
+  type?: string;
 }
 
 export interface PreviewRoute {
@@ -78,10 +82,52 @@ function isSafeBrowserUrl(url: string): boolean {
   return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/');
 }
 
-/** A sent picture in Preview: fit to the panel, with safe browser/download actions. */
-export function AttachmentPreviewView({ name, url }: { name: string; url: string }) {
+function AttachmentNote({ text, name, testId }: { text: string; name: string; testId: string }) {
+  return <div className="p8-attachment-note" role="status" data-testid={testId}><p>{text}</p><p className="p8-attachment-named">{name}</p></div>;
+}
+
+/** The beginning of a text file (shared-file.ts), Markdown as it is meant. */
+function AttachmentText({ url, name, markdown }: { url: string; name: string; markdown: boolean }) {
   const t = useT();
-  const safeUrl = isSafeBrowserUrl(url);
+  const [read, setRead] = useState<{ text: string; cut: boolean } | 'loading' | 'failed' | 'none'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setRead('loading');
+    void readFileText(url, controller.signal).then(
+      found => { if (!controller.signal.aborted) setRead(found === null || found === 'gone' ? 'none' : found); },
+      () => { if (!controller.signal.aborted) setRead('failed'); },
+    );
+    return () => controller.abort();
+  }, [url, attempt]);
+  if (read === 'loading') return <p className="p8-attachment-note" role="status">{t('im.history.loading')}</p>;
+  if (read === 'none') return <AttachmentNote text={t('preview.attachment.none')} name={name} testId="preview-attachment-none" />;
+  if (read === 'failed') {
+    return (
+      <div className="p8-attachment-note" role="alert"><p>{t('im.history.failed')}</p>
+        <button type="button" className="ui-btn ui-btn-sm" onClick={() => setAttempt(value => value + 1)}>{t('im.search.tryAgain')}</button></div>
+    );
+  }
+  return (
+    <div className="p8-attachment-text" data-testid="preview-attachment-text" tabIndex={0} aria-label={name}>
+      {read.cut && <p className="p8-attachment-cut" role="status">{t('preview.attachment.cut')}</p>}
+      {markdown ? <div className="md-preview"><MarkdownText>{read.text}</MarkdownText></div> : <pre>{read.text}</pre>}
+    </div>
+  );
+}
+
+/** A sent file in Preview: a picture fits the panel, a text can be read, and
+ *  anything else says that it can't be shown; with safe browser/download actions. */
+export function AttachmentPreviewView({ name, url, type = '' }: { name: string; url: string; type?: string }) {
+  const t = useT();
+  const gone = useFileGone(url);
+  const safeUrl = isSafeBrowserUrl(url) && !gone;
+  const kind = previewKind(name, type);
+  // A key, a clipping without a name: what always opened here is a picture.
+  const picture = kind === 'image' || (kind === 'none' && !type && !/\.[a-z0-9]+$/i.test(name));
+  // Nothing here reads such a file, so ask whether it is still there before offering its download.
+  const unread = kind === 'none' && !picture && url.startsWith('/api/');
+  useEffect(() => { if (unread) void checkFile(url); }, [unread, url]);
   return (
     <div className="doc-view p8-attachment-wrap" data-testid="preview-attachment">
       {safeUrl && (
@@ -89,16 +135,18 @@ export function AttachmentPreviewView({ name, url }: { name: string; url: string
           <span className="p8-attachment-title">{name}</span>
           <span className="sp" />
           <span className="sheet-content-actions">
-            <button
-              type="button"
-              className="sheet-tabs-act sheet-open-main"
-              title={t('sheet.openInBrowser')}
-              aria-label={t('sheet.openInBrowser')}
-              onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
-            >
-              <ExternalLink size={14} aria-hidden />
-              <span className="sheet-open-label">{t('sheet.openInBrowser')}</span>
-            </button>
+            {picture && (
+              <button
+                type="button"
+                className="sheet-tabs-act sheet-open-main"
+                title={t('sheet.openInBrowser')}
+                aria-label={t('sheet.openInBrowser')}
+                onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+              >
+                <ExternalLink size={14} aria-hidden />
+                <span className="sheet-open-label">{t('sheet.openInBrowser')}</span>
+              </button>
+            )}
             <a
               className="sheet-tabs-act"
               href={url}
@@ -111,10 +159,15 @@ export function AttachmentPreviewView({ name, url }: { name: string; url: string
           </span>
         </div>
       )}
-      <figure className="p8-attachment">
-        <div className="p8-attachment-stage"><img src={url} alt={name} /></div>
-        <figcaption>{name}</figcaption>
-      </figure>
+      {gone ? <AttachmentNote text={t('im.history.gone')} name={name} testId="preview-attachment-gone" />
+        : picture ? (
+          <figure className="p8-attachment">
+            <div className="p8-attachment-stage"><img src={url} alt={name} onError={() => { void checkFile(url); }} /></div>
+            <figcaption>{name}</figcaption>
+          </figure>
+        )
+        : kind === 'none' ? <AttachmentNote text={t('preview.attachment.none')} name={name} testId="preview-attachment-none" />
+        : <AttachmentText url={url} name={name} markdown={kind === 'markdown'} />}
     </div>
   );
 }

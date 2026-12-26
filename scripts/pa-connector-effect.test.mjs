@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -89,7 +91,13 @@ test('billing gate prevents any Host mutation or connector delivery for unverifi
   );
 });
 
-test('control: both scoped feeds reach the same session without an owner message or transcript telemetry', async (t) => {
+test('control: both scoped feeds reach the same session without an owner message or transcript telemetry',
+  t => runFixture(t, false));
+
+test('one failed revocation still releases the second feed, cancels the job and removes the workspace',
+  t => runFixture(t, true));
+
+async function runFixture(t, failRevoke) {
   const previous = process.env.GIAN_ALLOW_REAL_AGENT_TURN;
   process.env.GIAN_ALLOW_REAL_AGENT_TURN = '1';
   t.after(() => {
@@ -103,11 +111,16 @@ test('control: both scoped feeds reach the same session without an owner message
     phases = [],
     events = [],
     revoked = [];
+  let cancelled = false, workspaceDir;
   const fetchImpl = async (target, init) => {
     const path = new URL(target).pathname,
       body = init.body ? JSON.parse(init.body) : null;
     if (init.method === 'POST') {
-      if (path === '/api/workspaces') return Response.json({ workspace: { id: 'w' } });
+      if (path === '/api/workspaces') {
+        workspaceDir = body.path;
+        t.after(() => rm(workspaceDir, { recursive: true, force: true }));
+        return Response.json({ workspace: { id: 'w' } });
+      }
       if (path === '/api/pa/bots') return Response.json({ bot: { id: 'b' } });
       if (path === '/api/pa/jobs') {
         assert.ok(!body.goal.includes(head));
@@ -130,14 +143,18 @@ test('control: both scoped feeds reach the same session without an owner message
       }
       if (path.endsWith('/revoke')) {
         revoked.push(path.split('/').at(-2));
+        if (failRevoke && revoked.length === 1) return Response.json({}, { status: 503 });
         return Response.json({ revoked: true });
       }
-      if (path.endsWith('/cancel')) return Response.json({ stopErrors: [] });
+      if (path.endsWith('/cancel')) {
+        cancelled = true;
+        return Response.json({ stopErrors: [] });
+      }
       throw Error('unexpected mutation');
     }
     if (path === '/api/pa/jobs/j')
       return Response.json({
-        job: { id: 'j', sessionId: 's', botId: 'b', status: 'done' },
+        job: { id: 'j', sessionId: 's', botId: 'b', status: failRevoke ? 'running' : 'done' },
         assignments: [],
         interactions: [],
         events: events.map(() => ({ source: 'connector', state: 'handled' })),
@@ -161,7 +178,7 @@ test('control: both scoped feeds reach the same session without an owner message
     };
     return Response.json(routes[path]);
   };
-  const result = await runPaConnectorEffect({
+  const run = runPaConnectorEffect({
     origin: 'http://127.0.0.1:5012',
     runtimeId,
     agentId: 'only-agent',
@@ -172,6 +189,15 @@ test('control: both scoped feeds reach the same session without an owner message
     },
     ...pair,
   });
+  if (failRevoke) {
+    await assert.rejects(run, /host_http_503/);
+    assert.equal(ids.length, 2);
+    assert.deepEqual(revoked, ids);
+    assert.equal(cancelled, true);
+    assert.equal(existsSync(workspaceDir), false);
+    return;
+  }
+  const result = await run;
   assert.equal(result.status, 'passed');
   assert.equal(result.telemetry.providerTurns, 2);
   assert.equal(result.telemetry.ownerMessages, 0);
@@ -183,4 +209,4 @@ test('control: both scoped feeds reach the same session without an owner message
   assert.deepEqual(phases, ['before_setup', 'before_session', 'before_connector_PR', 'before_connector_CI']);
   assert.ok(!JSON.stringify(result).includes('Unit tests'));
   assert.ok(!JSON.stringify(result).includes(tokens[0]));
-});
+}

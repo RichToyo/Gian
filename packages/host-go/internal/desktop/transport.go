@@ -18,7 +18,9 @@ func newUnixHTTPClient(socketPath string, timeout time.Duration) *http.Client {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socketPath)
 		},
-		DisableCompression: false,
+		// The broker can retire or replace its socket between calls. An idle
+		// connection would keep the old peer reachable after unlink.
+		DisableKeepAlives: true,
 	}
 	return &http.Client{
 		Transport: transport,

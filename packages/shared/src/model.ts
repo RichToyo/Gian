@@ -536,9 +536,10 @@ export type Accent =
 
 export type FontScale = 'sm' | 'md' | 'lg' | 'xl';
 
-/** Chat (transcript/composer) font family. 'system' is the built-in sans
- *  stack; the other ids map to the bundled Google fonts. */
-export type ChatFontFamily = 'system' | 'manrope' | 'serif' | 'mono';
+/** Chat (transcript/composer) font family. 'system' is what every install has
+ *  that never chose one: the app's own font, Lato. 'macos' is the font of
+ *  macOS (v0.8.4); the other ids map to the bundled fonts. */
+export type ChatFontFamily = 'system' | 'macos' | 'manrope' | 'serif' | 'mono';
 
 /** Chat text is 17.5px by default: the 14px base at Remote Web's 1.25 scale. */
 export const DEFAULT_CHAT_FONT_SIZE = 17.5;
@@ -555,10 +556,11 @@ export function isChatFontSize(value: unknown): value is number {
     && value >= MIN_CHAT_FONT_SIZE && value <= MAX_CHAT_FONT_SIZE;
 }
 
-/** CSS stacks behind each chat font choice. Mirrors the tokens.css font
+/** CSS stacks behind each chat font choice. Mirrors the app's font
  *  variables; 'system' is the default sans stack. */
 export const CHAT_FONT_FAMILY_STACKS: Readonly<Record<ChatFontFamily, string>> = {
-  system: '-apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif',
+  system: '"Lato", -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif',
+  macos: '-apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif',
   manrope: '"Manrope", ui-sans-serif, system-ui, sans-serif',
   serif: '"Instrument Serif", ui-serif, Georgia, serif',
   mono: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace',

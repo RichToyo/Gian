@@ -500,6 +500,14 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "turn.start":
 			var p proxy.TurnStartParams
 			_ = json.Unmarshal(req.Params, &p)
+			if len(p.Input) > 0 && !beforeTurnAccepted(p.Input[0].Text, func(code int, msg string) {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
+					"code": code, "message": msg, "data": map[string]any{"domainCode": string(proxy.DomainRuntimeError), "retryable": false}}})
+			}) {
+				continue
+			}
 			reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
 			activeBySession[p.SessionID] = &activeTurn{sessionID: p.SessionID, streamID: p.StreamID, turnID: p.TurnID}
 
@@ -3863,7 +3871,7 @@ func TestR6_P0_01_LegacyBareACPActionIDScopeEscalationRejected(t *testing.T) {
 	_, _ = db.Writer().ExecContext(ctx, `INSERT INTO turns (id, session_id, turn_number, status, input_json) VALUES ('turn-r6-p001', ?, 1, 'running', '[]')`, sess.ID)
 
 	// 1. Live provider notification advertising bare action ID "allow_always" WITHOUT permissionOptionKinds!
-	ok := mgr.handleInteractionRequested(ctx, sess, &proxy.Notification{
+	ok, err := mgr.handleInteractionRequested(ctx, sess, &proxy.Notification{
 		SessionID: sess.ID,
 		StreamID:  ls.streamID,
 		TurnID:    "turn-r6-p001",
@@ -3877,8 +3885,8 @@ func TestR6_P0_01_LegacyBareACPActionIDScopeEscalationRejected(t *testing.T) {
 		},
 		Context: map[string]any{}, // NO permissionOptionKinds!
 	}, ls.kindReg)
-	if !ok {
-		t.Fatal("expected handleInteractionRequested to persist inter-r6-bare")
+	if err != nil || !ok {
+		t.Fatalf("expected handleInteractionRequested to persist inter-r6-bare: %v", err)
 	}
 	inter, err := mgr.GetInteraction(ctx, "inter-r6-bare")
 	if err != nil {
@@ -4369,6 +4377,7 @@ rl.on('line', (line) => {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
+	StopQueueRunner(mgr) // it stays open next to the restarted one below
 	qEntry, _, _, err := mgr.AddQueue(ctx, sess.ID, "use skill", []proxy.InputItem{{Type: "skill", Name: "my-skill"}}, nil, nil, "")
 	if err != nil {
 		t.Fatalf("AddQueue: %v", err)

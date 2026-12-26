@@ -199,3 +199,43 @@ test('reconnect lookup is sent after auth and control frames stay body-free', ()
   })), null);
   client.stop();
 });
+
+test('a client that waits connects at once when the Host is known to answer', () => {
+  const sockets: FakeSocket[] = [];
+  const timers = new Map<number, { delay: number; run: () => void }>();
+  let nextTimer = 1;
+  const client = new AttentionClient({
+    hostUrl: 'http://host.example.test:1',
+    token: 'desktop-secret',
+    tokenHeader: 'X-Gian-Desktop-Token',
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    onAttention: () => {},
+    setTimer: (run, delay) => {
+      timers.set(nextTimer, { delay, run });
+      return nextTimer++ as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: timer => { timers.delete(timer as unknown as number); },
+  });
+  const waiting = () => [...timers.values()].map(timer => timer.delay);
+  const next = () => { const [id, timer] = [...timers][0]!; timers.delete(id); timer.run(); };
+
+  client.connectNow();
+  assert.equal(sockets.length, 0, 'not before it was started');
+  client.start();
+  for (let i = 0; i < 6; i += 1) { sockets.at(-1)!.emit('close'); if (i < 5) next(); }
+  assert.deepEqual(waiting(), [30_000]);
+
+  client.connectNow();
+  assert.equal(sockets.length, 7);
+  assert.deepEqual(waiting(), []);
+  client.connectNow();
+  assert.equal(sockets.length, 7, 'one connection at a time');
+
+  // An attempt that began just before the Host answered fails: the next one
+  // follows after a second, not after half a minute.
+  sockets.at(-1)!.emit('close');
+  assert.deepEqual(waiting(), [1_000]);
+  client.stop();
+  client.connectNow();
+  assert.equal(sockets.length, 7, 'not after it was stopped');
+});

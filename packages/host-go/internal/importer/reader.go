@@ -122,8 +122,8 @@ func fingerprintSQLiteFileLight(path string) (lightFileFingerprint, error) {
 		}
 		return lightFileFingerprint{}, err
 	}
-	if info.IsDir() {
-		return lightFileFingerprint{}, fmt.Errorf("%w: %s is a directory", ErrInvalidOptions, path)
+	if !info.Mode().IsRegular() {
+		return lightFileFingerprint{}, fmt.Errorf("%w: %s is not a regular file", ErrInvalidOptions, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -170,6 +170,9 @@ func rejectHardLinkedSourceFile(path string) error {
 			return nil
 		}
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s is not a regular file", ErrInvalidOptions, path)
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
 		return fmt.Errorf("%w: %s has %d hard links (refusing multiply linked database/sidecar)", ErrInvalidOptions, path, st.Nlink)
@@ -521,7 +524,7 @@ func hashSubtreeManifest(h io.Writer, label, botsRoot, subName string, skipConne
 	return nil
 }
 
-// CheckSourceHardLinks rejects multiply hard-linked (Nlink > 1) source database files
+// CheckSourceHardLinks rejects special files and multiply linked source database files
 // and their -wal / -shm sidecars before snapshotting or target DB initialization (R2-01, R10-03).
 func CheckSourceHardLinks(canonicalLegacyDBPath string) error {
 	for _, p := range []string{canonicalLegacyDBPath, canonicalLegacyDBPath + "-wal", canonicalLegacyDBPath + "-shm"} {

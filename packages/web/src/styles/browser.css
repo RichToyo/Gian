@@ -70,6 +70,10 @@
   align-items: stretch;
   background: var(--surface);
   position: relative;
+  /* The page is a native view with square corners. It ends 4px above the
+     panes' edge (the sheet's margin); 1px at the sides keeps its corners inside
+     their curve. */
+  margin-inline: 1px;
 }
 
 /* Freeze-frame underlay: while the ⋯ menu is open the native webview is
@@ -171,7 +175,7 @@
 .browser-menu-label {
   padding: 6px 8px 2px;
   color: var(--text-3);
-  font: 600 var(--fz-10)/1.3 var(--font-sans);
+  font: 700 var(--fz-10)/1.3 var(--font-sans);
   letter-spacing: 0.02em;
 }
 .browser-menu-separator { height: 1px; margin: 4px 7px; background: var(--hairline); }
@@ -199,7 +203,7 @@
   border-radius: 9px;
   color: var(--accent-text);
   background: var(--accent-soft);
-  font: 600 var(--fz-10)/18px var(--font-sans);
+  font: 700 var(--fz-10)/18px var(--font-sans);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -286,7 +290,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.browser-address-host { color: var(--text); font-weight: 550; }
+.browser-address-host { color: var(--text); font-weight: 700; }
 .browser-address-soft { color: var(--text-3); }
 
 /* Loading: a thin activity line along the toolbar's bottom edge. It is
@@ -425,7 +429,7 @@
 
 .browser-download-copy strong {
   color: var(--text);
-  font: 500 var(--fz-11)/1.2 var(--font-sans);
+  font: 400 var(--fz-11)/1.2 var(--font-sans);
 }
 
 .browser-download-copy span,
@@ -464,7 +468,7 @@
 
 .browser-permission-copy strong {
   color: var(--text);
-  font: 500 var(--fz-11)/1.2 var(--font-sans);
+  font: 400 var(--fz-11)/1.2 var(--font-sans);
 }
 
 .browser-permission-copy span {
@@ -508,7 +512,7 @@
   min-width: 0;
   flex: 1;
   color: var(--text-2);
-  font: 500 var(--fz-11)/1.2 var(--font-sans);
+  font: 400 var(--fz-11)/1.2 var(--font-sans);
 }
 
 .browser-extension-header .btn {
@@ -545,7 +549,7 @@
 
 .browser-extension-copy strong {
   color: var(--text);
-  font: 500 var(--fz-11)/1.2 var(--font-sans);
+  font: 400 var(--fz-11)/1.2 var(--font-sans);
 }
 
 .browser-extension-copy span,
@@ -664,7 +668,7 @@
 }
 
 .browser-failed-icon > svg { width: 20px; height: 20px; }
-.browser-failed-card strong { color: var(--text); font: 600 var(--fz-14)/1.3 var(--font-sans); }
+.browser-failed-card strong { color: var(--text); font: 700 var(--fz-14)/1.3 var(--font-sans); }
 .browser-failed-card p { margin: 0; }
 
 .browser-failed-card code {
@@ -708,20 +712,11 @@
 }
 
 /* ── Browser tab strip ─────────────────────────────────────────────── */
-/* Many tabs shrink to a readable minimum, then scroll sideways (no wrap,
-   no visible scrollbar); the active tab is kept in view. */
-.browser-strip .tabs {
-  flex: 0 1 auto;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
-}
-
-.browser-strip .tabs::-webkit-scrollbar { display: none; }
+/* Many tabs shrink to a readable minimum, then scroll sideways like the other
+   rows of Panel 2 (panels-v08.css). */
 .browser-strip .tab.browser-tab { flex: 0 1 220px; min-width: 120px; max-width: 220px; gap: 6px; padding-left: 8px; }
-.browser-strip .tab.browser-tab .tt { font-weight: 500; }
-.browser-strip .tab.browser-tab.on .tt { font-weight: 550; }
+.browser-strip .tab.browser-tab .tt { font-weight: 400; }
+.browser-strip .tab.browser-tab.on .tt { font-weight: 700; }
 
 .browser-tab-ico {
   width: 16px;
@@ -775,7 +770,7 @@
   border-radius: var(--r-pill);
   color: var(--text-2);
   background: var(--surface-3);
-  font: 650 9.5px/1 var(--font-sans);
+  font: 700 9.5px/1 var(--font-sans);
   letter-spacing: 0;
 }
 
@@ -797,7 +792,7 @@
 .browser-strip-filter.is-active { color: var(--accent-text); background: var(--accent-soft); }
 
 .browser-strip-hidden {
-  font: 550 var(--fz-10)/1 var(--font-sans);
+  font: 400 var(--fz-10)/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

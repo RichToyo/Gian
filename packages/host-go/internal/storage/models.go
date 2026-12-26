@@ -213,42 +213,51 @@ type ExternalEditor struct {
 
 // SystemConfig matches @gian/shared SystemConfig wire schema verbatim.
 type SystemConfig struct {
-	Translation            TranslationPreferences  `json:"translation"`
-	Host                   string                  `json:"host"`
-	Port                   int                     `json:"port"`
-	WorkspaceRoot          string                  `json:"workspace_root"`
-	AppearanceMode         string                  `json:"appearance_mode"`
-	SkinLight              string                  `json:"skin_light"`
-	SkinDark               string                  `json:"skin_dark"`
-	SidebarTranslucency    *string                 `json:"sidebar_translucency,omitempty"`
-	Theme                  string                  `json:"theme"`
-	Accent                 string                  `json:"accent"`
-	SystemLightTheme       string                  `json:"system_light_theme"`
-	ConversationLinkTarget string                  `json:"conversation_link_target"`
-	FrameOpacity           *int                    `json:"frame_opacity,omitempty"`
-	CustomTheme            *CustomTheme            `json:"custom_theme,omitempty"`
-	WindowGradient         *bool                   `json:"window_gradient,omitempty"`
-	AssistantsEnabled      bool                    `json:"assistants_enabled"`
-	Density                string                  `json:"density"`
-	FontScaleChrome        string                  `json:"font_scale_chrome"`
-	FontScaleChat          string                  `json:"font_scale_chat"`
-	FontScaleCode          string                  `json:"font_scale_code"`
-	ChatFontSize           float64                 `json:"chat_font_size"`
-	ChatFontFamily         string                  `json:"chat_font_family"`
-	Shortcuts              map[string]string       `json:"shortcuts"`
-	Keymap                 KeymapPreferences       `json:"keymap"`
-	Layout                 LayoutPreferences       `json:"layout"`
-	Tools                  ToolPreferences         `json:"tools"`
-	Notifications          NotificationPreferences `json:"notifications"`
-	Terminal               TerminalPreferences     `json:"terminal"`
-	Locale                 string                  `json:"locale"`
-	DefaultClaudeModel     string                  `json:"default_claude_model"`
-	DefaultClaudeEffort    string                  `json:"default_claude_effort"`
-	DefaultCodexModel      string                  `json:"default_codex_model"`
-	DefaultCodexEffort     string                  `json:"default_codex_effort"`
-	AuthUsername           string                  `json:"auth_username"`
-	ExternalEditors        []ExternalEditor        `json:"external_editors"`
-	OpenApps               map[string]string       `json:"open_apps"`
+	Translation            TranslationPreferences `json:"translation"`
+	Host                   string                 `json:"host"`
+	Port                   int                    `json:"port"`
+	WorkspaceRoot          string                 `json:"workspace_root"`
+	AppearanceMode         string                 `json:"appearance_mode"`
+	SkinLight              string                 `json:"skin_light"`
+	SkinDark               string                 `json:"skin_dark"`
+	SidebarTranslucency    *string                `json:"sidebar_translucency,omitempty"`
+	Theme                  string                 `json:"theme"`
+	Accent                 string                 `json:"accent"`
+	SystemLightTheme       string                 `json:"system_light_theme"`
+	ConversationLinkTarget string                 `json:"conversation_link_target"`
+	FrameOpacity           *int                   `json:"frame_opacity,omitempty"`
+	CustomTheme            *CustomTheme           `json:"custom_theme,omitempty"`
+	WindowGradient         *bool                  `json:"window_gradient,omitempty"`
+	RailScrims             RailScrims             `json:"rail_scrims,omitempty"`
+	// AppTheme is the one theme for light and dark (app_theme.go); empty while
+	// two different themes wait for a window to say which mode it shows.
+	AppTheme    string       `json:"app_theme,omitempty"`
+	SavedThemes []SavedTheme `json:"saved_themes"`
+	ThemeNote   *ThemeNote   `json:"theme_note,omitempty"`
+	// ThemeRev grows with every change of the appearance, so that a window can
+	// tell an older answer from a newer event.
+	ThemeRev            int                     `json:"theme_rev,omitempty"`
+	AssistantsEnabled   bool                    `json:"assistants_enabled"`
+	Density             string                  `json:"density"`
+	FontScaleChrome     string                  `json:"font_scale_chrome"`
+	FontScaleChat       string                  `json:"font_scale_chat"`
+	FontScaleCode       string                  `json:"font_scale_code"`
+	ChatFontSize        float64                 `json:"chat_font_size"`
+	ChatFontFamily      string                  `json:"chat_font_family"`
+	Shortcuts           map[string]string       `json:"shortcuts"`
+	Keymap              KeymapPreferences       `json:"keymap"`
+	Layout              LayoutPreferences       `json:"layout"`
+	Tools               ToolPreferences         `json:"tools"`
+	Notifications       NotificationPreferences `json:"notifications"`
+	Terminal            TerminalPreferences     `json:"terminal"`
+	Locale              string                  `json:"locale"`
+	DefaultClaudeModel  string                  `json:"default_claude_model"`
+	DefaultClaudeEffort string                  `json:"default_claude_effort"`
+	DefaultCodexModel   string                  `json:"default_codex_model"`
+	DefaultCodexEffort  string                  `json:"default_codex_effort"`
+	AuthUsername        string                  `json:"auth_username"`
+	ExternalEditors     []ExternalEditor        `json:"external_editors"`
+	OpenApps            map[string]string       `json:"open_apps"`
 }
 
 // DefaultSystemConfig returns canonical 0.8.0 SystemConfig defaults matching @gian/shared.
@@ -272,6 +281,8 @@ func DefaultSystemConfig(host string, port int) SystemConfig {
 		AppearanceMode:         DefaultAppearanceMode,
 		SkinLight:              DefaultLightSkin,
 		SkinDark:               DefaultDarkSkin,
+		AppTheme:               AppThemeDefault,
+		SavedThemes:            []SavedTheme{},
 		SidebarTranslucency:    nil,
 		Theme:                  "system",
 		Accent:                 "ember",

@@ -26,6 +26,7 @@ import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
 import { LexicalErrorBoundary } from '@lexical/react/LexicalErrorBoundary';
+import { hasUncommittedEdit } from '../utils/lexical-uncommitted.js';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
 import { ListPlugin } from '@lexical/react/LexicalListPlugin';
@@ -51,12 +52,17 @@ export const RICH_TRANSFORMERS: Transformer[] = [
   ITALIC_STAR, ITALIC_UNDERSCORE, STRIKETHROUGH, LINK,
 ];
 
+const boxMarkdown = () => $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);
+
 export type RichFormat = TextFormatType | 'link' | 'ul' | 'ol' | 'quote' | 'codeblock' | 'clear';
 
 export interface RichTextBoxHandle {
   focus(): void;
   insertText(text: string): void;
   format(kind: RichFormat): void;
+  /** Reports an edit Lexical has taken but not committed yet, so that
+   *  `onChange` has everything typed so far. */
+  flush(): void;
 }
 
 export interface RichTextBoxProps {
@@ -98,7 +104,9 @@ function Bridge({ onReady, value, emitted }: { onReady: (editor: LexicalEditor) 
   const [editor] = useLexicalComposerContext();
   useEffect(() => { onReady(editor); }, [editor, onReady]);
   // The draft changed from outside (an @ pick, a sent message cleared, another scope): show it.
-  useEffect(() => {
+  // In the same step as the render: a letter typed between the two would look
+  // like an older draft from outside, and the box would go back to that.
+  useLayoutEffect(() => {
     if (value === emitted.current) return;
     emitted.current = value;
     editor.update(() => {
@@ -292,7 +300,18 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
   const emitted = useRef(value);
   const onReady = useCallback((editor: LexicalEditor) => { editorRef.current = editor; }, []);
   useEffect(() => { editorRef.current?.setEditable(!disabled); }, [disabled]);
+  /** Tells the draft what is in the box, if that is new. In an editor read or update. */
+  const report = () => {
+    const markdown = boxMarkdown();
+    if (markdown === emitted.current) return;
+    emitted.current = markdown;
+    onChange(markdown);
+  };
   useImperativeHandle(ref, () => ({
+    flush: () => {
+      const editor = editorRef.current;
+      if (editor && hasUncommittedEdit(editor, boxMarkdown)) editor.read('pending', report);
+    },
     focus: () => editorRef.current?.focus(),
     insertText: text => {
       const editor = editorRef.current;
@@ -363,8 +382,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
         {mentionNames?.length ? <MentionHighlights names={mentionNames} /> : null}
         {mentionBots?.length && onPick ? <BotTypeahead bots={mentionBots} pick={bot => {
           // Commit the replacement before recording the ID so the draft does not append a second tag.
-          emitted.current = $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);
-          onChange(emitted.current);
+          report();
           onPick(bot.id, bot.name);
         }} /> : null}
         <RichTextPlugin
@@ -376,14 +394,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
       <HistoryPlugin />
       <ListPlugin />
       <MarkdownShortcutPlugin transformers={RICH_TRANSFORMERS} />
-      <OnChangePlugin ignoreSelectionChange onChange={state => {
-        state.read(() => {
-          const markdown = $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);
-          if (markdown === emitted.current) return;
-          emitted.current = markdown;
-          onChange(markdown);
-        });
-      }} />
+      <OnChangePlugin ignoreSelectionChange onChange={state => state.read(report)} />
       <KeysPlugin submit={onSubmit} paste={onPaste} submitOn={submitOn} escape={onEscape} arrowUpEmpty={onArrowUpEmpty} selection={onSelectionChange} />
     </LexicalComposer>
   );

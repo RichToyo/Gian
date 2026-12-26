@@ -1,9 +1,12 @@
 import { strict as assert } from 'node:assert';
+import { PassThrough, Readable } from 'node:stream';
 import { test } from 'node:test';
 
 import {
   HostProtocolValidator,
+  JSONRPC_ERROR_CODES,
   KNOWN_PROTOCOL_VERSIONS,
+  MAX_NDJSON_LINE_BYTES,
   MAX_RUNTIME_CANDIDATES,
   MAX_RUNTIME_CONTENT_ROOTS,
   PROTOCOL_V22,
@@ -15,6 +18,7 @@ import {
   runtimeDiscoverResultSchema,
   runtimeProbeResultSchema,
 } from '../src/index.js';
+import { serveRuntimeBootstrap } from '../src/node.js';
 
 function rpc<T extends Record<string, unknown>>(value: T): T & { jsonrpc: '2.0' } {
   return { jsonrpc: '2.0', ...value };
@@ -95,6 +99,62 @@ const validProbeResult = {
     { path: '/Users/rich/.codex/config.toml', mode: 'file' as const },
   ],
 };
+
+const initialize = rpc({
+  id: 'init', method: 'initialize',
+  params: { protocol: { name: 'gian.proxy', versions: ['2.2'] }, host: { name: 'Gian', version: '1' } },
+});
+
+async function bootstrap(lines: unknown[], probes: string[] = []) {
+  const stdout = new PassThrough();
+  const replies: Array<{ id: string | null; error?: { code: number } }> = [];
+  stdout.on('data', chunk => replies.push(JSON.parse(chunk.toString())));
+  await serveRuntimeBootstrap({
+    pluginId: 'codex', pluginName: 'Codex', pluginVersion: '1.0.0', processScope: 'shared',
+    stdin: Readable.from(lines.map(line => Buffer.isBuffer(line) ? line : JSON.stringify(line) + '\n')),
+    stdout,
+    discover: async () => validDiscoverResult,
+    probe: async path => {
+      probes.push(path);
+      return validProbeResult;
+    },
+  });
+  return replies.map(reply => [reply.id, reply.error?.code]);
+}
+
+test('bootstrap rejects null without dropping the next request', async () => {
+  const shutdown = rpc({ id: 'bye', method: 'shutdown', params: {} });
+  assert.deepEqual(await bootstrap([null, initialize, shutdown, initialize]), [
+    [null, JSONRPC_ERROR_CODES.INVALID_REQUEST], ['init', undefined], ['bye', undefined],
+  ]);
+});
+
+test('bootstrap rejects the wrong JSON-RPC version without initializing', async () => {
+  assert.deepEqual(await bootstrap([
+    { ...initialize, jsonrpc: '1.0' }, rpc({ id: 'list', method: 'catalog.list', params: {} }),
+  ]), [['init', JSONRPC_ERROR_CODES.INVALID_REQUEST], ['list', JSONRPC_ERROR_CODES.INVALID_REQUEST]]);
+});
+
+test('bootstrap rejects invalid probe params before dispatch', async () => {
+  const probes: string[] = [];
+  const probe = rpc({ id: 'probe', method: 'runtime.probe', params: { path: validProbeResult.path } });
+  const replies = await bootstrap([
+    initialize, { ...probe, params: { path: 'relative' } }, { ...probe, params: {} }, probe,
+  ], probes);
+  assert.deepEqual(probes, [validProbeResult.path]);
+  assert.deepEqual(replies, [
+    ['init', undefined], ['probe', JSONRPC_ERROR_CODES.INVALID_PARAMS],
+    ['probe', JSONRPC_ERROR_CODES.INVALID_PARAMS], ['probe', undefined],
+  ]);
+});
+
+test('bootstrap enforces the NDJSON byte limit before parsing', async () => {
+  await assert.rejects(bootstrap([Buffer.alloc(MAX_NDJSON_LINE_BYTES + 1, 32)]), /NDJSON line exceeds/);
+});
+
+test('bootstrap enforces strict UTF-8 before parsing', async () => {
+  await assert.rejects(bootstrap([Buffer.from([0xff, 10])]), /not valid UTF-8/);
+});
 
 function specialCatalog(role?: string) {
   return {

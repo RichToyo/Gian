@@ -420,6 +420,10 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 		hasher := sha256.New()
 		written, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(tr, pol.maxSingleFile+1))
 		closeErr := f.Close()
+		if copyErr != nil || closeErr != nil || written != hdr.Size {
+			// O_EXCL above guarantees we created this entry.
+			_ = root.Remove(canonPath)
+		}
 		if copyErr != nil {
 			return nil, fmt.Errorf("catalog: write %s: %w", canonPath, copyErr)
 		}
@@ -441,6 +445,14 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 		})
 	}
 
+	// Tar end markers can precede the gzip trailer. Close alone does not
+	// validate the checksum; consume the rest within the same stream budget.
+	if _, err := io.Copy(io.Discard, limitedStream); err != nil {
+		return nil, fmt.Errorf("catalog: finish gzip stream: %w", err)
+	}
+	if limitedStream.N == 0 {
+		return nil, fmt.Errorf("%w: unpacked tar stream exceeds limit", ErrArchiveLimit)
+	}
 	SortReceiptFiles(files)
 	return files, nil
 }

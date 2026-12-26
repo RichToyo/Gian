@@ -14,7 +14,7 @@ import { loadPaResource } from '../api.js';
 import {
   runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation, runOpenBotWork,
   runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
-  runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
+  runUpdateBotConnector, runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
 } from '../operations/bots.js';
 
 export type BotActivity = 'idle' | 'working' | 'needs_you' | 'paused';
@@ -131,27 +131,44 @@ export interface BotDetail {
   capabilities?: BotChannelCapabilities;
 }
 
-export interface BotConnector {
-  managed?: boolean;
-  send_command?: string;
-  description?: string;
-  creatorBotId?: string | null;
-  createdAt?: number;
-  lastEventAt?: number | null;
-  id: string;
-  name: string;
-  wake: boolean;
+/** An event a connector sent, without what was in it. */
+export interface BotConnectorEvent {
+  time: string;
+  /** Empty when it could not be read. */
+  kind: string;
+  result: 'ok' | 'listed' | 'pending' | 'failed' | 'ambiguous' | 'repeated' | 'refused';
+  reason?: string;
+  /** The same thing so many times in a row. */
+  count?: number;
 }
 
-export function connectorSummary(binding: BotConnector, botName: string, t: ReturnType<typeof import('../i18n/index.js').useT>): string {
-  return [
-    t('connectors.addedBy').replace('{bot}', botName),
-    binding.description,
-    binding.createdAt == null ? '' : t('connectors.createdAt').replace('{time}', new Date(binding.createdAt).toLocaleString()),
-    t(binding.lastEventAt == null ? 'connectors.awaiting' : 'connectors.receiving'),
-    binding.lastEventAt == null ? '' : t('connectors.lastEvent').replace('{time}', new Date(binding.lastEventAt).toLocaleString()),
-  ].filter(Boolean).join(' · ');
+/** One bot's side of a connector that sends events (docs/connectors-custom-api.md). */
+export interface BotConnector {
+  id: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  /** Events are messages to the bot. Otherwise they are only listed. */
+  wake: boolean;
+  created_at?: string;
+  lastHeartbeatAt?: string | null;
+  /** Of the last event the Host took, heartbeats included. */
+  lastEventAt?: string | null;
+  /** The newest first. */
+  recentEvents?: BotConnectorEvent[];
+  /** Each reads one event from stdin and the token from its file. */
+  send_command?: string;
+  curl_command?: string;
 }
+
+export interface BotConnectorList {
+  bindings: BotConnector[];
+  /** What the Host allows, and how much of it is used. Older Hosts say neither. */
+  limits?: { connectors: number; connectors_per_bot: number; events_per_minute: number; event_bytes: number; data_bytes: number };
+  usage?: { connectors: number; events_last_minute: number };
+}
+
+export interface BotConnectorChange { name?: string; description?: string; icon?: string; wake?: boolean }
 
 function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return loadPaResource<T>(path, signal);
@@ -299,17 +316,26 @@ export async function pauseBot(botId: string, paused: boolean): Promise<BotView>
   return (await runPauseBot({ botId, paused })).bot;
 }
 
-export async function loadBotConnectors(botId: string, signal?: AbortSignal): Promise<{ available: boolean; bindings: BotConnector[] }> {
-  const body = await getJson<{ available?: boolean; bindings?: BotConnector[] }>(`${botUrl(botId)}/connectors`, signal);
-  return { available: body.available === true, bindings: list<BotConnector>(body.bindings) };
+export async function loadBotConnectors(botId: string, signal?: AbortSignal): Promise<BotConnectorList> {
+  const body = await getJson<Partial<BotConnectorList>>(`${botUrl(botId)}/connectors`, signal);
+  return { ...body, bindings: list<BotConnector>(body.bindings) };
 }
 
-export async function createBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {
-  return await runCreateBotConnector({ botId, name, wake });
+/** The token is given out here, once: whoever shows it is the only one who has it. */
+export async function createBotConnector(
+  botId: string, input: BotConnectorChange & { name: string; wake: boolean },
+): Promise<{ binding: BotConnector; token: string | null }> {
+  const { binding, token } = await runCreateBotConnector({ botId, ...input });
+  return { binding, token: token.take() };
 }
 
-export function rotateBotConnector(botId: string, bindingId: string, wake: boolean) {
-  return runRotateBotConnector({ botId, bindingId, wake });
+export async function updateBotConnector(botId: string, bindingId: string, change: BotConnectorChange): Promise<BotConnector> {
+  return (await runUpdateBotConnector({ botId, bindingId, change })).binding;
+}
+
+export async function rotateBotConnector(botId: string, bindingId: string): Promise<{ binding: BotConnector; token: string | null }> {
+  const { binding, token } = await runRotateBotConnector({ botId, bindingId });
+  return { binding, token: token.take() };
 }
 
 export async function revokeBotConnector(botId: string, bindingId: string): Promise<boolean> {

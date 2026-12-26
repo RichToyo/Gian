@@ -19,6 +19,7 @@ import {
 import { buildBackdrop, sidebarOverlay, toBand } from '../src/theme-engine/backdrop.js';
 import { bandFor, renderBackdropCss, SKIN_TUNING, skinBackdrop, type CatalogData } from '../src/theme-engine/skin-backdrops.js';
 import { CONTENT_COPIES } from '../src/theme-engine/apply.js';
+import { presetSkinId, SLACK_PRESETS } from '../src/theme-engine/slack-themes.js';
 
 const read = (file: string) => readFileSync(`src/styles/skins/${file}`, 'utf8');
 const data = JSON.parse(read('skins.json')) as CatalogData & {
@@ -143,7 +144,15 @@ describe('window gradient backdrop', () => {
 describe('built-in skins on the window gradient', () => {
   it('tunes every catalog skin (and nothing else)', () => {
     expect(Object.keys(SKIN_TUNING).sort()).toEqual([...SKIN_IDS].sort());
-    expect(data.skins).toHaveLength(32);
+    expect(data.skins).toHaveLength(12);
+  });
+
+  it('leaves the 28 Slack themes out: their measured colours are never tuned or corrected', () => {
+    expect(SLACK_PRESETS).toHaveLength(28);
+    for (const theme of SLACK_PRESETS) {
+      expect(SKIN_TUNING).not.toHaveProperty([theme.id]);
+      expect(SKIN_TUNING).not.toHaveProperty([presetSkinId(theme)]);
+    }
   });
 
   it('backdrop-skins.css is the generated file (run build-backdrop.mjs)', () => {
@@ -154,7 +163,7 @@ describe('built-in skins on the window gradient', () => {
     const byId = (id: string) => data.skins.find(skin => skin.id === id)!;
     expect(bandFor(byId('default-light'))).toEqual({ band: 'light', style: 'frost-light' });
     expect(bandFor(byId('harbor'))).toEqual({ band: 'dark', style: 'deep' });
-    expect(bandFor(byId('nocturne'))).toEqual({ band: 'dark', style: 'frost-dark' });
+    expect(bandFor(byId('basalt'))).toEqual({ band: 'dark', style: 'frost-dark' });
   });
 
   for (const skin of data.skins) {

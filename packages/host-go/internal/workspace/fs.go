@@ -405,6 +405,12 @@ func mapRootErr(err error) error {
 	return err
 }
 
+// Do not wait for a writer when the path (possibly a symlink) is a FIFO.
+// Callers check the type on the opened descriptor before reading.
+func openForInspection(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
 // ListTree lists immediate children of relPath inside workspaceRoot using os.Root descriptor containment.
 func ListTree(workspaceRoot, relPath string, includeHidden bool) ([]TreeEntry, error) {
 	root, canonicalRoot, err := openCanonicalRoot(workspaceRoot)
@@ -417,7 +423,7 @@ func ListTree(workspaceRoot, relPath string, includeHidden bool) ([]TreeEntry, e
 	if err != nil {
 		return nil, err
 	}
-	f, err := root.Open(cleaned)
+	f, err := openForInspection(root, cleaned)
 	if err != nil {
 		return nil, mapRootErr(err)
 	}
@@ -561,7 +567,7 @@ func ReadFile(workspaceRoot, relPath string, maxBytes int64) (FileContent, error
 	if cleaned == "." {
 		return FileContent{}, fmt.Errorf("%w: path is a directory", ErrInvalid)
 	}
-	f, err := root.Open(cleaned)
+	f, err := openForInspection(root, cleaned)
 	if err != nil {
 		return FileContent{}, mapRootErr(err)
 	}
@@ -617,7 +623,7 @@ func ReadRawFile(workspaceRoot, relPath string, maxBytes int64) (RawFile, error)
 	if cleaned == "." {
 		return RawFile{}, fmt.Errorf("%w: path is a directory", ErrInvalid)
 	}
-	f, err := root.Open(cleaned)
+	f, err := openForInspection(root, cleaned)
 	if err != nil {
 		return RawFile{}, mapRootErr(err)
 	}

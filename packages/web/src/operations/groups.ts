@@ -18,7 +18,8 @@ import {
   remoteBotsListResultSchema, botExternalChannelSettingSchema, type groupOperationSchemas as Schemas, type RemoteBotSummary,
 } from '@gian/shared';
 import { define } from './bots.js';
-import { hostFetch } from '../api.js';
+import { hostFetch, ImRequestError, imRequest } from '../api.js';
+import type { ImMember } from '../conversations/im-types.js';
 import { relabelRetiredCompanyIm } from '../conversations/remote-origin.js';
 
 type Op = keyof typeof groupRoutes;
@@ -43,7 +44,7 @@ async function call<K extends Op>(op: K, input: Input<K>, signal?: AbortSignal):
     ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const data = await response.json().catch(() => null) as { error?: string } | null;
-  if (!response.ok) throw new Error(data?.error || `${path} failed (${response.status})`);
+  if (!response.ok) throw new ImRequestError(response.status, data?.error || `${path} failed (${response.status})`);
   return groupOperationResults[op].parse(data) as Result<K>;
 }
 
@@ -58,10 +59,43 @@ export const runCreateGroup = define(
   input => call('create', input),
 );
 
+/** The error of a membership write that only the channel's owner or an admin may make. */
+export const MEMBERS_FORBIDDEN = 'members-forbidden';
+const membership = <T>(write: Promise<T>): Promise<T> => write.catch((error: unknown) => {
+  throw error instanceof ImRequestError && error.status === 403 ? new Error(MEMBERS_FORBIDDEN) : error;
+});
+
+/** Adds or removes a bot. This route and not the one for people: it first gives
+ *  a bot of this Gian the member ID that a channel needs. */
 export const runSetGroupMembership = define(
   'group.membership',
   (input: Input<'membership'>) => `group-membership:${input.channelId}:${input.botId}:${input.clientKey}`,
-  input => call('membership', input),
+  input => membership(call('membership', input)),
+);
+
+/** Somebody else with an account, from the Host's directory of members. */
+export interface DirectoryPerson { id: string; name: string; environmentName: string | null }
+
+/** The people a channel can take (`GET /api/im/members`), without the owner. */
+export async function readDirectoryPeople(signal?: AbortSignal): Promise<DirectoryPerson[]> {
+  const { members = [] } = relabelRetiredCompanyIm(await imRequest<{ members?: ImMember[] }>('members', 'GET', undefined, signal));
+  return members.filter(member => member.kind === 'human' && member.status === 'active' && !member.is_local)
+    .map(member => ({ id: member.id, name: member.display_name || member.handle, environmentName: member.host_label }));
+}
+
+const membersOf = (channelId: string) => `conversations/${encodeURIComponent(channelId)}/members`;
+
+/** `memberId` only from the directory: the Host takes an unknown one as somebody new. */
+export const runAddPerson = define(
+  'group.addPerson',
+  (input: { channelId: string; memberId: string }) => `group-person:${input.channelId}:${input.memberId}`,
+  input => membership(imRequest(membersOf(input.channelId), 'POST', { member_ids: [input.memberId] })),
+);
+
+export const runRemovePerson = define(
+  'group.removePerson',
+  (input: { channelId: string; memberId: string }) => `group-person:${input.channelId}:${input.memberId}`,
+  input => membership(imRequest(`${membersOf(input.channelId)}/${encodeURIComponent(input.memberId)}`, 'DELETE')),
 );
 
 export const runSetGroupVisibility = define(

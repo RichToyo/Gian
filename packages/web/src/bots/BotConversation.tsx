@@ -16,6 +16,7 @@ import { answerBotAsk, type BotAsk, type BotDetail, type BotEvent, type BotView 
 import { refreshBot } from './bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { Button, Card, Chip } from '../ui/index.js';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 /** A message the owner sent that the bot has not received yet. */
 export interface PendingBotMessage {
@@ -256,6 +257,7 @@ function AskCard({ botId, bot, ask, workerName, onOpenWorker }: {
         </div>
       )}
       <form className="bot-ask-answer" onSubmit={event => { event.preventDefault(); void submit(answer); }}>
+        {answer.trim() && <HoldTab />}
         <input
           className="bot-ask-input"
           value={answer}

@@ -2,11 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const cases = [
-  ['src/styles/ide-shell.css', ['.cmdc span', '.side-head-title', '.files-pick-select', '.tab .tt, .tab-ghost .tt', '.ctx-menu']],
+  ['src/styles/ide-shell.css', ['.cmdc span', '.tab .tt, .tab-ghost .tt', '.ctx-menu']],
   ['src/styles/panels-v08.css', ['.p8-tab-main', '.s8-crumb', '.s8-crumbs']],
   ['src/styles/chat-head.css', ['.chat-head-title', '.ctitle b']],
   ['src/styles/panel-side-drawer.css', ['.psd-title']],
-  ['src/styles/section-page.css', ['.section-switcher-title,\n.section-switcher-title.static']],
   ['src/styles/shell-v2.css', ['.runner-pop-name']],
   ['src/styles/gian-v2.css', ['.changes-base-row', '.changes-base-btn', '.changes-scope-menu button']],
   ['src/styles/settings-pages.css', ['.management-row .ui-row-label', '.management-row .ui-row-help']],

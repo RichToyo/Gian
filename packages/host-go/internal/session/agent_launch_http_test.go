@@ -138,22 +138,22 @@ func TestBE3_CapabilitiesAndSettingsSkinsHTTP(t *testing.T) {
 		t.Fatalf("unexpected derived fields: theme=%s", cfg.Theme)
 	}
 
-	// 3. Switching to a gradient skin preserves stored sidebar_translucency and frame_opacity.
-	gradRec := doJSONReq(t, srv, http.MethodPatch, "/api/settings", map[string]any{
+	// 3. A skin that was removed is accepted and answered with Default; that preserves stored sidebar_translucency and frame_opacity.
+	goneRec := doJSONReq(t, srv, http.MethodPatch, "/api/settings", map[string]any{
 		"skin_light": "opaline",
 		"skin_dark":  "abyssal",
 	})
-	if gradRec.Code != http.StatusOK {
-		t.Fatalf("PATCH gradient skins: status=%d body=%s", gradRec.Code, gradRec.Body.String())
+	if goneRec.Code != http.StatusOK {
+		t.Fatalf("PATCH removed skins: status=%d body=%s", goneRec.Code, goneRec.Body.String())
 	}
-	var gradCfg storage.SystemConfig
-	if err := json.Unmarshal(gradRec.Body.Bytes(), &gradCfg); err != nil {
-		t.Fatalf("decode gradient settings: %v", err)
+	var goneCfg storage.SystemConfig
+	if err := json.Unmarshal(goneRec.Body.Bytes(), &goneCfg); err != nil {
+		t.Fatalf("decode settings: %v", err)
 	}
-	if gradCfg.SkinLight != "opaline" || gradCfg.SkinDark != "abyssal" ||
-		gradCfg.SidebarTranslucency == nil || *gradCfg.SidebarTranslucency != "on" ||
-		gradCfg.FrameOpacity == nil || *gradCfg.FrameOpacity != 70 {
-		t.Fatalf("gradient patch modified translucency/opacity: %+v", gradCfg)
+	if goneCfg.SkinLight != "default-light" || goneCfg.SkinDark != "default-dark" ||
+		goneCfg.SidebarTranslucency == nil || *goneCfg.SidebarTranslucency != "on" ||
+		goneCfg.FrameOpacity == nil || *goneCfg.FrameOpacity != 70 {
+		t.Fatalf("unexpected settings after removed skins: %+v", goneCfg)
 	}
 
 	// 4. Reject dark skin id in skin_light.

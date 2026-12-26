@@ -5,7 +5,7 @@
  * and the app's dispatcher shows the runs once wired.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerBotAsk, saveBotMemoryFile, updateBotInstructions } from '../src/bots/bots-client.js';
+import { answerBotAsk, createBotConnector, rotateBotConnector, saveBotMemoryFile, updateBotInstructions } from '../src/bots/bots-client.js';
 import { cancelPaJob } from '../src/assistants/pa-client.js';
 import { createOperationDispatcher } from '../src/operations/dispatcher.js';
 import { registry } from '../src/operations/registry.js';
@@ -60,6 +60,22 @@ describe('bot operations', () => {
     await expect(updateBotInstructions('lead', 'x')).rejects.toThrow('Instructions are too long');
     mockFetch(async () => new Response('', { status: 502 }));
     await expect(cancelPaJob('job-1')).rejects.toThrow('Request failed (502)');
+  });
+
+  it('hands a connector’s token to the one who asked, and keeps none among the runs', async () => {
+    const dispatcher = createOperationDispatcher();
+    const settled = vi.spyOn(dispatcher.store, 'applyResult');
+    unwire = wireBotOperations(dispatcher, vi.fn());
+    const token = 'pa1_token-that-opens-nothing';
+    mockFetch(async () => Response.json({ binding: { id: 'b1', name: 'Builds' }, token }));
+    expect((await createBotConnector('ada', { name: 'Builds', wake: true })).token).toBe(token);
+    expect((await rotateBotConnector('ada', 'b1')).token).toBe(token);
+    const runs = settled.mock.calls.map(([id]) => dispatcher.store.getRun(id)!);
+    expect(runs.map(run => run.name)).toEqual(['bot.createConnector', 'bot.rotateConnector']);
+    for (const run of runs) {
+      expect(JSON.stringify(run)).not.toContain(token);
+      expect((run.result as { token: { take: () => string | null } }).token.take()).toBeNull();
+    }
   });
 
   it('runs on the app dispatcher once wired', async () => {

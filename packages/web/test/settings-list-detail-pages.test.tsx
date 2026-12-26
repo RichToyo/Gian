@@ -13,16 +13,19 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
 import type { SettingsHost } from '../src/settings/host.js';
 import { settingsItem } from '../src/settings/registry.js';
+import { ListDetail } from '../src/ui/index.js';
+import { PageSlotsContext } from '../src/workbench/page-slots.js';
 
 function inApp(node: ReactNode) {
   return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
 }
 
+const onClick = vi.fn();
 function PageWithActions({ name }: { name: string }) {
   return (
     <div data-testid={`${name}-body`}>
-      <ListDetailHeaderActions testId={`${name}-inline`}>
-        <button type="button">New {name}</button>
+      <ListDetailHeaderActions testId={`${name}-inline`} add={{ label: `New ${name}`, name: `Add to ${name}`, testId: 'add', onClick }}>
+        <button type="button">Filter</button>
       </ListDetailHeaderActions>
     </div>
   );
@@ -52,7 +55,7 @@ describe('Settings › Automations and Connectors on the List-detail variant (WS
 
   it.each([
     ['automations', 'Automations', 'Scheduled prompts for your bots and sessions.'],
-    ['connectors', 'Connectors', 'MCP servers and inbound webhooks your agents share.'],
+    ['connectors', 'Connectors', 'What sends events to your bots, and MCP servers for your agents.'],
   ] as const)('%s: the shell draws the title row and the page puts its buttons on it', async (section, title, description) => {
     renderSection(section);
     const heading = screen.getByRole('heading', { level: 1, name: title });
@@ -66,5 +69,23 @@ describe('Settings › Automations and Connectors on the List-detail variant (WS
   it('keeps the buttons inline when a page is rendered outside the Settings shell', () => {
     render(inApp(<PageWithActions name="automations" />));
     expect(within(screen.getByTestId('automations-inline')).getByRole('button', { name: 'New automations' })).toBeInTheDocument();
+  });
+
+  it('opened from the rail: the "+" is beside the sidebar’s title, by its whole name, and the rest over the list', () => {
+    const [actions, head, list] = ['actions', 'head', 'list'].map(id => Object.assign(document.body.appendChild(document.createElement('div')), { id })) as [HTMLElement, HTMLElement, HTMLElement];
+    render(inApp(
+      <PageSlotsContext.Provider value={{ actions, head, list }}>
+        <PageWithActions name="automations" />
+        <ListDetail list={<a href="#one">One</a>} detail={<p>About one</p>} listLabel="Automations" />
+      </PageSlotsContext.Provider>,
+    ));
+    const add = within(actions).getByRole('button', { name: 'Add to automations' });
+    expect([add.textContent, add.title]).toEqual(['', 'Add to automations']);
+    add.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(head).toHaveTextContent('Filter');
+    expect(within(list).getByRole('navigation', { name: 'Automations' })).toHaveTextContent('One');
+    expect(screen.getByText('About one').closest('.page-detail')!.parentElement).not.toBe(list);
+    for (const node of [actions, head, list]) node.remove();
   });
 });

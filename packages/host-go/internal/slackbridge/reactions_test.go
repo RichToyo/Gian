@@ -105,7 +105,7 @@ func TestBidirectionalThumbsDownReactionSyncAndDedup(t *testing.T) {
 	msg.Reactions = []c.Reaction{
 		{Emoji: "👎", Count: 1, MemberIDs: []string{host.LocalOwner().ID}},
 	}
-	if err := mgr.handleGianReactionUpdated(ctx, msg); err != nil {
+	if err := mgr.handleGianReactionUpdated(ctx, nil, msg); err != nil {
 		t.Fatalf("handleGianReactionUpdated(👎): %v", err)
 	}
 	// Repeating with alias "thumbsdown" and "-1" must NOT re-add to Slack.
@@ -113,7 +113,7 @@ func TestBidirectionalThumbsDownReactionSyncAndDedup(t *testing.T) {
 		{Emoji: "thumbsdown", Count: 1, MemberIDs: []string{host.LocalOwner().ID}},
 		{Emoji: "-1", Count: 1, MemberIDs: []string{host.LocalOwner().ID}},
 	}
-	if err := mgr.handleGianReactionUpdated(ctx, msg); err != nil {
+	if err := mgr.handleGianReactionUpdated(ctx, nil, msg); err != nil {
 		t.Fatalf("handleGianReactionUpdated(aliases): %v", err)
 	}
 	addCount := 0
@@ -135,7 +135,7 @@ func TestBidirectionalThumbsDownReactionSyncAndDedup(t *testing.T) {
 	// Removing in Gian calls Slack reactions.remove with name "-1".
 	slackSrv.clearCalls()
 	msg.Reactions = nil
-	if err := mgr.handleGianReactionUpdated(ctx, msg); err != nil {
+	if err := mgr.handleGianReactionUpdated(ctx, nil, msg); err != nil {
 		t.Fatalf("handleGianReactionUpdated(remove): %v", err)
 	}
 	removeCount := 0

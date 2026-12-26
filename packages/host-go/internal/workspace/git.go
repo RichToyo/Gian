@@ -71,7 +71,7 @@ type GitRunner struct {
 	maxOutputBytes  int
 
 	lockMu    sync.Mutex
-	repoLocks map[string]*sync.Mutex
+	repoLocks map[string]struct{}
 }
 
 // NewGitRunner creates a GitRunner with bounded concurrency, output limits, and timeouts.
@@ -85,50 +85,49 @@ func NewGitRunner(maxConcurrency int) *GitRunner {
 		readTimeout:     defaultGitReadTimeout,
 		mutationTimeout: defaultGitMutationTimeout,
 		maxOutputBytes:  defaultGitMaxOutputBytes,
-		repoLocks:       make(map[string]*sync.Mutex),
+		repoLocks:       make(map[string]struct{}),
 	}
 }
 
 // resolveRepoLockKey resolves the shared git common-dir so linked worktrees serialize
 // mutations against the same repository metadata (P1-10).
-func (g *GitRunner) resolveRepoLockKey(ctx context.Context, repoPath string) string {
+func (g *GitRunner) resolveRepoLockKey(ctx context.Context, repoPath string) (string, error) {
 	out, _, err := g.runRaw(ctx, repoPath, 3*time.Second, []int{0}, "rev-parse", "--git-common-dir")
-	if err == nil {
-		common := strings.TrimSpace(string(out))
-		if common != "" {
-			if !filepath.IsAbs(common) {
-				common = filepath.Join(repoPath, common)
-			}
-			if resolved, rErr := filepath.EvalSymlinks(common); rErr == nil {
-				return filepath.Clean(resolved)
-			}
-			return filepath.Clean(common)
-		}
+	if err != nil {
+		// Falling back to the worktree path would bypass a held common-dir lock.
+		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(repoPath); err == nil {
-		return filepath.Clean(resolved)
+	common := strings.TrimSpace(string(out))
+	if common == "" {
+		return "", ErrNotGitRepo
 	}
-	return filepath.Clean(repoPath)
-}
-
-func (g *GitRunner) repoMutex(ctx context.Context, repoPath string) *sync.Mutex {
-	key := g.resolveRepoLockKey(ctx, repoPath)
-	g.lockMu.Lock()
-	defer g.lockMu.Unlock()
-	m, ok := g.repoLocks[key]
-	if !ok {
-		m = &sync.Mutex{}
-		g.repoLocks[key] = m
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(repoPath, common)
 	}
-	return m
+	common, err = filepath.Abs(common)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(common)
 }
 
 func (g *GitRunner) withRepoLock(ctx context.Context, repoPath string, fn func() error) error {
-	m := g.repoMutex(ctx, repoPath)
-	if !m.TryLock() {
+	key, err := g.resolveRepoLockKey(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+	g.lockMu.Lock()
+	if _, held := g.repoLocks[key]; held {
+		g.lockMu.Unlock()
 		return ErrRepoLocked
 	}
-	defer m.Unlock()
+	g.repoLocks[key] = struct{}{}
+	g.lockMu.Unlock()
+	defer func() {
+		g.lockMu.Lock()
+		delete(g.repoLocks, key)
+		g.lockMu.Unlock()
+	}()
 	return fn()
 }
 

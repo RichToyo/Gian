@@ -163,6 +163,23 @@ type UnifiedIMBridge interface {
 	GetFollowedThread(ctx context.Context, rootID string) (map[string]any, error)
 }
 
+// aroundReader is a bridge that also reads the page around one entry (a jump
+// to a message far back). Without it, around is ignored as before.
+type aroundReader interface {
+	GetHistoryAround(ctx context.Context, channelID, entryID string, limit int) (map[string]any, error)
+	GetThreadAround(ctx context.Context, channelID, rootID, entryID string, limit int) (map[string]any, error)
+}
+
+// aroundFrom is the entry a page read asks for, and the bridge that reads it.
+func aroundFrom(bridge UnifiedIMBridge, r *http.Request) (string, aroundReader) {
+	entryID := strings.TrimSpace(r.URL.Query().Get("around"))
+	reader, ok := bridge.(aroundReader)
+	if entryID == "" || !ok {
+		return "", nil
+	}
+	return entryID, reader
+}
+
 // registerConversationDirectoryRoutes mounts the @gian/shared conversationRoutes,
 // groupRoutes, remoteBotRoutes, and followed-threads routes so 0.8 UI's Home IM panel,
 // Channels, Threads, and Remote & Devices views receive strict contract-compliant payloads.
@@ -731,7 +748,13 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 				limit = 50
 			}
 			cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-			page, err := bridge.GetHistory(r.Context(), channelID, cursor, limit)
+			var page map[string]any
+			var err error
+			if entryID, reader := aroundFrom(bridge, r); reader != nil {
+				page, err = reader.GetHistoryAround(r.Context(), channelID, entryID, limit)
+			} else {
+				page, err = bridge.GetHistory(r.Context(), channelID, cursor, limit)
+			}
 			if err != nil {
 				writeError(w, err)
 				return
@@ -1051,7 +1074,13 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 				limit = 50
 			}
 			cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-			page, err := bridge.GetThread(r.Context(), channelID, rootID, cursor, limit)
+			var page map[string]any
+			var err error
+			if entryID, reader := aroundFrom(bridge, r); reader != nil {
+				page, err = reader.GetThreadAround(r.Context(), channelID, rootID, entryID, limit)
+			} else {
+				page, err = bridge.GetThread(r.Context(), channelID, rootID, cursor, limit)
+			}
 			if err != nil {
 				writeError(w, err)
 				return
@@ -1922,10 +1951,7 @@ func sanitizeChannelAttachmentFilename(raw string) (string, error) {
 		if stemMax < 1 {
 			stemMax = 1
 		}
-		stem := clean[:len(clean)-len(ext)]
-		if len(stem) > stemMax {
-			stem = stem[:stemMax]
-		}
+		stem := utf8Prefix(strings.TrimSuffix(clean, ext), stemMax)
 		clean = stem + ext
 	}
 	if !validAttachmentRef(clean) {
@@ -2129,9 +2155,7 @@ func projectComposerAttachmentEntries(dataDir string, items []map[string]any) []
 		if nameVal == "" {
 			nameVal = ref
 		}
-		if len(nameVal) > maxAttachmentNameLen {
-			nameVal = nameVal[:maxAttachmentNameLen]
-		}
+		nameVal = utf8Prefix(nameVal, maxAttachmentNameLen)
 		out = append(out, projectedComposerAttachment{
 			ref:  ref,
 			name: nameVal,
@@ -2480,9 +2504,7 @@ func (e *Engine) handleUploadPAChannelAttachment(w http.ResponseWriter, r *http.
 	if displayName == "" || displayName == "." || displayName == ".." {
 		displayName = safeName
 	}
-	if len(displayName) > maxAttachmentNameLen {
-		displayName = displayName[:maxAttachmentNameLen]
-	}
+	displayName = utf8Prefix(displayName, maxAttachmentNameLen)
 
 	storedName := uuid.NewString()[:8] + "-" + safeName
 	root, err := ensureRootChain(e.dataDir, "channels", channelID, "attachments")

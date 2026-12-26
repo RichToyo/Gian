@@ -39,7 +39,7 @@ import type {
   UsageSelection,
   UsageSummary,
 } from '@gian/shared';
-import { getSkinEntry, type MenubarAppearance, type SkinId } from '@gian/shared';
+import { getSkinEntry, type MenubarAppearance, type MenubarTheme, type SkinId } from '@gian/shared';
 import type { ActiveGroup, MenubarBridgeV2, MenubarSnapshotV2, UsageSummaryV2 } from '../../src/menubar/v2-types.js';
 
 export const MENUBAR_SEEDS = ['normal', 'mixed', 'quota-states', 'refresh', 'v1', 'empty', 'live', 'near-limit'] as const;
@@ -378,6 +378,7 @@ const PENDING: MenubarTodo[] = [
 export function seedAppearance(theme: 'warm' | 'dark', options: SeedAppearanceOptions = {}): MenubarAppearance {
   const skin = getSkinEntry(options.skin ?? (theme === 'dark' ? 'default-dark' : 'default-light'));
   const translucency = skin.translucency;
+  if (options.theme) return { skin: skin.id, glass: false, opacity: 100, theme: options.theme };
   if (!options.glass || !translucency.adjustable) return { skin: skin.id, glass: false, opacity: 100 };
   return { skin: skin.id, glass: true, opacity: Math.round(translucency.defaultOpacity * 100) };
 }
@@ -391,11 +392,14 @@ export interface SeedAppearanceOptions {
   skin?: SkinId;
   /** Report a translucent (glass) frame at the skin's default opacity. */
   glass?: boolean;
+  /** Report a Slack theme or the custom theme (0.8.5). */
+  theme?: MenubarTheme;
 }
 
 /** A fake bridge for one seed. `skin` follows the harness theme unless the
  * options name one. */
-export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', options: SeedAppearanceOptions = {}): GianMenubarBridge {
+export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', options: SeedAppearanceOptions = {}): GianMenubarBridge & { emit(change: MenubarChange): void } {
+  const listeners = new Set<(change: MenubarChange) => void>();
   const seed = SEEDS[name];
   const snapshotV2 = (selection: UsageSelection): MenubarSnapshotV2 => {
     const now = Date.now();
@@ -434,8 +438,8 @@ export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', 
     navigate: async () => true,
     clearUsage: async () => ({ generation: 4 }),
     hide: async () => undefined,
-    onChanged: (_listener: (change: MenubarChange) => void) => () => undefined,
+    onChanged: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
   if (seed.v2) bridge.getSnapshotV2 = async selection => snapshotV2(selection);
-  return bridge;
+  return Object.assign(bridge, { emit: (change: MenubarChange) => { for (const listener of listeners) listener(change); } });
 }

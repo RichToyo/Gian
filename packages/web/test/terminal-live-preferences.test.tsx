@@ -92,6 +92,23 @@ describe('Terminal live preferences', () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it('takes the colours of a theme picked while it is open', async () => {
+    const wire: TerminalWire = { sendInput: vi.fn(), sendResize: vi.fn(), requestReplay: vi.fn(), spawn: vi.fn(), subscribe: vi.fn(() => vi.fn()) };
+    render(<Terminal instanceKey="term:theme" wire={wire} preferences={{ ...DEFAULT_TERMINAL_PREFERENCES }} />);
+    const { options } = xtermState.instances[0]!;
+    // Two themes of one mode differ in the skin, two custom themes only in the style.
+    const picks = [() => { document.body.dataset.theme = 'dark'; }, () => { document.body.dataset.skin = 'basalt'; }, () => { document.body.dataset.accent = 'moss'; }, () => document.body.style.setProperty('--text', '#f8f8f8')];
+    for (const pick of picks) {
+      const before = options.theme;
+      await act(async () => { pick(); await Promise.resolve(); });
+      expect(options.theme).not.toBe(before);
+    }
+    delete document.body.dataset.theme;
+    delete document.body.dataset.skin;
+    delete document.body.dataset.accent;
+    document.body.removeAttribute('style');
+  });
+
   it('refits and forwards a changed PTY size when the packaged window resizes', () => {
     const sendResize = vi.fn();
     const wire: TerminalWire = {

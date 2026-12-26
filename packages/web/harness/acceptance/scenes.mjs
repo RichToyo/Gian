@@ -34,12 +34,15 @@ const sbConnect = [SB, SB_PAGE, click('sb-bot-connect-bot-03'), click('sb-connec
 const MAC = '&glass=mac';
 const APPEARANCE = settings('appearance');
 const APR_SURFACE = 'Settings › Appearance';
-/** Picks a skin in the grid of the mode that is not showing (Q18). */
-const pickOtherMode = async page => {
-  const dark = await page.evaluate(() => document.body.dataset.theme === 'dark');
-  await click(`appearance-skin-${dark ? 'harbor' : 'tidewater'}`)(page);
-  await page.waitForSelector(`[data-testid="appearance-preview-${dark ? 'light' : 'dark'}"]`);
-  await scrollSettingsTo(dark ? 'appearance-skins-light' : 'appearance-skins-dark')(page);
+/** The user's own themes, with one of them in use (skins-seed.ts). */
+const OWN = '&saved=5&savedtheme=1';
+/** A menu by the keyboard, so that no pointer is in the picture. */
+const themeMenu = async page => {
+  await page.focus('[data-testid="theme-menu-saved-seed1"]');
+  // The focus may scroll the page, which closes an open menu.
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="context-menu"]');
 };
 const sbDirty = [SB, SB_PAGE, fill('sb-reaction-thinking-input', 'hourglass_flowing_sand'), click('sb-reaction-done-switch'),
   click('sb-relay-open'), click('sb-relay-pick-ch-standup'), fill('sb-relay-slack-id', 'C0EXAMPLE03'), click('sb-relay-add'), scrollSettingsTo('sb-reactions')];
@@ -72,14 +75,17 @@ const MENUBAR_SCENES = [
   { ...MB, id: 'menubar-detail', query: '&menubar=normal', steps: [click('[data-testid="mb-range-total"]')], note: 'WS-3: token details by agent and model in active tokens.' },
   { ...MB, id: 'menubar-settings', query: '&menubar=normal', keepMouse: true, steps: [click('[aria-label="Settings"]')], note: 'WS-3: the settings menu without the Todo count toggle.' },
   // WS-3b: the owner's live panel shapes (fictional labels), the warning
-  // palette, a translucent frame and a gradient skin.
+  // palette and a translucent frame.
   { ...MB, id: 'menubar-empty', query: '&menubar=empty', note: 'WS-3b: an empty range is one compact line inside the Tokens card.' },
   { ...MB, id: 'menubar-live', query: '&menubar=live', note: 'WS-3b: four windows incl. Monthly; four long labels split into name + duration tag; quiet healthy rows.' },
   { ...MB, id: 'menubar-live-end', query: '&menubar=live', steps: [scrollTo('.mb-q-unavail')], note: 'WS-3b: a single-window account and one compact footer for sign-in required / not supported.' },
   { ...MB, id: 'menubar-near-limit', query: '&menubar=near-limit', steps: [scrollTo('[data-quota-row="acct-claude"]')], note: 'WS-3b: one neutral bar fill; amber from 80% used, red from 95%.' },
   { ...MB, id: 'menubar-near-limit-end', query: '&menubar=near-limit', steps: [scrollTo('.mb-q-unavail')], note: 'WS-3b: Stale and Error keep their coloured pills.' },
   { ...MB, id: 'menubar-glass', query: '&menubar=live&glass=on', note: 'WS-3b: translucent frame over a stand-in for the native material; cards share the material.' },
-  { ...MB, id: 'menubar-skin-gradient', query: '&menubar=live&skin=opaline', note: 'WS-3b: a gradient skin paints the panel frame; content stays on cards.' },
+  // v0.8.5: the panel under the Slack themes and the custom theme.
+  { ...MB, id: 'menubar-slack', query: '&menubar=live&engine=slack-aubergine', note: 'v0.8.5: a Slack theme: its window under the rail scrim, content on cards, no outline.' },
+  { ...MB, id: 'menubar-slack-solid', query: '&menubar=live&engine=slack-jade&gradient=off', note: 'v0.8.5: the window gradient off: the solid window under the measured surface.' },
+  { ...MB, id: 'menubar-custom', query: '&menubar=live&engine=custom', note: 'v0.8.5: the custom theme.' },
 ];
 
 export const SCENES = [
@@ -118,13 +124,28 @@ export const SCENES = [
     note: 'WS-B1: @Review, @inbox (handle) and @Inbox as pills, @You stronger, `@Inbox` in code stays code.' },
   // v0.8.4 WS-B2: one Members pill, the Members and Search panels, the jump flash, and pills in Followed / Saved.
   { id: 'b2-members', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
-    steps: [channel('build'), click('members-toggle'), waitFor('[data-testid^="member-candidate-"]'), pause(300)],
-    note: 'WS-B2: the one Members pill (avatar stack + count) and the Members drawer: find box, roles, remote and Slack labels, Add.' },
-  { id: 'b2-search', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
-    steps: [channel('build'), click('head-search'), type('runner'), waitFor('[data-testid^="search-result-"]'), click('search-scope-all'), waitFor('search-in'), pause(300)],
-    note: 'WS-B2: Search with live highlights, In: All conversations, From and conversation chips.' },
-  { id: 'b2-jump-thread', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
-    steps: [channel('build'), click('head-search'), type('cache'), click('search-result-g-thread-cont'), waitFor('[data-testid="thread-pane"] [data-focused="true"]'), pause(150)],
+    steps: [channel('build'), click('members-toggle'), waitFor('members-add'), pause(300)],
+    note: 'WS-B2: the one Members pill (avatar stack + count) and the Members drawer: find box, roles, remote and Slack labels, Add member.' },
+  { id: 'b2-search', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), click('head-search'), type('runner'), waitFor('[data-testid^="search-result-"]'), pause(300)],
+    note: 'v0.8.4: Search in this conversation with words: the five tabs with what each has, the sender, and Search everywhere.' },
+  { id: 'im-search-files', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), click('head-search'), click('search-tab-files'), waitFor('[data-testid^="history-file-"]'), pause(300)],
+    note: 'v0.8.4: the files of this conversation by month, with nothing typed.' },
+  { id: 'im-search-links', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), click('head-search'), click('search-tab-links'), waitFor('[data-testid^="history-link-"]'), pause(300)],
+    note: 'v0.8.4: its links, each address once, by title where a message gives one.' },
+  { id: 'im-search-images', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), click('head-search'), click('search-tab-images'), waitFor('[data-testid^="history-image-"]'), pause(300)],
+    note: 'v0.8.4: its images as a grid; one of them is gone.' },
+  { id: 'im-search-viewer', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), click('head-search'), click('search-tab-images'), waitFor('[data-testid^="history-image-"]'), clickFirst('[data-testid^="history-image-"]'), pause(300)],
+    note: 'v0.8.4: one of them in the viewer, with the images before and after it.' },
+  { id: 'command-palette-messages', surface: 'Command palette ⌘K', query: `${IM_COMPOSE}&history=full`,
+    steps: [channel('build'), palette, type('runner'), click('pal-im-all'), pause(400)],
+    note: 'v0.8.4: Cmd+K with the messages of all conversations.' },
+  { id: 'b2-jump-thread', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&history=full`,
+    steps: [channel('build'), click('head-search'), type('took'), click('search-result-g-thread-cont'), waitFor('[data-testid="thread-pane"] [data-focused="true"]'), pause(150)],
     note: 'WS-B2: a search result inside a thread opens the thread at the reply, which flashes (static under reduced motion).' },
   { id: 'b2-followed', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1`,
     steps: [imUtility('threads'), waitFor('[data-testid="followed-build-question"]'), pause(500)],
@@ -172,14 +193,19 @@ export const SCENES = [
   // profile row (Profile & Account).
   { id: 'settings-general', surface: 'Settings › General', query: '&folders=1', steps: [settings('general')], mockup: 'settings-shell#general' },
   { id: 'settings-profile', surface: 'Settings › Profile', query: '', steps: [settings('profile')], note: 'Profile & Account: Profile merged with General › Account.' },
-  { id: 'settings-appearance', surface: 'Settings › Appearance', query: '', steps: [settings('appearance')], mockup: 'skins#settings', note: 'WS-6a: in a browser (no vibrancy) the translucency controls are hidden; Zoom stays.' },
-  { id: 'appearance-mac', surface: APR_SURFACE, query: `${MAC}&trans=off`, steps: [APPEARANCE], mockup: 'skins#settings', note: 'WS-6a: the macOS app with translucency off (the mockup\'s opaque state): mode, both skin grids, Sidebar group.' },
-  { id: 'appearance-sidebar', surface: APR_SURFACE, query: MAC, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], mockup: 'skins#settings', note: 'WS-6a: skin defaults (Default Light / Default Dark start translucent); no "Use skin default".' },
-  { id: 'appearance-gradient-locked', surface: APR_SURFACE, query: `${MAC}&lightskin=opaline&darkskin=nocturne&trans=on&op=60`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: a gradient skin on screen (Opaline / Nocturne): switch off and locked with its reason, slider disabled at 100%; the stored on/60% is kept.' },
-  { id: 'appearance-inactive-pick', surface: APR_SURFACE, query: MAC, steps: [APPEARANCE, pickOtherMode], note: 'WS-6a Q18: a skin picked for the other mode is only stored; the note offers Preview and Undo, the window keeps its skin.' },
-  { id: 'appearance-opacity', surface: APR_SURFACE, query: `${MAC}&trans=on&op=70`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: translucency on at the stored 70% (slider and value), "Use skin default" in the group title.' },
-  { id: 'appearance-opacity-clamped', surface: APR_SURFACE, query: `${MAC}&lightskin=harbor&darkskin=tidewater&trans=on&op=55`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: Harbor allows 80% to 95%, so the stored 55% paints as 80% ("Raised to 80%…"); Tidewater (dark) paints 55%.' },
-  { id: 'appearance-popover', surface: 'Avatar popover', query: '&lightskin=harbor&darkskin=nocturne', keepMouse: true, steps: [click('topbar-avatar')], note: 'WS-6a: the theme row: Light / Dark / System and the skin on screen (Harbor, Nocturne), which opens Settings › Appearance.' },
+  { id: 'settings-appearance', surface: APR_SURFACE, query: '', steps: [APPEARANCE], note: 'In a browser (no vibrancy) the translucency controls are hidden; Zoom stays.' },
+  { id: 'appearance-mac', surface: APR_SURFACE, query: `${MAC}&trans=off`, steps: [APPEARANCE], note: 'The macOS app: the mode, the theme in use, every theme in one list, the Sidebar group.' },
+  { id: 'appearance-saved', surface: APR_SURFACE, query: OWN, steps: [APPEARANCE], note: 'v0.8.4: the user\'s own themes, newest first, one of them in use with its window gradient and rail scrim.' },
+  { id: 'appearance-saved-menu', surface: APR_SURFACE, query: OWN, steps: [APPEARANCE, themeMenu], note: 'v0.8.4: a saved theme\'s menu: Rename, Edit, Duplicate, Share, Delete.' },
+  { id: 'appearance-surprise', surface: APR_SURFACE, query: '&saved=2&seeds=7', steps: [APPEARANCE, click('theme-surprise')], note: 'v0.8.4: a Surprise me result is tried out, with Save beside it.' },
+  { id: 'appearance-save', surface: APR_SURFACE, query: '&saved=2&seeds=7', steps: [APPEARANCE, click('theme-surprise'), click('theme-save')], note: 'v0.8.4: the name of a theme to save, with a suggestion from its colours.' },
+  { id: 'appearance-editor', surface: APR_SURFACE, query: '&saved=2', steps: [APPEARANCE, click('theme-new')], note: 'v0.8.4: the editor of four colours, opened by New theme; the window shows them.' },
+  { id: 'appearance-note', surface: 'Theme note', query: '&lightskin=harbor&note=harbor,nocturne', steps: [], note: 'v0.8.4: said once after the update, until somebody closes it.' },
+  { id: 'appearance-sidebar', surface: APR_SURFACE, query: MAC, steps: [APPEARANCE, scrollSettingsTo('appearance-translucency')], note: 'The Default theme starts translucent; no "Use the theme\'s default".' },
+  { id: 'appearance-window-locked', surface: APR_SURFACE, query: `${MAC}&slacktheme=jade&trans=on&op=60`, steps: [APPEARANCE, scrollSettingsTo('appearance-translucency')], note: 'A Slack theme on screen: the switch is off and locked with its reason, the slider disabled at 100%; the stored on/60% is kept.' },
+  { id: 'appearance-opacity', surface: APR_SURFACE, query: `${MAC}&trans=on&op=70`, steps: [APPEARANCE, scrollSettingsTo('appearance-translucency')], note: 'Translucency on at the stored 70% (slider and value), "Use the theme\'s default" in the group title.' },
+  { id: 'appearance-opacity-clamped', surface: APR_SURFACE, query: `${MAC}&lightskin=harbor&trans=on&op=55`, steps: [APPEARANCE, scrollSettingsTo('appearance-translucency')], note: 'Harbor allows 80% to 95%, so the stored 55% paints as 80% ("Raised to 80%…"); Tidewater (dark) paints 55%.' },
+  { id: 'appearance-popover', surface: 'Avatar popover', query: '&lightskin=harbor', keepMouse: true, steps: [click('topbar-avatar')], note: 'Light / Dark / System and the theme in use (Harbor / Tidewater), which opens Settings › Appearance.' },
   { id: 'settings-notifications', surface: 'Settings › General › Notifications & Updates', query: '', steps: [settings('notifications')], note: 'NotificationsPage (WS-3b): Notify me about, On this device.' },
   { id: 'settings-shortcuts', surface: 'Settings › General › Shortcuts', query: '', steps: [settings('shortcuts')], mockup: 'settings-shell#shortcuts', note: 'ShortcutsPage (WS-3b): one-line rows in groups.' },
   { id: 'settings-shortcuts-search', surface: 'Settings › General › Shortcuts', query: '', steps: [settings('shortcuts'), fill('settings8-shortcuts-search', 'session')], note: 'Header search filters rows by label (WS-3b).' },
@@ -187,7 +213,7 @@ export const SCENES = [
   { id: 'settings-chat', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('chat')], note: 'ChatPage (WS-3b); Run bots is not here (owner decision Q6).' },
   { id: 'settings-translation', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('translation')], note: 'TranslationPage (WS-3b).' },
   // v0.8.4: Settings › Company IM was removed. Its old deep link opens General.
-  { id: 'v084-company-im-deep-link', surface: 'Settings › General', query: '&companyim=enrolled&cobots=published', steps: [settings('company-im')], note: 'v0.8.4: the retired company-im key (and leftover Host enrollment) lands on General.' },
+  { id: 'v084-company-im-deep-link', surface: 'Settings › General', query: '', steps: [settings('company-im')], note: 'v0.8.4: the retired company-im key lands on General.' },
   // Settings › Slack Bridge (0.8.2 WS-3d states, then the 0.8.3 WS-4 ones).
   ...(includeSlackBridge ? [
   { id: 'settings-slack-bridge', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE] },
@@ -218,6 +244,7 @@ export const SCENES = [
   { id: 'slack-bridge-discovery', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE], note: '0.8.3 WS-4: running, owner token and app management pair saved, three discovered channels.' },
   { id: 'slack-bridge-discovery-channels', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: Channels with Slack/Gian ids, relay state, last sync and Sync now.' },
   { id: 'slack-bridge-syncing', surface: SB_SURFACE, query: '&slack=syncing', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: a discovery pass running (status polled every 2 s only now).' },
+  { id: 'slack-bridge-undelivered', surface: SB_SURFACE, query: '&slack=undelivered', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.4: messages that never reached Slack, one line per conversation.' },
   { id: 'slack-bridge-sync-error', surface: SB_SURFACE, query: '&slack=sync-error', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: syncErrorCode missing_scope.' },
   { id: 'slack-bridge-stop-relay', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-channel-stop-ch-launch-plan'), waitFor('sb-stop-dialog')], note: '0.8.3 WS-4: Stop relaying confirm (local history is kept).' },
   { id: 'slack-bridge-owner-token', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-owner-token-set'), waitFor('sb-owner-token-dialog'), fill('sb-owner-token-input', 'xoxp-EXAMPLE-0000-0000')], note: '0.8.3 WS-4: optional owner token (masked field).' },
@@ -236,7 +263,7 @@ export const SCENES = [
   { id: 'settings-automations-new', surface: 'Settings › Automations', query: '&automations=1&caps=mock', steps: [settings('automations'), click('auto8-new-button')], note: 'WS-3c: the New automation sheet over the page.' },
   { id: 'settings-connectors', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors')] },
   { id: 'settings-connectors-builtin', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('[data-testid="conn8-row-gian-builtin"]')], note: 'WS-3c: Gian Built-in MCP (always on).' },
-  { id: 'settings-connectors-filter', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:ci webhooks"]'), waitFor('conn8-inbound')], note: 'WS-3c: the Inbound filter on the title row; an inbound connector with its connected bot and the flattened configuration card.' },
+  { id: 'settings-connectors-filter', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:build monitor"]'), waitFor('conn8-inbound')], note: 'WS-3c: the Inbound filter on the title row; an inbound connector with its connected bot and the flattened configuration card.' },
   { id: 'settings-connectors-empty', surface: 'Settings › Connectors & MCP', query: '', steps: [settings('connectors')], note: 'WS-3c: nothing registered yet (built-ins only).' },
   { id: 'settings-connectors-add', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-add-button')], note: 'WS-3c: the Add dialog.' },
   { id: 'settings-files', surface: 'Settings › General › Workbench', query: '', steps: [settings('files')], mockup: 'settings-shell#files', note: 'FilesGitPage (WS-3b): Files, Diffs, History, Side Chat.' },

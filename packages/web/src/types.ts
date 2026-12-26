@@ -124,4 +124,7 @@ export interface QueueEntry {
   items?: import('@gian/shared').InputItem[];
   context_items?: import('@gian/shared').MessageContextItem[];
   composer_document?: import('@gian/shared').ComposerDocument;
+  /** Why the Host doesn't send this by itself right now (its own English
+   *  sentence); absent for an entry that just waits its turn. */
+  hold_reason?: string;
 }

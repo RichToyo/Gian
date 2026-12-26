@@ -4,7 +4,7 @@
    bot avatars. Every rule is scoped under .grp-*. */
 
 .grp-host { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-pill); flex: none;
-  background: var(--surface-2); color: var(--text-2); font-size: var(--fz-11); font-weight: 550; white-space: nowrap;
+  background: var(--surface-2); color: var(--text-2); font-size: var(--fz-11); font-weight: 400; white-space: nowrap;
   box-shadow: inset 0 0 0 1px var(--hairline); }
 .grp-host[data-offline="true"] { color: var(--text-3); text-decoration: line-through; }
 .grp-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -62,14 +62,14 @@
 
 /* Channel message rows (conversations/ConversationMessages.tsx): a remote
    author's Gian, and deliveries still on their way or in trouble. */
-.cv-remote { color: var(--text-3); font-size: var(--fz-12); font-weight: 500; }
+.cv-remote { color: var(--text-3); font-size: var(--fz-12); font-weight: 400; }
 .cv-remote[data-offline="true"] { text-decoration: line-through; }
 .cv-deliveries { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .cv-delivery { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-pill);
   background: var(--surface-2); color: var(--text-2); font-size: var(--fz-12); box-shadow: inset 0 0 0 1px var(--hairline); }
 .cv-delivery[data-state="offline"], .cv-delivery[data-state="paused"] { background: var(--warn-soft); color: var(--warn-text); box-shadow: none; }
 .cv-delivery[data-state="failed"] { color: var(--danger); }
-.cv-delivery-retry { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 650; cursor: pointer; }
+.cv-delivery-retry { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
 .cv-delivery-retry:hover { text-decoration: underline; }
 .cv-delivery-retry:disabled { opacity: .5; cursor: default; }
 .cv-truncated { margin: 8px 20px 0; padding: 6px 10px; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-3);

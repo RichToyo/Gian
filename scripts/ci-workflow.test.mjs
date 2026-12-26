@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -204,6 +204,63 @@ test('public release checks its own exact revision before unlocking the signing 
   assert.doesNotMatch(workflow, /checkout@v6\n\s+with:\n\s+ref:/);
 });
 
+test('release and promotion stop on lookup errors, claimed tags and mismatched drafts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gian-release-guards-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sha = 'a'.repeat(40);
+  await mkdir(join(root, 'evidence'));
+  await writeFile(join(root, 'evidence/release-build-receipt.json'), JSON.stringify({ sha }));
+  const release = await readFile(releaseWorkflowUrl, 'utf8');
+  const promotion = await readFile(new URL('./release-promote.yml', releaseWorkflowUrl), 'utf8');
+  const step = (workflow, name) => workflow.split(`- name: ${name}\n`)[1].split('\n      - ')[0].split('run: |')[1];
+  const reserve = step(release, 'Verify version and reserve immutable RC');
+  const promote = step(promotion, 'Promote without rebuilding');
+  const run = (script, env = {}) => spawnSync('bash', ['-eo', 'pipefail', '-c', `
+    node() {
+      if [[ "$1" == scripts/check-version-consistency.mjs ]]; then return 0; fi
+      if [[ "$2" == *package.json* ]]; then echo 1.2.3; else command node "$@"; fi
+    }
+    git() {
+      [[ "$*" == "ls-remote --tags origin refs/tags/$TAG" ]] || return 2
+      echo "$REFS"
+      return "\${REF_STATUS:-0}"
+    }
+    gh() {
+      case "$*" in
+        "api --paginate repos/test/repo/releases?per_page=100 --jq .[].tag_name") echo "$RELEASES" ;;
+        "release view $TAG --json isDraft,targetCommitish --jq select(.isDraft) | .targetCommitish") echo "$TARGET" ;;
+        "release edit $TAG --draft=false --latest") echo promoted; return 0 ;;
+        "api repos/test/repo/releases/latest "*) echo "$TAG"; return 0 ;;
+        *) return 2 ;;
+      esac
+      return "\${GH_STATUS:-0}"
+    }
+    ${script}
+  `], {
+    cwd: root, encoding: 'utf8',
+    env: { PATH: process.env.PATH, GITHUB_ENV: join(root, 'env'), GITHUB_REPOSITORY: 'test/repo',
+      TAG: 'v1.2.3', TARGET: sha, RELEASES: 'v1.2.30', ...env },
+  });
+  function assertBlocked(script, env) {
+    const result = run(script, env);
+    assert.notEqual(result.status, 0, JSON.stringify(env));
+    assert.doesNotMatch(result.stdout, /promoted/);
+  }
+  const reserved = run(reserve);
+  assert.equal(reserved.status, 0, reserved.stderr);
+  const promoted = run(promote);
+  assert.equal(promoted.status, 0, promoted.stderr);
+  assert.equal(promoted.stdout.trim(), 'promoted');
+  for (const script of [reserve, promote]) {
+    assertBlocked(script, { GH_STATUS: '1' });
+    assertBlocked(script, { REF_STATUS: '1' });
+    assertBlocked(script, { REFS: sha });
+  }
+  assertBlocked(reserve, { RELEASES: 'v1.2.4\nv1.2.3' });
+  assertBlocked(promote, { TARGET: 'main' });
+  assertBlocked(promote, { TARGET: '' });
+});
+
 test('release imports each Developer ID intermediate before isolating the signing keychain', async t => {
   const workflow = await readFile(releaseWorkflowUrl, 'utf8');
   const start = workflow.indexOf('CA_DIR=');
@@ -282,8 +339,15 @@ test('release and desktop packaging fail closed before expensive builds', async 
   assert.match(releaseWorkflow, /go-version: 1\.26\.4/);
   assert.match(releaseWorkflow, /CGO_ENABLED: '1'/);
   assert.match(releaseWorkflow, /runtime\/gian-host/);
-  assert.doesNotMatch(releaseWorkflow, /GIAN_BUNDLE_PROXIES:-0/);
+  assert.ok(releaseWorkflow.includes('HAPTICS="${APP}/Contents/Resources/runtime/haptics.node"'));
+  assert.ok(releaseWorkflow.includes('test -f "$HAPTICS"'));
+  assert.ok(releaseWorkflow.includes('lipo "$HAPTICS" -verify_arch arm64'));
+  assert.ok(releaseWorkflow.includes('codesign --verify --strict "$HAPTICS"'));
+  assert.doesNotMatch(releaseWorkflow, /GIAN_BUNDLE_PROXIES/);
   assert.match(releaseWorkflow, /for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy/);
+  assert.ok(releaseWorkflow.includes('test ! -e "${PROXY_PATH}"'));
+  assert.ok(releaseWorkflow.includes('test ! -L "${PROXY_PATH}"'));
+  assert.ok(releaseWorkflow.includes('test -x "${APP}/Contents/Resources/runtime/agent-browser"'));
   assert.match(releaseWorkflow, /test ! -e .*proxies\/zcode-proxy/);
   assert.match(releaseWorkflow, /dsh-bridge\/presets\/standard\.patch\.yml/);
   assert.match(releaseWorkflow, /codesign --verify --deep --strict/);

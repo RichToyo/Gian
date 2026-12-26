@@ -1,0 +1,69 @@
+/* The rail's Files (v0.8.4): the folder bar (panels-v08.css), the search
+   field, and the tree or what was found. Sizes: sizes.css. */
+.files { --ft-step: 14px; display: flex; flex-direction: column; min-height: 0; color: var(--sb-fg); }
+.files .s8-pbar { padding: 0 var(--row-inset) 6px; }
+/* The folder bar was drawn for a panel: here it has the sidebar's colours. */
+.files .s8-crumbs { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline); }
+.files .s8-crumbs.editing { box-shadow: inset 0 0 0 1px var(--sb-focus), 0 0 0 1px var(--sb-focus); }
+.files .s8-crumbs .s8-cr:not(.last), .files .s8-crs { color: var(--sb-muted); }
+.files .s8-crumbs .s8-cr.last { color: var(--sb-fg); }
+.files .s8-crumbs :is(.s8-cr, .s8-cr-end):focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; }
+
+.ft-search {
+  flex: none; display: flex; align-items: center; gap: 6px; height: var(--bar-field); margin: 0 var(--row-inset) 8px; padding: 0 6px 0 8px;
+  border-radius: var(--row-radius); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline); cursor: text;
+}
+.ft-search:focus-within { box-shadow: inset 0 0 0 1px var(--sb-focus), 0 0 0 1px var(--sb-focus); }
+.ft-search > svg { width: 14px; height: 14px; flex: none; color: var(--sb-muted); }
+.ft-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: 13px/1.2 var(--font-sans); }
+.ft-search input::placeholder { color: var(--sb-muted); opacity: 1; }
+.ft-clear { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: var(--sb-muted); cursor: pointer; }
+.ft-clear:hover { background: var(--sb-hover); color: var(--sb-fg); }
+.ft-clear svg { width: 13px; height: 13px; }
+
+.ft-scroll { position: relative; flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+.ft-probe { position: absolute; visibility: hidden; width: 0; height: var(--row-h); }
+.ft-tree { position: relative; margin: 0 var(--row-inset); }
+/* Below the last row, room for the eye. */
+.ft-tree::after { content: ""; position: absolute; top: 100%; width: 1px; height: 14px; }
+.ft-row {
+  position: absolute; inset-inline: 0; display: flex; align-items: center; height: var(--row-h); padding-right: 8px; border-radius: var(--row-radius);
+  font: var(--fs-text)/1.2 var(--font-sans); white-space: nowrap; cursor: pointer; user-select: none;
+}
+.ft-row:hover, .ft-hit:hover { background: var(--sb-hover); }
+.ft-row[aria-selected="true"], .ft-hit[aria-selected="true"] { background: var(--sb-active); color: var(--sb-active-fg); }
+.ft-row:focus { outline: none; }
+.ft-row:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; }
+.ft-row.ctx-on, .ft-hit.ctx-on { box-shadow: inset 0 0 0 1.5px var(--sb-focus) !important; }
+.ft-twist { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--sb-muted); }
+.ft-twist svg { width: 12px; height: 12px; transition: rotate var(--time-control); }
+.ft-row[aria-expanded="true"] .ft-twist svg { rotate: 90deg; }
+.ft-icon { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin: 0 7px 0 3px; color: var(--sb-muted); }
+.ft-icon svg { width: 16px; height: 16px; }
+.ft-row[aria-selected="true"] :is(.ft-twist, .ft-icon), .ft-hit[aria-selected="true"] :is(.ft-icon, .ft-in) { color: inherit; }
+.ft-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.ft-row[data-hidden] .ft-name { color: var(--sb-muted); }
+.ft-row[data-hidden][aria-selected="true"] .ft-name { color: inherit; }
+
+.ft-note { position: absolute; inset-inline: 0; display: flex; align-items: center; height: var(--row-h); padding-right: 8px; color: var(--sb-muted); font: 13px/1.25 var(--font-sans); }
+.ft-note-error { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; height: calc(var(--row-h) * 2); white-space: normal; }
+.ft-note-error > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ft-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ft-link:hover { color: var(--sb-fg); }
+.ft-link:focus-visible, .ft-offer:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: 1px; border-radius: var(--radius-control); }
+
+.ft-results { display: grid; margin: 0 var(--row-inset); }
+.ft-hit { display: flex; align-items: center; min-width: 0; color: var(--sb-fg); padding: 4px 8px 5px 5px; border-radius: var(--row-radius); cursor: pointer; user-select: none; }
+.ft-hit-text { min-width: 0; display: grid; }
+.ft-hit .ft-name { font: var(--fs-text)/1.3 var(--font-sans); }
+.ft-hit mark { background: none; color: inherit; font-weight: var(--fw-bold); }
+/* A long path gives way at its start: the end says more. */
+.ft-in { overflow: hidden; color: var(--sb-muted); font: var(--fs-meta)/1.3 var(--font-sans); text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.ft-line { margin: 8px 16px; color: var(--sb-muted); font: 13px/1.4 var(--font-sans); }
+.ft-offer { display: block; width: calc(100% - 2 * var(--row-inset)); margin: 6px var(--row-inset) 14px; padding: 6px 8px; border: 0; border-radius: var(--row-radius); background: none; color: var(--sb-fg); font: 13px/1.4 var(--font-sans); text-align: left; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ft-offer:hover { background: var(--sb-hover); }
+.ft-empty { padding-top: 24px; }
+.ft-empty .ui-empty-art { background: var(--surface-2); color: var(--sb-muted); }
+.ft-empty .ui-empty-action { flex-wrap: wrap; justify-content: center; }
+
+@media (prefers-reduced-motion: reduce) { .ft-twist svg { transition: none; } }

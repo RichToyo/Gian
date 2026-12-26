@@ -22,11 +22,13 @@ const artifactRequiredStepIds = [
 
 function sameMembers(actual, expected) {
   return actual.length === expected.length
+    && new Set(actual).size === expected.length
     && actual.every(value => expected.includes(value));
 }
 
-function candidateByProvider(items = []) {
-  return new Map(items.map(item => [item.provider, item]));
+function candidateByProvider(items) {
+  if (!Array.isArray(items)) return new Map();
+  return new Map(items.map(item => [item?.provider, item]));
 }
 
 export function validateProxyReleaseCertificate(
@@ -117,6 +119,12 @@ export function validateProxyReleaseCertificate(
     issues.push('certificate contains a non-PASS step');
   }
 
+  for (const field of ['candidatePackages', 'candidateTuple', 'runtimeArtifacts']) {
+    const rows = certificate?.[field];
+    if (!Array.isArray(rows) || !sameMembers(rows.map(row => row?.provider), shippingProxyIds)) {
+      issues.push(`${field} must contain exactly one row for each shipping Proxy`);
+    }
+  }
   const packages = candidateByProvider(certificate?.candidatePackages);
   const tuples = candidateByProvider(certificate?.candidateTuple);
   const runtimeArtifacts = candidateByProvider(certificate?.runtimeArtifacts);

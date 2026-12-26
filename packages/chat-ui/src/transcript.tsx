@@ -191,7 +191,7 @@ export function groupIntoBlocks(items: TranscriptItem[], live: boolean): Rendera
 }
 
 /** Distance from the bottom (px) within which the scroll-follow stays pinned. */
-const AT_BOTTOM_PX = 40;
+export const AT_BOTTOM_PX = 40;
 const LOAD_OLDER_TOP_PX = 80;
 
 /** Everything an item render needs besides the item itself. */

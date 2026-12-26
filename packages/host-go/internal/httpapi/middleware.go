@@ -34,8 +34,8 @@ func constantTimeEqual(actual, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
 }
 
-// requireDesktopClient enforces X-Gian-Desktop-Token (and Origin on /ws) whenever
-// GIAN_DESKTOP_TOKEN is non-empty, matching packages/host/src/web/desktop-boundary.ts.
+// Desktop WebSockets require Origin. Native API clients may omit it, but any
+// supplied Origin must unambiguously identify this desktop.
 // For Company IM routes, preserves Cache-Control: no-store even on early 401 rejection (P1-2).
 func requireDesktopClient(expectedToken, expectedOrigin string, next http.Handler) http.Handler {
 	if expectedToken == "" {
@@ -50,8 +50,9 @@ func requireDesktopClient(expectedToken, expectedOrigin string, next http.Handle
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "desktop_client_required"})
 			return
 		}
-		if r.URL.Path == "/ws" && expectedOrigin != "" {
-			if r.Header.Get("Origin") != expectedOrigin {
+		origins := r.Header.Values("Origin")
+		if r.URL.Path == "/ws" || (strings.HasPrefix(r.URL.Path, "/api/") && len(origins) != 0) {
+			if len(origins) != 1 || expectedOrigin == "" || origins[0] != expectedOrigin {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "desktop_origin_required"})
 				return
 			}

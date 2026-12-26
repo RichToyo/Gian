@@ -313,7 +313,7 @@ export function HistoryInspector({
     : t('history.filter.authors');
 
   return (
-    <aside className="inspector" aria-label={t('dock.history')}>
+    <aside className="inspector history-inspector" aria-label={t('dock.history')}>
       <div className="insp-head">
         <span className="label">{t('dock.history')}</span>
         <button className="iconbtn" title={workingTreeId?.startsWith('remote:') ? t('remote.gitReadOnly') : t('history.sync.title')}

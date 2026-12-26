@@ -94,6 +94,8 @@ func main() {
 	}
 
 	exitCode := proxysdk.RunServer(context.Background(), proxysdk.ServerOptions{
+		RecoverOversizedLines: true,
+
 		Tag:             "zcode-proxy",
 		ErrorMapper:     zcode.ErrorMapper,
 		InstallSignals:  true,

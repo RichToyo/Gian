@@ -1,5 +1,3 @@
-import { createInterface } from 'node:readline';
-
 import {
   JSONRPC_ERROR_CODES,
   JSONRPC_VERSION,
@@ -10,9 +8,11 @@ import {
 } from './constants.js';
 import type { RuntimeDiscoverResult, RuntimeProbeResult } from './schemas.js';
 import { BoundedCommandError } from './bounded-command.js';
+import { parseProxyRequest } from './conformance.js';
+import { ProxyProtocolError } from './errors.js';
+import { readNdjsonLines } from './framing.js';
 import { redactSensitiveProtocolText } from './redact.js';
 import {
-  runtimeInstallPlanParamsSchema,
   runtimeInstallPlanResultSchema,
   type RuntimeInstallPlanParams,
   type RuntimeInstallPlanResult,
@@ -46,14 +46,13 @@ function writeLine(stdout: NodeJS.WritableStream, value: unknown): void {
 export async function serveRuntimeBootstrap(options: RuntimeBootstrapServerOptions): Promise<void> {
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
-  const input = createInterface({ input: stdin, crlfDelay: Infinity });
   let initialized = false;
 
-  for await (const line of input) {
+  for await (const line of readNdjsonLines(stdin)) {
     if (!line.trim()) continue;
-    let request: { id?: unknown; method?: unknown; params?: unknown };
+    let request: { id?: unknown } | null;
     try {
-      request = JSON.parse(line) as typeof request;
+      request = JSON.parse(line);
     } catch {
       writeLine(stdout, {
         jsonrpc: JSONRPC_VERSION,
@@ -62,7 +61,7 @@ export async function serveRuntimeBootstrap(options: RuntimeBootstrapServerOptio
       });
       continue;
     }
-    if (typeof request.id !== 'string' || request.id.length === 0) {
+    if (typeof request?.id !== 'string' || request.id.length === 0) {
       writeLine(stdout, {
         jsonrpc: JSONRPC_VERSION,
         id: null,
@@ -71,14 +70,11 @@ export async function serveRuntimeBootstrap(options: RuntimeBootstrapServerOptio
       continue;
     }
     const id = request.id;
-    const method = typeof request.method === 'string' ? request.method : '';
-    const params = (request.params ?? {}) as Record<string, unknown>;
 
     try {
+      const { method, params } = parseProxyRequest(request);
       if (method === 'initialize') {
-        const offered = (params.protocol as { versions?: unknown } | undefined)?.versions;
-        const versions = Array.isArray(offered) ? offered.filter((item): item is string => typeof item === 'string') : [];
-        if (!versions.includes(PROTOCOL_V22)) {
+        if (!params.protocol.versions.includes(PROTOCOL_V22)) {
           throw Object.assign(new Error('Runtime bootstrap requires gian.proxy/2.2.'), { rpcCode: JSONRPC_ERROR_CODES.INVALID_PARAMS });
         }
         initialized = true;
@@ -127,30 +123,22 @@ export async function serveRuntimeBootstrap(options: RuntimeBootstrapServerOptio
         continue;
       }
       if (method === 'runtime.probe') {
-        const path = typeof params.path === 'string' ? params.path : '';
         writeLine(stdout, {
           jsonrpc: JSONRPC_VERSION,
           id,
-          result: await options.probe(path),
+          result: await options.probe(params.path),
         });
         continue;
       }
       if (method === 'runtime.install.plan' && options.installPlan) {
-        const parsed = runtimeInstallPlanParamsSchema.safeParse(params);
-        if (!parsed.success) {
-          throw Object.assign(new Error('Invalid Runtime installation plan request.'), {
-            rpcCode: JSONRPC_ERROR_CODES.INVALID_PARAMS,
-          });
-        }
         writeLine(stdout, {
           jsonrpc: JSONRPC_VERSION, id,
-          result: runtimeInstallPlanResultSchema.parse(await options.installPlan(parsed.data)),
+          result: runtimeInstallPlanResultSchema.parse(await options.installPlan(params)),
         });
         continue;
       }
       if (method === 'shutdown') {
         writeLine(stdout, { jsonrpc: JSONRPC_VERSION, id, result: { ok: true } });
-        input.close();
         return;
       }
       writeLine(stdout, {
@@ -162,13 +150,14 @@ export async function serveRuntimeBootstrap(options: RuntimeBootstrapServerOptio
         },
       });
     } catch (error) {
+      const code = error instanceof ProxyProtocolError
+        ? error.jsonRpcCode
+        : (error as { rpcCode?: unknown } | null)?.rpcCode;
       writeLine(stdout, {
         jsonrpc: JSONRPC_VERSION,
         id,
         error: {
-          code: typeof (error as { rpcCode?: unknown }).rpcCode === 'number'
-            ? (error as { rpcCode: number }).rpcCode
-            : JSONRPC_ERROR_CODES.INTERNAL_ERROR,
+          code: typeof code === 'number' ? code : JSONRPC_ERROR_CODES.INTERNAL_ERROR,
           message: redactSensitiveProtocolText(error instanceof BoundedCommandError
             ? `${error.message}: ${error.stderr.trim().slice(0, 2048)}`
             : error instanceof Error ? error.message : String(error)),

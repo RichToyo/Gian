@@ -222,7 +222,7 @@ export function redactCredentialArgs(args: readonly string[]): string[] {
   return out;
 }
 
-const SHELL_CREDENTIAL_TOKEN_RE = /(--?[\w.:/-]*?(?:token|api[_-]?key|secret|password|passwd|auth|authorization|header|cookie|bearer|credential)[\w.:/-]*?)(=)([^\s"'`;|&]+)/gi;
+const SHELL_CREDENTIAL_TOKEN_RE = /(--?[\w.:/-]*?(?:token|api[_-]?key|secret|password|passwd|auth|authorization|header|cookie|bearer|credential)[\w.:/-]*?)=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'`;|&]+)/gi;
 
 /** `KEY=value` environment assignments whose key carries a sensitive segment
  *  (`API_TOKEN=…`, `export GH_TOKEN=…`). The value — quoted or bare — is

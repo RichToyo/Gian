@@ -34,7 +34,7 @@ test('picked files and folders come back as absolute paths: nothing read, nothin
   }
 });
 
-test('the preload exposes files.pathForFile (webUtils.getPathForFile) and files.pick', async () => {
+test('the preload exposes files.pathForFile (webUtils.getPathForFile), files.pick and files.openPrivacySettings', async () => {
   let exposed: Record<string, unknown> | null = null;
   const invoked: string[] = [];
   const electron = {
@@ -55,10 +55,11 @@ test('the preload exposes files.pathForFile (webUtils.getPathForFile) and files.
     (Module as unknown as { _load: typeof original })._load = original;
   }
   assert.ok(exposed, 'gianDesktop exposed');
-  const files = (exposed as unknown as { files: { pathForFile(file: unknown): string; pick(): Promise<unknown> } }).files;
+  const files = (exposed as unknown as { files: { pathForFile(file: unknown): string; pick(): Promise<unknown>; openPrivacySettings(): Promise<unknown> } }).files;
   assert.ok(Object.isFrozen(files));
   assert.equal(files.pathForFile({ name: 'notes.md' }), '/Users/owner/Desktop/notes.md');
   assert.equal(files.pathForFile({ name: 'made-in-page' }), '');
   assert.deepEqual(await files.pick(), { paths: [], rejected: [] });
-  assert.deepEqual(invoked, ['desktop:files:pick']);
+  await files.openPrivacySettings();
+  assert.deepEqual(invoked, ['desktop:files:pick', 'desktop:files:open-privacy-settings']);
 });

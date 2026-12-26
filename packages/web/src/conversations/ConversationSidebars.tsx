@@ -4,13 +4,12 @@ import { hostFetch } from '../api.js';
 import { useT } from '../i18n/index.js';
 import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH } from '../components/PanelSideDrawer.js';
 import type { ConversationDirectoryEntry } from './shared-types.js';
-import type { ConversationSearchResult } from './SearchPanel.js';
+import type { MessagePlace } from './ConversationView.js';
 import { AuthorAvatar, type BotLook } from './ConversationMessages.js';
 
 // v0.8.4 WS-B2: Search is SearchPanel.tsx and Members is MembersPanel.tsx;
 // this drawer keeps the conversation's details (name, topic, pins, archive).
 export type ConversationInfoTab = 'info';
-export type { ConversationSearchResult } from './SearchPanel.js';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await hostFetch(url, init);
@@ -26,7 +25,7 @@ export function ConversationSidebarContent({ channelId, kind, entry, bots, hostR
   hostRef: React.RefObject<HTMLDivElement | null>;
   tab: ConversationInfoTab;
   onClose: () => void;
-  onOpenMessage: (result: ConversationSearchResult) => void;
+  onOpenMessage: (result: MessagePlace) => void;
   onOpenBot?: (botId: string) => void;
   onChanged: () => void;
   /** Opens the Members panel (the details list no members of their own). */
@@ -46,7 +45,7 @@ export function ConversationSidebarContent({ channelId, kind, entry, bots, hostR
 
 function ConversationInfo({ channelId, kind, entry, bots, onOpenMessage, onOpenBot, onChanged, onManageMembers }: {
   channelId: string; kind: 'dm' | 'group'; entry: ConversationDirectoryEntry | null; bots: ReadonlyMap<string, BotLook>;
-  onOpenMessage: (result: ConversationSearchResult) => void; onOpenBot?: (botId: string) => void; onChanged: () => void;
+  onOpenMessage: (result: MessagePlace) => void; onOpenBot?: (botId: string) => void; onChanged: () => void;
   onManageMembers?: () => void;
 }) {
   const t = useT();
@@ -112,7 +111,7 @@ function ConversationInfo({ channelId, kind, entry, bots, onOpenMessage, onOpenB
     <section className="cv-side-section"><h3>{t('im.sidebars.info.pinned')}</h3>
       {pins.length === 0 ? <p className="cv-side-empty">{t('im.sidebars.info.noPins')}</p> : pins.map((pin, index) => {
         const entryId = pin.message?.id ?? pin.message_id ?? pin.id ?? String(index); const snippet = pin.message?.body ?? pin.body ?? '';
-        return <button type="button" className="cv-pin" key={entryId} onClick={() => onOpenMessage({ entryId, snippet, sender: '', timestamp: '', rootId: null })}>{snippet || entryId}</button>;
+        return <button type="button" className="cv-pin" key={entryId} onClick={() => onOpenMessage({ entryId, rootId: null })}>{snippet || entryId}</button>;
       })}
     </section>
     {error && <p className="cv-fail" role="alert">{error}</p>}

@@ -113,11 +113,17 @@ jobs:
       - name: Verify version and reserve immutable RC
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           TAG="v$(node -p "require('./package.json').version")"
           node scripts/check-version-consistency.mjs --release-ref "$TAG"
+          RELEASES="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          REFS="$(git ls-remote --tags origin "refs/tags/$TAG")"
+          if [[ -n "$REFS" ]]; then echo "Tag $TAG already exists; do not rebuild"; exit 1; fi
+          while IFS= read -r RELEASE; do
+            if [[ "$RELEASE" == "$TAG" ]]; then echo "Release $TAG already exists; do not rebuild"; exit 1; fi
+          done <<< "$RELEASES"
           echo "GIAN_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "RC already exists; do not rebuild"; exit 1; fi
 
       - name: Audit production dependencies
         run: pnpm run quality:audit:prod
@@ -215,12 +221,17 @@ jobs:
           test -x "${GO_HOST}"
           file "${GO_HOST}" | grep -q 'Mach-O 64-bit executable arm64'
           codesign --verify --strict "${GO_HOST}"
+          HAPTICS="${APP}/Contents/Resources/runtime/haptics.node"
+          test -f "$HAPTICS"
+          lipo "$HAPTICS" -verify_arch arm64
+          codesign --verify --strict "$HAPTICS"
           for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy; do
             PROXY_PATH="${APP}/Contents/Resources/proxies/${PROXY}"
-            test -x "${PROXY_PATH}"
-            codesign --verify --strict "${PROXY_PATH}"
+            test ! -e "${PROXY_PATH}"
+            test ! -L "${PROXY_PATH}"
           done
           test ! -e "${APP}/Contents/Resources/proxies/zcode-proxy"
+          test -x "${APP}/Contents/Resources/runtime/agent-browser"
           test -d "${APP}/Contents/Resources/dsh-bridge/presets"
           test -f "${APP}/Contents/Resources/dsh-bridge/presets/standard.patch.yml"
           test -x packages/desktop/release/mac-arm64/Gian.app/Contents/Resources/runtime/node

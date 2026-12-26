@@ -138,6 +138,7 @@ type SpawnSpec struct {
 	TermGrace       time.Duration
 	KillGrace       time.Duration
 	WriteTimeout    time.Duration
+	CallLimit       time.Duration // replaces the limit of every call; for tests
 	OnNotification  NotificationHandler
 	OnSessionFault  SessionFaultHandler
 	OnExit          ExitHandler
@@ -209,6 +210,20 @@ type Client struct {
 	stderrDone          chan struct{}
 }
 
+// ProbeOutput runs a one-shot CommandContext probe, bounding the pipe drain
+// even when the leader exits before its descendants.
+func ProbeOutput(cmd *exec.Cmd) ([]byte, error) {
+	configureProcessGroup(cmd)
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := cmd.Output()
+	// WaitDelay only closes inherited pipes. A nonzero exit also masks
+	// ErrWaitDelay, so clean up the group on either kind of failure.
+	if err != nil && cmd.ProcessState != nil && cmd.Cancel != nil {
+		_ = cmd.Cancel()
+	}
+	return out, err
+}
+
 // Spawn starts a proxy child process in its own process group (Setpgid: true)
 // with sanitized environment variables (consolidated with M1 config.ProxyChildEnvironment)
 // and explicit os.Pipe FDs so leader exit never deadlocks on inherited descendant pipes (P1-04).
@@ -246,6 +261,10 @@ func Spawn(ctx context.Context, spec SpawnSpec) (*Client, error) {
 
 	childEnv, bindingKey, err := BuildProxyChildEnv(baseEnv, spec.EnvOptions)
 	if err != nil {
+		return nil, err
+	}
+	// Startup follows the caller, but a shared child's lifetime does not.
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -471,6 +490,18 @@ func (c *Client) readLoop(r io.ReadCloser) {
 		line, err := reader.ReadLine()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				// A live leader can close stdout without exiting. It can no
+				// longer answer any RPC, so do not leave it available for reuse.
+				c.mu.Lock()
+				lost := !c.closed && !c.shuttingDown
+				if lost {
+					c.closed = true
+				}
+				c.mu.Unlock()
+				if lost {
+					c.failAllPending(fmt.Errorf("%w: stdout closed", ErrProcessExited))
+					go func() { _ = c.killProcessGroup() }()
+				}
 				return
 			}
 			// Connection-fatal framing/UTF-8 violation.
@@ -905,6 +936,8 @@ func (c *Client) callInternal(ctx context.Context, method string, params any, ou
 	if params == nil {
 		params = map[string]any{}
 	}
+	ctx, cancel := c.withCallLimit(ctx, method)
+	defer cancel()
 	id := "req-" + strconv.FormatUint(c.reqSeq.Add(1), 10)
 	p := &pendingRPC{method: method, ch: make(chan rpcResponseResult, 1)}
 
@@ -934,30 +967,37 @@ func (c *Client) callInternal(ctx context.Context, method string, params any, ou
 		return fmt.Errorf("proxy: write %s: %w", method, err)
 	}
 
+	var res rpcResponseResult
 	select {
-	case res := <-p.ch:
-		if res.err != nil {
-			if ClassifyFault(res.err) == FaultConnection {
-				go func() { _ = c.killProcessGroup() }()
-			}
-			return res.err
-		}
-		if out != nil {
-			if len(res.result) == 0 {
-				return fmt.Errorf("%w: empty result for %s", ErrProtocolViolation, method)
-			}
-			if err := json.Unmarshal(res.result, out); err != nil {
-				return fmt.Errorf("%w: decode %s result: %v", ErrProtocolViolation, method, err)
-			}
-		}
-		return nil
+	case res = <-p.ch:
 	case <-ctx.Done():
 		c.mu.Lock()
-		delete(c.pending, id)
-		c.recordExpiredIDLocked(id, cleanupSessionID)
+		if c.pending[id] == p {
+			delete(c.pending, id)
+			c.recordExpiredIDLocked(id, cleanupSessionID)
+			c.mu.Unlock()
+			return context.Cause(ctx)
+		}
 		c.mu.Unlock()
-		return ctx.Err()
+		// resolvePending or failAllPending already claimed this call and
+		// will deliver exactly once. Discarding a create here loses its stream.
+		res = <-p.ch
 	}
+	if res.err != nil {
+		if ClassifyFault(res.err) == FaultConnection {
+			go func() { _ = c.killProcessGroup() }()
+		}
+		return res.err
+	}
+	if out != nil {
+		if len(res.result) == 0 {
+			return fmt.Errorf("%w: empty result for %s", ErrProtocolViolation, method)
+		}
+		if err := json.Unmarshal(res.result, out); err != nil {
+			return fmt.Errorf("%w: decode %s result: %v", ErrProtocolViolation, method, err)
+		}
+	}
+	return nil
 }
 
 func (c *Client) recordExpiredIDLocked(id, cleanupSessionID string) {
@@ -1533,18 +1573,23 @@ func (c *Client) waitForProcessGroupExit(timeout time.Duration) bool {
 	}
 }
 
+type keyLock struct {
+	sync.Mutex
+	refs int // Holder and waiters, protected by Supervisor.mu.
+}
+
 // Supervisor manages shared and per-session proxy clients keyed by logical ownership key.
 type Supervisor struct {
 	mu       sync.Mutex
 	clients  map[string]*Client
-	keyLocks map[string]*sync.Mutex
+	keyLocks map[string]*keyLock
 }
 
 // NewSupervisor creates a new proxy process supervisor.
 func NewSupervisor() *Supervisor {
 	return &Supervisor{
 		clients:  make(map[string]*Client),
-		keyLocks: make(map[string]*sync.Mutex),
+		keyLocks: make(map[string]*keyLock),
 	}
 }
 
@@ -1553,12 +1598,21 @@ func (s *Supervisor) LockKey(key string) func() {
 	s.mu.Lock()
 	km := s.keyLocks[key]
 	if km == nil {
-		km = &sync.Mutex{}
+		km = &keyLock{}
 		s.keyLocks[key] = km
 	}
+	km.refs++
 	s.mu.Unlock()
 	km.Lock()
-	return km.Unlock
+	return func() {
+		km.Unlock()
+		s.mu.Lock()
+		km.refs--
+		if km.refs == 0 {
+			delete(s.keyLocks, key)
+		}
+		s.mu.Unlock()
+	}
 }
 
 // Get returns an active proxy client by key if present and not closed.

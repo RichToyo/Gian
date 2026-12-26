@@ -19,14 +19,20 @@
  * is derived over it (backdrop.ts). "Darker sidebar" (light mode only,
  * and only for a dark navigation colour) swaps the light frosted sidebar
  * for a deep tint of the navigation colour with light text.
+ *
+ * The rail scrim the user picks (rail-scrim.ts) replaces that sidebar pane:
+ * no fill, light or dark frosted glass, with the gradient on or off. Without
+ * a pick the theme paints as it always has.
  */
 
-import { contrast, gamutMap, hueDelta, oklchToHex, oklchToSrgb, paint, parseHex, srgbToOklch, toHex, toSlotHex, type Oklch } from './color.js';
-import { buildBackdrop, deriveChrome, type Backdrop, type Chrome, type SidebarStyle } from './backdrop.js';
+import { composite, contrast, gamutMap, hueDelta, oklchToHex, oklchToSrgb, paint, parseHex, srgbToOklch, toHex, toSlotHex, type Oklch, type Paint, type Rgb } from './color.js';
+import { buildBackdrop, deriveChrome, sidebarOverlay, type Backdrop, type Chrome, type SidebarStyle } from './backdrop.js';
 import {
-  CONTENT_CHECKS, correctLightness, correctTokens, evaluate, NON_COLOR_TOKENS, SIDEBAR_CHECKS, TOKEN_KEYS,
-  type CheckResult, type Correction, type TokenKey, type TokenMap,
+  chipSamples, CONTENT_CHECKS, correctLightness, correctTokens, evaluate, NON_COLOR_TOKENS, SCRIM_CHECKS, SIDEBAR_CHECKS, TOKEN_KEYS,
+  worstRatio, type CheckResult, type Correction, type TokenKey, type TokenMap,
 } from './gate.js';
+import { DARK_CANVAS_TOKENS } from './dark-canvas.js';
+import { fitScrim, RAIL_SCRIMS, type RailScrim } from './rail-scrim.js';
 import { tuneFor } from './skin-backdrops.js';
 
 export const SLOTS = ['navigation', 'selection', 'presence', 'notifications'] as const;
@@ -93,71 +99,38 @@ export function darkerSidebarAvailable(mode: ThemeMode, navigation: string): boo
 
 interface NeutralStep { l: number; k: number; alpha?: number }
 
-/** Lightness steps of the neutral tokens; `k` scales the navigation tint. */
-const NEUTRALS: Record<ThemeMode, Partial<Record<TokenKey, NeutralStep>>> = {
-  light: {
-    'bg.app': { l: 0.965, k: 1 },
-    'surface.base': { l: 0.995, k: 0.3 },
-    'surface.raised': { l: 1, k: 0 },
-    'surface.sunken': { l: 0.972, k: 1 },
-    'surface.overlay': { l: 1, k: 0 },
-    'fill.subtle': { l: 0.952, k: 1.2 },
-    'fill.strong': { l: 0.918, k: 1.4 },
-    'line.hairline': { l: 0.25, k: 2, alpha: 0.11 },
-    'line.inset': { l: 0.25, k: 2, alpha: 0.07 },
-    'line.border': { l: 0.86, k: 1.5 },
-    'line.control': { l: 0.6, k: 2 },
-    'text.primary': { l: 0.22, k: 2.5 },
-    'text.secondary': { l: 0.43, k: 2.5 },
-    'text.tertiary': { l: 0.52, k: 2 },
-    'text.disabled': { l: 0.7, k: 1.5 },
-    'text.inverse': { l: 0.985, k: 0.5 },
-    'code.bg': { l: 0.955, k: 1.2 },
-    'code.fg': { l: 0.33, k: 3 },
-    'message.hover': { l: 0.25, k: 2, alpha: 0.04 },
-    'list.hover': { l: 0.25, k: 2, alpha: 0.055 },
-    'scrollbar.thumb': { l: 0.25, k: 2, alpha: 0.22 },
-    'scrollbar.thumbHover': { l: 0.25, k: 2, alpha: 0.36 },
-    scrim: { l: 0.12, k: 1, alpha: 0.38 },
-  },
-  dark: {
-    'bg.app': { l: 0.155, k: 1 },
-    'surface.base': { l: 0.195, k: 1 },
-    'surface.raised': { l: 0.225, k: 1 },
-    'surface.sunken': { l: 0.17, k: 1 },
-    'surface.overlay': { l: 0.245, k: 1 },
-    'fill.subtle': { l: 0.25, k: 1.2 },
-    'fill.strong': { l: 0.29, k: 1.4 },
-    'line.hairline': { l: 0.95, k: 1, alpha: 0.09 },
-    'line.inset': { l: 0.95, k: 1, alpha: 0.06 },
-    'line.border': { l: 0.32, k: 1.5 },
-    'line.control': { l: 0.52, k: 2 },
-    'text.primary': { l: 0.94, k: 1 },
-    'text.secondary': { l: 0.8, k: 1.5 },
-    'text.tertiary': { l: 0.72, k: 1.5 },
-    'text.disabled': { l: 0.52, k: 1 },
-    'text.inverse': { l: 0.2, k: 1 },
-    'code.bg': { l: 0.17, k: 1.2 },
-    'code.fg': { l: 0.85, k: 2 },
-    'message.hover': { l: 0.95, k: 1, alpha: 0.035 },
-    'list.hover': { l: 0.95, k: 1, alpha: 0.05 },
-    'scrollbar.thumb': { l: 0.95, k: 1, alpha: 0.2 },
-    'scrollbar.thumbHover': { l: 0.95, k: 1, alpha: 0.34 },
-    scrim: { l: 0.05, k: 0, alpha: 0.6 },
-  },
+/** Lightness steps of light mode's neutral tokens; `k` scales the navigation
+ *  tint. Dark mode has one canvas in every theme (dark-canvas.ts). */
+const LIGHT_NEUTRALS: Partial<Record<TokenKey, NeutralStep>> = {
+  'bg.app': { l: 0.965, k: 1 },
+  'surface.base': { l: 0.995, k: 0.3 },
+  'surface.raised': { l: 1, k: 0 },
+  'surface.sunken': { l: 0.972, k: 1 },
+  'surface.overlay': { l: 1, k: 0 },
+  'fill.subtle': { l: 0.952, k: 1.2 },
+  'fill.strong': { l: 0.918, k: 1.4 },
+  'line.hairline': { l: 0.25, k: 2, alpha: 0.11 },
+  'line.inset': { l: 0.25, k: 2, alpha: 0.07 },
+  'line.border': { l: 0.86, k: 1.5 },
+  'line.control': { l: 0.6, k: 2 },
+  'text.primary': { l: 0.22, k: 2.5 },
+  'text.secondary': { l: 0.43, k: 2.5 },
+  'text.tertiary': { l: 0.52, k: 2 },
+  'text.disabled': { l: 0.7, k: 1.5 },
+  'text.inverse': { l: 0.985, k: 0.5 },
+  'code.bg': { l: 0.955, k: 1.2 },
+  'code.fg': { l: 0.33, k: 3 },
+  'message.hover': { l: 0.25, k: 2, alpha: 0.04 },
+  'list.hover': { l: 0.25, k: 2, alpha: 0.055 },
+  'scrollbar.thumb': { l: 0.25, k: 2, alpha: 0.22 },
+  'scrollbar.thumbHover': { l: 0.25, k: 2, alpha: 0.36 },
+  scrim: { l: 0.12, k: 1, alpha: 0.38 },
 };
 
-const SHADOWS: Record<ThemeMode, Record<'shadow.sm' | 'shadow.md' | 'shadow.lg', string>> = {
-  light: {
-    'shadow.sm': '0 1px 2px rgb(0 0 0 / 0.06), 0 0 0 1px rgb(0 0 0 / 0.04)',
-    'shadow.md': '0 4px 14px -4px rgb(0 0 0 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.05)',
-    'shadow.lg': '0 0 0 1px rgb(0 0 0 / 0.06), 0 24px 56px -12px rgb(0 0 0 / 0.28)',
-  },
-  dark: {
-    'shadow.sm': '0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.05)',
-    'shadow.md': '0 6px 18px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.06)',
-    'shadow.lg': '0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 64px -12px rgb(0 0 0 / 0.7)',
-  },
+const LIGHT_SHADOWS = {
+  'shadow.sm': '0 1px 2px rgb(0 0 0 / 0.06), 0 0 0 1px rgb(0 0 0 / 0.04)',
+  'shadow.md': '0 4px 14px -4px rgb(0 0 0 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.05)',
+  'shadow.lg': '0 0 0 1px rgb(0 0 0 / 0.06), 0 24px 56px -12px rgb(0 0 0 / 0.28)',
 };
 
 /** Fixed status hues (OKLCH degrees). */
@@ -204,6 +177,12 @@ export interface DerivedTheme {
   /** Window gradient on: the backdrop and its chrome (sidebar + top bar). */
   gradient: { backdrop: Backdrop; chrome: Chrome } | null;
   style: SidebarStyle | 'solid';
+  /** The scrim on the sidebar pane: the user's pick or the theme's default.
+   *  Null for the solid frame, which has no pane. */
+  scrim: RailScrim | null;
+  /** A picked scrim over the solid frame: its fill, and the top bar's text
+   *  (the frame's own; the sidebar's belongs to the scrim). */
+  solidScrim: { fill: Paint; top: { fg: string; muted: string } } | null;
   /** Every check that ran, worst ratio each. */
   results: CheckResult[];
   corrections: Correction[];
@@ -213,21 +192,63 @@ export interface DerivedTheme {
   roles: SlotColors;
 }
 
+/** Sidebar and top bar text before the gate, by its tone. */
+const FRAME_TEXT = {
+  light: { fg: { l: 0.97, c: 0.01 }, muted: { l: 0.82, c: 0.02 } },
+  dark: { fg: { l: 0.22, c: 0.03 }, muted: { l: 0.42, c: 0.03 } },
+} as const;
+
+const luminanceOrder = (a: Rgb, b: Rgb) => contrast(a, [0, 0, 0]) - contrast(b, [0, 0, 0]);
+
+/**
+ * A picked scrim over `under` (every colour the window shows there): its
+ * fill and the tone of the text on it, or null when neither tone reads. The
+ * window's own tone comes first; a light scrim on a dark window that needs
+ * dark text, or a dark one on a pale window, takes the other. The gate then
+ * moves the text's lightness where a count or a chip under it needs it.
+ */
+function fitCustomScrim(scrim: 'light' | 'dark', under: readonly Rgb[], navigation: Oklch, own: 'light' | 'dark'): { fill: Paint; text: 'light' | 'dark' } | null {
+  const sorted = [...under].sort(luminanceOrder);
+  const extremes = [sorted[0]!, sorted[sorted.length - 1]!];
+  for (const text of [own, own === 'light' ? 'dark' : 'light'] as const) {
+    const colors = Object.values(FRAME_TEXT[text]).map(({ l, c }) => paint(hex(l, c, navigation.h)));
+    const fill = fitScrim(scrim, text, navigation, glass => {
+      const surfaces = extremes.map(base => composite(glass, base));
+      return colors.every(color => worstRatio(color, surfaces) >= 4.5);
+    });
+    if (fill) return { fill, text };
+  }
+  return null;
+}
+
+/** The scrim a custom theme shows without a pick: light frost, or dark in
+ *  dark mode and with the darker sidebar; none on the solid frame. */
+export function customDefaultScrim(theme: CustomTheme, mode: ThemeMode, gradientOn: boolean): RailScrim {
+  if (!gradientOn) return 'none';
+  return mode === 'dark' || (theme.darkerSidebar && darkerSidebarAvailable(mode, theme.colors[0])) ? 'dark' : 'light';
+}
+
+/** The scrims that keep a custom theme readable, for the user to pick from. */
+export function customScrimChoices(theme: CustomTheme, mode: ThemeMode, gradientOn: boolean): RailScrim[] {
+  return RAIL_SCRIMS.filter(scrim => {
+    const derived = deriveCustomTheme({ ...theme, windowGradient: gradientOn }, mode, true, scrim);
+    return (derived.scrim ?? 'none') === scrim && passesGate(derived);
+  });
+}
+
 /**
  * The full token set for a custom theme in a mode. Pure and deterministic.
  * `environmentGradient` false forces the solid frame (reduced transparency,
- * increased contrast) whatever the theme's own toggle says.
+ * increased contrast) whatever the theme's own toggle says. `pick` is the
+ * user's rail scrim for the mode; null paints the theme's default.
  */
-export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environmentGradient = true): DerivedTheme {
+export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environmentGradient = true, pick: RailScrim | null = null): DerivedTheme {
   const [N, S, P, B] = theme.colors.map(color => srgbToOklch(paint(color).rgb)) as [Oklch, Oklch, Oklch, Oklch];
-  const tintC = N.c < 0.02 ? 0.0015 : Math.min(0.006, N.c * 0.05);
-  const tokens: Record<string, string> = {};
-  for (const [key, step] of Object.entries(NEUTRALS[mode]) as [TokenKey, NeutralStep][]) {
-    tokens[key] = hex(step.l, tintC * step.k, N.h, step.alpha ?? 1);
-  }
-  Object.assign(tokens, SHADOWS[mode]);
-  tokens['sidebar.image'] = 'none';
   const light = mode === 'light';
+  const tintC = N.c < 0.02 ? 0.0015 : Math.min(0.006, N.c * 0.05);
+  const tokens: Record<string, string> = light
+    ? { ...Object.fromEntries(Object.entries(LIGHT_NEUTRALS).map(([key, { l, k, alpha = 1 }]) => [key, hex(l, tintC * k, N.h, alpha)])), ...LIGHT_SHADOWS }
+    : { ...DARK_CANVAS_TOKENS };
   const surface = tokens['surface.base']!;
 
   // Selection -> accent family.
@@ -237,7 +258,7 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
   const accentL = srgbToOklch(rgbOf(accent.bg));
   const fgIsLight = srgbToOklch(rgbOf(accent.fg)).l > 0.5;
   tokens['accent.hover'] = fit(oklchToHex({ ...accentL, l: accentL.l + (fgIsLight ? -0.05 : 0.05) }), [accent.fg], 4.5);
-  tokens['accent.soft'] = light ? hex(0.94, Math.min(S.c * 0.4, 0.06), S.h) : hex(0.3, Math.min(S.c * 0.5, 0.07), S.h);
+  tokens['accent.soft'] = light ? hex(0.94, Math.min(S.c * 0.4, 0.06), S.h) : hex(0.33, Math.min(S.c * 0.5, 0.07), S.h);
   tokens['accent.text'] = hex(light ? 0.45 : 0.8, Math.min(S.c, 0.16), S.h);
   tokens['focus.ring'] = fit(oklchToHex(S), [surface, tokens['bg.app']!, tokens['surface.sunken']!], 3);
   tokens['focus.halo'] = oklchToHex(S, 0.3);
@@ -245,7 +266,7 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
   tokens['list.active'] = oklchToHex(S, light ? 0.14 : 0.2);
 
   // Presence -> success.
-  tokens['success.soft'] = light ? hex(0.955, Math.min(P.c * 0.35, 0.05), P.h) : hex(0.27, Math.min(P.c * 0.4, 0.05), P.h);
+  tokens['success.soft'] = light ? hex(0.955, Math.min(P.c * 0.35, 0.05), P.h) : hex(0.3, Math.min(P.c * 0.4, 0.05), P.h);
   tokens['success.fg'] = oklchToHex(P);
 
   // Notifications -> badges and mentions.
@@ -253,8 +274,8 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
   tokens['badge.bg'] = badge.bg;
   tokens['badge.fg'] = badge.fg;
   tokens['mention.bar'] = fit(oklchToHex(B), [surface], 3);
-  tokens['mention.rowBg'] = light ? hex(0.965, Math.min(B.c * 0.3, 0.04), B.h) : hex(0.24, Math.min(B.c * 0.3, 0.04), B.h);
-  tokens['mention.pillBg'] = light ? hex(0.92, Math.min(B.c * 0.45, 0.07), B.h) : hex(0.32, Math.min(B.c * 0.5, 0.07), B.h);
+  tokens['mention.rowBg'] = light ? hex(0.965, Math.min(B.c * 0.3, 0.04), B.h) : hex(0.275, Math.min(B.c * 0.3, 0.04), B.h);
+  tokens['mention.pillBg'] = light ? hex(0.92, Math.min(B.c * 0.45, 0.07), B.h) : hex(0.35, Math.min(B.c * 0.5, 0.07), B.h);
   tokens['mention.pillFg'] = hex(light ? 0.4 : 0.85, Math.min(B.c, 0.16), B.h);
 
   // Fixed status hues.
@@ -267,10 +288,10 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
     });
   } else {
     Object.assign(tokens, {
-      'warning.fg': hex(0.8, 0.13, 80), 'warning.fill': hex(0.78, 0.15, 80), 'warning.soft': hex(0.27, 0.04, 80),
+      'warning.fg': hex(0.8, 0.13, 80), 'warning.fill': hex(0.78, 0.15, 80), 'warning.soft': hex(0.3, 0.04, 80),
       'warning.onFill': hex(0.22, 0.05, STATUS.warning),
-      'danger.fg': hex(0.72, 0.16, 25), 'danger.soft': hex(0.28, 0.05, 25), 'danger.onFill': hex(0.18, 0.03, 25),
-      'info.fg': hex(0.76, 0.11, STATUS.info), 'info.soft': hex(0.28, 0.04, STATUS.info),
+      'danger.fg': hex(0.72, 0.16, 25), 'danger.soft': hex(0.31, 0.05, 25), 'danger.onFill': hex(0.18, 0.03, 25),
+      'info.fg': hex(0.76, 0.11, STATUS.info), 'info.soft': hex(0.31, 0.04, STATUS.info),
     });
   }
 
@@ -282,8 +303,13 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
   tokens['sidebar.fg'] = frameDark ? hex(0.97, 0.01, N.h) : hex(0.22, 0.03, N.h);
   tokens['sidebar.muted'] = frameDark ? hex(0.8, 0.02, N.h) : hex(0.42, 0.03, N.h);
   tokens['sidebar.hover'] = toHex(rgbOf(tokens['sidebar.fg']!), 0.09);
-  tokens['sidebar.active'] = accent.bg;
-  tokens['sidebar.activeFg'] = accent.fg;
+  // The frame doesn't follow the content's canvas: in dark mode its selection
+  // and badge are fitted to the tinted ground they had before there was one.
+  const ground = light ? surface : hex(0.195, tintC, N.h);
+  const selected = filled(S, ground, 3);
+  const count = filled(B, ground, 3);
+  tokens['sidebar.active'] = selected.bg;
+  tokens['sidebar.activeFg'] = selected.fg;
   tokens['sidebar.focus'] = fit(oklchToHex(S), [frame], 3);
   const sideBadge = filled(B, frame, 3);
   tokens['sidebar.badgeBg'] = sideBadge.bg;
@@ -299,31 +325,57 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
 
   let gradient: DerivedTheme['gradient'] = null;
   let style: DerivedTheme['style'] = 'solid';
+  let scrim: RailScrim | null = null;
+  let solidScrim: DerivedTheme['solidScrim'] = null;
   let sidebarResults: CheckResult[] = evaluate(SIDEBAR_CHECKS, tokens, offSamples);
+  const tone = (text: 'light' | 'dark') => ({
+    fg: hex(FRAME_TEXT[text].fg.l, FRAME_TEXT[text].fg.c, N.h),
+    muted: hex(FRAME_TEXT[text].muted.l, FRAME_TEXT[text].muted.c, N.h),
+  });
+  const sidebarOn = ({ fg, muted }: { fg: string; muted: string }) => ({
+    'sidebar.fg': fg,
+    'sidebar.muted': muted,
+    'sidebar.hover': toHex(rgbOf(fg), 0.09),
+    'sidebar.active': selected.bg,
+    'sidebar.activeFg': selected.fg,
+    'sidebar.focus': oklchToHex(S),
+    'sidebar.badgeBg': count.bg,
+    'sidebar.badgeFg': count.fg,
+  });
   if (theme.windowGradient && environmentGradient) {
-    style = !light ? 'frost-dark' : theme.darkerSidebar && darkerSidebarAvailable(mode, theme.colors[0]) ? 'deep' : 'frost-light';
-    const backdrop = buildBackdrop([N, S, P, B], light ? 'light' : 'dark', tuneFor('dawn', 1.1));
-    const sideLight = style !== 'frost-light';
-    const sideFg = sideLight ? hex(0.97, 0.01, N.h) : hex(0.22, 0.03, N.h);
-    const sideMuted = sideLight ? hex(0.82, 0.02, N.h) : hex(0.42, 0.03, N.h);
-    const topFg = light ? hex(0.22, 0.03, N.h) : hex(0.97, 0.01, N.h);
-    const topMuted = light ? hex(0.42, 0.03, N.h) : hex(0.82, 0.02, N.h);
-    const chrome = deriveChrome(backdrop, style, N, {
-      sidebar: {
-        'sidebar.fg': sideFg,
-        'sidebar.muted': sideMuted,
-        'sidebar.hover': toHex(rgbOf(sideFg), 0.09),
-        'sidebar.active': accent.bg,
-        'sidebar.activeFg': accent.fg,
-        'sidebar.focus': oklchToHex(S),
-        'sidebar.badgeBg': badge.bg,
-        'sidebar.badgeFg': badge.fg,
-      },
-      top: { fg: topFg, muted: topMuted },
-    });
+    const own = light ? 'light' : 'dark';
+    const deep = !pick && customDefaultScrim(theme, mode, true) !== own;
+    style = !light ? 'frost-dark' : deep ? 'deep' : 'frost-light';
+    scrim = pick ?? (deep ? 'dark' : own);
+    const backdrop = buildBackdrop([N, S, P, B], own, tuneFor('dawn', 1.1));
+    let side: 'light' | 'dark' = style === 'frost-light' ? 'dark' : 'light';
+    let overlay: Paint | undefined;
+    // The mode's own scrim is the frost the theme always had.
+    if (scrim === 'none') overlay = { ...sidebarOverlay(style, N), alpha: 0 };
+    else if (!deep && scrim !== own) {
+      const fitted = fitCustomScrim(scrim, backdrop.samples, N, side);
+      if (fitted) {
+        ({ fill: overlay, text: side } = fitted);
+        style = scrim === 'light' ? 'frost-light' : 'frost-dark';
+      } else scrim = own;
+    }
+    const top = tone(light ? 'dark' : 'light');
+    const chrome = deriveChrome(backdrop, style, N, { sidebar: sidebarOn(tone(side)), top }, overlay);
     gradient = { backdrop, chrome };
     sidebarResults = chrome.results;
     corrections.push(...chrome.corrections);
+  } else if (pick && pick !== 'none') {
+    const fitted = fitCustomScrim(pick, [rgbOf(frame)], N, frameDark ? 'light' : 'dark');
+    if (fitted) {
+      scrim = pick;
+      solidScrim = { fill: fitted.fill, top: { fg: tokens['sidebar.fg']!, muted: tokens['sidebar.muted']! } };
+      Object.assign(tokens, sidebarOn(tone(fitted.text)));
+      const rail = [composite(fitted.fill, rgbOf(frame))];
+      const samples = { '@sidebar': rail, '@chip': chipSamples(tokens['sidebar.fg']!, rail) };
+      const checks = [...SIDEBAR_CHECKS, ...SCRIM_CHECKS];
+      corrections.push(...correctTokens(tokens, checks, samples, adjustable));
+      sidebarResults = evaluate(checks, tokens, samples);
+    }
   }
   const results = [...evaluate(content, tokens), ...sidebarResults];
   const roles: SlotColors = [
@@ -333,7 +385,7 @@ export function deriveCustomTheme(theme: CustomTheme, mode: ThemeMode, environme
     toSlotHex(rgbOf(tokens['badge.bg']!)),
   ];
   const adjusted = SLOTS.filter((_slot, i) => i > 0 && moved(theme.colors[i]!, roles[i]!));
-  return { mode, tokens: tokens as TokenMap, gradient, style, results, corrections, adjusted, roles };
+  return { mode, tokens: tokens as TokenMap, gradient, style, scrim, solidScrim, results, corrections, adjusted, roles };
 }
 
 /** Whether a slot colour visibly moved (lightness by more than 0.02). */

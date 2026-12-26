@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
@@ -63,6 +64,8 @@ type Engine struct {
 
 	waitMu  sync.Mutex
 	waiters map[string][]chan ScheduleConfirmation
+
+	delayed sync.Map // schedule ID -> slot that was on time but its target was busy
 }
 
 // NewEngine creates a schedule Engine backed by M1 SQLite storage.
@@ -261,6 +264,23 @@ func (e *Engine) resolveControlSession(ctx context.Context, controlSessionID str
 	return ctrl, targetKind, targetID, nil
 }
 
+// Unlike a preview, an active schedule must retain a due or overdue one-shot
+// until the tick can apply its misfire policy and record the outcome.
+func activeNextRun(tr ScheduleTrigger, tz string, now time.Time) (sql.NullString, error) {
+	next, ok, err := NextFire(tr, tz, now)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	if !ok {
+		// NextFire returns no future occurrence only for a validated one-shot.
+		next, err = parseStrictRFC3339(tr.At)
+		if err != nil {
+			return sql.NullString{}, fmt.Errorf("%w: once trigger at %v", ErrInvalidArgument, err)
+		}
+	}
+	return nullStr(formatFixedUTC(next)), nil
+}
+
 // Create creates an active schedule immediately (used by HTTP POST /api/schedules and pa.deadline).
 func (e *Engine) Create(ctx context.Context, req CreateScheduleRequest) (Schedule, error) {
 	name := strings.TrimSpace(req.Name)
@@ -291,20 +311,17 @@ func (e *Engine) Create(ctx context.Context, req CreateScheduleRequest) (Schedul
 		return Schedule{}, err
 	}
 
-	nextRun, hasNext, err := NextFire(normTrig, tzName, now)
+	nextRunStr, err := activeNextRun(normTrig, tzName, now)
 	if err != nil {
 		return Schedule{}, err
 	}
-	var nextRunStr sql.NullString
-	if hasNext {
-		nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
-	} else if normTrig.Kind == TriggerKindOnce {
-		runAt, _ := time.Parse(time.RFC3339Nano, normTrig.At)
-		nextRunStr = sql.NullString{String: formatFixedUTC(runAt), Valid: true}
-	}
 
 	id := uuid.NewString()
-	trigJSON, _ := json.Marshal(normTrig)
+	creator := strings.TrimSpace(req.CreatedBy)
+	if creator == "" {
+		creator = "owner"
+	}
+	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: creator})
 	nowStr := formatFixedUTC(now)
 
 	e.writeMu.Lock()
@@ -366,20 +383,13 @@ func (e *Engine) ScheduleOneShotDeadline(ctx context.Context, botID, controlSess
 	if err != nil {
 		return "", "", err
 	}
-	nextRun, hasNext, err := NextFire(normTrig, "UTC", now)
+	nextRunStr, err := activeNextRun(normTrig, "UTC", now)
 	if err != nil {
 		return "", "", err
 	}
-	var nextRunStr sql.NullString
-	if hasNext {
-		nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
-	} else {
-		runAt, _ := time.Parse(time.RFC3339Nano, normTrig.At)
-		nextRunStr = sql.NullString{String: formatFixedUTC(runAt), Valid: true}
-	}
 
 	id := uuid.NewString()
-	trigJSON, _ := json.Marshal(normTrig)
+	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: botID})
 	nowStr := formatFixedUTC(now)
 
 	e.writeMu.Lock()
@@ -556,19 +566,16 @@ func (e *Engine) Update(ctx context.Context, id string, req UpdateScheduleReques
 	}
 
 	nextRunStr := nullStr(curr.NextRunAt)
-	if recomputeNext && curr.Status == StatusActive {
-		nextRun, ok, err := NextFire(curr.Trigger, curr.Timezone, e.nowUTC())
+	if curr.Status == StatusActive && (recomputeNext || (curr.Trigger.Kind == TriggerKindOnce && !nextRunStr.Valid)) {
+		nextRunStr, err = activeNextRun(curr.Trigger, curr.Timezone, e.nowUTC())
 		if err != nil {
 			return Schedule{}, err
 		}
-		if ok {
-			nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
-		} else {
-			nextRunStr = sql.NullString{}
-		}
 	}
 
-	trigJSON, _ := json.Marshal(curr.Trigger)
+	trigJSON, _ := json.Marshal(storedTrigger{
+		ScheduleTrigger: curr.Trigger, CreatedBy: curr.CreatedBy, StatusReason: curr.StatusReason,
+	})
 	nowStr := formatFixedUTC(e.nowUTC())
 
 	e.writeMu.Lock()
@@ -624,12 +631,9 @@ func (e *Engine) transitionStatus(ctx context.Context, id, targetStatus string, 
 
 	var nextRunStr sql.NullString
 	if recomputeNext {
-		next, ok, err := NextFire(curr.Trigger, curr.Timezone, e.nowUTC())
+		nextRunStr, err = activeNextRun(curr.Trigger, curr.Timezone, e.nowUTC())
 		if err != nil {
 			return Schedule{}, err
-		}
-		if ok {
-			nextRunStr = sql.NullString{String: formatFixedUTC(next), Valid: true}
 		}
 	} else if targetStatus == StatusPaused {
 		nextRunStr = nullStr(curr.NextRunAt)
@@ -639,9 +643,10 @@ func (e *Engine) transitionStatus(ctx context.Context, id, targetStatus string, 
 	e.writeMu.Lock()
 	res, err := e.db.Writer().ExecContext(ctx, `
 		UPDATE schedules
-		SET status = ?, next_run_at = ?, revision = revision + 1, updated_at = ?
+		SET status = ?, next_run_at = ?, revision = revision + 1, updated_at = ?,
+		    trigger_json = json_set(trigger_json, '$.status_reason', CASE WHEN ? = 'paused' THEN 'manual' END)
 		WHERE id = ? AND revision = ?
-	`, targetStatus, nextRunStr, nowStr, id, curr.Revision)
+	`, targetStatus, nextRunStr, nowStr, targetStatus, id, curr.Revision)
 	e.writeMu.Unlock()
 	if err != nil {
 		return Schedule{}, err
@@ -686,9 +691,11 @@ func (e *Engine) RunNow(ctx context.Context, id string) (ScheduleRun, error) {
 	if sched.Status == StatusArchived {
 		return ScheduleRun{}, fmt.Errorf("%w: cannot run archived schedule", ErrConflict)
 	}
-	now := e.nowUTC()
-	run, _, err := e.executeRun(ctx, sched, now, false)
-	return run, err
+	run, claimed, err := e.claimRun(ctx, sched, e.nowUTC(), nil)
+	if err != nil || !claimed {
+		return run, err
+	}
+	return e.dispatchRun(ctx, sched, run)
 }
 
 // Propose creates a pending owner confirmation card for a bot-proposed schedule.
@@ -1149,17 +1156,10 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	if misfire == "" {
 		misfire = MisfireSkip
 	}
-	nextRun, hasNext, err := NextFire(normTrig, tzName, now)
+	nextRunStr, err := activeNextRun(normTrig, tzName, now)
 	if err != nil {
 		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
-	}
-	var nextRunStr sql.NullString
-	if hasNext {
-		nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
-	} else if normTrig.Kind == TriggerKindOnce {
-		runAt, _ := time.Parse(time.RFC3339Nano, normTrig.At)
-		nextRunStr = sql.NullString{String: formatFixedUTC(runAt), Valid: true}
 	}
 
 	if strings.TrimSpace(payloadObj.Prompt) == "" {
@@ -1168,7 +1168,7 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	}
 	targetKind, targetID := resolveTarget(payloadObj.Target, ctrlSessID)
 	schedID := uuid.NewString()
-	trigJSON, _ := json.Marshal(normTrig)
+	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: ctrlSessID})
 
 	// R13-P1-9, R14-P1-8, R15-P1-5 & R16-P1-4: Determine ledger-binding requirement AUTHORITATIVELY
 	// from the immutable primary key prefix (`mcpc-`) and verify BOTH exact confirmation ID binding
@@ -1768,18 +1768,15 @@ func (e *Engine) RecoverInterruptedRuns(ctx context.Context) (int, error) {
 			}
 		}
 
-		e.writeMu.Lock()
-		res, uErr := e.db.Writer().ExecContext(ctx, `
-			UPDATE schedule_runs
-			SET status = ?, finished_at = ?, error = ?
-			WHERE id = ? AND status = 'running'
-		`, newStatus, nowStr, nullStr(errMsg), r.ID)
-		e.writeMu.Unlock()
+		changed, pausedRev, uErr := e.finishRun(ctx, r, newStatus, nowStr, r.DeliveryID, errMsg, 0)
 		if uErr != nil {
 			return reconciled, uErr
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		if changed {
 			reconciled++
+		}
+		if pausedRev != 0 {
+			e.publishChanged(StatusPaused, r.ScheduleID, pausedRev, r.ID)
 		}
 	}
 	return reconciled, nil
@@ -1895,6 +1892,12 @@ func (e *Engine) hydrateRunLegacyMeta(ctx context.Context, r *ScheduleRun) {
 // Tick performs a single deterministic scheduler evaluation at e.nowUTC().
 // Safe for concurrent ticks: atomic SQL CAS + slot deduplication prevent duplicate runs (P1-15).
 func (e *Engine) Tick(ctx context.Context) (TickSummary, error) {
+	return e.tick(ctx, nil)
+}
+
+// tick waits for each run, or hands them to background, which counts them as fired. Then each
+// target runs one schedule at a time, and a target that hangs only delays its own.
+func (e *Engine) tick(ctx context.Context, background func(func())) (TickSummary, error) {
 	var summary TickSummary
 	expired, err := e.ExpireConfirmations(ctx)
 	if err != nil {
@@ -1903,7 +1906,7 @@ func (e *Engine) Tick(ctx context.Context) (TickSummary, error) {
 	summary.ExpiredConfirmations = expired
 
 	now := e.nowUTC()
-	rows, err := e.db.Reader().QueryContext(ctx, scheduleSelectSQL+` WHERE status = ? AND next_run_at IS NOT NULL`, StatusActive)
+	rows, err := e.db.Reader().QueryContext(ctx, scheduleSelectSQL+` WHERE status = ? AND next_run_at IS NOT NULL ORDER BY next_run_at`, StatusActive)
 	if err != nil {
 		return summary, err
 	}
@@ -1925,26 +1928,46 @@ func (e *Engine) Tick(ctx context.Context) (TickSummary, error) {
 	_ = rows.Close()
 
 	for _, sched := range due {
-		nextAt, _ := time.Parse(time.RFC3339Nano, sched.NextRunAt)
-		overdue := now.Sub(nextAt)
-		if overdue > e.misfireGraceWindow && sched.MisfirePolicy == MisfireSkip {
-			claimed, err := e.recordSkippedMisfire(ctx, sched, nextAt, now)
+		// A synchronous dispatch earlier in this tick may have taken time.
+		now := e.nowUTC()
+		slot, err := sched.dueSlot(now)
+		if err != nil {
+			return summary, err
+		}
+		if slot.at.After(now) {
+			continue
+		}
+		delayed, _ := e.delayed.Load(sched.ID)
+		if now.Sub(slot.at) > e.misfireGraceWindow && sched.MisfirePolicy == MisfireSkip && delayed != slot.at {
+			claimed, err := e.recordSkippedMisfire(ctx, sched, slot, now)
 			if err != nil {
 				return summary, err
 			}
 			if claimed {
+				e.delayed.CompareAndDelete(sched.ID, delayed)
 				summary.SkippedRuns++
 			}
 			continue
 		}
 
-		run, claimed, err := e.executeRun(ctx, sched, nextAt, true)
+		run, claimed, err := e.claimRun(ctx, sched, now, &slot)
 		if err != nil {
 			return summary, err
 		}
 		if !claimed {
-			// Another concurrent tick/pause/archive won the CAS slot claim.
+			// The target is busy, or another writer won the slot.
 			continue
+		}
+		e.delayed.CompareAndDelete(sched.ID, delayed)
+		if background != nil {
+			background(func() {
+				_, _ = e.dispatchRun(ctx, sched, run)
+			})
+			summary.FiredRuns++
+			continue
+		}
+		if run, err = e.dispatchRun(ctx, sched, run); err != nil {
+			return summary, err
 		}
 		if run.Status == "failed" {
 			summary.FailedRuns++
@@ -1958,6 +1981,8 @@ func (e *Engine) Tick(ctx context.Context) (TickSummary, error) {
 // Run executes the scheduler tick loop until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) error {
 	_, _ = e.RecoverInterruptedRuns(ctx)
+	var runs sync.WaitGroup
+	defer runs.Wait()
 	ticker := time.NewTicker(e.tickInterval)
 	defer ticker.Stop()
 
@@ -1966,29 +1991,45 @@ func (e *Engine) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			_, _ = e.Tick(ctx)
+			_, _ = e.tick(ctx, runs.Go)
 		}
 	}
 }
 
-func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, scheduledFor, now time.Time) (bool, error) {
-	nextStatus := sched.Status
-	var nextRunStr sql.NullString
-	if sched.Trigger.Kind == TriggerKindOnce {
-		nextStatus = StatusCompleted
-	} else {
-		nextRun, ok, err := NextFire(sched.Trigger, sched.Timezone, now)
-		if err != nil {
-			return false, err
-		}
-		if ok {
-			nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
+type dueSlot struct {
+	at         time.Time
+	nextRun    sql.NullString
+	nextStatus string
+}
+
+// Decide which slot to audit or dispatch and where to advance in one clock
+// snapshot. The original next_run_at remains the CAS key in both paths.
+func (s Schedule) dueSlot(now time.Time) (dueSlot, error) {
+	at, err := time.Parse(time.RFC3339Nano, s.NextRunAt)
+	if err != nil {
+		return dueSlot{}, err
+	}
+	if s.Trigger.Kind == TriggerKindOnce {
+		return dueSlot{at: at, nextStatus: StatusCompleted}, nil
+	}
+	next, _, err := NextFire(s.Trigger, s.Timezone, now)
+	if err != nil {
+		return dueSlot{}, err
+	}
+	if s.Trigger.Kind == TriggerKindInterval {
+		// Collapse missed intervals to the latest due slot, including one
+		// that is still inside grace even when the oldest slot is stale.
+		if latest := next.Add(-time.Duration(s.Trigger.EveryMs) * time.Millisecond); latest.After(at) {
+			at = latest
 		}
 	}
+	return dueSlot{at: at, nextRun: nullStr(formatFixedUTC(next)), nextStatus: StatusActive}, nil
+}
 
+func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, slot dueSlot, now time.Time) (bool, error) {
 	runID := uuid.NewString()
 	nowStr := formatFixedUTC(now)
-	schedStr := formatFixedUTC(scheduledFor)
+	schedStr := formatFixedUTC(slot.at)
 
 	e.writeMu.Lock()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
@@ -2000,7 +2041,7 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, sched
 	res, err := tx.ExecContext(ctx, `
 		UPDATE schedules SET status = ?, next_run_at = ?, revision = revision + 1, updated_at = ?
 		WHERE id = ? AND revision = ? AND status = ? AND next_run_at = ?
-	`, nextStatus, nextRunStr, nowStr, sched.ID, sched.Revision, StatusActive, sched.NextRunAt)
+	`, slot.nextStatus, slot.nextRun, nowStr, sched.ID, sched.Revision, StatusActive, sched.NextRunAt)
 	if err != nil {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
@@ -2011,9 +2052,13 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, sched
 		e.writeMu.Unlock()
 		return false, nil
 	}
-	var existingSlot int
-	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM schedule_runs WHERE schedule_id = ? AND scheduled_for = ?`, sched.ID, schedStr).Scan(&existingSlot)
-	if existingSlot > 0 {
+	existing, err := slotRecorded(ctx, tx, sched.ID, schedStr)
+	if err != nil {
+		_ = tx.Rollback()
+		e.writeMu.Unlock()
+		return false, err
+	}
+	if existing {
 		// Slot already recorded; STILL commit the next_run_at advancement so scheduler never stalls (P1-10)!
 		err = tx.Commit()
 		e.writeMu.Unlock()
@@ -2036,56 +2081,72 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, sched
 	return true, nil
 }
 
-func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor time.Time, advanceNext bool) (ScheduleRun, bool, error) {
-	now := e.nowUTC()
+func slotRecorded(ctx context.Context, tx *sql.Tx, id, scheduledFor string) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM schedule_runs WHERE schedule_id = ? AND scheduled_for = ?)
+	`, id, scheduledFor).Scan(&exists)
+	return exists, err
+}
+
+// A nil slot denotes RunNow, which never consumes a scheduled occurrence.
+func (e *Engine) claimRun(ctx context.Context, sched Schedule, now time.Time, slot *dueSlot) (ScheduleRun, bool, error) {
 	runID := uuid.NewString()
 	// Pre-allocate durable delivery_id linkage BEFORE triggering dispatch side effects (P1-11).
 	preDeliveryID := "sched-deliv-" + runID
 	nowStr := formatFixedUTC(now)
-	rawSchedStr := formatFixedUTC(scheduledFor)
-	storedSchedFor := rawSchedStr
+	rawSchedStr := nowStr
+	var storedSchedFor string
 	triggerKind := "scheduled"
-	if !advanceNext {
+	if slot != nil {
+		rawSchedStr = formatFixedUTC(slot.at)
+		storedSchedFor = rawSchedStr
+	} else {
 		// Separate manual run_now identity from scheduled slot timestamps so manual fire at exact due time
 		// NEVER collides with or stalls the scheduled slot (P1-10).
 		storedSchedFor = manualSlotPrefix + rawSchedStr + "#" + runID[:8]
 		triggerKind = "manual"
 	}
 
-	nextStatus := sched.Status
-	nextRunStr := nullStr(sched.NextRunAt)
-	if advanceNext {
-		if sched.Trigger.Kind == TriggerKindOnce {
-			nextStatus = StatusCompleted
-			nextRunStr = sql.NullString{}
-		} else {
-			nextRun, ok, err := NextFire(sched.Trigger, sched.Timezone, now)
-			if err != nil {
-				return ScheduleRun{}, false, err
-			}
-			if ok {
-				nextRunStr = sql.NullString{String: formatFixedUTC(nextRun), Valid: true}
-			} else {
-				nextRunStr = sql.NullString{}
-			}
-		}
-	}
-
 	// Crash-safe atomic CAS claim (P1-10, P1-11, P1-15): verify observed revision, active status,
 	// next_run_at (for ticked runs), and separate manual vs scheduled slot identity.
 	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleRun{}, false, err
 	}
+	defer tx.Rollback()
+	// The writer uses BEGIN IMMEDIATE. Check the target inside the same
+	// transaction as the running row insert, across all engines and entry points.
+	var busy bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM schedules s
+			WHERE s.target_kind = ? AND s.target_id = ? AND COALESCE(s.control_session_id, '') = ?
+			  AND EXISTS (SELECT 1 FROM schedule_runs r WHERE r.schedule_id = s.id AND r.status = 'running')
+		)
+	`, sched.TargetKind, sched.TargetID, sched.ControlSessionID).Scan(&busy)
+	if err != nil {
+		return ScheduleRun{}, false, err
+	}
+	if busy {
+		if slot == nil {
+			return ScheduleRun{}, false, fmt.Errorf("%w: schedule target is busy", ErrConflict)
+		}
+		// Intervals always re-evaluate grace against the latest due slot.
+		if sched.Trigger.Kind != TriggerKindInterval && now.Sub(slot.at) <= e.misfireGraceWindow {
+			e.delayed.Store(sched.ID, slot.at)
+		}
+		return ScheduleRun{}, false, nil
+	}
 	var res sql.Result
-	if advanceNext {
+	if slot != nil {
 		res, err = tx.ExecContext(ctx, `
 			UPDATE schedules
 			SET status = ?, last_run_at = ?, next_run_at = ?, revision = revision + 1, updated_at = ?
 			WHERE id = ? AND revision = ? AND status = ? AND next_run_at = ?
-		`, nextStatus, nowStr, nextRunStr, nowStr, sched.ID, sched.Revision, StatusActive, sched.NextRunAt)
+		`, slot.nextStatus, nowStr, slot.nextRun, nowStr, sched.ID, sched.Revision, StatusActive, sched.NextRunAt)
 	} else {
 		res, err = tx.ExecContext(ctx, `
 			UPDATE schedules
@@ -2094,29 +2155,22 @@ func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor ti
 		`, nowStr, nowStr, sched.ID, sched.Revision, StatusArchived)
 	}
 	if err != nil {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return ScheduleRun{}, false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		if !advanceNext {
+		if slot == nil {
 			return ScheduleRun{}, false, ErrRevisionConflict
 		}
 		return ScheduleRun{}, false, nil
 	}
-	if advanceNext {
-		var existingSlot int
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM schedule_runs WHERE schedule_id = ? AND scheduled_for = ?`, sched.ID, storedSchedFor).Scan(&existingSlot)
-		if existingSlot > 0 {
+	if slot != nil {
+		existing, err := slotRecorded(ctx, tx, sched.ID, storedSchedFor)
+		if err != nil {
+			return ScheduleRun{}, false, err
+		}
+		if existing {
 			// Slot already claimed previously; commit next_run_at advancement so subsequent slots proceed (P1-10)!
-			if cErr := tx.Commit(); cErr != nil {
-				e.writeMu.Unlock()
-				return ScheduleRun{}, false, cErr
-			}
-			e.writeMu.Unlock()
-			return ScheduleRun{}, false, nil
+			return ScheduleRun{}, false, tx.Commit()
 		}
 	}
 	// Persist stable pre-allocated delivery_id BEFORE dispatch side effects (P1-11).
@@ -2124,18 +2178,13 @@ func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor ti
 		INSERT INTO schedule_runs (id, schedule_id, status, scheduled_for, started_at, delivery_id, created_at)
 		VALUES (?, ?, 'running', ?, ?, ?, ?)
 	`, runID, sched.ID, storedSchedFor, nowStr, preDeliveryID, nowStr); err != nil {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return ScheduleRun{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		e.writeMu.Unlock()
 		return ScheduleRun{}, false, err
 	}
-	disp := e.dispatcher
-	e.writeMu.Unlock()
 
-	run := ScheduleRun{
+	return ScheduleRun{
 		ID:           runID,
 		ScheduleID:   sched.ID,
 		TriggerKind:  triggerKind,
@@ -2144,7 +2193,52 @@ func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor ti
 		StartedAt:    nowStr,
 		DeliveryID:   preDeliveryID,
 		CreatedAt:    nowStr,
+	}, true, nil
+}
+
+// Keep the original slot and delivery ID. A missing receipt alone is not
+// evidence of rejection: the dispatcher could have lost the response.
+func (e *Engine) dispatchClaim(ctx context.Context, disp TriggerDispatcher, sched Schedule, run ScheduleRun) (string, error) {
+	id, err := disp.DispatchSchedule(ctx, sched, run)
+	if err == nil || sched.Trigger.Kind != TriggerKindOnce || run.TriggerKind != "scheduled" {
+		return id, err
 	}
+	due, parseErr := time.Parse(time.RFC3339Nano, run.ScheduledFor)
+	if parseErr != nil {
+		return id, err
+	}
+	deadline := due.Add(e.misfireGraceWindow)
+	for _, delay := range []time.Duration{250 * time.Millisecond, time.Second, 4 * time.Second} {
+		var committed interface{ DeliveryCommitted() bool }
+		if err == nil || id != "" || ctx.Err() != nil || !e.nowUTC().Add(delay).Before(deadline) ||
+			(errors.As(err, &committed) && committed.DeliveryCommitted()) {
+			break
+		}
+		var state string
+		qErr := e.db.Reader().QueryRowContext(ctx, "SELECT state FROM tool_deliveries WHERE id = ?", run.DeliveryID).Scan(&state)
+		rejected := qErr == nil && state == "pre_dispatch_failed"
+		notReady := errors.Is(qErr, sql.ErrNoRows) && errors.Is(err, session.ErrProxyNotReady)
+		if !rejected && !notReady {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return id, err
+		case <-time.After(delay):
+		}
+		if ctx.Err() != nil || !e.nowUTC().Before(deadline) {
+			break
+		}
+		id, err = disp.DispatchSchedule(ctx, sched, run)
+	}
+	return id, err
+}
+
+func (e *Engine) dispatchRun(ctx context.Context, sched Schedule, run ScheduleRun) (ScheduleRun, error) {
+	e.writeMu.Lock()
+	disp := e.dispatcher
+	e.writeMu.Unlock()
+	runID, preDeliveryID := run.ID, run.DeliveryID
 
 	// Fail closed when dispatcher is nil, returns empty deliveryID, or fails to honor
 	// the pre-allocated run.DeliveryID end-to-end (P1-2, P1-3, P1-11, P1-16).
@@ -2157,7 +2251,7 @@ func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor ti
 		dispatchErr = errors.New("dispatcher_unavailable")
 		contractViolation = true
 	} else {
-		deliveryID, dispatchErr = disp.DispatchSchedule(ctx, sched, run)
+		deliveryID, dispatchErr = e.dispatchClaim(ctx, disp, sched, run)
 		deliveryID = strings.TrimSpace(deliveryID)
 		if deliveryID != "" && deliveryID != preDeliveryID {
 			if dispatchErr != nil {
@@ -2210,23 +2304,72 @@ func (e *Engine) executeRun(ctx context.Context, sched Schedule, scheduledFor ti
 		}
 	}
 
-	e.writeMu.Lock()
-	finRes, err := e.db.Writer().ExecContext(finCtx, `
-		UPDATE schedule_runs SET status = ?, finished_at = ?, delivery_id = ?, error = ?
-		WHERE id = ? AND status = 'running'
-	`, finalStatus, finishedStr, nullStr(deliveryID), nullStr(errMsg), runID)
-	e.writeMu.Unlock()
+	revision := sched.Revision + 1
+	changed, pausedRev, err := e.finishRun(finCtx, run, finalStatus, finishedStr, deliveryID, errMsg, revision)
 	if err != nil {
-		return ScheduleRun{}, true, err
+		return ScheduleRun{}, err
 	}
 	// P1-3 (R5): Require RowsAffected == 1 on finalization UPDATE so SQLite RAISE(IGNORE) never returns running, nil!
-	if n, raErr := finRes.RowsAffected(); raErr != nil || n != 1 {
-		return ScheduleRun{}, true, fmt.Errorf("%w: failed to finalize schedule run %q (rows_affected=%d)", ErrConflict, runID, n)
+	if !changed {
+		return ScheduleRun{}, fmt.Errorf("%w: failed to finalize schedule run %q (rows_affected=0)", ErrConflict, runID)
 	}
 
-	e.publishChanged("run_"+finalStatus, sched.ID, sched.Revision+1, runID)
+	e.publishChanged("run_"+finalStatus, sched.ID, revision, runID)
+	if pausedRev != 0 {
+		e.publishChanged(StatusPaused, sched.ID, pausedRev, runID)
+	}
 	finalRun, err := e.GetRun(finCtx, runID)
-	return finalRun, true, err
+	return finalRun, err
+}
+
+// Settle the run and any safety pause atomically. Live dispatches must still
+// own the claimed revision; startup recovery has no in-memory claim (zero).
+func (e *Engine) finishRun(ctx context.Context, run ScheduleRun, status, finished, deliveryID, message string, claimRevision int) (bool, int, error) {
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	tx, err := e.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE schedule_runs SET status = ?, finished_at = ?, delivery_id = ?, error = ?
+		WHERE id = ? AND status = 'running'
+	`, status, finished, nullStr(deliveryID), nullStr(message), run.ID)
+	if err != nil {
+		return false, 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, 0, err
+	}
+
+	// Do not pause on transient dispatch failures or reopen completed one-shots.
+	var pausedRev int
+	if status == "unknown" || status == "failed" {
+		err = tx.QueryRowContext(ctx, `
+			UPDATE schedules
+			SET status = 'paused', next_run_at = NULL, revision = revision + 1, updated_at = ?,
+			    trigger_json = json_set(trigger_json, '$.status_reason',
+			        CASE WHEN ? = 'unknown' THEN 'unknown_run' ELSE 'lifecycle_blocked' END)
+			WHERE id = ? AND status = 'active' AND (? = 0 OR revision = ?)
+			  AND (? = 'unknown' OR (target_id <> '' AND (
+			    (target_kind = 'session' AND NOT EXISTS (
+			      SELECT 1 FROM sessions WHERE id = schedules.target_id AND archived = 0 AND status <> 'closed'
+			    )) OR (target_kind IN ('bot', 'pa_bot') AND NOT EXISTS (
+			      SELECT 1 FROM pa_bots b JOIN sessions s ON b.session_id = s.id
+			      WHERE b.id = schedules.target_id AND b.deleted_at IS NULL AND s.archived = 0 AND s.status <> 'closed'
+			    ))
+			  )))
+			RETURNING revision
+		`, finished, status, run.ScheduleID, claimRevision, claimRevision, status).Scan(&pausedRev)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, pausedRev, nil
 }
 
 // runRestIdempotent deduplicates mutating REST schedule commands via tool_requests
@@ -2354,9 +2497,17 @@ func parseStrictCursor(cursor string) (int, error) {
 	return n, nil
 }
 
+// Keep private metadata in the existing JSON column, never in the wire trigger.
+type storedTrigger struct {
+	ScheduleTrigger
+	CreatedBy    string  `json:"created_by,omitempty"`
+	StatusReason *string `json:"status_reason,omitempty"`
+}
+
 const scheduleSelectSQL = `
 	SELECT id, control_session_id, target_kind, target_id, name, prompt, trigger_json,
-		timezone, misfire_policy, status, revision, next_run_at, last_run_at, created_at, updated_at
+		timezone, misfire_policy, status, revision, next_run_at, last_run_at, created_at, updated_at,
+		(SELECT value FROM config WHERE key = 'import.legacy_meta.schedule.' || schedules.id)
 	FROM schedules
 `
 
@@ -2376,10 +2527,11 @@ type rowScanner interface {
 
 func scanSchedule(row rowScanner) (Schedule, error) {
 	var s Schedule
-	var controlSess, trigJSON, nextRun, lastRun sql.NullString
+	var controlSess, trigJSON, nextRun, lastRun, legacyJSON sql.NullString
 	err := row.Scan(
 		&s.ID, &controlSess, &s.TargetKind, &s.TargetID, &s.Name, &s.Prompt, &trigJSON,
 		&s.Timezone, &s.MisfirePolicy, &s.Status, &s.Revision, &nextRun, &lastRun, &s.CreatedAt, &s.UpdatedAt,
+		&legacyJSON,
 	)
 	if err != nil {
 		return Schedule{}, err
@@ -2387,9 +2539,7 @@ func scanSchedule(row rowScanner) (Schedule, error) {
 	if controlSess.Valid {
 		s.ControlSessionID = controlSess.String
 	}
-	if trigJSON.Valid && trigJSON.String != "" {
-		_ = json.Unmarshal([]byte(trigJSON.String), &s.Trigger)
-	}
+	s.Trigger, s.CreatedBy, s.StatusReason = DecodeStoredTrigger(trigJSON.String, legacyJSON.String, s.Status)
 	if nextRun.Valid {
 		s.NextRunAt = storage.NormalizeTimestamp(nextRun.String)
 	}
@@ -2400,6 +2550,37 @@ func scanSchedule(row rowScanner) (Schedule, error) {
 	s.CreatedAt = storage.NormalizeTimestamp(s.CreatedAt)
 	s.UpdatedAt = storage.NormalizeTimestamp(s.UpdatedAt)
 	return s, nil
+}
+
+// DecodeStoredTrigger keeps schedule and bot-detail projections consistent.
+func DecodeStoredTrigger(raw, legacyJSON, status string) (ScheduleTrigger, string, *string) {
+	var stored storedTrigger
+	_ = json.Unmarshal([]byte(raw), &stored)
+	if legacyJSON != "" {
+		var legacy struct {
+			ActorID string  `json:"creator_actor_id"`
+			Reason  *string `json:"status_reason"`
+		}
+		if json.Unmarshal([]byte(legacyJSON), &legacy) == nil {
+			if stored.CreatedBy == "" {
+				stored.CreatedBy = legacy.ActorID
+			}
+			if stored.StatusReason == nil {
+				stored.StatusReason = legacy.Reason
+			}
+		}
+	}
+	if stored.CreatedBy == "" {
+		stored.CreatedBy = "unknown"
+	}
+	if status != StatusPaused {
+		stored.StatusReason = nil
+	} else if stored.StatusReason == nil || *stored.StatusReason == "" {
+		// Only explicit pauses existed before metadata was persisted.
+		reason := "manual"
+		stored.StatusReason = &reason
+	}
+	return stored.ScheduleTrigger, stored.CreatedBy, stored.StatusReason
 }
 
 func scanRun(row rowScanner) (ScheduleRun, error) {

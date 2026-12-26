@@ -18,15 +18,19 @@ import type { ConversationMessage } from '../../conversations/shared-types.js';
 import { useT } from '../../i18n/index.js';
 import { useImDirectoryVersion } from '../../conversations/im-directory.js';
 import {
-  readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
-  runCreateGroup, runDismissGroupHint, runLinkRemoteBot, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
-  type PairedDevice,
+  MEMBERS_FORBIDDEN, readDirectoryPeople, readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
+  runAddPerson, runCreateGroup, runDismissGroupHint, runLinkRemoteBot, runRemovePerson, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
+  type DirectoryPerson, type PairedDevice,
 } from '../../operations/groups.js';
 import type { RemoteBotSummary } from '@gian/shared';
+import { NewAssistantDialog } from '../../assistants/AssistantDialogs.js';
+import { putBot, refreshBots } from '../bots-store.js';
 import { ChannelBrowserDialog } from './ChannelBrowserDialog.js';
 import { imRequest } from '../../conversations/host-im-extras.js';
 import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, MentionPicker, type DeviceRow, type MemberRow } from './GroupControls.js';
 import { MembersPanel, type PanelMember } from '../../conversations/MembersPanel.js';
+import type { PanelCandidate } from '../../conversations/MemberPicker.js';
+import { useChannelSlack } from './channel-slack.js';
 import { exchangePause, hintMessageIds, memberBots, type MemberCandidate } from './group-model.js';
 import { useGroupHints } from './useGroupHints.js';
 
@@ -34,6 +38,8 @@ export interface GroupRuntime {
   store: ConversationStore;
   /** This Gian's bots. */
   bots: readonly BotView[];
+  /** Where a new bot can have its home. */
+  workspaces?: ReadonlyArray<{ id: string; name: string }>;
   openChannel(channelId: string): void;
 }
 
@@ -149,7 +155,7 @@ export function candidates(bots: readonly BotView[], remote: readonly RemoteBotS
   return result;
 }
 
-/** The member ID a candidate joins with (Company IM remote bots already carry memberId; legacy paired bots link first). */
+/** The member ID a candidate joins with (remote bots already carry memberId; legacy paired bots link first). */
 async function memberIdOf(candidate: MemberCandidate): Promise<string> {
   if (candidate.memberId) return candidate.memberId;
   if (!candidate.remote) throw new Error('Unknown bot');
@@ -158,12 +164,12 @@ async function memberIdOf(candidate: MemberCandidate): Promise<string> {
 }
 
 /**
- * Loads Company IM remote bots while `active`, coalescing directory-only WS
+ * Loads the remote bots while `active`, coalescing directory-only WS
  * invalidations without aborting an in-flight read and preserving last-good
  * results alongside an explicit error message on failure.
  */
-function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; error: string | null } {
-  const [remote, setRemote] = useState<readonly RemoteBotSummary[]>([]);
+function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; error: string | null; loading: boolean } {
+  const [remote, setRemote] = useState<readonly RemoteBotSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const directoryVersion = useImDirectoryVersion();
   const inFlightRef = useRef(false);
@@ -229,7 +235,21 @@ function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; 
     if (active) runFetch();
   }, [active, directoryVersion, runFetch]);
 
-  return { remote, error };
+  return { remote: remote ?? NO_REMOTE, error, loading: remote === null && error === null };
+}
+const NO_REMOTE: readonly RemoteBotSummary[] = [];
+
+/** The people of the Host's directory; null until it has answered, nobody when it can't. */
+function useDirectoryPeople(): readonly DirectoryPerson[] | null {
+  const [people, setPeople] = useState<readonly DirectoryPerson[] | null>(null);
+  const directoryVersion = useImDirectoryVersion();
+  useEffect(() => {
+    const controller = new AbortController();
+    void readDirectoryPeople(controller.signal).then(next => { if (!controller.signal.aborted) setPeople(next); },
+      () => { if (!controller.signal.aborted) setPeople(last => last ?? []); });
+    return () => controller.abort();
+  }, [directoryVersion]);
+  return people;
 }
 
 // ── Slots ──────────────────────────────────────────────────────────────────
@@ -319,13 +339,35 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const t = useT();
   const entry = useEntry(channelId);
   const members = useMembers(channelId);
-  const { remote, error: remoteError } = useRemoteBots(true);
+  const { remote, error: remoteError, loading } = useRemoteBots(true);
+  const people = useDirectoryPeople();
+  const slack = useChannelSlack(channelId);
   const [paired, setPaired] = useState<readonly PairedDevice[]>([]);
   const [visible, setVisible] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The Host refused a change here: only the channel's owner or an admin may. */
+  const [locked, setLocked] = useState(false);
+  const [newBot, setNewBot] = useState(false);
+  const [made, setMade] = useState<string | null>(null);
   const memberIds = useMemo(() => new Set(members.map(member => member.id)), [members]);
   const choices = useMemo(() => candidates(env.bots, remote, memberIds), [env.bots, remote, memberIds]);
+  // In a channel that is in Slack too, people join there: adding one here would
+  // change nothing for them. So nobody is offered while that isn't known either.
+  const takesPeople = slack === null;
+  const offered = useMemo<PanelCandidate[]>(() => {
+    const inside = new Set((entry?.members ?? []).map(member => member.id));
+    return [
+      ...choices.map((bot): PanelCandidate => ({
+        key: bot.key, name: bot.name, kind: 'bot', color: bot.color ?? null, look: bot.look ?? null, avatarUrl: bot.avatarUrl ?? null,
+        remote: bot.remote && { environmentName: bot.remote.environmentName, connected: bot.remote.connected },
+        slack: typeof slack === 'function' ? slack(bot) : null,
+      })),
+      ...(takesPeople ? people ?? [] : []).filter(person => !inside.has(person.id)).map((person): PanelCandidate => ({
+        key: person.id, name: person.name, kind: 'human', remote: person.environmentName ? { environmentName: person.environmentName, connected: true } : null,
+      })),
+    ];
+  }, [choices, entry, people, slack, takesPeople]);
   const memberRows = useMemo(() => {
     const remoteAvatars = new Map<string, string>();
     for (const bot of remote) {
@@ -341,6 +383,7 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   // Everyone in the conversation: you, the bots (with their looks) and people.
   const rows = useMemo<PanelMember[]>(() => {
     const bots = new Map(memberRows.map(row => [row.id, row]));
+    const known = new Set(takesPeople ? (people ?? []).map(person => person.id) : []);
     return (entry?.members ?? []).map(member => {
       const bot = member.kind === 'bot' ? bots.get(member.id) : undefined;
       return {
@@ -351,10 +394,11 @@ function MembershipSlot({ channelId }: { channelId: string }) {
         look: bot?.look ?? null,
         avatarUrl: bot?.avatarUrl ?? member.avatarUrl ?? null,
         remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
-        removable: member.kind === 'bot',
+        // Whoever can be added again.
+        removable: member.kind === 'bot' || known.has(member.id),
       };
     });
-  }, [entry, memberRows, t]);
+  }, [entry, memberRows, people, takesPeople, t]);
   const epoch = entry?.epoch ?? null;
   useEffect(() => {
     setError(null);
@@ -366,34 +410,63 @@ function MembershipSlot({ channelId }: { channelId: string }) {
       setVisible(new Map(read.filter((row): row is readonly [string, boolean] => row !== null)));
     }, () => setPaired([]));
   }, [channelId, epoch]);
-  const run = async (write: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try { await write(); } catch (err) { setError(message(err)); }
-    finally {
-      setBusy(false);
-      void env.store.loadDirectory().catch(() => null);
+  /** Null when it went well, else why not; a refusal goes for the whole channel. */
+  const attempt = async (write: () => Promise<unknown>): Promise<string | null> => {
+    try { await write(); return null; } catch (err) {
+      if (message(err) === MEMBERS_FORBIDDEN) setLocked(true);
+      return message(err);
     }
   };
+  /** The list is read again after every change, also after one that failed. */
+  const change = async <T,>(work: () => Promise<T>): Promise<T> => {
+    setBusy(true);
+    setError(null);
+    try { return await work(); }
+    finally {
+      await env.store.loadDirectory().catch(() => null);
+      setBusy(false);
+    }
+  };
+  const run = (write: () => Promise<unknown>) => change(async () => {
+    const why = await attempt(write);
+    if (why !== null && why !== MEMBERS_FORBIDDEN) setError(why);
+    return why === null;
+  });
+  const add = (keys: readonly string[]) => change(async () => {
+    const added: string[] = [];
+    const failed: Array<{ key: string; reason: string }> = [];
+    for (const key of keys) {
+      const bot = choices.find(item => item.key === key);
+      const why = await attempt(async () => (bot
+        ? runSetGroupMembership({ channelId, epoch: epoch!, botId: await memberIdOf(bot), action: 'add', clientKey: nextClientKey() })
+        : runAddPerson({ channelId, memberId: key })));
+      if (why === MEMBERS_FORBIDDEN) break;
+      if (why === null) added.push(key); else failed.push({ key, reason: why });
+    }
+    return { added, failed };
+  });
   const devices: DeviceRow[] = paired.map(device => ({ id: device.id, name: device.name, visible: visible.get(device.id) ?? null }));
   if (!entry || !epoch) return null;
   return (
-    <MembersPanel members={rows} busy={busy} error={error ?? remoteError} devices={devices}
-      candidates={choices.map(candidate => ({ key: candidate.key, name: candidate.name, color: candidate.color ?? null, look: candidate.look ?? null,
-        avatarUrl: candidate.avatarUrl ?? null, remote: candidate.remote ? { environmentName: candidate.remote.environmentName, connected: candidate.remote.connected } : null }))}
-      onAdd={key => {
-        const candidate = choices.find(item => item.key === key);
-        if (!candidate) return;
-        void run(async () => {
-          const botId = await memberIdOf(candidate);
-          await runSetGroupMembership({ channelId, epoch, botId, action: 'add', clientKey: nextClientKey() });
-        });
-      }}
-      onRemove={botId => { void run(() => runSetGroupMembership({ channelId, epoch, botId, action: 'remove', clientKey: nextClientKey() })); }}
-      onVisibility={(deviceId, next) => { void run(async () => {
-        const result = await runSetGroupVisibility({ channelId, epoch, deviceId, visible: next, clientKey: nextClientKey() });
-        setVisible(current => new Map(current).set(deviceId, result.visible));
-      }); }} />
+    <>
+      <MembersPanel members={rows} busy={busy} error={error} devices={devices} readOnlyNote={locked ? t('im.members.forbidden') : null}
+        adding={locked ? null : {
+          candidates: offered, add, made, newBot: () => setNewBot(true),
+          loading: loading || people === null || slack === undefined,
+          notes: [...(slack ? [t(slack === 'unreadable' ? 'im.members.slack.unreadable' : 'im.members.slack.people')] : []), ...(remoteError ? [t('im.members.elsewhereFailed')] : [])],
+        }}
+        {...(locked ? {} : { onRemove: (id: string) => run(() => (rows.find(row => row.id === id)?.kind === 'human'
+          ? runRemovePerson({ channelId, memberId: id })
+          : runSetGroupMembership({ channelId, epoch, botId: id, action: 'remove', clientKey: nextClientKey() }))) })}
+        onVisibility={(deviceId, next) => { void run(async () => {
+          const result = await runSetGroupVisibility({ channelId, epoch, deviceId, visible: next, clientKey: nextClientKey() });
+          setVisible(current => new Map(current).set(deviceId, result.visible));
+        }); }} />
+      {newBot && (
+        <NewAssistantDialog workspaces={env.workspaces ?? []} onClose={() => setNewBot(false)}
+          onCreated={bot => { putBot(bot); void refreshBots(); setMade(bot.id); }} />
+      )}
+    </>
   );
 }
 
@@ -521,9 +594,9 @@ export function GroupSlotsProvider({ runtime, probe = readGroupSettings, childre
   const openRef = useRef(runtime?.openChannel);
   openRef.current = runtime?.openChannel;
   const env = useMemo<GroupEnv | null>(() => (runtime && cap !== null ? {
-    store: runtime.store, bots: runtime.bots, openChannel: channelId => openRef.current?.(channelId),
+    store: runtime.store, bots: runtime.bots, ...(runtime.workspaces ? { workspaces: runtime.workspaces } : {}), openChannel: channelId => openRef.current?.(channelId),
     cap, hintVersion, bumpHints, loadHints, openCreateChannel,
-  } : null), [runtime?.store, runtime?.bots, cap, hintVersion, bumpHints, loadHints, openCreateChannel]);
+  } : null), [runtime?.store, runtime?.bots, runtime?.workspaces, cap, hintVersion, bumpHints, loadHints, openCreateChannel]);
   return (
     <Env.Provider value={env}>
       <GroupSlotsContext.Provider value={env ? SLOTS : INERT_GROUP_SLOTS}>

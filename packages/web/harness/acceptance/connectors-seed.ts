@@ -1,0 +1,53 @@
+/**
+ * The connectors of the harness page (`&automations=1`): a Host in memory with
+ * scripts that send events and MCP servers, one of each kind of health.
+ * `&connectors=none` has none, `=empty` one without an event, `=full` a bot and
+ * a minute that are nearly full. `window.connectorsHost` is there for scripts:
+ * its `event()` reaches the page over the socket, like a real one.
+ */
+import { ConnectorsHost, HOST_ANSWERS, iso } from '../../test/fixtures/connectors-host.js';
+
+const s = 1000;
+const min = 60 * s;
+
+export function seedConnectors(variant: string | null, tell: (frame: unknown) => void): ConnectorsHost {
+  const host = new ConnectorsHost();
+  host.dir = '/data/gian';
+  host.onChanged = botId => tell({ type: 'connectors:changed', bot_id: botId });
+  (window as unknown as { connectorsHost: ConnectorsHost }).connectorsHost = host;
+  if (variant === 'none') return host;
+  const build = { description: 'Tells when a build is done or fails', icon: 'pulse' };
+  if (variant === 'empty') {
+    host.bind('inbox', 'Build monitor', build);
+    return host;
+  }
+  const event = (ago: number, kind: string, result = 'ok', extra = {}) => ({ time: iso(ago), kind, result, ...extra });
+  host.bind('inbox', 'Build monitor', {
+    ...build, lastHeartbeatAt: iso(20 * s), lastEventAt: iso(20 * s), lastSeenAt: iso(20 * s),
+    recentEvents: [
+      event(20 * s, 'heartbeat'), event(2 * min, 'build.done'), event(6 * min, 'build.failed', 'refused', { reason: 'rate_limited', count: 3 }),
+      event(9 * min, 'build.failed'), event(24 * min, 'build.done', 'repeated', { count: 2 }), event(41 * min, 'build.done'),
+      event(66 * min, '', 'refused', { reason: 'bad_json', count: 1 }), event(3 * 60 * min, 'build.done', 'failed'), event(27 * 60 * min, 'build.done'),
+    ],
+  });
+  host.bind('review', 'Build monitor', { ...build, wake: false, lastEventAt: iso(2 * min), recentEvents: [event(2 * min, 'build.done', 'listed'), event(41 * min, 'build.done', 'listed')] });
+  host.bind('inbox', 'Backup script', { description: 'Says whether last night’s backup worked', icon: 'db' });
+  if (variant === 'full') {
+    host.eventsLastMinute.inbox = 12;
+    host.eventsLastMinute.review = 9;
+    for (let n = 1; n <= 6; n += 1) host.bind('inbox', `Sensor ${n}`, { icon: 'bell' });
+  }
+  host.servers = [
+    { id: 'notes', name: 'Notes search', description: 'Finds things in your notes', icon: 'list', transport: 'stdio', command: '/opt/tools/search-mcp', args: ['--folder', '/data/my notes'], env_keys: ['SEARCH_TOKEN', 'SEARCH_LANGUAGE'], enabled: true },
+    { id: 'tracker', name: 'Issue tracker', icon: 'wrench', transport: 'streamable-http', url: 'https://tracker.example.test/mcp', args: [], env_keys: [], enabled: true },
+    { id: 'calendar', name: 'Team calendar', description: 'Reads the calendar of the team', icon: 'globe', transport: 'streamable-http', url: 'https://calendar.example.test/mcp', args: [], env_keys: [], enabled: true },
+    { id: 'staging', name: 'Staging database', icon: 'db', transport: 'stdio', command: 'db-mcp', args: ['--readonly'], env_keys: [], enabled: false },
+  ];
+  const launch = { command: '/opt/tools/search-mcp', env: ['SEARCH_TOKEN'], env_missing: ['SEARCH_LANGUAGE'] };
+  host.checks = { notes: { ...HOST_ANSWERS.health_command, ...launch, duration_ms: 1 }, tracker: HOST_ANSWERS.health_http_refused! };
+  host.tests = {
+    notes: { ...HOST_ANSWERS.test_command, ...launch, duration_ms: 212, tools: [{ name: 'search_notes', description: 'Finds notes that contain some words' }, { name: 'read_note', description: 'Reads one note' }] },
+    tracker: { ...HOST_ANSWERS.test_http, ...HOST_ANSWERS.health_http_refused, ok: false, tools: [] },
+  };
+  return host;
+}

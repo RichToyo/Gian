@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,6 +28,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imwake"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
@@ -57,6 +59,8 @@ type m4m5Runtime struct {
 	IMV2Bridge  *imv2.PABridge
 	SlackBridge *slackbridge.Manager
 	imWakes     *imWakeTracker
+	imReplies   *imReplies
+	stopOnce    sync.Once
 
 	searchMu     sync.RWMutex
 	searchSvc    *search.Service
@@ -64,6 +68,7 @@ type m4m5Runtime struct {
 	bgWG         sync.WaitGroup
 	unsubPA      func()
 	unsubSched   func()
+	unsubConn    func()
 	unsubSessCr  func()
 	unsubSessUp  func()
 	unsubTurnFin func()
@@ -114,11 +119,17 @@ func newM4M5Runtime(
 	}
 	if sessMgr != nil {
 		sessMgr.SetInteractionRouter(&paInteractionRouterAdapter{pa: paEngine})
+		sessMgr.SetOnSessionRecovered(paEngine.AgentReady)
+		paEngine.SetOnUndelivered(func(pCtx context.Context, sessionID string) {
+			unread := true
+			_, _ = sessMgr.PatchSession(pCtx, sessionID, session.SessionPatch{Unread: &unread})
+		})
 		sessMgr.SetPANativeContextProvider(func(pCtx context.Context, sessionID, nativeID string) (session.PANativeContext, error) {
 			native, err := paEngine.NativeContext(pCtx, sessionID, nativeID)
 			return session.PANativeContext{Primer: native.Primer, MemoryHash: native.MemoryHash, MemoryChanged: native.MemoryChanged, FirstTurn: native.FirstTurn}, err
 		})
 		paEngine.SetRouteAdvisor(&sessionRouteAdvisor{sessMgr: sessMgr})
+		sessMgr.SetPATurnNoteProvider(paEngine.SetAsideNote)
 		sessMgr.SetPAOpenWorkItemsProvider(func(pCtx context.Context, botID string, origin any) ([]session.PAWorkItemSummary, error) {
 			jobs, jErr := paEngine.ListVisibleOpenJobs(pCtx, botID, origin)
 			if jErr != nil {
@@ -149,6 +160,14 @@ func newM4M5Runtime(
 	paEngine.SetMemoryReviewScheduler(&memoryReviewScheduler{schedules: schedEngine})
 	if _, rErr := paEngine.ReconcileDeletedBotOrphans(ctx, logger); rErr != nil && logger != nil {
 		logger.Warn("reconcile deleted bot orphans failed", "error", rErr)
+	}
+	// Before anything can start a Worker. The reports go out once everything is wired.
+	if found, rErr := paEngine.RecoverAfterStart(ctx); rErr != nil {
+		logger.Warn("recover worker assignments failed", "error", rErr)
+	} else if found != (pa.StartRecovery{}) {
+		logger.Info("recovered worker assignments", "interrupted", found.Interrupted, "reported", found.Reported,
+			"queued", found.Queued, "set_aside", found.SetAside, "closed_old", found.ClosedOld, "held_events", found.HeldEvents,
+			"expired_held_events", found.ExpiredHeld, "bots", found.AffectedBots)
 	}
 
 	sockPath := filepath.Join(cfg.DataDir, "run", "gian-tool-v1.sock")
@@ -229,6 +248,7 @@ func newM4M5Runtime(
 	}
 
 	wakeTracker := newIMWakeTracker()
+	wakeTracker.wakes = imwake.New(store)
 	imKeyPath := filepath.Join(cfg.DataDir, "im", "device-key.sealed")
 	keyStore := im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
 		Path:        imKeyPath,
@@ -264,6 +284,8 @@ func newM4M5Runtime(
 			WSHub:            v2WS,
 			Bus:              v2Bus,
 			WakeFunc:         wakeAdapter.WakeBot,
+			Wakes:            wakeTracker.wakes,
+			WakeMaxAge:       session.QueueAutoStartMaxAge,
 			OnExplicitPost: func(botID, convID, rootID string) {
 				wakeTracker.MarkExplicitPostedForRoot(botID, convID, rootID)
 			},
@@ -309,6 +331,11 @@ func newM4M5Runtime(
 	}
 	if sessMgr != nil {
 		sessMgr.SetPAOriginBinder(pa.BindReservedTurnOrigin)
+		paEngine.OnBotResumed(func(botID string) {
+			if bot, err := paEngine.GetBot(context.Background(), botID); err == nil && bot.SessionID != "" {
+				sessMgr.ResumeQueue(bot.SessionID)
+			}
+		})
 		sessMgr.SetOnTurnReserved(func(rCtx context.Context, sessionID, turnID, queueID, deliveryID string) {
 			orig, ok := wakeTracker.BindQueuedTurn(rCtx, store, queueID, deliveryID, turnID)
 			if !ok || orig == nil || strings.TrimSpace(queueID) == "" {
@@ -520,9 +547,12 @@ func newM4M5Runtime(
 			}
 		}()
 
-		// Forward schedule:changed events to WebSocket clients so Pause/Resume/Run/Archive converge immediately.
+		// Forward schedule:changed events to WebSocket clients so Pause/Resume/Run/Archive converge immediately,
+		// and connectors:changed, so an open connector shows an event as it arrives.
 		schedCh, unsubSched := evBus.Subscribe("schedule:changed", 64)
 		rt.unsubSched = unsubSched
+		connCh, unsubConn := evBus.Subscribe("connectors:changed", 64)
+		rt.unsubConn = unsubConn
 		rt.bgWG.Add(1)
 		go func() {
 			defer rt.bgWG.Done()
@@ -537,6 +567,16 @@ func newM4M5Runtime(
 					if wsHub != nil {
 						wsHub.Broadcast(ws.OutboundMessage{
 							Type:    "schedule:changed",
+							Payload: ev.Payload,
+						})
+					}
+				case ev, ok := <-connCh:
+					if !ok {
+						return
+					}
+					if wsHub != nil {
+						wsHub.Broadcast(ws.OutboundMessage{
+							Type:    "connectors:changed",
 							Payload: ev.Payload,
 						})
 					}
@@ -601,7 +641,10 @@ func newM4M5Runtime(
 		// refresh FTS5 search index for the completed turn, and broadcast pa:changed for bot DM sessions.
 		turnCh, unsubTurn := evBus.Subscribe("session:turn-finished", 64)
 		activity, unsubActivity := evBus.Subscribe("event", 256)
-		rt.unsubTurnFin = func() { unsubTurn(); unsubActivity() }
+		queueCh, unsubQueue := evBus.Subscribe("queue:updated", 64)
+		approvalCh, unsubApproval := evBus.Subscribe("approval:updated", 64)
+		proxyCh, unsubProxy := evBus.Subscribe("proxy:status", 64)
+		rt.unsubTurnFin = func() { unsubTurn(); unsubActivity(); unsubQueue(); unsubApproval(); unsubProxy() }
 		rt.bgWG.Add(1)
 		go func() {
 			defer rt.bgWG.Done()
@@ -620,6 +663,27 @@ func newM4M5Runtime(
 						wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
 					} else if imv2Rt != nil {
 						onIMV2Activity(bgCtx, store, imv2Rt, wakeTracker, ev.SessionID, turn, kind)
+					}
+				case ev, ok := <-queueCh:
+					if !ok {
+						return
+					}
+					_ = paEngine.SettleWorkerTurns(bgCtx, ev.SessionID, "") // a queued message was removed
+				case _, ok := <-approvalCh:
+					if !ok {
+						return
+					}
+					if sessMgr != nil {
+						sessMgr.CloseSettledRequests(bgCtx)
+					}
+					paEngine.CloseAnsweredRequests(bgCtx)
+				case ev, ok := <-proxyCh:
+					if !ok {
+						return
+					}
+					payload, _ := ev.Payload.(map[string]any)
+					if payload["status"] == "installed" {
+						paEngine.AgentReady(bgCtx, "")
 					}
 				case ev, ok := <-turnCh:
 					if !ok {
@@ -653,8 +717,6 @@ func newM4M5Runtime(
 							if b.SessionID == sessID {
 								if imSvc != nil {
 									completeIMWakeOnTurnFinished(bgCtx, store, paEngine, imSvc, rt.imWakes, b, turnID, turnStatus, errMsg, logger)
-								} else if imv2Rt != nil {
-									completeIMV2WakeOnTurnFinished(bgCtx, store, paEngine, imv2Rt, rt.imWakes, b, turnID, turnStatus, errMsg, logger)
 								}
 								chEv, _ := paEngine.HandleBotTurnFinished(bgCtx, b.ID, turnID)
 								if wsHub != nil {
@@ -684,31 +746,11 @@ func newM4M5Runtime(
 							}
 						}
 					}
-					assign, aErr := paEngine.GetAssignmentBySessionID(bgCtx, sessID)
-					if aErr != nil || assign.Status != "running" {
-						continue
+					if turnStatus == "completed" {
+						paEngine.AgentReady(bgCtx, sessID) // an assistant that works again gets what it missed
 					}
-					outcome := "completed"
-					switch turnStatus {
-					case "failed", "error":
-						outcome = "failed"
-					case "stopped":
-						outcome = "stopped"
-					case "cancelled":
-						outcome = "cancelled"
-					}
-					evidence := errMsg
-					if evidence == "" && outcome == "completed" {
-						evidence = paEngine.ExtractAssistantTurnReply(bgCtx, sessID, turnID)
-					}
-					if evidence == "" {
-						evidence = latestAssistantEvidence(bgCtx, store, sessID)
-					}
-					if evidence == "" {
-						evidence = fmt.Sprintf("worker turn %s", outcome)
-					}
-					if _, _, cErr := paEngine.CompleteAssignment(bgCtx, assign.ID, outcome, evidence); cErr != nil && logger != nil {
-						logger.Debug("pa worker auto-completion skipped", "assignment_id", assign.ID, "session_id", sessID, "error", cErr)
+					if sErr := paEngine.SettleWorkerTurns(bgCtx, sessID, turnID); sErr != nil && logger != nil {
+						logger.Warn("worker turn not settled", "session_id", sessID, "turn_id", turnID, "error", sErr)
 					}
 				}
 			}
@@ -771,6 +813,8 @@ func newM4M5Runtime(
 		v2Asks.start(bgCtx, &rt.bgWG)
 	}
 	if imv2Rt != nil {
+		rt.imReplies = newIMReplies(store, paEngine, imv2Rt, wakeTracker, wakeTracker.wakes, logger)
+		rt.imReplies.start(ctx, evBus)
 		imv2Rt.Start(bgCtx)
 	} else {
 		imSvc.Start(bgCtx)
@@ -778,10 +822,15 @@ func newM4M5Runtime(
 	if slackMgr != nil {
 		slackMgr.Start(bgCtx)
 	}
-	rt.bgWG.Add(1)
+	rt.bgWG.Add(2)
 	go func() {
 		defer rt.bgWG.Done()
 		_ = schedEngine.Run(bgCtx)
+	}()
+	go func() {
+		defer rt.bgWG.Done()
+		paEngine.CloseAnsweredRequests(bgCtx) // those that ended with the last run
+		paEngine.RunEventDelivery(bgCtx)
 	}()
 
 	return rt, nil
@@ -870,10 +919,29 @@ func (r *m4m5Runtime) RegisterIMRoutes(mux *http.ServeMux) {
 	r.IM.RegisterRoutesWithOptions(mux, opts)
 }
 
+// Close ends what Stop left: posting the answers, and the messenger they go to. The sessions
+// close before it, so that a turn that ends with them still has somebody who listens.
 func (r *m4m5Runtime) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	err := r.Stop(ctx)
+	if r.IMV2 != nil {
+		err = errors.Join(err, r.imReplies.close(ctx), r.IMV2.Close(ctx))
+	}
+	return err
+}
+
+// Stop ends everything that starts work.
+func (r *m4m5Runtime) Stop(ctx context.Context) (err error) {
+	if r != nil {
+		r.stopOnce.Do(func() { err = r.stop(ctx) })
+	}
+	return err
+}
+
+func (r *m4m5Runtime) stop(ctx context.Context) error {
+	r.imReplies.stopping()
 	if r.Dispatcher != nil {
 		r.Dispatcher.StopComputerUse()
 	}
@@ -882,6 +950,9 @@ func (r *m4m5Runtime) Close(ctx context.Context) error {
 	}
 	if r.unsubSched != nil {
 		r.unsubSched()
+	}
+	if r.unsubConn != nil {
+		r.unsubConn()
 	}
 	if r.unsubSessCr != nil {
 		r.unsubSessCr()
@@ -913,7 +984,7 @@ func (r *m4m5Runtime) Close(ctx context.Context) error {
 		}
 	}
 	if r.IMV2 != nil {
-		if err := r.IMV2.Close(ctx); err != nil && firstErr == nil {
+		if err := r.IMV2.StopEvents(ctx); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -946,37 +1017,23 @@ func (i *mcpHostServiceIssuer) Prepare(ctx context.Context, sessionID string, pr
 	if i == nil || i.creds == nil || i.endpoint == "" {
 		return nil, nil
 	}
-	_, _ = i.creds.RevokeSessionCredentials(ctx, sessionID)
-	opts := mcp.InternalCredentialOptions{
-		SessionID: sessionID,
-		Role:      mcp.RoleAdmin,
+	if i.db == nil {
+		return nil, errors.New("host service issuer requires session storage")
 	}
-	if i.db != nil && strings.TrimSpace(sessionID) != "" {
-		if sess, err := i.db.Sessions().Get(ctx, sessionID); err == nil {
-			actorID := ""
-			if sess.CreatedByActorID != nil {
-				actorID = strings.TrimSpace(*sess.CreatedByActorID)
-			}
-			if (sess.SessionType == "manager" || sess.SessionType == "pa_bot") && strings.HasPrefix(actorID, "bot:") {
-				botID := strings.TrimSpace(strings.TrimPrefix(actorID, "bot:"))
-				if botID != "" {
-					opts.Role = mcp.RolePABot
-					opts.BotID = botID
-					opts.ChannelEpochReady = i.channelReady
-				}
-			} else if sess.SessionType == "subtask" && actorID != "" {
-				var parentBotID string
-				if i.db.Reader().QueryRowContext(ctx,
-					`SELECT id FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL LIMIT 1`,
-					actorID,
-				).Scan(&parentBotID) == nil && parentBotID != "" {
-					opts.Role = mcp.RolePAWorker
-				}
-			}
-		}
+	if _, err := i.creds.RevokeSessionCredentials(ctx, sessionID); err != nil {
+		return nil, err
 	}
+	opts, err := i.creds.HostSessionOptions(ctx, sessionID)
+	if provisional && errors.Is(err, storage.ErrNotFound) {
+		// Fork prepares host services before inserting the child session.
+		// Decline the lease without preventing the fork itself.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	opts.ChannelEpochReady = opts.Role == mcp.RolePABot && i.channelReady
 	var issued mcp.IssuedCredential
-	var err error
 	if provisional {
 		issued, err = i.creds.IssueProvisionalInternalCredential(opts)
 	} else {
@@ -1026,8 +1083,11 @@ func (i *mcpHostServiceIssuer) Prepare(ctx context.Context, sessionID string, pr
 			if state == "revoked" {
 				return nil
 			}
+			if err := i.creds.RevokeCredential(revCtx, credID); err != nil {
+				return err
+			}
 			state = "revoked"
-			return i.creds.RevokeCredential(revCtx, credID)
+			return nil
 		},
 	}, nil
 }
@@ -1301,7 +1361,7 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 			}
 		}
 	}
-	deliveryID := uuid.NewString()
+	deliveryID := cmp.Or(req.DeliveryID, uuid.NewString())
 	ownerSender := isSelfMemberID(req.Message.SenderMemberID, req.SelfMemberID)
 	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerSender)
 
@@ -1323,6 +1383,9 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		DeliveryID:       deliveryID,
 		OwnerIM:          ownerSender,
 		TriggerMsgID:     triggerMsgID,
+		MaySteer: func(ctx context.Context, turnID string) bool {
+			return a.tracker.inThread(ctx, a.store, botID, turnID, imWritebackTarget{convID: req.Conversation.ID, rootID: rootID})
+		},
 	}
 	if req.Conversation.Kind == im.ConversationKindDM {
 		msgReq.TurnSource = "dm"
@@ -1394,7 +1457,11 @@ func (d *imPAChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadR
 			}, nil
 		}
 	}
-	return d.imSvc.ReadChannelHistoryForBot(ctx, req.BotID, channelID, req.RootID, req.Cursor, req.Limit)
+	if strings.TrimSpace(req.Around) != "" {
+		return nil, fmt.Errorf("%w: around is not available with this IM runtime; use cursor", pa.ErrInvalidArgument)
+	}
+	out, err := d.imSvc.ReadChannelHistoryForBot(ctx, req.BotID, channelID, req.RootID, req.Cursor, req.Limit)
+	return out, mapIMErrorToPA(err)
 }
 
 func (d *imPAChannelDriver) ReactEntry(ctx context.Context, req pa.ChannelReactRequest) (any, error) {
@@ -1639,30 +1706,6 @@ func (a *sessionInteractionRuntimeAdapter) RespondInteraction(ctx context.Contex
 		return &mcp.PreDispatchError{Err: err}
 	}
 	return err
-}
-
-func latestAssistantEvidence(ctx context.Context, store *sqlite.DB, sessionID string) string {
-	if store == nil || sessionID == "" {
-		return ""
-	}
-	var payload string
-	err := store.Reader().QueryRowContext(ctx, `
-		SELECT data FROM events
-		WHERE session_id = ? AND type IN ('message', 'content', 'text', 'assistant')
-		ORDER BY id DESC LIMIT 1
-	`, sessionID).Scan(&payload)
-	if err != nil || strings.TrimSpace(payload) == "" {
-		return ""
-	}
-	var obj map[string]any
-	if json.Unmarshal([]byte(payload), &obj) == nil {
-		for _, k := range []string{"text", "content", "delta"} {
-			if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
-	}
-	return ""
 }
 
 // --- IM V2 Ask Bridge & Wake Receipt Finalization Helpers ---
@@ -1946,7 +1989,7 @@ func onIMV2Activity(ctx context.Context, db *sqlite.DB, rt *imv2.Runtime, tracke
 	tracker.mu.Unlock()
 	for _, o := range origins {
 		for _, mid := range o.MessageIDs {
-			rt.UpdateReceipt(o.ConversationID, im.Receipt{
+			rt.UpdateReceiptUnlessFinal(o.ConversationID, im.Receipt{
 				MessageID:   mid,
 				BotMemberID: o.BotMemberID,
 				Phase:       &phase,
@@ -1961,15 +2004,14 @@ func completeIMV2WakeOnTurnFinished(
 	paEngine *pa.Engine,
 	imv2Rt *imv2.Runtime,
 	tracker *imWakeTracker,
-	bot pa.Bot,
-	turnID string,
-	turnStatus string,
-	errMsg string,
+	wakes *imwake.Store,
+	turn finishedTurn,
 	logger *slog.Logger,
 ) {
-	if imv2Rt == nil || tracker == nil {
+	if imv2Rt == nil || tracker == nil || ctx.Err() != nil {
 		return
 	}
+	bot, turnID, turnStatus, errMsg := turn.bot, turn.id, turn.status, turn.err
 	origins := tracker.ConsumeAllForTurn(ctx, store, bot.ID, turnID)
 	if len(origins) == 0 {
 		return
@@ -1980,17 +2022,27 @@ func completeIMV2WakeOnTurnFinished(
 	for _, orig := range origins {
 		if orig != nil && orig.ConversationID != "" {
 			targets[imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}] = true
-			hasPrimary = hasPrimary || orig.Primary
+			hasPrimary = hasPrimary || orig.Primary || startedTurn(ctx, wakes, orig, turnID)
+			orig.ExplicitPosted = orig.ExplicitPosted || answeredItself(ctx, imv2Rt, turn, orig)
 			needReplyText = needReplyText || !orig.ExplicitPosted
 		}
 	}
 	var replyText string
-	if len(targets) == 1 && hasPrimary && needReplyText && paEngine != nil && bot.SessionID != "" {
+	if turn.late && turnStatus != "completed" {
+		needReplyText = false // what there is of it isn't an answer
+	}
+	if needReplyText && paEngine != nil && bot.SessionID != "" {
 		replyText = strings.TrimSpace(paEngine.ExtractAssistantTurnReply(ctx, bot.SessionID, turnID))
+	}
+	// A text that may be about something else isn't posted. Without any text there was nothing to say.
+	unanswered := replyText != "" && (len(targets) != 1 || !hasPrimary)
+	if unanswered {
+		replyText = ""
 	}
 
 	sentTargets := map[imWritebackTarget]bool{}
 	failedTargets := map[imWritebackTarget]string{}
+	unsettled := map[imWritebackTarget]bool{}
 	finalizedReceipts := map[imReceiptKey]bool{}
 
 	for _, orig := range origins {
@@ -2014,13 +2066,18 @@ func completeIMV2WakeOnTurnFinished(
 				ID:     botMemberID,
 				HostID: imv2Rt.LocalHostID(),
 			}
-			if sentMsg, sendErr := imv2Rt.Client().SendMessage(ctx, contract.SendMessageCmd{
-				ClientMsgID:    uuid.NewString(),
+			sentMsg, settled, sendErr := postIMReply(ctx, imv2Rt, contract.SendMessageCmd{
+				ClientMsgID:    imReplyID(turnID, orig.RootID),
 				Actor:          actor,
 				ConversationID: orig.ConversationID,
 				Body:           replyText,
 				RootID:         orig.RootID,
-			}); sendErr != nil {
+			})
+			if ctx.Err() != nil && !settled {
+				return // Gian is closing; the next start posts it
+			}
+			unsettled[target] = !settled
+			if sendErr != nil {
 				failedTargets[target] = sendErr.Error()
 				if logger != nil {
 					logger.Warn("imv2 bot reply writeback failed",
@@ -2050,6 +2107,15 @@ func completeIMV2WakeOnTurnFinished(
 			if detail == "" {
 				detail = turnStatus
 			}
+		} else if unanswered && !orig.ExplicitPosted && !reacted(ctx, imv2Rt, orig, botMemberID) {
+			finalPhase, detail = im.PhaseFailed, errUnanswered
+		}
+		if !unsettled[target] {
+			state := imwake.Done
+			if finalPhase == im.PhaseFailed {
+				state = imwake.Failed
+			}
+			_ = wakes.Finish(ctx, orig.DeliveryID, state)
 		}
 		for _, mid := range orig.MessageIDs {
 			rk := imReceiptKey{convID: orig.ConversationID, messageID: mid, botMemberID: botMemberID}

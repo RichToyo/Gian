@@ -1,0 +1,195 @@
+/* ============================================================
+   The Slack themes (v0.8.5). Loaded after the other skin colours.
+
+   theme.ts sets every colour on body inline (theme-engine/slack-themes.ts):
+   the shared skin tokens, the window gradient (--wg-*) and the Slack-only
+   values (--slk-*). This file adds what the 12 plain skins do not have:
+   - the sidebar has a surface with the gradient on and off;
+   - the top bar has its own scope (a few themes invert only the top bar);
+   - element colours as measured in Slack.
+   Sizes are the same in every skin (styles/sizes.css). The few that are still
+   here belong to sidebar rows, window tabs and composers, and go with them.
+
+   Every rule needs a body whose data-skin starts with `slack-`, so no other
+   skin can match it.
+   ============================================================ */
+
+/* ---------- The sidebar's surface ---------- */
+/* Over the gradient it is the custom theme's frost (backdrop.css; --wg-side is
+   its fill, slack-themes.ts slackRail). Without the gradient it is Slack's
+   measured surface over the solid window. */
+body[data-skin^="slack-"][data-window-gradient="off"] .ide-sidebar { --side-fill: var(--wg-side); }
+
+/* ---------- The top bar ---------- */
+body[data-skin^="slack-"][data-window-gradient] .ide-topbar {
+  --text: var(--wg-top-fg);
+  --text-2: var(--wg-top-fg);
+  --text-3: var(--wg-top-fg);
+  --row-hover: var(--slk-top-hover);
+  --row-active: var(--slk-top-field);
+  --focus-ring: var(--slk-top-focus);
+  --badge-bg: var(--slk-top-badge);
+  --badge-fg: var(--slk-top-badge-text);
+  --surface-2: var(--slk-top-hover);
+  --surface-3: var(--slk-top-field);
+  --surface-inset: var(--slk-top-hover);
+  color: var(--text);
+}
+/* Slack's search field: one layer blended over a tint. */
+body[data-skin^="slack-"] .ide-topbar .cmdc {
+  background-color: var(--slk-top-field);
+  background-image: linear-gradient(var(--slk-top-field-layer), var(--slk-top-field-layer));
+  background-blend-mode: multiply;
+  color: var(--wg-top-fg);
+}
+body[data-skin^="slack-"][data-theme="dark"] .ide-topbar .cmdc { background-blend-mode: lighten; }
+body[data-skin^="slack-"] .ide-topbar .cmdc kbd { color: inherit; }
+/* The rail's quiet items lie on the gradient itself, whose colour differs from
+   corner to corner. Halfway to the full text they read on more of it. */
+body[data-skin^="slack-"][data-window-gradient="on"] .rail-go:not(.on, :hover) { color: color-mix(in srgb, var(--text-2), var(--text)); }
+/* The panel buttons (the rail's items: side-rail.css). */
+body[data-skin^="slack-"] .ide-topbar .tb-icon:hover:not(:disabled) { background: var(--slk-top-hover); color: var(--wg-top-fg); }
+body[data-skin^="slack-"] .ide-topbar :is(.tb-mode.on, .tb-mode.on:hover) {
+  background: var(--slk-top-field);
+  color: var(--wg-top-fg);
+}
+body[data-skin^="slack-"] .ide-topbar :is(.tb-icon, .cmdc):focus-visible { outline-color: var(--slk-top-focus); }
+
+/* ---------- The sidebar ---------- */
+body[data-skin^="slack-"] .ide-sidebar {
+  --sb-bg-solid: var(--slk-side-solid);
+  --surface-2: var(--sb-hover);
+  --surface-3: var(--slk-side-field);
+  --surface-inset: var(--sb-hover);
+  --hairline: var(--slk-side-line);
+  --hairline-2: var(--slk-side-line);
+}
+body[data-skin^="slack-"] .ide-sidebar :is(.ib, .side-back):hover { background: var(--sb-hover); color: var(--sb-fg); }
+body[data-skin^="slack-"] .ide-sidebar :is(.ims-row, .b8-row) { border-radius: 6px; }
+body[data-skin^="slack-"] .ide-sidebar .ims-row[aria-current="page"] {
+  background: var(--sb-active);
+  box-shadow: none;
+  color: var(--sb-active-fg);
+}
+body[data-skin^="slack-"] .ide-sidebar .ims-row[aria-current="page"]:not([data-unread="true"]) { font-weight: 400; }
+body[data-skin^="slack-"] .ide-sidebar .b8-row[aria-current="page"] { box-shadow: none; }
+/* A row's icon has the row's own colour. */
+body[data-skin^="slack-"] .ide-sidebar .ims-row .ims-ic { color: inherit; }
+body[data-skin^="slack-"] .ide-sidebar .ims-host { color: var(--slk-side-muted); }
+body[data-skin^="slack-"] .ide-sidebar .ims-row[aria-current="page"] .ims-host { color: inherit; }
+body[data-skin^="slack-"] .ide-sidebar .ims-count { color: var(--sb-fg); }
+body[data-skin^="slack-"] .ide-sidebar .ims-count[data-tone="quiet"] { color: inherit; }
+body[data-skin^="slack-"] .ide-sidebar .ims-count[data-tone="mention"] { background: var(--sb-badge-bg); color: var(--sb-badge-fg); font-weight: 700; }
+body[data-skin^="slack-"] .ide-sidebar .ui-dot.ui-tone-accent { background: var(--sb-badge-bg); }
+body[data-skin^="slack-"] .ide-sidebar :is(.ims-presence[data-presence="working"], .ims-presence[data-presence="idle"]) { background: var(--slk-presence); }
+body[data-skin^="slack-"] .ide-sidebar .ims-row[aria-current="page"] .ims-presence { box-shadow: 0 0 0 2px var(--sb-active); }
+/* Bots & Sessions: a session row is a row like any other, the tiles and the
+   status chips have the field's tint, and a dot carries the status colour. */
+body[data-skin^="slack-"] .ide-sidebar .rail-item.session-row { border-radius: 6px; }
+body[data-skin^="slack-"] .ide-sidebar :is(.rail-item.session-row.active, .rail-item.session-row.active:hover) {
+  --text: var(--sb-active-fg);
+  --text-2: var(--sb-active-fg);
+  --text-3: var(--sb-active-fg);
+  background: var(--sb-active);
+  box-shadow: none;
+  color: var(--sb-active-fg);
+}
+body[data-skin^="slack-"] .ide-sidebar .b8-row[aria-current="page"] {
+  --text-2: var(--sb-active-fg);
+  --text-3: var(--sb-active-fg);
+}
+body[data-skin^="slack-"] .ide-sidebar .session-row.unread .ri-title::after,
+body[data-skin^="slack-"] .ide-sidebar .b8-unread { background: var(--sb-badge-bg); }
+body[data-skin^="slack-"] .ide-sidebar .b8-folder { background: var(--slk-side-field); box-shadow: none; }
+body[data-skin^="slack-"] .ide-sidebar .b8-folder svg { color: var(--sb-fg); }
+body[data-skin^="slack-"] .ide-sidebar .ui-chip { background: var(--slk-side-field); color: var(--text); }
+body[data-skin^="slack-"] .ide-sidebar .ui-chip-dot { background: var(--ui-tone-fg); }
+body[data-skin^="slack-"] .ide-sidebar .ui-tone-warning { --ui-tone-fg: var(--warn); }
+body[data-skin^="slack-"] .ide-sidebar .ui-tone-success { --ui-tone-fg: var(--slk-presence); }
+body[data-skin^="slack-"] .ide-sidebar .b8-av-dot { border-color: var(--slk-side-solid); }
+body[data-skin^="slack-"] .ide-sidebar .b8-av-dot[data-tone="running"] { background: var(--slk-presence); }
+body[data-skin^="slack-"] .ide-sidebar .b8-av-dot:is([data-tone="idle"], [data-tone="paused"]) { background: var(--slk-side-solid); }
+body[data-skin^="slack-"] .ide-sidebar .b8-row[aria-current="page"] .b8-av-dot { border-color: var(--sb-active); }
+/* Settings: the navigation reads as sidebar rows. */
+body[data-skin^="slack-"] .ide-sidebar :is(.set-nav-item, .set-nav-profile) { border-radius: 6px; box-shadow: none; }
+body[data-skin^="slack-"] .ide-sidebar .set-nav-item svg { color: inherit; }
+
+/* Menus and dialogs opened from the frame are content again. */
+body[data-skin^="slack-"] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], .popover, .session-hover-card, .avatar-pop) {
+  --text: var(--content-text);
+  --text-2: var(--content-text-2);
+  --text-3: var(--content-text-3);
+  --row-hover: var(--content-row-hover);
+  --row-active: var(--content-row-active);
+  --focus-ring: var(--content-focus-ring);
+  --badge-bg: var(--content-badge-bg);
+  --badge-fg: var(--content-badge-fg);
+  --surface-2: var(--content-surface-2);
+  --surface-3: var(--content-surface-3);
+  --surface-inset: var(--content-surface-inset);
+  --hairline: var(--content-hairline);
+  --hairline-2: var(--content-hairline-2);
+  color: var(--text);
+}
+
+/* ---------- The content ---------- */
+/* A theme card is Slack's: a quieter line until it is the one in use, then a
+   grey line inside the ring, and the raised surface in dark mode. */
+body[data-skin^="slack-"] .thm-card { border-color: var(--border); }
+body[data-skin^="slack-"] .thm-card[aria-checked="true"] { border-color: var(--line-control); }
+body[data-skin^="slack-"][data-theme="dark"] .thm-card:is(:hover, .ctx-on, [aria-checked="true"]) { background: var(--surface-raised); }
+/* The open tab has Slack's underline in the theme's colour. */
+body[data-skin^="slack-"] .strip .tab.on {
+  border-radius: 0;
+  background: none;
+  box-shadow: inset 0 -2px 0 var(--slk-underline);
+}
+body[data-skin^="slack-"] .wtab .tab-badge { background: var(--slk-badge); color: var(--slk-badge-text); }
+/* A person's own bubble has the text of every other message. */
+body[data-skin^="slack-"] .msg.user .msg-text.user-text { color: var(--msg-text, var(--text)); }
+/* A status word on its own tint: Slack's green on its green has 4.2:1, so the
+   word goes a step towards the text colour (slack-themes.ts). The chips do it
+   in ui.css; here is every other place (test/slack-status-words.test.ts). */
+body[data-skin^="slack-"] :is(
+  .ref-pop-remove:hover, .cv-panel-error, .cv-mp-act[data-tone="remove"]:hover, .agl-arg.is-bad, .agp-notice.tone-danger, .a8-error, .bc-chip.fail,
+  .pill8[data-tone="failed"], .pill.err, .btn.danger, .pill8.c8-health[data-health="unreachable"], .context-agent-status--error,
+  .file-editor .file-banner.danger, .evt-status.error, .approval.high .approval-ico, .approval.high .approval-risk, .schedule-form-error,
+  .slb-checks li.slb-check-bad, .imc-out-fail .imc-out-label
+):not(.ide-sidebar *) { color: var(--danger-word); }
+body[data-skin^="slack-"] :is(
+  .bc-chip.done, .pill.done, .pill8.c8-health[data-health="alive"], .context-agent-status--done, .gs-step.done .gs-step-mark, .evt-status.success,
+  .slb-stepper li.done b
+):not(.ide-sidebar *) { color: var(--ok-word); }
+body[data-skin^="slack-"] :is(.pill8[data-tone="done"]):not(.ide-sidebar *) { color: var(--info-word); }
+body[data-skin^="slack-"] .cv-threadlink:hover b { color: var(--accent-word); }
+/* In the sidebar a dot keeps Slack's colour (sidebar-ink.css). */
+body[data-skin^="slack-"] .ide-sidebar { --danger-word: var(--danger); --info-word: var(--info); --accent-word: var(--accent-text); }
+/* Primary buttons and Send are green in every Slack theme. */
+body[data-skin^="slack-"] :is(.ui-btn-primary:not(:disabled), .cv-send:not(:disabled), .cv-composer.imc-v2 .cv-send[data-ready]:not(:disabled), .btn.primary, .btn8.primary8, .composer-act.primary):not(.danger) {
+  border-color: transparent;
+  background: var(--slk-button);
+  color: var(--slk-button-text);
+}
+body[data-skin^="slack-"] :is(.ui-btn-primary, .cv-send, .cv-composer.imc-v2 .cv-send[data-ready], .btn.primary, .btn8.primary8, .composer-act.primary):not(.danger):hover:not(:disabled) {
+  background: var(--slk-button-hover);
+  color: var(--slk-button-text);
+  filter: none;
+}
+body[data-skin^="slack-"] :is(.cv-composer, .cv-thread-drawer .cv-thread-dock .cv-composer, .composer) {
+  border-radius: 8px;
+  background: var(--composer);
+  box-shadow: var(--composer-edge, inset 0 0 0 1px var(--composer-line));
+}
+/* The file editor has one warm theme for every light skin (editor/monaco.ts);
+   here it takes the content surface. Syntax colours stay Gian's. */
+body[data-skin^="slack-"] .monaco-editor {
+  --vscode-editor-background: var(--surface);
+  --vscode-editorGutter-background: var(--surface);
+  --vscode-editor-foreground: var(--code-fg);
+  --vscode-editor-lineHighlightBackground: var(--surface-2);
+  --vscode-editorWidget-background: var(--surface-raised);
+  --vscode-editorSuggestWidget-background: var(--surface-raised);
+  --vscode-editorHoverWidget-background: var(--surface-raised);
+}
+body[data-skin^="slack-"] .monaco-editor .mtk1 { color: var(--code-fg); }
+body[data-skin^="slack-"] .monaco-editor :is(.view-overlays, .margin-view-overlays) :is(.current-line, .current-line-margin) { background-color: var(--surface-2); }

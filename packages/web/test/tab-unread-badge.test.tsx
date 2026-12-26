@@ -1,8 +1,11 @@
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { TabItem } from '../src/components/shell/TabStrip.js';
+import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { Workbench } from '../src/components/shell/Workbench.js';
 import { describeHostTab, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
 import { LocaleProvider } from '../src/i18n/index.js';
+import type { TabFace } from '../src/components/shell/TabStrip.js';
+import { initialWorkbench, openTab } from '../src/workbench/model.js';
 
 function fakeRuntime(entries: Record<string, { title: string; kind: 'dm' | 'group'; unread: number }>, unreadThreadCount: number): HostConversationsRuntime {
   return {
@@ -30,29 +33,31 @@ const t = (key: string) => {
 
 describe('tab bar unread badges', () => {
   it('hides badge when unread is 0 or omitted, shows count when > 0, and caps at 99+', () => {
+    const faces: Record<string, Partial<TabFace>> = { plain: {}, zero: { badge: 0 }, five: { badge: 5, badgeLabel: '5 unread' }, many: { badge: 142, badgeLabel: '142 unread' } };
     render(
       <LocaleProvider locale="en">
-        <div role="tablist">
-          <TabItem id="plain" face={{ title: 'Plain', icon: null }} on={false} onActivate={vi.fn()} onClose={vi.fn()} testId="t-plain" />
-          <TabItem id="zero" face={{ title: 'Zero', icon: null, badge: 0 }} on={false} onActivate={vi.fn()} onClose={vi.fn()} testId="t-zero" />
-          <TabItem id="five" face={{ title: 'Five', icon: null, badge: 5, badgeLabel: '5 unread' }} on={false} onActivate={vi.fn()} onClose={vi.fn()} testId="t-five" />
-          <TabItem id="many" face={{ title: 'Many', icon: null, badge: 142, badgeLabel: '142 unread' }} on={true} onActivate={vi.fn()} onClose={vi.fn()} testId="t-many" />
-        </div>
+        <ContextMenuProvider>
+          <Workbench
+            state={Object.keys(faces).reduce((state, sessionId) => openTab(state, { kind: 'chat', sessionId }), initialWorkbench())}
+            describe={({ ref }) => ({ title: 'Tab', icon: null, ...(ref.kind === 'chat' ? faces[ref.sessionId] : {}) })}
+            {...{ update: vi.fn(), renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn(), onNewTab: vi.fn() }}
+          />
+        </ContextMenuProvider>
       </LocaleProvider>,
     );
 
-    expect(screen.queryByTestId('tab-badge-plain')).toBeNull();
-    expect(screen.queryByTestId('tab-badge-zero')).toBeNull();
+    expect(screen.queryByTestId('tab-badge-chat:plain')).toBeNull();
+    expect(screen.queryByTestId('tab-badge-chat:zero')).toBeNull();
 
-    const fiveBadge = screen.getByTestId('tab-badge-five');
+    const fiveBadge = screen.getByTestId('tab-badge-chat:five');
     expect(fiveBadge).toHaveTextContent('5');
     expect(fiveBadge).toHaveAttribute('aria-label', '5 unread');
-    expect(within(screen.getByTestId('t-five')).getByRole('button')).toBeInTheDocument();
+    expect(within(screen.getByTestId('tab-chat:five')).getByRole('button')).toBeInTheDocument();
 
-    const manyBadge = screen.getByTestId('tab-badge-many');
+    const manyBadge = screen.getByTestId('tab-badge-chat:many');
     expect(manyBadge).toHaveTextContent('99+');
     expect(manyBadge).toHaveAttribute('aria-label', '142 unread');
-    expect(within(screen.getByTestId('t-many')).getByRole('button')).toBeInTheDocument();
+    expect(within(screen.getByTestId('tab-chat:many')).getByRole('button')).toBeInTheDocument();
   });
 
   it('populates badges from host runtime for IM channels, DMs, and Threads only', () => {

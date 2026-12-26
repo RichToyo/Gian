@@ -444,6 +444,9 @@ func TestWSF3_DirectScheduleCreateValidationAuditAndLegacyConfirmations(t *testi
 	}, "idem-sc-bot-1")
 	botData := requireExpansionOK(t, botRes)
 	botSched := botData["schedule"].(map[string]any)
+	if botSched["created_by"] != bot.ID || botSched["status_reason"] != nil {
+		t.Fatalf("unexpected bot creator or reason: %v, %v", botSched["created_by"], botSched["status_reason"])
+	}
 	if botSched["status"] != schedule.StatusActive || botSched["control_session_id"] != bot.SessionID ||
 		botSched["target_kind"] != "bot" || botSched["target_id"] != bot.ID {
 		t.Fatalf("unexpected bot schedule ownership/status: %+v", botSched)
@@ -458,6 +461,14 @@ func TestWSF3_DirectScheduleCreateValidationAuditAndLegacyConfirmations(t *testi
 	}, "idem-sc-norm-1")
 	normData := requireExpansionOK(t, normRes)
 	normSched := normData["schedule"].(map[string]any)
+	if normSched["created_by"] != normalSess.ID {
+		t.Fatalf("unexpected session creator: %v", normSched["created_by"])
+	}
+	list := requireExpansionOK(t, disp.Dispatch(ctx, normActor, "sc-list", "schedule.list", map[string]any{}, ""))
+	items := list["schedules"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["created_by"] != normalSess.ID {
+		t.Fatal("schedule.list lost session attribution")
+	}
 	if normSched["status"] != schedule.StatusActive || normSched["control_session_id"] != normalSess.ID ||
 		normSched["target_kind"] != "session" || normSched["target_id"] != normalSess.ID {
 		t.Fatalf("unexpected normal session schedule ownership/status: %+v", normSched)

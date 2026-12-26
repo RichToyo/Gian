@@ -32,6 +32,7 @@ func (r *AgentRepo) Create(ctx context.Context, agent storage.Agent) (storage.Ag
 		agent.HomeMode = "managed"
 	}
 
+	var created storage.Agent
 	err := r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
 		enabled := 0
 		if agent.Enabled {
@@ -42,19 +43,27 @@ func (r *AgentRepo) Create(ctx context.Context, agent storage.Agent) (storage.Ag
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, agent.ID, agent.Name, agent.PluginID, agent.Executor, enabled, agent.HomeMode,
 			nullIfEmpty(agent.HomePath), nullIfEmpty(agent.RuntimeJSON), nullIfEmpty(agent.ConfigJSON), nullIfEmpty(agent.LaunchJSON), agent.SortOrder)
-		return mapSQLiteErr(err)
+		if err != nil {
+			return mapSQLiteErr(err)
+		}
+		created, err = getAgentRow(ctx, tx, agent.ID)
+		return err
 	})
 	if err != nil {
 		return storage.Agent{}, err
 	}
-	return r.Get(ctx, agent.ID)
+	return created, nil
 }
 
 func (r *AgentRepo) Get(ctx context.Context, id string) (storage.Agent, error) {
+	return getAgentRow(ctx, r.db.reader, id)
+}
+
+func getAgentRow(ctx context.Context, q queryRowContext, id string) (storage.Agent, error) {
 	var a storage.Agent
 	var enabled int
 	var homePath, runtimeJSON, configJSON, launchJSON sql.NullString
-	err := r.db.reader.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, launch_json, sort_order, created_at, updated_at
 		FROM agents WHERE id = ?
 	`, id).Scan(&a.ID, &a.Name, &a.PluginID, &a.Executor, &enabled, &a.HomeMode, &homePath, &runtimeJSON, &configJSON, &launchJSON, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt)
@@ -104,6 +113,7 @@ func (r *AgentRepo) Update(ctx context.Context, agent storage.Agent) (storage.Ag
 	if strings.TrimSpace(agent.ID) == "" || strings.TrimSpace(agent.Name) == "" {
 		return storage.Agent{}, fmt.Errorf("%w: agent id and name are required", storage.ErrInvalid)
 	}
+	var updated storage.Agent
 	err := r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
 		enabled := 0
 		if agent.Enabled {
@@ -123,12 +133,13 @@ func (r *AgentRepo) Update(ctx context.Context, agent storage.Agent) (storage.Ag
 		if n == 0 {
 			return storage.ErrNotFound
 		}
-		return nil
+		updated, err = getAgentRow(ctx, tx, agent.ID)
+		return err
 	})
 	if err != nil {
 		return storage.Agent{}, err
 	}
-	return r.Get(ctx, agent.ID)
+	return updated, nil
 }
 
 func (r *AgentRepo) Delete(ctx context.Context, id string) error {

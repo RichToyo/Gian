@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -41,6 +43,20 @@ type PostMessageRequest struct {
 	IconURL        string
 	IconEmoji      string
 	UseUserToken   bool
+	// Key marks a bot's message as message metadata, so that an attempt with an
+	// unknown result can be recognized in the channel later.
+	Key string
+}
+
+// outboundMetadataType is the event type of that metadata.
+const outboundMetadataType = "gian_message"
+
+// SlackMessageMetadata is the metadata of a Slack message.
+type SlackMessageMetadata struct {
+	EventType    string `json:"event_type"`
+	EventPayload struct {
+		Key string `json:"key"`
+	} `json:"event_payload"`
 }
 
 // UpdateMessageRequest describes a chat.update payload.
@@ -61,8 +77,9 @@ type DeleteMessageRequest struct {
 
 // SlackAPIError represents an ok=false response from Slack Web API.
 type SlackAPIError struct {
-	Method string
-	Code   string
+	Method     string
+	Code       string
+	RetryAfter time.Duration
 }
 
 func (e *SlackAPIError) Error() string {
@@ -184,32 +201,45 @@ func (c *SlackClient) callGet(ctx context.Context, method, token string, q url.V
 }
 
 func (c *SlackClient) doSlackAPI(req *http.Request, method string, respOut any) error {
+	// Without complete headers Slack can't have acted on the request. A
+	// transport that doesn't report its steps counts as having sent it.
+	var traced, written atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GetConn:      func(string) { traced.Store(true) },
+		WroteHeaders: func() { written.Store(true) },
+	}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("slack api %s transport error: %s", method, SanitizeError(err))
+		return &SlackRequestError{Method: method, Sent: written.Load() || !traced.Load(),
+			message: fmt.Sprintf("slack api %s transport error: %s", method, SanitizeError(err))}
 	}
 	defer resp.Body.Close()
 
+	retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return fmt.Errorf("slack api %s read error: %s", method, SanitizeError(err))
+		return &SlackRequestError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfter, Sent: true,
+			message: fmt.Sprintf("slack api %s read error: %s", method, SanitizeError(err))}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("slack api %s HTTP %d", method, resp.StatusCode)
+		return &SlackRequestError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfter, Sent: true,
+			message: fmt.Sprintf("slack api %s HTTP %d", method, resp.StatusCode)}
 	}
 	var env struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("slack api %s decode error: %v", method, err)
+		return &SlackRequestError{Method: method, Status: resp.StatusCode, Sent: true,
+			message: fmt.Sprintf("slack api %s decode error: %v", method, err)}
 	}
 	if !env.OK {
-		return &SlackAPIError{Method: method, Code: env.Error}
+		return &SlackAPIError{Method: method, Code: env.Error, RetryAfter: retryAfter}
 	}
 	if respOut != nil {
 		if err := json.Unmarshal(raw, respOut); err != nil {
-			return fmt.Errorf("slack api %s payload decode error: %v", method, err)
+			return &SlackRequestError{Method: method, Status: resp.StatusCode, Sent: true,
+				message: fmt.Sprintf("slack api %s payload decode error: %v", method, err)}
 		}
 	}
 	return nil
@@ -402,12 +432,22 @@ func (c *SlackClient) PostMessage(ctx context.Context, req PostMessageRequest) (
 		} else if req.IconEmoji != "" {
 			payload["icon_emoji"] = req.IconEmoji
 		}
+		if req.Key != "" {
+			payload["metadata"] = map[string]any{
+				"event_type":    outboundMetadataType,
+				"event_payload": map[string]string{"key": req.Key},
+			}
+		}
 	}
 
 	var out struct {
 		TS string `json:"ts"`
 	}
 	err := c.callJSON(ctx, "chat.postMessage", c.tokenFor(useUser), payload, &out)
+	if payload["metadata"] != nil && isMetadataError(err) {
+		delete(payload, "metadata")
+		err = c.callJSON(ctx, "chat.postMessage", c.tokenFor(useUser), payload, &out)
+	}
 	if err != nil && len(blocks) > 0 && shouldFallbackWithoutBlocks(err, useUser) {
 		delete(payload, "blocks")
 		out.TS = ""
@@ -417,9 +457,15 @@ func (c *SlackClient) PostMessage(ctx context.Context, req PostMessageRequest) (
 		return "", tokenKind, err
 	}
 	if out.TS == "" {
-		return "", tokenKind, errors.New("slack chat.postMessage returned empty ts")
+		return "", tokenKind, &SlackRequestError{Method: "chat.postMessage", Status: http.StatusOK, Sent: true,
+			message: "slack chat.postMessage returned empty ts"}
 	}
 	return out.TS, tokenKind, nil
+}
+
+func isMetadataError(err error) bool {
+	var apiErr *SlackAPIError
+	return errors.As(err, &apiErr) && strings.Contains(apiErr.Code, "metadata")
 }
 
 // UpdateMessage calls chat.update with both Block Kit markdown blocks and a mrkdwn fallback,
@@ -521,11 +567,11 @@ func (c *SlackClient) UploadFile(ctx context.Context, channelID, threadTS, filen
 	if !c.HasBotToken() {
 		return "", errors.New("slack bot token is required for file upload")
 	}
-	return c.uploadFile(ctx, c.botToken, channelID, threadTS, filename, data)
+	return c.uploadFile(ctx, c.botToken, channelID, threadTS, filename, data, nil)
 }
 
-func (c *SlackClient) uploadFile(ctx context.Context, token, channelID, threadTS, filename string, data []byte) (string, error) {
-	ids, _, err := c.uploadFiles(ctx, token, channelID, threadTS, "", []ExternalUploadFile{{Filename: filename, Data: data}})
+func (c *SlackClient) uploadFile(ctx context.Context, token, channelID, threadTS, filename string, data []byte, beforeShare func([]string) error) (string, error) {
+	ids, _, err := c.uploadFiles(ctx, token, channelID, threadTS, "", []ExternalUploadFile{{Filename: filename, Data: data}}, beforeShare)
 	if err != nil || len(ids) == 0 {
 		return "", err
 	}
@@ -536,7 +582,8 @@ func (c *SlackClient) uploadFile(ctx context.Context, token, channelID, threadTS
 // them in a single files.completeUploadExternal call, optionally attaching initialComment
 // so text and files arrive as one Slack message. It returns the uploaded file IDs and the
 // resulting Slack message ts when Slack populates shares synchronously.
-func (c *SlackClient) uploadFiles(ctx context.Context, token, channelID, threadTS, initialComment string, files []ExternalUploadFile) ([]string, string, error) {
+// Nothing is visible in Slack until the last call; beforeShare runs right before it.
+func (c *SlackClient) uploadFiles(ctx context.Context, token, channelID, threadTS, initialComment string, files []ExternalUploadFile, beforeShare func(fileIDs []string) error) ([]string, string, error) {
 	if len(files) == 0 {
 		return nil, "", errors.New("no files provided for upload")
 	}
@@ -553,13 +600,13 @@ func (c *SlackClient) uploadFiles(ctx context.Context, token, channelID, threadT
 			FileID    string `json:"file_id"`
 		}
 		if err := c.callForm(ctx, "files.getUploadURLExternal", token, form, &urlResp); err != nil {
-			return nil, "", err
+			return nil, "", notShown(err)
 		}
 		if urlResp.UploadURL == "" || urlResp.FileID == "" {
 			return nil, "", errors.New("slack files.getUploadURLExternal returned empty upload_url or file_id")
 		}
 		if err := c.postUpload(ctx, urlResp.UploadURL, f.Data); err != nil {
-			return nil, "", err
+			return nil, "", notShown(err)
 		}
 		completeFiles = append(completeFiles, map[string]string{
 			"id":    urlResp.FileID,
@@ -590,6 +637,11 @@ func (c *SlackClient) uploadFiles(ctx context.Context, token, channelID, threadT
 				} `json:"private"`
 			} `json:"shares"`
 		} `json:"files"`
+	}
+	if beforeShare != nil {
+		if err := beforeShare(fileIDs); err != nil {
+			return nil, "", notShown(err)
+		}
 	}
 	if err := c.callJSON(ctx, "files.completeUploadExternal", token, completeBody, &completeResp); err != nil {
 		return nil, "", err
@@ -666,7 +718,9 @@ func uploadAttempt(ctx context.Context, client *http.Client, endpoint string, da
 		defer resp.Body.Close()
 		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		if resp.StatusCode != http.StatusOK {
-			return resp.StatusCode >= 500 && resp.StatusCode < 600, fmt.Errorf("slack external file upload HTTP %d", resp.StatusCode)
+			return resp.StatusCode >= 500 && resp.StatusCode < 600, &SlackRequestError{Method: "upload", Status: resp.StatusCode,
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), Sent: true,
+				message: fmt.Sprintf("slack external file upload HTTP %d", resp.StatusCode)}
 		}
 		if err == nil {
 			return false, nil
@@ -682,7 +736,8 @@ func uploadAttempt(ctx context.Context, client *http.Client, endpoint string, da
 	}
 	retry = errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
-	return retry, fmt.Errorf("slack external file upload failed: %s", SanitizeError(err))
+	return retry, &SlackRequestError{Method: "upload", Sent: true,
+		message: fmt.Sprintf("slack external file upload failed: %s", SanitizeError(err))}
 }
 
 // DownloadFile downloads a private Slack file using the bot token.

@@ -383,6 +383,9 @@ func TestP122RealHealthAndTestProbing(t *testing.T) {
 	badStdio, _ := svc.CreateExternalConnector(ctx, connector.ExternalConnector{
 		Name: "Bad Stdio", Transport: "stdio", Command: "/nonexistent/mcp-binary-xyz", Enabled: true,
 	})
+	if h, err := svc.CheckExternalHealth(ctx, badStdio.ID); err != nil || h.Status != "unhealthy" {
+		t.Fatalf("missing executable health: %+v err=%v", h, err)
+	}
 	tBadStdio, _ := svc.TestExternalConnector(ctx, badStdio.ID)
 	if tBadStdio.OK {
 		t.Fatalf("P1-22: nonexistent stdio binary MUST report OK=false, got %+v", tBadStdio)
@@ -390,9 +393,18 @@ func TestP122RealHealthAndTestProbing(t *testing.T) {
 	goodStdio, _ := svc.CreateExternalConnector(ctx, connector.ExternalConnector{
 		Name: "Good Stdio", Transport: "stdio", Command: "/bin/sh", Enabled: true,
 	})
-	tGoodStdio, _ := svc.TestExternalConnector(ctx, goodStdio.ID)
-	if !tGoodStdio.OK {
-		t.Fatalf("P1-22: /bin/sh stdio binary MUST report OK=true, got %+v", tGoodStdio)
+	shellHealth, err := svc.CheckExternalHealth(ctx, goodStdio.ID)
+	if err != nil || shellHealth.Status != "healthy" {
+		t.Fatalf("executable check: %+v err=%v", shellHealth, err)
+	}
+	nonMCP, err := svc.CreateExternalConnector(ctx, connector.ExternalConnector{
+		Name: "Not MCP", Transport: "stdio", Command: "/usr/bin/true", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.TestExternalConnector(ctx, nonMCP.ID); err != nil || res.OK {
+		t.Fatalf("an executable alone cannot pass MCP discovery: %+v err=%v", res, err)
 	}
 }
 

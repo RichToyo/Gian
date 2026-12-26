@@ -1882,6 +1882,21 @@ try {
 				tRaw, _ := json.Marshal(tt["inputSchema"])
 				t.Fatalf("P1-14: tool %q inputSchema mismatch:\nGo: %s\nTS: %s", name, gRaw, tRaw)
 			}
+		} else if name == "pa.channel.read" {
+			// v0.8.4 (P1-9) says which page a read returns and how the cursor works. The rest is unchanged.
+			goDesc, _ := gt["description"].(string)
+			var normalized map[string]any
+			goSchemaCopy, _ := json.Marshal(gt["inputSchema"])
+			_ = json.Unmarshal(goSchemaCopy, &normalized)
+			cursor, _ := normalized["properties"].(map[string]any)["cursor"].(map[string]any)
+			cursorDesc, _ := cursor["description"].(string)
+			if !strings.Contains(goDesc, "latest messages") || !strings.Contains(goDesc, "next_cursor") || !strings.Contains(cursorDesc, "next_cursor") {
+				t.Fatalf("P1-9: %s must explain its page and cursor: %q, %q", name, goDesc, cursorDesc)
+			}
+			cursor["description"] = "Continuation cursor"
+			if !reflect.DeepEqual(normalized, tt["inputSchema"]) {
+				t.Fatalf("P1-14: tool %q inputSchema structural mismatch:\nGo: %v\nTS: %v", name, normalized, tt["inputSchema"])
+			}
 		} else if name == "schedule.create" {
 			// v0.8.4 WS-F3 intentionally updated schedule.create and confirmation_timeout_ms descriptions
 			// to document immediate creation without confirmation while preserving exact schema structure & signature.
@@ -2429,6 +2444,27 @@ func TestRound2MCPProbesP11P12P14P15P116P118(t *testing.T) {
 	}
 	if !strings.Contains(startedIn, "/tmp/head.txt") || !strings.Contains(startedCfg, "head.go") || !strings.Contains(startedCfg, "composer_document") {
 		t.Fatalf("P1-3: queue.send_now discarded structured inputs: in=%s cfg=%s", startedIn, startedCfg)
+	}
+
+	// A message that is set aside is for the owner to send, not for an agent.
+	for _, stmt := range []string{
+		`UPDATE turns SET status = 'completed' WHERE session_id = ?`,
+		`UPDATE sessions SET status = 'idle' WHERE id = ?`,
+		`INSERT INTO queue_entry_holds (queue_id, session_id, reason) VALUES ('q-tail', ?, 'old')`,
+	} {
+		if _, err := st.db.Writer().ExecContext(ctx, stmt, idleQ.ID); err != nil {
+			t.Fatalf("set aside: %v", err)
+		}
+	}
+	heldOnly := postMCP(t, st.mux, extAdmin.Token, "127.0.0.1:8990", "", map[string]any{
+		"jsonrpc": "2.0", "id": "held", "method": "tools/call",
+		"params": map[string]any{
+			"name":      "queue.send_now",
+			"arguments": map[string]any{"idempotency_key": "idem-held", "session_id": idleQ.ID},
+		},
+	})
+	if !strings.Contains(heldOnly.Body.String(), `"mode":"noop"`) {
+		t.Fatalf("queue.send_now took a message that is set aside: %s", heldOnly.Body.String())
 	}
 
 	// P1-4 Probe: session.wait with nonexistent delivery_id MUST return NOT_FOUND!
@@ -9680,7 +9716,29 @@ func TestR14_P1_5_ExpiredLeaseRejectedOnRenewAndFinalize(t *testing.T) {
 	clkMu.Lock()
 	fakeNow = fakeNow.Add(15 * time.Second)
 	clkMu.Unlock()
-	time.Sleep(45 * time.Millisecond) // Heartbeat renews lease to T+45s!
+	// The ledger and interaction heartbeats commit independently. Both must
+	// persist T+45s before the clock crosses the original T+30s expiry.
+	wantExpiry := getClock().Add(30 * time.Second).Format("2006-01-02T15:04:05.000000000Z")
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		var ledgerExpiry, interactionExpiry string
+		err := st.db.Reader().QueryRowContext(waitCtx, `
+			SELECT json_extract(r.error_json, '$.lease_expires_at'), i.resolved_at
+			FROM tool_requests r CROSS JOIN proxy_interactions i
+			WHERE r.caller_id = ? AND r.idempotency_key = 'idem-r14-p15-c' AND r.status = 'in_progress'
+			  AND i.id = 'int-r14-p15-hb' AND i.status = 'resolving'
+		`, adminActor.CallerID).Scan(&ledgerExpiry, &interactionExpiry)
+		if err != nil {
+			close(releaseC)
+			<-resChC
+			t.Fatalf("waiting for both leases to renew to %s: %v", wantExpiry, err)
+		}
+		if ledgerExpiry == wantExpiry && interactionExpiry == wantExpiry {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	clkMu.Lock()
 	fakeNow = fakeNow.Add(16 * time.Second) // Total +31s, still < T+45s!
 	clkMu.Unlock()

@@ -220,8 +220,14 @@ func TestGitOperationsAndP1_10_Hardening(t *testing.T) {
 	// Shared common-dir lock key across linked worktrees (P1-10).
 	wtDir := filepath.Join(t.TempDir(), "linked-wt")
 	runGitCmd(t, repoDir, "worktree", "add", "-b", "worktree/demo", wtDir)
-	mainKey := runner.resolveRepoLockKey(ctx, repoDir)
-	wtKey := runner.resolveRepoLockKey(ctx, wtDir)
+	mainKey, err := runner.resolveRepoLockKey(ctx, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtKey, err := runner.resolveRepoLockKey(ctx, wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if mainKey != wtKey {
 		t.Fatalf("P1-10: linked worktree lock key mismatch: main=%q wt=%q", mainKey, wtKey)
 	}

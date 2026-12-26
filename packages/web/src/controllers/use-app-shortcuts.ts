@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { KeymapCommand, Session } from '@gian/shared';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { peekSteerCached, queueSendNowEnabled } from '../components/composer/capabilities.js';
 import { comboMatches, useKeymap } from '../shortcut-prefs.js';
 import { canToggleLater } from '../workbench/tab-status.js';
+import type { ViewId } from '../workbench/views.js';
 import { loadImSidebarView, saveImSidebarView } from '../conversations/section-collapse.js';
 
 interface UseAppShortcutsInput {
@@ -22,7 +23,24 @@ interface UseAppShortcutsInput {
   /** Layout, navigation and tool commands are App-owned because their state
    *  spans the topbar, workbench and route controllers. */
   onCommand?: (command: KeymapCommand) => void;
+  /** The rail's IM and Bots (SCOPE_SHORTCUTS). */
+  onScope?: (scope: ViewId) => void;
+  /** NEW_TAB_SHORTCUT and REOPEN_TAB_SHORTCUT. */
+  onNewTab?: () => void;
+  onReopenTab?: () => void;
 }
+
+/** IM and Bots from the keyboard (v0.8.4). Fixed, like IM_SHORTCUTS below: the
+ *  Host only stores the commands it knows. They work while typing too. */
+export const SCOPE_SHORTCUTS: ReadonlyArray<{ scope: Exclude<ViewId, 'files'>; combo: string; label: string }> = [
+  { scope: 'im', combo: 'mod+alt+1', label: 'shell.keys.im' },
+  { scope: 'bots', combo: 'mod+alt+2', label: 'shell.keys.bots' },
+];
+
+/** A new tab (v0.8.4), fixed as well. In the Browser panel it is a tab there. */
+export const NEW_TAB_SHORTCUT = { combo: 'mod+t', label: 'shell.keys.newTab' } as const;
+/** The tab closed last, again (v0.8.4). */
+export const REOPEN_TAB_SHORTCUT = { combo: 'mod+shift+t', label: 'shell.keys.reopenTab' } as const;
 
 export function useAppShortcuts({
   authenticated,
@@ -33,8 +51,13 @@ export function useAppShortcuts({
   disabled = false,
   setPaletteOpen,
   onCommand,
+  onScope,
+  onNewTab,
+  onReopenTab,
 }: UseAppShortcutsInput): void {
   const keymap = useKeymap();
+  const tabs = useRef({ onNewTab, onReopenTab });
+  tabs.current = { onNewTab, onReopenTab };
 
   useEffect(() => {
     if (disabled) return;
@@ -56,6 +79,8 @@ export function useAppShortcuts({
       if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName ?? '';
+      // A page and the dialog over it go away together, with what was typed.
+      const inDialog = !!target?.closest?.('[aria-modal="true"]');
       const editing = tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable;
       if (comboMatches(event, keymap['session.sendOrSteer'])) {
         const session = activeSessionId
@@ -80,6 +105,29 @@ export function useAppShortcuts({
       if (comboMatches(event, keymap['workbench.closeTab'])) {
         event.preventDefault();
         onCommand?.('workbench.closeTab');
+        return;
+      }
+      // Back and Forward work while typing too. The file editor and the Browser
+      // panel take these keys first where they mean something of their own.
+      const move = (['navigation.back', 'navigation.forward'] as const).find(command => comboMatches(event, keymap[command]));
+      if (move) {
+        event.preventDefault();
+        if (!inDialog) onCommand?.(move);
+        return;
+      }
+      // A user's own binding of the same keys wins (checked below).
+      const scope = SCOPE_SHORTCUTS.find(item => comboMatches(event, item.combo)
+        && !Object.values(keymap).some(combo => comboMatches(event, combo)));
+      if (scope) {
+        event.preventDefault();
+        if (!inDialog) onScope?.(scope.scope);
+        return;
+      }
+      const onTab = comboMatches(event, NEW_TAB_SHORTCUT.combo) ? tabs.current.onNewTab
+        : comboMatches(event, REOPEN_TAB_SHORTCUT.combo) ? tabs.current.onReopenTab : undefined;
+      if (onTab && !target?.closest?.('.browser-panel') && !Object.values(keymap).some(combo => comboMatches(event, combo))) {
+        event.preventDefault();
+        if (!inDialog) onTab();
         return;
       }
       if (editing) return;
@@ -122,6 +170,7 @@ export function useAppShortcuts({
     disabled,
     keymap,
     onCommand,
+    onScope,
     ops,
     sessionsRef,
   ]);
@@ -141,6 +190,7 @@ export const IM_SHORTCUTS: ReadonlyArray<{ id: string; combo: string; label: str
   { id: 'unreads', combo: 'mod+shift+a', label: 'im.keys.unreads', group: 'im.keys.group' },
   { id: 'reply', combo: 'r', label: 'im.keys.reply', group: 'im.keys.group' },
   { id: 'edit', combo: 'e', label: 'im.keys.edit', group: 'im.keys.group' },
+  { id: 'search', combo: 'mod+f', label: 'im.keys.search', group: 'im.keys.group' },
 ];
 
 /** The conversation rows of the IM sidebar, in the order shown. */

@@ -317,6 +317,13 @@ export interface ConversationLinkTargetChangedMessage {
   target: NonNullable<SystemConfig['conversation_link_target']>;
 }
 
+/** The appearance changed in some window: every key of it, with null for
+ *  what isn't set, so that the others show it at once. */
+export interface AppearanceChangedMessage {
+  type: 'settings:appearance';
+  appearance: Record<string, unknown> & { theme_rev: number };
+}
+
 /** The `proxy:status` socket event (contract §4). */
 export interface ProxyStatusEvent {
   pluginId: string;
@@ -387,6 +394,7 @@ export type ServerToClientMessage =
   | InboxInvalidatedMessage
   | RemoteEnvironmentsMessage
   | ConversationLinkTargetChangedMessage
+  | AppearanceChangedMessage
   | TranslationUpdatedMessage
   | PaChangedMessage
   | EventsSubscribedMessage

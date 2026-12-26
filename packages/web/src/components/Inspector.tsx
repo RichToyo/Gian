@@ -21,7 +21,6 @@ import {
   filesInspectorOwnerKey,
   refreshFilesInspector,
   saveFilesInspectorScroll,
-  setFilesFolderOpen,
   setFilesInspectorQuery,
   toggleFilesFolder,
   useFilesInspectorState,
@@ -29,6 +28,7 @@ import {
 import { gitIndexEntityKey } from '../operations/git.js';
 import { useOperationDispatch, useOperationRun, usePendingOperations } from '../operations/use-operations.js';
 import { useT } from '../i18n/index.js';
+import { OPENS } from '../workbench/open-gesture.js';
 
 // App.tsx routes the 'workspaces' / 'settings' inspector kinds to dedicated
 // components; the generic Inspector below only handles the working-tree-scoped
@@ -58,8 +58,6 @@ interface Props {
   workingTrees: WorkingTree[];
   /** Files tab: open file source in Sheet. permanent=true for double-click. */
   onOpenFile: (path: string, permanent: boolean) => void;
-  /** Files tab: expand, select, and scroll to a file opened from elsewhere. */
-  revealFile?: { workingTreeId: string; path: string; requestId: number } | null;
   /** Active session — forwarded to the host on the Last-turn scope, whose
    *  `ws:`/`ext:` trees don't carry a session of their own. */
   activeSessionId?: string | null;
@@ -73,7 +71,7 @@ interface Props {
   onOpenChangesDiff?: (path: string) => void;
 }
 
-export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, revealFile, activeSessionId, canCommit, onComposePrompt, onOpenChangesDiff }: Props) {
+export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, activeSessionId, canCommit, onComposePrompt, onOpenChangesDiff }: Props) {
   if (tab === 'files') {
     return (
       <FilesInspector
@@ -81,7 +79,6 @@ export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, reveal
         activeSessionId={activeSessionId}
         workingTrees={workingTrees}
         onOpenFile={onOpenFile}
-        revealFile={revealFile}
       />
     );
   }
@@ -94,13 +91,11 @@ function FilesInspector({
   activeSessionId,
   workingTrees,
   onOpenFile,
-  revealFile,
 }: {
   workingTreeId: string | null;
   activeSessionId?: string | null;
   workingTrees: WorkingTree[];
   onOpenFile: (p: string, perm: boolean) => void;
-  revealFile?: { workingTreeId: string; path: string; requestId: number } | null;
 }) {
   const t = useT();
   const ownerKey = filesInspectorOwnerKey(activeSessionId, workingTreeId)
@@ -115,12 +110,6 @@ function FilesInspector({
   const wt = workingTreeId ? workingTrees.find(w => w.id === workingTreeId) : null;
   const rootName = wt ? (wt.path.split('/').pop() || wt.path) : 'Root';
   const q = query.trim().toLowerCase();
-  const revealPath = revealFile?.workingTreeId === workingTreeId ? revealFile.path : null;
-
-  // Cross-panel reveals use the hierarchical tree, not a stale search result.
-  useEffect(() => {
-    if (revealPath && ownerKey) setFilesInspectorQuery(ownerKey, '');
-  }, [revealPath, revealFile?.requestId, ownerKey]);
 
   // Invalidate the cached index when the working tree changes or the user
   // hits refresh — the previous tree's paths no longer apply.
@@ -204,8 +193,6 @@ function FilesInspector({
               depth={0}
               openInitial
               onOpenFile={onOpenFile}
-              revealPath={revealPath}
-              revealRequestId={revealFile?.requestId}
             />
           </div>
         )}
@@ -223,6 +210,7 @@ function SearchHit({ path, onOpenFile }: { path: string; onOpenFile: (p: string,
   return (
     <div
       className="tree-item"
+      {...OPENS}
       onClick={() => onOpenFile(path, false)}
       onDoubleClick={() => onOpenFile(path, true)}
       title={path}
@@ -246,8 +234,6 @@ function TreeFolder({
   depth,
   openInitial = false,
   onOpenFile,
-  revealPath,
-  revealRequestId,
 }: {
   ownerKey: string;
   workingTreeId: string;
@@ -256,20 +242,11 @@ function TreeFolder({
   depth: number;
   openInitial?: boolean;
   onOpenFile: (path: string, permanent: boolean) => void;
-  revealPath: string | null;
-  revealRequestId?: number;
 }) {
   const t = useT();
   const viewState = useFilesInspectorState(ownerKey);
   const open = viewState.folderOpen[relPath] ?? openInitial;
   const [entries, setEntries] = useState<TreeEntry[] | null>(null);
-  const containsReveal = !!revealPath && (
-    relPath === '' || revealPath.startsWith(`${relPath}/`)
-  );
-
-  useEffect(() => {
-    if (containsReveal) setFilesFolderOpen(ownerKey, relPath, true);
-  }, [containsReveal, revealRequestId, ownerKey, relPath]);
 
   useEffect(() => {
     if (!open || entries !== null) return;
@@ -314,8 +291,6 @@ function TreeFolder({
               name={e.name}
               depth={depth + 1}
               onOpenFile={onOpenFile}
-              revealPath={revealPath}
-              revealRequestId={revealRequestId}
             />
           ) : (
             <TreeFile
@@ -324,8 +299,6 @@ function TreeFolder({
               path={e.path}
               depth={depth + 1}
               onOpenFile={onOpenFile}
-              selected={e.path === revealPath}
-              revealRequestId={revealRequestId}
             />
           ))}
         </div>
@@ -339,28 +312,19 @@ function TreeFile({
   path,
   depth,
   onOpenFile,
-  selected,
-  revealRequestId,
 }: {
   name: string;
   path: string;
   depth: number;
   onOpenFile: (p: string, perm: boolean) => void;
-  selected: boolean;
-  revealRequestId?: number;
 }) {
   const { bg, label } = extBadge(name);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: 'nearest' });
-  }, [selected, revealRequestId]);
 
   return (
-    <div ref={ref}
-         className={`tree-item${selected ? ' active' : ''}`}
+    <div className="tree-item"
          data-file-path={path}
          style={{ paddingLeft: 6 + depth * 10 }}
+         {...OPENS}
          onClick={() => onOpenFile(path, false)}
          onDoubleClick={() => onOpenFile(path, true)}
          title={path}>

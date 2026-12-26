@@ -28,12 +28,14 @@ import {
   pausePaBot,
   rotatePaBotConnector,
   revokePaBotConnector,
+  updatePaBotConnector,
   savePaBotMemoryFile,
   savePaSettings,
   sendPaBotMessage,
   updatePaBot,
 } from '../api.js';
 import { createOperationDispatcher, type OperationDispatcher } from './dispatcher.js';
+import { once } from './once.js';
 import { registry } from './registry.js';
 import type { OperationStore } from './store.js';
 import type { OperationName, OperationRun } from './types.js';
@@ -203,16 +205,30 @@ export const runRetryBotEntry = define(
   input => retryPaBotEntry(input.botId, input.entryId, input.body),
 );
 
+/** The token of a new connector comes back in a `Once`: see once.ts. */
 export const runCreateBotConnector = define(
   'bot.createConnector',
-  (input: { botId: string; name: string; wake: boolean }) => `bot:${input.botId}:connector:${fingerprint(input.name)}`,
-  input => createPaBotConnector(input.botId, input.name, input.wake),
+  (input: { botId: string; name: string; wake: boolean; description?: string; icon?: string }) => `bot:${input.botId}:connector:${fingerprint(input.name)}`,
+  async ({ botId, ...input }) => {
+    const { binding, token, send_command, curl_command } = await createPaBotConnector(botId, input);
+    return { binding: { ...binding, send_command, curl_command }, token: once(token) };
+  },
+);
+
+export const runUpdateBotConnector = define(
+  'bot.updateConnector',
+  (input: { botId: string; bindingId: string; change: { name?: string; description?: string; icon?: string; wake?: boolean } }) =>
+    `bot-connector:${input.botId}:${input.bindingId}:edit:${fingerprint(JSON.stringify(input.change))}`,
+  input => updatePaBotConnector(input.botId, input.bindingId, input.change),
 );
 
 export const runRotateBotConnector = define(
   'bot.rotateConnector',
-  (input: { botId: string; bindingId: string; wake: boolean }) => `bot-connector:${input.botId}:${input.bindingId}:rotate:${input.wake}`,
-  input => rotatePaBotConnector(input.botId, input.bindingId, input.wake),
+  (input: { botId: string; bindingId: string }) => `bot-connector:${input.botId}:${input.bindingId}:rotate`,
+  async input => {
+    const { binding, token, send_command, curl_command } = await rotatePaBotConnector(input.botId, input.bindingId);
+    return { binding: { ...binding, send_command, curl_command }, token: once(token) };
+  },
 );
 
 export const runRevokeBotConnector = define(

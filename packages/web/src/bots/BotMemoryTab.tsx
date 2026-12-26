@@ -3,7 +3,7 @@ import { MarkdownText } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { loadBotMemory, loadBotMemoryFile, saveBotMemoryFile, type BotMemoryFile } from './bots-client.js';
 import { useBots } from './bots-store.js';
-import { setTabDirty } from '../workbench/dirty-tabs.js';
+import { movedEdits, setTabDirty } from '../workbench/dirty-tabs.js';
 import '../styles/bot-memory.css';
 
 /** The core memory file every bot has. */
@@ -33,10 +33,11 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   const t = useT();
   const bot = useBots()?.find(candidate => candidate.id === botId) ?? null;
   const [files, setFiles] = useState<BotMemoryFile[]>([]);
-  const [saved, setSaved] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(null);
+  const [moved] = useState(() => movedEdits<{ saved: string | null; text: string | null; mode: 'preview' | 'source' }>(tabId));
+  const [saved, setSaved] = useState<string | null>(moved?.saved ?? null);
+  const [text, setText] = useState<string | null>(moved?.text ?? null);
   const [error, setError] = useState('');
-  const [mode, setMode] = useState<'preview' | 'source'>(initialMode ?? 'preview');
+  const [mode, setMode] = useState<'preview' | 'source'>(moved?.mode ?? initialMode ?? 'preview');
   useEffect(() => {
     if (initialMode === 'source') setMode('source');
   }, [initialMode]);
@@ -45,12 +46,13 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   const textRef = useRef(text);
   textRef.current = text;
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback((signal?: AbortSignal, keep = false) => {
     setError('');
     return Promise.all([loadBotMemory(botId, signal), loadBotMemoryFile(botId, path, signal)])
       .then(([memory, file]) => {
         if (signal?.aborted) return;
         setFiles(orderMemoryFiles(memory.files));
+        if (keep) return;
         setSaved(file.content);
         setText(previous => (previous === null || previous === textRef.current ? file.content : previous));
       })
@@ -59,11 +61,10 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    setText(null);
-    setSaved(null);
-    void load(controller.signal);
+    if (!moved) { setText(null); setSaved(null); }
+    void load(controller.signal, moved !== null);
     return () => controller.abort();
-  }, [load]);
+  }, [load, moved]);
 
   // The bot edits its memory too: re-read when it changed, unless the
   // owner is in the middle of an edit.
@@ -94,8 +95,8 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   }, [botId, path]);
 
   useEffect(() => {
-    setTabDirty(tabId, dirty ? save : null);
-  }, [dirty, save, tabId]);
+    setTabDirty(tabId, dirty ? save : null, () => ({ saved, text: textRef.current, mode }));
+  }, [dirty, mode, save, saved, tabId]);
   useEffect(() => () => setTabDirty(tabId, null), [tabId]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {

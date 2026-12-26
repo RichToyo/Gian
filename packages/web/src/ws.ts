@@ -180,6 +180,13 @@ export class GianWs {
     });
   }
 
+  /** The desktop app knows that the Host answers again: a connection that is
+   *  waiting for its next attempt (up to 30 s) makes it now. */
+  reconnectNow(): void {
+    this.attempt = Math.min(this.attempt, 1);
+    if (this.reconnectTimer !== null) this.openSocket();
+  }
+
   private cancelTimer(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);

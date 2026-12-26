@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertHeadlessTests } from './source-gate.mjs';
 import {
   discoverStandardTests,
   loadValidatedCatalog,
@@ -13,9 +14,8 @@ import {
 test('catalog reconciles every current standard test exactly once', () => {
   const { catalog, entries } = loadValidatedCatalog();
   const counts = Object.groupBy(entries, entry => entry.scope);
-  const discoveredE2eCount = discoverStandardTests(catalog)
-    .filter(path => path.startsWith('e2e/specs/') || path.startsWith('test/e2e/specs/'))
-    .length;
+  const playwrightSpecs = discoverStandardTests(catalog)
+    .filter(path => path.startsWith('e2e/specs/') || path.startsWith('test/e2e/specs/'));
   const privateCheckout = existsSync(
     new URL('../AGENTS.md', import.meta.url),
   );
@@ -31,7 +31,7 @@ test('catalog reconciles every current standard test exactly once', () => {
   assert.ok(counts.unit.length >= 1);
   assert.ok(counts.integration.length >= 1);
   assert.ok(counts.system.length >= 1);
-  assert.equal(counts.e2e?.length ?? 0, discoveredE2eCount);
+  assert.deepEqual(counts.e2e.filter(entry => entry.runner === 'playwright').map(entry => entry.path), playwrightSpecs);
   if (privateCheckout) {
     assert.ok(entries.some(entry => entry.path === 'e2e/specs/02-workspace-and-session.spec.ts'),
       'the private source must retain its core workspace/session journey');
@@ -47,6 +47,17 @@ test('catalog reconciles every current standard test exactly once', () => {
       entries.some(entry => group.patterns.some(pattern => matchesPattern(entry.path, pattern))),
       `catalog group ${group.id} matches no test file`,
     );
+  }
+});
+
+test('every non-E2E test passes source gate admission', () => {
+  const { entries } = loadValidatedCatalog();
+  assertHeadlessTests(entries.filter(entry => entry.scope !== 'e2e'));
+  const pixels = entries.filter(entry => entry.group === 'desktop-screenshot-pixels');
+  assert.ok(pixels.length > 0);
+  for (const entry of pixels) {
+    assert.equal(entry.scope, 'e2e', entry.path);
+    assert.ok(entry.sideEffects.includes('browser'), entry.path);
   }
 });
 

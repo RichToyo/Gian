@@ -12,12 +12,98 @@
    Self-hosted under public/fonts/; no font CDN request at launch. Each
    family's folder carries its SIL Open Font License 1.1 (OFL.txt). Files are
    the upstream webfonts, unmodified:
+   - Lato             latofonts.com, Lato2OFLWeb.zip        version 2.015 (Regular, Bold, Black, Italic, Bold Italic)
    - Instrument Serif github.com/Instrument/instrument-serif fonts/webfonts (regular + italic)
    - JetBrains Mono   github.com/JetBrains/JetBrainsMono     fonts/webfonts (variable wght, roman)
    - Manrope          github.com/googlefonts/manrope         fonts/webfonts (variable wght)
-   The UI face is the platform's own system font (owner decision 2026-12-21:
-   native renders CJK and Latin cleanly), so nothing loads at launch for it;
+   Lato is the UI face (v0.8.4). It has three weights: 400, 700 and 900; text
+   asks for no other (test/ui-font-lato.test.ts). The first five files hold
+   Latin; the pages preload the two that every screen shows, and `block` keeps
+   the system font from flashing before a third. The next five hold the rest of
+   Latin Extended (Vietnamese, for one) in the same metrics; a file loads when
+   a text needs it. Lato has Greek and Cyrillic too, which the ranges leave
+   out: every script but Latin is the system font's.
    `swap` keeps text visible while a chosen Chat or code face loads. */
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("/fonts/lato/LatoLatin-Regular.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+0192, U+0218-021B, U+0237, U+02C6-02C7, U+02C9, U+02D8-02DD, U+1E80-1E85, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20A3-20A4, U+20A7, U+20AC, U+2113, U+2122, U+2126, U+212E, U+2202, U+2206, U+220F, U+2211-2212, U+2215, U+2219-221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+FB00-FB04;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("/fonts/lato/LatoLatin-Bold.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+0192, U+0218-021B, U+0237, U+02C6-02C7, U+02C9, U+02D8-02DD, U+1E80-1E85, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20A3-20A4, U+20A7, U+20AC, U+2113, U+2122, U+2126, U+212E, U+2202, U+2206, U+220F, U+2211-2212, U+2215, U+2219-221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+FB00-FB04;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 900;
+  font-display: block;
+  src: url("/fonts/lato/LatoLatin-Black.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+0192, U+0218-021B, U+0237, U+02C6-02C7, U+02C9, U+02D8-02DD, U+1E80-1E85, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20A3-20A4, U+20A7, U+20AC, U+2113, U+2122, U+2126, U+212E, U+2202, U+2206, U+220F, U+2211-2212, U+2215, U+2219-221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+FB00-FB04;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url("/fonts/lato/LatoLatin-Italic.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+0192, U+0218-021B, U+0237, U+02C6-02C7, U+02C9, U+02D8-02DD, U+1E80-1E85, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20A3-20A4, U+20A7, U+20AC, U+2113, U+2122, U+2126, U+212E, U+2202, U+2206, U+220F, U+2211-2212, U+2215, U+2219-221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+FB00-FB04;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 700 900;
+  font-display: block;
+  src: url("/fonts/lato/LatoLatin-BoldItalic.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+0192, U+0218-021B, U+0237, U+02C6-02C7, U+02C9, U+02D8-02DD, U+1E80-1E85, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20A3-20A4, U+20A7, U+20AC, U+2113, U+2122, U+2126, U+212E, U+2202, U+2206, U+220F, U+2211-2212, U+2215, U+2219-221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+FB00-FB04;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("/fonts/lato/Lato-Regular.woff2") format("woff2");
+  unicode-range: U+0180-0191, U+0193-0217, U+021C-0236, U+0238-024F, U+1E00-1E7F, U+1E86-1E9B, U+1E9E, U+1EA0-1EF9;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("/fonts/lato/Lato-Bold.woff2") format("woff2");
+  unicode-range: U+0180-0191, U+0193-0217, U+021C-0236, U+0238-024F, U+1E00-1E7F, U+1E86-1E9B, U+1E9E, U+1EA0-1EF9;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 900;
+  font-display: block;
+  src: url("/fonts/lato/Lato-Black.woff2") format("woff2");
+  unicode-range: U+0180-0191, U+0193-0217, U+021C-0236, U+0238-024F, U+1E00-1E7F, U+1E86-1E9B, U+1E9E, U+1EA0-1EF9;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url("/fonts/lato/Lato-Italic.woff2") format("woff2");
+  unicode-range: U+0180-0191, U+0193-0217, U+021C-0236, U+0238-024F, U+1E00-1E7F, U+1E86-1E9B, U+1E9E, U+1EA0-1EF9;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 700 900;
+  font-display: block;
+  src: url("/fonts/lato/Lato-BoldItalic.woff2") format("woff2");
+  unicode-range: U+0180-0191, U+0193-0217, U+021C-0236, U+0238-024F, U+1E00-1E7F, U+1E86-1E9B, U+1E9E, U+1EA0-1EF9;
+}
 @font-face {
   font-family: "Instrument Serif";
   font-style: normal;
@@ -48,8 +134,7 @@
 }
 
 :root {
-  /* Type scale */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif;
+  /* Type scale (--font-sans: sizes.css) */
   --font-serif: "Instrument Serif", ui-serif, Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
@@ -109,20 +194,18 @@
   --ctl-h: 32px;
   --ctl-h-sm: 26px;
   /* Type roles: weights and line heights (sizes are per zone, below). */
-  --lh-display: 1.2;   --fw-display: 680;
-  --lh-title: 1.3;     --fw-title: 680;
-  --lh-heading: 1.35;  --fw-heading: 650;
-  --lh-body: 1.5;      --fw-body: 450;
-  --lh-small: 1.45;    --fw-small: 450;
-  --lh-caption: 1.35;  --fw-caption: 550;
-  --lh-micro: 1.3;     --fw-micro: 650;
+  --lh-display: 1.2;   --fw-display: 700;
+  --lh-title: 1.3;     --fw-title: 700;
+  --lh-heading: 1.35;  --fw-heading: 700;
+  --lh-body: 1.5;      --fw-body: 400;
+  --lh-small: 1.45;    --fw-small: 400;
+  --lh-caption: 1.35;  --fw-caption: 400;
+  --lh-micro: 1.3;     --fw-micro: 700;
   --lh-mono: 1.55;
 
   --gutter: 3px;
 
   /* Chrome dimensions */
-  --topbar-h: 42px;
-  --nav-w: 56px;
   --rail-w: 272px;
   /* Unified panel header height (main head / sheet tab strip / inspector
    * head / sidebar top row) — density variants below. */
@@ -133,15 +216,11 @@
   --mgmt-header-h: calc(var(--panel-header-h) + 8px);
   /* 0.8 Panel 1 conversation head (IM `.cv-head`, Bot `.bot8-head`, a
    * Session's `.chat-head`): one height and one horizontal inset, so
-   * switching IM / Bot / Session tabs never jitters. The docked sidebar
-   * card's head (`.psd-head`) is centred on this same row. */
+   * switching IM / Bot / Session tabs never jitters. The head of the pane
+   * beside it (`.psd-head`) is as high. */
   --pane-head-h: 48px;
   --pane-head-pad-l: 20px;
   --pane-head-pad-r: 14px;
-  /* 0.8 Panel 1 inner sidebar card (PanelSideDrawer, Claude's 0.8 mockup):
-   * the white margin around the inset card and its corner radius. */
-  --psd-inset: 8px;
-  --psd-radius: 16px;
 
   /* Motion */
   --ease: cubic-bezier(.2,.7,.2,1);
@@ -219,8 +298,6 @@ body {
      frame on the content palette, so these alias it. */
   --sb-bg: var(--bg-frame);
   --sb-bg-solid: var(--bg);
-  /* Gradient layers of a gradient skin's frame; `none` for solid skins. */
-  --sidebar-bg-image: none;
   --sb-fg: var(--text);
   --sb-muted: var(--text-2);
   --sb-hover: var(--row-hover);
@@ -244,8 +321,10 @@ body {
    defined once, while the per-element matching ensures each location
    gets its own resolved --zone-scale baked into the result. */
 
-/* 0.7.4 conversations: the channel/DM column, its thread/Status pane and Threads. */
-.cv-col, .cv-pane, .cv-threads,
+/* 0.7.4 conversations: the channel/DM column, its thread/Status pane and Threads;
+   the thread drawers, the Later/Drafts/Home pages and the Forward dialog's note
+   (v0.8.4). test/conversation-css.test.ts lists them all: add a new one there. */
+.cv-col, .cv-pane, .cv-threads, .cv-thread-drawer, .cv-list-view, .cv-forward-note,
 body,
 .sidebar, .topbar, .inspector,
 .bc-col, .status-panel, .transcript, .composer, .composer-wrap, .approval,
@@ -316,7 +395,8 @@ body[data-scale-chrome="xl"] .inspector                          { --zone-scale:
   font-family: var(--chat-font-family, var(--font-sans));
 }
 /* 0.7.4 conversations follow the chat font size like the transcript. */
-.cv-col, .cv-pane, .cv-threads                                         { --zone-scale: var(--chat-zone-scale, 1); }
+.cv-col, .cv-pane, .cv-threads, .cv-thread-drawer, .cv-list-view,
+.cv-forward-note                                                       { --zone-scale: var(--chat-zone-scale, 1); }
 
 .sheet, .gian-terminal, .sheet-file, .md-preview                   { --zone-scale: 1; }
 body[data-scale-code="sm"] .sheet,
@@ -513,27 +593,21 @@ body[data-theme="warm"] {
 body[data-theme="dark"] {
   --dsh: oklch(0.62 0.12 195);
 
-  --bg:            oklch(0.140 0.004 265);
-  --row-hover:      oklch(1.000 0.000 0 / 0.06);
+  --bg:            oklch(0.140 0.004 265); /* the frame; each skin has its own */
+  --row-hover:      oklch(0.97913 0 none / 0.0588);
   --row-active:     oklch(1.000 0.000 0 / 0.11);
-  --surface:       oklch(0.213 0.004 265);
-  --surface-2:    oklch(0.269 0.006 271);
-  --surface-3:    oklch(0.325 0.008 265);
-  --surface-inset: oklch(0.175 0.004 265);
+  --surface:       oklch(0.22933 0.00897 255.602);
+  --surface-2:    oklch(0.27953 0.00854 255.574);
+  --surface-3:    oklch(0.3193 0.00678 248.04);
+  --surface-inset: oklch(0.20376 0.00674 258.368);
 
-  --text:          oklch(0.910 0.004 271);
-  /* Glass-era bump (Owner 2026-09-23): muted glyphs/text vanished against
-     the translucent frame; 0.55 read as invisible over busy wallpaper. */
-  --text-2:        oklch(0.730 0.005 268);
-  /* WCAG AA (2026-12-07): 0.63 measured 4.33:1 on --surface-2 (composer
-     placeholder, count badges); 0.65 is ≥4.6:1 on bg/surface/surface-2 and
-     the selected-row wash. --surface-3 (hover/raised) stays 3.9:1, so text
-     that sits on it should use --text-2. */
-  --text-3:        oklch(0.650 0.005 268);
-  --text-inv:      oklch(0.180 0.005 265);
+  --text:          oklch(0.97913 0 none);
+  --text-2:        oklch(0.78901 0.00435 271.358);
+  --text-3:        oklch(0.68959 0.00451 271.348);
+  --text-inv:      oklch(0.22933 0.00897 255.602);
 
-  --hairline:      oklch(0.910 0.004 271 / 0.13);
-  --hairline-2:    oklch(0.910 0.004 271 / 0.07);
+  --hairline:      oklch(0.58539 0.00842 260.73 / 0.302);
+  --hairline-2:    oklch(0.58539 0.00842 260.73 / 0.302);
 
   --accent:        oklch(0.72 var(--accent-c) var(--accent-h));
   --accent-text:   oklch(0.80 var(--accent-c) var(--accent-h));
@@ -559,11 +633,11 @@ body[data-theme="dark"] {
   --danger: oklch(0.72 0.17 25);
   --danger-soft: oklch(0.72 0.17 25 / 0.18);
 
-  --shadow-1: 0 0 0 1px oklch(0.910 0.004 271 / 0.13);
-  --shadow-2: 0 0 0 1px oklch(0.910 0.004 271 / 0.10), 0 10px 32px -8px oklch(0 0 0 / 0.55);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.05);
+  --shadow-2: 0 0 0 1px rgb(232 232 232 / 0.13), 0 6px 18px -6px rgb(0 0 0 / 0.55);
 
   /* — ported from design/tokens.css — */
-  --border: oklch(0.910 0.004 271 / 0.14);
+  --border: oklch(0.58539 0.00842 260.73 / 0.502);
 
   /* Liquid-glass frame: theme-tinted translucent backdrop for the window
    * frame (topbar/sidebar/gaps). Cards keep the opaque --bg/--surface.
@@ -574,11 +648,11 @@ body[data-theme="dark"] {
 
   /* 0.8.2 token contract (skins.json names). Colours follow this theme and
      the accent preset until the skin catalog replaces them (Phase 6). */
-  --surface-raised:  oklch(0.245 0.005 265);
-  --surface-overlay: oklch(0.255 0.005 265);
+  --surface-raised:  oklch(0.25891 0.0087 255.585);
+  --surface-overlay: oklch(0.25891 0.0087 255.585);
   /* Input, checkbox and off-switch boundary: ≥3:1 on surface, raised and inset. */
-  --line-control:    oklch(0.560 0.006 268);
-  --text-disabled:   oklch(0.480 0.005 268);
+  --line-control:    oklch(0.58539 0.00842 260.73);
+  --text-disabled:   oklch(0.58539 0.00842 260.73);
   --accent-hover:    oklch(0.77 var(--accent-c) var(--accent-h));
   --selection-bg:    oklch(0.72 var(--accent-c) var(--accent-h) / 0.34);
   --mention-bg:      oklch(0.80 0.12 80 / 0.10);
@@ -586,36 +660,27 @@ body[data-theme="dark"] {
   --mention-pill-bg: oklch(0.72 var(--accent-c) var(--accent-h) / 0.20);
   --info:            oklch(0.78 0.11 240);
   --info-soft:       oklch(0.78 0.11 240 / 0.17);
-  --msg-hover:       oklch(1.000 0.000 0 / 0.035);
-  --scrim:           oklch(0 0 0 / 0.55);
-  --shadow-3: 0 0 0 1px oklch(0.910 0.004 271 / 0.10), 0 24px 64px -12px oklch(0 0 0 / 0.70);
+  --msg-hover:       oklch(0.97913 0 none / 0.0588);
+  --scrim:           oklch(0.18086 0.00521 248.116 / 0.6);
+  --shadow-3: 0 0 0 1px rgb(232 232 232 / 0.13), 0 18px 48px rgb(0 0 0 / 0.35);
+
+  /* The content (v0.8.4): one charcoal in every theme, see
+     theme-engine/dark-canvas.ts. What people write is a step softer than the
+     words of the app, code stays on the canvas inside a line, and a composer
+     is a raised card. */
+  --msg-text: #d1d2d3;
+  --msg-code: var(--code-bg);
+  --msg-code-edge: inset 0 0 0 1px var(--hairline);
+  --composer: var(--surface-raised);
+  --composer-edge: inset 0 0 0 1px #565856;
 
   color-scheme: dark;
 }
 
-/* ---------- Skin plumbing (0.8.2 WS-2, skin spec round 2) ----------
-   theme.ts mirrors the skin on screen onto body: data-skin (id),
-   data-sidebar-kind (solid | gradient), data-sidebar-translucency
-   (adjustable | locked) and data-glass (on only for a solid skin whose
-   effective translucency is on, in the macOS app, without Reduce
-   Transparency). The frame paint follows implementation.md §2.4 for the
-   parts that do not depend on the new settings:
-   - the frame's image layer is --sidebar-bg-image (`none` for the default
-     skins, so nothing changes today) and is dropped while translucent;
-   - a gradient skin's frame is always the opaque fallback colour under its
-     gradient, whatever the legacy --frame-opacity says.
-   The translucent colour stays on the legacy --bg-frame formula until the
-   appearance effect moves to the new settings (WS-6a), which then switches
-   to `color-mix(in srgb, var(--sb-bg-solid) calc(var(--frame-opacity) * 1%),
-   transparent)` under data-glass="on". */
-body[data-skin] { background-image: var(--sidebar-bg-image); }
-body[data-glass="on"] { background-image: none; }
-body[data-sidebar-kind="gradient"] { background-color: var(--sb-bg-solid); }
-
 /* ---------- Density ---------- */
-body[data-density="compact"] { --rail-w: 250px; --topbar-h: 38px; --nav-w: 52px; --panel-header-h: 32px; }
-body[data-density="cozy"]    { --rail-w: 272px; --topbar-h: 42px; --nav-w: 56px; --panel-header-h: 36px; }
-body[data-density="roomy"]   { --rail-w: 300px; --topbar-h: 48px; --nav-w: 64px; --panel-header-h: 40px; }
+body[data-density="compact"] { --rail-w: 250px; --panel-header-h: 32px; }
+body[data-density="cozy"]    { --rail-w: 272px; --panel-header-h: 36px; }
+body[data-density="roomy"]   { --rail-w: 300px; --panel-header-h: 40px; }
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }

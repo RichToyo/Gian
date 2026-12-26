@@ -11,6 +11,7 @@
 // palette, so every entry point lands on the same page.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { frontTab } from './front-tab.js';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/App.js';
@@ -80,13 +81,7 @@ async function openPlainChat(user: ReturnType<typeof userEvent.setup>) {
   const sidebar = await screen.findByTestId('bots8-sidebar');
   for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
   await user.click(await within(sidebar).findByTestId('session-row-chat-1'));
-  await waitFor(() => expect(activeTab()).toBe('Plain chat'));
-}
-
-/** The title of the focused pane's active tab. */
-function activeTab(): string | null {
-  const tab = document.querySelector('.wb-host [role="tab"][aria-selected="true"]');
-  return tab?.textContent?.trim() ?? null;
+  await waitFor(() => expect(frontTab()).toBe('chat:chat-1'));
 }
 
 async function openBotPage(user: ReturnType<typeof userEvent.setup>) {
@@ -94,10 +89,9 @@ async function openBotPage(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByTestId('bot-page');
 }
 
-/** Settings from the avatar, then back to Bots with the scope switch. */
+/** Settings from the rail, then back to Bots. */
 async function visitSettings(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByTestId('topbar-avatar'));
-  await user.click(await screen.findByTestId('avatar-settings'));
+  await user.click(screen.getByTestId('topbar-scope-settings'));
   await screen.findByTestId('settings-page');
   await user.click(screen.getByTestId('topbar-scope-bots'));
   await waitFor(() => expect(screen.queryByTestId('settings-page')).toBeNull());
@@ -112,7 +106,7 @@ async function clickBotsNewSession(user: ReturnType<typeof userEvent.setup>) {
 async function expectNewSessionInFront() {
   await screen.findByTestId('new-chat-tab');
   await act(async () => { await new Promise(done => setTimeout(done, 150)); });
-  expect(activeTab()).toBe('New chat');
+  expect(frontTab()).toBe('new-chat:');
   expect(screen.getByTestId('new-chat-tab')).toBeInTheDocument();
   expect(screen.queryByTestId('bot-page')).toBeNull();
   expect(screen.getByTestId('app-shell')).toHaveAttribute('data-mode', 'sessions');
@@ -151,7 +145,7 @@ describe('New session from the Bots view', () => {
     // The remembered conversation still opens on request.
     const sidebar = screen.getByTestId('bots8-sidebar');
     await user.click(within(sidebar).getByTestId('session-row-chat-1'));
-    await waitFor(() => expect(activeTab()).toBe('Plain chat'));
+    await waitFor(() => expect(frontTab()).toBe('chat:chat-1'));
     expect(screen.queryByTestId('new-chat-tab')).toBeNull();
   }, 20_000);
 
@@ -215,11 +209,11 @@ describe('Leaving Settings onto a tab with no mode', () => {
     // Settled: still the bot page, not the remembered chat.
     await act(async () => { await new Promise(done => setTimeout(done, 150)); });
     expect(screen.getByTestId('bot-page')).toBeInTheDocument();
-    expect(activeTab()).not.toBe('Plain chat');
+    expect(frontTab()).not.toBe('chat:chat-1');
     expect(screen.queryByTestId('settings-page')).toBeNull();
     // An explicit choice still navigates as usual.
     await user.click(within(screen.getByTestId('bots8-sidebar')).getByTestId('session-row-chat-1'));
-    await waitFor(() => expect(activeTab()).toBe('Plain chat'));
+    await waitFor(() => expect(frontTab()).toBe('chat:chat-1'));
     expect(screen.getByTestId('app-shell')).toHaveAttribute('data-mode', 'sessions');
   }, 20_000);
 });

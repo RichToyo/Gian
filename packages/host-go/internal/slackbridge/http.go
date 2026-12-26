@@ -114,6 +114,8 @@ func (m *Manager) handleSync(w http.ResponseWriter, req *http.Request) {
 	m.workspace.Lock()
 	m.workspace.expires = time.Time{}
 	m.workspace.Unlock()
+	// The owner has seen the error, and asks for a fresh look.
+	m.clearUndelivered()
 	m.requestSync()
 	writeJSONResponse(w, 202, map[string]bool{"queued": true})
 }

@@ -25,7 +25,13 @@ export interface ToastInput {
   message: string;
   /** Auto-dismiss after N ms. 0 = sticky (manual close only). Defaults by kind. */
   duration?: number;
+  /** One button; it closes the toast too. */
+  action?: ToastAction;
+  /** Somebody closed it with its close button. */
+  onClose?: () => void;
 }
+
+export interface ToastAction { label: string; run: () => void }
 
 export interface ToastRecord {
   id: string;
@@ -33,6 +39,8 @@ export interface ToastRecord {
   title?: string;
   message: string;
   duration: number;
+  action?: ToastAction;
+  onClose?: () => void;
 }
 
 export interface ConfirmInput {
@@ -96,6 +104,8 @@ export function toast(input: ToastInput): string {
     title: input.title,
     message: input.message,
     duration: input.duration ?? DEFAULT_DURATION[kind],
+    ...(input.action ? { action: input.action } : {}),
+    ...(input.onClose ? { onClose: input.onClose } : {}),
   };
   set({ ...state, toasts: [...state.toasts, rec] });
   return id;

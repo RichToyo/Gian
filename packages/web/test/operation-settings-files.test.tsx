@@ -21,7 +21,7 @@ import * as api from '../src/api.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { agentEntityKey } from '../src/operations/agents.js';
 import { gitIndexEntityKey } from '../src/operations/git.js';
-import { SETTINGS_ENTITY_KEY, wireSettingsSink } from '../src/operations/settings.js';
+import { applySettingsOverlays, SETTINGS_ENTITY_KEY, wireSettingsSink } from '../src/operations/settings.js';
 import { createOperationDispatcher, type OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore, entityFieldKey, type OperationStore } from '../src/operations/store.js';
 import { FakeOperationTransport } from './operation-test-utils.js';
@@ -120,6 +120,27 @@ describe('Phase 3b settings/files operations', () => {
     expect(store.getOverlay(entityFieldKey(SETTINGS_ENTITY_KEY, 'theme'))).toBeUndefined();
     expect(saved).toHaveLength(1);
     expect(saved[0]!.theme).toBe('dark');
+  });
+
+  it('settings.save keeps two saved themes apart while both are on their way', async () => {
+    const [first, second] = [deferred<SystemConfig>(), deferred<SystemConfig>()];
+    vi.mocked(api.saveSettings).mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    let canonical = config({ saved_themes: [] });
+    wireSettingsSink({ saved: cfg => { canonical = cfg; } });
+    const theme = (id: string) => ({ id, name: id.toUpperCase(), kind: 'slack' as const, value: 'slack-surprise-rose-10-jade-lagoon-tomato', created_at: 1 });
+    const shown = () => applySettingsOverlays(canonical, store.getEntityOverlays(SETTINGS_ENTITY_KEY))!.saved_themes!.map(({ id }) => id).sort();
+    const save = (id: string) => dispatcher.dispatch('settings.save', { patch: { saved_themes: { [id]: theme(id) } } as unknown as Partial<SystemConfig> });
+
+    const a = save('a');
+    const b = save('b');
+    expect(shown()).toEqual(['a', 'b']);
+    first.resolve(config({ saved_themes: [theme('a')] }));
+    await waitFor(() => expect(store.getRun(a.id)?.phase).toBe('confirmed'));
+    expect(shown()).toEqual(['a', 'b']);
+    // The second one fails: it alone goes away again.
+    second.reject(new Error('Settings save failed'));
+    await waitFor(() => expect(store.getRun(b.id)?.phase).toBe('failed'));
+    expect(shown()).toEqual(['a']);
   });
 
   it('settings.save rolls back only the failed run\'s overlay and surfaces a visible failure', async () => {

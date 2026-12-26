@@ -37,6 +37,11 @@ contextBridge.exposeInMainWorld(
     appVariant,
     appVersion,
     platform: process.platform,
+    onHostReady: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on('desktop:host-ready', handler);
+      return () => ipcRenderer.removeListener('desktop:host-ready', handler);
+    },
     retryConnection: () => ipcRenderer.invoke('desktop:retry-connection'),
     // The local starting page listens while the Host is not listening yet.
     startup: Object.freeze({
@@ -74,6 +79,7 @@ contextBridge.exposeInMainWorld(
         paths: Array<{ kind: 'file' | 'folder'; path: string; name: string; mime: string | null }>;
         rejected: string[];
       } | null>,
+      openPrivacySettings: () => ipcRenderer.invoke('desktop:files:open-privacy-settings') as Promise<boolean>,
     }),
     screenshot: Object.freeze({
       setTarget: (target: GianScreenshotTarget | null) =>
@@ -272,6 +278,7 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('desktop:zoom-changed', handler);
       },
     }),
+    haptics: Object.freeze({ align: () => ipcRenderer.send('desktop:haptics:align') }),
     remoteTransport: Object.freeze({
       request: (input: unknown) => ipcRenderer.invoke('desktop:remote-transport:request', input),
       cancel: (id: string) => ipcRenderer.invoke('desktop:remote-transport:cancel', id) as Promise<boolean>,

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
@@ -41,7 +42,7 @@ var (
 		"sm": true, "md": true, "lg": true, "xl": true,
 	}
 	validChatFontFamilies = map[string]bool{
-		"system": true, "manrope": true, "serif": true, "mono": true,
+		"system": true, "macos": true, "manrope": true, "serif": true, "mono": true,
 	}
 	validTranslationLangs = map[string]bool{
 		"en": true, "zh-CN": true, "zh-TW": true, "ja": true, "ko": true,
@@ -116,6 +117,7 @@ var (
 )
 
 // EditableSettingsKeys whitelists all PATCH /api/settings keys (including v0.8.2 BE-3 skin keys).
+// theme_shown is not stored: it settles two different themes (storage.ThemePatch.Shown).
 var EditableSettingsKeys = map[string]bool{
 	"translation":              true,
 	"port":                     true,
@@ -130,6 +132,11 @@ var EditableSettingsKeys = map[string]bool{
 	"frame_opacity":            true,
 	"custom_theme":             true,
 	"window_gradient":          true,
+	"rail_scrims":              true,
+	"app_theme":                true,
+	"saved_themes":             true,
+	"theme_shown":              true,
+	"theme_note":               true,
 	"assistants_enabled":       true,
 	"density":                  true,
 	"font_scale_chrome":        true,
@@ -233,14 +240,19 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 	hasAnyNewAppearance := hasSkinLight || hasSkinDark || hasAppMode || hasSidebarTrans
 	hasAnyLegacyAppearance := hasLegacyTheme || hasLegacyAccent || hasLegacySysLight || hasFrameOpacity
 
-	// v0.8.4: the custom theme (a malformed row reads as none) and the
-	// app-wide window gradient switch.
-	if v, ok := kv["custom_theme"]; ok {
-		if theme, ok := storage.DecodeCustomTheme(v); ok {
-			cfg.CustomTheme = theme
-		}
+	// v0.8.4: the theme (storage/app_theme.go), with the custom theme (a
+	// malformed row reads as none), and the app-wide window gradient switch.
+	theme := storage.ThemeState{Theme: kv["app_theme"], Note: storage.DecodeThemeNote(kv["theme_note"])}
+	if custom, ok := storage.DecodeCustomTheme(kv["custom_theme"]); ok {
+		theme.Custom = custom
 	}
-	hasCustom := cfg.CustomTheme != nil
+	if picks, ok := storage.DecodeRailScrims(kv["rail_scrims"]); ok {
+		theme.RailScrims = picks
+	}
+	savedRow, hasSavedThemes := kv["saved_themes"]
+	theme.Saved = storage.DecodeSavedThemes(savedRow)
+	hasCustom := theme.Custom != nil
+	legacySkins := false
 	if v, ok := kv["window_gradient"]; ok {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.WindowGradient = &b
@@ -268,11 +280,12 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		}
 		cfg.AppearanceMode, cfg.SkinLight, cfg.SkinDark, cfg.SidebarTranslucency, cfg.FrameOpacity =
 			storage.MigrateLegacyAppearance(oldTheme, oldSysLight, oldAccent, oldOpacityPtr)
+		legacySkins = true
 		// Preserve any explicitly stored v0.8.2 keys alongside partial legacy state.
 		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
 			cfg.AppearanceMode = v
 		}
-		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinSetting(v, hasCustom) {
+		if v, ok := kv["skin_dark"]; ok && validSkinRow(v, "dark", hasCustom) {
 			cfg.SkinDark = v
 		}
 		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
@@ -283,10 +296,10 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
 			cfg.AppearanceMode = v
 		}
-		if v, ok := kv["skin_light"]; ok && storage.IsValidLightSkinSetting(v, hasCustom) {
+		if v, ok := kv["skin_light"]; ok && validSkinRow(v, "light", hasCustom) {
 			cfg.SkinLight = v
 		}
-		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinSetting(v, hasCustom) {
+		if v, ok := kv["skin_dark"]; ok && validSkinRow(v, "dark", hasCustom) {
 			cfg.SkinDark = v
 		}
 		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
@@ -299,6 +312,10 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 			}
 		}
 	}
+
+	theme.SkinLight, theme.SkinDark = cfg.SkinLight, cfg.SkinDark
+	setThemeConfig(&cfg, storage.ResolveTheme(theme, cfg.AppearanceMode, !hasSavedThemes, legacySkins))
+	cfg.ThemeRev, _ = strconv.Atoi(kv["theme_rev"])
 
 	cfg.Theme, cfg.Accent, cfg.SystemLightTheme =
 		storage.DeriveDeprecatedAppearance(cfg.AppearanceMode, cfg.SkinLight, cfg.SkinDark)
@@ -373,9 +390,12 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		}
 	}
 	if v, ok := kv["terminal"]; ok {
-		var tp storage.TerminalPreferences
-		if err := json.Unmarshal([]byte(v), &tp); err == nil {
-			cfg.Terminal = tp
+		// Even valid JSON (such as null) can invalidate the entire state_sync.
+		var raw map[string]any
+		if json.Unmarshal([]byte(v), &raw) == nil {
+			if tp, err := parseTerminalPreferences(raw); err == nil {
+				cfg.Terminal = tp
+			}
 		}
 	}
 	if v, ok := kv["external_editors"]; ok {
@@ -410,12 +430,19 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 
 	validated := make(map[string]string, len(updates))
 	deleted := make(map[string]bool)
+	var themePatch storage.ThemePatch
 	appearanceTouched := false
 	for key, raw := range updates {
 		if !EditableSettingsKeys[key] {
 			return storage.SystemConfig{}, fmt.Errorf("%w: setting %s is not editable", storage.ErrInvalid, key)
 		}
-		if raw == nil && (key == "sidebar_translucency" || key == "frame_opacity" || key == "custom_theme" || key == "window_gradient") {
+		if isTheme, err := parseThemeSetting(&themePatch, key, raw); err != nil {
+			return storage.SystemConfig{}, fmt.Errorf("%w: %s", storage.ErrInvalid, err.Error())
+		} else if isTheme {
+			appearanceTouched = true
+			continue
+		}
+		if raw == nil && (key == "sidebar_translucency" || key == "frame_opacity" || key == "window_gradient") {
 			deleted[key] = true
 			appearanceTouched = true
 			continue
@@ -427,19 +454,20 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 		if persist {
 			validated[key] = encoded
 		}
-		if isAppearanceSettingKey(key) {
+		if IsAppearanceSettingKey(key) {
 			appearanceTouched = true
 		}
 	}
 
-	if len(validated) > 0 || len(deleted) > 0 || hook != nil {
+	if len(validated) > 0 || len(deleted) > 0 || appearanceTouched || hook != nil {
+		var updated storage.SystemConfig
 		err := r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
 			if appearanceTouched {
 				cur, err := r.loadFrom(ctx, tx)
 				if err != nil {
 					return err
 				}
-				if err := applyAppearancePatchToValidated(cur, validated, deleted); err != nil {
+				if err := applyAppearancePatchToValidated(cur, themePatch, validated, deleted); err != nil {
 					return fmt.Errorf("%w: %s", storage.ErrInvalid, err.Error())
 				}
 			}
@@ -476,11 +504,14 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 					return err
 				}
 			}
-			return nil
+			var err error
+			updated, err = r.loadFrom(ctx, tx)
+			return err
 		})
 		if err != nil {
 			return storage.SystemConfig{}, err
 		}
+		return updated, nil
 	}
 
 	return r.Load(ctx)
@@ -502,22 +533,6 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 		}
 		return s, true, nil
 
-	case "skin_light":
-		// "custom" is checked against the stored (or patched) custom theme in
-		// applyAppearancePatchToValidated.
-		s, ok := raw.(string)
-		if !ok || !(storage.IsValidLightSkinID(s) || s == storage.CustomSkinID) {
-			return "", false, fmt.Errorf("skin_light must be a valid light skin id")
-		}
-		return s, true, nil
-
-	case "skin_dark":
-		s, ok := raw.(string)
-		if !ok || !(storage.IsValidDarkSkinID(s) || s == storage.CustomSkinID) {
-			return "", false, fmt.Errorf("skin_dark must be a valid dark skin id")
-		}
-		return s, true, nil
-
 	case "sidebar_translucency":
 		s, ok := raw.(string)
 		if !ok || !storage.IsValidSidebarTranslucency(s) {
@@ -531,34 +546,6 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 			return "", false, fmt.Errorf("window_gradient must be a boolean (or null to use each skin's default)")
 		}
 		return strconv.FormatBool(b), true, nil
-
-	case "custom_theme":
-		m, err := requireExactObject(raw, "custom_theme", []string{"colors", "window_gradient", "darker_sidebar"})
-		if err != nil {
-			return "", false, err
-		}
-		list, ok := m["colors"].([]any)
-		if !ok || len(list) != storage.CustomThemeColorCount {
-			return "", false, fmt.Errorf("custom_theme.colors must be an array of exactly %d #RRGGBB colours", storage.CustomThemeColorCount)
-		}
-		colors := make([]string, 0, len(list))
-		for i, entry := range list {
-			color, ok := entry.(string)
-			if !ok || len(color) != 7 {
-				return "", false, fmt.Errorf("custom_theme.colors[%d] must be a #RRGGBB colour", i)
-			}
-			colors = append(colors, color)
-		}
-		gradient, ok1 := m["window_gradient"].(bool)
-		darker, ok2 := m["darker_sidebar"].(bool)
-		if !ok1 || !ok2 {
-			return "", false, fmt.Errorf("custom_theme.window_gradient and custom_theme.darker_sidebar must be booleans")
-		}
-		encoded, err := storage.EncodeCustomTheme(storage.CustomTheme{Colors: colors, WindowGradient: gradient, DarkerSidebar: darker})
-		if err != nil {
-			return "", false, err
-		}
-		return encoded, true, nil
 
 	case "theme":
 		s, ok := raw.(string)
@@ -626,7 +613,7 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 	case "chat_font_family":
 		s, ok := raw.(string)
 		if !ok || !validChatFontFamilies[s] {
-			return "", false, fmt.Errorf("chat_font_family must be one of: system, manrope, serif, mono")
+			return "", false, fmt.Errorf("chat_font_family must be one of: system, macos, manrope, serif, mono")
 		}
 		return s, true, nil
 
@@ -709,45 +696,14 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 		return string(b), true, err
 
 	case "terminal":
-		m, err := requireExactObject(raw, "terminal", []string{
-			"font_family", "font_size", "line_height", "cursor_style",
-			"cursor_blink", "scrollback_lines", "shell", "start_directory",
-		})
+		tp, err := parseTerminalPreferences(raw)
 		if err != nil {
 			return "", false, err
 		}
-		ff, ok1 := m["font_family"].(string)
-		fs, ok2 := asInt(m["font_size"])
-		lh, ok3 := asFloat(m["line_height"])
-		cs, ok4 := m["cursor_style"].(string)
-		cb, ok5 := m["cursor_blink"].(bool)
-		sb, ok6 := asInt(m["scrollback_lines"])
-		sh, ok7 := m["shell"].(string)
-		sd, ok8 := m["start_directory"].(string)
-		if !ok1 || !validTerminalFonts[ff] ||
-			!ok2 || fs < 10 || fs > 22 ||
-			!ok3 || lh < 1.0 || lh > 1.6 ||
-			!ok4 || !validTerminalCursors[cs] ||
-			!ok5 ||
-			!ok6 || !validTerminalScrollbacks[sb] ||
-			!ok7 || len(sh) > 4096 ||
-			!ok8 || !validTerminalStartDirs[sd] {
-			return "", false, fmt.Errorf("terminal preferences invalid")
-		}
-		trimmedShell := strings.TrimSpace(sh)
-		if trimmedShell != "" && !IsAvailableTerminalShell(trimmedShell) {
+		if tp.Shell != "" && !IsAvailableTerminalShell(tp.Shell) {
 			return "", false, fmt.Errorf("terminal.shell must be an available login shell")
 		}
-		b, err := json.Marshal(storage.TerminalPreferences{
-			FontFamily:      ff,
-			FontSize:        fs,
-			LineHeight:      lh,
-			CursorStyle:     cs,
-			CursorBlink:     cb,
-			ScrollbackLines: sb,
-			Shell:           trimmedShell,
-			StartDirectory:  sd,
-		})
+		b, err := json.Marshal(tp)
 		return string(b), true, err
 
 	case "open_apps":
@@ -868,6 +824,37 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 	}
 
 	return "", false, fmt.Errorf("unsupported setting %s", key)
+}
+
+func parseTerminalPreferences(raw any) (storage.TerminalPreferences, error) {
+	var tp storage.TerminalPreferences
+	m, err := requireExactObject(raw, "terminal", []string{
+		"font_family", "font_size", "line_height", "cursor_style",
+		"cursor_blink", "scrollback_lines", "shell", "start_directory",
+	})
+	if err != nil {
+		return tp, err
+	}
+	var fontOK, sizeOK, heightOK, cursorOK, blinkOK, scrollOK, shellOK, dirOK bool
+	tp.FontFamily, fontOK = m["font_family"].(string)
+	tp.FontSize, sizeOK = asInt(m["font_size"])
+	tp.LineHeight, heightOK = asFloat(m["line_height"])
+	tp.CursorStyle, cursorOK = m["cursor_style"].(string)
+	tp.CursorBlink, blinkOK = m["cursor_blink"].(bool)
+	tp.ScrollbackLines, scrollOK = asInt(m["scrollback_lines"])
+	tp.Shell, shellOK = m["shell"].(string)
+	tp.StartDirectory, dirOK = m["start_directory"].(string)
+	if !fontOK || !validTerminalFonts[tp.FontFamily] ||
+		!sizeOK || tp.FontSize < 10 || tp.FontSize > 22 ||
+		!heightOK || tp.LineHeight < 1.0 || tp.LineHeight > 1.6 ||
+		!cursorOK || !validTerminalCursors[tp.CursorStyle] ||
+		!blinkOK || !scrollOK || !validTerminalScrollbacks[tp.ScrollbackLines] ||
+		!shellOK || len(tp.Shell) > 4096 ||
+		!dirOK || !validTerminalStartDirs[tp.StartDirectory] {
+		return storage.TerminalPreferences{}, fmt.Errorf("terminal preferences invalid")
+	}
+	tp.Shell = strings.TrimSpace(tp.Shell)
+	return tp, nil
 }
 
 func parseToolPreferencesStrict(raw any) (storage.ToolPreferences, error) {
@@ -1171,43 +1158,158 @@ func asInt(v any) (int, bool) {
 	}
 }
 
-func isAppearanceSettingKey(key string) bool {
+// IsAppearanceSettingKey reports whether a PATCH key changes how the app looks.
+func IsAppearanceSettingKey(key string) bool {
 	switch key {
-	case "appearance_mode", "skin_light", "skin_dark", "sidebar_translucency",
-		"theme", "accent", "system_light_theme", "frame_opacity", "custom_theme":
+	case "appearance_mode", "sidebar_translucency", "frame_opacity", "window_gradient",
+		"theme", "accent", "system_light_theme":
 		return true
-	default:
-		return false
 	}
+	return isThemeSettingKey(key)
+}
+
+func isThemeSettingKey(key string) bool {
+	switch key {
+	case "app_theme", "saved_themes", "theme_shown", "theme_note", "skin_light", "skin_dark", "custom_theme", "rail_scrims":
+		return true
+	}
+	return false
+}
+
+// validSkinRow reports whether skin_light or skin_dark may hold id. A skin that
+// was removed counts, in its mode: it reads as Default.
+func validSkinRow(id, mode string, hasCustom bool) bool {
+	if removed, ok := storage.RemovedSkinMode(id); ok {
+		return removed == mode
+	}
+	if mode == "light" {
+		return storage.IsValidLightSkinSetting(id, hasCustom)
+	}
+	return storage.IsValidDarkSkinSetting(id, hasCustom)
+}
+
+// parseThemeSetting reads one key of a patch into patch; false when the key is
+// not about the theme.
+func parseThemeSetting(patch *storage.ThemePatch, key string, raw any) (bool, error) {
+	text, isText := raw.(string)
+	switch key {
+	case "app_theme":
+		if !isText || len(text) > 80 {
+			return true, fmt.Errorf("app_theme must be a theme id")
+		}
+		patch.Theme = &text
+	case "theme_shown":
+		if text != "light" && text != "dark" {
+			return true, fmt.Errorf("theme_shown must be one of: light, dark")
+		}
+		patch.Shown = text
+	case "theme_note":
+		if raw != nil {
+			return true, fmt.Errorf("theme_note can only be closed (null)")
+		}
+		patch.CloseNote = true
+	case "saved_themes":
+		saved, err := storage.ParseSavedThemesPatch(raw)
+		if err != nil {
+			return true, err
+		}
+		patch.Saved = saved
+	case "skin_light":
+		if !isText || !validSkinRow(text, "light", true) {
+			return true, fmt.Errorf("skin_light must be a valid light skin id")
+		}
+		patch.SkinLight = &text
+	case "skin_dark":
+		if !isText || !validSkinRow(text, "dark", true) {
+			return true, fmt.Errorf("skin_dark must be a valid dark skin id")
+		}
+		patch.SkinDark = &text
+	case "custom_theme":
+		if raw == nil {
+			patch.ClearCustom = true
+			return true, nil
+		}
+		custom, err := storage.ParseCustomTheme(raw)
+		if err != nil {
+			return true, err
+		}
+		patch.Custom = &custom
+	case "rail_scrims":
+		patch.SetRailScrims = true
+		if raw == nil {
+			return true, nil
+		}
+		picks, err := storage.ParseRailScrims(raw)
+		if err != nil {
+			return true, err
+		}
+		patch.RailScrims = picks
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+func setThemeConfig(cfg *storage.SystemConfig, theme storage.ThemeState) {
+	cfg.AppTheme, cfg.SkinLight, cfg.SkinDark = theme.Theme, theme.SkinLight, theme.SkinDark
+	cfg.CustomTheme, cfg.RailScrims = theme.Custom, theme.RailScrims
+	cfg.SavedThemes, cfg.ThemeNote = theme.Saved, theme.Note
+}
+
+func themeStateOf(cfg storage.SystemConfig) storage.ThemeState {
+	return storage.ThemeState{
+		Theme: cfg.AppTheme, SkinLight: cfg.SkinLight, SkinDark: cfg.SkinDark,
+		Custom: cfg.CustomTheme, RailScrims: cfg.RailScrims, Saved: cfg.SavedThemes, Note: cfg.ThemeNote,
+	}
+}
+
+// themeRows writes every row of the theme, so the next read finds what this
+// one did, whatever was stored before.
+func themeRows(theme storage.ThemeState, validated map[string]string, deleted map[string]bool) error {
+	saved, err := storage.EncodeSavedThemes(theme.Saved)
+	if err != nil {
+		return err
+	}
+	rows := map[string]string{
+		"app_theme": theme.Theme, "skin_light": theme.SkinLight, "skin_dark": theme.SkinDark,
+		"saved_themes": saved, "custom_theme": "", "rail_scrims": "", "theme_note": "",
+	}
+	if theme.Custom != nil {
+		if rows["custom_theme"], err = storage.EncodeCustomTheme(*theme.Custom); err != nil {
+			return err
+		}
+	}
+	for key, value := range map[string]any{"rail_scrims": theme.RailScrims, "theme_note": theme.Note} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if string(raw) != "null" && string(raw) != "{}" {
+			rows[key] = string(raw)
+		}
+	}
+	for key, value := range rows {
+		if value == "" {
+			deleted[key] = true
+		} else {
+			validated[key] = value
+		}
+	}
+	return nil
 }
 
 // applyAppearancePatchToValidated translates legacy appearance writes (theme,
 // accent, system_light_theme, frame_opacity) into the canonical v0.8.2 keys per
 // skins/settings-ux.md Section 6.6 while letting explicit new keys take precedence.
 // Gradient skins never overwrite or clear stored sidebar_translucency / frame_opacity.
-// v0.8.4: skin_light / skin_dark may be "custom" only while a custom theme is
-// stored or set in the same patch; removing the custom theme moves a mode that
-// used it back to that mode's default skin.
-func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[string]string, deleted map[string]bool) error {
+// v0.8.4: the theme itself is storage.ThemeState.Apply; skins that follow from a
+// legacy key go there as what an older client wrote.
+func applyAppearancePatchToValidated(cur storage.SystemConfig, themePatch storage.ThemePatch, validated map[string]string, deleted map[string]bool) error {
 	mode := cur.AppearanceMode
 	if !storage.IsValidAppearanceMode(mode) {
 		mode = storage.DefaultAppearanceMode
 	}
-	hasCustom := cur.CustomTheme != nil
-	if _, ok := validated["custom_theme"]; ok {
-		hasCustom = true
-	}
-	if deleted["custom_theme"] {
-		hasCustom = false
-	}
-	skinLight := cur.SkinLight
-	if !storage.IsValidLightSkinSetting(skinLight, hasCustom) {
-		skinLight = storage.DefaultLightSkin
-	}
-	skinDark := cur.SkinDark
-	if !storage.IsValidDarkSkinSetting(skinDark, hasCustom) {
-		skinDark = storage.DefaultDarkSkin
-	}
+	skinLight, skinDark := cur.SkinLight, cur.SkinDark
 	var sidebarTrans *string
 	if cur.SidebarTranslucency != nil && storage.IsValidSidebarTranslucency(*cur.SidebarTranslucency) {
 		cp := *cur.SidebarTranslucency
@@ -1220,8 +1322,7 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 	}
 
 	_, hasNewMode := validated["appearance_mode"]
-	_, hasNewLight := validated["skin_light"]
-	_, hasNewDark := validated["skin_dark"]
+	hasNewLight, hasNewDark := themePatch.SkinLight != nil, themePatch.SkinDark != nil
 	newSidebarTrans, hasNewSidebarTrans := validated["sidebar_translucency"]
 	delSidebarTrans := deleted["sidebar_translucency"]
 	oldTheme, hasOldTheme := validated["theme"]
@@ -1291,18 +1392,23 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 	if hasNewMode {
 		mode = validated["appearance_mode"]
 	}
-	if hasNewLight {
-		skinLight = validated["skin_light"]
-		if !storage.IsValidLightSkinSetting(skinLight, hasCustom) {
-			return fmt.Errorf("skin_light can be custom only while a custom theme is stored")
+	if !hasNewLight && !hasNewDark && (skinLight != cur.SkinLight || skinDark != cur.SkinDark || hasOldAccent) {
+		themePatch.Legacy = true
+		if skinLight != cur.SkinLight || hasOldAccent {
+			themePatch.SkinLight = &skinLight
+		}
+		if skinDark != cur.SkinDark || hasOldAccent {
+			themePatch.SkinDark = &skinDark
 		}
 	}
-	if hasNewDark {
-		skinDark = validated["skin_dark"]
-		if !storage.IsValidDarkSkinSetting(skinDark, hasCustom) {
-			return fmt.Errorf("skin_dark can be custom only while a custom theme is stored")
-		}
+	theme, err := themeStateOf(cur).Apply(themePatch, mode, time.Now().UnixMilli())
+	if err != nil {
+		return err
 	}
+	if err := themeRows(theme, validated, deleted); err != nil {
+		return err
+	}
+	validated["theme_rev"] = strconv.Itoa(cur.ThemeRev + 1)
 
 	// Apply translucency and opacity updates (Q22-Q25 / settings-ux.md §4.2, §6.4, §6.6).
 	if delSidebarTrans {
@@ -1336,8 +1442,6 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 
 	// Persist canonical v0.8.2 keys; omit/delete optional translucency/opacity keys when absent.
 	validated["appearance_mode"] = mode
-	validated["skin_light"] = skinLight
-	validated["skin_dark"] = skinDark
 
 	if sidebarTrans != nil {
 		validated["sidebar_translucency"] = *sidebarTrans
@@ -1356,7 +1460,7 @@ func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[str
 	}
 
 	derivedTheme, derivedAccent, derivedSysLight :=
-		storage.DeriveDeprecatedAppearance(mode, skinLight, skinDark)
+		storage.DeriveDeprecatedAppearance(mode, theme.SkinLight, theme.SkinDark)
 	validated["theme"] = derivedTheme
 	validated["accent"] = derivedAccent
 	validated["system_light_theme"] = derivedSysLight

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -464,6 +465,45 @@ func parseValidPanicResult(raw string) (ToolResult, bool) {
 	return validatePanicResultMap(obj)
 }
 
+// Replay the original receipt, not the current state of the job or timer.
+// A corrupt receipt is an unknown outcome, never a new reservation.
+func parsePAWriteReceipt(method, raw string) (ToolResult, bool) {
+	obj, err := parseStrictJSONObject(raw)
+	if err != nil || !utf8.ValidString(raw) || obj["ok"] != true {
+		return ToolResult{}, false
+	}
+	var requestID string
+	if id, hasID := obj["request_id"]; hasID {
+		var ok bool
+		requestID, ok = id.(string)
+		if !ok {
+			return ToolResult{}, false
+		}
+		delete(obj, "request_id")
+	}
+	data, ok := obj["data"].(map[string]any)
+	if !ok || len(obj) != 2 {
+		return ToolResult{}, false
+	}
+	nonblank := func(key string) bool {
+		value, _ := data[key].(string)
+		return strings.TrimSpace(value) != ""
+	}
+	var valid bool
+	switch method {
+	case "pa.work":
+		valid = len(data) == 2 && nonblank("job_id") && data["status"] == "open"
+	case "pa.ask":
+		valid = len(data) == 2 && nonblank("ask_id") && data["status"] == "pending"
+	case "pa.deadline":
+		due, _ := data["due_at"].(string)
+		at, err := time.Parse(time.RFC3339Nano, due)
+		valid = err == nil && at.UTC().Format(time.RFC3339Nano) == due && nonblank("timer_id") &&
+			(len(data) == 2 || len(data) == 3 && nonblank("automation_id"))
+	}
+	return okResult(requestID, data), valid
+}
+
 type parsedPanicFallback struct {
 	res             ToolResult
 	ownerInstanceID string
@@ -806,9 +846,16 @@ func (l *Ledger) LookupOrReserveWithToken(ctx context.Context, callerID, idempot
 			return nil, false, "", fmt.Errorf("%s: idempotent request %q is already in flight", ErrCodeConflict, idempotencyKey)
 		}
 		if status == "succeeded" && resultJSON.Valid {
-			var res ToolResult
-			if uErr := json.Unmarshal([]byte(resultJSON.String), &res); uErr == nil {
-				return &res, false, "", nil
+			switch method {
+			case "pa.work", "pa.ask", "pa.deadline":
+				if res, ok := parsePAWriteReceipt(method, resultJSON.String); ok {
+					return &res, false, "", nil
+				}
+			default:
+				var res ToolResult
+				if uErr := json.Unmarshal([]byte(resultJSON.String), &res); uErr == nil {
+					return &res, false, "", nil
+				}
 			}
 		}
 		if status == "failed" && errorJSON.Valid {

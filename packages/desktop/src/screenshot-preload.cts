@@ -16,11 +16,26 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('desktop:screenshot-overlay:refresh', handler);
       return () => ipcRenderer.removeListener('desktop:screenshot-overlay:refresh', handler);
     },
-    complete: (captureId: string, bytes: Uint8Array) => {
+    onClear: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on('desktop:screenshot-overlay:clear', handler);
+      return () => ipcRenderer.removeListener('desktop:screenshot-overlay:clear', handler);
+    },
+    complete: (
+      captureId: string,
+      bytes: Uint8Array,
+      action?: 'copy' | 'save' | 'pin',
+      /** For a pin: the top left corner of the crop, in image pixels. */
+      origin?: { x: number; y: number },
+    ) => {
       if (typeof captureId !== 'string' || !ArrayBuffer.isView(bytes)) {
         return Promise.resolve(false);
       }
-      return ipcRenderer.invoke('desktop:screenshot-overlay:complete', captureId, bytes);
+      return ipcRenderer.invoke(
+        'desktop:screenshot-overlay:complete',
+        captureId,
+        action === undefined ? bytes : action === 'pin' ? { action, bytes, origin } : { action, bytes },
+      );
     },
   }),
 );

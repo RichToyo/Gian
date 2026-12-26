@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getSkinEntry } from '@gian/shared';
 import type {
   GianMenubarBridge,
   MenubarAppearance,
@@ -8,6 +7,7 @@ import type {
   UsageSelection,
 } from '@gian/shared';
 import { MenubarApp } from './MenubarApp.js';
+import { followAppearance } from './panel-theme.js';
 import { quotaRefreshKey } from './quota-row.js';
 import type { QuotaLoadState } from './QuotaSection.js';
 import {
@@ -67,18 +67,7 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
     return true;
   }, []);
 
-  useEffect(() => {
-    if (!appearance) return;
-    const skin = getSkinEntry(appearance.skin);
-    // As in the app (theme.ts skinAttributes): the skin's own mode, so the
-    // legacy warm palette never mixes into a skin's tokens.
-    document.body.dataset.theme = skin.mode;
-    document.body.dataset.skin = skin.id;
-    document.body.dataset.sidebarKind = skin.kind;
-    document.body.dataset.sidebarTranslucency = skin.translucency.adjustable ? 'adjustable' : 'locked';
-    document.body.dataset.glass = appearance.glass ? 'on' : 'off';
-    document.body.style.setProperty('--frame-opacity', String(appearance.opacity));
-  }, [appearance]);
+  useEffect(() => (appearance ? followAppearance(document.body, appearance) : undefined), [appearance]);
 
   const fetchSnapshot = useCallback(async (sel: UsageSelection) => {
     const seq = ++snapshotSeq.current;

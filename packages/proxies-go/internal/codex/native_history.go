@@ -687,14 +687,7 @@ func (c *rolloutPathCache) readRolloutSnapshot(codexHome, sessionID, nativeSessi
 		}
 		reader := bufio.NewReaderSize(io.LimitReader(f, seg.end), rolloutChunkBytes)
 		for {
-			lineBytes, rerr := reader.ReadBytes('\n')
-			hasNL := len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\n'
-			if hasNL {
-				lineBytes = lineBytes[:len(lineBytes)-1]
-			}
-			if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
-				lineBytes = lineBytes[:len(lineBytes)-1]
-			}
+			lineBytes, hasNL, rerr := readCodexLine(reader, proxysdk.MaxNDJSONLineBytes)
 			if len(lineBytes) > proxysdk.MaxNDJSONLineBytes {
 				_ = f.Close()
 				return nil, true, errors.New("Codex history record exceeds the per-record read limit.")

@@ -5,32 +5,15 @@
 // enforced while Node gains the exception managed JS runtimes need for their
 // upstream-adhoc-signed native addons.
 const { execFileSync } = require('node:child_process');
-const { chmodSync, copyFileSync, existsSync, mkdirSync } = require('node:fs');
+const { existsSync, lstatSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
 
-const { GO_PROXIES, shouldBundleGoProxies } = require('../../scripts/build-proxies.cjs');
 const NODE_ENTITLEMENTS = join('resources', 'entitlements.mac.node.plist');
 const BUNDLED_NODE = join('Contents', 'Resources', 'runtime', 'node');
 const REQUIRED_ENTITLEMENTS = [
   'com.apple.security.cs.allow-jit',
   'com.apple.security.cs.disable-library-validation',
 ];
-
-function stageBundledGoProxies(appPath, projectDir) {
-  const sourceDir = join(projectDir, 'proxies-bin');
-  const destDir = join(appPath, 'Contents', 'Resources', 'proxies');
-  mkdirSync(destDir, { recursive: true });
-  for (const name of GO_PROXIES) {
-    const src = join(sourceDir, name);
-    if (!existsSync(src)) {
-      throw new Error(`Bundled Go proxy is missing: ${src}`);
-    }
-    const dest = join(destDir, name);
-    copyFileSync(src, dest);
-    chmodSync(dest, 0o755);
-  }
-  return destDir;
-}
 
 function findDeveloperIdIdentity(keychain) {
   const args = ['find-identity', '-v', '-p', 'codesigning'];
@@ -59,51 +42,49 @@ function signBundledNode(appPath, { identity, keychain, projectDir }) {
   return node;
 }
 
-function signBundledGoBinaries(appPath, { identity, keychain, requireProxies = true }) {
+function signGoHost(appPath, options) {
+  const bin = join(appPath, 'Contents', 'Resources', 'runtime', 'gian-host');
+  if (!existsSync(bin)) throw new Error(`Bundled Go Host is missing: ${bin}`);
+  return signRuntimeBinary(bin, options);
+}
+
+// The trackpad addon is loaded into the App itself, which validates libraries:
+// it needs the App's own identity, and no exception.
+function signHaptics(appPath, options) {
+  const addon = join(appPath, 'Contents', 'Resources', 'runtime', 'haptics.node');
+  if (!lstatSync(addon, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Bundled haptics addon is missing or not a regular file: ${addon}`);
+  }
+  execFileSync('lipo', [addon, '-verify_arch', 'arm64']);
+  return signRuntimeBinary(addon, options);
+}
+
+function signRuntimeBinary(bin, { identity, keychain }) {
   const adhoc = identity === '-' || process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false';
   const signId = adhoc ? '-' : findDeveloperIdIdentity(keychain);
-  const resources = join(appPath, 'Contents', 'Resources');
-  const proxiesDir = join(resources, 'proxies');
-  const targets = [
-    join(resources, 'runtime', 'gian-host'),
-  ];
-  if (requireProxies) {
-    targets.push(...GO_PROXIES.map(name => join(proxiesDir, name)));
-  } else if (existsSync(proxiesDir)) {
-    for (const name of GO_PROXIES) {
-      const candidate = join(proxiesDir, name);
-      if (existsSync(candidate)) targets.push(candidate);
-    }
+  const args = ['--force', '--sign', signId];
+  if (!adhoc) {
+    args.push('--options', 'runtime', '--timestamp');
+    if (keychain) args.push('--keychain', keychain);
+  } else {
+    args.push('--timestamp=none');
   }
-  for (const bin of targets) {
-    if (!existsSync(bin)) throw new Error(`Bundled Go binary is missing: ${bin}`);
-    const args = ['--force', '--sign', signId];
-    if (!adhoc) {
-      args.push('--options', 'runtime', '--timestamp');
-      if (keychain) args.push('--keychain', keychain);
-    } else {
-      args.push('--timestamp=none');
-    }
-    args.push(bin);
-    execFileSync('codesign', args, { stdio: 'inherit' });
-    execFileSync('codesign', ['--verify', '--strict', bin]);
-  }
-  return targets;
+  args.push(bin);
+  execFileSync('codesign', args, { stdio: 'inherit' });
+  execFileSync('codesign', ['--verify', '--strict', bin]);
+  return bin;
 }
 
 module.exports = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
   const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-  const bundleProxies = shouldBundleGoProxies(process.env);
-  if (bundleProxies) {
-    stageBundledGoProxies(appPath, context.packager.projectDir);
+  const proxiesDir = join(appPath, 'Contents', 'Resources', 'proxies');
+  if (existsSync(proxiesDir) && readdirSync(proxiesDir).length) {
+    throw new Error(`Desktop proxies must be installed from the Catalog, not bundled in ${proxiesDir}`);
   }
   if (process.env.GIAN_ALLOW_LOCAL_GO_TEST_PACKAGE === '1') {
-    signBundledGoBinaries(appPath, {
-      identity: '-',
-      keychain: process.env.CSC_KEYCHAIN,
-      requireProxies: bundleProxies,
-    });
+    signGoHost(appPath, { identity: '-' });
+    signHaptics(appPath, { identity: '-' });
     return;
   }
   const { assertExecutionAllowed } = await import('../../scripts/execution-policy.mjs');
@@ -121,15 +102,14 @@ module.exports = async function afterPack(context) {
       projectDir: context.packager.projectDir,
     });
   }
-  signBundledGoBinaries(appPath, {
+  const signing = {
     identity: context.packager.platformSpecificBuildOptions.identity,
     keychain: process.env.CSC_KEYCHAIN,
-    requireProxies: bundleProxies,
-  });
+  };
+  signGoHost(appPath, signing);
+  signHaptics(appPath, signing);
 };
 module.exports.signBundledNode = signBundledNode;
-module.exports.signBundledGoBinaries = signBundledGoBinaries;
-module.exports.stageBundledGoProxies = stageBundledGoProxies;
-module.exports.shouldBundleGoProxies = shouldBundleGoProxies;
+module.exports.signGoHost = signGoHost;
+module.exports.signHaptics = signHaptics;
 module.exports.BUNDLED_NODE = BUNDLED_NODE;
-module.exports.GO_PROXIES = GO_PROXIES;

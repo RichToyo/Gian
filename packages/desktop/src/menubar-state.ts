@@ -1,8 +1,8 @@
 import { readFileSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
-  isMenubarPreferences, isMenubarSnapshot, isOfficialQuotaSnapshot, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS,
-  type MenubarPreferences, type MenubarSnapshotV2,
+  isMenubarPreferences, isMenubarSnapshot, isMenubarTheme, isOfficialQuotaSnapshot, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS,
+  type MenubarPreferences, type MenubarSnapshotV2, type MenubarTheme,
 } from '@gian/shared';
 
 // Reuse the exact v1 guards after validating the added counters and projecting
@@ -48,6 +48,23 @@ export class MenubarPanelAnchor {
   }
 }
 
+/** The Slack theme or custom theme the stored settings show in `mode`, for the
+ * panel to paint, or null when they name a catalog skin or are malformed (the
+ * panel then paints the catalog skin). The renderer owns the themes; here the
+ * settings are only checked and passed on. */
+export function menubarTheme(settings: Record<string, unknown>, mode: 'light' | 'dark'): MenubarTheme | null {
+  const id = mode === 'dark' ? settings.skin_dark : settings.skin_light;
+  const picks = settings.rail_scrims as Record<string, Record<string, unknown> | null> | null | undefined;
+  const railScrim = typeof id === 'string' && picks && Object.hasOwn(picks, id) ? picks[id]?.[mode] : null;
+  const theme = {
+    id,
+    custom: id === 'custom' ? settings.custom_theme : null,
+    windowGradient: typeof settings.window_gradient === 'boolean' ? settings.window_gradient : null,
+    railScrim: railScrim === 'none' || railScrim === 'light' || railScrim === 'dark' ? railScrim : null,
+  };
+  return isMenubarTheme(theme) ? theme : null;
+}
+
 export function menubarRequestTimeout(path: string, method: 'GET' | 'POST'): number {
   return method === 'POST' && /^\/api\/agents\/[^/?#]+\/official-quota\/refresh$/u.test(path)
     ? OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS + 5_000 : 12_000;
@@ -80,6 +97,7 @@ export function isMenubarResource(url: string, entry: URL): boolean {
     if (candidate.origin !== entry.origin || candidate.username || candidate.password) return false;
     if (candidate.pathname === entry.pathname) return candidate.search === '';
     return /^\/(?:assets\/|src\/|node_modules\/|@vite\/|@react-refresh$|@fs\/|@id\/)/u.test(candidate.pathname)
+      || /^\/fonts\/lato\/Lato(?:Latin)?-[A-Za-z]+\.woff2$/u.test(candidate.pathname)
       || /^\/api\/proxies\/[a-zA-Z0-9_.%:-]+\/logo\/(?:light|dark)$/u.test(candidate.pathname);
   } catch { return false; }
 }

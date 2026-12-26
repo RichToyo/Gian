@@ -46,6 +46,14 @@ test('chat font · valid px / family round-trip', async () => {
   await ctx.cleanup?.();
 });
 
+test('chat font · the font of macOS is a value of its own (v0.8.4)', async () => {
+  const ctx = await makeTestApp();
+  assert.equal(loadConfig(ctx.db).chat_font_family, 'system');
+  saveConfig(ctx.db, { chat_font_family: 'macos' });
+  assert.equal(loadConfig(ctx.db).chat_font_family, 'macos');
+  await ctx.cleanup?.();
+});
+
 test('chat font · half-pixel sizes are accepted, finer ones are not', async () => {
   const ctx = await makeTestApp();
   saveConfig(ctx.db, { chat_font_size: 17.5 });

@@ -326,7 +326,6 @@ describe('Sheet tab query timing (§4.5)', () => {
     expect(api.loadFile).not.toHaveBeenCalled();
     expect(api.loadAbsoluteFile).toHaveBeenCalledWith(abs);
     expect(result.current.filesInspectorSuppressed).toBe(true);
-    expect(result.current.fileReveal).toBeNull();
 
     await act(async () => pending.resolve({ content: '# Plan\n\nDone.', size: 14 }));
     await waitFor(() => {

@@ -1,12 +1,10 @@
 /**
- * Schedule detail (Issue #51): Definition editing through the Codex-style
- * structured frequency card (2026-09-15 owner: Repeat = once/interval/custom,
- * custom compiles to cron — no raw cron input, no timezone field, system
- * timezone on save), the read-only "Runs in" row with the Open chat jump,
- * expected_revision + Idempotency-Key on save, the 409 conflict notice +
- * canonical reload, the paginated run log covering every status, bound-run
- * Turn navigation, and the hidden Fork transcript opening inline without
- * touching the session list.
+ * The form of an automation (Issue #51) through the Codex-style structured
+ * frequency card (2026-09-15 owner: Repeat = once/interval/custom, custom
+ * compiles to cron, no raw cron input), the read-only "Runs in" row with the
+ * Open chat jump, expected_revision + Idempotency-Key on save, and the 409
+ * conflict notice + canonical reload. The details and their runs are in
+ * automation-details.test.tsx.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -14,14 +12,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import type { Session } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { ScheduleDetail } from '../src/views/ScheduleDetail.js';
+import { useScheduleDetail } from '../src/controllers/use-schedules.js';
 import { notifyScheduleChanged } from '../src/presentation/schedule-sync.js';
+import { DefinitionForm } from '../src/views/ScheduleDetail.js';
 import { mockFetch } from './setup.js';
 import { createOperationHarness } from './operation-test-utils.js';
 import {
   createFetchRouter,
   jsonResponse,
-  makeRun,
   makeSchedule,
   scheduleErrorResponse,
 } from './schedule-fixtures.js';
@@ -32,30 +30,25 @@ const CONTROL_SESSION = {
   status: 'done',
 } as unknown as Session;
 
-function renderDetail(
-  harness: ReturnType<typeof createOperationHarness>,
-  props: Partial<Parameters<typeof ScheduleDetail>[0]> = {},
-) {
-  const ui: ReactElement = (
-    <LocaleProvider locale="en">
-      <ScheduleDetail
-        scheduleId="sch-1"
-        sessions={[CONTROL_SESSION]}
-        onBack={() => undefined}
-        onOpenScheduledTurn={() => undefined}
-        onOpenConversation={() => undefined}
-        {...props}
-      />
-    </LocaleProvider>
+/** The form over the Host's automation, read again after a save (as in the Edit sheet). */
+function Form({ session, onOpenConversation }: { session: Session | null; onOpenConversation: (sessionId: string) => void }) {
+  const detail = useScheduleDetail('sch-1');
+  return detail.schedule && (
+    <>
+      <DefinitionForm schedule={detail.schedule} controlSession={session} onOpenConversation={onOpenConversation} onSaved={() => void detail.refresh()} />
+      <output data-testid="revision">{detail.schedule.revision}</output>
+    </>
   );
+}
+
+function renderDetail(harness: ReturnType<typeof createOperationHarness>, props: Partial<Parameters<typeof Form>[0]> = {}) {
+  const ui: ReactElement = <LocaleProvider locale="en"><Form session={CONTROL_SESSION} onOpenConversation={() => undefined} {...props} /></LocaleProvider>;
   return render(ui, { wrapper: harness.wrapper });
 }
 
-/** Standard routes: definition GET + runs GET; extra routes prepend. */
+/** Standard routes: definition GET and PATCH. */
 function detailRouter(options: {
   schedule?: ReturnType<typeof makeSchedule>;
-  runs?: ReturnType<typeof makeRun>[];
-  runsCursor?: string | null;
   patch?: (call: { body: unknown }) => Response;
 } = {}) {
   const schedule = options.schedule ?? makeSchedule();
@@ -68,10 +61,7 @@ function detailRouter(options: {
     },
     {
       match: (url, method) => url.startsWith('/api/schedules/sch-1/runs') && method === 'GET',
-      respond: () => jsonResponse({
-        runs: options.runs ?? [],
-        next_cursor: options.runsCursor ?? null,
-      }),
+      respond: () => jsonResponse({ runs: [], next_cursor: null }),
     },
     {
       match: (url, method) => url === '/api/schedules/sch-1' && method === 'GET',
@@ -80,31 +70,7 @@ function detailRouter(options: {
   ]);
 }
 
-describe('ScheduleDetail Definition tab', () => {
-  it('fills the shared panel-2 shell: Close deselects, Back only in the narrow swap', async () => {
-    const router = detailRouter();
-    mockFetch(router.handler);
-    const onBack = vi.fn();
-    renderDetail(createOperationHarness(), { onBack });
-    await screen.findByTestId('schedule-field-name');
-
-    // Wide layout: no Back button, the Close (X) is the dismiss affordance.
-    expect(screen.queryByTestId('schedule-back')).toBeNull();
-    await userEvent.click(screen.getByTestId('schedule-close'));
-    expect(onBack).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows the Back chevron alongside Close when showBack (narrow swap)', async () => {
-    const router = detailRouter();
-    mockFetch(router.handler);
-    const onBack = vi.fn();
-    renderDetail(createOperationHarness(), { onBack, showBack: true });
-    await screen.findByTestId('schedule-field-name');
-
-    await userEvent.click(screen.getByTestId('schedule-back'));
-    expect(onBack).toHaveBeenCalledTimes(1);
-  });
-
+describe('The form of an automation', () => {
   it('loads the definition, edits fields, and saves with expected_revision', async () => {
     const router = detailRouter();
     mockFetch(router.handler);
@@ -116,8 +82,8 @@ describe('ScheduleDetail Definition tab', () => {
     // the Open chat jump — never as an input.
     expect(screen.getByTestId('schedule-conversation')).toHaveTextContent('Release watch — Claude · Gian');
     expect(screen.getByTestId('schedule-open-chat')).toBeEnabled();
-    // No timezone field (2026-09-15 owner): saves pin the system timezone.
-    expect(screen.queryByTestId('schedule-field-timezone')).toBeNull();
+    // It keeps the time zone it was made for (0.8, C5), wherever it is edited.
+    expect(screen.getByTestId('schedule-field-timezone')).toHaveValue('Asia/Shanghai');
 
     const save = screen.getByTestId('schedule-save');
     expect(save).toBeDisabled();
@@ -135,7 +101,7 @@ describe('ScheduleDetail Definition tab', () => {
       expected_revision: 3,
       name: 'Morning digest',
       trigger: { kind: 'cron', expression: '0 9 * * *' },
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      timezone: 'Asia/Shanghai',
       misfire_policy: 'skip',
     });
     // Canonical reload follows the confirmed save.
@@ -143,6 +109,47 @@ describe('ScheduleDetail Definition tab', () => {
       expect(router.calls.filter(call => call.url === '/api/schedules/sch-1' && call.method === 'GET').length)
         .toBeGreaterThan(1);
     });
+  });
+
+  it('keeps what is typed in the moment the form appears', async () => {
+    mockFetch(detailRouter().handler);
+    const typed = new Promise<void>(resolve => {
+      // Right after React put the field there, before its effects ran.
+      const seen = new MutationObserver(() => {
+        const input = screen.queryByTestId('schedule-field-name');
+        if (!input) return;
+        seen.disconnect();
+        fireEvent.change(input, { target: { value: 'Typed at once' } });
+        resolve();
+      });
+      seen.observe(document.body, { childList: true, subtree: true });
+    });
+    renderDetail(createOperationHarness());
+    await typed;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(screen.getByTestId('schedule-field-name')).toHaveValue('Typed at once');
+    expect(screen.getByTestId('schedule-save')).toBeEnabled();
+  });
+
+  it('an untouched form follows a change made elsewhere, the time zone too; a touched one stays', async () => {
+    let schedule = makeSchedule();
+    mockFetch(createFetchRouter([
+      { match: url => url.includes('/runs'), respond: () => jsonResponse({ runs: [], next_cursor: null }) },
+      { match: url => url === '/api/schedules/sch-1', respond: () => jsonResponse(schedule) },
+    ]).handler);
+    renderDetail(createOperationHarness());
+    const name = await screen.findByTestId('schedule-field-name');
+    const change = (over: Partial<typeof schedule>) => {
+      schedule = { ...schedule, ...over, revision: schedule.revision + 1 };
+      act(() => notifyScheduleChanged({ type: 'schedule:changed', reason: 'updated', schedule_id: 'sch-1', revision: schedule.revision }));
+    };
+    change({ name: 'Evening digest', timezone: 'Europe/Lisbon' });
+    await waitFor(() => expect(name).toHaveValue('Evening digest'));
+    expect(screen.getByTestId('schedule-field-timezone')).toHaveValue('Europe/Lisbon');
+    await userEvent.type(name, '!');
+    change({ name: 'Noon digest' });
+    await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('5'));
+    expect(name).toHaveValue('Evening digest!');
   });
 
   it('opens the control conversation from the Runs in row', async () => {
@@ -159,7 +166,7 @@ describe('ScheduleDetail Definition tab', () => {
   it('disables Open chat when the control conversation is gone', async () => {
     const router = detailRouter();
     mockFetch(router.handler);
-    renderDetail(createOperationHarness(), { sessions: [] });
+    renderDetail(createOperationHarness(), { session: null });
     await screen.findByTestId('schedule-field-name');
 
     expect(screen.getByTestId('schedule-open-chat')).toBeDisabled();
@@ -320,133 +327,5 @@ describe('ScheduleDetail Definition tab', () => {
     const nameInput = await screen.findByTestId('schedule-field-name');
     expect(nameInput).toBeDisabled();
     expect(screen.queryByTestId('schedule-save')).toBeNull();
-  });
-});
-
-describe('ScheduleDetail Runs tab', () => {
-  const ALL_STATUSES = [
-    'scheduled', 'starting', 'running', 'waiting_interaction', 'succeeded',
-    'failed', 'interrupted', 'skipped_overlap', 'missed', 'unknown',
-  ] as const;
-
-  it('renders every run status with timing, mode, and result', async () => {
-    const runs = ALL_STATUSES.map((status, index) => makeRun({
-      id: `run-${status}`,
-      status,
-      execution_mode: index % 2 === 0 ? 'bound_session' : 'fork',
-      ...(status === 'failed' ? { error_code: 'SCHEDULE_FORK_FAILED', summary: null } : {}),
-    }));
-    const router = detailRouter({ runs });
-    mockFetch(router.handler);
-    renderDetail(createOperationHarness());
-
-    await userEvent.click(await screen.findByTestId('schedule-tab-runs'));
-    await screen.findByTestId('schedule-runs');
-    for (const status of ALL_STATUSES) {
-      expect(screen.getByTestId(`schedule-run-run-${status}`)).toBeInTheDocument();
-    }
-    expect(screen.getByTestId('schedule-run-run-failed')).toHaveTextContent('Fork failed');
-    expect(screen.getByTestId('schedule-run-run-succeeded')).toHaveTextContent('Posted the digest.');
-  });
-
-  it('paginates the run log with the cursor', async () => {
-    const router = createFetchRouter([
-      {
-        match: (url, method) => url.startsWith('/api/schedules/sch-1/runs') && method === 'GET',
-        respond: call => call.url.includes('cursor=rc-2')
-          ? jsonResponse({ runs: [makeRun({ id: 'run-old' })], next_cursor: null })
-          : jsonResponse({ runs: [makeRun({ id: 'run-new' })], next_cursor: 'rc-2' }),
-      },
-      {
-        match: (url, method) => url === '/api/schedules/sch-1' && method === 'GET',
-        respond: () => jsonResponse(makeSchedule()),
-      },
-    ]);
-    mockFetch(router.handler);
-    renderDetail(createOperationHarness());
-
-    await userEvent.click(await screen.findByTestId('schedule-tab-runs'));
-    await screen.findByTestId('schedule-run-run-new');
-    await userEvent.click(screen.getByTestId('schedule-runs-load-more'));
-    await screen.findByTestId('schedule-run-run-old');
-    expect(screen.getByTestId('schedule-run-run-new')).toBeInTheDocument();
-  });
-
-  it('opens a bound_session Run in its control conversation', async () => {
-    const router = detailRouter({ runs: [makeRun()] });
-    mockFetch(router.handler);
-    const onOpenScheduledTurn = vi.fn();
-    renderDetail(createOperationHarness(), { onOpenScheduledTurn });
-
-    await userEvent.click(await screen.findByTestId('schedule-tab-runs'));
-    await userEvent.click(await screen.findByTestId('schedule-run-open-run-1'));
-    expect(onOpenScheduledTurn).toHaveBeenCalledWith('session-1', 'run-1');
-  });
-
-  it('opens a fork Run transcript inline and returns to the run log', async () => {
-    const forkRun = makeRun({
-      id: 'run-fork',
-      execution_mode: 'fork',
-      target_session_id: 'fork-session-9',
-      fork_anchor: { turn_id: 'turn-0', source_turn_id: 'pt-0' },
-    });
-    const router = createFetchRouter([
-      {
-        match: (url, method) => url.startsWith('/api/schedules/sch-1/runs') && method === 'GET',
-        respond: () => jsonResponse({ runs: [forkRun], next_cursor: null }),
-      },
-      {
-        match: (url, method) => url === '/api/sessions/fork-session-9/events' && method === 'GET',
-        respond: () => jsonResponse({
-          events: [{
-            session_id: 'fork-session-9',
-            turn: 1,
-            call_id: 'c-1',
-            event: 'user_message',
-            ts: 1,
-            data: {
-              text: 'Summarize the overnight CI results.',
-              scheduled_task: { schedule_id: 'sch-1', run_id: 'run-fork', schedule_name: 'Nightly digest' },
-            },
-          }],
-          nextCursor: null,
-          hasMore: false,
-        }),
-      },
-      {
-        match: (url, method) => url === '/api/schedules/sch-1' && method === 'GET',
-        respond: () => jsonResponse(makeSchedule()),
-      },
-    ]);
-    mockFetch(router.handler);
-    const onOpenScheduledTurn = vi.fn();
-    renderDetail(createOperationHarness(), { onOpenScheduledTurn });
-
-    await userEvent.click(await screen.findByTestId('schedule-tab-runs'));
-    await userEvent.click(await screen.findByTestId('schedule-run-open-run-fork'));
-
-    // The hidden Fork transcript renders inline from the events API — the
-    // conversation surface was NOT opened for it.
-    await screen.findByTestId('schedule-fork-transcript');
-    expect(onOpenScheduledTurn).not.toHaveBeenCalled();
-    await waitFor(() => {
-      expect(screen.getByText('Summarize the overnight CI results.')).toBeInTheDocument();
-    });
-
-    const beforeRefresh = router.calls.filter(call => call.url.includes('/events')).length;
-    act(() => notifyScheduleChanged({
-      type: 'schedule:changed',
-      reason: 'run_updated',
-      schedule_id: 'sch-1',
-      revision: 4,
-      run_id: 'run-fork',
-    }));
-    await waitFor(() => {
-      expect(router.calls.filter(call => call.url.includes('/events')).length)
-        .toBeGreaterThan(beforeRefresh);
-    });
-
-    await userEvent.click(screen.getByTestId('schedule-fork-back'));
-    await screen.findByTestId('schedule-run-run-fork');
   });
 });

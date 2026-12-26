@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ test('source policy keeps executable quality gates without requiring a retired l
     assert.ok(checks.includes(id), id);
   }
 });
-import { assertSourceCertificate, assertPublicSource, assertDesktopAcceptance, isPublicPath, DESKTOP_CHECKS, DESKTOP_PLAN } from './delivery-certificate.mjs';
+import { assertSourceCertificate, assertPublicSource, assertDesktopAcceptance, isPublicPath, DESKTOP_CHECKS, DESKTOP_PLAN, main as certificate, releaseAssets, sha256 } from './delivery-certificate.mjs';
 import { allocatePorts, validatePorts } from './dev-ports.mjs';
 import { assertDevOAuthConfiguration, assertDevSigningEntitlements, devPackageConfiguration, requireDevOAuthClientId } from './dev-package-config.mjs';
 const require = createRequire(import.meta.url);
@@ -229,7 +229,41 @@ test('Desktop evidence cannot qualify another build, stale result, missing test 
   assert.doesNotThrow(() => assertDesktopAcceptance(receipt, build, assets));
   for (const patch of [{ buildRunId: 2 }, { completedAt: '2020-01-01' }, { checks: {} }, { assets: [] }]) assert.throws(() => assertDesktopAcceptance({ ...receipt, ...patch }, build, assets));
   assert.throws(() => assertDesktopAcceptance(receipt, build, []));
+  assert.throws(() => assertDesktopAcceptance({ ...receipt, assets: [] }, { ...build, assets: [] }, []));
   assert.throws(() => assertDesktopAcceptance({ ...receipt, version: '0.6.1' }, { ...build, version: '0.6.1' }, assets), /auto-update/);
+});
+
+test('promotion verifies the entire downloaded draft, including its attached build receipt', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gian-acceptance-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'assets');
+  await mkdir(directory);
+  await writeFile(join(directory, 'Gian.zip'), 'signed');
+  const assets = releaseAssets(directory);
+  const build = { schema: 1, sha: 'a'.repeat(40), version: '0.8.4', runId: '42', assets };
+  const evidence = join(root, 'release-build-receipt.json');
+  const attachment = join(directory, 'release-build-receipt.json');
+  const acceptance = join(directory, 'desktop-acceptance.json');
+  const receipt = JSON.stringify({
+    schema: 1, plan: DESKTOP_PLAN, status: 'PASS', sha: build.sha, version: build.version,
+    buildRunId: build.runId, bundleId: 'com.gian.desktop', platform: 'darwin', arch: 'arm64',
+    macos: '15', completedAt: new Date().toISOString(), assets,
+    checks: Object.fromEntries([...DESKTOP_CHECKS, 'auto-update'].map(id => [id, 'PASS'])),
+  });
+  await writeFile(evidence, JSON.stringify(build));
+  await writeFile(attachment, JSON.stringify(build));
+  await writeFile(acceptance, receipt);
+  const verify = () => certificate(['verify-acceptance', acceptance, evidence, directory, sha256(receipt)]);
+  assert.doesNotThrow(verify);
+  await t.test('unexpected non-update attachment', async () => {
+    await writeFile(join(directory, 'extra.pkg'), 'unverified');
+    assert.throws(verify, /unexpected/i);
+  });
+  await rm(join(directory, 'extra.pkg'));
+  await t.test('replaced build receipt', async () => {
+    await writeFile(attachment, '{}');
+    assert.throws(verify, /build receipt/i);
+  });
 });
 
 test('worktree allocation starts at 8992 and persists a distinct paired port', async () => {

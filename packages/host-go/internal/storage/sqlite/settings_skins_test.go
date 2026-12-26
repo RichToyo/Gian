@@ -76,34 +76,31 @@ func TestSettingsSkinsPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("unexpected derived legacy fields: theme=%s sysLight=%s", patched.Theme, patched.SystemLightTheme)
 	}
 
-	// 3. Switching to gradient skins NEVER overwrites or clears stored sidebar_translucency / frame_opacity.
-	gradPatched, err := db.Settings().Patch(ctx, map[string]any{
-		"skin_light": "opaline",
-		"skin_dark":  "nocturne",
+	// 3. An opaque Slack theme never overwrites or clears the stored sidebar_translucency / frame_opacity.
+	slackPatched, err := db.Settings().Patch(ctx, map[string]any{
+		"skin_light": "slack-jade",
+		"skin_dark":  "slack-jade",
 	})
 	if err != nil {
-		t.Fatalf("patch gradient skins: %v", err)
+		t.Fatalf("patch a Slack theme: %v", err)
 	}
-	if gradPatched.SkinLight != "opaline" || gradPatched.SkinDark != "nocturne" {
-		t.Fatalf("unexpected gradient skins: %+v", gradPatched)
-	}
-	if gradPatched.SidebarTranslucency == nil || *gradPatched.SidebarTranslucency != "on" ||
-		gradPatched.FrameOpacity == nil || *gradPatched.FrameOpacity != 55 {
-		t.Fatalf("gradient skin overwrote stored translucency/opacity: trans=%v opacity=%v",
-			gradPatched.SidebarTranslucency, gradPatched.FrameOpacity)
+	if slackPatched.SidebarTranslucency == nil || *slackPatched.SidebarTranslucency != "on" ||
+		slackPatched.FrameOpacity == nil || *slackPatched.FrameOpacity != 55 {
+		t.Fatalf("a Slack theme overwrote stored translucency/opacity: trans=%v opacity=%v",
+			slackPatched.SidebarTranslucency, slackPatched.FrameOpacity)
 	}
 
-	// Switching back to a solid skin restores the untouched stored opacity.
-	backToSolid, err := db.Settings().Patch(ctx, map[string]any{
+	// Switching back to a plain skin restores the untouched stored opacity.
+	backToPlain, err := db.Settings().Patch(ctx, map[string]any{
 		"skin_light": "default-light",
 	})
 	if err != nil {
-		t.Fatalf("switch back to solid skin: %v", err)
+		t.Fatalf("switch back to a plain skin: %v", err)
 	}
-	if backToSolid.SidebarTranslucency == nil || *backToSolid.SidebarTranslucency != "on" ||
-		backToSolid.FrameOpacity == nil || *backToSolid.FrameOpacity != 55 {
+	if backToPlain.SidebarTranslucency == nil || *backToPlain.SidebarTranslucency != "on" ||
+		backToPlain.FrameOpacity == nil || *backToPlain.FrameOpacity != 55 {
 		t.Fatalf("expected stored translucency/opacity preserved, got trans=%v opacity=%v",
-			backToSolid.SidebarTranslucency, backToSolid.FrameOpacity)
+			backToPlain.SidebarTranslucency, backToPlain.FrameOpacity)
 	}
 
 	// 4. "Use skin default" clears both keys via null.
@@ -118,37 +115,17 @@ func TestSettingsSkinsPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("expected nil after clearing, got trans=%v opacity=%v", cleared.SidebarTranslucency, cleared.FrameOpacity)
 	}
 
-	// 5. All 20 gradient skins (8 from v0.8.2, 12 from v0.8.3) are accepted in their respective mode slots.
-	for _, lightGrad := range []string{"opaline", "celadon", "marmalade", "kingfisher",
-		"peony-mist", "apricot-glow", "meadow-sky", "almond-rose", "sky-blush", "lagoon-iris", "coral-silk"} {
-		if _, err := db.Settings().Patch(ctx, map[string]any{"skin_light": lightGrad}); err != nil {
-			t.Fatalf("expected light gradient skin %q accepted, got %v", lightGrad, err)
-		}
-	}
-	for _, darkGrad := range []string{"nocturne", "abyssal", "cinder", "moonstone",
-		"indigo-slate", "emerald-tide", "olive-grove", "amber-canopy", "chestnut-gold"} {
-		if _, err := db.Settings().Patch(ctx, map[string]any{"skin_dark": darkGrad}); err != nil {
-			t.Fatalf("expected dark gradient skin %q accepted, got %v", darkGrad, err)
-		}
-	}
-	// The last v0.8.3 picks persist and load back unchanged.
-	persisted, err := db.Settings().Load(ctx)
-	if err != nil {
-		t.Fatalf("reload v0.8.3 gradient skins: %v", err)
-	}
-	if persisted.SkinLight != "coral-silk" || persisted.SkinDark != "chestnut-gold" {
-		t.Fatalf("expected coral-silk / chestnut-gold after reload, got %q / %q", persisted.SkinLight, persisted.SkinDark)
-	}
+	// 5. The 20 gradient skins that were removed: settings_app_theme_test.go.
 
 	// 6. Reject mode mismatches, unknown skin IDs, removed reduce_transparency, and invalid translucency/opacity.
 	badPatches := []map[string]any{
 		{"appearance_mode": "warm"},
 		{"skin_light": "default-dark"}, // dark skin in light slot
-		{"skin_light": "nocturne"},     // dark gradient skin in light slot
+		{"skin_light": "nocturne"},     // removed dark skin in light slot
 		{"skin_dark": "default-light"}, // light skin in dark slot
-		{"skin_dark": "opaline"},       // light gradient skin in dark slot
-		{"skin_light": "indigo-slate"}, // v0.8.3 dark gradient skin in light slot
-		{"skin_dark": "sky-blush"},     // v0.8.3 light gradient skin in dark slot
+		{"skin_dark": "opaline"},       // removed light skin in dark slot
+		{"skin_light": "indigo-slate"}, // removed dark skin in light slot
+		{"skin_dark": "sky-blush"},     // removed light skin in dark slot
 		{"skin_light": "nonexistent"},
 		{"skin_dark": "nonexistent"},
 		{"sidebar_translucency": "yes"},

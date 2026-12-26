@@ -17,6 +17,7 @@ const CHAT_FONT_SIZE_OPTIONS: readonly number[] = (() => {
 
 const CHAT_FONT_FAMILY_LABEL_KEYS: Record<ChatFontFamily, string> = {
   system: 'settings.chat.font.system',
+  macos: 'settings.chat.font.macos',
   manrope: 'settings.chat.font.manrope',
   serif: 'settings.chat.font.serif',
   mono: 'settings.chat.font.mono',

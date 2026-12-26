@@ -16,6 +16,7 @@ import {
   session,
   shell,
   systemPreferences,
+  type BrowserWindowConstructorOptions,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
@@ -50,7 +51,7 @@ import {
   resolveDesktopTargets,
   resolveDesktopWindowChrome,
 } from './config.js';
-import { ensureHostAvailable, isHostHealthy } from './host-service.js';
+import { ensureHostAvailable, isHostHealthy, whenHostHealthy } from './host-service.js';
 import { bundledRuntimeCount, HostStartupProgress } from './host-startup-progress.js';
 import {
   isWindowUsable,
@@ -88,6 +89,7 @@ import {
   shouldProvisionPackagedDevRuntimes,
   startManagedHost,
 } from './managed-host.js';
+import { ManagedHostRestarter } from './managed-host-restart.js';
 import {
   ManagedHostDrainCoordinator,
   ManagedHostQuitGate,
@@ -96,6 +98,8 @@ import {
 } from './managed-host-shutdown.js';
 import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
+import { createAlignmentTap, HAPTICS_ADDON, listenForAlignment } from './haptics.js';
+import { installDesktopTitlebar } from './titlebar.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
 import { BrowserAutomationService } from './browser-automation.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
@@ -171,6 +175,8 @@ const require = createRequire(import.meta.url);
 const preloadPath = join(currentDir, 'preload.cjs');
 const screenshotPreloadPath = join(currentDir, 'screenshot-preload.cjs');
 const screenshotHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot.html');
+const screenshotPinPreloadPath = join(currentDir, 'screenshot-pin-preload.cjs');
+const screenshotPinHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot-pin.html');
 const titlebarCss = readFileSync(
   join(app.getAppPath(), 'renderer', 'titlebar.css'),
   'utf8',
@@ -286,10 +292,27 @@ const managedHostQuitGate = new ManagedHostQuitGate(managedHostDrainCoordinator.
 const managedHostReplacementGate = new ManagedHostReplacementGate(
   managedHostDrainCoordinator.stop,
 );
+const managedHostRestarter = new ManagedHostRestarter({
+  allowed: () => targets.manageHost && !desktopQuitting
+    && !managedHostQuitGate.isDraining() && !desktopReplacementPending(),
+  restart: () => {
+    // The Web app reconnects by itself and keeps what was typed. Only a window
+    // with a local page (starting, unavailable) has to load it.
+    if (mainWindow && isWindowUsable(mainWindow) && !loadingSurface
+      && !isTrustedDesktopUrl(mainWindow.webContents.getURL(), targets)) void loadGianSurface(mainWindow);
+    else startProductionHost();
+  },
+  giveUp: reason => {
+    // A load in progress notices the exit and shows the page itself.
+    if (mainWindow && isWindowUsable(mainWindow) && !loadingSurface) void showUnavailable(mainWindow, reason);
+  },
+  log: message => { console.error(`[desktop] ${message}`); },
+});
 
 type DesktopNavigationTarget =
   | DesktopNotificationTarget
-  | { type: 'settings'; section: 'updates' };
+  | { type: 'settings'; section: 'updates' }
+  | { type: 'tab'; action: 'new' | 'reopen' | 'close' | 'previous' | 'next' };
 
 const DISABLED_UPDATE_STATE: AppUpdateState = {
   status: 'disabled',
@@ -560,14 +583,11 @@ function startProductionHost(): void {
 
   const goHostBinary = process.env['GIAN_HOST_BIN']?.trim() || join(process.resourcesPath, 'runtime', 'gian-host');
   const useGoHost = existsSync(goHostBinary);
-  const bundledProxiesCandidate = process.env['GIAN_BUNDLED_PROXIES_DIR']?.trim() || join(process.resourcesPath, 'proxies');
-  const bundledProxiesDir = existsSync(bundledProxiesCandidate) ? bundledProxiesCandidate : undefined;
   const hostEntry = useGoHost ? '' : resolveUnpackedAppPath(require.resolve('@gian/host'));
   const sourceFirstDev = devArtifact && !productionDataSelected && !useGoHost;
   const paths = resolveManagedHostPaths({
     hostEntry,
     ...(useGoHost ? { hostBinary: goHostBinary } : {}),
-    ...(bundledProxiesDir ? { bundledProxiesDir } : {}),
     resourcesPath: process.resourcesPath,
     dataDir: dataDirectory(),
     sourceFirstDev,
@@ -622,14 +642,33 @@ function startProductionHost(): void {
     },
   });
   managedHost = child;
+  managedHostRestarter.started();
+  // What lost its connection to the last Host waits longer and longer between
+  // attempts. This one answers, so nobody has to wait any more.
+  void whenHostHealthy({
+    alive: () => managedHost === child,
+    healthy: () => isHostHealthy(targets.healthUrl, fetch, 1_500, desktopToken ? { [DESKTOP_TOKEN_HEADER]: desktopToken } : {},
+      desktopInstanceId ?? undefined, app.getVersion()),
+  }).then(healthy => {
+    if (!healthy) return;
+    attentionClient?.connectNow();
+    if (mainWindow && isWindowUsable(mainWindow)) mainWindow.webContents.send('desktop:host-ready');
+  });
+  const startup = hostStartupProgress;
+  const gone = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (managedHost !== child) return;
+    managedHost = null;
+    managedHostExit = { code, signal };
+    startup.poll();
+    managedHostRestarter.exited({ code, signal, listened: startup.hasListened(), migrated: startup.hasMigrated() });
+  };
   child.once('error', error => {
     console.error('[desktop] managed host failed to start', error);
+    // A process that never existed has no exit either.
+    if (child.pid === undefined) gone(null, null);
   });
   child.once('exit', (code, signal) => {
-    if (managedHost === child) {
-      managedHost = null;
-      managedHostExit = { code, signal };
-    }
+    gone(code, signal);
     if (code !== 0 && signal !== 'SIGTERM') {
       console.error(`[desktop] managed host exited (${code ?? signal ?? 'unknown'})`);
     }
@@ -1046,15 +1085,32 @@ async function showScreenPermissionHelp(): Promise<void> {
   }
 }
 
+/** Overlays and pins show one local page each: no navigation, no other
+ * windows, no permissions. */
+function createScreenshotWindow(options: BrowserWindowConstructorOptions): BrowserWindow {
+  const window = new BrowserWindow(options);
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.session.setPermissionCheckHandler(() => false);
+  window.webContents.session.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => callback(false),
+  );
+  return window;
+}
+
 function createScreenshotController(): ScreenshotController {
   return new ScreenshotController({
     platform: process.platform,
     initialShortcut: screenshotPreferences.shortcut,
     overlayHtmlPath: screenshotHtmlPath,
     overlayPreloadPath: screenshotPreloadPath,
+    pinHtmlPath: screenshotPinHtmlPath,
+    pinPreloadPath: screenshotPinPreloadPath,
     listDisplays: () => screen.getAllDisplays().map(display => ({
       id: display.id,
       bounds: { ...display.bounds },
+      workArea: { ...display.workArea },
       scaleFactor: display.scaleFactor,
     })),
     getCursorPoint: () => screen.getCursorScreenPoint(),
@@ -1063,17 +1119,8 @@ function createScreenshotController(): ScreenshotController {
       thumbnailSize,
       fetchWindowIcons: false,
     }),
-    createOverlayWindow: options => {
-      const overlay = new BrowserWindow(options);
-      overlay.webContents.on('will-navigate', event => event.preventDefault());
-      overlay.webContents.on('will-attach-webview', event => event.preventDefault());
-      overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      overlay.webContents.session.setPermissionCheckHandler(() => false);
-      overlay.webContents.session.setPermissionRequestHandler(
-        (_webContents, _permission, callback) => callback(false),
-      );
-      return overlay;
-    },
+    createOverlayWindow: createScreenshotWindow,
+    createPinWindow: createScreenshotWindow,
     getScreenPermissionStatus: () => {
       if (process.platform !== 'darwin') return 'granted';
       return systemPreferences.getMediaAccessStatus('screen') as ScreenPermissionStatus;
@@ -1183,14 +1230,6 @@ function hardenWebContents(contents: WebContents): void {
   });
 }
 
-function installDesktopTitlebar(contents: WebContents): void {
-  contents.on('dom-ready', () => {
-    void contents.insertCSS(titlebarCss).catch(error => {
-      console.error('[desktop] failed to install titlebar styles', error);
-    });
-  });
-}
-
 let desktopQuitting = false;
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.on(sig, () => {
@@ -1214,7 +1253,7 @@ async function showStarting(window: BrowserWindow): Promise<void> {
 
 async function showUnavailable(
   window: BrowserWindow,
-  reason: 'host' | 'web' | 'exited',
+  reason: 'host' | 'web' | 'exited' | 'stopped',
 ): Promise<void> {
   const path = join(app.getAppPath(), 'renderer', 'unavailable.html');
   const loaded = await loadLocalFileSafely(window, path, {
@@ -1317,6 +1356,11 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
 }
 
 function buildApplicationMenu(): void {
+  // The page has the shortcuts, which can be changed there; only ⌘T is fixed.
+  const tab = (label: string, action: Extract<DesktopNavigationTarget, { type: 'tab' }>['action']): MenuItemConstructorOptions => ({
+    label,
+    click: () => { void activateDesktopNavigation({ type: 'tab', action }); },
+  });
   const template: MenuItemConstructorOptions[] = [
     {
       label: applicationName,
@@ -1357,6 +1401,15 @@ function buildApplicationMenu(): void {
         { role: 'unhide' },
         { type: 'separator' },
         { role: 'quit' },
+      ],
+    },
+    {
+      label: 'File',
+      submenu: [
+        { ...tab('New Tab', 'new'), accelerator: 'CmdOrCtrl+T', registerAccelerator: false },
+        { ...tab('Reopen Closed Tab', 'reopen'), accelerator: 'CmdOrCtrl+Shift+T', registerAccelerator: false },
+        { type: 'separator' },
+        tab('Close Tab', 'close'),
       ],
     },
     {
@@ -1404,6 +1457,9 @@ function buildApplicationMenu(): void {
       submenu: [
         { role: 'minimize' },
         { role: 'zoom' },
+        { type: 'separator' },
+        tab('Show Previous Tab', 'previous'),
+        tab('Show Next Tab', 'next'),
         { type: 'separator' },
         { role: 'front' },
       ],
@@ -1569,7 +1625,9 @@ async function createMainWindow(): Promise<BrowserWindow> {
   browserAutomationService = new BrowserAutomationService(controller, agentBrowser);
 
   hardenWebContents(window.webContents);
-  installDesktopTitlebar(window.webContents);
+  installDesktopTitlebar(window, titlebarCss, error => {
+    console.error('[desktop] failed to install titlebar styles', error);
+  });
   window.webContents.on(
     'did-start-navigation',
     (_event, url, _isInPlace, isMainFrame) => {
@@ -1744,6 +1802,13 @@ ipcMain.handle('desktop:files:pick', async event => {
   return readLocalPaths(result.filePaths);
 });
 
+// Where somebody lets Gian read Desktop, Documents and Downloads after all.
+ipcMain.handle('desktop:files:open-privacy-settings', async event => {
+  if (!isMainWindowSender(event.sender) || process.platform !== 'darwin') return false;
+  await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
+  return true;
+});
+
 ipcMain.handle('desktop:screenshot:set-target', (event, value: unknown) => {
   if (!isMainWindowSender(event.sender) || !screenshotController) return false;
   if (value === null) {
@@ -1819,6 +1884,21 @@ ipcMain.handle(
   (event, captureId: unknown, bytes: unknown) =>
     screenshotController?.completeFromOverlay(event.sender.id, captureId, bytes) ?? false,
 );
+
+ipcMain.handle('desktop:screenshot-pin:get-image', event =>
+  screenshotController?.pins.takeImage(event.sender.id) ?? null);
+
+ipcMain.on('desktop:screenshot-pin:ready', event => {
+  screenshotController?.pins.markReady(event.sender.id);
+});
+
+ipcMain.on('desktop:screenshot-pin:drag', (event, phase: unknown) => {
+  screenshotController?.pins.drag(event.sender.id, phase);
+});
+
+ipcMain.on('desktop:screenshot-pin:close', event => {
+  screenshotController?.pins.close(event.sender.id);
+});
 
 ipcMain.handle('desktop:set-dock-icon', (event, dataUrl: unknown) => {
   if (devArtifact) return false; // Keep the packaged DEV badge instead of the Web theme icon.
@@ -2073,6 +2153,11 @@ ipcMain.handle('desktop:browser:stop', (event, tabId: unknown) => {
   return browserController?.stop(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
+const alignmentTap = createAlignmentTap(join(process.resourcesPath, 'runtime', HAPTICS_ADDON));
+listenForAlignment(ipcMain, isMainWindowSender, alignmentTap);
+// Once the start is over, and before a drag needs it.
+void app.whenReady().then(() => setTimeout(alignmentTap.prepare, 5_000));
+
 ipcMain.on('desktop:browser:find', (event, tabId: unknown, text: unknown, options: unknown) => {
   if (!isMainWindowSender(event.sender)
     || !isBrowserTabId(tabId)
@@ -2248,7 +2333,7 @@ if (!hasSingleInstanceLock) {
         navigate: async target => {
           if (target.turn === null || desktopReplacementPending()) throw new Error('Navigation unavailable');
           await activateDesktopNavigation({ type: 'session', sessionId: target.session_id,
-            turn: target.turn, kind: 'turn-completed', target });
+            turn: target.turn, kind: target.interaction_id === null ? 'turn-completed' : 'approval', target });
           if (!mainWindow || mainWindow.isDestroyed()) throw new Error('Navigation unavailable');
         },
         quit: () => app.quit(),
@@ -2347,6 +2432,7 @@ function navigationTargetsEqual(
   const candidate = actual as Record<string, unknown>;
   if (expected.type !== candidate.type) return false;
   if (expected.type === 'settings') return candidate.section === expected.section;
+  if (expected.type === 'tab') return candidate.action === expected.action;
   return desktopNavigationTargetsEqual(expected, actual);
 }
 

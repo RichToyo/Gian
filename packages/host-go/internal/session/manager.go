@@ -184,8 +184,10 @@ type Manager struct {
 	hostServices            HostServiceIssuer
 	onTurnReserved          func(ctx context.Context, sessionID, turnID, queueID, deliveryID string)
 	bindPAOrigin            PAOriginBinder
+	onSessionRecovered      func(ctx context.Context, sessionID string)
 	interactionRouter       InteractionRouter
 	paOpenWorkProvider      PAOpenWorkItemsProvider
+	paTurnNote              PATurnNoteProvider
 	paNativeContextProvider PANativeContextProvider
 	localProxies            map[string]string
 	bundledProxies          map[string]string
@@ -212,6 +214,7 @@ type Manager struct {
 	pendingIDs         map[string]bool                     // reserves in-flight session/sidechat IDs atomically (P0-01, P0-02)
 	creatingSessions   map[string]bool                     // tracks in-flight CreateSession/ForkSession IDs so RecoverSession/mutations cannot hijack or race (P0-01, R10-P0-02, R10-P0-03)
 	timers             map[string]*time.Timer
+	queue              queueRunner // continues waiting messages, see queue_runner.go
 	attachOpMu         sync.Mutex
 	attachOps          map[string]*sync.Mutex // serializes per-session proxy attach/recovery ownership (lock order: attachOps -> sessionOps -> agentOps -> supervisor.LockKey -> writeMu -> liveMu) (P1-01)
 	sessionOpMu        sync.Mutex
@@ -284,6 +287,13 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 	if err := m.reconcileOrphanedStateOnBoot(ctx); err != nil {
 		bgCancel()
 		return nil, fmt.Errorf("session: startup reconciliation failed: %w", err)
+	}
+	if m.wsHub != nil {
+		m.wsHub.OnSubscribe(m.showQueueTo)
+	}
+	if err := m.holdOldQueueEntries(ctx); err != nil {
+		bgCancel()
+		return nil, fmt.Errorf("session: set aside old waiting messages: %w", err)
 	}
 	if opts.BackgroundQuota && m.autoSpawnOnInspect && m.proxySpawner != nil && m.catalogMgr != nil {
 		m.bgWG.Go(func() {
@@ -614,10 +624,14 @@ func (m *Manager) reconcileOrphanedStateOnBoot(ctx context.Context) error {
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
+	if err := recordInterruptedTurnsTx(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE turns
 		SET status = 'failed', stop_reason = 'other',
-			error_json = COALESCE(error_json, '{"message":"host restarted while turn was running"}'),
+			error_json = COALESCE(error_json, '{"message":"`+InterruptedTurnMessage+`"}'),
 			completed_at = COALESCE(completed_at, ?)
 		WHERE status IN ('running', 'waiting_interaction')
 	`, nowStr); err != nil {
@@ -777,6 +791,14 @@ func (m *Manager) getOnTurnReserved() func(ctx context.Context, sessionID, turnI
 	return m.onTurnReserved
 }
 
+// SetOnSessionRecovered registers a hook that runs, before RecoverSession returns, when a
+// session has its agent back. It must not send anything itself.
+func (m *Manager) SetOnSessionRecovered(fn func(ctx context.Context, sessionID string)) {
+	m.hostServicesMu.Lock()
+	m.onSessionRecovered = fn
+	m.hostServicesMu.Unlock()
+}
+
 // SetInteractionRouter attaches an InteractionRouter (PA) that intercepts
 // Worker approval/question interactions before owner inbox/attention emission.
 func (m *Manager) SetInteractionRouter(r InteractionRouter) {
@@ -797,6 +819,24 @@ func (m *Manager) SetPAOpenWorkItemsProvider(fn PAOpenWorkItemsProvider) {
 	m.hostServicesMu.Lock()
 	m.paOpenWorkProvider = fn
 	m.hostServicesMu.Unlock()
+}
+
+// SetPATurnNoteProvider attaches what adds a note for an assistant to the message that starts
+// its turn. The note goes to the agent only, not into the conversation.
+func (m *Manager) SetPATurnNoteProvider(fn PATurnNoteProvider) {
+	m.hostServicesMu.Lock()
+	m.paTurnNote = fn
+	m.hostServicesMu.Unlock()
+}
+
+func (m *Manager) turnNote(ctx context.Context, sessionID, deliveryID string) string {
+	m.hostServicesMu.RLock()
+	note := m.paTurnNote
+	m.hostServicesMu.RUnlock()
+	if note == nil || !m.isBoundBotSession(ctx, sessionID) {
+		return ""
+	}
+	return note(ctx, sessionID, deliveryID)
 }
 
 func (m *Manager) getPAOpenWorkProvider() PAOpenWorkItemsProvider {
@@ -1833,6 +1873,9 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	if err != nil {
 		revokeUnpublishedLease()
 		teardownAttach("")
+		if errors.Is(err, proxy.ErrNoAnswer) {
+			m.agentIsSilent(sess.ID, client, supKey)
+		}
 		return err
 	}
 
@@ -2026,6 +2069,7 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	unlockSessPub()
 
 	_ = m.usage.BindSource(ctx, srcKey, isNewSource)
+	m.queueHasNews(sess.ID, true)
 	return nil
 }
 
@@ -2058,7 +2102,7 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 
 	var firstErr error
 	for _, sid := range unique {
-		var cancelledInterIDs []string
+		var cancelledInterIDs, stoppedTurnIDs []string
 		m.writeMu.Lock()
 		txErr := func() error {
 			tx, err := m.db.Writer().BeginTx(reconcileCtx, nil)
@@ -2087,10 +2131,25 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 				return err
 			}
 			// 2. Finalize all running/waiting turns atomically.
-			if _, err := tx.ExecContext(reconcileCtx, `
+			stopped, err := tx.QueryContext(reconcileCtx, `
 				UPDATE turns SET status = 'stopped', stop_reason = 'interrupted', error_json = ?, completed_at = ?
 				WHERE session_id = ? AND status IN ('running', 'waiting_interaction')
-			`, errJSON, nowStr, sid); err != nil {
+				RETURNING id
+			`, errJSON, nowStr, sid)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			for stopped.Next() {
+				var id string
+				if sErr := stopped.Scan(&id); sErr != nil {
+					_ = stopped.Close()
+					_ = tx.Rollback()
+					return sErr
+				}
+				stoppedTurnIDs = append(stoppedTurnIDs, id)
+			}
+			if err := errors.Join(stopped.Err(), stopped.Close()); err != nil {
 				_ = tx.Rollback()
 				return err
 			}
@@ -2162,6 +2221,17 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 		}
 		if updated, gErr := m.GetSession(reconcileCtx, sid); gErr == nil {
 			m.emitSessionUpdated(reconcileCtx, updated)
+		}
+		if m.bus != nil {
+			for _, turnID := range stoppedTurnIDs {
+				m.bus.Publish(bus.Event{
+					Topic:     "session:turn-finished",
+					SessionID: sid,
+					Payload: map[string]any{
+						"session_id": sid, "turn_id": turnID, "status": "stopped", "stop_reason": "interrupted", "error": reason,
+					},
+				})
+			}
 		}
 	}
 	return firstErr
@@ -2316,6 +2386,7 @@ func (m *Manager) StopAgentClientsWithReport(ctx context.Context, agentID string
 		}
 	}
 	reconcileErr := m.reconcileSessionsOnIntentionalStop(ctx, affectedSessionIDs, "agent runtime stopped")
+	m.queueAgentStopped(affectedSessionIDs)
 	if discoveryErr != nil {
 		return affectedSessionIDs, discoveryErr
 	}
@@ -3450,7 +3521,16 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 	}
 	// P1-01 (Round 8): Revalidate ownership & revision via CAS so recovery never succeeds over a concurrent rebind!
 	st := "done"
-	return m.PatchSession(ctx, sessionID, SessionPatch{Status: &st, ExpectedRevision: &origRev})
+	recovered, err := m.PatchSession(ctx, sessionID, SessionPatch{Status: &st, ExpectedRevision: &origRev})
+	if err == nil {
+		m.hostServicesMu.RLock()
+		onRecovered := m.onSessionRecovered
+		m.hostServicesMu.RUnlock()
+		if onRecovered != nil {
+			onRecovered(ctx, sessionID)
+		}
+	}
+	return recovered, err
 }
 
 func (m *Manager) ReorderSessions(ctx context.Context, ids []string) error {
@@ -4323,6 +4403,14 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		items = []proxy.InputItem{{Type: "text", Text: in.Text}}
 	}
 
+	// A new message never overtakes one that waits. The queue itself comes with a queue ID.
+	var lineUp bool
+	if in.QueueID == "" {
+		if lineUp, err = m.hasWaitingMessages(ctx, in.SessionID); err != nil {
+			return DeliveryReceipt{}, err
+		}
+	}
+
 	// P0-06: Atomically inspect live client AND reserve activeTurnID under a SINGLE critical section!
 	turnID := uuid.NewString()
 	nowMs := time.Now().UnixMilli()
@@ -4352,6 +4440,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		}
 	}
 	isBusy := ls.activeTurnID != ""
+	lineUp = lineUp && !isBusy
 	activeTurnID := ls.activeTurnID
 	activeTurnNum := ls.activeTurnNumber
 	turnFinishing := isBusy && ls.finishingTurnID == activeTurnID
@@ -4368,7 +4457,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			return DeliveryReceipt{}, fmt.Errorf("%w: activate Gian MCP credential: %v", ErrProxyNotReady, err)
 		}
 	}
-	if !isBusy {
+	if !isBusy && !lineUp {
 		// Reserve immediately so zero concurrent callers can race into startTurn!
 		ls.activeTurnID = turnID
 		ls.activeTurnStarted = nowMs
@@ -4376,6 +4465,14 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	}
 	m.liveMu.Unlock()
 
+	if lineUp {
+		if busyPolicy == "fail" {
+			return DeliveryReceipt{}, ErrSessionBusy
+		}
+		receipt, err := m.queueMissedSteer(ctx, in, items, "", "")
+		m.queueHasNews(in.SessionID, false)
+		return receipt, err
+	}
 	if isBusy {
 		// Owner attention policy never overrides PA conversation isolation.
 		// A restored queue snapshot has no live verifier and needs a fresh turn.
@@ -4753,7 +4850,12 @@ func (m *Manager) dispatchReservedTurn(
 	}
 	if sess.ThinkingEffort != nil {
 		if v := strings.TrimSpace(*sess.ThinkingEffort); v != "" {
-			if optID, ok := resolveLegacyThinkingOptionID(advertisedOpts, v); ok && !hasExplicitThinkingConfig(turnCfg, optID) {
+			optID, ok := resolveLegacyThinkingOptionID(advertisedOpts, v)
+			if !ok && proxy.CanonicalProviderID(sess.Executor) == "codex" {
+				// Never silently drop a Codex effort lock because the catalog is stale.
+				optID, ok = "effort", true
+			}
+			if ok && !hasExplicitThinkingConfig(turnCfg, optID) {
 				if len(advertisedOpts) == 0 {
 					for _, key := range knownThinkingOptionIDs {
 						if hasExplicitTurnConfigValue(effectiveTurnCfg, key) {
@@ -4933,20 +5035,23 @@ func (m *Manager) dispatchReservedTurn(
 	}
 
 	provInput, memInjectedBytes := m.providerInputWithMetrics(ctx, in, items)
+	if note := m.turnNote(ctx, sess.ID, deliveryID); note != "" {
+		provInput = append(provInput, proxy.InputItem{Type: "text", Text: note})
+	}
 	if memInjectedBytes > 0 && m.db != nil {
 		if mErr := m.db.UpdateTurnMemoryInjectedBytes(context.WithoutCancel(ctx), turnID, memInjectedBytes); mErr != nil {
 			slog.Debug("session: failed to record turn memory_injected_bytes", "turn_id", turnID, "error", mErr)
 		}
 	}
 
-	if _, err := client.TurnStart(ctx, proxy.TurnStartParams{
+	if _, err := m.startTurn(ctx, client, proxy.TurnStartParams{
 		SessionID: sess.ID,
 		StreamID:  streamID,
 		TurnID:    turnID,
 		Input:     provInput,
 		Config:    proxy.ConfigMap(turnCfg),
 	}); err != nil {
-		m.finishTurnTransaction(ctx, sess.ID, turnID, "failed", "other", proxy.RedactDiagnosticText(err.Error()))
+		// Before the end of the turn is announced, so nobody takes the message for delivered.
 		if isDefinitePreAckError(err) {
 			m.writeMu.Lock()
 			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
@@ -4954,6 +5059,7 @@ func (m *Manager) dispatchReservedTurn(
 			`, deliveryID)
 			m.writeMu.Unlock()
 		}
+		m.finishTurnTransaction(ctx, sess.ID, turnID, "failed", "other", proxy.RedactDiagnosticText(err.Error()))
 		return DeliveryReceipt{}, err
 	}
 
@@ -5030,18 +5136,22 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string, expectedRev
 	}
 
 	if client != nil && !client.IsClosed() {
+		wait := 10 * time.Second
 		if _, err := client.TurnInterrupt(ctx, proxy.TurnInterruptParams{
 			SessionID: sessionID,
 			StreamID:  streamID,
 			TurnID:    activeTurnID,
-		}); err != nil {
+		}); errors.Is(err, proxy.ErrNoAnswer) {
+			m.agentIsSilent(sessionID, client, m.supervisorKeyOf(sessionID, client))
+			wait = 0
+		} else if err != nil {
 			clearStopWaiter()
 			return false, err
 		}
 		// Wait for the Proxy's authoritative turn.completed/turn.failed notification so
 		// state.turn-completed is persisted/broadcast AND any terminal SQL failure is
 		// propagated synchronously to StopSession callers (R3-P1-04 / R4-P1-05).
-		waitTimer := time.NewTimer(10 * time.Second)
+		waitTimer := time.NewTimer(wait)
 		defer waitTimer.Stop()
 		select {
 		case finishErr := <-waitCh:
@@ -5092,7 +5202,8 @@ func (m *Manager) checkAndBumpQueueRevisionTx(ctx context.Context, tx *sql.Tx, s
 
 func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry, int, error) {
 	rows, err := m.db.Reader().QueryContext(ctx, `
-		SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at
+		SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at,
+			`+queueHoldReasonSQL+`
 		FROM queue_entries
 		WHERE session_id = ?
 		ORDER BY `+QueueOrderSQL+`, created_at ASC
@@ -5106,7 +5217,7 @@ func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry
 	for rows.Next() {
 		var e QueueEntry
 		var itemsJSON, ctxJSON, compJSON, transID sql.NullString
-		if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &e.HoldReason); err != nil {
 			return nil, 0, err
 		}
 		if itemsJSON.Valid {
@@ -5122,6 +5233,9 @@ func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry
 			e.TranslationID = transID.String
 		}
 		entries = append(entries, e)
+	}
+	if len(entries) > 0 && entries[0].HoldReason == "" {
+		entries[0].HoldReason = m.queue.waitReason(sessionID)
 	}
 	return entries, m.readQueueRevision(ctx, sessionID), rows.Err()
 }
@@ -5158,6 +5272,14 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 		compStr = string(b)
 	}
 
+	composerOrigin := m.composerOrigin(ctx, sessionID)
+	if composerOrigin == nil && dispatchContext(ctx, sessionID).Origin == nil && m.needsOrigin(ctx, sessionID) {
+		return QueueEntry{}, nil, 0, errQueueNoOrigin // it could never start
+	}
+	if composerOrigin != nil && deliveryID == "" {
+		deliveryID = uuid.NewString()
+	}
+
 	var pos, rev int
 	m.writeMu.Lock()
 	err := func() error {
@@ -5179,6 +5301,9 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 		// Persist the delivery policy before the queue becomes visible to a fast drain.
 		if deliveryID != "" {
 			d := dispatchContext(ctx, sessionID)
+			if d.Origin == nil {
+				d.Origin = composerOrigin
+			}
 			raw, err := json.Marshal(queueSnapshot{
 				Quiet:        d.QuietCompletion,
 				Owner:        d.OwnerIM,
@@ -5410,13 +5535,18 @@ func reconcileClaim(ctx context.Context, tx interface {
 	return err
 }
 
-// claimAndDispatchQueueHead is the SINGLE unified queue-head claim + dispatch + finalization
-// implementation shared by both manual SendQueueNow and automatic drainNextQueuedTurn (P1-02, P1-13, P1-15).
-func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID string, expectedRev *int, busyPolicy string) (string, []QueueEntry, int, error) {
+// claimAndDispatchQueue is the SINGLE unified queue-head claim + dispatch + finalization
+// implementation shared by both manual SendQueueNow and the queue runner (P1-02, P1-13, P1-15).
+//
+// byOwner: the owner asked for it. Then a message that is set aside may go too, after the others.
+func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, expectedRev *int, busyPolicy, deliveryID string, byOwner bool) (string, []QueueEntry, int, error) {
 	if m.isSessionCreating(sessionID) {
 		return "", nil, 0, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
-	deliveryID := uuid.NewString()
+	candidates := QueueStartableSQL
+	if byOwner {
+		candidates = `NOT ` + queueRetainedSQL
+	}
 	var head QueueEntry
 	var snapshot queueSnapshot
 	var entries []QueueEntry
@@ -5435,7 +5565,7 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 			return fmt.Errorf("%w: expected queue revision %d, actual %d", ErrRevisionMismatch, *expectedRev, curRev)
 		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at
+			SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at, `+candidates+`
 			FROM queue_entries WHERE session_id = ? ORDER BY `+QueueOrderSQL+`
 		`, sessionID)
 		if err != nil {
@@ -5445,7 +5575,8 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		for rows.Next() {
 			var e QueueEntry
 			var itemsJSON, ctxJSON, compJSON, transID sql.NullString
-			if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			var candidate bool
+			if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &candidate); err != nil {
 				_ = rows.Close()
 				_ = tx.Rollback()
 				return err
@@ -5463,14 +5594,19 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 				e.TranslationID = transID.String
 			}
 			entries = append(entries, e)
+			if candidate && head.ID == "" {
+				head = e
+			}
 		}
 		_ = rows.Close()
-		if len(entries) == 0 {
+		if head.ID == "" {
 			_ = tx.Rollback()
 			claimedRev = curRev
+			if byOwner && len(entries) > 0 {
+				return errQueueHeadClaimed
+			}
 			return nil
 		}
-		head = entries[0]
 		var raw string
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT config_snapshot_json FROM tool_deliveries WHERE session_id=? AND queue_id=? AND state='queued'),'{}')`, sessionID, head.ID).Scan(&raw)
 		if err == nil {
@@ -5491,7 +5627,7 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			_ = tx.Rollback()
-			return fmt.Errorf("%w: queue head %q already claimed", ErrConflict, head.ID)
+			return fmt.Errorf("%w: %q", errQueueHeadClaimed, head.ID)
 		}
 		// Bump queue revision immediately so any concurrent caller with the old expectedRev also fails CAS.
 		newRev, err := m.checkAndBumpQueueRevisionTx(ctx, tx, sessionID, expectedRev)
@@ -5506,8 +5642,8 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 	if claimErr != nil {
 		return "", nil, 0, claimErr
 	}
-	if len(entries) == 0 {
-		return "noop", []QueueEntry{}, claimedRev, nil
+	if head.ID == "" {
+		return "noop", entries, claimedRev, nil
 	}
 
 	releaseClaim := func() {
@@ -5518,6 +5654,13 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		m.writeMu.Unlock()
 	}
 
+	if snapshot.Origin == nil && !m.hasActiveTurn(sessionID) {
+		snapshot.Origin = m.composerOrigin(ctx, sessionID)
+		if snapshot.Origin == nil && !byOwner && m.needsOrigin(ctx, sessionID) {
+			releaseClaim()
+			return "", entries, claimedRev, errQueueNoOrigin
+		}
+	}
 	ctx = WithPADispatch(ctx, PADispatch{
 		SessionID:         sessionID,
 		QuietCompletion:   snapshot.Quiet,
@@ -5607,33 +5750,11 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 // SendQueueNow transactionally claims/reserves the head queue entry with a stable delivery ID
 // BEFORE provider dispatch (rejecting concurrent claimers on the same head/revision, P1-02, P1-13).
 func (m *Manager) SendQueueNow(ctx context.Context, sessionID string, expectedRev *int) (string, []QueueEntry, int, error) {
-	return m.claimAndDispatchQueueHead(ctx, sessionID, expectedRev, "steer")
+	defer m.lockQueueStart(sessionID)()
+	return m.claimAndDispatchQueue(ctx, sessionID, expectedRev, "steer", uuid.NewString(), true)
 }
 
-func (m *Manager) drainNextQueuedTurn(sessionID string) {
-	m.liveMu.RLock()
-	if m.closed {
-		m.liveMu.RUnlock()
-		return
-	}
-	m.bgWG.Add(1)
-	m.liveMu.RUnlock()
-	go func() {
-		defer m.bgWG.Done()
-		select {
-		case <-m.bgCtx.Done():
-			return
-		default:
-		}
-		// A send that saw the finishing turn as busy may still be committing
-		// its queue entry. Wait for it before reading the head; SendMessage
-		// takes this lock again during dispatch.
-		unlock := m.lockSessionOp(sessionID)
-		unlock()
-		// P1-02: Unified claim/dispatch/finalization path respects queue_entry_claims!
-		_, _, _, _ = m.claimAndDispatchQueueHead(m.bgCtx, sessionID, nil, "fail")
-	}()
-}
+func (m *Manager) drainNextQueuedTurn(sessionID string) { m.startQueue(sessionID, 0) }
 
 // ---- Interaction / Approval Engine (P0-04, P1-16) ----
 
@@ -6266,12 +6387,15 @@ func (m *Manager) finalizeInteractionAtomic(
 			if resolvedBy != nil && *resolvedBy != "" {
 				rbVal = *resolvedBy
 			}
+			// A matching resolution consumes the revision reserved before the
+			// RPC, just as it would if the direct ACK arrived first.
 			res, err = tx.ExecContext(txCtx, `
 				UPDATE proxy_interactions
 				SET status = ?, decision = COALESCE(decision, ?), resolved_by = COALESCE(resolved_by, ?),
-				    resolved_at = COALESCE(resolved_at, ?), revision = revision + 1
+				    resolved_at = COALESCE(resolved_at, ?),
+				    revision = revision + CASE WHEN status = 'resolving' AND ? = 'resolved' THEN 0 ELSE 1 END
 				WHERE id = ? AND session_id = ? AND status IN ('pending', 'resolving')
-			`, targetStatus, nullStr(decVal), rbVal, nowStr, interactionID, sessionID)
+			`, targetStatus, nullStr(decVal), rbVal, nowStr, targetStatus, interactionID, sessionID)
 		} else {
 			res, err = tx.ExecContext(txCtx, `
 				UPDATE proxy_interactions
@@ -6587,8 +6711,13 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 		return
 
 	case proxy.InteractionRequestedData:
-		if !m.handleInteractionRequested(ctx, sess, n, d, kindReg) {
-			return // duplicate/replayed interaction ignored (P0-04)!
+		inserted, err := m.handleInteractionRequested(ctx, sess, n, d, kindReg)
+		if err != nil {
+			slog.Error("session: approval creation failed", "session_id", sessID, "interaction_id", d.InteractionID, "error", err)
+			return
+		}
+		if !inserted {
+			return // duplicate/replayed interaction
 		}
 
 	case proxy.UsageUpdatedData:
@@ -6651,12 +6780,10 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 		}
 		finishErr := m.finishTurnTransaction(ctx, sessID, n.TurnID, status, d.StopReason, "")
 		m.notifyStopWaiter(sessID, n.TurnID, finishErr)
-		m.drainNextQueuedTurn(sessID)
 
 	case proxy.TurnFailedData:
 		finishErr := m.finishTurnTransaction(ctx, sessID, n.TurnID, "failed", "other", proxy.RedactDiagnosticText(d.Error.Message))
 		m.notifyStopWaiter(sessID, n.TurnID, finishErr)
-		m.drainNextQueuedTurn(sessID)
 	}
 }
 
@@ -6747,8 +6874,22 @@ func (m *Manager) recordProxyUsage(ctx context.Context, sess storage.Session, n 
 	}
 }
 
-// handleInteractionRequested returns false if interactionId already exists (P0-04: never overwrite resolved state!).
-func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.Session, n *proxy.Notification, d proxy.InteractionRequestedData, kindReg *InteractionKindRegistry) bool {
+func approvalWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return fmt.Errorf("approval write affected %d rows, want 1", rows)
+	}
+	return nil
+}
+
+// handleInteractionRequested returns false, nil only for an existing interaction.
+func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.Session, n *proxy.Notification, d proxy.InteractionRequestedData, kindReg *InteractionKindRegistry) (bool, error) {
 	category := "other"
 	if d.Presentation.Kind == "question" || len(d.Inputs) > 0 {
 		category = "question"
@@ -6786,13 +6927,6 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 			Kind:     k,
 		})
 	}
-	if kindReg != nil {
-		kindReg.Register(d.InteractionID, InteractionKindMeta{
-			Category:              category,
-			PermissionOptionKinds: optKinds,
-		})
-	}
-
 	var turnNum int
 	m.liveMu.RLock()
 	if ls := m.live[sess.ID]; ls != nil {
@@ -6846,47 +6980,72 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 
 	router := m.getInteractionRouter()
 	routeToSupervisor := router != nil && router.ShouldRouteWorkerInteraction(ctx, sess.ID)
-	notifyOwner := !sess.QuietForOwner && !routeToSupervisor
+	// A Worker is quiet for the owner because its assistant looks after it. When the assistant
+	// can't take the request, the owner is the only one left who can.
+	ownerCanSee := !sess.QuietForOwner || m.isAssistantWorker(ctx, sess.ID)
+	notifyOwner := ownerCanSee && !routeToSupervisor
+	showToOwner := func(ctx context.Context, tx *sql.Tx) error {
+		if err := approvalWrite(tx.ExecContext(ctx, `
+			INSERT INTO inbox_items (
+				id, source_kind, status, generation, revision, unread,
+				title, summary, target_json, display_json, actions_json
+			) VALUES (?, ?, 'pending', 1, 1, 1, ?, ?, ?, ?, ?)
+		`, inboxID, inboxSourceKind, d.Title, desc, string(targetJSON), string(displayJSON), inboxActions)); err != nil {
+			return fmt.Errorf("insert approval inbox item: %w", err)
+		}
+		if err := approvalWrite(tx.ExecContext(ctx, `
+			INSERT INTO inbox_meta (singleton, revision) VALUES (1, 1)
+			ON CONFLICT(singleton) DO UPDATE SET revision = revision + 1
+		`)); err != nil {
+			return fmt.Errorf("update approval inbox revision: %w", err)
+		}
+		return nil
+	}
 
-	// P0-04: STRICT INSERT OR IGNORE (NEVER INSERT OR REPLACE!) so resolved revision-2
-	// approvals can NEVER be reset back to pending revision 1 by a replayed notification!
-	var inserted bool
-	m.writeMu.Lock()
-	tx, err := m.db.Writer().BeginTx(ctx, nil)
-	if err == nil {
-		res, execErr := tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO proxy_interactions
+	persist := func() (bool, error) {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		tx, err := m.db.Writer().BeginTx(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+
+		// Only an existing ID is a replay. Never replace a resolved approval.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_interactions WHERE id = ?)`, d.InteractionID).Scan(&exists); err != nil || exists {
+			return false, err
+		}
+		if err := approvalWrite(tx.ExecContext(ctx, `
+			INSERT INTO proxy_interactions
 				(id, session_id, turn_id, turn_number, category, description, subject_json, native_options_json, status, revision)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1)
-		`, d.InteractionID, sess.ID, nullStr(n.TurnID), turnNum, category, desc, string(subjBytes), string(optsBytes))
-		if execErr == nil {
-			if nRows, _ := res.RowsAffected(); nRows > 0 {
-				inserted = true
-				if notifyOwner {
-					_, _ = tx.ExecContext(ctx, `
-						INSERT OR IGNORE INTO inbox_items (
-							id, source_kind, status, generation, revision, unread,
-							title, summary, target_json, display_json, actions_json
-						) VALUES (?, ?, 'pending', 1, 1, 1, ?, ?, ?, ?, ?)
-					`, inboxID, inboxSourceKind, d.Title, desc, string(targetJSON), string(displayJSON), inboxActions)
-					_, _ = tx.ExecContext(ctx, `
-						INSERT INTO inbox_meta (singleton, revision) VALUES (1, 1)
-						ON CONFLICT(singleton) DO UPDATE SET revision = revision + 1
-					`)
-				}
-				_, _ = tx.ExecContext(ctx, `
-					UPDATE sessions SET status = 'pending', revision = revision + 1, updated_at = datetime('now') WHERE id = ?
-				`, sess.ID)
-			}
-			_ = tx.Commit()
-		} else {
-			_ = tx.Rollback()
+		`, d.InteractionID, sess.ID, nullStr(n.TurnID), turnNum, category, desc, string(subjBytes), string(optsBytes))); err != nil {
+			return false, fmt.Errorf("insert approval: %w", err)
 		}
+		if notifyOwner {
+			if err := showToOwner(ctx, tx); err != nil {
+				return false, err
+			}
+		}
+		if err := approvalWrite(tx.ExecContext(ctx, `
+			UPDATE sessions SET status = 'pending', revision = revision + 1, updated_at = datetime('now') WHERE id = ?
+		`, sess.ID)); err != nil {
+			return false, fmt.Errorf("update approval session: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return false, fmt.Errorf("commit approval: %w", err)
+		}
+		return true, nil
 	}
-	m.writeMu.Unlock()
-
-	if !inserted {
-		return false
+	if inserted, err := persist(); err != nil || !inserted {
+		return false, err
+	}
+	if kindReg != nil {
+		kindReg.Register(d.InteractionID, InteractionKindMeta{
+			Category:              category,
+			PermissionOptionKinds: optKinds,
+		})
 	}
 
 	if inter, err := m.GetInteraction(ctx, d.InteractionID); err == nil {
@@ -6962,34 +7121,21 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 		}
 		// Dispatch off the proxy readLoop goroutine so waking a supervising bot on
 		// the same shared proxy client never deadlocks waiting for RPC responses.
-		m.bgWG.Add(1)
-		go func() {
-			defer m.bgWG.Done()
-			routeCtx := m.bgCtx
-			if routeCtx == nil {
-				routeCtx = context.Background()
-			}
+		m.inBackground(func() {
+			// The request lives through the owner fallback, not the entire session.
+			routeCtx, cancel := context.WithCancel(m.bgCtx)
+			defer cancel()
 			routed, rErr := router.RouteWorkerInteraction(routeCtx, workerEv)
 			if rErr == nil && routed {
 				return
 			}
-			// Fallback to owner inbox/attention only for owner-visible sessions.
-			if !sess.QuietForOwner {
-				m.writeMu.Lock()
-				_, _ = m.db.Writer().ExecContext(routeCtx, `
-					INSERT OR IGNORE INTO inbox_items (
-						id, source_kind, status, generation, revision, unread,
-						title, summary, target_json, display_json, actions_json
-					) VALUES (?, ?, 'pending', 1, 1, 1, ?, ?, ?, ?, ?)
-				`, inboxID, inboxSourceKind, d.Title, desc, string(targetJSON), string(displayJSON), inboxActions)
-				_, _ = m.db.Writer().ExecContext(routeCtx, `
-					INSERT INTO inbox_meta (singleton, revision) VALUES (1, 1)
-					ON CONFLICT(singleton) DO UPDATE SET revision = revision + 1
-				`)
-				m.writeMu.Unlock()
+			if ownerCanSee && m.addWhilePending(routeCtx, d.InteractionID, showToOwner) {
 				emitOwnerAttention(routeCtx)
+				if updated, err := m.GetSession(routeCtx, sess.ID); err == nil {
+					m.emitSessionUpdated(routeCtx, updated)
+				}
 			}
-		}()
+		})
 	} else if notifyOwner {
 		emitOwnerAttention(ctx)
 	}
@@ -7004,7 +7150,76 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 		}
 		m.liveMu.Unlock()
 	}
-	return true
+	return true, nil
+}
+
+// isAssistantWorker reports whether an assistant put this session to work.
+func (m *Manager) isAssistantWorker(ctx context.Context, sessionID string) bool {
+	var worker bool
+	_ = m.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pa_assignments WHERE session_id = ?)`, sessionID).Scan(&worker)
+	return worker
+}
+
+// addWhilePending runs add in one transaction with a check that nobody has answered the
+// request yet, so an answered request never shows up as open. It reports whether add took
+// effect.
+func (m *Manager) addWhilePending(ctx context.Context, interactionID string, add func(context.Context, *sql.Tx) error) bool {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	tx, err := m.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM proxy_interactions WHERE id = ? AND status IN ('pending', 'resolving'))
+	`, interactionID).Scan(&pending); err != nil || !pending {
+		return false
+	}
+	return add(ctx, tx) == nil && tx.Commit() == nil
+}
+
+// CloseSettledRequests closes the owner's copy of every request that is not open any more. The
+// turn and the owner's own answer close it themselves; this covers an assistant's answer, which
+// the tool server records.
+func (m *Manager) CloseSettledRequests(ctx context.Context) {
+	rows, err := m.db.Reader().QueryContext(ctx, `
+		SELECT i.id, i.session_id FROM inbox_items item JOIN proxy_interactions i ON item.id = 'approval:' || i.id
+		WHERE item.status = 'pending' AND i.status NOT IN ('pending', 'resolving')
+	`)
+	if err != nil {
+		return
+	}
+	var settled [][2]string
+	for rows.Next() {
+		var row [2]string
+		if rows.Scan(&row[0], &row[1]) == nil {
+			settled = append(settled, row)
+		}
+	}
+	_ = rows.Close()
+	for _, row := range settled {
+		inboxID := "approval:" + row[0]
+		m.writeMu.Lock()
+		res, err := m.db.Writer().ExecContext(ctx, `
+			UPDATE inbox_items
+			SET status = 'resolved', unread = 0, read_at = COALESCE(read_at, datetime('now')), read_generation = generation, closed_at = COALESCE(closed_at, datetime('now')), revision = revision + 1, updated_at = datetime('now')
+			WHERE id = ? AND status = 'pending'
+		`, inboxID)
+		m.writeMu.Unlock()
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			continue
+		}
+		if inter, err := m.GetInteraction(ctx, row[0]); err == nil {
+			m.emit("approval:updated", row[1], map[string]any{"type": "approval:updated", "approval": inter.ToApprovalWire()})
+			m.emitAttentionControl([]ws.AttentionControlItem{{ID: inboxID, Generation: 1, Revision: inter.Revision, Read: true, Terminal: true}})
+		}
+		m.emitAttentionBadge(ctx)
+	}
 }
 
 func (m *Manager) expireInteraction(ctx context.Context, sessionID, interactionID string) {
@@ -7312,7 +7527,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		sessionUpdated = n > 0
 		if _, err := tx.ExecContext(txCtx, `
 			UPDATE tool_deliveries SET state = ?, updated_at = datetime('now')
-			WHERE session_id = ? AND turn_id = ?
+			WHERE session_id = ? AND turn_id = ? AND state <> 'pre_dispatch_failed'
 		`, turnStatus, sessionID, turnID); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -7402,6 +7617,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 			},
 		})
 	}
+	m.queueTurnEnded(sessionID, turnID, turnStatus)
 	return nil
 }
 
@@ -7713,6 +7929,7 @@ func (m *Manager) reconcileProxyExit(info proxy.ExitInfo) {
 		m.revokeHostServices(m.bgCtx, sid)
 	}
 	for _, ct := range affected {
+		m.queueStartFailed(ct.sessionID, ct.turnID, "the agent process ended unexpectedly")
 		m.finishTurnTransaction(m.bgCtx, ct.sessionID, ct.turnID, "failed", "other", "proxy process exited unexpectedly")
 	}
 }
@@ -7735,6 +7952,7 @@ func (m *Manager) handleSessionFault(fault proxy.SessionFault) {
 		if fault.Err != nil {
 			errMsg = proxy.RedactDiagnosticText(fault.Err.Error())
 		}
+		m.queueStartFailed(fault.SessionID, activeTurnID, errMsg)
 		m.finishTurnTransaction(m.bgCtx, fault.SessionID, activeTurnID, "failed", "other", errMsg)
 	}
 }
@@ -8678,6 +8896,26 @@ func menubarRevisionToken(sessionID string, revision int, reason string) string 
 	return fmt.Sprintf("v1:%d:%s", revision, reason)
 }
 
+// interactionsShownToOwner lists the requests with an open inbox item.
+func (m *Manager) interactionsShownToOwner(ctx context.Context) (map[string]bool, error) {
+	rows, err := m.db.Reader().QueryContext(ctx, `
+		SELECT substr(id, length('approval:') + 1) FROM inbox_items WHERE status = 'pending' AND id LIKE 'approval:%'
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	shown := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		shown[id] = true
+	}
+	return shown, rows.Err()
+}
+
 // PendingItems returns MenubarTodo items covering pending approvals/questions AND unread done/failed sessions (P1-24).
 func (m *Manager) PendingItems(ctx context.Context, limit int) ([]MenubarTodo, int, error) {
 	sessions, err := m.db.Sessions().List(ctx, storage.SessionArchiveActive)
@@ -8695,9 +8933,15 @@ func (m *Manager) PendingItems(ctx context.Context, limit int) ([]MenubarTodo, i
 		}
 	}
 
+	shown, err := m.interactionsShownToOwner(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	all := []MenubarTodo{}
 	for _, s := range sessions {
-		if s.QuietForOwner {
+		// A quiet session appears only for a request that its assistant could not take.
+		if s.QuietForOwner && !shown[interBySession[s.ID].ID] {
 			continue
 		}
 		var reason string
@@ -8733,6 +8977,8 @@ func (m *Manager) PendingItems(ctx context.Context, limit int) ([]MenubarTodo, i
 			AgentID:   s.AgentID,
 			PluginID:  pluginPtr,
 			Reason:    reason,
+
+			interactionID: interBySession[s.ID].ID,
 		})
 	}
 	total := len(all)
@@ -8784,13 +9030,17 @@ func (m *Manager) MenubarNavigate(ctx context.Context, sessionID string, revisio
 	if !latestTurn.Valid || latestTurn.Int64 < 1 {
 		return map[string]any{"valid": false}, nil
 	}
+	var interactionID any
+	if matched.interactionID != "" {
+		interactionID = matched.interactionID
+	}
 	return map[string]any{
 		"valid": true,
 		"target": map[string]any{
 			"type":           "session",
 			"session_id":     sessionID,
 			"turn":           int(latestTurn.Int64),
-			"interaction_id": nil,
+			"interaction_id": interactionID,
 		},
 	}, nil
 }
@@ -8823,12 +9073,16 @@ func (m *Manager) emitQueueUpdated(sessionID string, rev int, queue []QueueEntry
 		queue = []QueueEntry{}
 	}
 	// P2-03: Serialize queue_revision as shared wire string!
-	m.emit("queue:updated", sessionID, map[string]any{
+	m.emit("queue:updated", sessionID, queueUpdated(sessionID, rev, queue))
+}
+
+func queueUpdated(sessionID string, rev int, queue []QueueEntry) map[string]any {
+	return map[string]any{
 		"type":           "queue:updated",
 		"session_id":     sessionID,
 		"queue_revision": strconv.Itoa(rev),
 		"queue":          queue,
-	})
+	}
 }
 
 func (m *Manager) emitEventRecord(rec EventRecord, provider string) {

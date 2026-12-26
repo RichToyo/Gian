@@ -49,6 +49,7 @@ type QueueEntry struct {
 	TranslationID    string            `json:"translation_id,omitempty"`
 	CreatedAt        string            `json:"created_at"`
 	UpdatedAt        string            `json:"updated_at"`
+	HoldReason       string            `json:"hold_reason,omitempty"` // why it isn't sent by itself right now
 }
 
 // NativeInteractionOption matches @gian/shared NativeApprovalOption verbatim.
@@ -390,6 +391,8 @@ type MenubarTodo struct {
 	AgentID   *string `json:"agentId"`
 	PluginID  *string `json:"pluginId"`
 	Reason    string  `json:"reason"` // "approval" | "reply" | "failed" | "unread"
+
+	interactionID string // the open request behind "approval" and "reply"
 }
 
 // MenubarPending matches @gian/shared isMenubarPending exact 2 keys verbatim!

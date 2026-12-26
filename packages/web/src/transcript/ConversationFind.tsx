@@ -246,6 +246,7 @@ export function ConversationFind({
       if (!scope || !scope.isConnected) return;
       const target = event.target;
       if (target instanceof HTMLElement) {
+        if (target.closest('[data-own-find]')) return;
         const tag = target.tagName;
         const editable = tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
         if (editable) {

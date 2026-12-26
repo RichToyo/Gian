@@ -8,8 +8,6 @@
  * (`src/company-im/types.ts`); the shapes are unchanged.
  */
 
-import type { IdentityLook } from '../identity/looks.js';
-
 export interface ImMember {
   id: string;
   kind: 'human' | 'bot';
@@ -18,10 +16,6 @@ export interface ImMember {
   display_name: string;
   host_label: string | null;
   is_local: boolean;
-  /** A member who can read but not post. */
-  access?: 'read_only';
-  /** Optional metadata returned by the Host (e.g. uploaded look or avatar URL). */
-  metadata?: { look?: IdentityLook | null; avatar_url?: string | null } | null;
 }
 
 export interface ImMessage {

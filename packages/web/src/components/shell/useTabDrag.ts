@@ -23,7 +23,7 @@ function sameTarget(a: DropTarget | null, b: DropTarget | null) {
 // Layout offsets exclude the animated gap transform, unlike client rects.
 export function measureTabs(container: HTMLElement, id: string) {
   const left = container.getBoundingClientRect().left - container.scrollLeft;
-  const midpoints = Array.from(container.querySelectorAll<HTMLElement>(':scope > .tab'))
+  const midpoints = Array.from(container.querySelectorAll<HTMLElement>(':scope > [data-tab-id]'))
     .filter(tab => tab.dataset.tabId !== id)
     .map(tab => left + tab.offsetLeft + tab.offsetWidth / 2);
   return (x: number) => {
@@ -102,7 +102,7 @@ export function useTabDrag() {
         if (typeof ResizeObserver !== 'undefined') {
           observer = new ResizeObserver(invalidate);
           observer.observe(root);
-          root.querySelectorAll(':scope > [data-pane-id], :scope > .tabs, :scope > [data-pane-id] > .pane-card > .strip').forEach(el => observer!.observe(el));
+          root.querySelectorAll(':scope > [data-pane-id], :scope > .tabs, :scope > [data-pane-id] > .pane-card > .wtabs').forEach(el => observer!.observe(el));
         }
       }
       position(e);

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { GRADIENT_SKIN_IDS, SOLID_SKIN_IDS, isMenubarAppearance, isMenubarChange, isMenubarNavigation, isMenubarPending, isMenubarPreferences, isOfficialQuotaData, isOfficialQuotaSnapshot, isUsageClearRequest, isUsageSelection, sessionNeedsAttention } from '../dist/index.js';
+import { SKIN_IDS, isMenubarAppearance, isMenubarChange, isMenubarNavigation, isMenubarPending, isMenubarPreferences, isOfficialQuotaData, isOfficialQuotaSnapshot, isUsageClearRequest, isUsageSelection, sessionNeedsAttention } from '../dist/index.js';
 
 describe('menubar request contract', () => {
   it('accepts six ranges and rejects unknown keys and modes', () => {
@@ -17,25 +17,17 @@ describe('menubar request contract', () => {
     assert.equal(isUsageClearRequest({ generation: 1, idempotencyKey: 'clear-1' }), true);
     assert.equal(isUsageClearRequest({ generation: Number.MAX_SAFE_INTEGER + 1, idempotencyKey: 'clear-1' }), false);
   });
-  it('validates skin-based MenubarAppearance and rejects glass: true for gradient skins', () => {
-    for (const skin of SOLID_SKIN_IDS) {
+  it('validates skin-based MenubarAppearance and rejects a skin that was removed', () => {
+    for (const skin of SKIN_IDS) {
       for (const glass of [true, false]) {
         const appearance = { skin, glass, opacity: glass ? 65 : 100 };
         assert.equal(isMenubarAppearance(appearance), true);
         assert.equal(isMenubarChange({ type: 'appearance', appearance }), true);
       }
     }
-    for (const skin of GRADIENT_SKIN_IDS) {
-      const opaque = { skin, glass: false, opacity: 100 };
-      assert.equal(isMenubarAppearance(opaque), true);
-      assert.equal(isMenubarChange({ type: 'appearance', appearance: opaque }), true);
-
-      const glassOn = { skin, glass: true, opacity: 80 };
-      assert.equal(isMenubarAppearance(glassOn), false);
-      assert.equal(isMenubarChange({ type: 'appearance', appearance: glassOn }), false);
-    }
     for (const appearance of [
       { skin: 'unknown-skin', glass: false, opacity: 100 },
+      { skin: 'opaline', glass: false, opacity: 100 },
       { skin: 'default-light', glass: 'yes', opacity: 62 },
       { skin: 'default-light', glass: true, opacity: 19 },
       { skin: 'default-light', glass: true, opacity: 101 },
@@ -48,6 +40,35 @@ describe('menubar request contract', () => {
     }
     assert.equal(isMenubarChange({ type: 'opened' }), true);
     assert.equal(isMenubarChange({ type: 'quota', url: 'forbidden' }), false);
+  });
+  it('carries the stored settings of a Slack theme or the custom theme, strictly', () => {
+    const base = { skin: 'default-light', glass: false, opacity: 100 };
+    const custom = { colors: ['#112233', '#445566', '#778899', '#AABBCC'], window_gradient: true, darker_sidebar: false };
+    const slack = { id: 'slack-mood-indigo', custom: null, windowGradient: null, railScrim: null };
+    const accepts = theme => {
+      const appearance = { ...base, theme };
+      assert.equal(isMenubarChange({ type: 'appearance', appearance }), isMenubarAppearance(appearance));
+      return isMenubarAppearance(appearance);
+    };
+    for (const theme of [
+      slack,
+      { ...slack, windowGradient: false, railScrim: 'dark' },
+      { ...slack, id: 'slack-surprise-jade-60-indigo-gray-rose', railScrim: 'none' },
+      { ...slack, id: 'custom', custom, railScrim: 'light' },
+    ]) assert.equal(accepts(theme), true, JSON.stringify(theme));
+    for (const theme of [
+      undefined, null, 'slack-jade', {},
+      { ...slack, id: 'jade' }, { ...slack, id: 'slack-' }, { ...slack, id: 'slack-Jade' }, { ...slack, id: 'slack-jade;x' },
+      { ...slack, id: `slack-${'a'.repeat(120)}` },
+      { ...slack, custom }, { ...slack, id: 'custom' },
+      { ...slack, id: 'custom', custom: { ...custom, colors: custom.colors.slice(1) } },
+      { ...slack, id: 'custom', custom: { ...custom, colors: ['red', ...custom.colors.slice(1)] } },
+      { ...slack, id: 'custom', custom: { ...custom, darker_sidebar: 1 } },
+      { ...slack, id: 'custom', custom: { ...custom, note: 'x' } },
+      { ...slack, windowGradient: 'on' }, { ...slack, railScrim: 'deep' }, { ...slack, token: 'forbidden' },
+    ]) assert.equal(accepts(theme), false, JSON.stringify(theme));
+    // These themes have an opaque frame.
+    assert.equal(isMenubarAppearance({ ...base, glass: true, opacity: 65, theme: slack }), false);
   });
   it('shares existing attention rules and permits domain interaction facts', () => {
     assert.equal(sessionNeedsAttention({ status: 'pending', unread: 0 }), true);
@@ -62,6 +83,23 @@ describe('menubar request contract', () => {
     assert.equal(isMenubarPending({ pendingTotal: 0, pending: [] }), true);
     assert.equal(isMenubarPending({ pendingTotal: 0, pending: [{ sessionId: 's1' }] }), false);
   });
+  it('rejects non-string pending reasons without coercion', () => {
+    const item = { sessionId: 's1', revision: '1', title: 'Reply', agentId: null, pluginId: null, reason: 'reply' };
+    const accepts = reason => isMenubarPending({ pendingTotal: 1, pending: [{ ...item, reason }] });
+    assert.equal(accepts(item.reason), true);
+    assert.equal(accepts([item.reason]), false);
+    assert.equal(accepts({ toString: null }), false);
+  });
+  for (const field of ['eligibility', 'status', 'freshness', 'error']) {
+    it(`rejects non-string quota ${field} without coercion`, () => {
+      const account = { accountKey: 'scope', agentIds: ['saved-agent'], pluginId: 'claude', label: 'Claude',
+        eligibility: 'eligible', status: 'error', fetchedAt: null, freshness: 'none', error: 'timeout', windows: [], balances: [] };
+      const accepts = value => isOfficialQuotaSnapshot({ asOf: 1, accounts: [{ ...account, [field]: value }] });
+      assert.equal(accepts(account[field]), true);
+      assert.equal(accepts([account[field]]), false);
+      assert.equal(accepts({ toString: null }), false);
+    });
+  }
   it('keeps unimplemented, unsupported and unchecked states empty', () => {
     for (const status of ['unverified', 'not_implemented', 'unsupported', 'auth_required']) {
       const account = { accountKey: 'scope', agentIds: ['saved-agent'], pluginId: 'claude', label: 'Claude',

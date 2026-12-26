@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { SessionMain } from '../src/views/SessionMain.js';
 import type { QueueEntry, TranscriptItem } from '../src/types.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
+import { fakeResizeObserver, sized } from './scroller-layout.js';
 import { clearComposerCapabilityCaches, fetchSteerCached } from '../src/components/composer/capabilities.js';
 
 vi.mock('../src/api.js', () => {
@@ -121,6 +122,27 @@ describe('Session transcript isolation', () => {
     expect(screen.queryByText('thought from A')).not.toBeInTheDocument();
     expect(screen.getByText('thought from B')).toBeInTheDocument();
     expect(view.container.querySelector('.trow-detail')).toBeNull();
+  });
+
+  it('a transcript left at its end stays there when the composer grows, one further up keeps its place', () => {
+    const { paint } = fakeResizeObserver();
+    try {
+      renderSession(sessionContractFixture({ id: 'session-a', status: 'done' }));
+      const scroller = document.querySelector<HTMLElement>('.main-scroll')!;
+      const box = sized(scroller, { view: 309, width: 600, all: 1408 });
+      paint(scroller);
+      for (const [top, then] of [[1099, 1099 + 119], [366, 366]] as const) {
+        box.view = 309;
+        paint(scroller);
+        scroller.scrollTop = top;
+        fireEvent.scroll(scroller);
+        box.view = 190;
+        paint(scroller);
+        expect(scroller.scrollTop).toBe(then);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -11,32 +11,23 @@ const (
 	SidebarTranslucencyOn  = "on"
 	SidebarTranslucencyOff = "off"
 
-	SkinKindSolid    = "solid"
-	SkinKindGradient = "gradient"
-
 	SkinMaterialTranslucent = "translucent"
 	SkinMaterialOpaque      = "opaque"
-	SkinMaterialGradient    = "gradient"
 
 	FrameOpacityMin = 20
 	FrameOpacityMax = 100
-
-	// GradientTranslucencyReason matches the skin catalog (packages/web/src/styles/skins/skins.json) verbatim.
-	GradientTranslucencyReason = "Gradient skins keep the sidebar opaque so the gradient looks the same on every wallpaper and text stays readable."
 )
 
 // SkinTranslucency holds per-skin translucency metadata copied verbatim from
-// the skin catalog, packages/web/src/styles/skins/skins.json (the 0.8.2 design
-// spec plus the 0.8.3 gradient skins, docs/releases/0.8.3/skins.md).
+// the skin catalog, packages/web/src/styles/skins/skins.json. Two skins make one
+// theme (PlainThemes in app_theme.go).
 type SkinTranslucency struct {
 	Adjustable     bool    `json:"adjustable"`
-	Locked         bool    `json:"locked"`
 	Default        bool    `json:"default"`
 	DefaultOpacity float64 `json:"defaultOpacity,omitempty"`
 	MinOpacity     float64 `json:"minOpacity,omitempty"`
 	MaxOpacity     float64 `json:"maxOpacity,omitempty"`
 	Step           float64 `json:"step,omitempty"`
-	Reason         string  `json:"reason,omitempty"`
 }
 
 // SkinSpec holds the non-color catalog metadata for one curated theme skin,
@@ -45,9 +36,8 @@ type SkinSpec struct {
 	ID           string
 	Name         string
 	Mode         string // "light" or "dark"
-	Kind         string // "solid" or "gradient"
-	Material     string // "translucent", "opaque", or "gradient"
-	Vibrancy     string // "under-window", "sidebar", or ""
+	Material     string // "translucent" or "opaque"
+	Vibrancy     string // "under-window" or "sidebar"
 	Translucency SkinTranslucency
 	AccentHue    float64
 	AccentChroma float64
@@ -55,211 +45,80 @@ type SkinSpec struct {
 	Warm         bool
 }
 
-var gradientLockedTranslucency = SkinTranslucency{
-	Adjustable: false,
-	Locked:     true,
-	Default:    false,
-	Reason:     GradientTranslucencyReason,
-}
-
 var skinCatalogList = []SkinSpec{
-	// 6 solid light skins
+	// 6 light skins
 	{
 		ID: "default-light", Name: "Default Light", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.62, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 38, AccentChroma: 0.15, Partner: "default-dark", Warm: true,
+		Material: SkinMaterialTranslucent, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.62, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    38, AccentChroma: 0.15, Partner: "default-dark", Warm: true,
 	},
 	{
 		ID: "porcelain", Name: "Porcelain", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.55, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 260, AccentChroma: 0.18, Partner: "basalt", Warm: false,
+		Material: SkinMaterialTranslucent, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.55, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    260, AccentChroma: 0.18, Partner: "basalt", Warm: false,
 	},
 	{
 		ID: "wisteria", Name: "Wisteria", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.72, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 302, AccentChroma: 0.17, Partner: "lantern", Warm: false,
+		Material: SkinMaterialTranslucent, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.72, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    302, AccentChroma: 0.17, Partner: "lantern", Warm: false,
 	},
 	{
 		ID: "harbor", Name: "Harbor", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.8, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 232, AccentChroma: 0.13, Partner: "tidewater", Warm: false,
+		Material: SkinMaterialOpaque, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.8, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    232, AccentChroma: 0.13, Partner: "tidewater", Warm: false,
 	},
 	{
 		ID: "spruce", Name: "Spruce", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.8, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 165, AccentChroma: 0.105, Partner: "fernlight", Warm: true,
+		Material: SkinMaterialOpaque, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.8, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    165, AccentChroma: 0.105, Partner: "fernlight", Warm: true,
 	},
 	{
 		ID: "terracotta", Name: "Terracotta", Mode: "light",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "under-window",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.9, MinOpacity: 0.9, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 195, AccentChroma: 0.09, Partner: "mulberry", Warm: true,
+		Material: SkinMaterialOpaque, Vibrancy: "under-window",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.9, MinOpacity: 0.9, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    195, AccentChroma: 0.09, Partner: "mulberry", Warm: true,
 	},
-	// 4 gradient light skins
-	{
-		ID: "opaline", Name: "Opaline", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 275, AccentChroma: 0.17, Partner: "moonstone", Warm: false,
-	},
-	{
-		ID: "celadon", Name: "Celadon", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 172, AccentChroma: 0.1, Partner: "abyssal", Warm: false,
-	},
-	{
-		ID: "marmalade", Name: "Marmalade", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 355, AccentChroma: 0.17, Partner: "cinder", Warm: true,
-	},
-	{
-		ID: "kingfisher", Name: "Kingfisher", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 50, AccentChroma: 0.155, Partner: "nocturne", Warm: false,
-	},
-	// 6 solid dark skins
+	// 6 dark skins
 	{
 		ID: "default-dark", Name: "Default Dark", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.55, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 45, AccentChroma: 0.14, Partner: "default-light", Warm: true,
+		Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.55, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    45, AccentChroma: 0.14, Partner: "default-light", Warm: true,
 	},
 	{
 		ID: "basalt", Name: "Basalt", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.5, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 245, AccentChroma: 0.12, Partner: "porcelain", Warm: false,
+		Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.5, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    245, AccentChroma: 0.12, Partner: "porcelain", Warm: false,
 	},
 	{
 		ID: "lantern", Name: "Lantern", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: true, DefaultOpacity: 0.72, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 75, AccentChroma: 0.14, Partner: "wisteria", Warm: false,
+		Material: SkinMaterialTranslucent, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: true, DefaultOpacity: 0.72, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    75, AccentChroma: 0.14, Partner: "wisteria", Warm: false,
 	},
 	{
 		ID: "tidewater", Name: "Tidewater", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 195, AccentChroma: 0.11, Partner: "harbor", Warm: false,
+		Material: SkinMaterialOpaque, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    195, AccentChroma: 0.11, Partner: "harbor", Warm: false,
 	},
 	{
 		ID: "fernlight", Name: "Fernlight", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 145, AccentChroma: 0.15, Partner: "spruce", Warm: false,
+		Material: SkinMaterialOpaque, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    145, AccentChroma: 0.15, Partner: "spruce", Warm: false,
 	},
 	{
 		ID: "mulberry", Name: "Mulberry", Mode: "dark",
-		Kind: SkinKindSolid, Material: SkinMaterialOpaque, Vibrancy: "sidebar",
-		Translucency: SkinTranslucency{Adjustable: true, Locked: false, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
-		AccentHue: 8, AccentChroma: 0.12, Partner: "terracotta", Warm: true,
-	},
-	// 4 gradient dark skins
-	{
-		ID: "nocturne", Name: "Nocturne", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 315, AccentChroma: 0.12, Partner: "kingfisher", Warm: false,
-	},
-	{
-		ID: "abyssal", Name: "Abyssal", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 178, AccentChroma: 0.12, Partner: "celadon", Warm: false,
-	},
-	{
-		ID: "cinder", Name: "Cinder", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 85, AccentChroma: 0.13, Partner: "marmalade", Warm: true,
-	},
-	{
-		ID: "moonstone", Name: "Moonstone", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 265, AccentChroma: 0.11, Partner: "opaline", Warm: false,
-	},
-	// 7 gradient light skins (v0.8.3)
-	{
-		ID: "peony-mist", Name: "Peony Mist", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 330, AccentChroma: 0.17, Partner: "indigo-slate", Warm: false,
-	},
-	{
-		ID: "apricot-glow", Name: "Apricot Glow", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 55, AccentChroma: 0.12, Partner: "chestnut-gold", Warm: true,
-	},
-	{
-		ID: "meadow-sky", Name: "Meadow Sky", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 268, AccentChroma: 0.16, Partner: "amber-canopy", Warm: false,
-	},
-	{
-		ID: "almond-rose", Name: "Almond Rose", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 5, AccentChroma: 0.13, Partner: "olive-grove", Warm: true,
-	},
-	{
-		ID: "sky-blush", Name: "Sky Blush", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 240, AccentChroma: 0.14, Partner: "indigo-slate", Warm: false,
-	},
-	{
-		ID: "lagoon-iris", Name: "Lagoon Iris", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 305, AccentChroma: 0.16, Partner: "emerald-tide", Warm: false,
-	},
-	{
-		ID: "coral-silk", Name: "Coral Silk", Mode: "light",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 200, AccentChroma: 0.1, Partner: "chestnut-gold", Warm: true,
-	},
-	// 5 gradient dark skins (v0.8.3)
-	{
-		ID: "indigo-slate", Name: "Indigo Slate", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 75, AccentChroma: 0.13, Partner: "sky-blush", Warm: false,
-	},
-	{
-		ID: "emerald-tide", Name: "Emerald Tide", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 155, AccentChroma: 0.14, Partner: "lagoon-iris", Warm: false,
-	},
-	{
-		ID: "olive-grove", Name: "Olive Grove", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 125, AccentChroma: 0.12, Partner: "almond-rose", Warm: true,
-	},
-	{
-		ID: "amber-canopy", Name: "Amber Canopy", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 90, AccentChroma: 0.13, Partner: "meadow-sky", Warm: true,
-	},
-	{
-		ID: "chestnut-gold", Name: "Chestnut Gold", Mode: "dark",
-		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
-		Translucency: gradientLockedTranslucency,
-		AccentHue: 55, AccentChroma: 0.12, Partner: "apricot-glow", Warm: true,
+		Material: SkinMaterialOpaque, Vibrancy: "sidebar",
+		Translucency: SkinTranslucency{Adjustable: true, Default: false, DefaultOpacity: 0.85, MinOpacity: 0.4, MaxOpacity: 0.95, Step: 0.05},
+		AccentHue:    8, AccentChroma: 0.12, Partner: "terracotta", Warm: true,
 	},
 }
 
@@ -326,18 +185,6 @@ func IsValidDarkSkinID(id string) bool {
 	return ok && s.Mode == "dark"
 }
 
-// IsGradientSkinID reports whether id is a curated gradient skin ID.
-func IsGradientSkinID(id string) bool {
-	s, ok := skinCatalogByID[id]
-	return ok && s.Kind == SkinKindGradient
-}
-
-// IsSolidSkinID reports whether id is a curated solid skin ID.
-func IsSolidSkinID(id string) bool {
-	s, ok := skinCatalogByID[id]
-	return ok && s.Kind == SkinKindSolid
-}
-
 // MigrateLegacyAppearance maps v0.8.1 theme/system_light_theme/accent/frame_opacity
 // values to v0.8.2 appearance_mode, skin_light, skin_dark, optional sidebar_translucency,
 // and optional frame_opacity per skins/settings-ux.md Section 6.
@@ -346,8 +193,6 @@ func IsSolidSkinID(id string) bool {
 //   - oldFrameOpacity == nil (absent): sidebarTranslucency = nil, frameOpacity = nil
 //   - *oldFrameOpacity == 100 (legacy glass off): sidebarTranslucency = "off", frameOpacity = nil (removed)
 //   - *oldFrameOpacity in 20..99 (legacy glass on): sidebarTranslucency = "on", frameOpacity = kept value
-//
-// Migration never produces a gradient skin.
 func MigrateLegacyAppearance(oldTheme, oldSystemLight, oldAccent string, oldFrameOpacity *int) (appearanceMode, skinLight, skinDark string, sidebarTranslucency *string, frameOpacity *int) {
 	switch oldTheme {
 	case "light", "warm":

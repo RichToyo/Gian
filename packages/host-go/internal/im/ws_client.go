@@ -219,6 +219,7 @@ func (w *WSClient) setState(next ConnectionState, err error) {
 func (w *WSClient) runLoop(ctx context.Context, done chan struct{}) {
 	defer func() {
 		w.mu.Lock()
+		w.cancel()
 		w.running = false
 		w.cancel = nil
 		w.activeCo = nil
@@ -353,22 +354,14 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 			w.activeCo = nil
 		}
 		w.mu.Unlock()
-		_ = conn.Close()
 	}()
 
-	stopWatch := make(chan struct{})
+	ctx, endSession := context.WithCancelCause(ctx)
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-stopWatch:
-		}
-	}()
-	defer func() {
-		close(stopWatch)
-		<-watchDone
+		<-ctx.Done()
+		_ = conn.Close()
 	}()
 
 	conn.SetReadLimit(MaxResponseBytes)
@@ -381,7 +374,6 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 	pongWait := w.pongTimeout
 
 	// Bounded periodic REST poll fallback for missed WS wake hints (PR #17).
-	pollStop := make(chan struct{})
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
@@ -389,13 +381,15 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 		defer ticker.Stop()
 		for {
 			select {
-			case <-pollStop:
-				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if w.State() == ConnConnected {
-					if _, pollErr := w.triggerSyncHint(ctx, 0); pollErr != nil && ctx.Err() == nil && !errors.Is(pollErr, ErrStaleEnrollment) {
+				if ctx.Err() == nil && w.State() == ConnConnected {
+					if fatal, pollErr := w.triggerSyncHint(ctx, 0); pollErr != nil && ctx.Err() == nil {
+						if fatal || errors.Is(pollErr, ErrStaleEnrollment) {
+							endSession(pollErr)
+							return
+						}
 						w.logger.Warn("im ws poll fallback sync failed", "error", pollErr)
 					}
 				}
@@ -403,8 +397,16 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 		}
 	}()
 	defer func() {
-		close(pollStop)
+		endSession(nil)
+		<-watchDone
 		<-pollDone
+		// Preserve the poll's terminal error over the resulting socket read error.
+		cause := context.Cause(ctx)
+		if se, ok := AsServerError(cause); ok && se.Code.IsAuthTerminal() {
+			fatalAuth, err = true, cause
+		} else if errors.Is(cause, ErrStaleEnrollment) {
+			err = cause
+		}
 	}()
 
 	var pingStarted bool

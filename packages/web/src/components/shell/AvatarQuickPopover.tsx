@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Monitor, Moon, Pencil, Settings, Sun } from 'lucide-react';
+import { ChevronRight, Monitor, Moon, Pencil, Sun } from 'lucide-react';
 import type { AppearanceMode, SystemConfig } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
-import { readAppearance, resolveSkin, useSystemDark, type AppearanceConfig } from '../../theme.js';
+import { readAppearance, resolveMode, useSystemDark, type AppearanceConfig } from '../../theme.js';
 import { AvatarFace } from '../../settings/AvatarPicker.js';
 import { useOwnerName } from '../../settings/pages/ProfilePage.js';
 import { useV08Prefs } from '../../settings/prefs-adapter.js';
+import { themeName, ThemeSwatch } from '../../settings/theme-names.js';
 
 /** The popover's Appearance block (v0.8.2 WS-6a, skins/settings-ux.md §1
  *  "Avatar popover"): the rendered config and the settings writer. */
@@ -21,19 +22,22 @@ const POPOVER_MODES = [
 ] as const;
 
 /**
- * The top bar's Avatar and its Quick Popover (Rev 2 B5, mock 1 `--avatar`):
+ * The Avatar at the foot of the rail and its Quick Popover (Rev 2 B5, mock 1
+ * `--avatar`), which opens beside the rail and upwards:
  * who you are with **Edit** (opens Settings › Profile), where this Gian runs
- * (Q6: "Local · this Mac"), **Appearance** and
- * **Settings… ⌘,**. Appearance uses the page's vocabulary (v0.8.2 WS-6a):
- * the mode (Light, Dark, System) and one row with the skin on screen, which
- * opens Settings › Appearance; skins are picked there, not here.
+ * (Q6: "Local · this Mac") and **Appearance**. The dot is green while the Host
+ * is there, and hollow while it is away. Appearance uses the page's
+ * vocabulary (v0.8.2 WS-6a): the mode (Light, Dark, System) and one row with
+ * the theme in use, which opens Settings › Appearance; themes are picked
+ * there, not here. Settings itself is on the rail (v0.8.4).
  */
-export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenAppearance, appearance }: {
-  onOpenSettings: () => void;
+export function AvatarQuickPopover({ connected = true, onOpenProfile, onOpenAppearance, appearance }: {
+  /** The Host is there. */
+  connected?: boolean;
   /** Opens Settings › Profile (the Edit button). */
-  onOpenProfile?: () => void;
-  /** Opens Settings › Appearance (the skin row); Settings otherwise. */
-  onOpenAppearance?: () => void;
+  onOpenProfile: () => void;
+  /** Opens Settings › Appearance (the theme row). */
+  onOpenAppearance: () => void;
   appearance?: AvatarAppearance;
 }) {
   const t = useT();
@@ -66,23 +70,23 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenAppear
     };
   }, [open]);
 
-  const settings = appearance ? readAppearance(appearance.config) : null;
-  const shownSkin = settings ? resolveSkin(settings, systemDark) : null;
+  const settings = appearance ? readAppearance(appearance.config, systemDark) : null;
 
   return (
-    <div className="tb-avatar-wrap">
+    <div className="rail-you" data-connected={connected}>
       <button
         ref={buttonRef}
         type="button"
-        className={`tb-avatar${open ? ' on' : ''}`}
+        className="rail-avatar"
         data-testid="topbar-avatar"
-        aria-label={t('shell.avatar.open')}
+        aria-label={`${t('shell.avatar.open')}${connected ? '' : ` · ${t('ide.offline')}`}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         title={name}
         onClick={() => setOpen(value => !value)}
       >
-        <AvatarFace name={name} avatar={prefs.owner.avatar} size={26} className="tb-av8" />
+        <AvatarFace name={name} avatar={prefs.owner.avatar} size={36} />
+        <span className="rail-presence" aria-hidden />
       </button>
       {open && (
         <div ref={popRef} className="avatar-pop" role="dialog" aria-label={t('shell.avatar.title')} data-testid="avatar-popover">
@@ -93,14 +97,15 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenAppear
               <span className="dim">{t('shell.owner.role')}</span>
               <span className="avatar-pop-status" data-testid="avatar-status">
                 <span className="dot" aria-hidden />
-                {t('shell.owner.local')}
+                {t(connected ? 'shell.owner.local' : 'ide.offline')}
               </span>
             </div>
             <button
               type="button"
               className="ap-edit"
               data-testid="avatar-edit"
-              onClick={() => { setOpen(false); (onOpenProfile ?? onOpenSettings)(); }}
+              data-autofocus
+              onClick={() => { setOpen(false); onOpenProfile(); }}
             >
               <Pencil aria-hidden />
               <span>{t('shell.avatar.edit')}</span>
@@ -126,35 +131,20 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenAppear
                   ))}
                 </div>
               </div>
-              {shownSkin && (
+              {settings && (
                 <button
                   type="button"
                   className="ap-skin"
                   data-testid="avatar-skin"
-                  onClick={() => { setOpen(false); (onOpenAppearance ?? onOpenSettings)(); }}
+                  onClick={() => { setOpen(false); onOpenAppearance(); }}
                 >
-                  <span className="ap-skin-swatch" data-skin-scope={shownSkin.id} aria-hidden>
-                    <i className="ap-skin-side" /><i className="ap-skin-island"><b /></i>
-                  </span>
-                  <span className="ap-skin-name">{t(`skins.${shownSkin.id}.name`)}</span>
+                  <ThemeSwatch theme={settings.theme} mode={resolveMode(settings.appearance_mode, systemDark)} small />
+                  <span className="ap-skin-name">{themeName(t, settings.theme)}</span>
                   <span className="ap-skin-open">{t('shell.avatar.changeSkin')}<ChevronRight aria-hidden /></span>
                 </button>
               )}
             </div>
           )}
-          <div className="ap-sec ap-foot">
-            <button
-              type="button"
-              className="avatar-pop-item"
-              data-testid="avatar-settings"
-              data-autofocus
-              onClick={() => { setOpen(false); onOpenSettings(); }}
-            >
-              <Settings aria-hidden />
-              <span>{t('shell.avatar.settings')}</span>
-              <kbd>⌘,</kbd>
-            </button>
-          </div>
         </div>
       )}
     </div>

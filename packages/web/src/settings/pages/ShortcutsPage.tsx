@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { RotateCcw, Search, X } from 'lucide-react';
 import type { GianScreenshotPreferences, GianScreenshotState, KeymapCommand, SystemConfig } from '@gian/shared';
 import { KEYMAP_COMMANDS } from '@gian/shared';
-import { IM_SHORTCUTS } from '../../controllers/use-app-shortcuts.js';
+import { IM_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT, SCOPE_SHORTCUTS } from '../../controllers/use-app-shortcuts.js';
 import { desktopBridge } from '../../desktop-bridge.js';
 import { useT } from '../../i18n/index.js';
 import {
@@ -50,13 +50,14 @@ function keymapLabel(command: KeymapCommand, t: T): string {
   return t(`settings.keymap.command.${command}`);
 }
 
-/** Option-click on a web link (0.8.3 WS-1, links/external-link-click.ts):
- *  fixed, read-only, under Navigation. The search also finds it by the
- *  modifier and click words. */
-const LINK_CLICK_SHORTCUT = {
-  label: 'settings8.shortcuts.openLinkExternally',
-  terms: 'option alt click link browser',
-} as const;
+/** What a click with a key held does, fixed and read-only, under Navigation:
+ *  ⌘ opens anything in a new tab (workbench/open-gesture.ts), Option a web
+ *  link outside (links/external-link-click.ts). The search also finds them by
+ *  the modifier and click words. */
+const CLICKS = [
+  { key: '⌘', label: 'settings8.shortcuts.openInNewTab', terms: 'command cmd click tab' },
+  { key: '⌥', label: 'settings8.shortcuts.openLinkExternally', terms: 'option alt click link browser' },
+] as const;
 
 function matches(label: string, query: string): boolean {
   const needle = query.trim().toLocaleLowerCase();
@@ -87,14 +88,15 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
   // The IM keys (im.md §11) are fixed: their own card, read-only, under
   // Conversations (WS-7).
   const imKeys = IM_SHORTCUTS.filter(key => matches(t(key.label), query));
-  const showLinkClick = matches(t(LINK_CLICK_SHORTCUT.label), query) || matches(LINK_CLICK_SHORTCUT.terms, query);
+  const clicks = CLICKS.filter(click => matches(t(click.label), query) || matches(click.terms, query));
+  const scopeKeys = [...SCOPE_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT].filter(key => matches(t(key.label), query));
   const groups = GROUPS.map((group, index) => ({
     ...group,
     commands: [...group.commands, ...(index === GROUPS.length - 1 ? UNGROUPED : [])]
       .filter(command => matches(keymapLabel(command, t), query)),
   })).filter(group => group.commands.length > 0
     || (group.key === 'conversations' && imKeys.length > 0)
-    || (group.key === 'navigation' && showLinkClick));
+    || (group.key === 'navigation' && (clicks.length > 0 || scopeKeys.length > 0)));
   const showScreenshot = screenshotAvailable
     && (matches(t('settings.shortcuts.screenshot'), query) || matches(t('settings.screenshot.hideWindow'), query));
 
@@ -124,18 +126,24 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
                 ))}
               </Card>
             )}
-            {group.key === 'navigation' && showLinkClick && (
+            {group.key === 'navigation' && (clicks.length > 0 || scopeKeys.length > 0) && (
               <Card className="set-shortcuts-links" data-testid="settings8-shortcuts-links">
-                <Row
-                  className="set-shortcut"
-                  label={t(LINK_CLICK_SHORTCUT.label)}
-                  control={(
-                    <span className="keycap-combo">
-                      <kbd>⌥</kbd>
-                      <kbd>{t('settings8.shortcuts.click')}</kbd>
-                    </span>
-                  )}
-                />
+                {scopeKeys.map(key => (
+                  <Row key={key.combo} className="set-shortcut" label={t(key.label)} control={<KeycapCombo combo={key.combo} />} />
+                ))}
+                {clicks.map(click => (
+                  <Row
+                    key={click.key}
+                    className="set-shortcut"
+                    label={t(click.label)}
+                    control={(
+                      <span className="keycap-combo">
+                        <kbd>{click.key}</kbd>
+                        <kbd>{t('settings8.shortcuts.click')}</kbd>
+                      </span>
+                    )}
+                  />
+                ))}
               </Card>
             )}
             {group.key === 'conversations' && imKeys.length > 0 && (

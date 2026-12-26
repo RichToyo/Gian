@@ -13,6 +13,8 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { z } from 'zod';
+
 import type { ConfigValue, SideChatSnapshot } from './schemas.js';
 
 const KEY_BYTES = 32;
@@ -35,10 +37,16 @@ export interface SidechatCloseTombstone {
   providerDataDeleted: boolean;
 }
 
-interface TombstoneFile {
-  schemaVersion: 1;
-  closed: Record<string, SidechatCloseTombstone>;
-}
+const tombstoneSchema: z.ZodType<SidechatCloseTombstone> = z.object({
+  sidechatId: z.string().min(1),
+  providerDataDeleted: z.boolean(),
+});
+const tombstoneFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  closed: z.record(z.string().regex(/^[a-f0-9]{64}$/), tombstoneSchema),
+});
+
+type TombstoneFile = z.infer<typeof tombstoneFileSchema>;
 
 function atomicWrite(path: string, value: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -47,16 +55,21 @@ function atomicWrite(path: string, value: string, mode?: number): void {
   renameSync(temporary, path);
 }
 
-function readTombstones(path: string | null): TombstoneFile {
-  if (!path || !existsSync(path)) return { schemaVersion: 1, closed: {} };
+function readTombstones(path: string, previous?: TombstoneFile): TombstoneFile {
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<TombstoneFile>;
-    if (parsed.schemaVersion !== 1 || !parsed.closed || typeof parsed.closed !== 'object') {
+    raw = readFileSync(path, 'utf8');
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT'
+      && (!previous || Object.keys(previous.closed).length === 0)) {
       return { schemaVersion: 1, closed: {} };
     }
-    return { schemaVersion: 1, closed: parsed.closed };
+    throw new Error('Unable to read Side Chat close ledger.', { cause });
+  }
+  try {
+    return tombstoneFileSchema.parse(JSON.parse(raw));
   } catch {
-    return { schemaVersion: 1, closed: {} };
+    throw new Error('Invalid Side Chat close ledger.');
   }
 }
 
@@ -89,7 +102,7 @@ function canonicalBase64url(value: string): Buffer | null {
 export class OpaqueSidechatResumeStore {
   private readonly key: Buffer;
   private readonly tombstonePath: string | null;
-  private readonly tombstones: TombstoneFile;
+  private tombstones: TombstoneFile;
 
   constructor(dataDir = process.env.GIAN_PLUGIN_DATA_DIR?.trim() || null) {
     if (!dataDir) {
@@ -149,14 +162,17 @@ export class OpaqueSidechatResumeStore {
   }
 
   closed(refId: string): SidechatCloseTombstone | null {
+    if (this.tombstonePath) this.tombstones = readTombstones(this.tombstonePath, this.tombstones);
     return this.tombstones.closed[this.digest(refId)] ?? null;
   }
 
   rememberClosed(refId: string, tombstone: SidechatCloseTombstone): void {
-    this.tombstones.closed[this.digest(refId)] = tombstone;
+    const ledger = this.tombstonePath ? readTombstones(this.tombstonePath, this.tombstones) : this.tombstones;
+    ledger.closed[this.digest(refId)] = tombstoneSchema.parse(tombstone);
     if (this.tombstonePath) {
-      atomicWrite(this.tombstonePath, `${JSON.stringify(this.tombstones)}\n`, 0o600);
+      atomicWrite(this.tombstonePath, `${JSON.stringify(ledger)}\n`, 0o600);
     }
+    this.tombstones = ledger;
   }
 
   private digest(refId: string): string {

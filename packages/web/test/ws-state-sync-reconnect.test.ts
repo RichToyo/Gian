@@ -356,4 +356,31 @@ describe('WS-002: reconnect and state_sync queue contract', () => {
     expect(getMockWebSockets()).toHaveLength(4);
     ws.disconnect();
   });
+
+  it('connects at once when the desktop app says that the Host answers again', () => {
+    const ws = new GianWs('ws://test.invalid/ws', () => 'token');
+    ws.reconnectNow();
+    expect(getMockWebSockets()).toHaveLength(0);
+    ws.connect();
+    // The Host is down for a while: the waiting time grows to 30 s.
+    for (const wait of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+      getMockWebSockets().at(-1)!.close(1006, 'refused');
+      vi.advanceTimersByTime(wait);
+    }
+    getMockWebSockets().at(-1)!.close(1006, 'refused');
+    expect(getMockWebSockets()).toHaveLength(6);
+
+    ws.reconnectNow();
+    expect(getMockWebSockets()).toHaveLength(7);
+    expect(ws.getState()).toBe('connecting');
+    // Neither a second call nor the old timer opens another one.
+    ws.reconnectNow();
+    vi.advanceTimersByTime(60_000);
+    expect(getMockWebSockets()).toHaveLength(7);
+    // If this one still came too early, the next follows soon.
+    getMockWebSockets().at(-1)!.close(1006, 'refused');
+    vi.advanceTimersByTime(2_000);
+    expect(getMockWebSockets()).toHaveLength(8);
+    ws.disconnect();
+  });
 });

@@ -35,6 +35,9 @@ export interface PaAssignment {
   status: PaAssignmentStatus;
   outcome?: string | null;
   report?: string | null;
+  /** Why its message was set aside: it stays in the Worker's queue until
+   *  somebody sends or removes it. */
+  waitingForDecision?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -167,6 +170,3 @@ export async function loadPaConnectors(jobId: string, signal?: AbortSignal): Pro
     `/api/pa/jobs/${encodeURIComponent(jobId)}/connectors`, signal);
   return { available: body.available === true, bindings: Array.isArray(body.bindings) ? body.bindings : [] };
 }
-
-/** Issues access for a local integration; the token is shown once. */
-export const PA_CONNECTOR_ENDPOINT = '/integrations/pa/events';

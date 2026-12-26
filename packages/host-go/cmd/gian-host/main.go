@@ -430,6 +430,9 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		serveErrCh <- nil
 	}()
 
+	// Everything that takes part in a turn is wired now.
+	m2.Sessions.ResumeQueues()
+
 	_, _ = fmt.Fprintf(stdout, "[gian] listening on http://%s\n", boundAddr)
 	if opts.ReadyAddr != nil {
 		opts.ReadyAddr <- boundAddr
@@ -455,7 +458,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 			Name:    "m4-m5-subsystems",
 			Timeout: lifecycle.BudgetToolRPC,
 			Run: func(stepCtx context.Context) error {
-				return m45.Close(stepCtx)
+				return m45.Stop(stepCtx)
 			},
 		},
 		{
@@ -482,9 +485,10 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		{
 			Name:    "event-bus",
 			Timeout: time.Second,
-			Run: func(context.Context) error {
+			Run: func(stepCtx context.Context) error {
+				err := m45.Close(stepCtx) // posts the last answers
 				evBus.Close()
-				return nil
+				return err
 			},
 		},
 		{

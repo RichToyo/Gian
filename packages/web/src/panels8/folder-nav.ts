@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { loadTree } from '../api.js';
-import { EndpointMissingError } from '../automations8/automations-adapter.js';
+import { loadLocalFolder, loadTree, noLocalFiles } from '../api.js';
 
 /**
  * Where a Session's File sidebar is looking (Q19, B4.4, mock 8 `pbar`).
@@ -10,10 +9,10 @@ import { EndpointMissingError } from '../automations8/automations-adapter.js';
  * Reading folders: a folder inside a working tree the Host already serves
  * (this Session's or any Gian Workspace's) is listed with the existing
  * `GET /api/working_trees/:id/tree` call. Any other folder (Default
- * Workspace, Pinned, Recent, Open Folder…, ~/Downloads) needs a Host
- * folder listing that does not exist yet, so `FolderApi` is the seam:
- * the Host adapter says it can't, the fixture adapter (harness
- * `&caps=mock`, tests) serves a fixture tree.
+ * Workspace, Pinned, Recent, Open Folder…, ~/Downloads) is listed by the
+ * Host's local folders (docs/desktop-local-files.md), which only the desktop
+ * app may read. An older Host has none: the first try says so, and the bar
+ * then offers what it can list. Tests put a fixture tree in (`FolderApi`).
  */
 
 export interface FolderEntry {
@@ -33,10 +32,33 @@ export interface FolderApi {
   list(path: string): Promise<FolderEntry[]>;
 }
 
+/** A list beside a conversation is not for more; Files shows all of them. */
+export const FOLDER_LIMIT = 2000;
+
 export function createHostFolderApi(): FolderApi {
+  const capabilities = { browseAny: true };
   return {
-    capabilities: { browseAny: false },
-    async list() { throw new EndpointMissingError('GET /api/fs/list'); },
+    capabilities,
+    async list(path) {
+      const out: FolderEntry[] = [];
+      let cursor = '';
+      try {
+        do {
+          const page = await loadLocalFolder(path, { cursor });
+          for (const { name, kind, linkIsDir, linkTarget, path: at } of page.entries) {
+            const linked = linkIsDir && linkTarget !== null;
+            out.push({ name, path: linked ? linkPath(at, linkTarget) : at, dir: kind === 'folder' || !!linked });
+          }
+          cursor = page.nextCursor;
+        } while (cursor && out.length < FOLDER_LIMIT);
+      } catch (error) {
+        if (!noLocalFiles(error)) throw error;
+        capabilities.browseAny = false;
+        emit();
+        throw new FolderGatedError(path);
+      }
+      return out;
+    },
   };
 }
 
@@ -57,9 +79,10 @@ export function createMockFolderApi(tree: Record<string, string[]>): FolderApi {
   };
 }
 
+let hostApi = createHostFolderApi();
 let configured: FolderApi | null = null;
 export function configureFolderApi(api: FolderApi | null): void { configured = api; }
-export function folderApi(): FolderApi { return configured ?? createHostFolderApi(); }
+export function folderApi(): FolderApi { return configured ?? hostApi; }
 
 export interface TreeRoot { id: string; path: string }
 
@@ -75,6 +98,15 @@ export function parentPath(path: string): string {
   const clean = trimSlash(path);
   const at = clean.lastIndexOf('/');
   return at <= 0 ? '/' : clean.slice(0, at);
+}
+
+/** Where a link leads, as a path. The Host lists no folder through a link. */
+export function linkPath(link: string, target: string): string {
+  const out: string[] = [];
+  for (const part of (target.startsWith('/') ? target : joinPath(parentPath(link), target)).split('/')) {
+    if (part === '..') out.pop(); else if (part && part !== '.') out.push(part);
+  }
+  return `/${out.join('/')}`;
 }
 
 /** The deepest served working tree that holds `path`. */
@@ -209,6 +241,7 @@ export function useRecentFolders(): string[] {
 export function __resetFolderNavForTests(): void {
   locations.clear();
   configured = null;
+  hostApi = createHostFolderApi();
   try { globalThis.localStorage?.removeItem(RECENT_KEY); } catch { /* ignore */ }
   emit();
 }

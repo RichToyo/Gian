@@ -6,7 +6,8 @@ import { putBot, refreshBots, useBotAgentName, useBotAgents, useBotHistory } fro
 import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { useAnchoredMenu, useContextMenu } from '../components/ContextMenu.js';
+import { newTabEntry, useAnchoredMenu, useContextMenu } from '../components/ContextMenu.js';
+import { OPENS } from '../workbench/open-gesture.js';
 import type { HostConversationsRuntime } from '../conversations/HostConversations.js';
 import { useCollapsedSections } from '../conversations/section-collapse.js';
 import {
@@ -91,6 +92,8 @@ export interface BotsSidebarActions {
   openWorker(sessionId: string, botId: string): void;
   openSession(sessionId: string): void;
   addBot?(): void;
+  /** The New Session page: the "+" at Sessions. */
+  newSession?(): void;
   renameBot?(bot: BotView): void;
   pinSession?(sessionId: string, pinned: boolean): void;
   archiveSession?(sessionId: string): void;
@@ -184,9 +187,11 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
         data-testid={`bots8-${row.key}:open`}
         title={reason ?? undefined}
         onClick={() => actions.openBot(row.bot.id)}
-        onContextMenu={actions.renameBot ? event => openMenu(event, [
-          { id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) },
-        ]) : undefined}
+        {...OPENS}
+        onContextMenu={event => openMenu(event, [
+          newTabEntry(t, () => actions.openBot(row.bot.id)),
+          ...(actions.renameBot ? [{ id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) }] : []),
+        ])}
         onKeyDown={event => {
           if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
@@ -229,6 +234,7 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
           {shownWorkers.map(worker => (
             <li key={worker.key} data-b8-key={worker.key}>
               <button type="button" className="b8-row b8-child" aria-current={activeKey === worker.key ? 'page' : undefined}
+                      {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openWorker(worker.sessionId, row.bot.id))])}
                       data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
                 <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
                 <span className="b8-title">{worker.title}</span>
@@ -247,6 +253,7 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
                   {history.map(chat => (
                     <li key={chat.sessionId} data-b8-key={`earlier:${chat.sessionId}`}>
                       <button type="button" className="b8-row b8-child" aria-current={activeKey === `session:${chat.sessionId}` ? 'page' : undefined}
+                              {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openSession(chat.sessionId))])}
                               data-testid={`bots8-earlier:${chat.sessionId}`} onClick={() => actions.openSession(chat.sessionId)}>
                         <span className="b8-title">{chat.title}</span>
                       </button>
@@ -346,9 +353,11 @@ function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
         aria-current={activeKey === row.key ? 'page' : undefined}
         data-testid={`bots8-flat-${row.key}`}
         onClick={() => actions.openBot(row.bot.id)}
-        onContextMenu={actions.renameBot ? event => openMenu(event, [
-          { id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) },
-        ]) : undefined}
+        {...OPENS}
+        onContextMenu={event => openMenu(event, [
+          newTabEntry(t, () => actions.openBot(row.bot.id)),
+          ...(actions.renameBot ? [{ id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) }] : []),
+        ])}
         onKeyDown={event => {
           if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
@@ -391,6 +400,7 @@ function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
           {row.workers.map(worker => (
             <li key={worker.key} data-b8-key={worker.key}>
               <button type="button" className="b8-row b8-child" aria-current={activeKey === worker.key ? 'page' : undefined}
+                      {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openWorker(worker.sessionId, row.bot.id))])}
                       data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
                 <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
                 <span className="b8-title">{worker.title}</span>
@@ -682,6 +692,10 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
                     {!sessionsOpen && sessionsAttention && <i className="b8-unread" role="img" aria-label={t('conversations.section.hasUnread')} />}
                   </button>
                 </h3>
+                {actions.newSession && (
+                  <button type="button" className="b8-add" aria-label={t('bots8.new.session')} title={t('bots8.new.session')}
+                          data-testid="bots8-add-session" onClick={actions.newSession}><Plus aria-hidden /></button>
+                )}
               </header>
               {sessionsOpen && model.sessions.slice(0, topCap).map(group => (
                 <RepoEntry key={group.key} group={group} open={openKeys.has(group.key)} onFold={open => setOpen(group.key, open)}

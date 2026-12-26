@@ -346,6 +346,25 @@ describe('bot Activity (by task)', () => {
     expect(open).toHaveBeenCalledWith('w-relay');
   });
 
+  it('a Worker whose message was set aside waits for a decision and does not count as working', async () => {
+    installHost(host, {
+      workers: [
+        { id: 'as-lint', jobId: 't231', sessionId: 'w-lint', title: 'Check lint config drift', agentId: 'claude', modelId: null, effort: null, reason: null,
+          status: 'active', waitingForDecision: 'Waited since before the last start of Gian.', createdAt: ago(120), updatedAt: ago(120) },
+      ],
+      events: [{ id: 'ev-1', botId: 'lead', jobId: 't231', source: 'worker', kind: 'worker.progress', key: 'k1',
+        payload: { assignmentId: 'as-lint', note: 'An older note' }, wake: false, state: 'done',
+        error: null, createdAt: ago(200), seenAt: null, delivery: 'seen' }],
+    });
+    renderPill();
+    const workers = await within(await openPanel()).findByTestId('cs-workers');
+    expect(workers.textContent).toContain('0 working');
+    const row = workers.querySelector('.cs-worker')!;
+    expect(row.querySelector('.cs-state')).toHaveTextContent('Waits for a decision');
+    expect(row).toHaveTextContent('A message to it was set aside and isn’t sent by itself');
+    expect(row).not.toHaveTextContent('An older note');
+  });
+
   it('answers a question in place; the pill drops "needs you"', async () => {
     renderPill();
     await openPanel();
@@ -354,6 +373,35 @@ describe('bot Activity (by task)', () => {
     await waitFor(() => expect(parts()).toEqual(['2 running', 'watching 4']));
     expect(screen.queryByTestId('activity-needs-you')).toBeNull();
     expect(screen.getByTestId('activity-answered-ask-1').textContent).toBe('Tidy up merged branches: Delete 9');
+  });
+
+  it('a Worker’s approval opens the Worker’s chat at the request; the bot’s own stays in the bot’s conversation', () => {
+    const approval = (sessionId: string) => ({ kind: 'approval' as const, id: `ap-${sessionId}`, title: 'Run the release script', detail: 'command',
+      options: [], at: ago(2), taskId: null, sessionId, interactionId: `ap-${sessionId}` });
+    const open = vi.fn();
+    const onShowConversation = vi.fn();
+    const onLeave = vi.fn();
+    render(
+      <LocaleProvider locale="en">
+        <SessionDirectoryContext.Provider value={{ find: () => undefined, open }}>
+          <BotActivityView bot={bot} variant="panel" onLeave={onLeave} onShowConversation={onShowConversation}
+                           view={view({ needsYou: [approval('w-lint'), approval('lead-chat')] })} />
+        </SessionDirectoryContext.Provider>
+      </LocaleProvider>,
+    );
+    const show = (id: string) => fireEvent.click(within(screen.getByTestId(`activity-need-${id}`)).getByRole('button', { name: 'Show in conversation' }));
+    show('ap-w-lint');
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('w-lint', { interactionId: 'ap-w-lint', unavailable: expect.any(Function) });
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onShowConversation).not.toHaveBeenCalled();
+    // The Worker's chat is gone: the bot's conversation, as before.
+    open.mock.calls[0]![1].unavailable();
+    expect(onShowConversation).toHaveBeenCalledTimes(1);
+
+    show('ap-lead-chat');
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(onShowConversation).toHaveBeenCalledTimes(2);
   });
 
   it('a task opens to its timeline: steps, the Worker per step, what came back, approvals and follow-ups', async () => {

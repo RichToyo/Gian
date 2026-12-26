@@ -61,6 +61,7 @@ export interface SheetTab {
     | 'tsx'
     | 'json'
     | 'css'
+    | 'file'
     | 'term'
     | 'browser'
     | 'gear'

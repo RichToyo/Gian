@@ -184,6 +184,14 @@ export function cssOklch(color: Oklch, alpha = 1): string {
   return `oklch(${round(mapped.l, 4)} ${round(mapped.c, 4)} ${hue}${a})`;
 }
 
+/** The same colour as `oklch()`, with enough digits to convert back to the
+ *  exact 8-bit value (as build-skins.mjs writes the catalog). */
+export function cssExactOklch(rgb: Rgb, alpha = 1): string {
+  const { l, c, h } = srgbToOklch(rgb);
+  const hue = c < 0.00005 ? 'none' : String(round(((h % 360) + 360) % 360, 3));
+  return `oklch(${round(l, 5)} ${round(c, 5)} ${hue}${alpha >= 1 ? '' : ` / ${alpha}`})`;
+}
+
 /** Shortest signed hue distance a → b in degrees. */
 export function hueDelta(a: number, b: number): number {
   return ((((b - a) % 360) + 540) % 360) - 180;

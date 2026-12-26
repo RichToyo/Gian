@@ -4,6 +4,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -70,7 +71,7 @@ async function seedUntrustedProxy(dataDir, pluginId, version) {
   await symlink(version, join(dataDir, 'plugins', pluginId, 'current'));
 }
 
-export async function validatePackagedApp(appPath, { expectBundledProxies = process.env.GIAN_BUNDLE_PROXIES !== '0' } = {}) {
+export async function validatePackagedApp(appPath) {
   const contents = join(appPath, 'Contents');
   const resources = join(contents, 'Resources');
   const executable = join(contents, 'MacOS', 'Gian');
@@ -78,6 +79,7 @@ export async function validatePackagedApp(appPath, { expectBundledProxies = proc
     [executable, true],
     [join(resources, 'app.asar'), false],
     [join(resources, 'runtime', 'gian-host'), true],
+    [join(resources, 'runtime', 'agent-browser'), true],
     [join(resources, 'runtime', 'node'), true],
     [join(resources, 'runtime', 'NODE-LICENSE'), false],
     [join(resources, 'runtime', 'github-auth.json'), false],
@@ -91,26 +93,11 @@ export async function validatePackagedApp(appPath, { expectBundledProxies = proc
     await assertFile(path, executableFile);
   }
 
-  const bundledProxiesDir = join(resources, 'proxies');
-  await assert.rejects(stat(join(bundledProxiesDir, 'zcode-proxy')), { code: 'ENOENT' });
-  if (expectBundledProxies) {
-    for (const name of ['antigravity-proxy', 'cc-proxy', 'codex-proxy', 'dsh-proxy', 'grok-proxy', 'kimi-proxy']) {
-      await assertFile(join(bundledProxiesDir, name), true);
-    }
-  } else {
-    let dirExists = false;
-    try {
-      await stat(bundledProxiesDir);
-      dirExists = true;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    assert.equal(
-      dirExists,
-      false,
-      `opt-out packaged Gian.app must ship 0 bundled proxies; unexpected directory: ${bundledProxiesDir}`,
-    );
-  }
+  const bundled = await readdir(join(resources, 'proxies')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  assert.deepEqual(bundled, [], 'Gian.app must not ship proxy binaries');
 
   const hostHelp = spawnSync(join(resources, 'runtime', 'gian-host'), ['--help'], {
     encoding: 'utf8',
@@ -838,14 +825,9 @@ export async function main(args = process.argv.slice(2)) {
     assert.equal(beforeUpgradeResponse.status, 200);
     const beforeUpgrade = await beforeUpgradeResponse.json();
     const untrustedCodex = beforeUpgrade.catalog.items.find(item => item.pluginId === 'codex');
-    if (process.env.GIAN_BUNDLE_PROXIES === '0') {
-      assert.equal(untrustedCodex?.installation.state, 'not_installed');
-      assert.equal(untrustedCodex?.status, 'available');
-    } else {
-      assert.equal(untrustedCodex?.installation.bundled, true);
-      assert.equal(untrustedCodex?.installation.state, 'installed');
-      assert.ok(['installed', 'update_available'].includes(untrustedCodex?.status));
-    }
+    assert.equal(untrustedCodex?.installation.state, 'not_installed');
+    assert.equal(untrustedCodex?.status, 'available');
+    assert.ok(untrustedCodex?.availableActions.includes('install_proxy'));
     assert.equal(untrustedCodex?.installation.latestVersion, expectedCodexProxyVersion);
     assert.equal(untrustedCodex?.availableActions.includes('install_runtime'), true);
 

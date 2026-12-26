@@ -49,6 +49,7 @@ export function exportApp({ source = root, output, revision = 'HEAD' }) {
     mode: entry.mode === '100755' ? 0o755 : 0o644,
   }]));
   assertPublicAppMetadata(files);
+  files.delete('.gian-source.json');
   const provenance = {
     schema: 1,
     product: 'Gian',

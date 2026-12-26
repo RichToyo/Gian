@@ -149,12 +149,9 @@ func ProbeAgentLaunch(ctx context.Context, in ProbeInput) ProbeResult {
 
 	cmd := exec.CommandContext(probeCtx, binPath, "--version")
 	cmd.Env = config.SanitizeChildEnv(os.Environ())
-	cmd.WaitDelay = 200 * time.Millisecond
-	configureProbeProcessGroup(cmd)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	runErr := cmd.Run()
+	stdout, runErr := proxy.ProbeOutput(cmd)
 	if runErr != nil {
 		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
 			res.Binary = ProbeBinaryResult{
@@ -178,7 +175,7 @@ func ProbeAgentLaunch(ctx context.Context, in ProbeInput) ProbeResult {
 		return res
 	}
 
-	combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	combined := strings.TrimSpace(string(stdout) + "\n" + stderr.String())
 	ver := ExtractSemver(combined)
 	if ver == "" {
 		res.Binary = ProbeBinaryResult{

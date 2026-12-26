@@ -228,7 +228,6 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 
 	m.mu.RLock()
 	curETag := m.etag
-	curIdx := m.current
 	m.mu.RUnlock()
 
 	type ghReleaseAsset struct {
@@ -272,8 +271,11 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 		}
 		if resp.StatusCode == http.StatusNotModified && page == 1 {
 			_ = resp.Body.Close()
-			if curIdx != nil {
-				return curIdx, nil
+			if curETag == "" {
+				return nil, fmt.Errorf("%w: unexpected 304 on unconditional catalog request", ErrNetworkUnavailable)
+			}
+			if idx := m.CurrentIndex(); idx != nil {
+				return idx, nil
 			}
 			// ETag matched without an in-memory index; retry without ETag.
 			curETag = ""

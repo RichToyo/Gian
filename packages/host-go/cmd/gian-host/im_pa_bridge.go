@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imwake"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
@@ -1337,16 +1339,22 @@ type imWakeOrigin struct {
 	ExplicitPosted   bool
 	Primary          bool
 	LastPhase        im.ReceiptPhase
+
+	handing   bool   // the call that hands it over hasn't returned, see BindDelivery
+	endedTurn string // the turn it was being added to when that turn ended
+	sameReply bool   // the reply of endedTurn is for the same place
 }
 
 type imWakeTracker struct {
 	mu      sync.Mutex
 	nextTok uint64
 	entries []*imWakeOrigin
+	handed  chan struct{} // closed when a hand-over ends
+	wakes   *imwake.Store // if set, an answer the assistant gives itself is recorded there
 }
 
 func newIMWakeTracker() *imWakeTracker {
-	return &imWakeTracker{}
+	return &imWakeTracker{handed: make(chan struct{})}
 }
 
 func queryTurnDeliveries(ctx context.Context, store *sqlite.DB, turnID string) (map[string]bool, map[string]bool) {
@@ -1458,6 +1466,7 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 		DeliveryID:       strings.TrimSpace(deliveryID),
 		PendingQueue:     !owner && deliveryID != "",
 		Primary:          deliveryID == "",
+		handing:          deliveryID != "",
 	})
 	return tok, busyPolicy
 }
@@ -1473,6 +1482,7 @@ func (t *imWakeTracker) BindDelivery(tok uint64, deliv pa.DeliveryResult) {
 			e.Primary = e.Primary || deliv.State == "started"
 			if tid := strings.TrimSpace(deliv.TurnID); tid != "" {
 				e.TurnID = tid
+				e.Primary = e.Primary || e.sameReply && e.endedTurn == tid
 			}
 			if qid := strings.TrimSpace(deliv.QueueID); qid != "" {
 				e.QueueID = qid
@@ -1481,7 +1491,38 @@ func (t *imWakeTracker) BindDelivery(tok uint64, deliv pa.DeliveryResult) {
 				e.DeliveryID = did
 			}
 			e.PendingQueue = false
+			t.handedOverLocked(e)
 			return
+		}
+	}
+}
+
+func (t *imWakeTracker) handedOverLocked(e *imWakeOrigin) {
+	if e.handing {
+		e.handing = false
+		close(t.handed)
+		t.handed = make(chan struct{})
+	}
+}
+
+// awaitAdded waits for the messages that were being added to a turn when it ended. It reports
+// whether there were any: if the turn did take one, its end has to be dealt with once more.
+func (t *imWakeTracker) awaitAdded(ctx context.Context, botID, turnID string) bool {
+	if t == nil || turnID == "" {
+		return false
+	}
+	for waited := false; ; waited = true {
+		t.mu.Lock()
+		handed := t.handed
+		adding := slices.ContainsFunc(t.entries, func(e *imWakeOrigin) bool { return e.BotID == botID && e.handing && e.endedTurn == turnID })
+		t.mu.Unlock()
+		if !adding {
+			return waited
+		}
+		select {
+		case <-handed:
+		case <-ctx.Done():
+			return false
 		}
 	}
 }
@@ -1529,6 +1570,12 @@ func (t *imWakeTracker) BindQueuedTurn(ctx context.Context, store *sqlite.DB, qu
 		}
 		e.TurnID = turnID
 		e.Primary = true
+		if e.ExplicitPosted { // before this turn, so it was no answer to this message
+			e.ExplicitPosted = false
+			if t.wakes != nil {
+				_ = t.wakes.ForgetPosted(ctx, e.DeliveryID)
+			}
+		}
 		if queueID != "" && e.QueueID == "" {
 			e.QueueID = queueID
 		}
@@ -1548,6 +1595,7 @@ func (t *imWakeTracker) CancelWake(tok uint64) {
 	for i, e := range t.entries {
 		if e.Token == tok {
 			t.entries = append(t.entries[:i], t.entries[i+1:]...)
+			t.handedOverLocked(e)
 			return
 		}
 	}
@@ -1567,6 +1615,12 @@ func (t *imWakeTracker) MarkExplicitPostedForRoot(botID, convID, rootID string) 
 		return
 	}
 	rootID = strings.TrimSpace(rootID)
+	var posted []string
+	defer func() {
+		for _, id := range posted {
+			_ = t.wakes.MarkPosted(context.Background(), id)
+		}
+	}()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, e := range t.entries {
@@ -1579,14 +1633,47 @@ func (t *imWakeTracker) MarkExplicitPostedForRoot(botID, convID, rootID string) 
 		if rootID != "" && e.RootID != "" && e.RootID != rootID {
 			continue
 		}
+		if t.wakes != nil && !e.ExplicitPosted {
+			posted = append(posted, e.DeliveryID)
+		}
 		e.ExplicitPosted = true
 	}
+}
+
+// inThread reports whether a running turn belongs to this conversation and thread, so that its
+// answer is an answer there too. A turn nobody started from a chat (a reminder, a Worker's report)
+// belongs to all of them: the owner can still reach the assistant in it.
+func (t *imWakeTracker) inThread(ctx context.Context, store *sqlite.DB, botID, turnID string, thread imWritebackTarget) bool {
+	queueIDs, delivIDs := queryTurnDeliveries(ctx, store, turnID)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, e := range t.entries {
+		if e.BotID == botID && (e.TurnID == turnID || queueIDs[e.QueueID] || delivIDs[e.DeliveryID]) &&
+			(imWritebackTarget{convID: e.ConversationID, rootID: e.RootID}) != thread {
+			return false
+		}
+	}
+	return true
+}
+
+// restore tracks a message again whose answer was still to come when Gian ended.
+func (t *imWakeTracker) restore(w imwake.Wake, at imwake.Progress) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.nextTok++
+	t.entries = append(t.entries, &imWakeOrigin{
+		Token: t.nextTok, BotID: w.BotID, BotMemberID: w.MemberID, ConversationID: w.ConversationID, RootID: w.RootID,
+		MessageIDs: []string{w.MessageID}, TurnID: at.TurnID, DeliveryID: w.DeliveryID,
+		PendingQueue: at.Waiting || at.Held, ExplicitPosted: w.Posted, Primary: at.Primary,
+	})
 }
 
 // ConsumeAllForTurn drains ALL Unified IM wake origins bound to (botID, turnID),
 // checking exact turn_id and ALL tool_deliveries rows (queue_id and delivery_id,
 // including pre-drain queued delivery_ids) sharing turn_id so steered multi-origin turns
 // never leave secondary origins stranded at picked_up and never steal unrelated queued wakes.
+// A message that is just being added to the turn stays: the agent hasn't said yet whether the turn
+// took it, and if not, it gets a turn of its own. See awaitAdded.
 func (t *imWakeTracker) ConsumeAllForTurn(ctx context.Context, store *sqlite.DB, botID, turnID string) []*imWakeOrigin {
 	if t == nil || botID == "" {
 		return nil
@@ -1597,24 +1684,35 @@ func (t *imWakeTracker) ConsumeAllForTurn(ctx context.Context, store *sqlite.DB,
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	var matched []*imWakeOrigin
+	var matched, adding []*imWakeOrigin
 	remaining := make([]*imWakeOrigin, 0, len(t.entries))
 	for _, e := range t.entries {
 		if e.BotID != botID {
 			remaining = append(remaining, e)
 			continue
 		}
+		// With a queue ID the message waits for its own turn, whatever its delivery said before.
 		isMatch := turnID == "" ||
 			e.TurnID == turnID ||
 			(e.QueueID != "" && queueIDs[e.QueueID]) ||
-			(e.DeliveryID != "" && delivIDs[e.DeliveryID])
+			(e.QueueID == "" && e.DeliveryID != "" && delivIDs[e.DeliveryID])
+		if isMatch && turnID != "" && e.TurnID == "" && e.handing {
+			adding = append(adding, e)
+			isMatch = false
+		}
 		if isMatch {
 			matched = append(matched, e)
 		} else {
 			remaining = append(remaining, e)
 		}
 	}
-	if len(matched) > 0 {
+	for _, e := range adding {
+		e.endedTurn = turnID
+		e.sameReply = slices.ContainsFunc(matched, func(o *imWakeOrigin) bool {
+			return o.Primary && o.ConversationID == e.ConversationID && o.RootID == e.RootID
+		})
+	}
+	if len(matched) > 0 || len(adding) > 0 {
 		t.entries = remaining
 		return matched
 	}

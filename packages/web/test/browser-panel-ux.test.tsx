@@ -392,6 +392,68 @@ describe('browser overlay detector', () => {
       otherStage.remove();
     }
   });
+
+  // v0.8.4: every kind of layer that is drawn above the panes and may reach
+  // over the page. A layer missing here is cut off by the native view.
+  const layer = (markup: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = markup;
+    return holder.firstElementChild as HTMLElement;
+  };
+  it.each([
+    ['menu', '<div role="menu"></div>'],
+    ['listbox', '<div role="listbox"></div>'],
+    ['dialog', '<div role="dialog"></div>'],
+    ['alert dialog', '<div role="alertdialog"></div>'],
+    ['context menu', '<div class="ctx-menu"></div>'],
+    ['popover', '<div class="popover"></div>'],
+    ['avatar popover', '<div class="avatar-pop"></div>'],
+    ['command palette', '<div class="pal-overlay"></div>'],
+    ['dialog scrim', '<div class="ui-scrim"></div>'],
+    ['confirm scrim', '<div class="confirm-overlay"></div>'],
+    ['toast', '<div class="ui-toast ui-toast-error" role="status"></div>'],
+    ['fork toast', '<div class="fork-toast"></div>'],
+    ['context tooltip', '<div class="context-usage-tooltip" role="tooltip"></div>'],
+    ['editor hover', '<div class="monaco-hover" role="tooltip"></div>'],
+    ['editor suggestions', '<div class="editor-widget suggest-widget"></div>'],
+    ['editor parameter hints', '<div class="editor-widget parameter-hints-widget"></div>'],
+    ['format toolbar', '<div class="composer-format-toolbar" role="toolbar"></div>'],
+    ['transcript selection toolbar', '<div class="transcript-selection-actions" role="toolbar"></div>'],
+    ['dragged tab', '<div class="tab-ghost" aria-hidden="true"></div>'],
+    ['bot sheet', '<div class="a8-sheet-layer"></div>'],
+  ])('freezes the page while a %s reaches over it, and only then', async (_name, markup) => {
+    const viewport = document.createElement('div');
+    const element = layer(markup);
+    document.body.append(viewport);
+    const overlays = observeBrowserOverlays(viewport, vi.fn());
+    const page = new DOMRect(600, 100, 400, 500);
+    try {
+      element.getBoundingClientRect = () => new DOMRect(500, 200, 200, 80);
+      document.body.append(element);
+      await waitFor(() => expect(overlays.intersects(page)).toBe(true));
+      // Beside the page, as a toast inside its own pane is: the page stays live.
+      element.getBoundingClientRect = () => new DOMRect(380, 200, 200, 80);
+      expect(overlays.intersects(page)).toBe(false);
+    } finally {
+      overlays.disconnect();
+      element.remove();
+      viewport.remove();
+    }
+  });
+
+  it('ignores a hidden layer', async () => {
+    const viewport = document.createElement('div');
+    const parent = document.createElement('div');
+    parent.setAttribute('aria-hidden', 'true');
+    parent.append(layer('<div class="tab-ghost"></div>'), layer('<div class="ui-toast"></div>'));
+    for (const child of parent.children) child.getBoundingClientRect = () => new DOMRect(0, 0, 50, 50);
+    document.body.append(viewport, parent);
+    const overlays = observeBrowserOverlays(viewport, vi.fn());
+    expect(overlays.intersects(new DOMRect(0, 0, 100, 100))).toBe(false);
+    overlays.disconnect();
+    parent.remove();
+    viewport.remove();
+  });
 });
 
 describe('Browser tab strip', () => {

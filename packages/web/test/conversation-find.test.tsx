@@ -134,6 +134,17 @@ describe('ConversationFind', () => {
     return screen.findByTestId('conversation-find');
   }
 
+  it('leaves Cmd+F to a list that has a search of its own', async () => {
+    findRouter(findPage([]));
+    render(<><section data-own-find><button type="button">a file</button></section><Harness items={[TEXT_PLAN]} /></>);
+    screen.getByRole('button', { name: 'a file' }).focus();
+    const user = userEvent.setup();
+    await user.keyboard('{Meta>}f{/Meta}');
+    expect(screen.queryByTestId('conversation-find')).toBeNull();
+    screen.getByRole('button', { name: 'a file' }).blur();
+    await openFind(user);
+  });
+
   it('Cmd+F opens over the conversation; Esc closes and clears highlights', async () => {
     findRouter(findPage([]));
     render(<Harness items={[TEXT_PLAN]} />);

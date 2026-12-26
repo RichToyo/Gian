@@ -55,7 +55,7 @@ export function configureUserSettingsFile(dataDir: string): void {
 }
 
 const VALID_CHAT_FONT_FAMILIES: ReadonlySet<SystemConfig['chat_font_family']> = new Set([
-  'system', 'manrope', 'serif', 'mono',
+  'system', 'macos', 'manrope', 'serif', 'mono',
 ]);
 const SHORTCUT_ACTION_SET: ReadonlySet<string> = new Set(SHORTCUT_ACTIONS);
 const KEYMAP_COMMAND_SET: ReadonlySet<string> = new Set(KEYMAP_COMMANDS);

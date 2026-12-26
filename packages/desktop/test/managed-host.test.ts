@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { join } from 'node:path';
 import {
@@ -11,14 +13,14 @@ import {
 test('managed host paths keep mutable data outside the application bundle', () => {
   assert.deepEqual(
     resolveManagedHostPaths({
-      hostEntry: '/Applications/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
-      resourcesPath: '/Applications/Gian.app/Contents/Resources',
+      hostEntry: '/fixture/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
+      resourcesPath: '/fixture/Gian.app/Contents/Resources',
       dataDir: '/fixture/.config/gian',
     }),
     {
-      hostEntry: '/Applications/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
-      webDist: '/Applications/Gian.app/Contents/Resources/web',
-      dshBridgePackageDir: '/Applications/Gian.app/Contents/Resources/dsh-bridge',
+      hostEntry: '/fixture/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
+      webDist: '/fixture/Gian.app/Contents/Resources/web',
+      dshBridgePackageDir: '/fixture/Gian.app/Contents/Resources/dsh-bridge',
       dataDir: '/fixture/.config/gian',
       logFile: join('/fixture/.config/gian', 'logs', 'desktop-host.log'),
     },
@@ -115,16 +117,19 @@ test('bundled host entry resolves to the unpacked dependency tree for Node', () 
   assert.equal(resolveUnpackedAppPath('/workspace/packages/host/dist/index.js'), '/workspace/packages/host/dist/index.js');
 });
 
-test('managed host paths and env support direct Go Host binary and bundled Go proxies', () => {
+test('managed host paths and env support direct Go Host binary and bundled Go proxies', t => {
+  const resourcesPath = mkdtempSync(join(tmpdir(), 'gian-resources-'));
+  t.after(() => rmSync(resourcesPath, { recursive: true, force: true }));
+  const proxies = join(resourcesPath, 'proxies');
+  mkdirSync(proxies);
   const paths = resolveManagedHostPaths({
     hostEntry: '',
-    hostBinary: '/Applications/Gian.app/Contents/Resources/runtime/gian-host',
-    bundledProxiesDir: '/Applications/Gian.app/Contents/Resources/proxies',
-    resourcesPath: '/Applications/Gian.app/Contents/Resources',
+    hostBinary: join(resourcesPath, 'runtime', 'gian-host'),
+    resourcesPath,
     dataDir: '/fixture/gian-0.8-test/data',
   });
-  assert.equal(paths.hostBinary, '/Applications/Gian.app/Contents/Resources/runtime/gian-host');
-  assert.equal(paths.bundledProxiesDir, '/Applications/Gian.app/Contents/Resources/proxies');
+  assert.equal(paths.hostBinary, join(resourcesPath, 'runtime', 'gian-host'));
+  assert.equal(paths.bundledProxiesDir, proxies);
   const env = buildManagedHostEnv({
     paths,
     host: '127.0.0.1',
@@ -134,21 +139,50 @@ test('managed host paths and env support direct Go Host binary and bundled Go pr
     githubBrokerSocket: '/tmp/gh.sock',
     remoteBrokerSocket: '/tmp/rm.sock',
     browserBrokerSocket: '/tmp/br.sock',
-    env: { PATH: '/usr/bin' },
+    env: { PATH: '/usr/bin', GIAN_BUNDLED_PROXIES_DIR: '/foreign/proxies' },
   });
-  assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, '/Applications/Gian.app/Contents/Resources/proxies');
+  assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, proxies);
   assert.equal(env.GIAN_PARENT_MANAGED, '1');
   assert.equal(env.GIAN_PORT, '48080');
 });
 
+for (const name of ['Gian', 'GianDev']) {
+  test(`packaged ${name} without proxies never borrows its parent's proxy paths`, t => {
+    const parent = mkdtempSync(join(tmpdir(), 'gian-parent-'));
+    const original = process.env;
+    t.after(() => {
+      process.env = original;
+      rmSync(parent, { recursive: true, force: true });
+    });
+    process.env = {
+      ...original,
+      GIAN_BUNDLED_PROXIES_DIR: parent,
+      GIAN_DEV_PROXY_PACKAGES_DIR: parent,
+      GIAN_DEV_PROXY_ENTRIES: '{}',
+      GIAN_DEV_PROXY_FUTURE: parent,
+      GIAN_DEV_RUNTIME_BINS: '{}',
+    };
+    const resourcesPath = join(parent, name + '.app', 'Contents', 'Resources');
+    const paths = resolveManagedHostPaths({ resourcesPath, hostEntry: '', hostBinary: join(resourcesPath, 'runtime', 'gian-host'),
+      dataDir: join(parent, 'data') });
+    const env = buildManagedHostEnv({ paths, host: '127.0.0.1', port: 8991, desktopToken: 'test', instanceId: name,
+      githubBrokerSocket: 'github', remoteBrokerSocket: 'remote', browserBrokerSocket: 'browser' });
+    assert.equal(paths.bundledProxiesDir, undefined);
+    assert.ok(!('GIAN_BUNDLED_PROXIES_DIR' in env));
+    assert.ok(!('GIAN_DEV_RUNTIME_BINS' in env));
+    assert.deepEqual(Object.keys(env).filter(key => key.startsWith('GIAN_DEV_PROXY_')), []);
+    assert.equal(process.env.GIAN_BUNDLED_PROXIES_DIR, parent);
+  });
+}
+
 test('managed host paths and env support lightweight Go Host without bundled proxies', () => {
   const paths = resolveManagedHostPaths({
     hostEntry: '',
-    hostBinary: '/Applications/Gian.app/Contents/Resources/runtime/gian-host',
-    resourcesPath: '/Applications/Gian.app/Contents/Resources',
+    hostBinary: '/fixture/Gian.app/Contents/Resources/runtime/gian-host',
+    resourcesPath: '/fixture/Gian.app/Contents/Resources',
     dataDir: '/fixture/gian-0.8-test/data',
   });
-  assert.equal(paths.hostBinary, '/Applications/Gian.app/Contents/Resources/runtime/gian-host');
+  assert.equal(paths.hostBinary, '/fixture/Gian.app/Contents/Resources/runtime/gian-host');
   assert.equal(paths.bundledProxiesDir, undefined);
   const env = buildManagedHostEnv({
     paths,
@@ -163,6 +197,7 @@ test('managed host paths and env support lightweight Go Host without bundled pro
     env: { PATH: '/usr/bin' },
   });
   assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, undefined);
+  assert.equal(env.GIAN_CATALOG_AUTO_SYNC, '1');
   assert.equal(env.GIAN_MANAGED_PLUGINS, '1');
   assert.equal(env.GIAN_PARENT_MANAGED, '1');
 });

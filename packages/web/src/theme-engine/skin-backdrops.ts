@@ -1,9 +1,7 @@
 /**
  * The window gradient for the built-in skins (v0.8.4).
  *
- * skins.json stays frozen (append-only catalog, its 0.8.2 prefix pinned by
- * test/skins-catalog.test.ts). The skins are re-tuned for the backdrop in a
- * layer on top: per skin, `SKIN_TUNING` picks the palette sources and the
+ * The skins are tuned for the backdrop in a layer on top of skins.json: per skin, `SKIN_TUNING` picks the palette sources and the
  * layout, and `skinBackdrop()` derives the backdrop and the corrected chrome
  * tokens. styles/skins/build-backdrop.mjs writes them to
  * styles/skins/backdrop-skins.css:
@@ -28,11 +26,7 @@ export interface CatalogSkin {
   id: string;
   name: string;
   mode: 'light' | 'dark';
-  sidebar: {
-    kind: 'solid' | 'gradient';
-    gradient: null | { stops: { color: string; at: number }[] };
-    translucency: { locked: boolean; minOpacity?: number };
-  };
+  sidebar: { translucency: { minOpacity: number } };
   tokens: Record<string, string>;
 }
 
@@ -68,49 +62,21 @@ const t = (layout: Layout, vivid: number, ...palette: string[]): SkinTune => ({ 
 
 /**
  * Per-skin tuning: layout, chroma and palette sources (token keys of the
- * skin, gradient stops `stop:0..2`, or literal hex). The solid skins draw
- * from their frame, accent and link; the gradient skins from their own
- * stops plus the accent.
+ * skin or literal hex): its frame, accent and link.
  */
 export const SKIN_TUNING: Readonly<Record<string, SkinTune>> = {
-  // Solid light
   'default-light': t('dawn', 0.9, 'sidebar.fallback', 'accent.base', 'mention.bar', 'warning.fill'),
   porcelain: t('tide', 0.9, 'sidebar.fallback', 'accent.base', 'info.fg', 'link.fg'),
   wisteria: t('arc', 1, 'sidebar.fallback', 'accent.base', 'link.fg', 'mention.bar'),
   harbor: t('tide', 1, 'sidebar.fallback', 'accent.base', 'info.fg', 'success.fg'),
   spruce: t('dawn', 1, 'sidebar.fallback', 'accent.base', 'success.fg', 'info.fg'),
   terracotta: t('ember', 1, 'sidebar.fallback', 'accent.base', 'warning.fill', 'mention.bar'),
-  // Gradient light (0.8.2)
-  opaline: t('dawn', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  celadon: t('tide', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  marmalade: t('ember', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  kingfisher: t('arc', 1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  // Solid dark
   'default-dark': t('dawn', 0.85, 'sidebar.fallback', 'accent.base', 'mention.bar', 'warning.fill'),
   basalt: t('tide', 0.85, 'sidebar.fallback', 'accent.base', 'info.fg', 'link.fg'),
   lantern: t('ember', 1, 'sidebar.fallback', 'accent.base', 'warning.fill', 'link.fg'),
   tidewater: t('tide', 1, 'sidebar.fallback', 'accent.base', 'info.fg', 'success.fg'),
   fernlight: t('dawn', 1, 'sidebar.fallback', 'accent.base', 'success.fg', 'info.fg'),
   mulberry: t('arc', 1, 'sidebar.fallback', 'accent.base', 'mention.bar', 'link.fg'),
-  // Gradient dark (0.8.2)
-  nocturne: t('arc', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  abyssal: t('tide', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  cinder: t('ember', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  moonstone: t('dawn', 1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  // Gradient light (0.8.3)
-  'peony-mist': t('dawn', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'apricot-glow': t('ember', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'meadow-sky': t('tide', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'almond-rose': t('arc', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'sky-blush': t('dawn', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'lagoon-iris': t('tide', 1.15, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'coral-silk': t('ember', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  // Gradient dark (0.8.3)
-  'indigo-slate': t('arc', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'emerald-tide': t('tide', 1.1, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'olive-grove': t('dawn', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'amber-canopy': t('ember', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
-  'chestnut-gold': t('arc', 1.05, 'stop:0', 'stop:1', 'stop:2', 'accent.base'),
 };
 
 export function tuneFor(layout: Layout, vivid: number): BackdropTune {
@@ -120,11 +86,6 @@ export function tuneFor(layout: Layout, vivid: number): BackdropTune {
 
 function source(skin: CatalogSkin, ref: string): Oklch {
   if (ref.startsWith('#')) return srgbToOklch(paint(ref).rgb);
-  if (ref.startsWith('stop:')) {
-    const stop = skin.sidebar.gradient?.stops[Number(ref.slice(5))];
-    if (!stop) throw new Error(`${skin.id}: no gradient ${ref}`);
-    return srgbToOklch(paint(stop.color).rgb);
-  }
   const value = skin.tokens[ref];
   if (!value) throw new Error(`${skin.id}: no token ${ref}`);
   return srgbToOklch(paint(value).rgb);
@@ -142,13 +103,12 @@ export interface SkinBackdrop {
   id: string;
   name: string;
   mode: 'light' | 'dark';
-  kind: 'solid' | 'gradient';
   band: Band;
   style: SidebarStyle;
   backdrop: Backdrop;
   chrome: Chrome;
   /** Window gradient off: the sidebar checks over the solid frame, and
-   *  any corrected sidebar tokens (gradient skins lose their image). */
+   *  any corrected sidebar tokens. */
   off: { results: CheckResult[]; corrections: Correction[]; tokens: Record<string, string> };
   /** The 50 content checks (content panes are the same ON and OFF). */
   content: CheckResult[];
@@ -157,18 +117,12 @@ export interface SkinBackdrop {
 const SIDEBAR_KEYS = ['sidebar.fg', 'sidebar.muted', 'sidebar.hover', 'sidebar.active', 'sidebar.activeFg', 'sidebar.focus', 'sidebar.badgeBg', 'sidebar.badgeFg'] as const;
 const OFF_ADJUSTABLE: ReadonlySet<string> = new Set(['sidebar.fg', 'sidebar.muted', 'sidebar.activeFg', 'sidebar.focus', 'sidebar.badgeBg', 'sidebar.badgeFg']);
 
-/** What the sidebar shows with the window gradient off: the solid frame;
- *  for a translucent solid skin also its frame at the lowest opacity over
- *  the catalog's two vibrancy backdrops. */
+/** What the sidebar shows with the window gradient off: the solid frame, and
+ *  the frame at the lowest opacity over the catalog's two vibrancy backdrops. */
 export function offSidebarSamples(skin: CatalogSkin, data: Pick<CatalogData, 'vibrancyBackdrops'>): Rgb[] {
   const fallback = paint(skin.tokens['sidebar.fallback']!).rgb;
-  const samples: Rgb[] = [fallback];
-  if (skin.sidebar.kind === 'solid' && !skin.sidebar.translucency.locked && skin.sidebar.translucency.minOpacity !== undefined) {
-    for (const backdrop of data.vibrancyBackdrops[skin.mode]) {
-      samples.push(composite({ rgb: fallback, alpha: skin.sidebar.translucency.minOpacity }, paint(backdrop).rgb));
-    }
-  }
-  return samples;
+  return [fallback, ...data.vibrancyBackdrops[skin.mode].map(backdrop =>
+    composite({ rgb: fallback, alpha: skin.sidebar.translucency.minOpacity }, paint(backdrop).rgb))];
 }
 
 export function skinBackdrop(skin: CatalogSkin, data: Pick<CatalogData, 'vibrancyBackdrops'>): SkinBackdrop {
@@ -187,7 +141,7 @@ export function skinBackdrop(skin: CatalogSkin, data: Pick<CatalogData, 'vibranc
   const corrections = correctTokens(offTokens, SIDEBAR_CHECKS, offSamples, OFF_ADJUSTABLE);
   const off = { results: evaluate(SIDEBAR_CHECKS, offTokens, offSamples), corrections, tokens: offTokens };
   const content = evaluate(CONTENT_CHECKS.filter(check => !check.id.startsWith('sb/')), skin.tokens, {});
-  return { id: skin.id, name: skin.name, mode: skin.mode, kind: skin.sidebar.kind, band, style, backdrop, chrome, off, content };
+  return { id: skin.id, name: skin.name, mode: skin.mode, band, style, backdrop, chrome, off, content };
 }
 
 /** Chrome tokens -> CSS custom properties. */
@@ -232,11 +186,11 @@ export function renderBackdropCss(data: CatalogData): string {
     const result = skinBackdrop(skin, data);
     const onWorst = worst(result.chrome.results).toFixed(2);
     lines.push('', `/* ${skin.name} (${skin.mode}, ${result.band} backdrop, ${result.style} sidebar; worst chrome ratio ${onWorst}) */`);
-    lines.push(`body[data-skin="${skin.id}"][data-window-gradient="on"],`, `[data-skin-scope="${skin.id}"][data-window-gradient="on"] {`);
+    lines.push(`body[data-skin="${skin.id}"][data-window-gradient="on"] {`);
     for (const [name, value] of backdropVars(result.backdrop, result.chrome)) lines.push(`  ${name}: ${value};`);
     lines.push('}');
     if (result.off.corrections.length > 0) {
-      lines.push(`body[data-skin="${skin.id}"][data-window-gradient="off"],`, `[data-skin-scope="${skin.id}"][data-window-gradient="off"] {`);
+      lines.push(`body[data-skin="${skin.id}"][data-window-gradient="off"] {`);
       const changed = [...new Set(result.off.corrections.map(entry => entry.token))];
       for (const key of changed) lines.push(`  ${CHROME_CSS_VARS[key]}: ${cssPaint(paint(result.off.tokens[key]!))};`);
       lines.push('}');

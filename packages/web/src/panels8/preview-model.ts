@@ -17,8 +17,8 @@ export type PreviewRef =
   /** A Panel 1 tab duplicated here with Split right (mock 8 `--split`,
    *  R5-D3): `tab` is the Panel 1 tab's ref, rendered live a second time. */
   | { kind: 'split'; key: string; name: string; tab: TabRef }
-  /** A sent picture from a conversation (Q20, M1.12): its attachment URL. */
-  | { kind: 'attachment'; key: string; name: string; url: string };
+  /** A picture or a file sent in a conversation (Q20, M1.12): its attachment URL. */
+  | { kind: 'attachment'; key: string; name: string; url: string; type?: string };
 
 export interface PreviewTab {
   id: string;
@@ -42,6 +42,9 @@ export function previewKey(ref: PreviewRef): string {
     case 'attachment': return `attachment:${ref.key}`;
   }
 }
+
+/** The id the page in a Preview tab goes by (its unsaved edits, workbench/dirty-tabs.ts): the same file can be open in the window's tabs too. */
+export const previewPageId = (tab: PreviewTab): string => (tab.ref.kind === 'split' ? tab.id : `preview:${tab.id}`);
 
 /**
  * Open `ref`. An open tab for the same thing is activated (and pinned when

@@ -6,20 +6,22 @@
 .rpanel .pane-card { position: relative; }
 .rp8-tools { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 2px; }
 .rp8-tools .tb-icon svg { width: 15px; height: 15px; }
+/* The row of tabs ends before them, in every mode and also while folded: more
+   tabs than fit scroll in the row, never under the buttons. */
 .rpanel .pane-card > .sheet .sheet-group > :first-child,
-.rpanel .p8-tabs { padding-right: 76px; }
-/* Expand Panel 2: hides only Panel 1 (`.wb-host`), leaving the sidebar
-   independent. When the sidebar is open, Panel 2 fills the remaining width
-   beside it; when the sidebar is collapsed, Panel 2 fills the full window. */
-.win.p2-full > .wb-host { display: none; }
+.rpanel .p8-tabs { margin-right: 72px; padding-right: 4px; }
+.rpanel .strip .tabs { overflow: auto hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+.rpanel .strip .tabs::-webkit-scrollbar { display: none; }
+/* Expand Panel 2: hides only the main pane (`.wb-host`), leaving the sidebar
+   independent. Panel 2 fills the width beside the sidebar's box, and without
+   the sidebar all of it. */
+.win.p2-full .wb-host, .win.p2-full.side-closed .win-main { display: none; }
+.win.p2-full .win-main { flex: none; }
+.win.p2-full .ide-sidebar::after { display: none; }
 .win.p2-full .rpanel {
   flex: 1 1 0;
   width: auto;
   min-width: 0;
-  padding-left: 2px;
-}
-.win.p2-full.side-closed .rpanel {
-  padding-left: var(--ide-gap);
 }
 .win.p2-full .rp-sash { display: none; }
 
@@ -33,7 +35,7 @@
 .p8-tab.on { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 .p8-tab-main {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 100%; padding: 0 4px 0 10px; border: 0; background: none;
-  color: inherit; cursor: pointer; font: 550 13.5px/1.3 var(--font-sans);
+  color: inherit; cursor: pointer; font: 400 13.5px/1.3 var(--font-sans);
 }
 .p8-tab-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p8-tab-main svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
@@ -45,6 +47,11 @@
 .p8-tab:hover .p8-tab-x, .p8-tab.on .p8-tab-x, .p8-tab-x:focus-visible { opacity: 1; }
 .p8-tab-x:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
 .p8-tab-x svg { width: 13px; height: 13px; }
+/* Unsaved: a dot in the place of the close button, as in the window's tabs. */
+.p8-tab.dirty .p8-tab-x { opacity: 1; }
+.p8-tab.dirty:not(:hover) .p8-tab-x:not(:focus-visible)::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+.p8-tab.dirty:not(:hover) .p8-tab-x:not(:focus-visible) svg { display: none; }
+.rpanel .pane-card > .p2-preview[hidden], .p8-body[hidden] { display: none; }
 .p8-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .p8-body > * { flex: 1; min-height: 0; }
 
@@ -63,7 +70,7 @@
   padding: 0 var(--pane-head-pad-r, 14px) 0 calc(var(--pane-head-pad-l, 20px) - 6px);
 }
 .s8-chat .chat-head .ctitle b,
-.s8-chat .chat-head .chat-head-title { font-size: var(--fz-15); font-weight: 650; }
+.s8-chat .chat-head .chat-head-title { font-size: var(--fz-15); font-weight: 700; }
 .s8-chat .chat-head .chat-head-title { margin-left: 6px; }
 .s8-chat .chat-head .ctitle { min-width: 0; }
 /* Seamless main surface (0.8 UI v2): no hairline under the chat head, even
@@ -93,7 +100,7 @@
 .win.p2-folded .rpanel { width: 240px; }
 .win.p2-folded .rpanel .p8-body,
 .win.p2-folded .rpanel .sheet-content { display: none; }
-.win.p2-folded .rpanel .p8-tabs { flex-wrap: wrap; height: auto; padding: 8px 8px 4px; }
+.win.p2-folded .rpanel .p8-tabs { flex-wrap: wrap; height: auto; padding: 8px 4px 4px 8px; }
 .win.p2-folded .rpanel .p2-preview, .win.p2-folded .rpanel .sheet-group { flex: none; }
 .rp8-folded { margin: 6px 12px 12px; font: 12px/1.45 var(--font-sans); color: var(--text-3); }
 
@@ -115,7 +122,7 @@
 .s8-cr-wrap { display: inline-flex; align-items: center; flex: none; }
 .s8-cr { border: 0; background: transparent; padding: 2px 4px; border-radius: 4px; color: var(--text-2); font: inherit; cursor: pointer; }
 .s8-cr:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
-.s8-cr.last { color: var(--text); font-weight: 600; }
+.s8-cr.last { color: var(--text); font-weight: 700; }
 .s8-crs { color: var(--text-3); }
 .s8-cr-end { flex: 1; min-width: 16px; align-self: stretch; border: 0; background: transparent; cursor: text; }
 .s8-pop {
@@ -123,8 +130,8 @@
   box-shadow: 0 0 0 1px oklch(from var(--text) l c h / 0.08), 0 18px 40px -18px oklch(0 0 0 / 0.35); font: 13px var(--font-sans);
   max-height: 420px; overflow: auto;
 }
-.s8-pop-k { display: flex; align-items: center; padding: 4px 8px 6px; font-size: 11.5px; font-weight: 650; color: var(--text-3); }
-.s8-pop kbd { margin-left: auto; font: 500 11px var(--font-sans); color: var(--text-3); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.1); }
+.s8-pop-k { display: flex; align-items: center; padding: 4px 8px 6px; font-size: 11.5px; font-weight: 700; color: var(--text-3); }
+.s8-pop kbd { margin-left: auto; font: 400 11px var(--font-sans); color: var(--text-3); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.1); }
 .s8-pop-f { padding: 6px 9px 2px; font-size: 11.5px; color: var(--text-3); }
 .s8-goto-in {
   display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; margin-bottom: 4px; border-radius: 8px;
@@ -151,11 +158,11 @@
 .s8-qs-ic { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 6px; background: oklch(from var(--text) l c h / 0.06); color: var(--text-2); }
 .s8-qs-ic svg { width: 12px; height: 12px; }
 .s8-qs-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.s8-qs-t b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-qs-t b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s8-qs-t small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s8-qs-check { width: 14px; height: 14px; flex: none; color: var(--accent); }
-.s8-qs-f { margin-top: 4px; padding-top: 8px; border-top: 1px solid oklch(from var(--text) l c h / 0.07); border-radius: 0 0 8px 8px; font-size: 12.5px; color: var(--text-2); }
-.s8-qs-f svg { width: 14px; height: 14px; }
+.s8-qs-f { margin-top: 4px; padding-top: 8px; border-top: 1px solid oklch(from var(--text) l c h / 0.07); border-radius: 0 0 8px 8px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.s8-qs-f svg { width: 14px; height: 14px; flex: none; }
 .s8-gate { display: flex; align-items: flex-start; gap: 6px; margin: 6px 9px 2px; font: 12px/1.4 var(--font-sans); color: var(--text-3); }
 .s8-gate svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
 .s8-side-body.dimmed { opacity: 0.45; }
@@ -174,7 +181,7 @@
 }
 .s8-folder-back svg { width: 13px; height: 13px; }
 
-/* Preview › a sent picture (Q20). */
+/* Preview › a sent picture (Q20) or file. */
 .p8-attachment-wrap { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .p8-attachment-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .p8-attachment { margin: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px; box-sizing: border-box; }
@@ -184,6 +191,13 @@
 }
 .p8-attachment-stage img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 .p8-attachment figcaption { flex: none; font: 12.5px var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p8-attachment-note { display: grid; place-content: center; gap: 8px; flex: 1; margin: 0; padding: 24px; color: var(--text-2); font: 13px/1.5 var(--font-sans); text-align: center; }
+.p8-attachment-note p { margin: 0; }
+.p8-attachment-named { overflow-wrap: anywhere; color: var(--text); font-weight: 700; }
+.p8-attachment-text { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px 28px; }
+.p8-attachment-text:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.p8-attachment-text pre { margin: 0; color: var(--text); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.p8-attachment-cut { margin: 0 0 12px; color: var(--text-2); font: 12.5px var(--font-sans); }
 
 /* Preview › Split right (R5-D3): the duplicated Panel 1 tab fills the body. */
 .p8-split { height: 100%; min-height: 0; display: flex; flex-direction: column; }

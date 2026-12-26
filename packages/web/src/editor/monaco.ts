@@ -5,13 +5,14 @@
  * desktop app as in a browser.
  */
 import type * as Monaco from 'monaco-editor';
+import { DARK_CANVAS_TOKENS } from '../theme-engine/dark-canvas.js';
 
 export type MonacoApi = typeof Monaco;
 
 let loading: Promise<MonacoApi> | null = null;
 
 /** The app's warm look (mockup): background, line numbers, selection and
- *  a plum caret; a dark variant for the dark themes. */
+ *  a plum caret; for dark mode the same accents on the dark canvas. */
 function defineThemes(monaco: MonacoApi): void {
   monaco.editor.defineTheme('gian-warm', {
     base: 'vs',
@@ -93,8 +94,13 @@ function defineThemes(monaco: MonacoApi): void {
       { token: 'type.identifier', foreground: '7fc4d6' },
     ],
     colors: {
-      'editor.background': '#231c17',
-      'editorGutter.background': '#231c17',
+      'editor.background': DARK_CANVAS_TOKENS['surface.base'],
+      'editor.foreground': DARK_CANVAS_TOKENS['code.fg'],
+      'editorGutter.background': DARK_CANVAS_TOKENS['surface.base'],
+      'editorWidget.background': DARK_CANVAS_TOKENS['surface.overlay'],
+      'editorSuggestWidget.background': DARK_CANVAS_TOKENS['surface.overlay'],
+      'editorHoverWidget.background': DARK_CANVAS_TOKENS['surface.overlay'],
+      'editor.lineHighlightBackground': DARK_CANVAS_TOKENS['fill.subtle'],
       'editorCursor.foreground': '#d3a1df',
       'editor.selectionBackground': '#d3a1df33',
       'editorLineNumber.activeForeground': '#d3a1df',

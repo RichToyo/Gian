@@ -5,6 +5,7 @@ import type { ProxyCatalogSource, ProxyItem } from '../api.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
 import { Button, Chip, EmptyState, cx } from '../ui/index.js';
+import { InSlot, usePageSlots } from '../workbench/page-slots.js';
 import { ProxyBar, Spinner, StatusWord, fill, stageLabel } from './ProxyProgress.js';
 import {
   catalogDate,
@@ -174,7 +175,8 @@ function CatalogNoteView({ ready, source, syncing, onSync }: {
  * Settings › Agents as a list-detail page (agents-page.md §3, §11.3): "Your
  * agents" and "Integrations" on the left, the selected Agent or Proxy on the
  * right; arrow keys move the selection; under 900 px the two stack and the
- * detail gets a back chevron. No full-row dividers.
+ * detail gets a back chevron. No full-row dividers. Opened from the rail, the
+ * list is in the sidebar and never stacks.
  */
 export function AgentsListDetail({
   loaded, agents, proxies, source, catalogLoadError, syncing, selection, effectiveSelection, onSelect,
@@ -201,7 +203,8 @@ export function AgentsListDetail({
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const narrow = useNarrow(rootRef);
+  const slots = usePageSlots();
+  const narrow = useNarrow(rootRef) && !slots;
   const shown = effectiveSelection(narrow);
   const showDetail = !narrow || selection !== null;
   const showList = !narrow || selection === null;
@@ -220,113 +223,113 @@ export function AgentsListDetail({
     rows[next]?.click();
   }
 
-  if (loaded && agents.length === 0) {
-    return (
-      <div className="agp" ref={rootRef} data-testid="agents-view" data-loading="false">
-        {headerActions}
-        <div className="agp-empty" data-testid="agents-empty">
-          <EmptyState
-            kind="empty"
-            icon={<Bot />}
-            title={t('agents.empty.title')}
-            description={t('agents.empty.body')}
-            action={(
-              <span className="agp-empty-acts">
-                <Button variant="primary" icon={<Plus />} data-testid="agents-empty-add" onClick={onAddAgent}>{t('settings.agents.add')}</Button>
-                <Button variant="secondary" data-testid="agents-empty-guide" onClick={onGettingStarted}>{t('agents.empty.guide')}</Button>
-              </span>
-            )}
-          />
+  // First-time users still need the integrations list and catalog retry.
+  const firstAgent = loaded && agents.length === 0 && (
+    <div className="agp-empty" data-testid="agents-empty">
+      <EmptyState
+        kind="empty"
+        icon={<Bot />}
+        title={t('agents.empty.title')}
+        description={t('agents.empty.body')}
+        action={(
+          <span className="agp-empty-acts">
+            <Button variant="primary" icon={<Plus />} data-testid="agents-empty-add" onClick={onAddAgent}>{t('settings.agents.add')}</Button>
+            <Button variant="secondary" data-testid="agents-empty-guide" onClick={onGettingStarted}>{t('agents.empty.guide')}</Button>
+          </span>
+        )}
+      />
+    </div>
+  );
+
+  const list = (
+    <nav className="agp-list" aria-label={t('agents.page.listLabel')} ref={listRef} onKeyDown={moveSelection}>
+      {narrow && firstAgent}
+      {!firstAgent && <div className="agp-group-label" id="agp-group-agents">{t('agents.group.mine')}</div>}
+      {!firstAgent && <div className="agp-rows" role="list" aria-labelledby="agp-group-agents" data-testid="agent-list">
+        {!loaded && <p className="agp-muted agp-small agp-loading">{t('settings.agents.loading')}</p>}
+        {agents.map(row => {
+          const selected = shown?.kind === 'agent' && shown.id === row.agent.id;
+          return (
+            <div role="listitem" key={row.agent.id}>
+              <button
+                type="button"
+                data-agp-row
+                className={cx('agp-row', selected && 'is-selected', row.agent.enabled === false && 'is-off')}
+                aria-current={selected ? 'true' : undefined}
+                data-testid={`agent-row-${row.agent.id}`}
+                onClick={() => onSelect({ kind: 'agent', id: row.agent.id })}
+              >
+                <span className="agp-tile">
+                  <AgentLogo proxy={row.agent.proxy ?? row.agent.pluginId} logo={row.logo ?? undefined} fallback={row.providerName} size={20} />
+                </span>
+                <span className="agp-row-text">
+                  <span className="agp-row-title">{row.agent.name}</span>
+                  <span className="agp-row-sub">{agentSubtitle(t, row)}</span>
+                </span>
+                <StatusWord tone={row.status.tone} busy={row.status.busy} data-testid={`agent-status-${row.agent.id}`}>
+                  {row.statusText}
+                </StatusWord>
+              </button>
+            </div>
+          );
+        })}
+      </div>}
+
+      <div className="agp-group-label" id="agp-group-proxies">{t('agents.group.integrations')}</div>
+      <CatalogNoteView ready={localProxiesReady(agents.map(row => row.agent), proxies.map(row => row.item))}
+                       source={source} syncing={syncing} onSync={onSync} />
+      {catalogLoadError && (
+        <div className="agp-catn tone-danger" role="alert" data-testid="catalog-load-error">
+          <AlertTriangle aria-hidden className="agp-catn-ic" />
+          <div><strong>{t('agents.proxy.catalog.error.title')}</strong><span>{catalogLoadError}</span></div>
         </div>
+      )}
+      <div className="agp-rows" role="list" aria-labelledby="agp-group-proxies" data-testid="agent-integrations-list">
+        {proxies.map(row => {
+          const selected = shown?.kind === 'proxy' && shown.pluginId === row.item.pluginId;
+          const used = row.usedBy === 0
+            ? t('agents.proxy.row.unused')
+            : fill(t(row.usedBy === 1 ? 'agents.proxy.row.usedBy.one' : 'agents.proxy.row.usedBy.many'), { n: row.usedBy });
+          const state = proxyRowState(t, row);
+          return (
+            <div role="listitem" key={row.item.pluginId} data-testid={`catalog-item-${row.item.pluginId}`}>
+              <button
+                type="button"
+                data-agp-row
+                className={cx('agp-row is-sub', selected && 'is-selected', state.bar ? 'has-bar' : null)}
+                aria-current={selected ? 'true' : undefined}
+                aria-label={`${row.item.displayName}, ${used}, ${state.words}`}
+                data-testid={`catalog-open-${row.item.pluginId}`}
+                data-state={row.view.state}
+                onClick={() => onSelect({ kind: 'proxy', pluginId: row.item.pluginId })}
+              >
+                <span className="agp-row-text">
+                  <span className="agp-row-title">{row.item.displayName}</span>
+                  <span className="agp-row-sub">{used}</span>
+                </span>
+                <span className="agp-row-trail">{state.node}</span>
+                {state.bar}
+              </button>
+            </div>
+          );
+        })}
       </div>
-    );
-  }
+      {proxies.length === 0 && loaded && catalogNote(source) !== 'empty' && (
+        <p className="agp-muted agp-small agp-none"><Package aria-hidden className="agp-inline-ic" />{t('agents.proxy.row.none')}</p>
+      )}
+      <p className="agp-foot agp-muted">{t('agents.proxy.group.footnote')}</p>
+    </nav>
+  );
 
   return (
     <div className={cx('agp', narrow && 'is-narrow')} ref={rootRef} data-testid="agents-view" data-loading={loaded ? 'false' : 'true'}>
       {headerActions}
-      <div className="agp-ld">
-        {showList && (
-          <nav className="agp-list" aria-label={t('agents.page.listLabel')} ref={listRef} onKeyDown={moveSelection}>
-            <div className="agp-group-label" id="agp-group-agents">{t('agents.group.mine')}</div>
-            <div className="agp-rows" role="list" aria-labelledby="agp-group-agents" data-testid="agent-list">
-              {!loaded && <p className="agp-muted agp-small agp-loading">{t('settings.agents.loading')}</p>}
-              {agents.map(row => {
-                const selected = shown?.kind === 'agent' && shown.id === row.agent.id;
-                return (
-                  <div role="listitem" key={row.agent.id}>
-                    <button
-                      type="button"
-                      data-agp-row
-                      className={cx('agp-row', selected && 'is-selected', row.agent.enabled === false && 'is-off')}
-                      aria-current={selected ? 'true' : undefined}
-                      data-testid={`agent-row-${row.agent.id}`}
-                      onClick={() => onSelect({ kind: 'agent', id: row.agent.id })}
-                    >
-                      <span className="agp-tile">
-                        <AgentLogo proxy={row.agent.proxy ?? row.agent.pluginId} logo={row.logo ?? undefined} fallback={row.providerName} size={20} />
-                      </span>
-                      <span className="agp-row-text">
-                        <span className="agp-row-title">{row.agent.name}</span>
-                        <span className="agp-row-sub">{agentSubtitle(t, row)}</span>
-                      </span>
-                      <StatusWord tone={row.status.tone} busy={row.status.busy} data-testid={`agent-status-${row.agent.id}`}>
-                        {row.statusText}
-                      </StatusWord>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="agp-group-label" id="agp-group-proxies">{t('agents.group.integrations')}</div>
-            <CatalogNoteView ready={localProxiesReady(agents.map(row => row.agent), proxies.map(row => row.item))}
-                             source={source} syncing={syncing} onSync={onSync} />
-            {catalogLoadError && (
-              <div className="agp-catn tone-danger" role="alert" data-testid="catalog-load-error">
-                <AlertTriangle aria-hidden className="agp-catn-ic" />
-                <div><strong>{t('agents.proxy.catalog.error.title')}</strong><span>{catalogLoadError}</span></div>
-              </div>
-            )}
-            <div className="agp-rows" role="list" aria-labelledby="agp-group-proxies" data-testid="agent-integrations-list">
-              {proxies.map(row => {
-                const selected = shown?.kind === 'proxy' && shown.pluginId === row.item.pluginId;
-                const used = row.usedBy === 0
-                  ? t('agents.proxy.row.unused')
-                  : fill(t(row.usedBy === 1 ? 'agents.proxy.row.usedBy.one' : 'agents.proxy.row.usedBy.many'), { n: row.usedBy });
-                const state = proxyRowState(t, row);
-                return (
-                  <div role="listitem" key={row.item.pluginId} data-testid={`catalog-item-${row.item.pluginId}`}>
-                    <button
-                      type="button"
-                      data-agp-row
-                      className={cx('agp-row is-sub', selected && 'is-selected', state.bar ? 'has-bar' : null)}
-                      aria-current={selected ? 'true' : undefined}
-                      aria-label={`${row.item.displayName}, ${used}, ${state.words}`}
-                      data-testid={`catalog-open-${row.item.pluginId}`}
-                      data-state={row.view.state}
-                      onClick={() => onSelect({ kind: 'proxy', pluginId: row.item.pluginId })}
-                    >
-                      <span className="agp-row-text">
-                        <span className="agp-row-title">{row.item.displayName}</span>
-                        <span className="agp-row-sub">{used}</span>
-                      </span>
-                      <span className="agp-row-trail">{state.node}</span>
-                      {state.bar}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            {proxies.length === 0 && loaded && catalogNote(source) !== 'empty' && (
-              <p className="agp-muted agp-small agp-none"><Package aria-hidden className="agp-inline-ic" />{t('agents.proxy.row.none')}</p>
-            )}
-            <p className="agp-foot agp-muted">{t('agents.proxy.group.footnote')}</p>
-          </nav>
-        )}
+      {slots && <InSlot to={slots.list}>{list}</InSlot>}
+      <div className={slots ? 'page-detail' : 'agp-ld'}>
+        {!slots && showList && list}
         {showDetail && (
-          <div className="agp-well" data-testid={shown ? undefined : 'agents-detail-empty'}>
-            {detail(shown, narrow)}
+          <div className={slots ? undefined : 'agp-well'} data-testid={shown ? undefined : 'agents-detail-empty'}>
+            {shown ? detail(shown, narrow) : firstAgent}
           </div>
         )}
       </div>

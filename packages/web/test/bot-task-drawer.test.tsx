@@ -63,6 +63,17 @@ describe('job-grouped bot Task drawer', () => {
     expect(screen.getByText('Full goal for Newer open job')).toBeInTheDocument();
   });
 
+  it('says when a Worker’s message was set aside, and offers no Stop for it', () => {
+    drawer(detail([job('j1', 'Parent job')], [worker('w1', 'j1', { waitingForDecision: 'Waited since before the last start of Gian.' }), worker('w2', 'j1')]));
+    const row = screen.getByTestId('botpane-worker-session-w1');
+    expect(row).toHaveTextContent('Waiting');
+    expect(row).toHaveTextContent('A message to it was set aside and isn’t sent by itself');
+    expect(within(row).queryByRole('button', { name: 'Stop worker' })).toBeNull();
+    const other = screen.getByTestId('botpane-worker-session-w2');
+    expect(within(other).queryByTestId('botpane-worker-set-aside')).toBeNull();
+    expect(within(other).getByRole('button', { name: 'Stop worker' })).toBeEnabled();
+  });
+
   it('nests workers with agent, model, effort and duration, keeps pills non-wrapping, and opens sessions', async () => {
     const user = userEvent.setup();
     const { onOpenWorker } = drawer(detail([job('j1', 'Parent job')], [worker('w1', 'j1')]));

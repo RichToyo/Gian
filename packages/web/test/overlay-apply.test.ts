@@ -53,4 +53,17 @@ describe('applySettingsOverlays', () => {
     expect(merged).not.toBe(config);
     expect(merged?.theme).toBe('dark');
   });
+
+  it('lays each saved theme over the list by itself, so two saves in a row lose nothing', () => {
+    const entry = (id: string, created_at: number) => ({ id, name: id.toUpperCase(), kind: 'slack', value: 'slack-surprise-rose-10-jade-lagoon-tomato', created_at });
+    const { id: _id, ...added } = entry('c', 3);
+    const config = { app_theme: 'saved-a', saved_themes: [entry('b', 2), entry('a', 1)] } as unknown as SystemConfig;
+    const merged = applySettingsOverlays(config, [
+      overlay('settings:system:saved_themes.c', added),
+      overlay('settings:system:saved_themes.a', { name: 'Renamed' }),
+      overlay('settings:system:saved_themes.b', null),
+    ]) as unknown as { saved_themes: { id: string; name: string }[] };
+    expect(merged.saved_themes.map(({ id, name }) => `${id} ${name}`)).toEqual(['c C', 'a Renamed']);
+    expect((config as unknown as { saved_themes: unknown[] }).saved_themes).toHaveLength(2);
+  });
 });

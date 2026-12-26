@@ -321,10 +321,11 @@ describe('Forward and merged forward (M4.1)', () => {
     expect(root).not.toContainElement(dialog);
 
     const conversationCss = readFileSync('src/styles/conversations.css', 'utf8');
-    const shellCss = readFileSync('src/styles/ide-shell.css', 'utf8');
     const modalZ = Number(/\.cv-modal-back\s*\{[^}]*z-index:\s*(\d+)/.exec(conversationCss)?.[1]);
-    const previewZ = Number(/\.rpanel\s*\{[^}]*z-index:\s*(\d+)/.exec(shellCss)?.[1]);
-    expect(modalZ).toBeGreaterThan(previewZ);
+    // Panel 2 makes no layer of its own; the sidebar does.
+    const shellCss = readFileSync('src/styles/ide-shell.css', 'utf8');
+    const layer = (part: string) => Number(new RegExp(`\\.${part}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(shellCss)?.[1] ?? 0);
+    expect([layer('rpanel'), modalZ > layer('ide-sidebar')]).toEqual([0, true]);
 
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('forward-dialog')).toBeNull();

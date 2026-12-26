@@ -1,8 +1,5 @@
 :root {
   color-scheme: light dark;
-  font-family:
-    Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "Segoe UI", sans-serif;
   background: #f6f5f1;
   color: #20201d;
 }
@@ -91,7 +88,10 @@ button {
   border-radius: 6px;
   background: #20201d;
   color: #fff;
-  font: 650 13px/1 inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
 }
 

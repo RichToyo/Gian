@@ -211,6 +211,8 @@ type BridgeStatus struct {
 	HasConfigurationToken bool                        `json:"hasConfigurationToken"`
 	HasRefreshToken       bool                        `json:"hasRefreshToken"`
 	SyncErrorCode         string                      `json:"syncErrorCode,omitempty"`
+	UndeliveredReplies    []UndeliveredReply          `json:"undeliveredReplies,omitempty"`
+	UndeliveredMore       int                         `json:"undeliveredMore,omitempty"`
 	Enabled               bool                        `json:"enabled"`
 	Running               bool                        `json:"running"`
 	OwnerSlackUserID      string                      `json:"ownerSlackUserId"`

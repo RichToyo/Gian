@@ -1,9 +1,10 @@
 /**
  * Global search palette (Issue #168 / 0.6.7): replaces the session-name-only
  * model with typed groups. Business kinds come from the Host `/api/search`
- * contract (shared/search.ts); settings and commands come from the local
- * static registry (search/registry.ts) keyed by real section anchors and
- * keymap command ids. An empty query shows recent sessions plus common
+ * contract (shared/search.ts); messages of channels and direct messages from
+ * its `/api/im/search` (conversations/use-global-search.ts, v0.8.4); settings
+ * and commands come from the local static registry (search/registry.ts) keyed
+ * by real section anchors and keymap command ids. An empty query shows recent sessions plus common
  * available commands.
  *
  * Requests are debounced and cancelled; a stale response can never overwrite
@@ -12,8 +13,8 @@
  * section anchor; commands run through the App's keymap dispatcher with
  * their availability predicates.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Hash, MessageSquare, MessagesSquare, Search } from 'lucide-react';
 import type {
   KeymapCommand,
   SearchBusinessKind,
@@ -25,6 +26,11 @@ import { useT } from '../i18n/index.js';
 import { EN } from '../i18n/en.js';
 import { SearchApiError, searchGlobal } from '../api.js';
 import type { NavKey } from '../settings/aliases.js';
+import { highlight, highlightRanges, plainWords, searchTerms } from '../conversations/search-words.js';
+import { searchTime } from '../conversations/HistoryRows.js';
+import { isOwnerId, SEARCH_MAX_QUERY } from '../conversations/history-client.js';
+import { NO_FILTERS, type SearchFilters, type SearchHit, type SearchKind } from '../conversations/search-client.js';
+import { useGlobalSearch } from '../conversations/use-global-search.js';
 import { useSlackBridgeCapability } from '../settings/slack-bridge/capability.js';
 import {
   COMMANDS_SEARCH_REGISTRY,
@@ -36,10 +42,13 @@ import {
   type SettingSearchEntry,
 } from '../search/registry.js';
 
-type KindFilter = 'all' | SearchBusinessKind | 'setting' | 'command';
+/** `im`: messages of channels and direct messages; `message`: what was said in sessions. */
+type KindFilter = 'all' | 'im' | SearchBusinessKind | 'setting' | 'command';
+const isLocal = (kind: KindFilter) => kind === 'im' || kind === 'setting' || kind === 'command';
 
-/** Task hits are not shown (owner 2026-12-07: the Tasks view is gone; a
- *  Task's chats are found as chats). */
+/** What the Host is asked for. Task hits are not shown (owner 2026-12-07: the
+ *  Tasks view is gone; a Task's chats are found as chats); the messages of
+ *  channels and direct messages come from their own search. */
 const KIND_ORDER: readonly SearchBusinessKind[] = [
   'session', 'message', 'workspace', 'worktree', 'agent', 'schedule', 'inbox',
 ];
@@ -50,13 +59,22 @@ const EMPTY_QUERY_COMMANDS: readonly KeymapCommand[] = [
 ];
 
 const RECENT_LIMIT = 8;
+const CONVERSATION_LIMIT = 8;
+/** Messages among the other results; the rest is under Messages. */
+const MESSAGE_LIMIT = 5;
 const SEARCH_DEBOUNCE_MS = 200;
 
 type PaletteRow =
   | { kind: 'result'; id: string; result: SearchResult }
   | { kind: 'setting'; id: string; entry: SettingSearchEntry }
   | { kind: 'command'; id: string; entry: CommandSearchEntry }
-  | { kind: 'recent'; id: string; session: Session };
+  | { kind: 'recent'; id: string; session: Session }
+  | { kind: 'conversation'; id: string; conversation: PaletteConversation }
+  | { kind: 'im'; id: string; hit: SearchHit }
+  /** Leads to all messages with these words. */
+  | { kind: 'im-more'; id: string };
+
+export interface PaletteConversation { id: string; title: string; icon: ReactNode }
 
 interface RemoteState {
   status: 'idle' | 'loading' | 'error' | 'ready';
@@ -78,6 +96,12 @@ function registryTitles(entry: { titleKey: string }): string[] {
   return titles;
 }
 
+/** What a message says, without its Markdown marks; the Host's positions count in the text with them. */
+function Said({ hit, terms }: { hit: SearchHit; terms: readonly string[] }) {
+  const plain = plainWords(hit.snippet, terms);
+  return <>{plain === hit.snippet ? highlightRanges(hit.snippet, hit.ranges) : highlight(plain, terms)}</>;
+}
+
 /** Ranges are UTF-16 offsets into `text` (the returned snippet). */
 function Snippet({ text, ranges }: { text: string; ranges: Array<{ start: number; end: number }> }) {
   const parts: Array<{ text: string; hit: boolean }> = [];
@@ -97,6 +121,27 @@ function Snippet({ text, ranges }: { text: string; ranges: Array<{ start: number
   );
 }
 
+/** One of the filters of the messages: who wrote them, or where. */
+function FacetSelect({ label, any, testId, value, options, onChange }: {
+  label: string;
+  any: string;
+  testId: string;
+  value: string | null;
+  options: ReadonlyArray<{ id: string; name: string; count: number }>;
+  onChange: (id: string | null) => void;
+}) {
+  // The chosen one keeps its place, also when these words have no match of it.
+  const known = useRef(new Map<string, string>()).current;
+  for (const option of options) known.set(option.id, option.name);
+  return (
+    <select className="pal-ws-select" aria-label={label} data-testid={testId} value={value ?? ''} onChange={event => onChange(event.target.value || null)}>
+      <option value="">{label}: {any}</option>
+      {value !== null && !options.some(option => option.id === value) && <option value={value}>{known.get(value) ?? value}</option>}
+      {options.map(option => <option key={option.id} value={option.id}>{option.name} ({option.count.toLocaleString('en-US')})</option>)}
+    </select>
+  );
+}
+
 export function CommandPalette({
   open,
   onClose,
@@ -107,6 +152,11 @@ export function CommandPalette({
   onOpenSetting,
   onCommand,
   initialQuery,
+  initialKind = 'all',
+  conversations = [],
+  conversationsFirst = false,
+  onOpenConversation,
+  onOpenMessage,
 }: {
   open: boolean;
   onClose: () => void;
@@ -117,13 +167,24 @@ export function CommandPalette({
   onOpenSetting: (navKey: NavKey, anchorId: string | null) => void;
   onCommand: (command: KeymapCommand) => void;
   initialQuery?: string;
+  /** `im`: opened to look for messages (Search everywhere). */
+  initialKind?: 'all' | 'im';
+  /** The channels and DMs of this Host; matched here, by name. */
+  conversations?: readonly PaletteConversation[];
+  /** Somebody looking for one of them (IM): the first ones show before a word is typed. */
+  conversationsFirst?: boolean;
+  onOpenConversation?: (id: string) => void;
+  /** Opens a message where it is. Absent: no messages are looked for (no conversations here). */
+  onOpenMessage?: ((hit: SearchHit) => void) | undefined;
 }) {
   const t = useT();
   // Slack Bridge entries are offered only when the Host reports the bridge.
   const slackBridge = useSlackBridgeCapability(open);
-  const [query, setQuery] = useState('');
-  const [idx, setIdx] = useState(0);
-  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [query, setQuery] = useState(initialQuery ?? '');
+  // The chosen row by what it is: results that arrive above it don't move the choice.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState<KindFilter>(initialKind);
+  const [imFilters, setImFilters] = useState<SearchFilters>(NO_FILTERS);
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('');
   const [includeArchived, setIncludeArchived] = useState(true);
   const [remote, setRemote] = useState<RemoteState>(IDLE_REMOTE);
@@ -131,24 +192,39 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
+  const picked = useRef(false);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
-      setIdx(0);
+      setChosen(null);
       setRemote(IDLE_REMOTE);
       return;
     }
     setQuery(initialQuery ?? '');
-    setTimeout(() => inputRef.current?.focus(), 0);
-  }, [open, initialQuery]);
+    setKindFilter(initialKind);
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    picked.current = false;
+    const timer = setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      clearTimeout(timer);
+      // Closed without a choice: back to where the keyboard was.
+      setTimeout(() => { if (!picked.current && before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true }); }, 0);
+    };
+  }, [open, initialQuery, initialKind]);
+
+  // Messages belong to no repo, so choosing one leaves them out.
+  const imHere = kindFilter === 'im';
+  const im = useGlobalSearch(query, imHere ? imFilters : NO_FILTERS, open && onOpenMessage !== undefined && (imHere || (kindFilter === 'all' && !workspaceFilter)));
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const imStale = im.page !== null && im.answered !== query.trim();
 
   // Business kinds from the Host index. UI-only kinds are matched locally —
   // the Host contract rejects `setting`/`command` types.
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
-    if (!q || kindFilter === 'setting' || kindFilter === 'command') {
+    if (!q || isLocal(kindFilter)) {
       requestSeqRef.current += 1;
       setRemote(IDLE_REMOTE);
       return;
@@ -159,7 +235,7 @@ export function CommandPalette({
     const timer = setTimeout(() => {
       void searchGlobal({
         q,
-        types: kindFilter === 'all' ? undefined : [kindFilter],
+        types: kindFilter === 'all' ? [...KIND_ORDER] : [kindFilter as SearchBusinessKind],
         workspaceId: workspaceFilter || null,
         includeArchived,
         limit: 20,
@@ -190,7 +266,7 @@ export function CommandPalette({
     setRemote(previous => ({ ...previous, loadingMore: true }));
     void searchGlobal({
       q: remote.query,
-      types: kindFilter === 'all' ? undefined : [kindFilter as SearchBusinessKind],
+      types: kindFilter === 'all' ? [...KIND_ORDER] : [kindFilter as SearchBusinessKind],
       workspaceId: workspaceFilter || null,
       includeArchived,
       limit: 20,
@@ -224,6 +300,24 @@ export function CommandPalette({
   const groups = useMemo(() => {
     const q = query.trim();
     const out: Array<{ key: string; label: string; rows: PaletteRow[] }> = [];
+    const addConversations = () => {
+      if (kindFilter !== 'all') return;
+      const at = (title: string) => title.toLowerCase().indexOf(q.toLowerCase());
+      const rows = conversations.filter(({ title }) => at(title) >= 0)
+        .sort((a, b) => Number(at(a.title) > 0) - Number(at(b.title) > 0))
+        .slice(0, CONVERSATION_LIMIT)
+        .map(conversation => ({ kind: 'conversation' as const, id: `conversation:${conversation.id}`, conversation }));
+      if (rows.length > 0) out.push({ key: 'conversation', label: t('palette.group.conversation'), rows });
+    };
+    const addMessages = () => {
+      const page = im.page;
+      if (!page || page.hits.length === 0) return;
+      const few = kindFilter === 'all';
+      const rows: PaletteRow[] = (few ? page.hits.slice(0, MESSAGE_LIMIT) : page.hits).map(hit => ({ kind: 'im' as const, id: `im:${hit.channelId}:${hit.entryId}`, hit }));
+      if (few && (page.hits.length > MESSAGE_LIMIT || page.nextCursor)) rows.push({ kind: 'im-more', id: 'im-more' });
+      out.push({ key: 'im', label: t('palette.group.im'), rows });
+    };
+    if (conversationsFirst) { addConversations(); addMessages(); }
     if (!q) {
       const recents = sessions
         .filter(session => session.archived === 0)
@@ -257,6 +351,7 @@ export function CommandPalette({
         });
       }
     }
+    if (!conversationsFirst) { addConversations(); addMessages(); }
     if (kindFilter === 'all' || kindFilter === 'setting') {
       const rows = matchRegistryEntries(availableSettingEntries({ slackBridge: slackBridge === 'available' }), q, registryTitles)
         .map(({ entry }) => ({ kind: 'setting' as const, id: `setting:${entry.id}`, entry }));
@@ -271,17 +366,25 @@ export function CommandPalette({
       if (rows.length > 0) out.push({ key: 'command', label: t('palette.group.command'), rows });
     }
     return out;
-  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge]);
+  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge, conversations, conversationsFirst, im.page]);
 
   const flatRows = useMemo(() => groups.flatMap(group => group.rows), [groups]);
+  const idx = Math.max(0, flatRows.findIndex(row => row.id === chosen));
+  const choose = (index: number) => setChosen(flatRows[index]?.id ?? null);
 
   // A page answering an older query stays visible (no flash) but refuses
   // selection — Enter must never jump to a stale target.
   const remoteStale = remote.page !== null && remote.query !== query.trim();
 
   useEffect(() => {
-    setIdx(0);
-  }, [query, kindFilter, workspaceFilter, includeArchived]);
+    setChosen(null);
+  }, [query, kindFilter, workspaceFilter, includeArchived, imFilters]);
+
+  // Near the last message, the next ones.
+  const { loadMore: moreMessages, more: imMore } = im;
+  useEffect(() => {
+    if (imHere && imMore === 'idle' && flatRows.length > 0 && idx >= flatRows.length - 3) moreMessages();
+  }, [imHere, imMore, idx, flatRows.length, moreMessages]);
 
   useEffect(() => {
     if (!listRef.current) return;
@@ -300,6 +403,17 @@ export function CommandPalette({
       case 'command':
         onCommand(row.entry.command);
         break;
+      case 'conversation':
+        onOpenConversation?.(row.conversation.id);
+        break;
+      case 'im':
+        if (imStale) return;
+        onOpenMessage?.(row.hit);
+        break;
+      case 'im-more':
+        setKindFilter('im');
+        inputRef.current?.focus();
+        return;
       case 'recent':
         onNavigate({
           id: `recent:${row.session.id}`,
@@ -312,16 +426,17 @@ export function CommandPalette({
         });
         break;
     }
+    picked.current = true;
     onClose();
   }
 
   function handleKeyDown(event: React.KeyboardEvent) {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setIdx(current => Math.min(current + 1, flatRows.length - 1));
+      choose(Math.min(idx + 1, flatRows.length - 1));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setIdx(current => Math.max(current - 1, 0));
+      choose(Math.max(idx - 1, 0));
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const row = flatRows[idx];
@@ -336,6 +451,7 @@ export function CommandPalette({
 
   const kindFilters: Array<{ key: KindFilter; label: string }> = [
     { key: 'all', label: t('palette.filter.all') },
+    ...(onOpenMessage ? [{ key: 'im' as const, label: t('palette.group.im') }] : []),
     { key: 'session', label: t('palette.group.session') },
     { key: 'message', label: t('palette.group.message') },
     { key: 'agent', label: t('palette.group.agent') },
@@ -345,7 +461,14 @@ export function CommandPalette({
     { key: 'command', label: t('palette.group.command') },
   ];
 
-  const showRemoteStatus = query.trim() !== '' && kindFilter !== 'setting' && kindFilter !== 'command';
+  const words = query.trim();
+  const showRemoteStatus = words !== '' && !isLocal(kindFilter);
+  const imTooLong = [...words].length > SEARCH_MAX_QUERY;
+  const imFiltered = imFilters.from !== null || imFilters.inChannel !== null || imFilters.kind !== null;
+  const busy = remote.status === 'loading' || im.state === 'loading';
+  const nameOf = (id: string | undefined, name: string) => (id && isOwnerId(id) ? t('channel.you') : name);
+  const placeOf = (hit: SearchHit) => conversations.find(conversation => conversation.id === hit.channelId)
+    ?? { title: hit.place.title, icon: hit.place.kind === 'channel' ? <Hash aria-hidden /> : <MessageSquare aria-hidden /> };
 
   let flatIndex = -1;
 
@@ -380,29 +503,47 @@ export function CommandPalette({
               {filter.label}
             </button>
           ))}
-          <select
-            className="pal-ws-select"
-            aria-label={t('palette.allWorkspaces')}
-            value={workspaceFilter}
-            onChange={event => setWorkspaceFilter(event.target.value)}
-          >
-            <option value="">{t('palette.allWorkspaces')}</option>
-            {workspaces.map(workspace => (
-              <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className={`pal-chip${includeArchived ? ' active' : ''}`}
-            data-testid="pal-filter-archived"
-            aria-pressed={includeArchived}
-            onClick={() => setIncludeArchived(value => !value)}
-          >
-            {t('palette.includeArchived')}
-          </button>
+          {imHere ? (
+            <>
+              <select className="pal-ws-select" aria-label={t('palette.im.where')} data-testid="pal-im-kind" value={imFilters.kind ?? ''}
+                      onChange={event => setImFilters({ ...imFilters, kind: (event.target.value || null) as SearchKind | null })}>
+                <option value="">{t('palette.im.anyKind')}</option>
+                {(['channel', 'dm', 'thread'] as const).map(kind => <option key={kind} value={kind}>{t(`im.search.type.${kind}`)}</option>)}
+              </select>
+              <FacetSelect label={t('im.search.from')} any={t('im.search.anyone')} testId="pal-im-from" value={imFilters.from}
+                           options={(im.page?.senders ?? []).map(sender => ({ id: sender.id, name: nameOf(sender.id, sender.name), count: sender.count }))}
+                           onChange={from => setImFilters({ ...imFilters, from })} />
+              <FacetSelect label={t('palette.im.in')} any={t('im.search.anywhere')} testId="pal-im-in" value={imFilters.inChannel}
+                           options={(im.page?.places ?? []).map(place => ({ id: place.id, name: `${place.kind === 'channel' ? '#' : ''}${place.title}`, count: place.count }))}
+                           onChange={inChannel => setImFilters({ ...imFilters, inChannel })} />
+            </>
+          ) : (
+            <>
+            <select
+              className="pal-ws-select"
+              aria-label={t('palette.allWorkspaces')}
+              value={workspaceFilter}
+              onChange={event => setWorkspaceFilter(event.target.value)}
+            >
+              <option value="">{t('palette.allWorkspaces')}</option>
+              {workspaces.map(workspace => (
+                <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`pal-chip${includeArchived ? ' active' : ''}`}
+              data-testid="pal-filter-archived"
+              aria-pressed={includeArchived}
+              onClick={() => setIncludeArchived(value => !value)}
+            >
+              {t('palette.includeArchived')}
+            </button>
+            </>
+          )}
         </div>
 
-        <div ref={listRef} className={`pal-list${remoteStale ? ' pal-stale' : ''}`}>
+        <div ref={listRef} className="pal-list" aria-busy={busy}>
           {showRemoteStatus && remote.status === 'error' && (
             <div className="pal-error" role="alert">
               <span>{t('palette.error')}</span>
@@ -414,8 +555,26 @@ export function CommandPalette({
           {showRemoteStatus && remote.page && !remote.page.coverage.complete && (
             <div className="pal-partial" role="status">{t('palette.partial')}</div>
           )}
-          {groups.length === 0 && remote.status !== 'loading' ? (
-            <div className="pal-empty">{t('palette.noResults')} "{query}"</div>
+          {words !== '' && im.state === 'failed' && (
+            <div className="pal-error" role="alert" data-testid="pal-im-error">
+              <span>{t('palette.im.failed')}</span>
+              <button type="button" className="pal-retry" onClick={im.retry}>{t('palette.retry')}</button>
+            </div>
+          )}
+          {im.page && !im.page.coverage.complete && (
+            <div className="pal-partial" role="status" data-testid="pal-im-note">{t(im.page.coverage.state === 'error' ? 'im.search.indexError' : 'im.search.building')}</div>
+          )}
+          {imHere && (words === '' || imTooLong || !im.available) ? (
+            <div className="pal-empty" data-testid="pal-im-hint">
+              {!im.available ? t('palette.im.older') : imTooLong ? t('im.search.tooLong').replace('{n}', String(SEARCH_MAX_QUERY)) : t('palette.im.hint')}
+            </div>
+          ) : groups.length === 0 && !busy ? (
+            im.state === 'failed' ? null : (
+              <div className="pal-empty">
+                {imHere && imFiltered ? t('palette.im.emptyFiltered') : <>{t('palette.noResults')} "{query}"</>}
+                {imHere && imFiltered && <button type="button" className="pal-retry" data-testid="pal-im-clear" onClick={() => setImFilters(NO_FILTERS)}>{t('palette.im.clear')}</button>}
+              </div>
+            )
           ) : (
             groups.map(group => (
               <div key={group.key}>
@@ -429,11 +588,11 @@ export function CommandPalette({
                     return (
                       <button
                         type="button"
-                        className={`pal-row${active ? ' active' : ''}`}
+                        className={`pal-row${active ? ' active' : ''}${remoteStale ? ' stale' : ''}`}
                         data-idx={rowIndex}
                         key={row.id}
                         onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => setIdx(rowIndex)}
+                        onMouseEnter={() => choose(rowIndex)}
                       >
                         <span className="pal-row-main">
                           <span className="pal-row-label">{result.title}</span>
@@ -445,6 +604,65 @@ export function CommandPalette({
                       </button>
                     );
                   }
+                  if (row.kind === 'im') {
+                    const { hit } = row;
+                    const place = placeOf(hit);
+                    return (
+                      <button
+                        type="button"
+                        className={`pal-row pal-row-im${active ? ' active' : ''}${imStale ? ' stale' : ''}`}
+                        data-idx={rowIndex}
+                        data-testid={`pal-im-${hit.entryId}`}
+                        key={row.id}
+                        onPointerDown={event => { event.preventDefault(); pick(row); }}
+                        onMouseEnter={() => choose(rowIndex)}
+                      >
+                        <span className="pal-row-icon" aria-hidden>{place.icon}</span>
+                        <span className="pal-row-main">
+                          <span className="pal-im-head">
+                            <span className="pal-row-label">{place.title}</span>
+                            <span className="pal-im-sender">{nameOf(hit.senderId, hit.sender)}</span>
+                            {hit.rootId && <span className="pal-im-thread"><MessagesSquare aria-hidden />{t('im.search.inThread')}</span>}
+                          </span>
+                          <span className="pal-snippet"><Said hit={hit} terms={terms} /></span>
+                        </span>
+                        <time className="pal-im-time" dateTime={hit.timestamp}>{searchTime(hit.timestamp)}</time>
+                      </button>
+                    );
+                  }
+                  if (row.kind === 'im-more') {
+                    const total = im.page?.total;
+                    return (
+                      <button
+                        type="button"
+                        className={`pal-row pal-row-more${active ? ' active' : ''}${imStale ? ' stale' : ''}`}
+                        data-idx={rowIndex}
+                        data-testid="pal-im-all"
+                        key={row.id}
+                        onPointerDown={event => { event.preventDefault(); pick(row); }}
+                        onMouseEnter={() => choose(rowIndex)}
+                      >
+                        <span className="pal-row-label">
+                          {t(total?.complete ? 'palette.im.all' : 'palette.im.allMany').replace('{n}', (total?.count ?? 0).toLocaleString('en-US'))}
+                        </span>
+                      </button>
+                    );
+                  }
+                  if (row.kind === 'conversation') {
+                    return (
+                      <button
+                        type="button"
+                        className={`pal-row${active ? ' active' : ''}`}
+                        data-idx={rowIndex}
+                        key={row.id}
+                        onPointerDown={event => { event.preventDefault(); pick(row); }}
+                        onMouseEnter={() => choose(rowIndex)}
+                      >
+                        <span className="pal-row-icon" aria-hidden>{row.conversation.icon}</span>
+                        <span className="pal-row-label">{row.conversation.title}</span>
+                      </button>
+                    );
+                  }
                   if (row.kind === 'setting') {
                     return (
                       <button
@@ -453,7 +671,7 @@ export function CommandPalette({
                         data-idx={rowIndex}
                         key={row.id}
                         onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => setIdx(rowIndex)}
+                        onMouseEnter={() => choose(rowIndex)}
                       >
                         <span className="pal-row-label">{t(row.entry.titleKey)}</span>
                         <span className="pal-row-tag cmd">{t('palette.group.setting')}</span>
@@ -468,7 +686,7 @@ export function CommandPalette({
                         data-idx={rowIndex}
                         key={row.id}
                         onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => setIdx(rowIndex)}
+                        onMouseEnter={() => choose(rowIndex)}
                       >
                         <span className="pal-row-label">{t(row.entry.titleKey)}</span>
                         <span className="pal-row-tag cmd">{t('palette.group.command')}</span>
@@ -482,7 +700,7 @@ export function CommandPalette({
                       data-idx={rowIndex}
                       key={row.id}
                       onPointerDown={event => { event.preventDefault(); pick(row); }}
-                      onMouseEnter={() => setIdx(rowIndex)}
+                      onMouseEnter={() => choose(rowIndex)}
                     >
                       <span className="pal-row-label">{row.session.name?.trim() || t('coding.session.untitled')}</span>
                       <span className="pal-row-sub">
@@ -494,6 +712,11 @@ export function CommandPalette({
                 })}
               </div>
             ))
+          )}
+          {imHere && !imStale && im.page?.nextCursor && (
+            <button type="button" className="pal-more" data-testid="pal-im-load-more" disabled={im.more === 'loading'} onClick={im.loadMore}>
+              {t(im.more === 'loading' ? 'inbox.loading' : im.more === 'failed' ? 'im.search.moreFailed' : 'palette.loadMore')}
+            </button>
           )}
           {!remoteStale && remote.page?.next_cursor && (
             <button

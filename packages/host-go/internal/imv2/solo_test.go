@@ -35,8 +35,13 @@ func TestSoloChannelMembership(t *testing.T) {
 		seq++
 		wakes = nil
 		msg := c.Message{ID: fmt.Sprint(seq), ConversationID: ch.ID, Sender: sender, Body: "hello", Mentions: mentions}
-		rt.wakeForMessage(ctx, msg, false)
-		rt.wakeForMessage(ctx, msg, false)
+		rt.wakeForMessage(ctx, msg, false, nil)
+		rt.wakeForMessage(ctx, msg, false, nil)
+		for _, id := range []string{"one", "two"} {
+			handled := make(chan struct{})
+			rt.wakes.Go(id, func(context.Context) { close(handled) })
+			<-handled
+		}
 		if fmt.Sprint(wakes) != "["+want+"]" {
 			t.Fatalf("got %v, want [%s]", wakes, want)
 		}

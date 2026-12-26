@@ -123,6 +123,28 @@ describe('Segmented', () => {
     expect(screen.getByRole('tablist', { name: 'Mode' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'System' }).getAttribute('aria-selected')).toBe('true');
   });
+
+  it('locked: nothing can be picked, but the selected segment keeps the tab stop and the description is within reach', () => {
+    const onValueChange = vi.fn();
+    render(
+      <>
+        <p id="why">Off for now.</p>
+        <Segmented
+          label="Mode" describedBy="why" locked value="b" onValueChange={onValueChange}
+          options={[{ value: 'a', label: 'System' }, { value: 'b', label: 'Light' }]}
+        />
+      </>,
+    );
+    const group = screen.getByRole('radiogroup', { name: 'Mode' });
+    expect(group).toHaveAttribute('aria-disabled', 'true');
+    expect(group).toHaveAccessibleDescription('Off for now.');
+    const light = screen.getByRole('radio', { name: 'Light' });
+    expect(light.tabIndex).toBe(0);
+    expect(light).not.toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: 'System' }));
+    fireEvent.keyDown(light, { key: 'ArrowLeft' });
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('Chip, FilterChip, Badge, StatusDot', () => {

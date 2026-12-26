@@ -7,11 +7,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useId,
   type ComponentType,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { ExternalLink } from 'lucide-react';
+import { asNewTab } from '../workbench/open-gesture.js';
 
 /**
  * Right-click menus (0.7.0 IDE shell): rows, tabs, the tab strip, Worker
@@ -25,6 +29,10 @@ export type ContextMenuEntry =
       id: string;
       label: string;
       icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
+      /** A picture of its own instead, e.g. a tab's icon. */
+      picture?: ReactNode;
+      /** After the label, e.g. a tab's unread count. */
+      marks?: ReactNode;
       /** Shown right-aligned, e.g. "⌘\". */
       shortcut?: string;
       /** Quiet right-aligned detail, e.g. a reminder's time ("18:00"). */
@@ -49,6 +57,10 @@ export interface ContextMenuRequest {
   entries: ContextMenuEntry[];
   /** The element the menu is about, outlined while the menu is open. */
   anchor?: Element | null;
+  /** The menu's name for a screen reader. */
+  label?: string;
+  /** Opened with the keyboard: the first item is already chosen. */
+  first?: boolean;
 }
 
 type OpenMenu = (request: ContextMenuRequest) => void;
@@ -68,6 +80,10 @@ export function tidyEntries(entries: ContextMenuEntry[]): ContextMenuEntry[] {
   while (out.length > 0 && out[out.length - 1]!.kind === 'separator') out.pop();
   return out;
 }
+
+/** "Open in new tab", the first entry of every row that opens something. */
+export const newTabEntry = (t: (key: string) => string, open: () => void): ContextMenuEntry =>
+  ({ id: 'new-tab', label: t('rowMenu.newTab'), icon: ExternalLink, onSelect: () => asNewTab(open) });
 
 function isItem(entry: ContextMenuEntry): entry is Extract<ContextMenuEntry, { onSelect: () => void }> {
   return entry.kind === undefined || entry.kind === 'item';
@@ -99,9 +115,10 @@ export function useContextMenu(): (
   /** What the menu is about, when not the handler's element (a message
    *  inside the transcript). */
   anchor?: Element | null,
+  label?: string,
 ) => void {
   const open = useContext(ContextMenuContext);
-  return useCallback((event, entries, anchor) => {
+  return useCallback((event, entries, anchor, label) => {
     if (!open) return;
     const list = typeof entries === 'function' ? entries() : entries;
     if (!list.some(isItem)) return;
@@ -112,26 +129,50 @@ export function useContextMenu(): (
       y: event.clientY,
       entries: list,
       anchor: anchor !== undefined ? anchor : event.currentTarget instanceof Element ? event.currentTarget : null,
+      ...(label ? { label } : {}),
     });
   }, [open]);
 }
 
 /** Open a menu under an element (a caret button, a pill) rather than at the
  *  pointer. */
-export function useAnchoredMenu(): (anchor: Element, entries: ContextMenuEntry[]) => void {
+export function useAnchoredMenu(): (anchor: Element, entries: ContextMenuEntry[], how?: Pick<ContextMenuRequest, 'label' | 'first'>) => void {
   const open = useContext(ContextMenuContext);
-  return useCallback((anchor, entries) => {
+  return useCallback((anchor, entries, how) => {
     if (!open) return;
     const rect = anchor.getBoundingClientRect();
-    open({ x: rect.left, y: rect.bottom + 4, entries, anchor });
+    open({ x: rect.left, y: rect.bottom + 4, entries, anchor, ...how });
   }, [open]);
 }
 
-function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest; onClose: () => void }) {
+/** The menu of a row that has no button for it: right-click, or ⇧F10 and the
+ *  menu key while the row has the focus. */
+export function useRowMenu() {
+  const openAt = useContextMenu();
+  const openUnder = useAnchoredMenu();
+  return (label: string, entries: ContextMenuEntry[]) => ({
+    'aria-keyshortcuts': 'Shift+F10',
+    onContextMenu: (event: ReactMouseEvent) => openAt(event, entries, undefined, label),
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+      event.preventDefault();
+      openUnder(event.currentTarget, entries, { label, first: true });
+    },
+  });
+}
+
+function ContextMenuSurface({ request, onClose: onGone }: { request: ContextMenuRequest; onClose: () => void }) {
+  const id = useId();
+  // Where the focus goes when the menu still has it at the end.
+  const [from] = useState(() => (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null));
+  const onClose = useCallback(() => {
+    if (menuRef.current?.contains(document.activeElement) && from?.isConnected) from.focus({ preventScroll: true });
+    onGone();
+  }, [from, onGone]);
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const items = useMemo(() => request.entries.filter(isItem), [request.entries]);
-  const [focused, setFocused] = useState<number>(-1);
+  const [focused, setFocused] = useState<number>(() => (request.first ? items.findIndex(item => !item.disabled) : -1));
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -143,6 +184,9 @@ function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest;
     // Flip up when there is no room below the pointer.
     const top = request.y + height > window.innerHeight - 4 ? Math.max(4, request.y - height) : request.y;
     setPosition({ left: Math.min(Math.max(4, request.x), maxLeft), top: Math.min(top, maxTop) });
+    // A menu higher than the window scrolls: what is chosen now is in view.
+    const now = menu.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (now) menu.scrollTop = now.offsetTop - menu.clientHeight / 2;
     menu.focus({ preventScroll: true });
   }, [request]);
 
@@ -184,6 +228,7 @@ function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest;
       if (!items[index]!.disabled) break;
     }
     setFocused(index);
+    menuRef.current?.querySelectorAll('.ctx-item')[index]?.scrollIntoView?.({ block: 'nearest' });
   };
 
   const [sub, setSub] = useState<{ index: number; x: number; y: number } | null>(null);
@@ -206,6 +251,8 @@ function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest;
       className="ctx-menu"
       role="menu"
       tabIndex={-1}
+      aria-label={request.label}
+      aria-activedescendant={items[focused] ? `${id}-${focused}` : undefined}
       data-testid="context-menu"
       style={position ? { left: position.left, top: position.top } : { left: 0, top: 0, visibility: 'hidden' }}
       onContextMenu={event => event.preventDefault()}
@@ -233,8 +280,10 @@ function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest;
         return (
           <button
             key={entry.id}
+            id={`${id}-${index}`}
             type="button"
-            role="menuitem"
+            role={entry.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={entry.checked}
             data-testid={`ctx-${entry.id}`}
             className={`ctx-item${entry.danger ? ' danger' : ''}${index === focused ? ' focused' : ''}`}
             disabled={entry.disabled}
@@ -248,8 +297,9 @@ function ContextMenuSurface({ request, onClose }: { request: ContextMenuRequest;
             }}
             onClick={event => pick(entry, event.currentTarget)}
           >
-            {Icon ? <Icon size={14} aria-hidden /> : <span className="ctx-noicon" aria-hidden />}
+            {Icon ? <Icon size={14} aria-hidden /> : <span className="ctx-noicon" aria-hidden>{entry.picture}</span>}
             <span className="ctx-label">{entry.label}</span>
+            {entry.marks}
             {entry.checked && <span className="ctx-check" aria-hidden>✓</span>}
             {entry.hint && <span className="ctx-kbd ctx-hint">{entry.hint}</span>}
             {entry.shortcut && <kbd className="ctx-kbd">{entry.shortcut}</kbd>}
@@ -298,7 +348,8 @@ function SubmenuSurface({ entries, x, y, onClose }: {
           <button
             key={entry.id}
             type="button"
-            role="menuitem"
+            role={entry.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={entry.checked}
             data-testid={`ctx-${entry.id}`}
             className={`ctx-item${entry.danger ? ' danger' : ''}`}
             disabled={entry.disabled}

@@ -92,6 +92,8 @@ var claudeCatalog = ProviderLaunchCatalog{
 		{Flag: "--max-budget-usd", TakesValue: true, ValueHint: "amount", Description: "Cap API spending per run in US dollars."},
 		{Flag: "--fallback-model", TakesValue: true, ValueHint: "model", Description: "Fallback model used when the primary model is overloaded."},
 		{Flag: "--debug", TakesValue: false, Description: "Enable verbose Claude CLI diagnostic logging."},
+		{Flag: "--chrome", TakesValue: false, Description: "Enable Claude in Chrome."},
+		{Flag: "--no-chrome", TakesValue: false, Description: "Disable Claude in Chrome."},
 		{Flag: "--allowedTools", TakesValue: true, ValueHint: "tools", Repeatable: true, Description: "Allow specific tools without prompting."},
 		{Flag: "--disallowedTools", TakesValue: true, ValueHint: "tools", Repeatable: true, Description: "Prevent specific tools from being used."},
 		{Flag: "--betas", TakesValue: true, ValueHint: "beta", Repeatable: true, Description: "Enable beta API headers."},

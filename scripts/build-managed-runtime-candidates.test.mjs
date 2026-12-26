@@ -127,6 +127,18 @@ test('ZCode qualification reports a redacted stderr tail when the probe exits ea
   );
 });
 
+test('ZCode startup diagnostics mask the value after the authorization scheme', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'zcode-protocol-auth-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'zcode.cjs');
+  await writeFile(entry, "console.error('startup failed Authorization: Bearer fixture-only');\nprocess.exit(7);\n");
+  await assert.rejects(verifyZcodeRuntimeProtocol(entry, root, root), error => {
+    assert.match(error.message, /code 7, signal none; stderr: startup failed \[redacted\]/);
+    assert.doesNotMatch(error.message, /fixture-only/);
+    return true;
+  });
+});
+
 test('ZCode qualification rejects an upstream catalog method removal despite a valid version', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'zcode-protocol-check-'));
   t.after(() => rm(root, { recursive: true, force: true }));

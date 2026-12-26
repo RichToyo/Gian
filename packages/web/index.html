@@ -5,7 +5,11 @@
     <title>Gian</title>
     <link rel="icon" type="image/svg+xml" href="/gian-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- Fonts are bundled under /fonts (tokens.css @font-face); no font CDN. -->
+    <!-- Fonts are bundled under /fonts (tokens.css @font-face); no font CDN.
+         The two files every first screen needs load with the page, so its text
+         appears in its own font at once. -->
+    <link rel="preload" href="/fonts/lato/LatoLatin-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/lato/LatoLatin-Bold.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body data-theme="warm" data-accent="plum" data-density="cozy" data-skin="default-light" data-sidebar-kind="solid" data-sidebar-translucency="adjustable" data-glass="off">
     <div id="root"></div>

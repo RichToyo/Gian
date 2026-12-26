@@ -4,6 +4,7 @@ import {
   clipboard,
   net,
   protocol,
+  screen,
   session,
   type BrowserWindow,
   type Event,
@@ -727,8 +728,10 @@ export class BrowserController {
 
   async captureFrame(tabId: string): Promise<string | null> {
     const tab = this.tabs.get(tabId);
-    if (!tab?.view || !tab.attached) return null;
-    return captureBrowserFrame(tab.view.webContents, tab.bounds.width);
+    const { window } = this.options;
+    if (!tab?.view || !tab.attached || window.isDestroyed()) return null;
+    const { scaleFactor } = screen.getDisplayMatching(window.getBounds());
+    return captureBrowserFrame(tab.view.webContents, tab.bounds.width, scaleFactor);
   }
 
   async openExternal(tabId: string): Promise<boolean> {

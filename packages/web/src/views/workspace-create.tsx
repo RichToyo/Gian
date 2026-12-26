@@ -17,10 +17,13 @@ const EMPTY_FORM: NewWorkspaceFormState = {
   nameTouched: false,
 };
 
-export function useNewWorkspace(onChange: () => void) {
+/** The name of a folder as a repo's name may be written. */
+const nameFor = (path: string) => (path.trim().replace(/\/+$/, '').split('/').filter(Boolean).pop() ?? '').replace(/[^a-zA-Z0-9._-]/g, '-');
+
+export function useNewWorkspace(onChange: () => void, startPath = '') {
   const dispatch = useOperationDispatch();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<NewWorkspaceFormState>(EMPTY_FORM);
+  const [form, setForm] = useState<NewWorkspaceFormState>(() => (startPath ? { ...EMPTY_FORM, path: startPath, name: nameFor(startPath) } : EMPTY_FORM));
   const [error, setError] = useState<string | null>(null);
   // Create runs as a pending operation (Phase 3a): `saving` reflects the
   // in-flight run; canonical state converges via the definition's reconcile
@@ -128,10 +131,7 @@ export function NewWorkspaceForm({
 
   function changePath(value: string) {
     const patch: Partial<NewWorkspaceFormState> = { path: value };
-    if (!form.nameTouched) {
-      const tail = value.trim().replace(/\/+$/, '').split('/').filter(Boolean).pop() ?? '';
-      patch.name = tail.replace(/[^a-zA-Z0-9._-]/g, '-');
-    }
+    if (!form.nameTouched) patch.name = nameFor(value);
     onChange(patch);
   }
 

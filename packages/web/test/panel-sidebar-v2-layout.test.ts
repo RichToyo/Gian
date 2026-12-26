@@ -1,13 +1,13 @@
 // 0.8 UI v2 refinement (owner-confirmed): IM, Bot and Session share ONE
 // seamless main surface inside Panel 1's single `.pane-card`, and one inner
-// sidebar: Claude's 0.8 mockup inset rounded warm card (`PanelSideDrawer`).
+// sidebar beside it, a pane of the same box (`PanelSideDrawer`, v0.8.4).
 //  - No horizontal divider under the Panel tab strip or under a view's title
 //    row (the Session line and the 2 Bot lines came from the embedded
 //    conversation's `.main` island card chrome and the scrolled chat-head
 //    hairline).
-//  - Docked: inset rounded card with white margins (top/right/bottom), a
-//    hairline border, `--surface-2`; its head is centred on the 48px title row.
-//  - Floating: the same card, elevated, starting BELOW the main title row.
+//  - Docked: from top to bottom, the same fill, one line on its left; its head
+//    is as high as the 48px title row.
+//  - Floating: the same pane, starting BELOW the main title row.
 //  - The resize handle never paints a visible vertical line.
 //  - The sidebar tabs live in the main title row (`.psd-tabs`).
 import { readdirSync, readFileSync } from 'node:fs';
@@ -42,11 +42,16 @@ const shell = parse('ide-shell.css');
 const chatHead = parse('chat-head.css');
 const tokens = readFileSync('src/styles/tokens.css', 'utf8');
 
-describe('Panel 1 keeps ONE outer card', () => {
-  it('the .pane-card shell clips its children to its own radius', () => {
+describe('two boxes: the sidebar with Panel 1, and Panel 2', () => {
+  it('each clips what is in it to its radius; a pane has no corners of its own', () => {
+    for (const selector of ['.win-main', '.rpanel > .pane-card']) {
+      const box = rulesFor(shell, selector).find(body => decl(body, 'overflow'))!;
+      expect([decl(box, 'overflow'), decl(box, 'border-radius')], selector).toEqual(['clip', 'var(--frame-radius)']);
+    }
+    expect(decl(ruleIn(shell, '.win-panes'), 'gap')).toBe('var(--frame-gutter)');
     const card = ruleIn(shell, '.pane-card');
     expect(decl(card, 'overflow')).toBe('hidden');
-    expect(decl(card, 'border-radius')).toBe('var(--r-3)');
+    expect(decl(card, 'border-radius')).toBeNull();
   });
 });
 
@@ -107,52 +112,45 @@ describe('one seamless main surface across IM, Bot and Session (no horizontal di
     expect(decl(session, 'padding')).toBe('0 var(--pane-head-pad-r, 14px) 0 calc(var(--pane-head-pad-l, 20px) - 6px)');
   });
 
-  it('defines the shared head and sidebar card tokens once', () => {
+  it('defines the shared head tokens once, and no card in the box', () => {
     expect(tokens).toMatch(/--pane-head-h:\s*48px;/);
     expect(tokens).toMatch(/--pane-head-pad-l:\s*20px;/);
     expect(tokens).toMatch(/--pane-head-pad-r:\s*14px;/);
-    expect(tokens).toMatch(/--psd-inset:\s*8px;/);
-    expect(tokens).toMatch(/--psd-radius:\s*16px;/);
+    expect(tokens).not.toMatch(/--psd-/);
   });
 });
 
-describe('PanelSideDrawer: Claude\'s inset rounded warm card', () => {
+describe('PanelSideDrawer: a pane of the box', () => {
   const docked = ruleIn(drawer, '.psd-shell');
   const overlay = ruleIn(drawer, '.psd-shell[data-mode="overlay"]');
 
-  it('docks as an inset card: white margin top/right/bottom, rounded, hairline border, warm surface', () => {
-    expect(decl(docked, 'margin')).toBe('var(--psd-inset, 8px) var(--psd-inset, 8px) var(--psd-inset, 8px) 0');
-    expect(decl(docked, 'border-radius')).toBe('var(--psd-radius, 16px)');
-    expect(decl(docked, 'border')).toMatch(/^1px solid /);
-    expect(decl(docked, 'background')).toBe('var(--surface-2)');
+  it('is no card: no gap, corner or shadow, the fill of the conversation, one line on its left', () => {
+    for (const body of [docked, overlay]) {
+      for (const property of ['margin', 'border', 'border-radius', 'box-shadow']) expect(decl(body, property), property).toBeNull();
+    }
+    expect(decl(docked, 'border-left')).toBe('var(--frame-line) solid var(--hairline)');
+    expect(decl(docked, 'background')).toBe('var(--surface)');
     expect(decl(docked, 'overflow')).toBe('hidden');
+    // An IM thread is one of them, without a fill of its own.
+    expect(ruleIn(conversations, '.psd-shell.cv-thread-drawer')).toBeNull();
+    expect(decl(ruleIn(conversations, '.cv-thread-drawer .cv-thread-dock'), 'background')).toBeNull();
   });
 
-  it('is NOT the flush full-bleed split (no left-only seam, no full height)', () => {
-    expect(decl(docked, 'border-left')).toBeNull();
-    expect(decl(docked, 'height')).toBeNull();
-    expect(decl(docked, 'border-radius')).not.toBe('0');
-  });
-
-  it('keeps its outer footprint at --psd-width so the handle sits on the card edge', () => {
-    expect(decl(docked, 'width')).toBe('calc(var(--psd-width, 320px) - var(--psd-inset, 8px))');
+  it('is --psd-width wide with its line, so the handle sits on it', () => {
+    expect(decl(docked, 'width')).toBe('var(--psd-width, 320px)');
     expect(decl(docked, 'box-sizing')).toBe('border-box');
   });
 
-  it('centres its docked title row on the 48px main title row', () => {
+  it('its docked title row is as high as the main one', () => {
     const head = ruleIn(drawer, '.psd-head');
-    expect(decl(head, 'height')).toBe('var(--psd-head-h, calc(var(--pane-head-h, 48px) - 2 * var(--psd-inset, 8px) - 2px))');
+    expect(decl(head, 'height')).toBe('var(--pane-head-h, 48px)');
     expect(decl(ruleIn(drawer, '.psd-title'), 'text-overflow')).toBe('ellipsis');
   });
 
-  it('floats below the main title row, elevated, leaving the title row and its tabs uncovered', () => {
+  it('floats below the main title row, leaving the title row and its tabs uncovered', () => {
     expect(decl(overlay, 'position')).toBe('absolute');
     expect(decl(overlay, 'top')).toBe('var(--pane-head-h, 48px)');
-    expect(decl(overlay, 'right')).toBe('var(--psd-inset, 8px)');
-    expect(decl(overlay, 'bottom')).toBe('var(--psd-inset, 8px)');
-    expect(decl(overlay, 'margin')).toBe('0');
-    expect(decl(overlay, 'background')).toBe('var(--surface-2)');
-    expect(decl(overlay, 'box-shadow')).toMatch(/0 16px 40px/);
+    expect([decl(overlay, 'right'), decl(overlay, 'bottom')]).toEqual(['0', '0']);
     // The click-outside catcher also starts below the title row and paints nothing.
     const backdrop = ruleIn(drawer, '.psd-backdrop');
     expect(decl(backdrop, 'top')).toBe('var(--pane-head-h, 48px)');
@@ -232,5 +230,21 @@ describe('the sidebar resize handle never paints a visible vertical line', () =>
         expect([file, decl(body, 'border-right')]).toEqual([file, null]);
       }
     }
+  });
+});
+
+describe("Panel 2's tabs end before its own two buttons", () => {
+  it.each(['.rpanel .p8-tabs', '.rpanel .pane-card > .sheet .sheet-group > :first-child'])('%s', selector => {
+    // Two buttons of at most 30 and their gap, 8 from the edge.
+    const tools = ruleIn(panels, '.rp8-tools');
+    expect(decl(tools, 'gap')).toBe('2px');
+    expect(decl(tools, 'right')).toBe('8px');
+    expect(decl(ruleIn(panels, selector), 'margin-right')).toBe('72px');
+  });
+
+  it('the row scrolls by itself, folded or not', () => {
+    expect(decl(ruleIn(panels, '.rpanel .strip .tabs'), 'overflow')).toBe('auto hidden');
+    // Folded, the row's own padding must not take the margin's place.
+    expect(rulesFor(panels, '.win.p2-folded .rpanel .p8-tabs').every(body => decl(body, 'margin') === null && decl(body, 'margin-right') === null)).toBe(true);
   });
 });

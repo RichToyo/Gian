@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import packaging from './build-proxies.cjs';
+import { buildHaptics } from './build-desktop-haptics.mjs';
 import { assertPortableMacNodeRuntime } from './desktop-runtime-portability.mjs';
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') {
@@ -19,15 +19,11 @@ assertPortableMacNodeRuntime(linkedLibraries);
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const runtimeDir = join(root, 'packages', 'desktop', 'runtime');
-const proxiesDir = join(root, 'packages', 'desktop', 'proxies-bin');
 const hostGoDir = join(root, 'packages', 'host-go');
-const proxiesGoDir = join(root, 'packages', 'proxies-go');
-
-const { GO_PROXIES } = packaging;
-const bundleProxies = packaging.shouldBundleGoProxies();
 
 await rm(runtimeDir, { recursive: true, force: true });
-await rm(proxiesDir, { recursive: true, force: true });
+// Clear outputs from older builds on persistent runners.
+await rm(join(root, 'packages', 'desktop', 'proxies-bin'), { recursive: true, force: true });
 await mkdir(runtimeDir, { recursive: true });
 
 const nodeRoot = resolve(dirname(process.execPath), '..');
@@ -65,8 +61,7 @@ execFileSync('go', ['build', '-tags', 'sqlite_fts5', '-o', hostOut, './cmd/gian-
   stdio: 'inherit',
 });
 await chmod(hostOut, 0o755);
-
-packaging.buildGoProxies(proxiesGoDir, proxiesDir, goEnv);
+buildHaptics(join(runtimeDir, 'haptics.node'));
 
 // Match the source dev launcher for local GianDev only. Release packaging
 // still requires its own explicitly configured OAuth application.
@@ -82,8 +77,4 @@ await writeFile(
   `${JSON.stringify({ clientId: githubClientId })}\n`,
   { mode: 0o644 },
 );
-if (bundleProxies) {
-  console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} bundled Go proxies under ${runtimeDir} and ${proxiesDir}`);
-} else {
-  console.log(`Prepared Go Host and Node ${process.version} under ${runtimeDir} (downloadable Go proxy plugin mode; 0 proxies bundled)`);
-}
+console.log(`Prepared Go Host and Node ${process.version} under ${runtimeDir}; proxies install from the Catalog.`);

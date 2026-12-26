@@ -10,6 +10,11 @@ import (
 
 func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd.Cancel != nil {
+		cmd.Cancel = func() error {
+			return signalProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}
 }
 
 func signalProcessGroup(pgid int, sig syscall.Signal) error {

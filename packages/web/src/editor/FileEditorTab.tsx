@@ -1,13 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownText } from '@gian/chat-ui';
 import type { OpenAppPrefs } from '@gian/shared';
-import { loadFile } from '../api.js';
+import { loadAbsoluteFile, loadFile } from '../api.js';
 import type { SheetOpenWith } from '../components/Sheet.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
 import '../operations/files.js';
 import { languageForFile } from '../components/file-language.js';
-import { setTabDirty } from '../workbench/dirty-tabs.js';
+import { movedEdits, setTabDirty } from '../workbench/dirty-tabs.js';
 import '../styles/file-editor.css';
 import { PreviewActions, unsupportedPreview } from './PreviewActions.js';
 
@@ -36,6 +36,8 @@ type LoadState =
  * only the image. Editing marks the tab unsaved and pins a preview tab;
  * ⌘S saves through the Host (refusing a file changed on disk since it was
  * opened, with Reload / Overwrite to choose). Nothing is saved on its own.
+ * A file that belongs to no working tree (`workingTreeId` null, `path`
+ * absolute) is the same, but only for reading: the Host saves in working trees.
  */
 export function FileEditorTab({
   tabId,
@@ -53,7 +55,7 @@ export function FileEditorTab({
 }: {
   rootPath?: string;
   tabId: string;
-  workingTreeId: string;
+  workingTreeId: string | null;
   path: string;
   /** Reveal this line (from a link); a new nonce reveals it again. */
   line?: number | null;
@@ -63,7 +65,7 @@ export function FileEditorTab({
   externalEditors?: Array<{ id: string; name: string }>;
   openApps?: OpenAppPrefs;
   installedApps?: string[];
-  onOpenWith?: (workingTreeId: string, path: string, target: SheetOpenWith) => void;
+  onOpenWith?: (workingTreeId: string | null, path: string, target: SheetOpenWith) => void;
   onConfigureEditors?: () => void;
 }) {
   const t = useT();
@@ -72,25 +74,28 @@ export function FileEditorTab({
   const isImage = IMAGE_EXT.test(path);
   const unsupported = unsupportedPreview.test(path);
   const fullPath = rootPath ? rootPath.replace(/\/$/, '') + '/' + path : path;
+  const rawUrl = workingTreeId === null ? `/api/files/raw?path=${encodeURIComponent(path)}`
+    : `/api/working_trees/${encodeURIComponent(workingTreeId)}/raw?path=${encodeURIComponent(path)}`;
   const handleOpenTarget = useCallback((target: SheetOpenWith) => {
     if (onOpenWith) {
       onOpenWith(workingTreeId, path, target);
       return;
     }
+    const file = workingTreeId === null ? { absolutePath: path } : { workingTreeId, path };
     if (target.kind === 'editor') {
-      dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'editor', editorId: target.id } });
+      dispatch('files.openExternal', { ...file, target: { kind: 'editor', editorId: target.id } });
       return;
     }
     if (target.kind === 'app') {
-      dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'app', app: target.app } });
+      dispatch('files.openExternal', { ...file, target: { kind: 'app', app: target.app } });
       return;
     }
     if (target.name === 'browser' || target.name === 'gian-browser') {
-      window.open(`/api/working_trees/${encodeURIComponent(workingTreeId)}/raw?path=${encodeURIComponent(path)}`, '_blank', 'noopener');
+      window.open(rawUrl, '_blank', 'noopener');
       return;
     }
-    dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'builtin', builtin: target.name } });
-  }, [dispatch, onOpenWith, path, workingTreeId]);
+    dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: target.name } });
+  }, [dispatch, onOpenWith, path, rawUrl, workingTreeId]);
   const actions = (
     <PreviewActions
       path={fullPath}
@@ -101,9 +106,10 @@ export function FileEditorTab({
       onConfigureEditors={onConfigureEditors}
     />
   );
-  const [load, setLoad] = useState<LoadState>({ phase: 'loading' });
-  const [text, setText] = useState<string | null>(null);
-  const [mode, setMode] = useState<'source' | 'preview'>(() => (PREVIEW_EXT.test(path) ? 'preview' : 'source'));
+  const [moved] = useState(() => movedEdits<{ load: LoadState; text: string | null; mode: 'source' | 'preview' }>(tabId));
+  const [load, setLoad] = useState<LoadState>(moved?.load ?? { phase: 'loading' });
+  const [text, setText] = useState<string | null>(moved?.text ?? null);
+  const [mode, setMode] = useState<'source' | 'preview'>(() => moved?.mode ?? (PREVIEW_EXT.test(path) ? 'preview' : 'source'));
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'conflict' | 'failed'>('idle');
   const [saveError, setSaveError] = useState('');
   const textRef = useRef<string | null>(null);
@@ -114,7 +120,7 @@ export function FileEditorTab({
 
   const read = useCallback(async () => {
     try {
-      const file = await loadFile(workingTreeId, path);
+      const file = await (workingTreeId === null ? loadAbsoluteFile(path) : loadFile(workingTreeId, path));
       if (!file || file.content.includes('\0')) throw new Error(t('editor.notReadable'));
       const sha = await textSha256(file.content);
       setLoad(previous => ({
@@ -131,11 +137,11 @@ export function FileEditorTab({
   }, [path, t, workingTreeId]);
 
   useEffect(() => {
-    if (isImage || unsupported) return;
+    if (isImage || unsupported || moved) return;
     setLoad({ phase: 'loading' });
     setText(null);
     void read();
-  }, [isImage, unsupported, read]);
+  }, [isImage, unsupported, moved, read]);
 
   const dirty = load.phase === 'ready' && text !== null && text !== load.base;
 
@@ -143,7 +149,7 @@ export function FileEditorTab({
     const current = loadRef.current;
     const content = textRef.current;
     if (current.phase !== 'ready' || content === null) return true;
-    if (content === current.base && !options.overwrite) return true;
+    if (workingTreeId === null || (content === current.base && !options.overwrite)) return true;
     setStatus('saving');
     setSaveError('');
     const run = dispatch('files.write', {
@@ -172,8 +178,8 @@ export function FileEditorTab({
   }, [dispatch, operations, path, t, workingTreeId]);
 
   useEffect(() => {
-    setTabDirty(tabId, dirty ? () => save() : null);
-  }, [dirty, save, tabId]);
+    setTabDirty(tabId, dirty ? () => save() : null, () => ({ load: loadRef.current, text: textRef.current, mode }));
+  }, [dirty, mode, save, tabId]);
   useEffect(() => () => setTabDirty(tabId, null), [tabId]);
 
   const onChange = (next: string) => {
@@ -193,8 +199,7 @@ export function FileEditorTab({
     }
   };
 
-  const rawUrl = `/api/working_trees/${encodeURIComponent(workingTreeId)}/raw?path=${encodeURIComponent(path)}`;
-  if (unsupported || (rootPath && load.phase === 'error' && load.message === t('editor.notReadable'))) {
+  if (unsupported || ((rootPath || workingTreeId === null) && load.phase === 'error' && load.message === t('editor.notReadable'))) {
     return (
       <div className="doc-view file-editor">
         <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>
@@ -229,6 +234,7 @@ export function FileEditorTab({
       <div className="fhead">
         <span>{languageForFile(path)}</span>
         {load.phase === 'ready' && <span>{t('ide.file.lines').replace('{n}', String(lines))}</span>}
+        {workingTreeId === null && load.phase === 'ready' && <span data-testid="file-read-only" title={t('files.readOnlyMore')}>{t('files.readOnly')}</span>}
         <span className="sp" />
         {status === 'saving' && <span className="file-state" data-testid="file-saving">{t('editor.saving')}</span>}
         {status === 'saved' && !dirty && <span className="file-state" data-testid="file-saved">{t('editor.saved')}</span>}
@@ -264,7 +270,8 @@ export function FileEditorTab({
             <Suspense fallback={<div className="sheet-empty"><span className="spinner" aria-hidden="true" /> {t('sheet.loading')}</div>}>
               <CodeEditor
                 path={path}
-                modelKey={workingTreeId.replace(/[^A-Za-z0-9_-]/g, '_')}
+                modelKey={(workingTreeId ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}
+                readOnly={workingTreeId === null}
                 value={load.base}
                 revision={load.revision}
                 onChange={onChange}

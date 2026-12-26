@@ -16,7 +16,7 @@ import {
   __resetFolderNavForTests, configureFolderApi, createMockFolderApi, recentFolders, resolveInTrees, sessionFolder,
 } from '../src/panels8/folder-nav.js';
 import { resetV08Prefs, updateV08Prefs } from '../src/settings/prefs-adapter.js';
-import { applyStartView, initialIdeLayout } from '../src/workbench/use-ide-layout.js';
+import { applyStartView, initialIdeLayout, type IdeLayout } from '../src/workbench/use-ide-layout.js';
 
 const ROOT = '/Users/me/code/acme-web';
 const TREES: Record<string, Array<{ name: string; type: 'dir' | 'file' }>> = {
@@ -59,15 +59,14 @@ function nav(overrides: Partial<FolderNav> = {}): FolderNav {
       { id: 'infra', name: 'infra', path: '/Users/me/code/infra' },
     ],
     trees: [{ id: 'wt-acme', path: ROOT }, { id: 'wt-infra', path: '/Users/me/code/infra' }],
-    onOpenFile: vi.fn(),
     ...overrides,
   };
 }
 
-function Frame({ folderNav, children }: { folderNav: FolderNav; children?: ReactNode }) {
+function Frame({ folderNav, onOpenFile = vi.fn(), children }: { folderNav: FolderNav; onOpenFile?: (path: string, permanent: boolean) => void; children?: ReactNode }) {
   return (
     <LocaleProvider locale="en">
-      <SessionFrame sessionId="s1" root={ROOT} branchLine="refactor/cart" folderNav={folderNav}
+      <SessionFrame sessionId="s1" root={ROOT} branchLine="refactor/cart" folderNav={folderNav} onOpenFile={onOpenFile}
                     renderFiles={() => <p data-testid="inspector-stub">session tree</p>} renderGit={() => <p>git</p>}>
         {children ?? <textarea data-testid="composer" />}
       </SessionFrame>
@@ -99,9 +98,9 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
 
   it('lists a served folder with the existing tree call and opens files in Preview (ephemeral, double-click keeps)', async () => {
     const user = userEvent.setup();
-    const folderNav = nav();
+    const onOpenFile = vi.fn();
     setSessionSide('s1', 'file');
-    render(<Frame folderNav={folderNav} />);
+    render(<Frame folderNav={nav()} onOpenFile={onOpenFile} />);
     await user.click(screen.getByTestId('s8-crumb-end'));
     const input = screen.getByTestId('s8-goto-input');
     await user.clear(input);
@@ -110,9 +109,9 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/working_trees/wt-acme/tree?path=src');
     expect(within(list).getAllByRole('button').map(button => button.textContent)).toEqual(['store', 'stories', 'styles', 'app.ts']);
     await user.click(within(list).getByTestId('s8-folder-entry-app.ts'));
-    expect(folderNav.onOpenFile).toHaveBeenLastCalledWith(`${ROOT}/src/app.ts`, false);
+    expect(onOpenFile).toHaveBeenLastCalledWith(`${ROOT}/src/app.ts`, false);
     await user.dblClick(within(list).getByTestId('s8-folder-entry-app.ts'));
-    expect(folderNav.onOpenFile).toHaveBeenLastCalledWith(`${ROOT}/src/app.ts`, true);
+    expect(onOpenFile).toHaveBeenLastCalledWith(`${ROOT}/src/app.ts`, true);
     await user.click(within(list).getByTestId('s8-folder-entry-store'));
     expect(await screen.findByTestId('s8-folder-entry-cart.ts')).toBeInTheDocument();
     expect(screen.getByTestId('s8-crumbs')).toHaveTextContent('~/code/acme-web/src/store');
@@ -151,6 +150,11 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     updateV08Prefs(prefs => ({ ...prefs, pinnedFolders: ['/Users/me/Design/0.8 mockups'] }));
     setSessionSide('s1', 'file');
     render(<Frame folderNav={nav()} />);
+    // Until the Host has answered once, nobody knows that it can't.
+    await user.click(screen.getByTestId('s8-folder-switch'));
+    await user.click(screen.getByTestId('s8-place-default'));
+    expect(await screen.findByTestId('s8-folder-gated')).toHaveTextContent('needs a newer Gian Host');
+    await user.click(screen.getByTestId('s8-folder-home'));
     await user.click(screen.getByTestId('s8-folder-switch'));
     const menu = screen.getByTestId('s8-switcher');
     expect(within(menu).getByTestId('s8-place-session')).toHaveTextContent('This session · acme-web');
@@ -164,7 +168,7 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     expect(within(menu).getByTestId('s8-open-folder')).toBeDisabled();
     await user.click(within(menu).getByTestId('s8-place-ws-infra'));
     expect(sessionFolder('s1')).toBe('/Users/me/code/infra');
-    expect(recentFolders()).toEqual(['/Users/me/code/infra']);
+    expect(recentFolders()).toEqual(['/Users/me/code/infra', '/Users/me/Workspace']);
   });
 
   it('with the folder capability (fixture adapter) any folder lists; Open Folder… goes to the picked folder and it joins Recent', async () => {
@@ -200,11 +204,11 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
 });
 
 describe('Settings › General is consumed (M10.2)', () => {
-  it('Open at launch picks the IM or Bots & Sessions list; Last view keeps the stored layout', () => {
-    const stored = initialIdeLayout();
-    stored.sidebar = { ...stored.sidebar, view: 'files', scope: 'bots', collapsed: true };
+  it('Open at launch picks IM or Bots & Sessions; Last view keeps the stored layout', () => {
+    const stored: IdeLayout = { ...initialIdeLayout(), view: 'files', over: ['settings'] };
+    stored.sidebar = { ...stored.sidebar, collapsed: true };
     expect(applyStartView(stored, 'last')).toBe(stored);
-    expect(applyStartView(stored, 'im').sidebar).toMatchObject({ view: 'messages', scope: 'im', collapsed: false });
-    expect(applyStartView(stored, 'bots').sidebar).toMatchObject({ view: 'messages', scope: 'bots', collapsed: false });
+    expect(applyStartView(stored, 'im')).toMatchObject({ view: 'im', over: [], sidebar: { collapsed: false } });
+    expect(applyStartView(stored, 'bots')).toMatchObject({ view: 'bots', over: [], sidebar: { collapsed: false } });
   });
 });

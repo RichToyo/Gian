@@ -745,10 +745,55 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 	mfURL082 := url082 + ".manifest.json"
 	plat := catalog.CurrentPlatform()
 
+	// Serve the two signed release assets instead of seeding the Host cache.
+	index, err := json.Marshal(map[string]any{
+		"schemaVersion": 2, "sourceId": catalog.OfficialSourceID, "sequence": 1,
+		"publishedAt": "2026-12-21T00:00:00Z",
+		"plugins": []map[string]any{{
+			"id": "codex", "displayName": "Codex", "proxyVersion": "0.8.1",
+			"protocolRange": ">=2.2 <3.0", "processScope": "shared",
+			"generationId":       "test-codex-1",
+			"certificate":        catalog.ManagedRuntimeCertificate{ID: "test", SHA256: sha081},
+			"runtimeRequirement": catalog.RuntimeRequirement{Kind: "none"},
+			"manifest":           catalog.DownloadAsset{URL: mfURL081, SHA256: catalog.ComputeSHA256Hex(mf081), Size: int64(len(mf081))},
+			"platforms": map[catalog.PlatformID]any{
+				plat: map[string]any{"proxyAsset": catalog.DownloadAsset{
+					URL: url081, SHA256: sha081, Size: int64(len(tar081)), Format: "tar.gz", EntryPath: "codex-proxy",
+				}},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := json.Marshal(catalog.CatalogSignatureEnvelopeV1{
+		SchemaVersion: 1, Algorithm: "Ed25519", KeyID: catalog.OfficialKeyID,
+		SignedAsset: catalog.SlimIndex, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, index)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/" + catalog.OfficialCatalogRepository + "/releases/latest/download/"
+		switch r.URL.Path {
+		case prefix + catalog.SlimIndex:
+			_, _ = w.Write(index)
+		case prefix + catalog.SlimSignature:
+			_, _ = w.Write(signature)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer release.Close()
+
 	failDownload := false
 	catMgr := catalog.NewManager(catalog.ManagerOptions{
-		DataDir:  dataDir,
-		Verifier: catalog.NewVerifier(catalog.WithTrustedKeys(map[string]ed25519.PublicKey{catalog.OfficialKeyID: pub})),
+		AllowAnonymousSync:       true,
+		AnonymousAPIBaseURL:      release.URL,
+		AnonymousDownloadBaseURL: release.URL,
+		AnonymousHTTPClient:      release.Client(),
+		DataDir:                  dataDir,
+		Verifier:                 catalog.NewVerifier(catalog.WithTrustedKeys(map[string]ed25519.PublicKey{catalog.OfficialKeyID: pub})),
 		Fetcher: func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
 			if failDownload {
 				return nil, catalog.ErrNetworkUnavailable
@@ -764,29 +809,6 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 		},
 		SelfTestGate:  func(_ context.Context, _ string, _ *catalog.ManifestV4) (string, error) { return "2.3", nil },
 		BootstrapGate: func(_ context.Context, _ string, _ string) (string, error) { return "2.3", nil },
-	})
-
-	// Seed signed catalog with 0 bundled local proxies.
-	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
-		SchemaVersion: 1,
-		SourceID:      catalog.OfficialSourceID,
-		Sequence:      1,
-		IssuedAt:      "2026-12-21T00:00:00Z",
-		Plugins: []catalog.CompiledCatalogEntryV1{{
-			PluginID:    "codex",
-			DisplayName: "Codex",
-			Tagline:     "OpenAI Codex sessions in Gian.",
-			Stable: catalog.CatalogChannelEntry{
-				PluginVersion: "0.8.1",
-				ProtocolRange: ">=2.2 <3.0",
-				ProcessScope:  "shared",
-				Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
-				Manifest:      &catalog.DownloadAsset{URL: mfURL081, SHA256: catalog.ComputeSHA256Hex(mf081), Size: int64(len(mf081))},
-				Artifacts: map[catalog.PlatformID]catalog.DownloadAsset{
-					plat: {URL: url081, SHA256: sha081, Size: int64(len(tar081))},
-				},
-			},
-		}},
 	})
 
 	mgr, err := NewManager(ctx, ManagerOptions{
@@ -805,12 +827,13 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 	mgr.RegisterRoutes(mux)
 
 	type itemDTO struct {
-		PluginID     string         `json:"pluginId"`
-		Status       string         `json:"status"`
-		Version      *string        `json:"version"`
-		SHA256       *string        `json:"sha256"`
-		Error        map[string]any `json:"error"`
-		Capabilities struct {
+		AvailableActions []string       `json:"availableActions"`
+		PluginID         string         `json:"pluginId"`
+		Status           string         `json:"status"`
+		Version          *string        `json:"version"`
+		SHA256           *string        `json:"sha256"`
+		Error            map[string]any `json:"error"`
+		Capabilities     struct {
 			LaunchArgs bool `json:"launchArgs"`
 		} `json:"capabilities"`
 		Installation struct {
@@ -841,8 +864,20 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 		return resp.Catalog.Items[0]
 	}
 
+	if catMgr.CurrentIndex() != nil {
+		t.Fatal("expected a fresh profile")
+	}
+	syncRec := httptest.NewRecorder()
+	mux.ServeHTTP(syncRec, httptest.NewRequest(http.MethodPost, "/api/proxies/sync", nil))
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("initial catalog sync: %d %s", syncRec.Code, syncRec.Body)
+	}
+
 	// 1. Before install: status=available, sha256=remote sha, launchArgs=true.
 	it := fetchItem()
+	if it.Installation.State != "not_installed" || !slices.Contains(it.AvailableActions, "install_proxy") {
+		t.Fatalf("expected an on-demand install: %+v", it)
+	}
 	if it.Status != "available" || it.Version == nil || *it.Version != "0.8.1" {
 		t.Fatalf("expected status=available version=0.8.1, got %+v", it)
 	}
@@ -928,6 +963,9 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 		}},
 	})
 	itUpdAvail := fetchItem()
+	if !slices.Contains(itUpdAvail.AvailableActions, "update_proxy") {
+		t.Fatalf("missing update action: %+v", itUpdAvail)
+	}
 	if itUpdAvail.Status != "update_available" || itUpdAvail.Installation.LatestSHA256 == nil || *itUpdAvail.Installation.LatestSHA256 != sha082 {
 		t.Fatalf("expected status=update_available latestSha256=%s, got %+v", sha082, itUpdAvail)
 	}

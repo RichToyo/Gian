@@ -12,11 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,8 +61,14 @@ type Service struct {
 	botWaker   BotWaker
 	rpcHandler RPCHandler
 	clock      func() time.Time
+	probeSlots chan struct{}
 
 	writeMu sync.Mutex
+
+	refusalMu sync.Mutex
+	refusals  map[string]*refusalLog
+	hintMu    sync.Mutex
+	hinted    map[string]bool
 }
 
 // NewService constructs a Connector Service backed by M1 SQLite storage.
@@ -91,6 +95,9 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		botWaker:   opts.BotWaker,
 		rpcHandler: opts.RPCHandler,
 		clock:      clk,
+		probeSlots: make(chan struct{}, 4),
+		refusals:   map[string]*refusalLog{},
+		hinted:     map[string]bool{},
 	}, nil
 }
 
@@ -137,11 +144,21 @@ func constantTimeHexEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// Read the clocks and the bounded history from the same SQLite snapshot.
+const bindingSelect = `
+	SELECT id, bot_id, name, description, icon, wake, credential_version, revoked_at, created_at, updated_at,
+	       last_seen, last_heartbeat_at,
+	       (SELECT json_group_array(json_object('time', time, 'kind', kind,
+	               'result', CASE WHEN result = 'ok' AND told = 0 THEN 'listed' ELSE result END) ORDER BY seq DESC)
+	        FROM pa_connector_recent WHERE connector_id = pa_connectors.id),
+	       (SELECT json_group_array(json_object('time', time, 'kind', kind, 'reason', reason, 'count', count) ORDER BY seq DESC)
+	        FROM pa_connector_refusals WHERE connector_id = pa_connectors.id)
+	FROM pa_connectors`
+
 // ListBindings lists all non-revoked connector bindings for a bot.
 func (s *Service) ListBindings(ctx context.Context, botID string) ([]Binding, error) {
-	rows, err := s.db.Reader().QueryContext(ctx, `
-		SELECT id, bot_id, name, description, wake, credential_version, revoked_at, created_at, updated_at
-		FROM pa_connectors
+	s.flushRefusals(ctx)
+	rows, err := s.db.Reader().QueryContext(ctx, bindingSelect+`
 		WHERE bot_id = ? AND revoked_at IS NULL
 		ORDER BY created_at ASC, id ASC
 	`, botID)
@@ -159,6 +176,17 @@ func (s *Service) ListBindings(ctx context.Context, botID string) ([]Binding, er
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// usage counts what the limits are about: the connectors of all bots, and the
+// events of this bot in the last minute.
+func (s *Service) usage(ctx context.Context, botID string) (total, lastMinute int, err error) {
+	err = s.db.Reader().QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(1) FROM pa_connectors WHERE revoked_at IS NULL),
+		(SELECT COUNT(1) FROM pa_connector_audit
+		 WHERE bot_id = ? AND status IN ('accepted', 'pending', 'ambiguous') AND created_at > ?)
+	`, botID, s.nowUTC().Add(-time.Minute).Format(fixedUTCFormat)).Scan(&total, &lastMinute)
+	return total, lastMinute, err
 }
 
 func (s *Service) isOwnerBlockedNameLocked(ctx context.Context, botID, name string) (bool, error) {
@@ -195,13 +223,108 @@ func (s *Service) addOwnerBlockedNameLocked(ctx context.Context, botID, name str
 	return s.db.Settings().SetRaw(ctx, ownerBlockedNamesPrefix+botID, string(b))
 }
 
+// validateBindingText trims and checks what the owner or a bot wrote.
+func validateBindingText(name, description, icon *string) error {
+	*name, *description, *icon = strings.TrimSpace(*name), strings.TrimSpace(*description), strings.TrimSpace(*icon)
+	switch {
+	case *name == "" || len(*name) > 120:
+		return fmt.Errorf("%w: connector name must be 1..120 chars", ErrInvalidArgument)
+	case len(*description) > 4096:
+		return fmt.Errorf("%w: description exceeds 4096 bytes", ErrInvalidArgument)
+	case len(*icon) > 128:
+		return fmt.Errorf("%w: icon exceeds 128 bytes", ErrInvalidArgument)
+	}
+	return nil
+}
+
+// UpdateBinding renames a connector or changes its description, icon or whether
+// it may wake the bot. Scripts keep working: the token stays.
+func (s *Service) UpdateBinding(ctx context.Context, botID, bindingID string, req UpdateBindingRequest) (Binding, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	b, err := s.getBindingLocked(ctx, botID, bindingID)
+	if err != nil {
+		return Binding{}, err
+	}
+	if b.RevokedAt != "" {
+		return Binding{}, fmt.Errorf("%w: connector %q is revoked", ErrConflict, bindingID)
+	}
+	before := b.Name
+	if req.Name != nil {
+		b.Name = *req.Name
+	}
+	if req.Description != nil {
+		b.Description = *req.Description
+	}
+	if req.Icon != nil {
+		b.Icon = *req.Icon
+	}
+	if req.Wake != nil {
+		b.Wake = *req.Wake
+	}
+	if err := validateBindingText(&b.Name, &b.Description, &b.Icon); err != nil {
+		return Binding{}, err
+	}
+	if !strings.EqualFold(b.Name, before) {
+		others, err := s.activeNamesLocked(ctx, botID, bindingID)
+		if err != nil {
+			return Binding{}, err
+		}
+		if slices.ContainsFunc(others, func(other string) bool { return strings.EqualFold(other, b.Name) }) {
+			return Binding{}, fmt.Errorf("%w: this bot already has a connector named %q", ErrConflict, b.Name)
+		}
+	}
+
+	b.UpdatedAt = s.nowUTC().Format(time.RFC3339Nano)
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE pa_connectors SET name = ?, description = ?, icon = ?, wake = ?, updated_at = ?
+		WHERE id = ? AND bot_id = ? AND revoked_at IS NULL
+	`, b.Name, b.Description, b.Icon, b.Wake, b.UpdatedAt, bindingID, botID)
+	if err != nil {
+		return Binding{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Binding{}, ErrNotFound
+	}
+	s.changed(botID)
+	return b, nil
+}
+
+func (s *Service) activeNamesLocked(ctx context.Context, botID, exceptID string) ([]string, error) {
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT name FROM pa_connectors WHERE bot_id = ? AND id <> ? AND revoked_at IS NULL`, botID, exceptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
 // CreateBinding creates an active connector binding, writes 0600 credential file +
 // 0700 send script BEFORE DB commit, defaults wake=false matching TS (P1-9), blocks
 // owner-revoked names (P1-9), and enforces global (64) & per-bot (8) limits.
 func (s *Service) CreateBinding(ctx context.Context, botID string, req CreateBindingRequest) (ProvisionResult, error) {
-	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 120 {
-		return ProvisionResult{}, fmt.Errorf("%w: connector name must be 1..120 chars", ErrInvalidArgument)
+	return s.createBinding(ctx, botID, req, false)
+}
+
+// CreateBindingByOwner is the same from the app: what the owner unbound keeps
+// the bot from binding it again, not the owner.
+func (s *Service) CreateBindingByOwner(ctx context.Context, botID string, req CreateBindingRequest) (ProvisionResult, error) {
+	return s.createBinding(ctx, botID, req, true)
+}
+
+func (s *Service) createBinding(ctx context.Context, botID string, req CreateBindingRequest, byOwner bool) (ProvisionResult, error) {
+	name, description, icon := req.Name, req.Description, req.Icon
+	if err := validateBindingText(&name, &description, &icon); err != nil {
+		return ProvisionResult{}, err
 	}
 	// Default wake is FALSE matching TS (P1-9).
 	wake := false
@@ -223,7 +346,7 @@ func (s *Service) CreateBinding(ctx context.Context, botID string, req CreateBin
 	// Block recreating a connector name previously revoked by the owner (P1-9).
 	if blocked, err := s.isOwnerBlockedNameLocked(ctx, botID, name); err != nil {
 		return ProvisionResult{}, err
-	} else if blocked {
+	} else if blocked && !byOwner {
 		return ProvisionResult{}, fmt.Errorf("%w: connector name %q was revoked by owner and cannot be recreated", ErrForbidden, name)
 	}
 
@@ -265,9 +388,9 @@ func (s *Service) CreateBinding(ctx context.Context, botID string, req CreateBin
 	}
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO pa_connectors (
-			id, bot_id, name, description, wake, token_hash, credential_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, connectorID, botID, name, strings.TrimSpace(req.Description), wakeInt, tokenHash, version, nowStr, nowStr)
+			id, bot_id, name, description, icon, wake, token_hash, credential_version, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, connectorID, botID, name, description, icon, wakeInt, tokenHash, version, nowStr, nowStr)
 	if err != nil {
 		removeCredentialFileConfined(s.dataDir, botID, connectorID, version)
 		removeCredentialFileConfined(s.dataDir, botID, connectorID, "send")
@@ -278,13 +401,15 @@ func (s *Service) CreateBinding(ctx context.Context, botID string, req CreateBin
 		ID:                connectorID,
 		BotID:             botID,
 		Name:              name,
-		Description:       strings.TrimSpace(req.Description),
+		Description:       description,
+		Icon:              icon,
+		RecentEvents:      []EventSummary{},
 		Wake:              wake,
 		CredentialVersion: version,
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
 	}
-	return buildProvisionResult(binding, rawToken, sendPath), nil
+	return s.provisionResult(binding, rawToken, sendPath), nil
 }
 
 // RotateBinding atomically stages a new credential file, updates token_hash +
@@ -339,7 +464,7 @@ func (s *Service) RotateBinding(ctx context.Context, botID, bindingID string) (P
 
 	binding.CredentialVersion = newVersion
 	binding.UpdatedAt = nowStr
-	return buildProvisionResult(binding, rawToken, sendPath), nil
+	return s.provisionResult(binding, rawToken, sendPath), nil
 }
 
 // RevokeBinding marks a connector revoked in SQLite and deletes its active credential file.
@@ -385,6 +510,7 @@ func (s *Service) revokeBindingInternal(ctx context.Context, botID, bindingID st
 	if binding.CredentialVersion != "" {
 		removeCredentialFileConfined(s.dataDir, botID, bindingID, binding.CredentialVersion)
 	}
+	s.changed(botID)
 	return true, nil
 }
 
@@ -489,54 +615,79 @@ type IngestEventResponse struct {
 // credential version & non-revoked status (P1-8), enforces durable DB-backed rate limiting
 // (P1-9), and persists the audit row atomically with delivery outcome so a failed waker
 // allows clean retry rather than falsely returning duplicate (P1-8).
+//
+// What it did with the event shows on the connector's page, refusals included.
 func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []byte) (IngestEventResponse, error) {
-	if len(rawBody) == 0 || len(rawBody) > MaxEventBodyBytes {
-		return IngestEventResponse{}, fmt.Errorf("%w: body must be 1..%d bytes", ErrInvalidArgument, MaxEventBodyBytes)
+	resp, kind, err := s.ingestEvent(ctx, binding, rawBody)
+	var refused refusedError
+	switch {
+	case errors.As(err, &refused):
+		s.noteRefusal(ctx, binding, kind, refused.reason)
+	case err == nil && resp.Duplicate:
+		s.noteRefusal(ctx, binding, kind, repeated)
+	case !errors.Is(err, ErrUnauthorized):
+		s.changed(binding.BotID)
+	}
+	return resp, err
+}
+
+func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []byte) (_ IngestEventResponse, kind string, _ error) {
+	if len(rawBody) > MaxEventBodyBytes {
+		return IngestEventResponse{}, "", refuse("too_large", ErrInvalidArgument, "body must be 1..%d bytes", MaxEventBodyBytes)
 	}
 
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &rawMap); err != nil || rawMap == nil {
-		return IngestEventResponse{}, fmt.Errorf("%w: body must be a JSON object", ErrInvalidArgument)
+		return IngestEventResponse{}, "", refuse("bad_json", ErrInvalidArgument, "body must be a JSON object")
+	}
+	rawKind, hasKind := rawMap["kind"]
+	validKind := hasKind && json.Unmarshal(rawKind, &kind) == nil && reEventKind.MatchString(kind)
+	if !validKind {
+		kind = ""
 	}
 	for k := range rawMap {
 		switch k {
 		case "id", "kind", "data", "thread_key":
 		default:
-			return IngestEventResponse{}, fmt.Errorf("%w: unexpected field %q", ErrInvalidArgument, k)
+			return IngestEventResponse{}, kind, refuse("bad_field", ErrInvalidArgument, "unexpected field %q", k)
 		}
 	}
 
-	var id, kind, threadKey string
+	var id, threadKey string
 	if rawID, ok := rawMap["id"]; !ok || json.Unmarshal(rawID, &id) != nil || !reEventID.MatchString(id) {
-		return IngestEventResponse{}, fmt.Errorf("%w: invalid id", ErrInvalidArgument)
+		return IngestEventResponse{}, kind, refuse("bad_id", ErrInvalidArgument, "invalid id")
 	}
-	if rawKind, ok := rawMap["kind"]; !ok || json.Unmarshal(rawKind, &kind) != nil || !reEventKind.MatchString(kind) {
-		return IngestEventResponse{}, fmt.Errorf("%w: invalid kind", ErrInvalidArgument)
+	if !validKind {
+		return IngestEventResponse{}, "", refuse("bad_kind", ErrInvalidArgument, "invalid kind")
 	}
 	if rawTK, ok := rawMap["thread_key"]; ok && string(bytes.TrimSpace(rawTK)) != "null" {
 		if json.Unmarshal(rawTK, &threadKey) != nil || !reThreadKey.MatchString(threadKey) {
-			return IngestEventResponse{}, fmt.Errorf("%w: invalid thread_key", ErrInvalidArgument)
+			return IngestEventResponse{}, kind, refuse("bad_thread_key", ErrInvalidArgument, "invalid thread_key")
 		}
 	}
 
+	heartbeat := kind == "heartbeat"
 	rawData, ok := rawMap["data"]
+	if !ok && heartbeat {
+		rawData, ok = json.RawMessage("{}"), true
+	}
 	if !ok {
-		return IngestEventResponse{}, fmt.Errorf("%w: data object is required", ErrInvalidArgument)
+		return IngestEventResponse{}, kind, refuse("bad_data", ErrInvalidArgument, "data object is required")
 	}
 	trimmedData := bytes.TrimSpace(rawData)
 	if len(trimmedData) == 0 || trimmedData[0] != '{' {
-		return IngestEventResponse{}, fmt.Errorf("%w: data must be a JSON object", ErrInvalidArgument)
+		return IngestEventResponse{}, kind, refuse("bad_data", ErrInvalidArgument, "data must be a JSON object")
 	}
 	var dataObj map[string]any
 	if err := json.Unmarshal(trimmedData, &dataObj); err != nil || dataObj == nil {
-		return IngestEventResponse{}, fmt.Errorf("%w: data must be a plain JSON object", ErrInvalidArgument)
+		return IngestEventResponse{}, kind, refuse("bad_data", ErrInvalidArgument, "data must be a plain JSON object")
 	}
 	canonicalData, err := canonicalJSON(dataObj)
 	if err != nil {
-		return IngestEventResponse{}, fmt.Errorf("%w: invalid data: %v", ErrInvalidArgument, err)
+		return IngestEventResponse{}, kind, refuse("bad_data", ErrInvalidArgument, "invalid data: %v", err)
 	}
 	if len(canonicalData) > MaxEventDataBytes {
-		return IngestEventResponse{}, fmt.Errorf("%w: data exceeds %d UTF-8 bytes", ErrInvalidArgument, MaxEventDataBytes)
+		return IngestEventResponse{}, kind, refuse("data_too_large", ErrInvalidArgument, "data exceeds %d UTF-8 bytes", MaxEventDataBytes)
 	}
 
 	payloadHash := sha256Hex(kind + "\x00" + threadKey + "\x00" + string(canonicalData))
@@ -597,20 +748,20 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 		retryingFailed := false
 		if err == nil {
 			if !constantTimeHexEqual(existingHash, payloadHash) {
-				return fmt.Errorf("%w: event id %q reused with different payload", ErrConflict, id)
+				return refuse("id_reused", ErrConflict, "event id %q reused with different payload", id)
 			}
-			if existingStatus == "accepted" {
+			if existingStatus == "accepted" || existingStatus == "heartbeat" {
 				duplicateResp = true
 				return nil
 			}
 			if existingStatus == "pending" {
 				// NEVER delete a live pending reservation — concurrent identical sends MUST NOT wake twice (P1-6)!
-				return fmt.Errorf("%w: event id %q is already in progress", ErrConflict, id)
+				return refuse("in_progress", ErrConflict, "event id %q is already in progress", id)
 			}
 			if existingStatus == "ambiguous" {
 				// P1-4 (R6): Prior wake already committed delivery before post-delivery metadata failure;
 				// NEVER allow automatic retry reclamation to create a duplicate delivery!
-				return fmt.Errorf("%w: event id %q had an ambiguous post-delivery outcome", ErrConflict, id)
+				return refuse("unclear", ErrConflict, "event id %q had an ambiguous post-delivery outcome", id)
 			}
 			// Only previously 'failed' (pre-delivery) attempts may be retried via CAS transition.
 			retryingFailed = true
@@ -618,24 +769,29 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 			return err
 		}
 
-		// Atomic quota count INSIDE BEGIN IMMEDIATE with fixed-width UTC timestamps (R7-P1-6).
-		var recentCount int
-		if err := conn.QueryRowContext(ctx, `
-			SELECT COUNT(1) FROM pa_connector_audit
-			WHERE bot_id = ? AND status IN ('accepted', 'pending', 'ambiguous') AND created_at > ?
-		`, binding.BotID, cutoff).Scan(&recentCount); err != nil {
-			return err
-		}
-		if recentCount >= EventsPerMinutePerBot {
-			return ErrRateLimited
+		// A heartbeat is terminal at receipt. It neither consumes nor checks wake quota.
+		status, result := "pending", "pending"
+		if heartbeat {
+			status, result = "heartbeat", "ok"
+		} else {
+			var recentCount int
+			if err := conn.QueryRowContext(ctx, `
+				SELECT COUNT(1) FROM pa_connector_audit
+				WHERE bot_id = ? AND status IN ('accepted', 'pending', 'ambiguous') AND created_at > ?
+			`, binding.BotID, cutoff).Scan(&recentCount); err != nil {
+				return err
+			}
+			if recentCount >= EventsPerMinutePerBot {
+				return refusedError{error: ErrRateLimited, reason: "rate_limited"}
+			}
 		}
 
 		if retryingFailed {
 			res, uErr := conn.ExecContext(ctx, `
 				UPDATE pa_connector_audit
-				SET id = ?, status = 'pending', created_at = ?
+				SET id = ?, status = ?, created_at = ?
 				WHERE connector_id = ? AND event_id = ? AND status = 'failed'
-			`, auditID, nowStr, binding.ID, id)
+			`, auditID, status, nowStr, binding.ID, id)
 			if uErr != nil {
 				return uErr
 			}
@@ -645,8 +801,8 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 		} else {
 			res, insErr := conn.ExecContext(ctx, `
 				INSERT INTO pa_connector_audit (id, connector_id, bot_id, event_id, payload_hash, status, created_at)
-				VALUES (?, ?, ?, ?, ?, 'pending', ?)
-			`, auditID, binding.ID, binding.BotID, id, payloadHash, nowStr)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+			`, auditID, binding.ID, binding.BotID, id, payloadHash, status, nowStr)
 			if insErr != nil {
 				return fmt.Errorf("%w: duplicate or concurrent event id %q", ErrConflict, id)
 			}
@@ -656,6 +812,23 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 			}
 		}
 
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE pa_connectors SET last_seen = ?,
+				last_heartbeat_at = CASE WHEN ? THEN ? ELSE last_heartbeat_at END
+			WHERE id = ?`, nowStr, heartbeat, nowStr, binding.ID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO pa_connector_recent (connector_id, audit_id, time, kind, result, told)
+			VALUES (?, ?, ?, ?, ?, CASE WHEN ? THEN NULL ELSE ? END)`, binding.ID, auditID, nowStr, kind, result, heartbeat, binding.Wake); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `
+			DELETE FROM pa_connector_recent WHERE seq IN (
+				SELECT seq FROM pa_connector_recent WHERE connector_id = ? AND (kind = 'heartbeat') = ? ORDER BY seq DESC LIMIT -1 OFFSET ?
+			)`, binding.ID, heartbeat, eventsKept); err != nil {
+			return err
+		}
 		if _, cmErr := conn.ExecContext(ctx, `COMMIT`); cmErr != nil {
 			return cmErr
 		}
@@ -664,10 +837,10 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 		return nil
 	}()
 	if reserveErr != nil {
-		return IngestEventResponse{}, reserveErr
+		return IngestEventResponse{}, kind, reserveErr
 	}
-	if duplicateResp {
-		return IngestEventResponse{ID: id, Duplicate: true}, nil
+	if duplicateResp || heartbeat {
+		return IngestEventResponse{ID: id, Duplicate: duplicateResp}, kind, nil
 	}
 
 	var threadRoute string
@@ -705,12 +878,12 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 			`, nextAuditStatus, auditID)
 			s.writeMu.Unlock()
 			if uErr != nil {
-				return IngestEventResponse{}, fmt.Errorf("waker failed (%v) and audit transition to %s failed: %w", err, nextAuditStatus, uErr)
+				return IngestEventResponse{}, kind, fmt.Errorf("waker failed (%v) and audit transition to %s failed: %w", err, nextAuditStatus, uErr)
 			}
 			if n, raErr := uRes.RowsAffected(); raErr != nil || n != 1 {
-				return IngestEventResponse{}, fmt.Errorf("waker failed (%v) and audit transition to %s affected %d rows", err, nextAuditStatus, n)
+				return IngestEventResponse{}, kind, fmt.Errorf("waker failed (%v) and audit transition to %s affected %d rows", err, nextAuditStatus, n)
 			}
-			return IngestEventResponse{}, err
+			return IngestEventResponse{}, kind, err
 		}
 	}
 
@@ -725,10 +898,10 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 	`, auditID)
 	s.writeMu.Unlock()
 	if err != nil {
-		return IngestEventResponse{}, err
+		return IngestEventResponse{}, kind, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return IngestEventResponse{}, fmt.Errorf("%w: audit reservation finalization conflict", ErrConflict)
+		return IngestEventResponse{}, kind, fmt.Errorf("%w: audit reservation finalization conflict", ErrConflict)
 	}
 
 	if s.bus != nil {
@@ -738,14 +911,14 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 			Timestamp: s.nowUTC(),
 		})
 	}
-	return IngestEventResponse{ID: id, Duplicate: false}, nil
+	return IngestEventResponse{ID: id, Duplicate: false}, kind, nil
 }
 
 // --- External Connector / MCP Server Registry (PR #24, backed by mcp_servers table) ---
 
 func (s *Service) ListExternalConnectors(ctx context.Context) ([]ExternalConnector, error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `
-		SELECT id, name, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
+		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
 		FROM mcp_servers ORDER BY created_at ASC, id ASC
 	`)
 	if err != nil {
@@ -766,7 +939,7 @@ func (s *Service) ListExternalConnectors(ctx context.Context) ([]ExternalConnect
 
 func (s *Service) GetExternalConnector(ctx context.Context, id string) (ExternalConnector, error) {
 	row := s.db.Reader().QueryRowContext(ctx, `
-		SELECT id, name, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
+		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
 		FROM mcp_servers WHERE id = ?
 	`, id)
 	c, err := scanExternalConnector(row)
@@ -776,8 +949,30 @@ func (s *Service) GetExternalConnector(ctx context.Context, id string) (External
 	return c, err
 }
 
+var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validateExternalMetadata(c ExternalConnector) error {
+	if len(c.Description) > 4096 || len(c.Icon) > 128 {
+		return fmt.Errorf("%w: description exceeds 4096 bytes or icon exceeds 128 bytes", ErrInvalidArgument)
+	}
+	if len(c.EnvKeys) > 128 {
+		return fmt.Errorf("%w: expected at most 128 environment variable names", ErrInvalidArgument)
+	}
+	for _, key := range c.EnvKeys {
+		if !envKey.MatchString(key) {
+			return fmt.Errorf("%w: expected environment variable names only", ErrInvalidArgument)
+		}
+	}
+	return nil
+}
+
 func (s *Service) CreateExternalConnector(ctx context.Context, c ExternalConnector) (ExternalConnector, error) {
 	c.Name = strings.TrimSpace(c.Name)
+	c.Description = strings.TrimSpace(c.Description)
+	c.Icon = strings.TrimSpace(c.Icon)
+	if err := validateExternalMetadata(c); err != nil {
+		return ExternalConnector{}, err
+	}
 	c.Transport = strings.TrimSpace(c.Transport)
 	if c.Name == "" || len(c.Name) > 120 {
 		return ExternalConnector{}, fmt.Errorf("%w: name must be 1..120 chars", ErrInvalidArgument)
@@ -813,9 +1008,9 @@ func (s *Service) CreateExternalConnector(ctx context.Context, c ExternalConnect
 
 	s.writeMu.Lock()
 	_, err := s.db.Writer().ExecContext(ctx, `
-		INSERT INTO mcp_servers (id, name, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, c.ID, c.Name, c.Transport, strings.TrimSpace(c.Command), string(argsJSON), strings.TrimSpace(c.URL), string(envJSON), enabledInt, nowStr, nowStr)
+		INSERT INTO mcp_servers (id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, c.ID, c.Name, c.Description, c.Icon, c.Transport, strings.TrimSpace(c.Command), string(argsJSON), strings.TrimSpace(c.URL), string(envJSON), enabledInt, nowStr, nowStr)
 	s.writeMu.Unlock()
 	if err != nil {
 		return ExternalConnector{}, err
@@ -830,6 +1025,12 @@ func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch 
 	}
 	if v, ok := patch["name"].(string); ok {
 		curr.Name = strings.TrimSpace(v)
+	}
+	if v, ok := patch["description"].(string); ok {
+		curr.Description = strings.TrimSpace(v)
+	}
+	if v, ok := patch["icon"].(string); ok {
+		curr.Icon = strings.TrimSpace(v)
 	}
 	if v, ok := patch["transport"].(string); ok {
 		curr.Transport = strings.TrimSpace(v)
@@ -861,8 +1062,11 @@ func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch 
 		}
 		curr.EnvKeys = keys
 	}
-	if curr.Name == "" {
-		return ExternalConnector{}, fmt.Errorf("%w: name cannot be empty", ErrInvalidArgument)
+	if curr.Name == "" || len(curr.Name) > 120 {
+		return ExternalConnector{}, fmt.Errorf("%w: name must be 1..120 chars", ErrInvalidArgument)
+	}
+	if err := validateExternalMetadata(curr); err != nil {
+		return ExternalConnector{}, err
 	}
 
 	argsJSON, _ := json.Marshal(curr.Args)
@@ -876,9 +1080,9 @@ func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch 
 	s.writeMu.Lock()
 	res, err := s.db.Writer().ExecContext(ctx, `
 		UPDATE mcp_servers
-		SET name = ?, transport = ?, command = ?, args_json = ?, url = ?, env_keys_json = ?, enabled = ?, updated_at = ?
+		SET name = ?, description = ?, icon = ?, transport = ?, command = ?, args_json = ?, url = ?, env_keys_json = ?, enabled = ?, updated_at = ?
 		WHERE id = ?
-	`, curr.Name, curr.Transport, curr.Command, string(argsJSON), curr.URL, string(envJSON), enabledInt, nowStr, id)
+	`, curr.Name, curr.Description, curr.Icon, curr.Transport, curr.Command, string(argsJSON), curr.URL, string(envJSON), enabledInt, nowStr, id)
 	s.writeMu.Unlock()
 	if err != nil {
 		return ExternalConnector{}, err
@@ -902,131 +1106,9 @@ func (s *Service) DeleteExternalConnector(ctx context.Context, id string) error 
 	return nil
 }
 
-// CheckExternalHealth probes actual executable presence (stdio) or MCP HTTP initialize
-// reachability (streamable-http/sse) instead of returning healthy from config alone (P1-22).
-func (s *Service) CheckExternalHealth(ctx context.Context, id string) (ConnectorHealth, error) {
-	c, err := s.GetExternalConnector(ctx, id)
-	if err != nil {
-		return ConnectorHealth{}, err
-	}
-	nowStr := s.nowUTC().Format(time.RFC3339Nano)
-	if !c.Enabled {
-		return ConnectorHealth{ID: c.ID, Status: "disabled", Detail: "connector is disabled", CheckedAt: nowStr}, nil
-	}
-	switch c.Transport {
-	case "stdio":
-		if c.Command == "" {
-			return ConnectorHealth{ID: c.ID, Status: "misconfigured", Detail: "missing command", CheckedAt: nowStr}, nil
-		}
-		resolved, err := exec.LookPath(c.Command)
-		if err != nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("executable %q not found: %v", c.Command, err), CheckedAt: nowStr}, nil
-		}
-		return ConnectorHealth{ID: c.ID, Status: "healthy", Detail: fmt.Sprintf("executable verified: %s", resolved), CheckedAt: nowStr}, nil
-
-	case "streamable-http", "sse":
-		if c.URL == "" {
-			return ConnectorHealth{ID: c.ID, Status: "misconfigured", Detail: "missing url", CheckedAt: nowStr}, nil
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		initBody := `{"jsonrpc":"2.0","id":"health-probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"gian-host-probe","version":"0.8.4"}}}`
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, c.URL, strings.NewReader(initBody))
-		if err != nil {
-			return ConnectorHealth{ID: c.ID, Status: "misconfigured", Detail: err.Error(), CheckedAt: nowStr}, nil
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		client := &http.Client{
-			Timeout: 2 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("endpoint unreachable: %v", err), CheckedAt: nowStr}, nil
-		}
-		const maxProbeBytes = 256 * 1024
-		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBytes+1))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("failed to read initialize response: %v", readErr), CheckedAt: nowStr}, nil
-		}
-		if len(rawBody) > maxProbeBytes {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize response exceeded 256 KiB limit", CheckedAt: nowStr}, nil
-		}
-		// P1-17: Require HTTP 200 + valid JSON-RPC 2.0 initialize response (empty 204 MUST fail!).
-		if resp.StatusCode != http.StatusOK {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("MCP initialize probe returned HTTP %d (expected 200)", resp.StatusCode), CheckedAt: nowStr}, nil
-		}
-		payloadBytes := extractJSONRPCBody(rawBody, resp.Header.Get("Content-Type"))
-		if len(payloadBytes) == 0 {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize response body is empty", CheckedAt: nowStr}, nil
-		}
-		var rpcResp struct {
-			JSONRPC string          `json:"jsonrpc"`
-			ID      any             `json:"id"`
-			Result  map[string]any  `json:"result"`
-			Error   json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal(payloadBytes, &rpcResp); err != nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("invalid JSON-RPC initialize response: %v", err), CheckedAt: nowStr}, nil
-		}
-		if rpcResp.JSONRPC != "2.0" {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("invalid jsonrpc version %q", rpcResp.JSONRPC), CheckedAt: nowStr}, nil
-		}
-		idStr, ok := rpcResp.ID.(string)
-		if !ok || idStr != "health-probe" {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("mismatched JSON-RPC id %v", rpcResp.ID), CheckedAt: nowStr}, nil
-		}
-		if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("MCP initialize returned JSON-RPC error: %s", string(rpcResp.Error)), CheckedAt: nowStr}, nil
-		}
-		if rpcResp.Result == nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize result missing", CheckedAt: nowStr}, nil
-		}
-		protoVer, _ := rpcResp.Result["protocolVersion"].(string)
-		switch strings.TrimSpace(protoVer) {
-		case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
-		default:
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: fmt.Sprintf("unsupported MCP protocolVersion %q", protoVer), CheckedAt: nowStr}, nil
-		}
-		if caps, ok := rpcResp.Result["capabilities"].(map[string]any); !ok || len(caps) == 0 {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize result capabilities object must be non-empty", CheckedAt: nowStr}, nil
-		}
-		serverInfo, ok := rpcResp.Result["serverInfo"].(map[string]any)
-		if !ok || serverInfo == nil {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize result missing serverInfo object", CheckedAt: nowStr}, nil
-		}
-		if sName, _ := serverInfo["name"].(string); strings.TrimSpace(sName) == "" {
-			return ConnectorHealth{ID: c.ID, Status: "unhealthy", Detail: "MCP initialize result serverInfo.name is required", CheckedAt: nowStr}, nil
-		}
-		return ConnectorHealth{ID: c.ID, Status: "healthy", Detail: fmt.Sprintf("MCP initialize verified (protocolVersion=%s)", protoVer), CheckedAt: nowStr}, nil
-
-	default:
-		return ConnectorHealth{ID: c.ID, Status: "misconfigured", Detail: "unsupported transport", CheckedAt: nowStr}, nil
-	}
-}
-
-func (s *Service) TestExternalConnector(ctx context.Context, id string) (ConnectorTestResult, error) {
-	start := time.Now()
-	health, err := s.CheckExternalHealth(ctx, id)
-	if err != nil {
-		return ConnectorTestResult{}, err
-	}
-	return ConnectorTestResult{
-		ID:        id,
-		OK:        health.Status == "healthy",
-		LatencyMs: time.Since(start).Milliseconds(),
-		Message:   health.Detail,
-	}, nil
-}
-
 func (s *Service) getBindingLocked(ctx context.Context, botID, bindingID string) (Binding, error) {
-	row := s.db.Reader().QueryRowContext(ctx, `
-		SELECT id, bot_id, name, description, wake, credential_version, revoked_at, created_at, updated_at
-		FROM pa_connectors WHERE id = ? AND bot_id = ?
+	row := s.db.Reader().QueryRowContext(ctx, bindingSelect+`
+		WHERE id = ? AND bot_id = ?
 	`, bindingID, botID)
 	b, err := scanBinding(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1035,12 +1117,15 @@ func (s *Service) getBindingLocked(ctx context.Context, botID, bindingID string)
 	return b, err
 }
 
-func buildProvisionResult(b Binding, rawToken, sendPath string) ProvisionResult {
+func (s *Service) provisionResult(b Binding, rawToken, sendPath string) ProvisionResult {
 	quoted := ShellSingleQuote(sendPath)
+	_, curl := s.commands(b)
+	s.changed(b.BotID)
 	return ProvisionResult{
 		Binding:     b,
 		Token:       rawToken,
 		SendCommand: quoted, // Shell-quoted matching TS connector-files.ts:40 (P2-3)
+		CurlCommand: curl,
 		SendPath:    sendPath,
 		Example:     fmt.Sprintf(`printf '%%s\n' '{"id":"evt-1","kind":"event","data":{"summary":"ok"}}' | %s`, quoted),
 		IngressURL:  "http://localhost/integrations/pa/events",
@@ -1055,10 +1140,28 @@ func scanBinding(row rowScanner) (Binding, error) {
 	var b Binding
 	var wake int
 	var revoked sql.NullString
-	err := row.Scan(&b.ID, &b.BotID, &b.Name, &b.Description, &wake, &b.CredentialVersion, &revoked, &b.CreatedAt, &b.UpdatedAt)
+	var recent, refused string
+	err := row.Scan(&b.ID, &b.BotID, &b.Name, &b.Description, &b.Icon, &wake, &b.CredentialVersion, &revoked, &b.CreatedAt, &b.UpdatedAt,
+		&b.LastSeenAt, &b.LastHeartbeatAt, &recent, &refused)
 	if err != nil {
 		return Binding{}, err
 	}
+	b.LastEventAt = b.LastSeenAt
+	if err := json.Unmarshal([]byte(recent), &b.RecentEvents); err != nil {
+		return Binding{}, err
+	}
+	var refusals []EventSummary
+	if err := json.Unmarshal([]byte(refused), &refusals); err != nil {
+		return Binding{}, err
+	}
+	for _, ev := range refusals {
+		ev.Result = "refused"
+		if ev.Reason == repeated {
+			ev.Result, ev.Reason = repeated, ""
+		}
+		b.RecentEvents = append(b.RecentEvents, ev)
+	}
+	slices.SortStableFunc(b.RecentEvents, func(x, y EventSummary) int { return strings.Compare(y.Time, x.Time) })
 	b.Wake = wake != 0
 	if revoked.Valid {
 		b.RevokedAt = revoked.String
@@ -1070,7 +1173,7 @@ func scanExternalConnector(row rowScanner) (ExternalConnector, error) {
 	var c ExternalConnector
 	var argsJSON, envJSON string
 	var enabled int
-	err := row.Scan(&c.ID, &c.Name, &c.Transport, &c.Command, &argsJSON, &c.URL, &envJSON, &enabled, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Icon, &c.Transport, &c.Command, &argsJSON, &c.URL, &envJSON, &enabled, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return ExternalConnector{}, err
 	}
@@ -1138,27 +1241,6 @@ func writeJSONNoEscape(buf *bytes.Buffer, v any) error {
 	}
 	buf.Write(b)
 	return nil
-}
-
-func extractJSONRPCBody(raw []byte, contentType string) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil
-	}
-	if strings.Contains(strings.ToLower(contentType), "text/event-stream") || bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:")) {
-		var dataLines [][]byte
-		for _, line := range bytes.Split(trimmed, []byte("\n")) {
-			line = bytes.TrimRight(line, "\r")
-			if bytes.HasPrefix(line, []byte("data:")) {
-				dataLines = append(dataLines, bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:"))))
-			}
-		}
-		if len(dataLines) > 0 {
-			return bytes.Join(dataLines, []byte("\n"))
-		}
-		return nil
-	}
-	return trimmed
 }
 
 func compareUTF16(a, b string) bool {

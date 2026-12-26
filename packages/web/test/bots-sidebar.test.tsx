@@ -73,7 +73,7 @@ interface ListProps {
 }
 
 function actionsOf(): BotsSidebarActions {
-  return { openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn(), addBot: vi.fn(), pinSession: vi.fn(), archiveSession: vi.fn() };
+  return { openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn(), addBot: vi.fn(), newSession: vi.fn(), pinSession: vi.fn(), archiveSession: vi.fn() };
 }
 
 /** The sidebar as the Host feeds it, with its filter held like BotsSidebarHost does. */
@@ -656,5 +656,38 @@ describe('Reveal / locate (PRD §5.2)', () => {
     expect(peekSessionReveal()).not.toBeNull();
     view.update({ sessions: [session({ id: 'late' })] });
     await waitFor(() => expect(screen.getByTestId('session-row-late')).toBeInTheDocument());
+  });
+});
+
+describe('the "+" at Sessions', () => {
+  const plus = () => screen.getByTestId('bots8-add-session');
+
+  it('looks like the one at Bots, says New session and opens the page', () => {
+    const { actions } = renderList({ sessions: [session({ id: 'a' })] });
+    expect(plus()).toHaveAccessibleName('New session');
+    expect(plus()).toHaveAttribute('title', 'New session');
+    expect(plus().className).toBe(screen.getByTestId('bots8-add').className);
+    expect(plus().parentElement!.className).toBe(screen.getByTestId('bots8-add').parentElement!.className);
+    fireEvent.click(plus());
+    expect(actions.newSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('works while the section is closed, and leaves it closed', () => {
+    const { actions } = renderList({ sessions: [session({ id: 'a' })] });
+    const toggle = screen.getByTestId('bots8-sessions-toggle');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(plus());
+    expect(actions.newSession).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    fireEvent.click(plus());
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('is there with no session yet', () => {
+    const { actions } = renderList({ sessions: [] });
+    fireEvent.click(plus());
+    expect(actions.newSession).toHaveBeenCalledTimes(1);
   });
 });

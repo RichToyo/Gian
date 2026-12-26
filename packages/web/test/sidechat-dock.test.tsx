@@ -21,6 +21,7 @@
  * - no `resumeRef` ever reaches rendered output or an outgoing WS message.
  */
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { fakeResizeObserver, sized } from './scroller-layout.js';
 import type { ReactNode } from 'react';
 import type {
   ClientToServerMessage,
@@ -458,6 +459,23 @@ describe('SideChatTab', () => {
     expect(screen.getByText('Read')).toBeInTheDocument();
     expect(screen.getByText(/rm -rf \/tmp\/x/)).toBeInTheDocument();
     expect(screen.getByText('thinking it over')).toBeInTheDocument();
+  });
+
+  it('left at its end it stays there when its composer grows', () => {
+    const { paint } = fakeResizeObserver();
+    try {
+      renderDock(makeHarness(), { sideChats: [sideChat('sc-1')] });
+      const scroller = screen.getByTestId('sidechat-panel-sc-1').querySelector<HTMLElement>('.sidechat-scroll')!;
+      const box = sized(scroller, { view: 300, width: 400, all: 900 });
+      paint(scroller);
+      scroller.scrollTop = 600;
+      fireEvent.scroll(scroller);
+      box.view = 240;
+      paint(scroller);
+      expect(scroller.scrollTop).toBe(660);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('scroll-follow pins the .sidechat-scroll container (no .main-scroll ancestor exists)', () => {

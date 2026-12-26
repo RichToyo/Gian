@@ -16,13 +16,14 @@
  */
 import type { ApprovalItem, MsgItem } from '../types.js';
 import type { OnApprove } from '@gian/chat-ui';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   ApprovalCard as ChatApprovalCard,
   UserMessage as ChatUserMessage,
 } from '@gian/chat-ui';
 import { dispatchMessageSend } from '../operations/message.js';
 import { useOperationDispatchOptional, useOperationPending, useOperationRun } from '../operations/use-operations.js';
+import { HoldTab } from '../workbench/dirty-tabs.js';
 
 export {
   AgentSpawnRow,
@@ -103,5 +104,21 @@ export function ApprovalCard({
   lockedReason?: string;
 }) {
   const resolving = useOperationPending(`approval:${item.approvalId}`, 'approval.resolve');
-  return <ChatApprovalCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} />;
+  // An answer somebody has begun lives in the card alone.
+  const [begun, setBegun] = useState(false);
+  const pending = item.status === 'pending';
+  useEffect(() => {
+    if (!pending) return;
+    const onInput = ({ target }: Event) => {
+      if ((target as Element).closest<HTMLElement>('[data-transcript-interaction-id]')?.dataset.transcriptInteractionId === item.approvalId) setBegun(true);
+    };
+    window.addEventListener('input', onInput);
+    return () => window.removeEventListener('input', onInput);
+  }, [item.approvalId, pending]);
+  return (
+    <>
+      <ChatApprovalCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} />
+      {pending && begun && <HoldTab />}
+    </>
+  );
 }

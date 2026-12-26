@@ -56,6 +56,15 @@ jobs:
       - name: Promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          BUILD_SHA="$(node -p "require('./evidence/release-build-receipt.json').sha")"
+          DRAFT_TARGET="$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')"
+          if [[ ! "$BUILD_SHA" =~ ^[0-9a-f]{40}$ || "$DRAFT_TARGET" != "$BUILD_SHA" ]]; then
+            echo "Draft $TAG does not target the accepted build"
+            exit 1
+          fi
+          REFS="$(git ls-remote --tags origin "refs/tags/$TAG")"
+          if [[ -n "$REFS" ]]; then echo "Tag $TAG already exists; do not promote"; exit 1; fi
           gh release edit "$TAG" --draft=false --latest
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = "$TAG"

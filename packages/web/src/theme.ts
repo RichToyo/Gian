@@ -1,33 +1,38 @@
 /**
- * Appearance: mode, theme skins and the frame (0.8.2 WS-6a).
+ * Appearance: the mode, the theme and the frame.
  *
- * Settings (docs/releases/0.8.2/design/skins/implementation.md §3, final):
- * `appearance_mode` ('light' | 'dark' | 'system'), `skin_light`,
- * `skin_dark`, and the app-wide `sidebar_translucency` ('on' | 'off',
- * absent = each skin's default) and `frame_opacity` (percent, absent = the
- * skin's default opacity, clamped to the skin's range only when painting).
- * The skin catalog and the frame rule come from @gian/shared (skins.ts);
- * the colours are the generated token maps in styles/skins/skins.css.
+ * `appearance_mode` ('light' | 'dark' | 'system') and `app_theme`, one theme
+ * for both modes (theme-engine/app-theme.ts), are two choices that never
+ * change each other. `sidebar_translucency` ('on' | 'off', absent = the
+ * skin's default) and `frame_opacity` (percent, absent = the skin's default
+ * opacity, clamped to the skin's range only when painting) are app-wide.
  *
- * `applyAppearance()` mirrors the skin on screen onto `body`:
+ * `applyAppearance()` mirrors the theme on screen onto `body`:
  *   data-theme                  the resolved mode (`light` | `dark`), kept
  *                               for the readers of body[data-theme]
- *   data-skin                   the skin id (selects its token map)
- *   data-sidebar-kind           `solid` | `gradient`
+ *   data-skin                   the skin of a plain theme for that mode
+ *                               (selects its token map in skins.css), a Slack
+ *                               theme's id, or `custom`
  *   data-sidebar-translucency   `adjustable` | `locked`
- *   data-glass                  `on` only for a solid skin whose effective
+ *   data-glass                  `on` only for a plain theme whose effective
  *                               translucency is on, in the macOS desktop app,
  *                               without Reduce Transparency
  *   --frame-opacity             the effective (clamped) opacity in percent
- *   data-window-gradient        `on` | `off` (v0.8.4): the layered backdrop
- *                               behind the chrome, or the solid frame
+ *   data-window-gradient        `on` | `off`: the layered backdrop behind the
+ *                               chrome, or the solid frame. `window_gradient`
+ *                               is app-wide (absent: on for Slack themes, off
+ *                               for plain ones); four colours have their own
+ *   data-rail-scrim             `none` | `light` | `dark`: the scrim on the
+ *                               sidebar pane of a Slack theme or four
+ *                               colours; absent where no scrim is painted
+ *   data-sidebar-ink            where the sidebar's text and the content
+ *                               panes' colours do not go together
+ *                               (theme-engine/sidebar-ink.ts); absent where
+ *                               they do
  *
- * The theme engine (v0.8.4, src/theme-engine/) adds two settings the Host
- * stores next to the skins: `custom_theme` (four slot colours plus its own
- * window gradient and darker sidebar switches; `skin_light` / `skin_dark`
- * may then be `custom`) and `window_gradient` (true | false, absent = each
- * skin's default: on for gradient skins). The custom theme has no
- * stylesheet rule: its derived tokens are set on body inline.
+ * A Slack theme and four colours have no stylesheet rule: their tokens are
+ * set on body inline (theme-engine/window-theme.ts), and styles/skins/slack.css
+ * adds the layering that a plain theme does not have.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -37,8 +42,6 @@ import {
   DEFAULT_LIGHT_SKIN,
   getSkinEntry,
   isAppearanceMode,
-  isDarkSkinId,
-  isLightSkinId,
   isSidebarTranslucency,
   resolveSkinFrameState,
   type AppearanceMode,
@@ -47,12 +50,15 @@ import {
   type SidebarTranslucency,
   type SkinCatalogEntry,
   type SkinId,
-  type SkinKind,
   type SystemConfig,
 } from '@gian/shared';
 import { desktopBridge } from './desktop-bridge.js';
-import { customThemeVars } from './theme-engine/apply.js';
-import { CUSTOM_SKIN_ID, deriveCustomTheme, readCustomTheme, type CustomTheme, type CustomThemeSetting } from './theme-engine/custom.js';
+import { readTheme, windowSkinId, type AppTheme, type SavedTheme, type SavedThemesPatch, type ThemeConfig, type ThemeNote, type ThemePatch } from './theme-engine/app-theme.js';
+import { CUSTOM_SKIN_ID, type CustomTheme } from './theme-engine/custom.js';
+import type { ModeScrims, RailScrim } from './theme-engine/rail-scrim.js';
+import { SKIN_SIDEBAR_INK, type SidebarInk } from './theme-engine/sidebar-ink.js';
+import { isVisionAssistive, type SlackSkinId } from './theme-engine/slack-themes.js';
+import { isSlackTheme, paintVars, SOLID_WINDOW_QUERIES, wantsWindowGradient, windowThemePaint, type WindowTheme, type WindowThemePaint } from './theme-engine/window-theme.js';
 
 /** Concrete themes of 0.8.1 (`light` cool, `warm`, `dark`). The brand icon
  *  still takes one; the skin engine only ever resolves `light` or `dark`. */
@@ -85,41 +91,44 @@ export function useSystemDark(): boolean {
 
 export type SkinMode = 'light' | 'dark';
 
-/** The appearance keys of SystemConfig this module reads, including the
- *  deprecated 0.8.1 keys a Host without the 0.8.2 settings still sends.
- *  Optimistic overlays may carry `null` for a cleared key. */
+/** The appearance keys of a config, including the deprecated 0.8.1 keys a
+ *  Host without the 0.8.2 settings still sends. Optimistic overlays may
+ *  carry `null` for a cleared key. */
 export type AppearanceConfig = {
-  [K in 'appearance_mode' | 'skin_light' | 'skin_dark' | 'sidebar_translucency' | 'frame_opacity'
-    | 'theme' | 'accent' | 'system_light_theme']?: SystemConfig[K] | null;
-} & ThemeEngineConfig;
+  [K in 'appearance_mode' | 'sidebar_translucency' | 'frame_opacity' | 'theme' | 'accent' | 'system_light_theme']?: SystemConfig[K] | null;
+} & ThemeConfig & { window_gradient?: boolean | null; theme_rev?: number | null };
 
-/** The v0.8.4 theme engine settings. They are not part of the shared
- *  SystemConfig type (the web reads them off the config the Host sends);
- *  `skin_light` / `skin_dark` may also hold `custom`. */
-export interface ThemeEngineConfig {
-  custom_theme?: CustomThemeSetting | null;
-  window_gradient?: boolean | null;
-}
+/** Every key of the appearance (the Host's `settings:appearance` event). */
+const APPEARANCE_KEYS = [
+  'appearance_mode', 'app_theme', 'saved_themes', 'theme_note', 'theme_rev', 'skin_light', 'skin_dark', 'custom_theme', 'rail_scrims',
+  'window_gradient', 'sidebar_translucency', 'frame_opacity', 'theme', 'accent', 'system_light_theme',
+] as const satisfies readonly (keyof AppearanceConfig)[];
 
-/** The theme engine keys of a rendered config (SystemConfig does not
- *  type them). */
-export function themeEngineConfig(config: unknown): ThemeEngineConfig {
+/** The appearance keys of a rendered config. SystemConfig does not type the
+ *  theme's. */
+export function appearanceConfig(config: unknown): AppearanceConfig {
   const record = (config ?? {}) as Record<string, unknown>;
-  return {
-    custom_theme: record.custom_theme as CustomThemeSetting | null | undefined,
-    window_gradient: typeof record.window_gradient === 'boolean' ? record.window_gradient : null,
-  };
+  return Object.fromEntries(APPEARANCE_KEYS.map(key => [key, record[key]])) as AppearanceConfig;
 }
 
-/** A settings patch with theme engine keys (null clears a key on the
- *  Host), typed as the Partial<SystemConfig> `settings.save` takes. */
-export function themeEnginePatch(
-  patch: Omit<Partial<SystemConfig>, 'skin_light' | 'skin_dark'> & ThemeEngineConfig & { skin_light?: string; skin_dark?: string },
+/** What this window has after the Host answered `next`: all of it, except an
+ *  appearance that is older than what the window has already seen. */
+export function newerConfig(current: SystemConfig | null, next: SystemConfig): SystemConfig {
+  const [seen, sent] = [current, next].map(config => (config as AppearanceConfig | null)?.theme_rev ?? 0) as [number, number];
+  return sent < seen ? { ...next, ...appearanceConfig(current) } as SystemConfig : next;
+}
+
+/** A settings patch about the appearance (null clears a key on the Host),
+ *  typed as the Partial<SystemConfig> `settings.save` takes. */
+export function appearancePatch(
+  patch: Omit<Partial<SystemConfig>, 'skin_light' | 'skin_dark'> & ThemePatch
+    & { window_gradient?: boolean | null; theme_shown?: SkinMode; theme_note?: null },
 ): Partial<SystemConfig> {
   return patch as unknown as Partial<SystemConfig>;
 }
+export type { SavedThemesPatch };
 
-/** The canonical 0.8.2 appearance settings. */
+/** The 0.8.2 appearance settings, as migrated from 0.8.1. */
 export interface AppearanceSettings {
   appearance_mode: AppearanceMode;
   skin_light: LightSkinId;
@@ -128,68 +137,51 @@ export interface AppearanceSettings {
   frame_opacity?: number;
 }
 
-export interface ReadAppearance extends AppearanceSettings {
-  /** `stored`: the Host sent the 0.8.2 keys. `migrated`: it sent only the
-   *  0.8.1 keys, translated here (settings-ux.md §6) without writing. */
-  source: 'stored' | 'migrated';
-  /** The stored custom theme (absent when none is set or it is malformed). */
-  custom?: CustomTheme;
-  /** The custom theme is the light / dark skin (present only when true).
-   *  `skin_light` / `skin_dark` then hold the mode's default skin, the
-   *  fallback for catalog readers. */
-  custom_light?: true;
-  custom_dark?: true;
-  /** The app-wide window gradient switch; absent follows the skin. */
+export interface ReadAppearance extends Omit<AppearanceSettings, 'skin_light' | 'skin_dark'> {
+  /** The theme in use, for light and dark. */
+  theme: AppTheme;
+  /** The user's own, newest first. */
+  saved: SavedTheme[];
+  /** Only this window's mode decided between two themes (readTheme). */
+  undecided: boolean;
+  /** What to say about a theme that changed by itself. */
+  note?: ThemeNote;
+  /** The app-wide window gradient switch; absent follows the theme. */
   window_gradient?: boolean;
 }
 
 /**
- * The appearance settings in a config. A Host with the 0.8.2 settings
- * (BE-3) migrates 0.8.1 configs itself at load and always sends
- * `appearance_mode`, `skin_light` and `skin_dark`; unknown or wrong-mode
- * skin ids fall back to the defaults, so a skin removed later never breaks
- * loading. A Host without them sends only the 0.8.1 keys; those are
- * translated on read with the same table (`migrateLegacyAppearance`).
+ * The appearance settings in a config. Whatever is stored, there is a theme:
+ * an unknown one, a skin that is gone and a malformed custom theme are
+ * Default. A Host with the 0.8.2 settings migrates 0.8.1 configs itself; one
+ * without them sends only the 0.8.1 keys, translated here with the same table
+ * (`migrateLegacyAppearance`).
  */
-export function readAppearance(config: AppearanceConfig | null | undefined): ReadAppearance {
+export function readAppearance(config: AppearanceConfig | null | undefined, systemDark = false): ReadAppearance {
   const value = config ?? {};
-  const hasNewKeys = value.appearance_mode != null || value.skin_light != null || value.skin_dark != null;
-  const hasLegacyKeys = value.theme != null || value.accent != null || value.frame_opacity != null;
-  const custom = readCustomTheme(value.custom_theme);
-  // Present only when set, so configs without them read as before.
-  const engine: Pick<ReadAppearance, 'custom' | 'custom_light' | 'custom_dark' | 'window_gradient'> = {
-    ...(custom ? { custom } : {}),
-    ...(custom && (value.skin_light as string | null | undefined) === CUSTOM_SKIN_ID ? { custom_light: true as const } : {}),
-    ...(custom && (value.skin_dark as string | null | undefined) === CUSTOM_SKIN_ID ? { custom_dark: true as const } : {}),
+  const complete = value.appearance_mode != null && (value.app_theme != null || (value.skin_light != null && value.skin_dark != null));
+  // Only 0.8.1 keys, or some of the newer ones next to them: what is missing
+  // comes from the 0.8.1 keys, never from the new-install defaults.
+  const old = !complete && (value.theme != null || value.accent != null || (value.frame_opacity != null && value.appearance_mode == null))
+    ? migrateLegacyAppearance(value) : null;
+  const appearance_mode = isAppearanceMode(value.appearance_mode) ? value.appearance_mode : old?.appearance_mode ?? DEFAULT_APPEARANCE_MODE;
+  const { theme, saved, undecided } = readTheme({
+    ...value, skin_light: value.skin_light ?? old?.skin_light, skin_dark: value.skin_dark ?? old?.skin_dark,
+  }, resolveMode(appearance_mode, systemDark));
+  const settings: ReadAppearance = {
+    appearance_mode, theme, saved, undecided,
+    ...(value.theme_note ? { note: value.theme_note } : {}),
     ...(typeof value.window_gradient === 'boolean' ? { window_gradient: value.window_gradient } : {}),
   };
-  if (!hasNewKeys && hasLegacyKeys) return { ...migrateLegacyAppearance(value), source: 'migrated', ...engine };
-  // Partly migrated (only some 0.8.2 keys stored next to 0.8.1 ones, as the
-  // Host's migration also allows): the missing keys come from the 0.8.1
-  // keys, never from the new-install defaults, so storing one skin never
-  // changes the mode.
-  const partial = hasLegacyKeys && (value.appearance_mode == null || value.skin_light == null || value.skin_dark == null);
-  const base: AppearanceSettings = partial ? migrateLegacyAppearance(value)
-    : { appearance_mode: DEFAULT_APPEARANCE_MODE, skin_light: DEFAULT_LIGHT_SKIN, skin_dark: DEFAULT_DARK_SKIN };
-  const settings: ReadAppearance = {
-    appearance_mode: isAppearanceMode(value.appearance_mode) ? value.appearance_mode : base.appearance_mode,
-    skin_light: isLightSkinId(value.skin_light) ? value.skin_light : base.skin_light,
-    skin_dark: isDarkSkinId(value.skin_dark) ? value.skin_dark : base.skin_dark,
-    source: 'stored',
-    ...engine,
-  };
-  if (isSidebarTranslucency(value.sidebar_translucency)) {
-    settings.sidebar_translucency = value.sidebar_translucency;
-    const opacity = storedOpacity(value.frame_opacity);
-    if (opacity !== undefined) settings.frame_opacity = opacity;
-  } else if (partial) {
+  if (old && !isSidebarTranslucency(value.sidebar_translucency)) {
     // frame_opacity still has its 0.8.1 meaning (100 = glass off).
-    if (base.sidebar_translucency) settings.sidebar_translucency = base.sidebar_translucency;
-    if (base.frame_opacity !== undefined) settings.frame_opacity = base.frame_opacity;
-  } else {
-    const opacity = storedOpacity(value.frame_opacity);
-    if (opacity !== undefined) settings.frame_opacity = opacity;
+    if (old.sidebar_translucency) settings.sidebar_translucency = old.sidebar_translucency;
+    if (old.frame_opacity !== undefined) settings.frame_opacity = old.frame_opacity;
+    return settings;
   }
+  if (isSidebarTranslucency(value.sidebar_translucency)) settings.sidebar_translucency = value.sidebar_translucency;
+  const opacity = storedOpacity(value.frame_opacity);
+  if (opacity !== undefined) settings.frame_opacity = opacity;
   return settings;
 }
 
@@ -208,8 +200,7 @@ const ACCENT_SKINS: Record<string, [LightSkinId | 'base', DarkSkinId]> = {
 
 /**
  * Translates 0.8.1 appearance keys (settings-ux.md §6; the Host's
- * MigrateLegacyAppearance does the same at load). Never picks a gradient
- * skin. Plum, the old default, moves to Default Light (or Porcelain on the
+ * MigrateLegacyAppearance does the same at load). Plum, the old default, moves to Default Light (or Porcelain on the
  * cool light base) and Default Dark, so its accent becomes ember (Q19).
  * Frame: 100 (glass off) → translucency 'off' without an opacity, so
  * existing users keep their opaque frame (Q17); 20..99 → 'on' with the
@@ -254,9 +245,9 @@ export function resolveMode(mode: AppearanceMode, systemDark: boolean): SkinMode
   return mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 }
 
-/** The skin on screen for these settings. */
-export function resolveSkin(settings: AppearanceSettings, systemDark: boolean): SkinCatalogEntry {
-  return getSkinEntry(resolveMode(settings.appearance_mode, systemDark) === 'dark' ? settings.skin_dark : settings.skin_light);
+/** The skin a theme has in `mode`; Default's where the theme engine paints it. */
+export function skinOf(theme: AppTheme, mode: SkinMode): SkinCatalogEntry {
+  return getSkinEntry(theme.plain[mode]);
 }
 
 /** What the platform offers: vibrancy exists only in the macOS desktop app. */
@@ -268,7 +259,7 @@ export interface FrameEnvironment {
 }
 
 export interface FrameState {
-  /** Gradient skins: translucency locked off. */
+  /** A Slack theme or four colours: translucency locked off. */
   locked: boolean;
   /** Effective translucency for this skin and these settings. */
   on: boolean;
@@ -293,8 +284,8 @@ export interface FrameState {
 /**
  * The frame for the skin on screen (implementation.md §4 step 4,
  * settings-ux.md §4.2), from the shared `resolveSkinFrameState`. Stored
- * values are never rewritten: switching from a gradient or a narrow-range
- * skin back to another solid skin paints the user's own opacity again.
+ * values are never rewritten: switching from a skin with a narrow range back to
+ * another one paints the user's own opacity again.
  */
 export function frameState(
   skin: SkinCatalogEntry,
@@ -303,9 +294,6 @@ export function frameState(
 ): FrameState {
   const overridden = settings.sidebar_translucency !== undefined || settings.frame_opacity !== undefined;
   const translucency = skin.translucency;
-  if (translucency.locked) {
-    return { locked: true, on: false, opacity: 100, glass: false, min: 100, max: 100, step: 5, defaultOn: false, defaultOpacity: 100, clamped: false, overridden };
-  }
   const shown = resolveSkinFrameState(skin.id, settings.sidebar_translucency, settings.frame_opacity);
   // The opacity the frame would have if on: what the slider shows while off.
   const ifOn = resolveSkinFrameState(skin.id, 'on', settings.frame_opacity).opacity;
@@ -337,93 +325,80 @@ export interface WindowGradientState {
   /** The platform forces the solid frame (Reduce Transparency, Increase
    *  Contrast). */
   forced: boolean;
-  /** The skin's default: on for gradient skins and the custom theme's own
-   *  switch decides for it. */
+  /** The theme's default: on for Slack themes (off for the vision-assistive
+   *  ones, as in Slack), off for plain ones; four colours have their own. */
   defaultOn: boolean;
   /** The user's app-wide setting is stored. */
   overridden: boolean;
 }
 
-/**
- * The window gradient for the skin on screen. A built-in skin follows the
- * app-wide `window_gradient` (absent: on for gradient skins, off for solid
- * ones); the custom theme follows its own switch.
- */
+/** The window gradient for the theme on screen: the app-wide
+ *  `window_gradient`, or the own switch of four colours. */
 export function windowGradientState(
-  skin: SkinCatalogEntry,
+  theme: WindowTheme | null,
   settings: Pick<ReadAppearance, 'window_gradient'>,
   environment: FrameEnvironment,
-  custom: CustomTheme | null = null,
 ): WindowGradientState {
-  const defaultOn = custom ? true : skin.kind === 'gradient';
-  const wanted = custom ? custom.windowGradient : settings.window_gradient ?? defaultOn;
+  const own = !!theme && !isSlackTheme(theme);
+  const defaultOn = own || (!!theme && !isVisionAssistive(theme));
+  const wanted = theme ? wantsWindowGradient(theme, settings.window_gradient) : settings.window_gradient ?? false;
   const forced = environment.reducedTransparency || !!environment.increasedContrast;
-  return { on: wanted && !forced, wanted, forced, defaultOn, overridden: custom ? false : settings.window_gradient !== undefined };
-}
-
-/** The custom theme shown in `mode` for these settings, if any. */
-export function shownCustomTheme(settings: ReadAppearance, mode: SkinMode): CustomTheme | null {
-  if (customDraft) return customDraft;
-  if (!settings.custom) return null;
-  return (mode === 'dark' ? settings.custom_dark : settings.custom_light) ? settings.custom : null;
+  return { on: wanted && !forced, wanted, forced, defaultOn, overridden: !own && settings.window_gradient !== undefined };
 }
 
 export interface SkinAttributes {
   'data-theme': SkinMode;
-  'data-skin': SkinId | typeof CUSTOM_SKIN_ID;
-  'data-sidebar-kind': SkinKind;
+  'data-skin': SkinId | typeof CUSTOM_SKIN_ID | SlackSkinId;
   'data-sidebar-translucency': 'adjustable' | 'locked';
   'data-glass': 'on' | 'off';
   'data-window-gradient': 'on' | 'off';
+  'data-rail-scrim'?: RailScrim;
+  'data-sidebar-ink'?: string;
 }
 
 export const SKIN_ATTRIBUTE_NAMES = [
   'data-theme',
   'data-skin',
-  'data-sidebar-kind',
   'data-sidebar-translucency',
   'data-glass',
   'data-window-gradient',
+  'data-rail-scrim',
+  'data-sidebar-ink',
 ] as const satisfies readonly (keyof SkinAttributes)[];
 
-export function skinAttributes(skin: SkinCatalogEntry, frame: FrameState, gradient?: WindowGradientState, custom = false): SkinAttributes {
-  const gradientOn = gradient?.on ?? false;
+export function skinAttributes(
+  skin: SkinCatalogEntry,
+  frame: FrameState,
+  gradientOn: boolean,
+  theme: WindowTheme | null = null,
+  scrim: RailScrim | null = null,
+  ink: readonly SidebarInk[] = theme ? [] : SKIN_SIDEBAR_INK[skin.id]?.[gradientOn ? 'gradient' : 'solid'] ?? [],
+): SkinAttributes {
   return {
     'data-theme': skin.mode,
-    'data-skin': custom ? CUSTOM_SKIN_ID : skin.id,
-    'data-sidebar-kind': custom ? 'solid' : skin.kind,
+    'data-skin': theme ? windowSkinId(theme) : skin.id,
     'data-sidebar-translucency': frame.locked ? 'locked' : 'adjustable',
     // The backdrop is opaque: no vibrancy under it.
     'data-glass': frame.glass && !gradientOn ? 'on' : 'off',
     'data-window-gradient': gradientOn ? 'on' : 'off',
+    ...(scrim ? { 'data-rail-scrim': scrim } : {}),
+    ...(ink.length > 0 ? { 'data-sidebar-ink': ink.join(' ') } : {}),
   };
 }
 
-/** The frame of the custom theme: opaque, translucency locked. */
-const CUSTOM_FRAME: FrameState = {
+/** The frame of the Slack themes and of four colours: opaque, with
+ *  translucency locked. */
+const WINDOW_FRAME: FrameState = {
   locked: true, on: false, opacity: 100, glass: false, min: 100, max: 100, step: 5,
   defaultOn: false, defaultOpacity: 100, clamped: false, overridden: false,
 };
 
-/** Inline custom properties theme.ts set on each element (the custom
- *  theme's tokens), so switching away removes exactly those. */
-const inlineVars = new WeakMap<HTMLElement, Set<string>>();
-
-function paintVars(element: HTMLElement, vars: readonly [string, string][]): void {
-  const previous = inlineVars.get(element) ?? new Set<string>();
-  const next = new Set<string>();
-  for (const [name, value] of vars) {
-    next.add(name);
-    if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
-  }
-  for (const name of previous) if (!next.has(name)) element.style.removeProperty(name);
-  inlineVars.set(element, next);
-}
-
 /** Writes only what changed (observers of body never loop). */
 function paint(element: HTMLElement, attributes: SkinAttributes, frame: FrameState, vars: readonly [string, string][] = []): void {
   for (const name of SKIN_ATTRIBUTE_NAMES) {
-    if (element.getAttribute(name) !== attributes[name]) element.setAttribute(name, attributes[name]);
+    const value = attributes[name];
+    if (value === undefined) element.removeAttribute(name);
+    else if (element.getAttribute(name) !== value) element.setAttribute(name, value);
   }
   const opacity = String(frame.opacity);
   if (element.style.getPropertyValue('--frame-opacity') !== opacity) element.style.setProperty('--frame-opacity', opacity);
@@ -438,14 +413,10 @@ let environmentOverride: FrameEnvironment | null = null;
 export function currentFrameEnvironment(): FrameEnvironment {
   if (environmentOverride) return environmentOverride;
   const vibrancy = typeof window !== 'undefined' && desktopBridge()?.platform === 'darwin';
-  const media = (query: string) => typeof window !== 'undefined'
+  const [reducedTransparency, increasedContrast] = SOLID_WINDOW_QUERIES.map(query => typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
-    && window.matchMedia(query).matches;
-  return {
-    vibrancy,
-    reducedTransparency: media('(prefers-reduced-transparency: reduce)'),
-    increasedContrast: media('(prefers-contrast: more)'),
-  };
+    && window.matchMedia(query).matches) as [boolean, boolean];
+  return { vibrancy, reducedTransparency, increasedContrast };
 }
 
 /** Plays a platform (the acceptance harness shows the macOS controls in a
@@ -457,34 +428,20 @@ export function configureFrameEnvironment(environment: FrameEnvironment | null):
 export interface AppliedAppearance {
   settings: ReadAppearance;
   mode: SkinMode;
-  /** The catalog skin on screen; for the custom theme, the mode's default
+  /** The skin on screen; for a Slack theme or four colours the mode's default
    *  skin (what catalog readers fall back to). */
   skin: SkinCatalogEntry;
   frame: FrameState;
-  /** The custom theme on screen, if it is. */
-  custom: CustomTheme | null;
+  /** The Slack theme or the four colours on screen, if one is. */
+  window: WindowTheme | null;
   windowGradient: WindowGradientState;
 }
 
-let lastApplied: { element: HTMLElement; config: AppearanceConfig | null | undefined; systemDark: boolean } | null = null;
-let endPreview: (() => void) | null = null;
-/** An unsaved custom theme the editor shows live (setCustomThemeDraft). */
-let customDraft: CustomTheme | null = null;
+/** Four colours the editor shows live before they are saved. */
+export interface ThemeDraft { theme: CustomTheme; scrims: ModeScrims }
 
-/** Paints a skin (or the custom theme) with its frame and window gradient. */
-function render(
-  element: HTMLElement,
-  settings: ReadAppearance,
-  skin: SkinCatalogEntry,
-  custom: CustomTheme | null,
-  environment: FrameEnvironment,
-): { frame: FrameState; gradient: WindowGradientState } {
-  const frame = custom ? CUSTOM_FRAME : frameState(skin, settings, environment);
-  const gradient = windowGradientState(skin, settings, environment, custom);
-  const vars = custom ? customThemeVars(deriveCustomTheme(custom, skin.mode, gradient.on)) : [];
-  paint(element, skinAttributes(skin, frame, gradient, !!custom), frame, vars);
-  return { frame, gradient };
-}
+let lastApplied: { element: HTMLElement; config: AppearanceConfig | null | undefined; systemDark: boolean } | null = null;
+let themeDraft: ThemeDraft | null = null;
 
 /**
  * Applies the appearance in `config` to `element` (body): the App's
@@ -497,56 +454,25 @@ export function applyAppearance(
   systemDark: boolean,
   environment: FrameEnvironment = currentFrameEnvironment(),
 ): AppliedAppearance {
-  endPreview?.();
   lastApplied = { element, config, systemDark };
-  const settings = readAppearance(config);
-  const skin = resolveSkin(settings, systemDark);
-  const custom = shownCustomTheme(settings, skin.mode);
-  const { frame, gradient } = render(element, settings, skin, custom, environment);
-  return { settings, mode: skin.mode, skin, frame, custom, windowGradient: gradient };
+  const settings = readAppearance(config, systemDark);
+  const mode = resolveMode(settings.appearance_mode, systemDark);
+  const window = themeDraft?.theme ?? settings.theme.window;
+  const skin = window ? getSkinEntry(mode === 'dark' ? DEFAULT_DARK_SKIN : DEFAULT_LIGHT_SKIN) : skinOf(settings.theme, mode);
+  const frame = window ? WINDOW_FRAME : frameState(skin, settings, environment);
+  const windowGradient = windowGradientState(window, settings, environment);
+  const { vars, scrim, ink }: Omit<WindowThemePaint, 'ink'> & { ink?: SidebarInk[] } = window
+    ? windowThemePaint(window, mode, { gradientOn: windowGradient.on, forcedSolid: windowGradient.forced, pick: (themeDraft ?? settings.theme).scrims[mode] ?? null })
+    : { vars: [], scrim: null };
+  paint(element, skinAttributes(skin, frame, windowGradient.on, window, scrim, ink), frame, vars);
+  return { settings, mode, skin, frame, window, windowGradient };
 }
 
-/**
- * Shows an unsaved custom theme live (the Appearance editor while a colour
- * is being picked), whatever is stored; `null` ends it and paints the
- * stored appearance again.
- */
-export function setCustomThemeDraft(theme: CustomTheme | null): void {
-  customDraft = theme;
+/** Shows the editor's colours live, whatever is stored; `null` ends it and
+ *  paints the stored appearance again. */
+export function setThemeDraft(draft: ThemeDraft | null): void {
+  themeDraft = draft;
   if (lastApplied) applyAppearance(lastApplied.element, lastApplied.config, lastApplied.systemDark);
-}
-
-/**
- * Shows `skinId` on `element` for `ms` (or until any key or click), then
- * returns to the applied appearance; nothing is stored (settings-ux.md §2,
- * the stored-for-later note's Preview). Returns a function that ends it.
- */
-export function previewSkin(element: HTMLElement, skinId: SkinId | typeof CUSTOM_SKIN_ID, ms = 5000, mode: SkinMode = 'light'): () => void {
-  endPreview?.();
-  const settings = readAppearance(lastApplied?.config);
-  const custom = skinId === CUSTOM_SKIN_ID ? settings.custom ?? null : null;
-  if (skinId === CUSTOM_SKIN_ID && !custom) return () => {};
-  const skin = getSkinEntry(skinId === CUSTOM_SKIN_ID ? (mode === 'dark' ? DEFAULT_DARK_SKIN : DEFAULT_LIGHT_SKIN) : skinId);
-  render(element, settings, skin, custom, currentFrameEnvironment());
-  let ended = false;
-  const stop = () => {
-    if (ended) return;
-    ended = true;
-    window.clearTimeout(timer);
-    window.removeEventListener('keydown', stop, true);
-    window.removeEventListener('pointerdown', stop, true);
-    if (endPreview === stop) endPreview = null;
-    if (lastApplied) applyAppearance(lastApplied.element, lastApplied.config, lastApplied.systemDark);
-  };
-  const timer = window.setTimeout(stop, ms);
-  // Registered after the click that started the preview has finished.
-  window.setTimeout(() => {
-    if (ended) return;
-    window.addEventListener('keydown', stop, true);
-    window.addEventListener('pointerdown', stop, true);
-  }, 0);
-  endPreview = stop;
-  return stop;
 }
 
 // First paint, before the App has loaded settings: the new-install default
@@ -561,7 +487,7 @@ if (typeof document !== 'undefined' && document.body && !document.body.hasAttrib
 // Reduce Transparency and Increase Contrast can change while the app runs:
 // repaint, so the window gradient falls back to (or returns from) solid.
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-  for (const query of ['(prefers-reduced-transparency: reduce)', '(prefers-contrast: more)']) {
+  for (const query of SOLID_WINDOW_QUERIES) {
     window.matchMedia(query).addEventListener?.('change', () => {
       if (lastApplied) applyAppearance(lastApplied.element, lastApplied.config, lastApplied.systemDark);
     });

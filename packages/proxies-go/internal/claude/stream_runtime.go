@@ -259,6 +259,7 @@ type StreamProcess struct {
 	idleTimeout     time.Duration
 	idleTimer       *time.Timer
 	idleGen         uint64
+	stopEpoch       uint64
 	nextControlID   atomic.Int64
 }
 
@@ -416,6 +417,7 @@ func (sp *StreamProcess) EnsureRunning(
 	sp.mu.Lock()
 	sp.clearIdleTimerLocked()
 	pipe := sp.pipe
+	stopEpoch := sp.stopEpoch
 	canReuse := pipe != nil &&
 		sp.bypass == wantBypass &&
 		!(effort == "" && sp.effort != "") &&
@@ -529,6 +531,13 @@ func (sp *StreamProcess) EnsureRunning(
 	}
 
 	sp.mu.Lock()
+	if sp.stopEpoch != stopEpoch {
+		sp.mu.Unlock()
+		_ = child.Stop(time.Second)
+		child.CloseOutput()
+		cp.removeMCPConfig()
+		return proxysdk.ErrCancelled("Claude Code stopped during startup.")
+	}
 	sp.clearIdleTimerLocked()
 	sp.pipe = cp
 	sp.bypass = wantBypass
@@ -549,7 +558,7 @@ func (sp *StreamProcess) EnsureRunning(
 	go sp.readLoop(cp)
 
 	if _, err := sp.Control(ctx, map[string]any{"subtype": "initialize", "hooks": map[string]any{}}, 30*time.Second); err != nil {
-		_ = sp.Stop()
+		_ = sp.stopPipe(cp)
 		return err
 	}
 	return nil
@@ -767,20 +776,20 @@ func (sp *StreamProcess) Control(ctx context.Context, req map[string]any, timeou
 
 // Stop terminates the supervised Claude process group and cleans up temp MCP files.
 func (sp *StreamProcess) Stop() error {
-	sp.mu.Lock()
-	cp := sp.pipe
-	sp.mu.Unlock()
-	return sp.stopPipe(cp)
+	return sp.stopPipe(nil)
 }
 
 func (sp *StreamProcess) stopPipe(target *claudePipe) error {
 	sp.mu.Lock()
-	sp.clearIdleTimerLocked()
+	if target == nil {
+		sp.stopEpoch++
+	}
 	cp := sp.pipe
 	if target != nil && cp != target {
 		sp.mu.Unlock()
 		return nil
 	}
+	sp.clearIdleTimerLocked()
 	sp.pipe = nil
 	if cp != nil {
 		cp.expectedStop.Store(true)
@@ -800,6 +809,7 @@ func (sp *StreamProcess) stopPipe(target *claudePipe) error {
 	if cp != nil {
 		cp.closeWriter()
 		err := cp.sp.Stop(3 * time.Second)
+		cp.sp.CloseOutput()
 		cp.removeMCPConfig()
 		return err
 	}
@@ -828,24 +838,28 @@ func (sp *StreamProcess) writeJSON(ctx context.Context, cp *claudePipe, v any) e
 }
 
 func (sp *StreamProcess) readLoop(cp *claudePipe) {
+	go cp.sp.ReapOnExit(time.Second)
 	fr := proxysdk.NewFrameReader(cp.sp.Stdout, proxysdk.MaxNDJSONLineBytes)
 	for {
 		line, err := fr.ReadLine()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				_ = cp.sp.Stop(1 * time.Second)
+				cp.sp.CloseOutput()
 				cp.stderrWg.Wait()
 				sp.handleExit(cp, err)
 				return
 			}
 			select {
 			case <-cp.sp.Done():
+				cp.sp.CloseOutput()
 				cp.stderrWg.Wait()
 				waitErr := cp.sp.Wait()
 				sp.handleExit(cp, waitErr)
 				return
 			case <-time.After(3 * time.Second):
 				_ = cp.sp.Stop(1 * time.Second)
+				cp.sp.CloseOutput()
 				cp.stderrWg.Wait()
 				sp.handleExit(cp, errors.New("Claude Code closed stdout without exiting"))
 				return

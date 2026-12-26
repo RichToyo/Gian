@@ -93,6 +93,8 @@ function normalizedEventKey(event: KeyboardEvent): string | null {
     Semicolon: ';', Equal: '=', Slash: '/', Minus: '-',
   };
   if (physical[event.code]) return physical[event.code]!;
+  // With Option held macOS types a symbol for a digit: read the key itself.
+  if (event.altKey && /^Digit\d$/.test(event.code ?? '')) return event.code.slice(5);
   const key = event.key.toLowerCase();
   if (key === ' ') return 'space';
   if (key === 'arrowleft') return 'left';

@@ -79,6 +79,7 @@ export type OperationName =
   | 'bot.delete'
   | 'bot.openWork'
   | 'bot.createConnector'
+  | 'bot.updateConnector'
   | 'bot.rotateConnector'
   | 'bot.revokeConnector'
   | 'bot.saveMemoryFile'
@@ -97,6 +98,8 @@ export type OperationName =
   | 'conversation.upload'
   | 'group.create'
   | 'group.membership'
+  | 'group.addPerson'
+  | 'group.removePerson'
   | 'group.visibility'
   | 'group.selectHint'
   | 'group.dismissHint'
@@ -278,6 +281,8 @@ export const OPERATION_POLICIES = {
   'conversation.upload': 'pending',
   'group.create': 'pending',
   'group.membership': 'pending',
+  'group.addPerson': 'pending',
+  'group.removePerson': 'pending',
   'group.visibility': 'pending',
   'group.selectHint': 'pending',
   'group.dismissHint': 'pending',
@@ -289,6 +294,7 @@ export const OPERATION_POLICIES = {
   'group.botDmPolicy': 'pending',
   'group.react': 'pending',
   'bot.createConnector': 'pending',
+  'bot.updateConnector': 'pending',
   'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',
   'bot.saveMemoryFile': 'pending',

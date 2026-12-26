@@ -8,6 +8,9 @@ export interface SettingsAppData {
   apps: string[];
   terminalOptions: TerminalOptions | null;
   workspaces: Workspace[];
+  /** The App's New Repo and Edit dialogs, for Files & Git. */
+  onNewWorkspace?: () => void;
+  onEditWorkspace?: (workspace: Workspace) => void;
 }
 
 /**

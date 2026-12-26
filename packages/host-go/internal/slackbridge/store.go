@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
-`
+` + outboundSchema + inboundSchema
 
 const (
 	OriginGian  = "gian"
@@ -517,6 +517,9 @@ func (s *Store) PutMessageMap(m MessageMapping) error {
 		m.SlackChannelID, m.SlackTS, m.SlackThreadTS,
 		m.Origin, m.SlackTokenKind, m.LastBody, deletedInt, m.CreatedAt,
 	)
+	if err == nil && m.Origin == OriginSlack {
+		_, err = s.db.Exec("DELETE FROM sync_state WHERE key=?", "inbound-id:"+m.SlackChannelID+":"+m.SlackTS)
+	}
 	return err
 }
 

@@ -9,9 +9,14 @@ import { cleanup } from '@testing-library/react';
 import { __resetBotsStoreForTests } from '../src/bots/bots-store.js';
 import { __resetDirtyTabsForTests } from '../src/workbench/dirty-tabs.js';
 import { __resetEventSubscriptionsForTests } from '../src/controllers/event-subscriptions.js';
-import { __resetConnectorTokensForTests } from '../src/bots/connector-tokens.js';
+import { __resetConnectorsAdapterForTests } from '../src/connectors8/connectors-adapter.js';
+import { __resetInboundForTests } from '../src/connectors8/inbound.js';
 import { __resetStatusPanelForTests } from '../src/presentation/status-panel.js';
 import { __resetBotSidesForTests } from '../src/botsv8/bot-side.js';
+import { __resetRecentForTests } from '../src/nav/recent-places.js';
+import { filesTree } from '../src/files/files-tree.js';
+import { __resetKeptStateForTests } from '../src/workbench/kept-state.js';
+import { __resetScrollMemoryForTests } from '../src/workbench/scroll-memory.js';
 
 // React Testing Library — tear down any rendered tree after each test
 // so the next test sees a clean document. Module stores (the bots list,
@@ -21,9 +26,14 @@ afterEach(() => {
   __resetBotsStoreForTests();
   __resetDirtyTabsForTests();
   __resetEventSubscriptionsForTests();
-  __resetConnectorTokensForTests();
+  __resetConnectorsAdapterForTests();
+  __resetInboundForTests();
   __resetStatusPanelForTests();
   __resetBotSidesForTests();
+  __resetRecentForTests({ keepStorage: true });
+  __resetScrollMemoryForTests();
+  __resetKeptStateForTests();
+  filesTree.resetForTests();
 });
 
 // ---------------------------------------------------------------------------

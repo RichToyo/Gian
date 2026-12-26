@@ -17,6 +17,7 @@ import { getSnapshot as feedbackSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SlackBridgePage } from '../src/settings/pages/SlackBridgePage.js';
 import { connectSlackBridgeApp } from '../src/settings/slack-bridge/app-bridge.js';
+import { TabIdContext, tabStays } from '../src/workbench/dirty-tabs.js';
 import { createOperationHarness } from './operation-test-utils.js';
 import { mockFetch } from './setup.js';
 
@@ -66,20 +67,20 @@ function setup(options: SlackFakeHostOptions & { override?: Override } = {}) {
   const harness = createOperationHarness();
   const storeSpies = (['startRun', 'writeOverlays', 'applyResult', 'markTimedOut'] as const).map(name => vi.spyOn(harness.store, name));
   const navigate = vi.fn();
-  const leave = vi.fn();
   const Wrapper = harness.wrapper;
   render(
     <Wrapper>
       <LocaleProvider locale="en">
         <ContextMenuProvider>
-          <button type="button" data-testid="settings8-nav-general" onClick={leave}>General</button>
-          <SlackBridgePage item="slack-bridge" config={null} patch={vi.fn()} navigate={navigate} />
+          <TabIdContext.Provider value="settings">
+            <SlackBridgePage item="slack-bridge" config={null} patch={vi.fn()} navigate={navigate} />
+          </TabIdContext.Provider>
         </ContextMenuProvider>
       </LocaleProvider>
     </Wrapper>,
   );
   const sent = (method: string, path: string) => host.requests.filter(request => request.method === method && request.path === path);
-  return { host, urls, navigate, leave, storeSpies, sent, user: userEvent.setup() };
+  return { host, urls, navigate, storeSpies, sent, user: userEvent.setup() };
 }
 
 /** No trace of a secret anywhere the page or the app could keep it. */
@@ -369,18 +370,15 @@ describe('the save bar', () => {
     expect(owner).toHaveValue('U0EXAMPLE02');
   });
 
-  it('asks before leaving with unsaved edits; Discard restores the last read and leaves', async () => {
-    const { user, leave } = setup({ scenario: 'connected' });
+  it('holds Settings while edits are unsaved, so leaving asks first (session-navigation-entry.test.tsx)', async () => {
+    const { user } = setup({ scenario: 'connected' });
     await page();
+    expect(tabStays('settings')).toBe(false);
     await user.type(screen.getByTestId('sb-owner-input'), '9');
-    await user.click(screen.getByTestId('settings8-nav-general'));
-    expect(leave).not.toHaveBeenCalled();
-    const dialog = await screen.findByTestId('sb-leave-dialog');
-    expect(dialog).toHaveTextContent('Discard unsaved changes?');
-    expect(screen.getByTestId('sb-leave-keep')).toHaveFocus();
-    await user.click(screen.getByTestId('sb-leave-discard'));
-    expect(leave).toHaveBeenCalledOnce();
+    expect(tabStays('settings')).toBe(true);
+    await user.click(screen.getByTestId('sb-save-discard'));
     expect(screen.getByTestId('sb-owner-input')).toHaveValue('U0EXAMPLE01');
+    expect(tabStays('settings')).toBe(false);
   });
 });
 

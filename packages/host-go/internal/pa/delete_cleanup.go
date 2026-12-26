@@ -3,6 +3,7 @@ package pa
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"log/slog"
 	"strings"
 
@@ -88,20 +89,14 @@ func expandTransitiveOwnedSessionsTx(ctx context.Context, tx *sql.Tx, owned map[
 		frontier = append(frontier, sid)
 	}
 	for iter := 0; iter < maxOrphanSubtaskExpandDepth && len(frontier) > 0; iter++ {
-		ph := sqlPlaceholders(len(frontier))
-		remoteChecks := make([]string, 0, len(frontier))
-		args := make([]any, 0, len(frontier)*3)
-		for _, sid := range frontier {
-			args = append(args, sid)
-		}
-		for _, sid := range frontier {
-			args = append(args, sid)
-		}
-		for _, sid := range frontier {
-			remoteChecks = append(remoteChecks, `instr(':' || substr(s.created_by_actor_id, 8) || ':', ':' || ? || ':') > 0`)
-			args = append(args, sid)
+		// A separate OR per remote actor exceeds SQLite's expression depth
+		// for long-lived bots. Bind the frontier as rows instead.
+		ids, err := json.Marshal(frontier)
+		if err != nil {
+			return err
 		}
 		q := `
+			WITH frontier(id) AS (SELECT value FROM json_each(?))
 			SELECT s.id,
 			       s.status,
 			       s.archived,
@@ -112,24 +107,27 @@ func expandTransitiveOwnedSessionsTx(ctx context.Context, tx *sql.Tx, owned map[
 				(
 					s.session_type = 'subtask'
 					AND (
-						COALESCE(s.created_by_actor_id, '') IN (` + ph + `)
+						COALESCE(s.created_by_actor_id, '') IN (SELECT id FROM frontier)
 						OR (
 							COALESCE(s.created_by_actor_kind, '') = 'internal_session'
 							AND s.task_id IS NOT NULL AND s.task_id != ''
 							AND s.task_id IN (
 								SELECT s2.task_id FROM sessions s2
-								WHERE s2.id IN (` + ph + `) AND s2.task_id IS NOT NULL AND s2.task_id != ''
+								WHERE s2.id IN (SELECT id FROM frontier) AND s2.task_id IS NOT NULL AND s2.task_id != ''
 							)
 						)
 					)
 				)
 				OR (
 					substr(COALESCE(s.created_by_actor_id, ''), 1, 7) = 'remote:'
-					AND (` + strings.Join(remoteChecks, " OR ") + `)
+					AND EXISTS (
+						SELECT 1 FROM frontier f
+						WHERE instr(':' || substr(s.created_by_actor_id, 8) || ':', ':' || f.id || ':') > 0
+					)
 				)
 			)
 			AND NOT ` + activeBotProtectedSessionExpr
-		rows, err := tx.QueryContext(ctx, q, args...)
+		rows, err := tx.QueryContext(ctx, q, string(ids))
 		if err != nil {
 			return err
 		}

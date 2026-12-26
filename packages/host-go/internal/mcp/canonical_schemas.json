@@ -2612,7 +2612,7 @@
     "name": "pa.channel.read",
     "kind": "read",
     "signature": "pa.channel.read {channel_id, epoch, root_id, cursor, around, limit:integer}",
-    "description": "Read your bot channel or a thread rooted at a channel entry. Browsing does not acknowledge owner reads.",
+    "description": "Read your bot channel or a thread rooted at a channel entry: the latest messages, in time order. has_more means that older ones exist; pass next_cursor as cursor to read the page before. With root_id, root is the message that started the thread when it is not on the page. Browsing does not acknowledge owner reads.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2634,7 +2634,7 @@
         "cursor": {
           "type": "string",
           "minLength": 1,
-          "description": "Continuation cursor"
+          "description": "next_cursor of the previous page. A message ID also works: the answer is the messages before it."
         },
         "around": {
           "type": "string",
@@ -3646,7 +3646,7 @@
     "name": "im.messages.read",
     "kind": "read",
     "signature": "im.messages.read {conversation_id, root_id, cursor, limit:integer}",
-    "description": "Read messages from a conversation or thread available to this PA bot.",
+    "description": "Read a conversation or thread available to this PA bot: the latest messages, in time order. has_more means that older ones exist; pass next_cursor as cursor to read the page before. With root_id, root is the message that started the thread when it is not on the page.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3660,7 +3660,8 @@
         },
         "cursor": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "next_cursor of the previous page. A message ID also works: the answer is the messages before it."
         },
         "limit": {
           "type": "integer",

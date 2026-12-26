@@ -1,0 +1,273 @@
+{
+  "created": {
+    "binding": {
+      "id": "id",
+      "bot_id": "bot-1",
+      "name": "Build monitor",
+      "description": "Build status",
+      "icon": "bell",
+      "lastHeartbeatAt": null,
+      "lastSeenAt": null,
+      "lastEventAt": null,
+      "recentEvents": [],
+      "wake": true,
+      "credential_version": "id",
+      "created_at": "2026-12-25T12:00:00Z",
+      "updated_at": "2026-12-25T12:00:00Z"
+    },
+    "token": "pa1_made-up",
+    "send_command": "'/data/gian test/bots/bot-1/connectors/id/send'",
+    "curl_command": "curl -sS --fail --noproxy '*' --unix-socket '/data/gian test/run/gian-tool-v1.sock' -H @'/data/gian test/bots/bot-1/connectors/id/id' -H 'Content-Type: application/json' --data-binary @- http://localhost/integrations/pa/events",
+    "example": "printf '%s\\n' '{\"id\":\"evt-1\",\"kind\":\"event\",\"data\":{\"summary\":\"ok\"}}' | '/data/gian test/bots/bot-1/connectors/id/send'",
+    "ingress_url": "http://localhost/integrations/pa/events"
+  },
+  "health_command": {
+    "id": "id",
+    "status": "healthy",
+    "detail": "Executable found; MCP not tested",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "scope": "command",
+    "command": "/opt/tools/search-mcp",
+    "env": [
+      "PROBE_ALLOWED"
+    ],
+    "env_missing": [
+      "PROBE_NOT_SET"
+    ]
+  },
+  "health_command_missing": {
+    "id": "id",
+    "status": "unhealthy",
+    "detail": "Executable not found or not executable",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "not_found",
+    "scope": "command"
+  },
+  "health_disabled": {
+    "id": "id",
+    "status": "disabled",
+    "detail": "Connector is disabled",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "disabled"
+  },
+  "health_http": {
+    "id": "id",
+    "status": "healthy",
+    "detail": "MCP initialize verified",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "scope": "mcp"
+  },
+  "health_http_certificate": {
+    "id": "id",
+    "status": "unhealthy",
+    "detail": "MCP probe failed: the certificate is not trusted",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "certificate"
+  },
+  "health_http_misconfigured": {
+    "id": "id",
+    "status": "misconfigured",
+    "detail": "Expected an HTTP or HTTPS endpoint without user information",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "bad_config"
+  },
+  "health_http_refused": {
+    "id": "id",
+    "status": "unhealthy",
+    "detail": "MCP probe failed: connection refused",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "refused"
+  },
+  "health_http_sign_in": {
+    "id": "id",
+    "status": "unhealthy",
+    "detail": "MCP probe failed: the server answered with HTTP 401",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "http_status",
+    "http_status": 401
+  },
+  "inbound": {
+    "bindings": [
+      {
+        "id": "id",
+        "bot_id": "bot-1",
+        "name": "Build monitor",
+        "description": "Build status",
+        "icon": "bell",
+        "lastHeartbeatAt": "2026-12-25T12:00:00Z",
+        "lastSeenAt": "2026-12-25T12:00:00Z",
+        "lastEventAt": "2026-12-25T12:00:00Z",
+        "recentEvents": [
+          {
+            "time": "2026-12-25T12:00:00Z",
+            "kind": "build.done",
+            "result": "refused",
+            "reason": "bad_data",
+            "count": 1
+          },
+          {
+            "time": "2026-12-25T12:00:00Z",
+            "kind": "build.done",
+            "result": "listed"
+          },
+          {
+            "time": "2026-12-25T12:00:00Z",
+            "kind": "build.done",
+            "result": "repeated",
+            "count": 1
+          },
+          {
+            "time": "2026-12-25T12:00:00Z",
+            "kind": "build.done",
+            "result": "ok"
+          },
+          {
+            "time": "2026-12-25T12:00:00Z",
+            "kind": "heartbeat",
+            "result": "ok"
+          }
+        ],
+        "wake": false,
+        "credential_version": "id",
+        "created_at": "2026-12-25T12:00:00Z",
+        "updated_at": "2026-12-25T12:00:00Z",
+        "send_command": "'/data/gian test/bots/bot-1/connectors/id/send'",
+        "curl_command": "curl -sS --fail --noproxy '*' --unix-socket '/data/gian test/run/gian-tool-v1.sock' -H @'/data/gian test/bots/bot-1/connectors/id/id' -H 'Content-Type: application/json' --data-binary @- http://localhost/integrations/pa/events"
+      }
+    ],
+    "limits": {
+      "connectors": 64,
+      "connectors_per_bot": 8,
+      "data_bytes": 12000,
+      "event_bytes": 16384,
+      "events_per_minute": 12
+    },
+    "usage": {
+      "connectors": 1,
+      "events_last_minute": 2
+    }
+  },
+  "rotated": {
+    "binding": {
+      "id": "id",
+      "bot_id": "bot-1",
+      "name": "Build monitor",
+      "description": "Build status",
+      "icon": "bell",
+      "lastHeartbeatAt": "2026-12-25T12:00:00Z",
+      "lastSeenAt": "2026-12-25T12:00:00Z",
+      "lastEventAt": "2026-12-25T12:00:00Z",
+      "recentEvents": [
+        {
+          "time": "2026-12-25T12:00:00Z",
+          "kind": "build.done",
+          "result": "refused",
+          "reason": "bad_data",
+          "count": 1
+        },
+        {
+          "time": "2026-12-25T12:00:00Z",
+          "kind": "build.done",
+          "result": "listed"
+        },
+        {
+          "time": "2026-12-25T12:00:00Z",
+          "kind": "build.done",
+          "result": "repeated",
+          "count": 1
+        },
+        {
+          "time": "2026-12-25T12:00:00Z",
+          "kind": "build.done",
+          "result": "ok"
+        },
+        {
+          "time": "2026-12-25T12:00:00Z",
+          "kind": "heartbeat",
+          "result": "ok"
+        }
+      ],
+      "wake": false,
+      "credential_version": "id",
+      "created_at": "2026-12-25T12:00:00Z",
+      "updated_at": "2026-12-25T12:00:00Z"
+    },
+    "token": "pa1_made-up",
+    "send_command": "'/data/gian test/bots/bot-1/connectors/id/send'",
+    "curl_command": "curl -sS --fail --noproxy '*' --unix-socket '/data/gian test/run/gian-tool-v1.sock' -H @'/data/gian test/bots/bot-1/connectors/id/id' -H 'Content-Type: application/json' --data-binary @- http://localhost/integrations/pa/events",
+    "example": "printf '%s\\n' '{\"id\":\"evt-1\",\"kind\":\"event\",\"data\":{\"summary\":\"ok\"}}' | '/data/gian test/bots/bot-1/connectors/id/send'",
+    "ingress_url": "http://localhost/integrations/pa/events"
+  },
+  "test_command": {
+    "id": "id",
+    "status": "healthy",
+    "detail": "MCP tools/list verified",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "scope": "mcp",
+    "command": "/opt/tools/search-mcp",
+    "env": [
+      "PROBE_ALLOWED"
+    ],
+    "env_missing": [
+      "PROBE_NOT_SET"
+    ],
+    "ok": true,
+    "tools": [
+      {
+        "name": "one",
+        "description": "First tool"
+      },
+      {
+        "name": "two",
+        "description": ""
+      }
+    ],
+    "latency_ms": 12,
+    "message": "MCP tools/list verified"
+  },
+  "test_command_exited": {
+    "id": "id",
+    "status": "unhealthy",
+    "detail": "MCP probe failed: the command ended with exit code 3",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "reason": "exited",
+    "exit_code": 3,
+    "scope": "command",
+    "command": "/bin/sh",
+    "ok": false,
+    "tools": [],
+    "latency_ms": 12,
+    "message": "MCP probe failed: the command ended with exit code 3"
+  },
+  "test_http": {
+    "id": "id",
+    "status": "healthy",
+    "detail": "MCP tools/list verified",
+    "checked_at": "2026-12-25T12:00:00Z",
+    "duration_ms": 12,
+    "scope": "mcp",
+    "ok": true,
+    "tools": [
+      {
+        "name": "search",
+        "description": "Searches the notes"
+      },
+      {
+        "name": "read",
+        "description": ""
+      }
+    ],
+    "latency_ms": 12,
+    "message": "MCP tools/list verified"
+  }
+}

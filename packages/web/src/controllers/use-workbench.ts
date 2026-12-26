@@ -102,17 +102,11 @@ function visibleActiveTabs(
 interface SessionWorkbenchScene {
   activeRail: SessionRailId | null;
   filesInspectorSuppressed: boolean;
-  fileReveal: {
-    workingTreeId: string;
-    path: string;
-    requestId: number;
-  } | null;
 }
 
 const DEFAULT_SESSION_SCENE: SessionWorkbenchScene = {
   activeRail: null,
   filesInspectorSuppressed: false,
-  fileReveal: null,
 };
 
 type WorkbenchForeground =
@@ -299,11 +293,6 @@ export function useWorkbench({
   const setFilesInspectorSuppressed = useCallback((suppressed: boolean) => {
     patchSessionScene({ filesInspectorSuppressed: suppressed });
   }, [patchSessionScene]);
-  const fileReveal = sessionScene.fileReveal;
-  const setFileReveal = useCallback((reveal: SessionWorkbenchScene['fileReveal']) => {
-    patchSessionScene({ fileReveal: reveal });
-  }, [patchSessionScene]);
-  const fileRevealSeqRef = useRef(0);
   const workspaceFocusNonceRef = useRef(0);
   const [chatPanel, setChatPanelState] = useState<ChatPanelTarget | null>(null);
   // Panel details are ephemeral and never restored after navigation (side
@@ -396,7 +385,8 @@ export function useWorkbench({
     dispatch('files.openExternal', { absolutePath: abs, target: { kind: 'builtin', builtin: target.name } });
   }
 
-  function openWorkingTreeFileWith(workingTreeId: string, path: string, target: SheetOpenWith): void {
+  function openWorkingTreeFileWith(workingTreeId: string | null, path: string, target: SheetOpenWith): void {
+    if (workingTreeId === null) { dispatchAbsoluteOpen(path, target); return; }
     dispatchOpen({ id: workingTreeId }, path, target);
   }
 
@@ -611,15 +601,6 @@ export function useWorkbench({
       const currentWtId = viewedWorkingTreeId(activeSession);
       const locatable = !!tab.fileTreePath && tab.workingTreeId === currentWtId;
       setFilesInspectorSuppressed(!locatable);
-      if (locatable && tab.fileTreePath && currentWtId) {
-        setFileReveal({
-          workingTreeId: currentWtId,
-          path: tab.fileTreePath,
-          requestId: ++fileRevealSeqRef.current,
-        });
-      } else {
-        setFileReveal(null);
-      }
     }
 
     return {
@@ -644,10 +625,7 @@ export function useWorkbench({
         if (tab?.group === 'files' && activeTabByGroup.files === id) {
           const sibling = wbTabs.find(t => t.group === 'files' && t.id !== id);
           if (sibling) syncFilesInspectorToTab(sibling);
-          else {
-            setFilesInspectorSuppressed(false);
-            setFileReveal(null);
-          }
+          else setFilesInspectorSuppressed(false);
         }
         const closingSelfContainedRail = tab ? selfContainedGlobalRailForGroup(tab.group) : null;
         if (tab && closingSelfContainedRail
@@ -1021,16 +999,7 @@ export function useWorkbench({
     const isImage = IMAGE_EXTS.has(ext);
 
     setFilesInspectorSuppressed(!route.inCurrentFiles);
-    if (route.inCurrentFiles && currentWt && route.revealRel) {
-      setRailP3Collapsed('files', ownerSessionId, false);
-      setFileReveal({
-        workingTreeId: currentWt.id,
-        path: route.revealRel,
-        requestId: ++fileRevealSeqRef.current,
-      });
-    } else {
-      setFileReveal(null);
-    }
+    if (route.inCurrentFiles && currentWt && route.revealRel) setRailP3Collapsed('files', ownerSessionId, false);
 
     // Try to promote existing tab. Re-set scrollLine so a fresh click on a
     // file-link (possibly a different line) re-jumps in the already-open tab.
@@ -1474,7 +1443,6 @@ export function useWorkbench({
     p3Collapsed,
     setP3Collapsed,
     filesInspectorSuppressed,
-    fileReveal,
     chatPanel,
     setChatPanel,
     restoreChatPanelForSession,

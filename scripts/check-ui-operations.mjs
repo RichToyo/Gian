@@ -143,6 +143,7 @@ export const REST_MUTATION_TO_OPERATION = {
   deletePaBot: ['bot.delete'],
   openPaBotWork: ['bot.openWork'],
   createPaBotConnector: ['bot.createConnector'],
+  updatePaBotConnector: ['bot.updateConnector'],
   rotatePaBotConnector: ['bot.rotateConnector'],
   revokePaBotConnector: ['bot.revokeConnector'],
   savePaBotMemoryFile: ['bot.saveMemoryFile'],

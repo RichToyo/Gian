@@ -47,6 +47,7 @@ import type { ApprovalActionContext, TranscriptItem } from '../types.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import type { OperationRun } from '../operations/types.js';
 import { Transcript } from '../transcript/Transcript.js';
+import { useStayAtEnd } from '../utils/stay-at-end.js';
 import { Composer } from './Composer.js';
 import {
   sideChatCloseConfirmMessage,
@@ -249,6 +250,8 @@ export function SideChatPanel({
   };
 }) {
   const t = useT();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useStayAtEnd(scrollRef, sideChat.id);
   const dispatch = useOperationDispatch();
 
   // §10.5.3 restart/reconnect recovery: re-attach the route exactly once per
@@ -319,7 +322,7 @@ export function SideChatPanel({
 
   return (
     <section className="sidechat-panel" data-testid={`sidechat-panel-${sideChat.id}`}>
-      <div className="sidechat-scroll">
+      <div className="sidechat-scroll" ref={scrollRef}>
         <ChatPanelOpenContext.Provider value={null}>
           <Transcript
             items={items}

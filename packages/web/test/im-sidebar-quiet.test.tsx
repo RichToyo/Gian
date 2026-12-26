@@ -5,10 +5,12 @@
 // toggle row since WS-7), collapsed headers with "N more", the host suffix
 // and the row ⋯ menu.
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotView } from '../src/bots/bots-client.js';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { LocaleProvider } from '../src/i18n/index.js';
+import { openHow } from '../src/workbench/open-gesture.js';
 import { ConversationSidebar, type SidebarRowActions } from '../src/conversations/ConversationSidebar.js';
 import {
   buildImSidebar, hasAttention, isActiveRow, isUnreadRow, rowIndicator, sectionView,
@@ -236,25 +238,52 @@ describe('quiet IM sidebar (component)', () => {
     expect(screen.getByTestId('channel:release:mentions')).toHaveAccessibleName('1 mention of you');
   });
 
-  it('the row ⋯ menu offers only the wired actions', async () => {
+  it('a row is one button, without a ⋯; its menu offers a new tab and only the wired actions', async () => {
     const markRead = vi.fn();
     const leave = vi.fn();
     renderSidebar({ rowActions: { markRead, leave } });
-    fireEvent.click(screen.getByTestId('channel:release:more'));
+    const row = (key: string) => screen.getByTestId(`channel:${key}`);
+    expect(within(row('release').parentElement!).getAllByRole('button')).toEqual([row('release')]);
+    fireEvent.contextMenu(row('release'));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }));
     expect(markRead).toHaveBeenCalledWith(expect.objectContaining({ key: 'channel:release' }));
-    fireEvent.click(screen.getByTestId('channel:design:more'));
+    fireEvent.contextMenu(row('design'));
     expect(screen.queryByRole('menuitem', { name: 'Mark as read' })).toBeNull();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Leave channel' }));
     expect(leave).toHaveBeenCalledWith(expect.objectContaining({ key: 'channel:design' }));
-    // A read DM has nothing to offer: no ⋯ button.
-    expect(screen.queryByTestId('channel:review-dm:more')).toBeNull();
+    // A read DM has none of them.
+    fireEvent.contextMenu(row('review-dm'));
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Open in new tab']);
   });
 
-  it('has no ⋯ buttons until row actions are wired', () => {
-    renderSidebar();
-    expect(document.querySelector('.ims-more')).toBeNull();
-    act(() => { fireEvent.contextMenu(screen.getByTestId('channel:release')); });
+  it.each([['⇧F10', '{Shift>}{F10}{/Shift}'], ['the menu key', '{ContextMenu}']])('%s on a row opens its menu, by name and with the first entry chosen; Esc goes back to the row', async (_name, keys) => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    renderSidebar({ rowActions: { leave } });
+    const row = screen.getByTestId('channel:release');
+    expect(row).toHaveAttribute('aria-keyshortcuts', 'Shift+F10');
+    row.focus();
+    await user.keyboard(keys);
+    const menu = screen.getByRole('menu', { name: 'More actions for release' });
+    expect(menu).toHaveFocus();
+    const chosen = () => document.getElementById(menu.getAttribute('aria-activedescendant')!);
+    expect(chosen()).toBe(screen.getByRole('menuitem', { name: 'Open in new tab' }));
+    await user.keyboard('{ArrowDown}');
+    expect(chosen()).toBe(screen.getByRole('menuitem', { name: 'Leave channel' }));
+    await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).toBeNull();
+    expect(row).toHaveFocus();
+    await user.keyboard(`${keys}{ArrowDown}{Enter}`);
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers just the new tab until row actions are wired; it opens the row as a ⌘-click does', async () => {
+    const { actions } = renderSidebar();
+    act(() => { fireEvent.contextMenu(screen.getByTestId('channel:release')); });
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+    actions.openChannel.mockImplementationOnce(() => { expect(openHow()).toEqual({ background: true }); });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in new tab' }));
+    expect(actions.openChannel).toHaveBeenCalledTimes(1);
+    expect(openHow()).toEqual({});
   });
 });

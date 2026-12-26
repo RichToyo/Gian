@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/schedule"
 )
 
 const (
@@ -192,7 +194,8 @@ func (e *Engine) listBotAutomations(ctx context.Context, bot Bot) []BotAutomatio
 		SELECT s.id, COALESCE(s.control_session_id, ''), s.target_kind, s.target_id,
 		       s.name, s.prompt, s.trigger_json, s.timezone, s.misfire_policy,
 		       s.status, s.revision, COALESCE(s.next_run_at, ''), COALESCE(s.last_run_at, ''),
-		       s.created_at, s.updated_at
+		       s.created_at, s.updated_at,
+		       (SELECT value FROM config WHERE key = 'import.legacy_meta.schedule.' || s.id)
 		FROM schedules s
 		LEFT JOIN config c
 			ON c.key = ? || s.id AND c.value = 'true'
@@ -211,15 +214,18 @@ func (e *Engine) listBotAutomations(ctx context.Context, bot Bot) []BotAutomatio
 	for rows.Next() {
 		var item BotAutomation
 		var trigStr string
+		var legacy sql.NullString
 		if rows.Scan(
 			&item.ID, &item.ControlSessionID, &item.TargetKind, &item.TargetID,
 			&item.Name, &item.Prompt, &trigStr, &item.Timezone, &item.MisfirePolicy,
 			&item.Status, &item.Revision, &item.NextRunAt, &item.LastRunAt,
-			&item.CreatedAt, &item.UpdatedAt,
+			&item.CreatedAt, &item.UpdatedAt, &legacy,
 		) != nil {
 			continue
 		}
-		item.Trigger = json.RawMessage(trigStr)
+		trigger, creator, reason := schedule.DecodeStoredTrigger(trigStr, legacy.String, item.Status)
+		item.Trigger, _ = json.Marshal(trigger)
+		item.CreatedBy, item.StatusReason = creator, reason
 		item.OverlapPolicy = "skip"
 		out = append(out, item)
 	}
@@ -354,7 +360,8 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 		jobTitleByID[tp.Job.ID] = tp.Job.Title
 	}
 
-	// 1. NeedsYou: pending pa.ask items + pending approvals on the bot's own session.
+	// 1. NeedsYou: pending pa.ask items + pending approvals on the bot's own session, and those
+	// of its Workers that the bot could not take and the owner was given instead.
 	needsYou := []BotNeedsYouItem{}
 	linkedInteractions := map[string]bool{}
 	for _, a := range asks {
@@ -387,15 +394,23 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 
 	if bot.SessionID != "" {
 		if rows, qErr := e.db.Reader().QueryContext(ctx, `
-			SELECT id, category, description, created_at
-			FROM proxy_interactions
-			WHERE session_id = ? AND status = 'pending'
-			ORDER BY created_at ASC
-		`, bot.SessionID); qErr == nil {
+			SELECT i.id, i.session_id, i.category, i.description, i.created_at, COALESCE((
+				SELECT title FROM pa_assignments WHERE session_id = i.session_id AND bot_id = ?2 ORDER BY rowid DESC LIMIT 1
+			), '')
+			FROM proxy_interactions i
+			WHERE i.status = 'pending' AND (i.session_id = ?1 OR (
+				i.session_id IN (SELECT session_id FROM pa_assignments WHERE bot_id = ?2)
+				AND EXISTS (SELECT 1 FROM inbox_items WHERE id = 'approval:' || i.id AND status = 'pending')
+			))
+			ORDER BY i.created_at ASC
+		`, bot.SessionID, bot.ID); qErr == nil {
 			for rows.Next() {
-				var iid, cat, desc, createdAt string
-				if rows.Scan(&iid, &cat, &desc, &createdAt) != nil {
+				var iid, sessID, cat, desc, createdAt, workerTitle string
+				if rows.Scan(&iid, &sessID, &cat, &desc, &createdAt, &workerTitle) != nil {
 					continue
+				}
+				if sessID != bot.SessionID {
+					cat = "Worker: " + workerTitle
 				}
 				if linkedInteractions[iid] {
 					continue
@@ -404,7 +419,6 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 				if title == "" {
 					title = "Approval required"
 				}
-				sessID := bot.SessionID
 				interID := iid
 				needsYou = append(needsYou, BotNeedsYouItem{
 					Kind:          "approval",
@@ -438,7 +452,7 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 
 		activeWorkers := 0
 		for _, a := range tp.Assignments {
-			if a.Status == "running" || a.Status == "active" {
+			if a.working() {
 				activeWorkers++
 			}
 		}
@@ -567,7 +581,7 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 	// 4. Activity status.
 	hasActiveWorker := false
 	for _, a := range assignments {
-		if a.Status == "running" || a.Status == "active" {
+		if a.working() {
 			hasActiveWorker = true
 			break
 		}

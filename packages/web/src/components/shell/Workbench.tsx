@@ -6,21 +6,23 @@ import {
   type ReactNode,
 } from 'react';
 import { useT } from '../../i18n/index.js';
+import { TabIdContext, TabInFrontContext, useStayingTabs } from '../../workbench/dirty-tabs.js';
 import {
   focusPane,
   moveTab,
   moveTabToNewPane,
-  pinTab,
-  isPinnedImUtility,
   activateTab,
   setSplit,
   type Pane,
   type Tab,
   type WorkbenchState,
 } from '../../workbench/model.js';
-import { useContextMenu, type ContextMenuEntry } from '../ContextMenu.js';
+import { useScrollMemory } from '../../workbench/scroll-memory.js';
+import type { ContextMenuEntry } from '../ContextMenu.js';
+import { ToastHost } from '../ToastHost.js';
 import { measureTabs, useTabDrag, type DropTarget, type DragState } from './useTabDrag.js';
-import { TabGhost, TabItem, useStripMeasure, type TabFace } from './TabStrip.js';
+import { TabGhost, type TabFace } from './TabStrip.js';
+import { WindowTabs, tabPanelId } from './WindowTabs.js';
 
 /** A main-pane tab's title, icon and status dot ('dirty' when unsaved). */
 export type TabDescription = TabFace;
@@ -35,14 +37,20 @@ interface WorkbenchProps {
   stripMenu: (pane: Pane) => ContextMenuEntry[];
   /** Close one tab (App runs its side effects, then updates the model). */
   onClose: (tab: Tab) => void;
-  /** Double-click on the empty part of a strip. */
-  onStripDoubleClick?: (pane: Pane) => void;
+  /** The + of the row, and a double click on its empty part. */
+  onNewTab: (pane: Pane) => void;
+  /** The panes show app toasts (false while Panel 2 covers them). */
+  toasts?: boolean;
+  /** False while another view or a page is on screen: then only the pages that
+   *  hold unsaved work are there, and nobody looks at them. */
+  onScreen?: boolean;
 }
 
 /**
- * The main area: one or two panes, each a card with a folder-tab strip
- * (style B). Tabs drag to reorder (the others slide aside to open a gap),
- * to the other pane (move), or onto the right part of a single pane (split).
+ * One view's tabs in the main area: one or two panes, each with its row of tabs,
+ * also while nothing is open in it.
+ * Tabs drag to reorder (the others slide aside to open a gap), to the other
+ * pane (move), or onto the right part of a single pane (split).
  */
 export function Workbench(props: WorkbenchProps) {
   const { state, update } = props;
@@ -51,7 +59,7 @@ export function Workbench(props: WorkbenchProps) {
 
   const startDrag = (event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => {
     const root = rootRef.current;
-    if (!root || isPinnedImUtility(tab)) return;
+    if (!root) return;
     start(event, tab.id, root, () => measurePanes(root, tab.id, pane.id), over => {
       if (over.kind === 'strip') update(s => moveTab(s, tab.id, over.paneId, over.index));
       else if (over.kind === 'pane') update(s => moveTab(s, tab.id, over.paneId));
@@ -100,7 +108,7 @@ export function Workbench(props: WorkbenchProps) {
         />
       ))}
       {drag && draggedTab && (
-        <TabGhost ghost={ghost} width={drag.width} preview={draggedTab.preview} face={props.describe(draggedTab)} />
+        <TabGhost ghost={ghost} width={drag.width} face={props.describe(draggedTab)} />
       )}
     </div>
   );
@@ -108,8 +116,8 @@ export function Workbench(props: WorkbenchProps) {
 
 function measurePanes(root: HTMLElement, id: string, from: string) {
   const panes = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-pane-id]'), pane => {
-    const strip = pane.querySelector<HTMLElement>(':scope > .pane-card > .strip')!;
-    const tabs = strip.querySelector<HTMLElement>(':scope > .tabs')!;
+    const strip = pane.querySelector<HTMLElement>(':scope > .pane-card > .wtabs')!;
+    const tabs = strip.querySelector<HTMLElement>(':scope > .wtabs-list')!;
     return {
       paneId: pane.dataset.paneId!,
       rect: pane.getBoundingClientRect(),
@@ -133,15 +141,33 @@ function measurePanes(root: HTMLElement, id: string, from: string) {
   };
 }
 
-const PaneContent = memo(function PaneContent({ pane, focused, renderTab, renderEmpty }:
-  Pick<WorkbenchProps, 'renderTab' | 'renderEmpty'> & { pane: Pane; focused: boolean }) {
-  const active = pane.tabs.find(tab => tab.id === pane.activeTabId);
+/** The page of the tab in front, and the pages of the tabs that hold unsaved
+ *  work: those stay behind it, so nothing typed is lost (dirty-tabs.ts). */
+const PaneContent = memo(function PaneContent({ pane, focused, onScreen, renderTab, renderEmpty }:
+  Pick<WorkbenchProps, 'renderTab' | 'renderEmpty'> & { pane: Pane; focused: boolean; onScreen: boolean }) {
+  const staying = useStayingTabs();
+  const isFront = (tab: Tab) => onScreen && tab.id === pane.activeTabId;
   return (
-    <div className="pane-body">
-      {active ? renderTab(active, pane, focused) : renderEmpty(pane)}
-    </div>
+    <>
+      {pane.tabs.filter(tab => isFront(tab) || staying.has(tab.id)).map(tab => {
+        const front = isFront(tab);
+        return <TabPage key={tab.id} tab={tab} front={front}>{renderTab(tab, pane, front && focused)}</TabPage>;
+      })}
+      {onScreen && !pane.activeTabId && <div className="pane-body">{renderEmpty(pane)}</div>}
+    </>
   );
 });
+
+function TabPage({ tab, front, children }: { tab: Tab; front: boolean; children: ReactNode }) {
+  const scroll = useScrollMemory(tab.id);
+  return (
+    <TabIdContext.Provider value={tab.id}>
+      <div ref={scroll} className="pane-body" data-tab-page={tab.id} hidden={!front} role="tabpanel" id={tabPanelId(tab)}>
+        <TabInFrontContext.Provider value={front}>{children}</TabInFrontContext.Provider>
+      </div>
+    </TabIdContext.Provider>
+  );
+}
 
 function PaneView({
   pane,
@@ -156,9 +182,11 @@ function PaneView({
   tabMenu,
   stripMenu,
   onClose,
-  onStripDoubleClick,
+  onNewTab,
   onTabPointerDown,
   suppressClickRef,
+  toasts = true,
+  onScreen = true,
 }: WorkbenchProps & {
   pane: Pane;
   focused: boolean;
@@ -169,13 +197,6 @@ function PaneView({
   suppressClickRef: { current: boolean };
 }) {
   const t = useT();
-  const openMenu = useContextMenu();
-  const stripRef = useRef<HTMLDivElement>(null);
-  const tabsRef = useRef<HTMLDivElement>(null);
-  useStripMeasure(stripRef, tabsRef, pane.tabs);
-
-  const gap = drag && drag.over?.kind === 'strip' && drag.over.paneId === pane.id ? drag.over : null;
-  let visibleIndex = 0;
 
   return (
     <>
@@ -188,52 +209,27 @@ function PaneView({
         onPointerDownCapture={() => { if (!focused) update(s => focusPane(s, pane.id)); }}
       >
         <div className="pane-card">
-          <div
-            className="strip"
-            ref={stripRef}
-            onContextMenu={event => openMenu(event, () => stripMenu(pane))}
-            onDoubleClick={event => {
-              if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('tabs')) {
-                onStripDoubleClick?.(pane);
-              }
-            }}
-          >
-            <div className={`tabs${drag ? ' sliding' : ''}`} ref={tabsRef} role="tablist" aria-label={t('tabs.strip')}>
-              {pane.tabs.map(tab => {
-                const dragging = drag?.id === tab.id;
-                const index = dragging ? -1 : visibleIndex++;
-                const shift = gap && !dragging && index >= gap.index ? drag!.width + 4 : 0;
-                return (
-                  <TabItem
-                    key={tab.id}
-                    id={tab.id}
-                    face={describe(tab)}
-                    on={tab.id === pane.activeTabId}
-                    preview={tab.preview}
-                    closable
-                    dragSource={dragging}
-                    shift={shift}
-                    testId={`tab-${tab.id}`}
-                    onPointerDown={event => onTabPointerDown(event, tab, pane)}
-                    onActivate={() => {
-                      if (suppressClickRef.current) return;
-                      update(s => activateTab(s, tab.id));
-                    }}
-                    onPin={() => update(s => pinTab(s, tab.id))}
-                    onClose={() => onClose(tab)}
-                    onContextMenu={event => openMenu(event, () => tabMenu(tab, pane))}
-                  />
-                );
-              })}
-            </div>
-          </div>
-          <PaneContent pane={pane} focused={focused} renderTab={renderTab} renderEmpty={renderEmpty} />
+          {onScreen && (
+            <WindowTabs
+              pane={pane}
+              drag={drag}
+              describe={describe}
+              tabMenu={tabMenu}
+              stripMenu={stripMenu}
+              onActivate={tab => { if (!suppressClickRef.current) update(s => activateTab(s, tab.id)); }}
+              onClose={onClose}
+              onNewTab={() => onNewTab(pane)}
+              onTabPointerDown={onTabPointerDown}
+            />
+          )}
+          <PaneContent pane={pane} focused={focused} onScreen={onScreen} renderTab={renderTab} renderEmpty={renderEmpty} />
           {(drag?.over?.kind === 'split' || (drag?.over?.kind === 'pane' && drag.over.paneId === pane.id)) && (
             <div className="drop show" style={{ inset: 0, left: drag.over.kind === 'split' ? '50%' : 0 }} data-testid="tab-drop-zone">
               {drag.over.kind === 'pane' ? t('tabs.moveHere') : t('tabs.openInSplit')}
             </div>
           )}
         </div>
+        {onScreen && toasts && <ToastHost active={focused} />}
       </section>
     </>
   );

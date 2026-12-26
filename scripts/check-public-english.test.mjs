@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { publicEntriesFromGit } from './check-public-english.mjs';
+import { publicManifest } from './delivery-certificate.mjs';
 import { scanPublicEntries } from './public-english.mjs';
 
 const cli = fileURLToPath(new URL('./check-public-english.mjs', import.meta.url));
@@ -17,7 +18,7 @@ function git(cwd, args) {
   return result.stdout;
 }
 
-test('padded blob sizes stay readable and a root AGENTS.md cannot hide Han', t => {
+test('padded blob sizes stay readable and a root AGENTS.md cannot hide Han', async t => {
   const source = mkdtempSync(join(tmpdir(), 'gian-english-size-'));
   t.after(() => rmSync(source, { recursive: true, force: true }));
   const han = String.fromCodePoint(0x4e2d);
@@ -70,4 +71,14 @@ test('padded blob sizes stay readable and a root AGENTS.md cannot hide Han', t =
   assert.equal(cliResult.status, 1);
   assert.match(cliResult.stderr, /AGENTS\.md/);
   assert.match(cliResult.stderr, /docs\/hidden\.txt/);
+
+  const nested = join(source, 'scripts');
+  await t.test('a nested invocation still scans the complete commit', () => {
+    const result = spawnSync(process.execPath, [cli, '--ref', tree.commit], { cwd: nested, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /AGENTS\.md/);
+  });
+  await t.test('a nested delivery check cannot omit private files from the same commit', () => {
+    assert.deepEqual(publicManifest(tree.commit, nested, true), publicManifest(tree.commit, source, true));
+  });
 });

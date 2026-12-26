@@ -131,35 +131,6 @@ describe('a thread opens in the right sidebar beside its conversation', () => {
     expect(within(conversation).queryByTestId('conversation-side-tabs')).toBeNull();
   });
 
-  it('floating: the card omits its title row; the exposed Thread tab and Escape close it', async () => {
-    const runtime = await runtimeFor();
-    const user = userEvent.setup();
-    const width = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
-    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get(this: Element) {
-      return this.classList.contains('cv-view') ? 600 : 0;
-    } });
-    try {
-      render(tabFor(runtime, 'build'));
-      const conversation = await screen.findByTestId('conversation-build');
-      await user.click(await within(conversation).findByTestId('thread-link-question'));
-      const pane = await within(conversation).findByTestId('thread-pane');
-      expect(pane).toHaveAttribute('data-mode', 'overlay');
-      expect(pane).toHaveAttribute('data-head', 'none');
-      expect(within(pane).queryByTestId('thread-title')).toBeNull();
-      expect(within(pane).queryByTestId('thread-close')).toBeNull();
-      // The context line (parent + Follow) still leads the thread.
-      expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in #Build');
-      await user.click(within(conversation).getByTestId('conversation-side-tab-thread'));
-      expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
-      await user.click(await within(conversation).findByTestId('thread-link-question'));
-      expect(await within(conversation).findByTestId('thread-pane')).toBeInTheDocument();
-      await user.keyboard('{Escape}');
-      expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
-    } finally {
-      Object.defineProperty(Element.prototype, 'clientWidth', width);
-    }
-  });
-
   it('closing it leaves the conversation; Status takes the same sidebar', async () => {
     const runtime = await runtimeFor();
     const user = userEvent.setup();
@@ -170,5 +141,141 @@ describe('a thread opens in the right sidebar beside its conversation', () => {
     expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
     await user.click(within(conversation).getByTestId('status-toggle'));
     expect(within(conversation).getByTestId('status-pane')).toBeInTheDocument();
+  });
+});
+
+describe('a thread as a page (v0.8.4)', () => {
+  let width = 600;
+  const real = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
+  beforeEach(() => {
+    width = 600;
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get(this: Element) { return this.classList.contains('cv-view') ? width : 0; } });
+  });
+  afterEach(() => { Object.defineProperty(Element.prototype, 'clientWidth', real); });
+  const resize = (next: number) => act(() => { width = next; window.dispatchEvent(new Event('resize')); });
+  const open = async (channelId = 'build', root = 'question') => {
+    const adapter = fixtureConversations();
+    const runtime = await runtimeFor(adapter);
+    const user = userEvent.setup();
+    render(tabFor(runtime, channelId));
+    const conversation = await screen.findByTestId(`conversation-${channelId}`);
+    const link = await within(conversation).findByTestId(`thread-link-${root}`);
+    const timeline = link.closest<HTMLElement>('.cv-col')!;
+    const show = async () => { await user.click(within(conversation).getByTestId(`thread-link-${root}`)); return within(conversation).findByTestId('thread-pane'); };
+    return { adapter, runtime, user, conversation, timeline, show, pane: await show() };
+  };
+
+  /** A new top-level message comes in. */
+  const arrive = async (adapter: FixtureConversations, runtime: Awaited<ReturnType<typeof runtimeFor>>) => {
+    await adapter.send({ action: 'post', channelId: 'build', epoch: runtime.store.channel('build').epoch!, text: 'Something new', clientKey: 'elsewhere', mentionedBotIds: [] });
+    const { history } = adapter.scenes.find(scene => scene.history.channelId === 'build')! as { history: { deliveredThrough: number; items: readonly { seq: number }[] } };
+    history.deliveredThrough = history.items.at(-1)!.seq;
+    await runtime.store.loadHistory('build');
+  };
+
+  it('covers a narrow conversation, headed by the way back, the conversation and Follow', async () => {
+    const { conversation, timeline, pane } = await open();
+    expect(pane).toHaveAttribute('data-form', 'page');
+    const head = within(pane).getByTestId('thread-page-head');
+    expect(within(head).getByRole('heading', { name: 'Thread' })).toHaveFocus();
+    expect(within(head).getByRole('button', { name: 'Back to #Build' })).toBe(within(head).getByTestId('thread-back'));
+    expect(within(head).getByTestId('thread-page-parent')).toHaveTextContent('Build');
+    expect(within(pane).queryByTestId('thread-close')).toBeNull();
+    expect(within(conversation).queryByTestId('panel-side-backdrop')).toBeNull();
+    expect(screen.queryByTestId('pane-resize-conversation-thread')).toBeNull();
+    // The timeline is out of sight and out of reach, not gone.
+    expect(timeline).toHaveAttribute('data-covered', 'true');
+    expect(timeline).toHaveAttribute('inert');
+    expect(within(timeline).getByTestId('main-composer')).toBeInTheDocument();
+  });
+
+  it('is named after the person or the bot in a DM', async () => {
+    const { pane } = await open('inbox-dm', 'update');
+    expect(within(pane).getByRole('button', { name: 'Back to Inbox' })).toBeInTheDocument();
+    expect(within(pane).getByTestId('thread-page-parent')).toHaveTextContent('Inbox');
+  });
+
+  it('goes back with ‹, Esc and the conversation\u2019s name, to the same place, with focus on the link', async () => {
+    const { user, conversation, timeline, show } = await open();
+    const scroller = timeline.querySelector<HTMLElement>('.cv-scroll')!;
+    scroller.scrollTop = 37;
+    const ways = [
+      () => user.click(within(conversation).getByTestId('thread-back')),
+      () => user.keyboard('{Escape}'),
+      () => user.click(within(conversation).getByTestId('thread-page-parent')),
+    ];
+    for (const [i, back] of ways.entries()) {
+      if (i) await show();
+      await back();
+      expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
+      expect(timeline).not.toHaveAttribute('inert');
+      expect(timeline).not.toHaveAttribute('data-covered');
+      expect(within(conversation).getByTestId('thread-link-question')).toHaveFocus();
+      expect(timeline.querySelector('.cv-scroll')).toBe(scroller);
+      expect(scroller.scrollTop).toBe(37);
+    }
+  });
+
+  it('is beside the conversation again when both fit, a little later than it covered it', async () => {
+    const { pane } = await open();
+    const form = () => pane.dataset.form ?? pane.dataset.mode;
+    // The narrowest thread (260 px here) beside the narrowest conversation (460 px).
+    const seen = [719, 720, 735, 736, 720, 719, 730, 1400, 600].map(next => { resize(next); return form(); });
+    expect(seen).toEqual(['page', 'page', 'page', 'docked', 'docked', 'page', 'page', 'docked', 'page']);
+  });
+
+  it('keeps the thread and the timeline mounted: the draft, the caret and focus stay', async () => {
+    const { user, timeline, pane } = await open();
+    const box = within(pane).getByTestId('thread-composer').querySelector<HTMLTextAreaElement>('textarea')!;
+    await user.type(box, 'half a sentence');
+    box.setSelectionRange(4, 4);
+    const body = within(pane).getByTestId('thread-scroll');
+    body.scrollTop = 21;
+    const row = timeline.querySelector('[data-entry-id]');
+    for (const next of [1400, 600, 1400]) {
+      resize(next);
+      expect(within(pane).getByTestId('thread-composer').querySelector('textarea')).toBe(box);
+      expect([box.value, box.selectionStart]).toEqual(['half a sentence', 4]);
+      expect(box).toHaveFocus();
+      expect(within(pane).getByTestId('thread-scroll')).toBe(body);
+      expect(body.scrollTop).toBe(21);
+      expect(timeline.querySelector('[data-entry-id]')).toBe(row);
+    }
+  });
+
+  it('takes the keyboard from the timeline it covers and gives it back', async () => {
+    const { timeline } = await open();
+    resize(1400);
+    const main = within(timeline).getByTestId('main-composer').querySelector<HTMLTextAreaElement>('textarea')!;
+    act(() => main.focus());
+    resize(600);
+    expect(screen.getByTestId('thread-page-title')).toHaveFocus();
+    resize(1400);
+    expect(main).toHaveFocus();
+  });
+
+  it('messages in the covered timeline are not read until it shows again', async () => {
+    const { adapter, runtime, user, conversation } = await open();
+    const reads = () => adapter.writes.flatMap(write => (write.op === 'ack' && write.input.rootId === null ? [write.input.throughSeq] : []));
+    const before = reads();
+    await act(async () => {
+      await arrive(adapter, runtime);
+    });
+    expect(await within(conversation).findByText('Something new')).toBeInTheDocument();
+    expect(reads()).toEqual(before);
+    await user.click(within(conversation).getByTestId('thread-back'));
+    await waitFor(() => expect(reads().length).toBe(before.length + 1));
+    expect(reads().at(-1)).toBeGreaterThan(before.at(-1) ?? 0);
+  });
+
+  it('beside the conversation the timeline is read as it comes in', async () => {
+    width = 1400;
+    const { adapter, runtime } = await open();
+    const reads = () => adapter.writes.filter(write => write.op === 'ack' && write.input.rootId === null).length;
+    const before = reads();
+    await act(async () => {
+      await arrive(adapter, runtime);
+    });
+    await waitFor(() => expect(reads()).toBe(before + 1));
   });
 });

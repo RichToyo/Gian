@@ -8,17 +8,17 @@ import {
   cycleTab,
   deserializeWorkbench,
   findTab,
+  focusPane,
   focusedPane,
   initialWorkbench,
+  lastClosed,
   moveTab,
   moveTabToNewPane,
-  normalizeImUtilityTabs,
-  openImUtility,
   openTab,
   otherPaneId,
   otherPaneSide,
-  pinTab,
   pruneTabs,
+  reopenTab,
   replaceTabRef,
   serializeWorkbench,
   setSplit,
@@ -30,55 +30,79 @@ import {
 import { sessionTabDot } from '../src/workbench/tab-status.js';
 
 const chat = (sessionId: string): TabRef => ({ kind: 'chat', sessionId });
+const channel = (channelId: string): TabRef => ({ kind: 'conversation', channelId });
+const opened = (...tabs: string[]) => tabs.reduce((state, id) => openTab(state, chat(id)), initialWorkbench());
 
 function ids(state: WorkbenchState, pane = 0): string[] {
   return state.panes[pane]!.tabs.map(tab => tab.id);
 }
 
-describe('workbench model: open, preview, pin', () => {
-  it('opens a tab in the focused pane and focuses it', () => {
-    const state = openTab(initialWorkbench(), chat('a'));
-    expect(ids(state)).toEqual(['chat:a']);
-    expect(state.panes[0]!.activeTabId).toBe('chat:a');
-    expect(state.focusedPaneId).toBe('pane-1');
+describe('workbench model: everything has a tab of its own', () => {
+  it('a click opens one, right after the tab in front, and takes none', () => {
+    let state = initialWorkbench();
+    const refs: TabRef[] = [chat('a'), channel('x'), { kind: 'bot', botId: 'b' }, { kind: 'im', view: 'later' }, { kind: 'file', workingTreeId: null, path: '/a.md' }, { kind: 'new-chat' }];
+    for (const [index, ref] of refs.entries()) {
+      state = openTab(state, ref);
+      expect([ids(state), focusedPane(state).activeTabId]).toEqual([refs.slice(0, index + 1).map(tabKey), tabKey(ref)]);
+    }
+    state = openTab(activateTab(state, 'chat:a'), chat('b'));
+    expect([ids(state).slice(0, 3), focusedPane(state).activeTabId]).toEqual([['chat:a', 'chat:b', 'conversation:x'], 'chat:b']);
   });
 
-  it('replaces the pane preview tab in place with the next preview', () => {
-    let state = openTab(initialWorkbench(), chat('a'));
-    state = openTab(state, chat('b'), { preview: true });
-    state = openTab(state, { kind: 'settings' });
-    state = activateTab(state, 'chat:b');
-    state = openTab(state, chat('c'), { preview: true });
-    expect(ids(state)).toEqual(['chat:a', 'chat:c', 'settings']);
-    expect(state.panes[0]!.tabs[1]!.preview).toBe(true);
-    expect(state.panes[0]!.activeTabId).toBe('chat:c');
+  it('there is no limit, and nothing closes by itself', () => {
+    const many = Array.from({ length: 120 }, (_, index) => `s${index}`);
+    let state = opened(...many);
+    expect(ids(state)).toEqual(many.map(id => `chat:${id}`));
+    // The one before is there to come back to for each of them.
+    for (const id of [...many].reverse()) {
+      expect(focusedPane(state).activeTabId).toBe(`chat:${id}`);
+      state = closeTab(state, `chat:${id}`);
+    }
   });
 
-  it('inserts a new pinned tab after the active tab', () => {
-    let state = openTab(initialWorkbench(), chat('a'));
-    state = openTab(state, chat('b'));
-    state = activateTab(state, 'chat:a');
-    state = openTab(state, chat('c'));
-    expect(ids(state)).toEqual(['chat:a', 'chat:c', 'chat:b']);
+  it('brings what is open already to the front, in whichever pane, and never opens it twice', () => {
+    const state = opened('a', 'b');
+    for (const options of [{}, { background: true }]) {
+      const again = openTab(state, chat('a'), options);
+      expect([ids(again), focusedPane(again).activeTabId]).toEqual([['chat:a', 'chat:b'], 'chat:a']);
+    }
+    const two = focusPane(openTab(state, chat('w'), { target: 'other' }), 'pane-1');
+    for (const options of [{}, { target: { paneId: 'pane-1' } }]) {
+      const again = openTab(two, chat('w'), options);
+      expect([ids(again, 0), ids(again, 1), again.focusedPaneId]).toEqual([['chat:a', 'chat:b'], ['chat:w'], 'pane-2']);
+    }
+    // Dropped somewhere, it goes there.
+    expect(ids(openTab(two, chat('w'), { target: { paneId: 'pane-1' }, index: 1 }))).toEqual(['chat:a', 'chat:w', 'chat:b']);
   });
 
-  it('activates an open tab instead of opening it twice, pinning on a non-preview open', () => {
-    let state = openTab(initialWorkbench(), chat('a'), { preview: true });
-    state = openTab(state, chat('b'));
-    state = openTab(state, chat('a'), { preview: true });
-    expect(ids(state)).toEqual(['chat:a', 'chat:b']);
-    expect(state.panes[0]!.tabs[0]!.preview).toBe(true);
-    state = openTab(state, chat('a'));
-    expect(state.panes[0]!.tabs[0]!.preview).toBe(false);
+  it('behind the one in front, several wait in the order they were opened', () => {
+    let state = activateTab(opened('a', 'z'), 'chat:a');
+    state = openTab(state, chat('b'), { background: true });
+    state = openTab(state, chat('c'), { background: true });
+    expect([ids(state), focusedPane(state).activeTabId]).toEqual([['chat:a', 'chat:b', 'chat:c', 'chat:z'], 'chat:a']);
+    // A click goes right after the tab in front, whatever waits there.
+    expect(ids(openTab(state, chat('d')))).toEqual(['chat:a', 'chat:d', 'chat:b', 'chat:c', 'chat:z']);
+    // Behind another tab it starts again, also when one of them was closed.
+    expect(ids(openTab(activateTab(state, 'chat:b'), chat('e'), { background: true }))).toEqual(['chat:a', 'chat:b', 'chat:e', 'chat:c', 'chat:z']);
+    expect(ids(openTab(closeTab(state, 'chat:c'), chat('e'), { background: true }))).toEqual(['chat:a', 'chat:e', 'chat:b', 'chat:z']);
+    // A drop says where, and shows it.
+    state = openTab(state, chat('d'), { target: { paneId: 'pane-1' }, index: 0 });
+    expect([ids(state)[0], focusedPane(state).activeTabId]).toEqual(['chat:d', 'chat:d']);
   });
 
-  it('pins a preview tab', () => {
-    let state = openTab(initialWorkbench(), chat('a'), { preview: true });
-    state = pinTab(state, 'chat:a');
-    expect(state.panes[0]!.tabs[0]!.preview).toBe(false);
-    // A pinned tab is not replaced by the next preview.
-    state = openTab(state, chat('b'), { preview: true });
-    expect(ids(state)).toEqual(['chat:a', 'chat:b']);
+  it('shows a tab opened behind nothing', () => {
+    expect(focusedPane(openTab(initialWorkbench(), chat('a'), { background: true })).activeTabId).toBe('chat:a');
+  });
+
+  it('remembers that the last tab was closed by hand, until something opens', () => {
+    const one = openTab(initialWorkbench(), chat('a'));
+    expect(closeTab(one, 'chat:a').emptied).toBe(true);
+    expect(closeAllTabs(one, 'pane-1').emptied).toBe(true);
+    expect(openTab(closeTab(one, 'chat:a'), chat('b')).emptied).toBeUndefined();
+    // Deleted elsewhere: nobody closed it.
+    expect(pruneTabs(one, () => false).emptied).toBeUndefined();
+    // A start shows the last conversation again.
+    expect(deserializeWorkbench(serializeWorkbench(closeTab(one, 'chat:a'))).emptied).toBeUndefined();
   });
 
   it('keys tabs by what they show', () => {
@@ -87,86 +111,45 @@ describe('workbench model: open, preview, pin', () => {
     expect(tabKey({ kind: 'new-chat' })).toBe('new-chat:');
     expect(tabKey({ kind: 'automations', scheduleId: 'x' })).toBe('automation:x');
     expect(tabKey({ kind: 'doc', docId: 'd1', path: '/a' })).toBe('doc:d1');
+    expect(tabKey({ kind: 'im', view: 'later' })).toBe('im:later');
   });
 });
 
-describe('workbench model: shared IM utility tab', () => {
-  it('switches one pinned tab between all utility views and keeps conversations to its right', () => {
-    let state = normalizeImUtilityTabs(initialWorkbench(), true);
-    expect(ids(state)).toEqual(['im:utility']);
-    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'threads' });
-    state = openImUtility(state, 'threads');
-    state = openImUtility(state, 'later');
-    state = openImUtility(state, 'drafts');
-    expect(ids(state)).toEqual(['im:utility']);
-    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'drafts' });
-    state = openTab(state, { kind: 'conversation', channelId: 'build' });
-    expect(ids(state)).toEqual(['im:utility', 'conversation:build']);
+describe('workbench model: the first start after the update', () => {
+  const stored = (tabs: object[], active: string) => ({ v: 1, panes: [{ id: 'pane-1', tabs, active }], focused: 'pane-1', split: 0.5 });
+
+  it('keeps every open tab, and a click opens one more', () => {
+    const restored = deserializeWorkbench(stored([
+      { ref: { kind: 'chat', sessionId: 'a' }, preview: false },
+      { ref: { kind: 'bot', botId: 'b' }, preview: false },
+      { ref: { kind: 'settings' }, preview: false },
+    ], 'bot:b'));
+    expect(ids(restored)).toEqual(['chat:a', 'bot:b']);
+    expect(restored.panes[0]!.activeTabId).toBe('bot:b');
+    expect(ids(openTab(restored, chat('c')))).toEqual(['chat:a', 'bot:b', 'chat:c']);
   });
 
-  it('is closable, stays at index 0 while open, and re-inserts at index 0 without auto-opening', () => {
-    let state = openImUtility(initialWorkbench(), 'threads');
-    state = openTab(state, chat('a'));
-    const utility = state.panes[0]!.tabs[0]!;
-    expect(moveTab(state, utility.id, 'pane-1', 1)).toBe(state);
-    // Closing the utility tab removes it and activates the remaining tab.
-    state = closeTab(state, utility.id);
-    expect(ids(state)).toEqual(['chat:a']);
-    expect(state.panes[0]!.activeTabId).toBe('chat:a');
-    // Opening regular tabs or normalizing without ensure does not auto-recreate it.
-    state = openTab(state, { kind: 'conversation', channelId: 'build' });
-    state = normalizeImUtilityTabs(state, false);
-    expect(ids(state)).toEqual(['chat:a', 'conversation:build']);
-    // Re-opening Threads/Later/Drafts inserts it back at index 0 and activates it.
-    state = openImUtility(state, 'later');
-    expect(ids(state)).toEqual(['im:utility', 'chat:a', 'conversation:build']);
-    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'later' });
-    expect(state.panes[0]!.activeTabId).toBe('im:utility');
-    // Closing all tabs leaves the pane empty just like regular tabs.
-    const empty = closeAllTabs(state, 'pane-1');
-    expect(ids(empty)).toEqual([]);
-    expect(empty.panes[0]!.activeTabId).toBeNull();
-    // Restoring a persisted workbench without the utility tab keeps it closed.
-    const restored = deserializeWorkbench({
+  it('turns the one tab of Threads, Later and Drafts into the page it showed', () => {
+    const shared = (view: string, active: string) => deserializeWorkbench(stored([{ ref: { kind: 'im', view }, preview: false }, { ref: { kind: 'chat', sessionId: 'a' } }], active));
+    expect([ids(shared('later', 'im:utility')), shared('later', 'im:utility').panes[0]!.activeTabId]).toEqual([['im:later', 'chat:a'], 'im:later']);
+    expect([ids(shared('home', 'im:home')), shared('home', 'im:home').panes[0]!.activeTabId]).toEqual([['im:threads', 'chat:a'], 'im:threads']);
+    expect(ids(deserializeWorkbench(stored([{ ref: { kind: 'threads' } }, { ref: { kind: 'im', view: 'drafts' } }], 'threads')))).toEqual(['im:threads', 'im:drafts']);
+  });
+
+  it('stores what an older version reads, with every tab as one that no click takes there', () => {
+    const state = openTab(openTab(initialWorkbench(), channel('x')), chat('a'));
+    const record = JSON.parse(JSON.stringify(serializeWorkbench(state)));
+    expect(record).toEqual({
       v: 1,
-      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'chat', sessionId: 'a' }, preview: false }], active: 'chat:a' }],
+      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'conversation', channelId: 'x' }, kept: true }, { ref: { kind: 'chat', sessionId: 'a' }, kept: true }], active: 'chat:a' }],
       focused: 'pane-1',
       split: 0.5,
     });
-    expect(ids(restored)).toEqual(['chat:a']);
-  });
-
-  it('migrates a persisted Home view to Threads', () => {
-    const restored = deserializeWorkbench({
-      v: 1,
-      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'im', view: 'home' }, preview: false }], active: 'im:home' }],
-      focused: 'pane-1',
-      split: 0.5,
-    });
-    expect(ids(restored)).toEqual(['im:utility']);
-    expect(restored.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'threads' });
-    expect(restored.panes[0]!.activeTabId).toBe('im:utility');
-  });
-
-  it('normalizes legacy utility tabs on restore and keeps the previously active view', () => {
-    const restored = deserializeWorkbench({
-      v: 1,
-      panes: [{
-        id: 'pane-1',
-        tabs: [
-          { ref: { kind: 'threads' }, preview: false },
-          { ref: { kind: 'chat', sessionId: 'a' }, preview: false },
-          { ref: { kind: 'im', view: 'later' }, preview: false },
-          { ref: { kind: 'im', view: 'drafts' }, preview: false },
-        ],
-        active: 'im:later',
-      }],
-      focused: 'pane-1',
-      split: 0.5,
-    });
-    expect(ids(restored)).toEqual(['im:utility', 'chat:a']);
-    expect(restored.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'later' });
-    expect(restored.panes[0]!.activeTabId).toBe('im:utility');
+    // One with kept tabs and others opens as it was.
+    delete record.panes[0].tabs[0].kept;
+    const restored = deserializeWorkbench(record);
+    expect(restored.panes[0]!.tabs).toEqual(state.panes[0]!.tabs);
+    expect(serializeWorkbench(restored)).toEqual(serializeWorkbench(state));
   });
 });
 
@@ -198,10 +181,11 @@ describe('workbench model: the other pane rule', () => {
     expect(ids(state, 1)).toEqual(['chat:b']);
   });
 
-  it('can open without taking focus', () => {
+  it('opens one more there', () => {
     let state = openTab(initialWorkbench(), chat('a'));
-    state = openTab(state, chat('w'), { target: 'other', relativeTo: 'pane-1', focus: false });
-    expect(state.focusedPaneId).toBe('pane-1');
+    state = openTab(state, chat('w'), { target: 'other', relativeTo: 'pane-1' });
+    state = openTab(activateTab(state, 'chat:a'), chat('v'), { target: 'other', relativeTo: 'pane-1' });
+    expect([ids(state, 0), ids(state, 1)]).toEqual([['chat:a'], ['chat:w', 'chat:v']]);
     expect(otherPaneId(state, 'pane-1')).toBe(state.panes[1]!.id);
   });
 });
@@ -258,14 +242,67 @@ describe('workbench model: close', () => {
   });
 });
 
+describe('workbench model: a closed tab comes back', () => {
+  const there = () => true;
+  const again = (state: WorkbenchState) => reopenTab(state, there);
+
+  it('in front and where it stood, the last one first', () => {
+    let state = opened('a', 'b', 'c', 'd');
+    state = closeTab(closeTab(state, 'chat:b'), 'chat:d');
+    expect(ids(state)).toEqual(['chat:a', 'chat:c']);
+    state = again(state);
+    expect([ids(state), focusedPane(state).activeTabId]).toEqual([['chat:a', 'chat:c', 'chat:d'], 'chat:d']);
+    state = again(state);
+    expect([ids(state), focusedPane(state).activeTabId]).toEqual([['chat:a', 'chat:b', 'chat:c', 'chat:d'], 'chat:b']);
+    expect(again(state)).toBe(state);
+  });
+
+  it.each<[string, (state: WorkbenchState) => WorkbenchState]>([
+    ['others', state => closeOtherTabs(state, 'chat:c')],
+    ['to the right', state => closeTabsToRight(state, 'chat:a')],
+    ['all', state => closeAllTabs(state, 'pane-1')],
+  ])('after "Close %s" the row is as it was', (_name, close) => {
+    const state = opened('a', 'b', 'c', 'd');
+    let back = close(state);
+    while (lastClosed(back, there)) back = again(back);
+    expect(ids(back)).toEqual(ids(state));
+  });
+
+  it('the last ten of the view, and none twice', () => {
+    const many = Array.from({ length: 14 }, (_, index) => `s${index}`);
+    let state = many.reduce((now, id) => closeTab(now, `chat:${id}`), opened(...many));
+    for (let i = 0; i < 3; i += 1) state = closeTab(openTab(state, chat('s13')), 'chat:s13');
+    expect(state.closed!.map(({ ref }) => tabKey(ref))).toEqual(many.slice(4).map(id => `chat:${id}`));
+  });
+
+  it('skips what is open again, what is gone, and what was never closed by hand', () => {
+    let state = closeAllTabs(opened('a', 'b', 'c'), 'pane-1');
+    state = openTab(state, chat('a'));
+    const exists = (ref: TabRef) => tabKey(ref) !== 'chat:b';
+    expect(tabKey(lastClosed(state, exists)!.ref)).toBe('chat:c');
+    expect(lastClosed(pruneTabs(opened('a', 'b'), tab => tab.id !== 'chat:b'), there)).toBeUndefined();
+    // A document goes with its tab, its file does not; without one nothing is left.
+    const doc = (path?: string): TabRef => ({ kind: 'doc', docId: 'd', path });
+    expect(lastClosed(closeTab(openTab(state, doc('/a.md')), 'doc:d'), there)!.ref).toEqual({ kind: 'file', workingTreeId: null, path: '/a.md' });
+    expect(tabKey(lastClosed(closeTab(openTab(state, doc()), 'doc:d'), exists)!.ref)).toBe('chat:c');
+  });
+
+  it('in its pane, or, without that, after the tab in front', () => {
+    let state = openTab(openTab(opened('a', 'b'), chat('w'), { target: 'other' }), chat('x'));
+    state = closeTab(state, 'chat:w');
+    expect(ids(again(focusPane(state, 'pane-1')), 1)).toEqual(['chat:w', 'chat:x']);
+    state = activateTab(closeTab(state, 'chat:x'), 'chat:a');
+    expect([state.panes.length, ids(again(state))]).toEqual([1, ['chat:a', 'chat:x', 'chat:b']]);
+  });
+});
+
 describe('workbench model: reorder, move, split', () => {
-  it('reorders within a pane and pins the dragged tab', () => {
+  it('reorders within a pane', () => {
     let state = openTab(initialWorkbench(), chat('a'));
     state = openTab(state, chat('b'));
-    state = openTab(state, chat('c'), { preview: true });
+    state = openTab(state, chat('c'));
     state = moveTab(state, 'chat:c', 'pane-1', 0);
     expect(ids(state)).toEqual(['chat:c', 'chat:a', 'chat:b']);
-    expect(state.panes[0]!.tabs[0]!.preview).toBe(false);
   });
 
   it('moves a tab to the other pane at an index', () => {
@@ -330,17 +367,17 @@ describe('workbench model: reorder, move, split', () => {
 describe('workbench model: persistence', () => {
   it('round-trips panes, tabs, focus and split', () => {
     let state = openTab(initialWorkbench(), chat('a'));
-    state = openTab(state, { kind: 'settings' });
+    state = openTab(state, { kind: 'bot', botId: 'b' });
     state = openTab(state, { kind: 'panel', sessionId: 'a', panel: { kind: 'summary' } }, { target: 'other' });
     state = setSplit(state, 0.6);
     const restored = deserializeWorkbench(JSON.parse(JSON.stringify(serializeWorkbench(state))));
     expect(restored.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([
-      ['chat:a', 'settings'],
+      ['chat:a', 'bot:b'],
       ['panel:a:summary'],
     ]);
     expect(restored.focusedPaneId).toBe(state.focusedPaneId);
     expect(restored.split).toBe(0.6);
-    expect(restored.panes[0]!.activeTabId).toBe('settings');
+    expect(restored.panes[0]!.activeTabId).toBe('bot:b');
   });
 
   it('keeps files by path and drops what cannot come back', () => {
@@ -349,8 +386,15 @@ describe('workbench model: persistence', () => {
     state = openTab(state, { kind: 'panel', sessionId: 's', panel: { kind: 'plan', id: 'p' } });
     const restored = deserializeWorkbench(serializeWorkbench(state));
     expect(restored.panes[0]!.tabs.map(tab => tab.ref)).toEqual([
-      { kind: 'doc', docId: null, path: '/repo/a.ts', name: 'a.ts' },
+      { kind: 'file', workingTreeId: null, path: '/repo/a.ts' },
     ]);
+  });
+
+  it('a file that no working tree has keeps its whole path, and comes back in front', () => {
+    const ref: TabRef = { kind: 'file', workingTreeId: null, path: '/notes/plan.md' };
+    expect(tabKey(ref)).toBe('file::/notes/plan.md');
+    const restored = deserializeWorkbench(serializeWorkbench(openTab(openTab(initialWorkbench(), chat('a')), ref)));
+    expect([restored.panes[0]!.tabs[1]!.ref, restored.panes[0]!.activeTabId]).toEqual([ref, 'file::/notes/plan.md']);
   });
 
   it('falls back to one empty pane on malformed data', () => {
@@ -370,7 +414,6 @@ describe('workbench model: persistence', () => {
     expect(restored.panes[0]!.activeTabId).toBe('chat:a');
     expect(restored.focusedPaneId).toBe('pane-1');
     expect(restored.split).toBe(0.5);
-    expect(findTab(restored, 'chat:a')?.tab.preview).toBe(true);
   });
 
   it("drops a stored Task page and nothing else (owner 2026-12-07: no Tasks view)", () => {
@@ -379,7 +422,7 @@ describe('workbench model: persistence', () => {
       panes: [
         {
           id: 'pane-1',
-          tabs: [{ ref: { kind: 'chat', sessionId: 'a' } }, { ref: { kind: 'task', taskId: 't1' } }, { ref: { kind: 'settings' } }],
+          tabs: [{ ref: { kind: 'chat', sessionId: 'a' } }, { ref: { kind: 'task', taskId: 't1' } }, { ref: { kind: 'bot', botId: 'b' } }],
           active: 'task:t1',
         },
         { id: 'pane-2', tabs: [{ ref: { kind: 'chat', sessionId: 'b' } }], active: 'chat:b' },
@@ -389,7 +432,7 @@ describe('workbench model: persistence', () => {
     });
     // The rest of the layout comes back as it was; the pane whose Task page
     // was active shows its first tab.
-    expect(restored.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([['chat:a', 'settings'], ['chat:b']]);
+    expect(restored.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([['chat:a', 'bot:b'], ['chat:b']]);
     expect(restored.panes[0]!.activeTabId).toBe('chat:a');
     expect(restored.panes[1]!.activeTabId).toBe('chat:b');
     expect(restored.focusedPaneId).toBe('pane-2');

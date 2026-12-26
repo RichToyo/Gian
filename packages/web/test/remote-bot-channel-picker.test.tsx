@@ -225,14 +225,17 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
     expect(within(existingRow).getByText('Linux Server C')).toBeInTheDocument();
 
     // Candidate remote bot appears and can be added without calling /link.
-    const candRow = await within(pop).findByTestId('member-candidate-remote:dev_mac_studio_b:mem_remote_scout');
+    await user.click(within(pop).getByTestId('members-add'));
+    const candRow = await within(pop).findByTestId('member-pick-remote:dev_mac_studio_b:mem_remote_scout');
     expect(within(candRow).getByText('Scout B')).toBeInTheDocument();
     expect(within(candRow).getByText('Mac Studio B')).toBeInTheDocument();
-    await user.click(within(candRow).getByTestId('member-add-remote:dev_mac_studio_b:mem_remote_scout'));
+    await user.click(within(candRow).getByRole('checkbox'));
+    await user.click(within(pop).getByTestId('members-pick-submit'));
     await waitFor(() => expect(calls.some(c => c.method === 'PUT' && c.path === '/api/pa/channels/build/members/mem_remote_scout')).toBe(true));
     expect(calls.some(c => c.path === '/api/pa/remote-bots/link')).toBe(false);
 
-    // Live directory WS invalidation (im:member / im:status) brings in a new remote bot while popover stays open.
+    // Live directory WS invalidation (im:member / im:status) brings in a new remote bot while the picker stays open.
+    await user.click(await within(pop).findByTestId('members-add'));
     remoteItems = [
       ...remoteItems,
       companyRemoteBot({
@@ -244,11 +247,12 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
       }),
     ];
     act(() => { invalidateImDirectory(); });
-    const liveRow = await within(pop).findByTestId('member-candidate-remote:dev_workstation_d:mem_remote_new_d');
+    const liveRow = await within(pop).findByTestId('member-pick-remote:dev_workstation_d:mem_remote_new_d');
     expect(within(liveRow).getByText('Analyst D')).toBeInTheDocument();
     expect(within(liveRow).getByText('Workstation D')).toBeInTheDocument();
 
     // Remove existing remote bot member.
+    await user.click(within(pop).getByRole('button', { name: 'Back to members' }));
     await user.click(within(pop).getByTestId('member-remove-mem_remote_existing'));
     await waitFor(() => expect(calls.some(c =>
       c.method === 'PUT' &&
@@ -542,12 +546,13 @@ describe('Members popover avatars, inactive filtering, and inline error visibili
     expect(joinedImg).not.toBeNull();
     expect(joinedImg?.getAttribute('src')).toBe(CUSTOM_IMG);
 
-    const candRow = within(pop).getByTestId('member-candidate-cand-1');
+    await user.click(within(pop).getByTestId('members-add'));
+    const candRow = within(pop).getByTestId('member-pick-cand-1');
     const candImg = candRow.querySelector('img');
     expect(candImg).not.toBeNull();
     expect(candImg?.getAttribute('src')).toBe(CUSTOM_IMG);
 
-    const remoteRow = await within(pop).findByTestId('member-candidate-remote:dev_mac_studio_b:mem_r1');
+    const remoteRow = await within(pop).findByTestId('member-pick-remote:dev_mac_studio_b:mem_r1');
     const remoteImg = remoteRow.querySelector('img');
     expect(remoteImg).not.toBeNull();
     expect(remoteImg?.getAttribute('src')).toBe('https://cdn.example/r1.png');
@@ -577,7 +582,9 @@ describe('Members popover avatars, inactive filtering, and inline error visibili
     const { user } = await setupView({ scenes });
     await user.click(screen.getByTestId('members-toggle'));
     const pop = screen.getByTestId('members-popover');
-    await user.click(within(pop).getByTestId('member-add-inbox'));
+    await user.click(within(pop).getByTestId('members-add'));
+    await user.click(within(pop).getByRole('checkbox', { name: 'Inbox' }));
+    await user.click(within(pop).getByTestId('members-pick-submit'));
 
     const alert = await within(pop).findByTestId('members-error');
     expect(alert).toHaveRole('alert');

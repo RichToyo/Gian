@@ -734,6 +734,90 @@ func TestLiveSocketModeHotReloadAndEchoDedup(t *testing.T) {
 	}
 }
 
+func TestSlackUnfurlPreservesGianMarkdownUntilRemoteEdit(t *testing.T) {
+	ctx := t.Context()
+	host := newTestHostAdapter(t, LocalBotInfo{ID: "ops"})
+	slack := newMockSlackServer(t)
+	mgr := newTestManager(t, host, slack)
+	conv, err := host.OpenLocalDM(ctx, "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const channel = "D_OPS"
+	owner, token := "U_OWNER", "xoxp-test"
+	if _, err := mgr.UpdateConfig(ctx, ConfigUpdateRequest{
+		OwnerSlackUserID: &owner, PrimaryUserToken: &token, ChannelMap: map[string]string{conv.ID: channel},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const url = "https://github.com/example/project/pull/42"
+	const original = "## Review\n- **Ready**\n- 👉 " + url
+	msg, err := host.LocalClient().SendMessage(ctx, c.SendMessageCmd{
+		ClientMsgID: "review", Actor: host.LocalOwner(), ConversationID: conv.ID, Body: original,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.mirrorGianMessage(ctx, msg, false); err != nil {
+		t.Fatal(err)
+	}
+	mapping, ok, err := mgr.store.GetMessageByGianIDInChannel(msg.ID, channel)
+	if err != nil || !ok || mapping.Origin != OriginGian {
+		t.Fatalf("missing outbound mapping: %+v, %v", mapping, err)
+	}
+	var fallback string
+	for _, call := range slack.snapshotCalls() {
+		if call.Method == "chat.postMessage" {
+			fallback, _ = call.Payload["text"].(string)
+		}
+	}
+	if fallback != "*Review*\n- *Ready*\n- 👉 "+url {
+		t.Fatalf("unexpected Slack fallback: %q", fallback)
+	}
+	check := func(want string, edited bool) {
+		t.Helper()
+		got, err := host.LocalClient().GetMessage(ctx, conv.ID, msg.ID)
+		if err != nil || got.Body != want || (got.EditedAt != nil) != edited {
+			t.Fatalf("body = %q, edited at %v, err = %v; want %q, edited = %t", got.Body, got.EditedAt, err, want, edited)
+		}
+		stored, ok, err := mgr.store.GetMessageBySlackTS(channel, mapping.SlackTS)
+		if err != nil || !ok || stored.LastBody != want {
+			t.Fatalf("unexpected stored mapping: %+v, %v", stored, err)
+		}
+	}
+	change := func(text string, edit *SlackMessageEdit, previous *SlackMessagePayload) {
+		mgr.HandleSlackEvent(ctx, SlackEvent{
+			Type: "message", Subtype: "message_changed", Channel: channel,
+			Message:         &SlackMessagePayload{User: owner, TS: mapping.SlackTS, Text: text, Edited: edit},
+			PreviousMessage: previous,
+		})
+	}
+	unfurled := "*Review*\n- *Ready*\n- :point_right: <" + url + ">"
+	change("Review: <"+url+">", nil, nil)
+	check(original, false)
+	change(unfurled, nil, &SlackMessagePayload{Text: fallback})
+	check(original, false)
+	edit := &SlackMessageEdit{TS: "1700000001.000001"}
+	change(fallback, edit, nil)
+	check(original, false)
+	change(unfurled, edit, nil)
+	check(original, false)
+	const updated = "*Merged* :white_check_mark:\n1. _Deploy_\n2. ~Wait~"
+	change(updated, edit, &SlackMessagePayload{Text: updated})
+	check(original, false)
+	change(updated, edit, &SlackMessagePayload{Text: unfurled})
+	const merged = "**Merged** ✅\n1. *Deploy*\n2. ~~Wait~~"
+	check(merged, true)
+	change("Merged: <"+url+">", edit, &SlackMessagePayload{Text: updated, Edited: edit})
+	check(merged, true)
+	// A new edit can intentionally restore previously seen text.
+	next := &SlackMessageEdit{TS: "1700000002.000001"}
+	change("Pending", next, &SlackMessagePayload{Text: updated, Edited: edit})
+	check("Pending", true)
+	change(updated, &SlackMessageEdit{TS: "1700000003.000001"}, &SlackMessagePayload{Text: "Pending", Edited: next})
+	check(merged, true)
+}
+
 func TestEditDeleteReactionAndFailedReceiptLifecycle(t *testing.T) {
 	ctx := context.Background()
 	host := newTestHostAdapter(t, LocalBotInfo{ID: "bot-ops", Handle: "ops", DisplayName: "Ops Bot"})
@@ -759,12 +843,16 @@ func TestEditDeleteReactionAndFailedReceiptLifecycle(t *testing.T) {
 		Channel:     "D_BOT1_DM",
 		ChannelType: "im",
 		User:        "U_OWNER",
-		Text:        "Initial text",
+		Text:        "*Review*\n- :point_right: `*raw*`\n- _Next_\n1. First\n2. Second",
 		TS:          "2000.001",
 	})
 	mapping, ok, _ := mgr.Store().GetMessageBySlackTS("D_BOT1_DM", "2000.001")
 	if !ok {
 		t.Fatalf("expected mapped message")
+	}
+	initial, err := host.LocalClient().GetMessage(ctx, mapping.GianConvID, mapping.GianMsgID)
+	if err != nil || initial.Body != "**Review**\n- 👉 `*raw*`\n- *Next*\n1. First\n2. Second" || initial.EditedAt != nil {
+		t.Fatalf("unexpected inbound Markdown: %+v, %v", initial, err)
 	}
 
 	// 2. Failed receipt clears thinking indicator WITHOUT adding :white_check_mark:.

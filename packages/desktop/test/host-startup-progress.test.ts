@@ -34,6 +34,28 @@ test('reports only Runtime preparation written after the Host started', () => {
   }
 });
 
+test('knows how far a launch got', () => {
+  const dir = tempDir();
+  try {
+    const log = join(dir, 'desktop-host.log');
+    writeFileSync(log, '[gian] applied migration 0001.sql\n[gian] listening on http://host.example.test:1\n');
+    const progress = new HostStartupProgress(log);
+    progress.start();
+    progress.poll();
+    assert.deepEqual([progress.hasListened(), progress.hasMigrated()], [false, false]);
+    appendFileSync(log, '[gian] applied migration 0002.sql\n');
+    progress.poll();
+    assert.deepEqual([progress.hasListened(), progress.hasMigrated()], [false, true]);
+    appendFileSync(log, `[gian] listening on http://host.example.test:1\n${'a later line\n'.repeat(200_000)}`);
+    progress.poll();
+    assert.deepEqual([progress.hasListened(), progress.hasMigrated()], [true, true]);
+    progress.start();
+    assert.deepEqual([progress.hasListened(), progress.hasMigrated()], [false, false]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a missing log and a truncated log do not break progress', () => {
   const dir = tempDir();
   try {

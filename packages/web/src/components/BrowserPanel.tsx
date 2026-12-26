@@ -165,6 +165,10 @@ function AddressDisplay({ url }: { url: string }) {
   );
 }
 
+/** Focus or pointer in the panel's own controls. The page itself is a native
+ *  view: its keys never reach this window. */
+const insidePanel = (target: EventTarget | null) => target instanceof Element && !!target.closest('.browser-panel');
+
 export function BrowserPanel({
   tabId,
   visible,
@@ -389,23 +393,18 @@ export function BrowserPanel({
         return;
       }
       if (key === 't') {
+        // Elsewhere it opens a tab of the window.
+        if (!insidePanel(event.target)) return;
         event.preventDefault();
         void browser.createTab({ sourceSessionId: contextTargetSessionId, activate: true });
         return;
       }
-      if (key === 'w') {
+      // Back and Forward belong to the page only while the panel has focus;
+      // anywhere else they walk the app's own history.
+      if (key === '[' || key === ']') {
+        if (!insidePanel(event.target)) return;
         event.preventDefault();
-        void browser.closeTab(tabId);
-        return;
-      }
-      if (key === '[') {
-        event.preventDefault();
-        void browser.goBack(tabId).then(applyState);
-        return;
-      }
-      if (key === ']') {
-        event.preventDefault();
-        void browser.goForward(tabId).then(applyState);
+        void (key === '[' ? browser.goBack(tabId) : browser.goForward(tabId)).then(applyState);
         return;
       }
       if (key === 'f') {
@@ -424,8 +423,19 @@ export function BrowserPanel({
         applyZoom(DEFAULT_BROWSER_ZOOM_FACTOR);
       }
     };
+    // The mouse's back / forward buttons over the toolbar. App.tsx leaves an
+    // event alone that somebody already used.
+    const onMouseUp = (event: MouseEvent) => {
+      if ((event.button !== 3 && event.button !== 4) || !insidePanel(event.target)) return;
+      event.preventDefault();
+      void (event.button === 3 ? browser.goBack(tabId) : browser.goForward(tabId)).then(applyState);
+    };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
   }, [browser, visible, applyZoom, openFind, tabId, contextTargetSessionId, applyState]);
 
   useEffect(() => {

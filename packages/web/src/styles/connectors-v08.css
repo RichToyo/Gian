@@ -1,9 +1,6 @@
-/* 0.8 Connectors & MCP (M7, mocks 6 and 4 --connectors). Builds on the
-   Automations layout. v0.8.2 WS-3c: Settings › Connectors on the shell's
-   List-detail variant with the WS-2 primitives; sentence-case group labels
-   and one card level in the detail (audit S-14, S-17). The bot page tab,
-   the Gear summary and the Add dialog keep their 0.8 classes. Tokens only;
-   no full-row dividers. */
+/* Connectors (v0.8.4 C1), in the rail and in Settings: the list, a connector's
+   page, "+ Add" in steps, and the bot's list in its settings. Builds on the
+   Automations layout and the WS-2 primitives. Tokens only. */
 @import './automations-v08.css';
 
 .c8-icon {
@@ -14,127 +11,199 @@
 .c8-icon.lg { width: 36px; height: 36px; border-radius: var(--r-md); }
 .c8-icon.lg svg { width: 18px; height: 18px; }
 
-/* List column: coverage summary, then Built-in and Registered to Gian. */
+/* The list: who gets the servers, then Gian's own and the owner's. */
 .c8-coverage {
   display: flex; gap: 10px; margin: 0 0 var(--space-2); padding: var(--space-3) 14px; border-radius: var(--r-md);
   background: var(--accent-soft); color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
 }
 .c8-coverage > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent-text); }
 .c8-coverage > span { display: flex; flex-direction: column; gap: 2px; }
-.c8-coverage strong { color: var(--text); font-weight: 600; }
+.c8-coverage strong { color: var(--text); font-weight: 700; }
 .c8-group { display: flex; flex-direction: column; gap: 2px; }
 .c8-group + .c8-group { margin-top: var(--space-2); }
-.c8-group-hd { margin: 0; padding: 10px var(--space-2) 4px; color: var(--text-3); font: 500 var(--fz-11)/1.3 var(--font-sans); }
-.c8-row .ui-list-row-trailing { align-self: flex-start; padding-top: 2px; }
+.c8-group-hd { margin: 0; padding: 10px var(--space-2) 4px; color: var(--text-3); font: 400 var(--fz-11)/1.3 var(--font-sans); }
+.c8-row .ui-list-row-trailing { align-self: flex-start; min-width: 0; padding-top: 2px; }
+.c8-row .ui-chip { white-space: normal; }
 .c8-row-sub { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 3px; }
 .c8-chips { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .c8-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-failed { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.c8-failed p { margin: 0; overflow-wrap: anywhere; }
 
-/* Health chips: the WS-2 Chip; the bot tabs' `pill8` keeps these tones. */
-.pill8.c8-health[data-health="alive"] { background: var(--ok-soft); color: var(--ok); }
-.pill8.c8-health[data-health="unreachable"] { background: var(--danger-soft); color: var(--danger); }
-.pill8.c8-health[data-health="checking"] { background: var(--info-soft); color: var(--info); }
-.pill8.c8-health[data-health="checking"]::before { display: none; }
-.pill8.c8-health[data-health="reserved"]::before { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
-/* I3: configured in Gian, not mounted on agents yet (no health to show). */
-.pill8.c8-health[data-health="configured"] { background: var(--surface-2); color: var(--text-2); }
-.pill8.c8-health[data-health="configured"]::before { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
 .c8-health svg { width: 12px; height: 12px; }
-.c8-gate { margin: var(--space-2) var(--space-1) 0; }
-.c8-ok {
-  margin: var(--space-2) 0 0; padding: var(--space-2) 10px; border-radius: var(--r-sm);
-  background: var(--ok-soft); color: var(--ok); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
-}
 .c8-spin { animation: c8-spin 1s linear infinite; }
 @keyframes c8-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .c8-spin { animation: none; } }
 
-/* Detail well: head line, description, then one Section per topic. */
-.c8-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font: 500 var(--type-small)/1 var(--font-sans); white-space: nowrap; }
+/* A connector's page: its head, then one Section per topic. */
+.a8-detail.c8-detail { container: c8-page / inline-size; overflow-wrap: anywhere; }
+.c8-dh { flex-wrap: wrap; row-gap: 4px; }
+.c8-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); font: 400 var(--type-small)/1.4 var(--font-sans); }
 .c8-desc { margin: 4px 0 0; max-width: 760px; color: var(--text-2); font: var(--fw-body) var(--type-body)/var(--lh-body) var(--font-sans); }
-.c8-section > .a8-note { margin-top: var(--space-2); }
-.c8-lead { margin: 0 var(--space-1) var(--space-2); color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-lead { margin: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-section > .c8-lead { margin: 0 var(--space-1) var(--space-2); }
+.c8-section > .c8-foot { margin: var(--space-2) var(--space-1) 0; }
+.c8-kind { color: var(--text-2); font: var(--fw-small) var(--type-small)/1.3 var(--font-sans); white-space: nowrap; }
+.c8-quiet { margin: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.ui-row-help.c8-near, .c8-near { display: block; color: var(--warn-text); }
+
+/* Its bots. */
+.c8-face { flex: none; display: inline-flex; }
+.c8-agent-name { color: var(--text-2); font-weight: 400; }
+.c8-bot.is-marked { background: var(--accent-soft); }
+.c8-bot.is-marked:first-child { border-radius: var(--r-md) var(--r-md) 0 0; }
+.c8-bot.is-marked:last-child { border-radius: 0 0 var(--r-md) var(--r-md); }
+.c8-bot.is-marked:only-child { border-radius: var(--r-md); }
+
+/* What came. */
+.c8-events { width: 100%; border-collapse: collapse; font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); color: var(--text); }
+.c8-events th, .c8-events td { padding: 7px 8px; text-align: left; vertical-align: top; }
+.c8-events :is(th, td):first-child { padding-left: var(--space-4); white-space: nowrap; }
+.c8-events :is(th, td):last-child { padding-right: var(--space-4); width: 45%; }
+.c8-events th { padding-top: 10px; color: var(--text-2); font-weight: 700; font-size: var(--type-caption); }
+.c8-events tr + tr td, .c8-events tbody tr:first-child td { box-shadow: inset 0 1px 0 var(--hairline-2); }
+.c8-events time { font-variant-numeric: tabular-nums; color: var(--text-2); }
+.c8-events code { font: var(--fw-body) var(--type-caption)/1.6 var(--font-mono); color: var(--text); }
+.c8-why { margin-left: var(--space-2); color: var(--text-2); }
+.c8-none { display: flex; flex-direction: column; gap: 2px; padding: var(--space-4); color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-none strong { color: var(--text); font: 700 var(--type-body)/var(--lh-body) var(--font-sans); }
+
+/* How to send one. */
+.c8-send { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.c8-send-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.c8-nofiles { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.c8-code { display: flex; align-items: flex-start; gap: var(--space-2); padding: 8px 8px 8px 12px; border-radius: var(--r-sm); background: var(--surface-inset); }
+.c8-code pre {
+  flex: 1; min-width: 0; margin: 0; padding: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text); font: var(--fw-body) var(--type-caption)/1.55 var(--font-mono); border-radius: var(--r-xs);
+}
+.c8-code pre:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.c8-code .ui-btn, .c8-token .ui-btn { flex: none; }
+.c8-fields { display: grid; gap: 6px; margin: 0; font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-fields > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: var(--space-2); }
+.c8-fields dt code { font: var(--fw-body) var(--type-caption)/1.6 var(--font-mono); color: var(--text); }
+.c8-fields dd { margin: 0; color: var(--text-2); }
+
+/* A server. */
 .c8-health-row .ui-row-label { display: flex; }
-.c8-diag-row { align-items: flex-start; }
-.c8-diag-row > .ui-row-text > .ui-row-label { display: none; }
-.c8-diag {
-  display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; padding: 10px var(--space-3);
-  border-radius: var(--r-sm); background: var(--danger-soft); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
-}
-.c8-diag dt { color: var(--text-2); }
-.c8-diag dd { margin: 0; color: var(--text); }
-.ui-row.c8-agent { min-height: 48px; }
-.c8-agent .ui-row-help { margin-top: 0; }
-.c8-kind { color: var(--text-3); font: var(--fw-small) var(--type-small)/1 var(--font-sans); white-space: nowrap; }
-.c8-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
-.c8-off { color: var(--text-3) !important; opacity: 0.75; }
-.c8-off .ui-row-label { color: var(--text-3); }
-.c8-none .ui-row-label, .c8-perm-summary .ui-row-label { color: var(--text-2); font-weight: 450; }
-.ui-row.c8-perm-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
-.c8-perm-row code, .c8-kv-value code, .c8-diag code {
+.c8-verdict { padding: 0 var(--space-4) 12px; color: var(--text); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-launch { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 var(--space-4) 14px; font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); color: var(--text-2); }
+.c8-launch p { margin: 0; }
+:is(.c8-launch, .c8-kv-value, .c8-tool) code {
   font: var(--fw-body) var(--type-caption)/1.6 var(--font-mono); padding: 1px 7px; border-radius: var(--r-xs);
-  background: var(--surface-inset); color: var(--text);
+  background: var(--surface-inset); color: var(--text); overflow-wrap: anywhere;
 }
-.ui-row.c8-kv-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
-.c8-kv-row .ui-row-label { color: var(--text-2); font-weight: 500; }
-.c8-kv-row .ui-row-control { flex: 1 1 60%; justify-content: flex-end; }
-.c8-kv-value { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); text-align: right; }
+.ui-row.c8-agent, .ui-row.c8-tool, .ui-row.c8-kv-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
+.c8-off .ui-row-label, .c8-more .ui-row-label { color: var(--text-2); font-weight: 400; }
+.c8-kv-row .ui-row-label { color: var(--text-2); font-weight: 400; }
+.c8-kv-row .ui-row-text { flex: none; }
+.c8-kv-row .ui-row-control { flex: 1; min-width: 0; justify-content: flex-end; }
+.c8-kv-value { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); text-align: right; }
+.c8-env { display: inline-flex; align-items: center; gap: 6px; }
 
-/* A connected bot: open its binding (the whole row) · Unbind. */
-.ui-row.c8-binding { gap: var(--space-2); padding-top: 0; padding-bottom: 0; }
-.c8-bound { width: 100%; gap: 12px; border: 0; background: none; cursor: pointer; text-align: left; color: var(--text); padding: 10px 0; }
-.c8-bound strong { font: 600 var(--type-body)/var(--lh-body) var(--font-sans); white-space: nowrap; }
-.c8-bound .c8-meta { flex: 1; min-width: 0; }
-.c8-binding .c8-bound { flex: 1; min-width: 0; display: flex; align-items: center; min-height: 56px; border-radius: var(--r-sm); }
-.c8-binding .c8-bound:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.c8-wake { flex: none; }
-.c8-unbind { flex: none; }
-
-/* Bot page tab (mock 4 --connectors) and computer-use card. */
+/* Computer Use. */
 .c8-line { margin: 0; color: var(--text-3); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
 .c8-card { padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; }
 .c8-card .cap8 { display: flex; align-items: center; gap: 7px; }
 .c8-card .cap8 svg { width: 14px; height: 14px; }
-.a8-detail.c8-detail, .c8-card, .c8-line, .c8-detail .a8-note, .c8-health-line > * {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
+.a8-detail.c8-detail, .c8-card, .c8-line, .c8-health-line > * { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.pill8.c8-health[data-health="alive"] { background: var(--ok-soft); color: var(--ok); }
+.pill8.c8-health[data-health="unreachable"] { background: var(--danger-soft); color: var(--danger); }
 .c8-tools { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.c8-tools code { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; min-width: 0; white-space: normal; padding: 3px 7px; border-radius: 6px; background: var(--surface-2, #8882); }
-.c8-card-head > :last-child { flex-shrink: 0; }
+.c8-tools code {
+  max-width: 100%; box-sizing: border-box; min-width: 0; overflow-wrap: anywhere; white-space: normal; padding: 3px 7px; border-radius: 6px;
+  background: var(--surface-2); color: var(--text); font: var(--fw-body) var(--type-caption)/1.5 var(--font-mono);
+}
 .c8-card-head { flex-wrap: wrap; gap: 6px; display: flex; align-items: center; justify-content: space-between; }
+.c8-card-head > :last-child { flex-shrink: 0; }
 .c8-health-line { flex-wrap: wrap; display: flex; align-items: center; gap: 10px; color: var(--text-3); font: var(--fw-small) var(--type-small)/1.4 var(--font-sans); }
 .c8-detail > .c8-card { margin-top: var(--section-gap); }
-.c8-row-icon { width: 17px; height: 17px; color: var(--text-3); flex: none; }
-.c8-mount { gap: 12px; }
-.c8-mount strong { font: 600 var(--type-body) var(--font-sans); }
-.c8-mount .c8-icon { width: 26px; height: 26px; border-radius: var(--r-sm); background: none; box-shadow: none; }
 .c8-mono { font-family: var(--font-mono); font-size: var(--type-caption); }
 
-/* ---------- switch ---------- */
-.tg8 {
-  flex: none; position: relative; width: 36px; height: 21px; border: 0; padding: 0; border-radius: 11px; cursor: pointer;
-  background: oklch(from var(--text) l c h / 0.16); transition: background 0.15s;
+/* "+ Add" and Edit. */
+.c8-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.c8-form .field8 { min-width: 0; }
+.c8-form .field8 > .ui-seg { align-self: flex-start; }
+.c8-form .input8 { width: 100%; min-width: 0; box-sizing: border-box; }
+.c8-form .input8[aria-invalid] { box-shadow: inset 0 0 0 1px var(--danger); }
+.c8-form .c8-area { height: auto; min-height: 56px; padding: 7px 10px; resize: vertical; line-height: 1.45; }
+.c8-form .hint8 { color: var(--text-2); font-weight: 400; }
+.c8-form .c8-near { font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-add [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.c8-step { margin: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-field-error { color: var(--danger); font: 400 12.5px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.c8-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.c8-form legend { padding: 0 0 5px; font: 700 12.5px var(--font-sans); color: var(--text-2); }
+.c8-form :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--accent); }
+.c8-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.c8-kinds > legend, .c8-kinds > .c8-field-error { grid-column: 1 / -1; }
+.c8-kind-pick { display: flex; gap: 9px; padding: 10px 12px; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line-control); cursor: pointer; }
+.c8-kind-pick:has(:checked) { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.c8-kind-pick:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.c8-kind-pick input { flex: none; margin: 2px 0 0; width: 15px; height: 15px; }
+.c8-kind-pick > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-kind-pick strong { color: var(--text); font: 700 var(--type-body)/var(--lh-body) var(--font-sans); }
+.c8-icons { display: flex; flex-wrap: wrap; gap: 4px; }
+.c8-icon-pick { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); color: var(--text-2); cursor: pointer; }
+.c8-icon-pick input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.c8-icon-pick svg { width: 16px; height: 16px; }
+.c8-icon-pick:hover { background: var(--row-hover); }
+.c8-icon-pick:has(:checked) { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.c8-icon-pick:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.c8-bots { display: flex; flex-direction: column; }
+.c8-bot-pick { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px; margin: 0 -8px; border-radius: var(--r-sm); cursor: pointer; color: var(--text); font: 400 var(--type-body)/var(--lh-body) var(--font-sans); }
+.c8-bot-pick:hover { background: var(--row-hover); }
+.c8-bot-pick.is-off { cursor: default; color: var(--text-2); }
+.c8-bot-pick input { flex: none; margin: 0; width: 15px; height: 15px; }
+.c8-bot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c8-wake-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.c8-wake-row > span { display: flex; flex-direction: column; min-width: 0; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-wake-row strong { color: var(--text); font: 700 var(--type-body)/var(--lh-body) var(--font-sans); }
+.c8-finished { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.c8-finished h3 { margin: 0; color: var(--text); font: 700 var(--type-heading)/var(--lh-heading) var(--font-sans); outline: none; }
+.c8-finished .c8-failed { margin: 0; }
+.c8-server { display: flex; align-items: flex-start; gap: 10px; }
+.c8-server-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; color: var(--text-2); font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans); }
+.c8-server-text > span:empty { display: none; }
+.c8-tokens { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: 14px; }
+.c8-finished .c8-tokens { margin-bottom: 0; }
+.c8-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--text); font: var(--fw-body) var(--type-body)/var(--lh-body) var(--font-sans); }
+.c8-token-row strong { flex: 1; min-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c8-token { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.c8-token code { min-width: 0; padding: 3px 8px; border-radius: var(--r-xs); background: var(--surface-inset); color: var(--text); font: var(--fw-body) var(--type-caption)/1.5 var(--font-mono); overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 480px) {
+  .c8-kinds { grid-template-columns: 1fr; }
+  .c8-add :is(.c8-code, .c8-send-head) { flex-direction: column; align-items: flex-start; }
 }
-.tg8 span {
-  position: absolute; top: 2.5px; left: 2.5px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface);
-  box-shadow: 0 1px 2px oklch(0 0 0 / 0.25); transition: transform 0.15s;
+/* A narrow page: what is beside something goes below it, and an event is one block. */
+@container c8-page (max-width: 480px) {
+  .ui-row:is(.c8-bot, .c8-health-row, .c8-kv-row, .c8-agent) { flex-wrap: wrap; row-gap: 6px; }
+  .c8-bot .ui-row-text { flex-basis: calc(100% - 42px); }
+  .c8-bot .c8-wake { flex: 1; }
+  .c8-bot .ui-row-control, .c8-health-row :is(.ui-row-text, .ui-row-control) { flex: 1 1 100%; min-width: 0; }
+  .c8-health-row .ui-row-control { flex-wrap: wrap; }
+  .c8-kind { white-space: normal; }
+  .c8-kv-row .ui-row-control, .c8-kv-value { justify-content: flex-start; text-align: left; }
+  .c8-events thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .c8-events :is(tbody, tr) { display: block; }
+  .c8-events tr { padding: 8px var(--space-4); }
+  .c8-events tr + tr { box-shadow: inset 0 1px 0 var(--hairline-2); }
+  .c8-events tr td, .c8-events td:is(:first-child, :last-child) { display: inline-block; width: auto; padding: 0 10px 0 0; box-shadow: none; }
+  .c8-code, .c8-send-head { flex-direction: column; align-items: flex-start; }
+  .c8-code pre { width: 100%; }
+  .c8-fields > div { grid-template-columns: 1fr; gap: 0; }
 }
-.tg8.on { background: var(--accent); }
-.tg8.on span { transform: translateX(15px); }
-.tg8:disabled { cursor: default; opacity: 0.5; }
-.tg8:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { .tg8, .tg8 span { transition: none; } }
+@container c8-page (max-width: 220px) {
+  .ui-row { padding-inline: 10px; }
+  .c8-bot .ui-row-text { flex-basis: 100%; }
+  .c8-bot .ui-row-control { flex-wrap: wrap; }
+  .c8-bot .c8-wake { flex-basis: 100%; }
+  .c8-agent .ui-row-text { flex-basis: calc(100% - 34px); }
+  .c8-detail .ui-chip { height: auto; min-height: 22px; padding-block: 3px; white-space: normal; overflow-wrap: normal; }
+}
 
-/* ---------- add dialog ---------- */
-.c8-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: var(--scrim); }
-.c8-dialog {
-  width: min(520px, calc(100vw - 40px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column;
-  background: var(--surface-overlay); border-radius: var(--r-xl); box-shadow: var(--shadow-3);
-}
-
-/* ---------- Gear summary ---------- */
+/* The servers of a bot, in its settings. */
 .c8-summary { list-style: none; margin: 2px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.c8-summary li { display: flex; align-items: center; gap: 8px; font: 600 14px var(--font-sans); color: var(--text); }
+.c8-summary li { display: flex; align-items: center; gap: 8px; font: 700 14px var(--font-sans); color: var(--text); }
+.c8-summary li.c8-off { color: var(--text-2); }
 .c8-summary li > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

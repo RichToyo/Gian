@@ -127,6 +127,22 @@ const workflow = (id, conclusion, extra = {}) => ({
   ...extra,
 });
 const ci = async (opts) => (await collectGithubEvent({ mode: 'ci', repo, pr, ...mock(opts) })).data;
+
+test('a dated Retry-After on a limited CI page is not a permanent denial', async (t) => {
+  const now = Date.UTC(2026, 2, 1);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const actionsPage = () => new Response(null, {
+    status: 403, headers: { 'retry-after': new Date(now + 120000).toUTCString() },
+  });
+  await assert.rejects(ci({ actionsPage }), { statusCode: 403, retryMs: 120000 });
+});
+
+test('malformed rate limit headers cannot disable the retry floor', async () => {
+  const actionsPage = () => new Response(null, {
+    status: 429, headers: { 'retry-after': 'unavailable', 'x-ratelimit-reset': 'unknown' },
+  });
+  await assert.rejects(ci({ actionsPage }), { statusCode: 429, retryMs: 60000 });
+});
 test('fork PRs with zero check runs still observe base Actions failures by exact source', async () => {
   const snapshot = await ci({
     workflows: [

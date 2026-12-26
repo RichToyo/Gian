@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
@@ -35,15 +36,6 @@ const (
 	DefaultDetailPageChars    = 4096
 )
 
-var validEfforts = map[string]bool{
-	"none":   true,
-	"low":    true,
-	"medium": true,
-	"high":   true,
-	"xhigh":  true,
-	"max":    true,
-}
-
 // EngineOptions configures the PA / Bot Orchestration Engine.
 type EngineOptions struct {
 	DB                     *sqlite.DB
@@ -55,6 +47,12 @@ type EngineOptions struct {
 	AgentLister            func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
 	CatalogOptionsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
 	Clock                  func() time.Time
+	// AfterFunc starts the timers of the delivery retries (default time.AfterFunc). It must not
+	// call fn before it returns.
+	AfterFunc func(d time.Duration, fn func()) (stop func() bool)
+	// RequestWait is how long a Worker's request waits for its assistant before the owner sees
+	// it too (default 15 seconds).
+	RequestWait time.Duration
 }
 
 type botLockEntry struct {
@@ -78,11 +76,18 @@ type Engine struct {
 	memoryReviewScheduler  MemoryReviewScheduler
 	askLifecycleHook       AskLifecycleHook
 	onAssignmentEnded      func(ctx context.Context, assignmentID, sessionID, reason string)
+	onUndelivered          func(ctx context.Context, botSessionID string)
 	clock                  func() time.Time
+
+	outbox      eventOutbox
+	requestWait time.Duration
+	settleMu    sync.Mutex // one settling at a time; also guards workerSends
+	workerSends map[string]*workerSend
 
 	writeMu      sync.Mutex
 	localGroupMu sync.Mutex
 	onBotDeleted []func(ctx context.Context, botID string) error
+	onBotResumed []func(botID string)
 
 	botLocksMu sync.Mutex
 	botLocks   map[string]*botLockEntry
@@ -104,6 +109,14 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 	if clk == nil {
 		clk = time.Now
 	}
+	afterFunc := opts.AfterFunc
+	if afterFunc == nil {
+		afterFunc = func(d time.Duration, fn func()) func() bool { return time.AfterFunc(d, fn).Stop }
+	}
+	requestWait := opts.RequestWait
+	if requestWait <= 0 {
+		requestWait = defaultRequestWait
+	}
 	return &Engine{
 		db:                     opts.DB,
 		dataDir:                opts.DataDir,
@@ -114,7 +127,12 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		agentLister:            opts.AgentLister,
 		catalogOptionsProvider: opts.CatalogOptionsProvider,
 		clock:                  clk,
-		botLocks:               make(map[string]*botLockEntry),
+		outbox: eventOutbox{
+			bots: map[string]*botOutbox{}, due: map[string]bool{}, signal: make(chan struct{}, 1), afterFunc: afterFunc,
+		},
+		requestWait: requestWait,
+		workerSends: map[string]*workerSend{},
+		botLocks:    make(map[string]*botLockEntry),
 	}, nil
 }
 
@@ -195,6 +213,13 @@ func (e *Engine) OnBotDeleted(fn func(ctx context.Context, botID string) error) 
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
 	e.onBotDeleted = append(e.onBotDeleted, fn)
+}
+
+// OnBotResumed registers a callback for an assistant that is no longer paused.
+func (e *Engine) OnBotResumed(fn func(botID string)) {
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	e.onBotResumed = append(e.onBotResumed, fn)
 }
 
 // lockBot acquires a reference-counted per-bot mutex and evicts the entry from
@@ -1042,8 +1067,14 @@ func (e *Engine) UpdateBot(ctx context.Context, botID string, req UpdateBotReque
 	optOutsJSON, _ := json.Marshal(bot.MCPOptOuts)
 	now := e.nowISO()
 
+	resumed := wasPaused && !bot.Paused
 	e.writeMu.Lock()
-	res, err := e.db.Writer().ExecContext(ctx, `
+	tx, err := e.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		e.writeMu.Unlock()
+		return Bot{}, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE pa_bots
 		SET name = ?, agent_id = ?, workspace_id = ?, home_workspace_id = ?, look_json = ?, instructions = ?, paused = ?,
 			allow_external_channels = ?, mcp_opt_outs_json = ?, updated_at = ?
@@ -1052,20 +1083,34 @@ func (e *Engine) UpdateBot(ctx context.Context, botID string, req UpdateBotReque
 		lookJSON, bot.Instructions,
 		boolToInt(bot.Paused), boolToInt(bot.AllowExternalChannels),
 		string(optOutsJSON), now, botID)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			err = ErrNotFound
+		}
+	}
+	if err == nil && resumed {
+		err = releaseHeldEventsTx(ctx, tx, botID, now)
+	}
+	if err == nil {
+		err = tx.Commit()
+	} else {
+		_ = tx.Rollback()
+	}
+	hooks := append([]func(string){}, e.onBotResumed...)
 	e.writeMu.Unlock()
 	if err != nil {
 		return Bot{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Bot{}, ErrNotFound
 	}
 	e.publishChanged(botID)
 	updatedBot, err := e.GetBot(ctx, botID)
 	if err != nil {
 		return Bot{}, err
 	}
-	if wasPaused && !updatedBot.Paused {
-		e.flushHeldPausedEvents(ctx, updatedBot)
+	if resumed {
+		e.sendHeldEvents(ctx, botID)
+		for _, hook := range hooks {
+			hook(botID)
+		}
 	}
 	return updatedBot, nil
 }
@@ -1334,6 +1379,13 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	if err != nil {
 		return DeliveryResult{}, err
 	}
+	var deadlineJobID string
+	if req.TriggerKind == "deadline" && req.DeliveryID != "" {
+		deadlineJobID, err = e.deadlineDeliveryJob(ctx, botID, req.DeliveryID)
+		if err != nil {
+			return DeliveryResult{}, err
+		}
+	}
 	if bot.Paused {
 		sessID := bot.SessionID
 		if sessID == "" {
@@ -1371,10 +1423,11 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 			payload["client_key"] = req.Key
 		}
 		now := e.nowISO()
-		eventID, evErr := e.recordEventAt(ctx, botID, "", "", "bot.message", turnSource, payload, origin, now)
+		eventID, evErr := e.recordEventAt(ctx, botID, deadlineJobID, "", "bot.message", turnSource, payload, origin, now)
 		if evErr != nil {
 			return DeliveryResult{}, fmt.Errorf("record paused bot.message event: %w", evErr)
 		}
+		e.sendIfResumedMeanwhile(ctx, botID)
 		raw, _ := json.Marshal(payload)
 		e.publishChanged(botID)
 		return DeliveryResult{
@@ -1439,7 +1492,7 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 				return false
 			}
 			active.TurnID = ""
-			return active == origin
+			return active == origin && (req.MaySteer == nil || req.MaySteer(ctx, turnID))
 		},
 	}
 	if origin.Scope == SearchScopeDM && turnSource == "dm" {
@@ -1543,7 +1596,7 @@ func (e *Engine) openWorkInternal(ctx context.Context, botID, title, goal string
 		return Job{}, err
 	}
 	title = strings.TrimSpace(title)
-	if title == "" || len(title) > 256 {
+	if title == "" || utf8.RuneCountInString(title) > 256 {
 		return Job{}, fmt.Errorf("%w: title must be 1..256 chars", ErrInvalidArgument)
 	}
 	trimmedGoal := strings.TrimSpace(goal)
@@ -1603,7 +1656,7 @@ func (e *Engine) openWorkInternal(ctx context.Context, botID, title, goal string
 	}
 
 	if wakeBot && !bot.Paused {
-		_, _ = e.deliverBotEvent(ctx, bot, origin, wakeText, "work.opened", origin.Scope == SearchScopeChannel)
+		_, _ = e.deliverBotEvent(ctx, bot, origin, wakeText, "work.opened", origin.Scope == SearchScopeChannel, "")
 	}
 
 	e.publishChanged(botID)
@@ -1718,8 +1771,11 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 		e.writeMu.Unlock()
 		return Job{}, fmt.Errorf("%w: work item %q is already %s", ErrConflict, targetID, curStatus)
 	}
-	var activeWorkers int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_assignments WHERE bot_id = ? AND job_id = ? AND status IN ('active', 'running')`, botID, targetID).Scan(&activeWorkers); err != nil {
+	var activeWorkers, setAside int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1), COUNT(`+setAsideReasonSQL+`) FROM pa_assignments a
+		WHERE a.bot_id = ? AND a.job_id = ? AND a.status IN ('active', 'running')
+	`, botID, targetID).Scan(&activeWorkers, &setAside); err != nil {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
 		return Job{}, err
@@ -1727,6 +1783,9 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 	if activeWorkers > 0 {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
+		if setAside == activeWorkers {
+			return Job{}, fmt.Errorf("%w: a message to a Worker was set aside and waits for a decision; take it out of the Worker's queue with queue.remove first", ErrConflict)
+		}
 		return Job{}, fmt.Errorf("%w: a Worker is still active", ErrConflict)
 	}
 	var awaitingTitle string
@@ -1764,7 +1823,10 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 		WHERE ev.bot_id = ? AND (
 			ev.kind IN ('message', 'owner.message', 'user.message') OR
 			(ev.job_id = ? AND ev.kind LIKE 'worker.%' AND (json_extract(ev.payload_json, '$.wake') = 1
-				OR json_extract(ev.payload_json, '$.delivery_state') = 'held_paused'))
+				OR (ev.kind NOT IN ('worker.approval', 'worker.question')
+					AND json_extract(ev.payload_json, '$.delivery_state') IN ('held_paused', 'held_retry', 'sending')
+					AND NOT EXISTS (SELECT 1 FROM tool_deliveries sent WHERE sent.id = json_extract(ev.payload_json, '$.wake_delivery_id')
+						AND sent.state <> 'pre_dispatch_failed'))))
 		) ORDER BY ev.created_at, ev.rowid
 	`, botID, targetID)
 	if pendingErr != nil {
@@ -1830,6 +1892,12 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 		e.writeMu.Unlock()
 		return Job{}, evErr
 	}
+	cancelled, err := closeJobPendingTx(ctx, tx, botID, targetID, now)
+	if err != nil {
+		_ = tx.Rollback()
+		e.writeMu.Unlock()
+		return Job{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		e.writeMu.Unlock()
 		return Job{}, err
@@ -1837,15 +1905,17 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 	e.writeMu.Unlock()
 
 	e.cancelJobDeadlines(ctx, botID, targetID)
+	for _, id := range cancelled {
+		e.NotifyAskCancelled(ctx, botID, id)
+	}
 	e.publishChanged(botID)
 	return e.getJob(ctx, botID, targetID)
 }
 
 func (e *Engine) cancelJobDeadlines(ctx context.Context, botID, jobID string) {
-	bot, err := e.GetBot(ctx, botID)
-	if err != nil {
-		return
-	}
+	// The job is already closed. A disconnected caller must not strand timers.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	rows, err := e.db.Reader().QueryContext(ctx, `
 		SELECT json_extract(timer.payload_json, '$.timer_id') FROM pa_events timer
 		WHERE timer.bot_id = ? AND timer.kind = 'deadline.scheduled' AND timer.job_id = ?
@@ -1855,42 +1925,28 @@ func (e *Engine) cancelJobDeadlines(ctx context.Context, botID, jobID string) {
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	e.writeMu.Lock()
-	sched := e.deadlineScheduler
-	e.writeMu.Unlock()
-	if sched == nil {
-		return
-	}
+	var timers []string
 	for rows.Next() {
-		var timerID string
-		if rows.Scan(&timerID) == nil && timerID != "" && sched.CancelDeadline(ctx, bot.SessionID, timerID) == nil {
-			_, _ = e.recordEvent(ctx, botID, jobID, "", "deadline.cancelled", "dm", map[string]any{"timer_id": timerID, "job_id": jobID})
+		var id string
+		if rows.Scan(&id) == nil && id != "" {
+			timers = append(timers, id)
 		}
+	}
+	_ = rows.Close()
+	for _, id := range timers {
+		_ = e.CancelDeadline(ctx, botID, id)
 	}
 }
 
 func (e *Engine) CancelJob(ctx context.Context, jobID string) (Job, []string, error) {
-	var job Job
-	if err := e.db.Reader().QueryRowContext(ctx, `
-		SELECT id, bot_id, title, goal, status, COALESCE(outcome, ''), COALESCE(summary, ''), created_at, updated_at
-		FROM pa_jobs WHERE id = ?
-	`, jobID).Scan(&job.ID, &job.BotID, &job.Title, &job.Goal, &job.Status, &job.Outcome, &job.Summary, &job.CreatedAt, &job.UpdatedAt); errors.Is(err, sql.ErrNoRows) {
-		return Job{}, nil, ErrNotFound
-	} else if err != nil {
+	job, cancelled, err := e.cancelOpenJob(ctx, jobID)
+	if err != nil {
 		return Job{}, nil, err
 	}
-	if job.Status == "open" || job.Status == "waiting" {
-		res, err := e.db.Writer().ExecContext(ctx, `UPDATE pa_jobs SET status = 'cancelled', outcome = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('open', 'waiting')`, e.nowISO(), jobID)
-		if err != nil {
-			return Job{}, nil, err
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return Job{}, nil, fmt.Errorf("%w: work item was concurrently modified", ErrConflict)
-		}
-		_, _ = e.recordEvent(ctx, job.BotID, job.ID, "", "work.cancelled", "dm", map[string]any{"job_id": jobID})
-	}
 	e.cancelJobDeadlines(ctx, job.BotID, job.ID)
+	for _, id := range cancelled {
+		e.NotifyAskCancelled(ctx, job.BotID, id)
+	}
 	rows, err := e.db.Reader().QueryContext(ctx, `
 		SELECT DISTINCT a.session_id FROM pa_assignments a
 		JOIN pa_events delegated ON delegated.assignment_id = a.id AND delegated.kind = 'worker.delegated'
@@ -1968,27 +2024,31 @@ func parseAgentCatalogMeta(ag storage.Agent) agentCatalogMeta {
 	return meta
 }
 
+func normalizeEffort(raw string) (string, bool) {
+	effort := strings.TrimSpace(raw)
+	return effort, effort != "" && len(effort) <= 128 && utf8.ValidString(effort) && strings.IndexFunc(raw, unicode.IsControl) < 0
+}
+
 func pickCatalogEffort(advertised []string, desired string) (string, bool) {
 	if len(advertised) == 0 {
 		return desired, true
 	}
-	for _, ef := range advertised {
-		if ef == desired {
-			return desired, true
-		}
-	}
-	// Rank efforts so a low-only catalog picks "low" instead of unsupported "high" (P1-7).
-	rank := map[string]int{"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
+	// Rank automatic defaults only. Unranked tiers retain provider order.
+	rank := map[string]int{"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "ultra": 5, "max": 6}
 	desiredRank := rank[desired]
 	bestBelow := ""
 	bestBelowRank := -1
 	bestAny := ""
-	bestAnyRank := 99
-	for _, ef := range advertised {
-		if !validEfforts[ef] {
+	bestAnyRank := len(rank) + 1
+	for _, raw := range advertised {
+		ef, valid := normalizeEffort(raw)
+		if !valid {
 			continue
 		}
-		r := rank[ef]
+		r, known := rank[ef]
+		if !known {
+			r = len(rank)
+		}
 		if r <= desiredRank && r > bestBelowRank {
 			bestBelow = ef
 			bestBelowRank = r
@@ -2064,10 +2124,8 @@ func validateAgentCombination(ag storage.Agent, lockedModel, lockedEffort, defau
 
 	effort := lockedEffort
 	if effort != "" {
-		if !validEfforts[effort] {
-			return "", "", fmt.Errorf("%w: unsupported thinking effort %q", ErrInvalidArgument, effort)
-		}
-		if len(advertisedEfforts) > 0 {
+		// Codex catalogs can lag the CLI. Preserve the owner's exact lock.
+		if proxy.CanonicalProviderID(ag.Executor) != "codex" && len(advertisedEfforts) > 0 {
 			found := false
 			for _, ef := range advertisedEfforts {
 				if ef == effort {
@@ -2112,6 +2170,11 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 		"complex":  "high",
 	}[req.Difficulty]
 
+	lockedEffort, valid := normalizeEffort(req.Effort)
+	if req.Effort != "" && !valid {
+		return nil, fmt.Errorf("%w: effort must be non-blank, at most 128 bytes and contain no control characters", ErrInvalidArgument)
+	}
+
 	agents, err := e.db.Agents().List(ctx)
 	if err != nil {
 		return nil, err
@@ -2119,7 +2182,6 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 
 	lockedAgentID := strings.TrimSpace(req.AgentID)
 	lockedModel := strings.TrimSpace(req.Model)
-	lockedEffort := strings.TrimSpace(req.Effort)
 
 	// Exact owner agent lock: NEVER silently substitute another agent when agent_id is locked.
 	if lockedAgentID != "" {
@@ -2154,10 +2216,6 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 			Effort:    effort,
 			Reasons:   reasons,
 		}})
-	}
-
-	if lockedEffort != "" && !validEfforts[lockedEffort] {
-		return nil, fmt.Errorf("%w: unsupported thinking effort %q", ErrInvalidArgument, lockedEffort)
 	}
 
 	candidates := []RouteCandidate{}
@@ -2218,13 +2276,17 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 		return DelegateResult{}, fmt.Errorf("%w: root_id must be <= 128 chars", ErrInvalidArgument)
 	}
 	if req.JobID != "" {
-		if _, err := e.getJob(ctx, botID, req.JobID); err != nil {
+		job, err := e.getJob(ctx, botID, req.JobID)
+		if err != nil {
 			return DelegateResult{}, err
 		}
 		// Enforce conversation ownership on linked job_id (P0-9).
 		jobOrigin, hasJobOrigin, jErr := e.loadStoredOrigin(ctx, paJobOriginPrefix+req.JobID)
 		if jErr != nil || !originVisibleToCaller(jobOrigin, hasJobOrigin, "dm", origin) {
 			return DelegateResult{}, fmt.Errorf("%w: job_id %q is not accessible from current conversation origin", ErrPermissionDenied, req.JobID)
+		}
+		if !jobAcceptsWork(job.Status) {
+			return DelegateResult{}, fmt.Errorf("%w: work item is already %s", ErrConflict, job.Status)
 		}
 	}
 
@@ -2310,7 +2372,7 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 		return nil
 	}
 
-	assignmentID := uuid.NewString()
+	assignmentID, deliveryID := uuid.NewString(), uuid.NewString()
 	now := e.nowISO()
 	var workerSess storage.Session
 
@@ -2323,7 +2385,9 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 			e.writeMu.Unlock()
 			return DelegateResult{}, txErr
 		}
-		workerSess, err = txCreator.CreateSessionTx(ctx, tx, workerSessReq)
+		if err = requireLiveJobTx(ctx, tx, botID, req.JobID); err == nil {
+			workerSess, err = txCreator.CreateSessionTx(ctx, tx, workerSessReq)
+		}
 		if err == nil {
 			err = verifyWorkerLocks(workerSess)
 		}
@@ -2331,9 +2395,9 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 			var aInsRes sql.Result
 			aInsRes, err = tx.ExecContext(ctx, `
 				INSERT INTO pa_assignments (
-					id, bot_id, job_id, session_id, root_id, title, spec, status, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
-			`, assignmentID, botID, nullString(req.JobID), workerSess.ID, nullString(effectiveRootID), title, spec, now, now)
+					id, bot_id, job_id, session_id, root_id, title, spec, status, delivery_id, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+			`, assignmentID, botID, nullString(req.JobID), workerSess.ID, nullString(effectiveRootID), title, spec, deliveryID, now, now)
 			if err == nil {
 				if n, raErr := aInsRes.RowsAffected(); raErr != nil || n != 1 {
 					err = fmt.Errorf("failed to insert pa_assignments row (affected=%d)", n)
@@ -2380,11 +2444,16 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 			e.writeMu.Unlock()
 			return DelegateResult{}, txErr
 		}
+		if err := requireLiveJobTx(ctx, tx, botID, req.JobID); err != nil {
+			_ = tx.Rollback()
+			e.writeMu.Unlock()
+			return DelegateResult{}, err
+		}
 		aInsRes, err := tx.ExecContext(ctx, `
 			INSERT INTO pa_assignments (
-				id, bot_id, job_id, session_id, root_id, title, spec, status, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
-		`, assignmentID, botID, nullString(req.JobID), workerSess.ID, nullString(effectiveRootID), title, spec, now, now)
+				id, bot_id, job_id, session_id, root_id, title, spec, status, delivery_id, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+		`, assignmentID, botID, nullString(req.JobID), workerSess.ID, nullString(effectiveRootID), title, spec, deliveryID, now, now)
 		if err == nil {
 			if n, raErr := aInsRes.RowsAffected(); raErr != nil || n != 1 {
 				err = fmt.Errorf("failed to insert pa_assignments row (affected=%d)", n)
@@ -2418,10 +2487,11 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 		SessionID:       workerSess.ID,
 		QuietCompletion: true,
 	})
-	deliv, err := e.sessions.SendMessage(workerCtx, SendMessageRequest{
-		SessionID: workerSess.ID,
-		Text:      prompt,
-		Busy:      "queue",
+	deliv, err := e.sendToWorker(workerCtx, assignmentID, SendMessageRequest{
+		SessionID:  workerSess.ID,
+		Text:       prompt,
+		Busy:       "queue",
+		DeliveryID: deliveryID,
 	})
 	if err != nil {
 		return DelegateResult{}, err
@@ -2564,144 +2634,13 @@ func (e *Engine) CompleteAssignment(ctx context.Context, assignmentID, outcome, 
 	if outcome != "completed" && outcome != "failed" && outcome != "cancelled" && outcome != "stopped" {
 		return Assignment{}, "", fmt.Errorf("%w: invalid outcome %q", ErrInvalidArgument, outcome)
 	}
-
-	now := e.nowISO()
-	evID := uuid.NewString()
-	var botID, workerSessionID, workerTitle string
-	var jobIDNull, rootIDNull sql.NullString
-	var assignOrigin TurnOrigin
-
-	kind := "worker.completed"
-	if outcome == "failed" {
-		kind = "worker.failed"
-	} else if outcome == "stopped" {
-		kind = "worker.stopped"
-	} else if outcome == "cancelled" {
-		kind = "worker.cancelled"
-	}
-	awaitingReply := outcome == "completed" && AwaitsReply(evidence)
-
-	e.writeMu.Lock()
-	tx, txErr := e.db.Writer().BeginTx(ctx, nil)
-	if txErr != nil {
-		e.writeMu.Unlock()
-		return Assignment{}, "", txErr
-	}
-	var curStatus string
-	qErr := tx.QueryRowContext(ctx, `
-		SELECT bot_id, job_id, session_id, root_id, title, status FROM pa_assignments WHERE id = ?
-	`, assignmentID).Scan(&botID, &jobIDNull, &workerSessionID, &rootIDNull, &workerTitle, &curStatus)
-	if errors.Is(qErr, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return Assignment{}, "", ErrNotFound
-	}
-	if qErr != nil {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return Assignment{}, "", qErr
-	}
-	if curStatus != "running" {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return Assignment{}, "", fmt.Errorf("%w: assignment %q is already terminal (%s)", ErrConflict, assignmentID, curStatus)
-	}
-
-	res, err := tx.ExecContext(ctx, `
-		UPDATE pa_assignments SET status = ?, updated_at = ? WHERE id = ? AND status = 'running'
-	`, outcome, now, assignmentID)
-	if err != nil {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return Assignment{}, "", err
-	}
-	affected, raErr := res.RowsAffected()
-	if raErr != nil || affected != 1 {
-		_ = tx.Rollback()
-		e.writeMu.Unlock()
-		return Assignment{}, "", fmt.Errorf("%w: assignment %q was concurrently completed", ErrConflict, assignmentID)
-	}
-
-	hasOrigin := false
-	var rawOrigin string
-	if oErr := tx.QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, paAssignOriginPrefix+assignmentID).Scan(&rawOrigin); oErr == nil {
-		if json.Unmarshal([]byte(rawOrigin), &assignOrigin) == nil {
-			hasOrigin = true
-		}
-	}
-	if !hasOrigin {
-		assignOrigin = TurnOrigin{Scope: SearchScopeDM, RootID: rootIDNull.String}
-	}
-	turnSource := "dm"
-	if rootIDNull.String != "" {
-		turnSource = "thread"
-	} else if assignOrigin.Scope == SearchScopeChannel {
-		turnSource = "channel"
-	}
-
-	var botPausedInt int
-	var botDeleted sql.NullString
-	botRowErr := tx.QueryRowContext(ctx, `SELECT paused, deleted_at FROM pa_bots WHERE id = ?`, botID).Scan(&botPausedInt, &botDeleted)
-	botAlive := botRowErr == nil && !botDeleted.Valid
-	botPaused := botPausedInt != 0
-
-	deliveryText := formatWorkerCompletionMessage(evID, kind, jobIDNull.String, workerTitle, workerSessionID, assignmentID, outcome, awaitingReply, evidence, assignOrigin)
-	evPayload := map[string]any{
-		"assignment_id": assignmentID,
-		"assignmentId":  assignmentID,
-		"session_id":    workerSessionID,
-		"sessionId":     workerSessionID,
-		"title":         workerTitle,
-		"outcome":       outcome,
-		"status":        outcome,
-		"evidence":      evidence,
-		"report":        evidence,
-	}
-	if awaitingReply {
-		evPayload["awaitingReply"] = true
-		evPayload["awaiting_reply"] = true
-	}
-	if botAlive && botPaused {
-		evPayload["quiet_completion"] = true
-		evPayload["delivery_state"] = "held_paused"
-		evPayload["pending_text"] = deliveryText
-	}
-	payloadBytes, _ := json.Marshal(evPayload)
-	evInsRes, err := tx.ExecContext(ctx, `
-		INSERT INTO pa_events (id, bot_id, job_id, assignment_id, kind, turn_source, payload_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, evID, botID, jobIDNull, assignmentID, kind, turnSource, string(payloadBytes), now)
-	if err == nil {
-		if n, raErr := evInsRes.RowsAffected(); raErr != nil || n != 1 {
-			err = fmt.Errorf("failed to insert assignment completion event (affected=%d)", n)
-		}
-	}
-	if err == nil {
-		err = saveOriginTx(ctx, tx, paEventOriginPrefix+evID, assignOrigin)
-	}
-	if err == nil {
-		err = tx.Commit()
-	} else {
-		_ = tx.Rollback()
-	}
-	endedFn := e.onAssignmentEnded
-	e.writeMu.Unlock()
+	end, err := e.endAssignments(ctx, []string{assignmentID}, outcome, evidence, nil)
 	if err != nil {
 		return Assignment{}, "", err
 	}
-	if endedFn != nil {
-		endedFn(ctx, assignmentID, workerSessionID, outcome)
-	}
-
-	if botAlive && !botPaused {
-		if bot, bErr := e.GetBot(ctx, botID); bErr == nil && !bot.Paused {
-			_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, deliveryText, kind, true)
-		}
-	}
-
-	e.publishChanged(botID)
+	e.afterAssignmentsEnded(ctx, end)
 	updated, err := e.GetAssignment(ctx, assignmentID)
-	return updated, evID, err
+	return updated, end.eventID, err
 }
 
 // GetAssignment fetches a single worker assignment by ID.
@@ -2767,9 +2706,9 @@ func (e *Engine) SendWorkerFollowup(ctx context.Context, botSessionID string, ta
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO pa_assignments (id, bot_id, job_id, session_id, root_id, title, spec, status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
-		`, assignmentID, bot.ID, nullString(jobID), target.ID, nullString(rootID), title, req.Text, now, now)
+			INSERT INTO pa_assignments (id, bot_id, job_id, session_id, root_id, title, spec, status, delivery_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+		`, assignmentID, bot.ID, nullString(jobID), target.ID, nullString(rootID), title, req.Text, req.DeliveryID, now, now)
 	}
 	if err == nil {
 		err = saveOriginTx(ctx, tx, paAssignOriginPrefix+assignmentID, origin)
@@ -2788,15 +2727,26 @@ func (e *Engine) SendWorkerFollowup(ctx context.Context, botSessionID string, ta
 		SessionID:       target.ID,
 		QuietCompletion: true,
 	})
-	delivery, err := e.sessions.SendMessage(workerCtx, req)
+	delivery, err := e.sendToWorker(workerCtx, assignmentID, req)
 	if err != nil {
-		e.writeMu.Lock()
-		_, _ = e.db.Writer().ExecContext(context.WithoutCancel(ctx), `DELETE FROM pa_assignments WHERE id = ?`, assignmentID)
-		_, _ = e.db.Writer().ExecContext(context.WithoutCancel(ctx), `DELETE FROM config WHERE key = ?`, paAssignOriginPrefix+assignmentID)
-		e.writeMu.Unlock()
 		return DeliveryResult{}, err
 	}
 	e.publishChanged(bot.ID)
+	return delivery, nil
+}
+
+// sendToWorker sends the message an assignment was stored for. If the message surely did not
+// arrive, the assignment is removed again; if it may have, the end of the turn ends it.
+func (e *Engine) sendToWorker(ctx context.Context, assignmentID string, req SendMessageRequest) (DeliveryResult, error) {
+	e.beginWorkerSend(req.SessionID)
+	defer e.endWorkerSend(ctx, req.SessionID)
+	delivery, err := e.sessions.SendMessage(ctx, req)
+	if err != nil {
+		if !e.undoUnsentAssignment(ctx, assignmentID, req.DeliveryID) {
+			return DeliveryResult{}, fmt.Errorf("%w (the Worker may have got the message; if it did, its report follows)", err)
+		}
+		return DeliveryResult{}, err
+	}
 	return delivery, nil
 }
 
@@ -2906,17 +2856,19 @@ func (e *Engine) AskOwner(ctx context.Context, botID string, req AskRequest) (As
 		return AskResult{}, txErr
 	}
 	if targetJob != "" {
-		var jCnt int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_jobs WHERE id = ? AND bot_id = ?`, targetJob, botID).Scan(&jCnt); err != nil || jCnt == 0 {
-			_ = tx.Rollback()
-			e.writeMu.Unlock()
-			return AskResult{}, fmt.Errorf("%w: job_id %q does not belong to bot", ErrPermissionDenied, targetJob)
-		}
 		jOrig, hasJOrig, lErr := loadOriginTx(ctx, tx, paJobOriginPrefix+targetJob)
 		if lErr != nil || !originVisibleToCaller(jOrig, hasJOrig, "dm", origin) {
 			_ = tx.Rollback()
 			e.writeMu.Unlock()
 			return AskResult{}, fmt.Errorf("%w: job_id %q is not accessible from current conversation origin", ErrPermissionDenied, targetJob)
+		}
+		if err := requireLiveJobTx(ctx, tx, botID, targetJob); err != nil {
+			_ = tx.Rollback()
+			e.writeMu.Unlock()
+			if errors.Is(err, ErrNotFound) {
+				return AskResult{}, fmt.Errorf("%w: job_id %q does not belong to bot", ErrPermissionDenied, targetJob)
+			}
+			return AskResult{}, err
 		}
 	}
 	ownsWorkerTx := func(sessID string) (bool, error) {
@@ -3041,61 +2993,88 @@ func (e *Engine) AnswerAsk(ctx context.Context, botID, askID, answer, optionID s
 		return Ask{}, fmt.Errorf("%w: answer or optionId is required", ErrInvalidArgument)
 	}
 
+	// The answer and the event that brings it to the assistant are stored together.
 	now := e.nowISO()
 	e.writeMu.Lock()
-	res, err := e.db.Writer().ExecContext(ctx, `
+	answeredAsk, err := e.answerAskTx(ctx, bot, askID, val, optionID, now)
+	e.writeMu.Unlock()
+	if err != nil {
+		return Ask{}, err
+	}
+	e.notifyAskLifecycle(ctx, AskLifecycleEvent{Action: "answered", BotID: botID, AskID: askID})
+	if bot.Paused {
+		e.sendIfResumedMeanwhile(ctx, botID)
+	} else {
+		e.noteOpenEvent(botID, now)
+		e.deliverSoon(ctx, botID)
+	}
+	e.publishChanged(botID)
+	return answeredAsk, nil
+}
+
+func (e *Engine) answerAskTx(ctx context.Context, bot Bot, askID, val, optionID, now string) (Ask, error) {
+	tx, err := e.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return Ask{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE pa_asks SET status = 'answered', answer = ?, answered_at = ?
 		WHERE id = ? AND bot_id = ? AND status = 'pending'
-	`, val, now, askID, botID)
-	e.writeMu.Unlock()
+		AND (interaction_id IS NULL OR EXISTS (
+			SELECT 1 FROM proxy_interactions i WHERE i.id = pa_asks.interaction_id AND i.status = 'pending'
+		))
+	`, val, now, askID, bot.ID)
 	if err != nil {
 		return Ask{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		var status string
-		qErr := e.db.Reader().QueryRowContext(ctx, `SELECT status FROM pa_asks WHERE id = ? AND bot_id = ?`, askID, botID).Scan(&status)
+		qErr := tx.QueryRowContext(ctx, `SELECT status FROM pa_asks WHERE id = ? AND bot_id = ?`, askID, bot.ID).Scan(&status)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return Ask{}, ErrNotFound
 		}
+		if qErr != nil {
+			return Ask{}, qErr
+		}
+		if status == "pending" {
+			return Ask{}, fmt.Errorf("%w: linked interaction is no longer pending", ErrConflict)
+		}
 		return Ask{}, fmt.Errorf("%w: ask %q is already %s", ErrConflict, askID, status)
 	}
-
-	row := e.db.Reader().QueryRowContext(ctx, askSelectSQL+` WHERE id = ? AND bot_id = ?`, askID, botID)
-	answeredAsk, scanErr := scanAsk(row)
-	if scanErr != nil {
-		return Ask{}, scanErr
+	ask, err := scanAsk(tx.QueryRowContext(ctx, askSelectSQL+` WHERE id = ? AND bot_id = ?`, askID, bot.ID))
+	if err != nil {
+		return Ask{}, err
 	}
-
-	deliveryText := formatAskAnsweredMessage(answeredAsk)
-	evPayload := map[string]any{
-		"ask_id":    askID,
-		"askId":     askID,
-		"question":  answeredAsk.Question,
-		"answer":    val,
-		"option_id": optionID,
-	}
-	if answeredAsk.SessionID != "" {
-		evPayload["session_id"] = answeredAsk.SessionID
-		evPayload["sessionId"] = answeredAsk.SessionID
-	}
-	if answeredAsk.InteractionID != "" {
-		evPayload["interaction_id"] = answeredAsk.InteractionID
-		evPayload["interactionId"] = answeredAsk.InteractionID
+	payload := map[string]any{
+		"ask_id":         askID,
+		"askId":          askID,
+		"question":       ask.Question,
+		"answer":         val,
+		"option_id":      optionID,
+		"delivery_state": deliveryHeldRetry,
+		"pending_text":   formatAskAnsweredMessage(ask),
 	}
 	if bot.Paused {
-		evPayload["delivery_state"] = "held_paused"
-		evPayload["pending_text"] = deliveryText
+		payload["delivery_state"] = deliveryHeldPaused
 	}
-	_, _ = e.recordEvent(ctx, botID, answeredAsk.JobID, "", "ask.answered", "dm", evPayload)
-	e.notifyAskLifecycle(ctx, AskLifecycleEvent{Action: "answered", BotID: botID, AskID: askID})
-
-	if !bot.Paused {
-		_, _ = e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, deliveryText, "ask.answered", false)
+	if ask.SessionID != "" {
+		payload["session_id"] = ask.SessionID
+		payload["sessionId"] = ask.SessionID
 	}
-
-	e.publishChanged(botID)
-	return answeredAsk, nil
+	if ask.InteractionID != "" {
+		payload["interaction_id"] = ask.InteractionID
+		payload["interactionId"] = ask.InteractionID
+	}
+	if _, err := e.recordEventWithOriginTx(ctx, tx, bot.ID, ask.JobID, "", "ask.answered", "dm", payload, TurnOrigin{Scope: SearchScopeDM}, now); err != nil {
+		return Ask{}, err
+	}
+	return ask, tx.Commit()
 }
+
+// time.Parse also accepts single-digit hours, comma fractions and zone
+// offsets such as +24:00. Check wire syntax before calendar validation.
+var deadlineInstant = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // ScheduleDeadline schedules a one-shot reminder/deadline (pa.deadline).
 // Enforces conversation visibility on linked job_id/assignment_id and fails closed
@@ -3118,18 +3097,12 @@ func (e *Engine) ScheduleDeadline(ctx context.Context, botID string, req Deadlin
 	if dueStr == "" || note == "" {
 		return DeadlineResult{}, fmt.Errorf("%w: due_at and note are required", ErrInvalidArgument)
 	}
-	parsed, err := time.Parse(time.RFC3339, dueStr)
-	if err != nil {
-		return DeadlineResult{}, fmt.Errorf("%w: due_at must be RFC3339: %v", ErrInvalidArgument, err)
+	parsed, err := time.Parse(time.RFC3339Nano, dueStr)
+	if err != nil || !deadlineInstant.MatchString(dueStr) || parsed.UTC().Year() > 9999 {
+		return DeadlineResult{}, fmt.Errorf("%w: due_at must be RFC3339", ErrInvalidArgument)
 	}
-	if req.JobID != "" {
-		if _, err := e.getJob(ctx, botID, req.JobID); err != nil {
-			return DeadlineResult{}, fmt.Errorf("%w: job_id %q does not belong to bot", ErrPermissionDenied, req.JobID)
-		}
-		jOrig, hasJOrig, lErr := e.loadStoredOrigin(ctx, paJobOriginPrefix+req.JobID)
-		if lErr != nil || !originVisibleToCaller(jOrig, hasJOrig, "dm", origin) {
-			return DeadlineResult{}, fmt.Errorf("%w: job_id %q is not accessible from current conversation origin", ErrPermissionDenied, req.JobID)
-		}
+	if !parsed.After(e.clock()) {
+		return DeadlineResult{}, fmt.Errorf("%w: due_at must be in the future", ErrInvalidArgument)
 	}
 	if req.AssignmentID != "" {
 		a, err := e.GetAssignment(ctx, req.AssignmentID)
@@ -3140,6 +3113,25 @@ func (e *Engine) ScheduleDeadline(ctx context.Context, botID string, req Deadlin
 		if lErr != nil || !originVisibleToCaller(aOrig, hasAOrig, "dm", origin) {
 			return DeadlineResult{}, fmt.Errorf("%w: assignment_id %q is not accessible from current conversation origin", ErrPermissionDenied, req.AssignmentID)
 		}
+		if a.JobID != "" {
+			if req.JobID != "" && req.JobID != a.JobID {
+				return DeadlineResult{}, fmt.Errorf("%w: assignment_id does not match job_id", ErrInvalidArgument)
+			}
+			req.JobID = a.JobID
+		}
+	}
+	if req.JobID != "" {
+		job, err := e.getJob(ctx, botID, req.JobID)
+		if err != nil {
+			return DeadlineResult{}, fmt.Errorf("%w: job_id %q does not belong to bot", ErrPermissionDenied, req.JobID)
+		}
+		jOrig, hasJOrig, lErr := e.loadStoredOrigin(ctx, paJobOriginPrefix+req.JobID)
+		if lErr != nil || !originVisibleToCaller(jOrig, hasJOrig, "dm", origin) {
+			return DeadlineResult{}, fmt.Errorf("%w: job_id %q is not accessible from current conversation origin", ErrPermissionDenied, req.JobID)
+		}
+		if !jobAcceptsWork(job.Status) {
+			return DeadlineResult{}, fmt.Errorf("%w: work item is already %s", ErrConflict, job.Status)
+		}
 	}
 
 	e.writeMu.Lock()
@@ -3149,28 +3141,36 @@ func (e *Engine) ScheduleDeadline(ctx context.Context, botID string, req Deadlin
 		return DeadlineResult{}, fmt.Errorf("%w: deadline scheduler is not configured", ErrNotImplemented)
 	}
 
-	canonicalDue := parsed.UTC().Format(time.RFC3339)
+	canonicalDue := parsed.UTC().Format(time.RFC3339Nano)
 	timerID, automationID, err := sched.ScheduleOneShotDeadline(ctx, botID, bot.SessionID, canonicalDue, note, req.AssignmentID, req.JobID)
 	if err != nil {
 		return DeadlineResult{}, err
 	}
 
-	_, _ = e.recordEvent(ctx, botID, req.JobID, req.AssignmentID, "deadline.scheduled", "dm", map[string]any{
+	_, err = e.recordEvent(ctx, botID, req.JobID, req.AssignmentID, "deadline.scheduled", "dm", map[string]any{
 		"timer_id":      timerID,
 		"due_at":        canonicalDue,
 		"note":          note,
 		"automation_id": automationID,
 	})
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if cancelErr := sched.CancelDeadline(cleanup, bot.SessionID, timerID); cancelErr != nil {
+			return DeadlineResult{}, errors.Join(err, fmt.Errorf("cancel unpublished deadline %q: %w", timerID, cancelErr))
+		}
+		return DeadlineResult{}, err
+	}
 	e.publishChanged(botID)
-	return DeadlineResult{
-		TimerID:      timerID,
-		DueAt:        canonicalDue,
-		AutomationID: automationID,
-	}, nil
+	return DeadlineResult{TimerID: timerID, DueAt: canonicalDue, AutomationID: automationID}, nil
 }
 
 // CancelDeadline cancels a previously scheduled deadline owned by botID (P1-12).
 func (e *Engine) CancelDeadline(ctx context.Context, botID, timerID string) error {
+	// Serialize explicit cancellation with job cleanup, without holding
+	// the engine writer lock across a call into the scheduler.
+	unlock := e.lockBot("deadline:" + timerID)
+	defer unlock()
 	bot, err := e.GetBot(ctx, botID)
 	if err != nil {
 		return err
@@ -3181,12 +3181,39 @@ func (e *Engine) CancelDeadline(ctx context.Context, botID, timerID string) erro
 	if sched == nil {
 		return fmt.Errorf("%w: deadline scheduler is not configured", ErrNotImplemented)
 	}
+	var jobID, status string
+	err = e.db.Reader().QueryRowContext(ctx, `
+		SELECT COALESCE(ev.job_id,''), COALESCE(s.status,'')
+		FROM pa_events ev LEFT JOIN schedules s ON s.id = ?
+		WHERE ev.bot_id = ? AND ev.kind = 'deadline.scheduled'
+		AND json_extract(ev.payload_json,'$.timer_id') = ?
+	`, timerID, botID, timerID).Scan(&jobID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var cancelled bool
+	if err := e.db.Reader().QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM pa_events WHERE bot_id=? AND kind='deadline.cancelled'
+			AND json_extract(payload_json,'$.timer_id')=?)
+	`, botID, timerID).Scan(&cancelled); err != nil {
+		return err
+	}
+	if cancelled || status == "completed" || status == "archived" {
+		return fmt.Errorf("%w: deadline is already closed", ErrConflict)
+	}
 	if err := sched.CancelDeadline(ctx, bot.SessionID, timerID); err != nil {
 		return err
 	}
-	_, _ = e.recordEvent(ctx, botID, "", "", "deadline.cancelled", "dm", map[string]any{
-		"timer_id": timerID,
-	})
+	payload := map[string]any{"timer_id": timerID}
+	if jobID != "" {
+		payload["job_id"] = jobID
+	}
+	if _, err := e.recordEvent(ctx, botID, jobID, "", "deadline.cancelled", "dm", payload); err != nil {
+		return err
+	}
 	e.publishChanged(botID)
 	return nil
 }
@@ -3282,11 +3309,11 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 				`SELECT COUNT(1) FROM pa_asks WHERE bot_id = ? AND status = 'pending'`, botID,
 			).Scan(&pendingAsks)
 		}
-		runningWorkers := 0
+		running := map[string]bool{} // a Worker with several messages under way counts once
 		blockers := []StatusBlocker{}
 		for _, a := range assignments {
 			if a.Status == "running" {
-				runningWorkers++
+				running[a.SessionID] = true
 			}
 			if a.Status == "failed" {
 				blockers = append(blockers, StatusBlocker{
@@ -3303,7 +3330,7 @@ func (e *Engine) GetStatus(ctx context.Context, botID string, req StatusRequest)
 			Paused:  bot.Paused,
 			Counts: StatusSummaryCounts{
 				OpenJobs:         len(openJobs),
-				RunningWorkers:   runningWorkers,
+				RunningWorkers:   len(running),
 				PendingAsks:      pendingAsks,
 				ActiveConnectors: activeConnectors,
 			},
@@ -3655,15 +3682,11 @@ func (e *Engine) Search(ctx context.Context, botID string, req SearchRequest) (S
 			complete = false
 			break
 		}
-		snippet := payload
-		if len(snippet) > 240 {
-			snippet = snippet[:240]
-		}
 		hits = append(hits, SearchHit{
 			Source:  "event",
 			ID:      id,
 			Kind:    kind,
-			Snippet: snippet,
+			Snippet: utf8Prefix(payload, 240),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -3689,18 +3712,37 @@ func transcriptOriginVisible(ctx context.Context, e *Engine, origin TurnOrigin, 
 	return originVisibleToCaller(*cfg.Origin, true, map[bool]string{true: "channel", false: "dm"}[cfg.Origin.Scope == SearchScopeChannel], origin)
 }
 
+// utf8Prefix keeps the byte budget without splitting a code point.
+func utf8Prefix(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+	for maxBytes > 0 && !utf8.RuneStart(text[maxBytes]) {
+		maxBytes--
+	}
+	return text[:maxBytes]
+}
+
 func transcriptExcerpt(body, query string) string {
 	needle := strings.ToLower(strings.TrimSpace(query))
-	at := strings.Index(strings.ToLower(body), needle)
-	start := 0
-	if at > 80 {
-		start = at - 80
+	lower := strings.ToLower(body)
+	at := strings.Index(lower, needle)
+	if at > 0 {
+		// Lowercasing preserves rune count but can change byte widths.
+		remaining := utf8.RuneCountInString(lower[:at])
+		for i := range body {
+			if remaining == 0 {
+				at = i
+				break
+			}
+			remaining--
+		}
 	}
-	end := len(body)
-	if end-start > 240 {
-		end = start + 240
+	start := max(0, at-80)
+	for start < len(body) && !utf8.RuneStart(body[start]) {
+		start++
 	}
-	return strings.TrimSpace(body[start:end])
+	return strings.TrimSpace(utf8Prefix(body[start:], 240))
 }
 
 func (e *Engine) searchTranscripts(ctx context.Context, botID, query string, limit int, origin TurnOrigin) ([]SearchHit, bool, error) {
@@ -4177,7 +4219,22 @@ func (e *Engine) recordEvent(ctx context.Context, botID, jobID, assignmentID, ki
 }
 
 func (e *Engine) recordEventWithOriginTx(ctx context.Context, tx *sql.Tx, botID, jobID, assignmentID, kind, turnSource string, payload any, origin TurnOrigin, now string) (string, error) {
+	// Job closure and the publication of new pending work must be ordered
+	// by the same transaction, including answers to legacy pending asks.
+	switch kind {
+	case "deadline.scheduled", "bot.message", "ask.answered":
+		if err := requireLiveJobTx(ctx, tx, botID, jobID); err != nil {
+			return "", err
+		}
+	}
 	id := uuid.NewString()
+	if err := e.insertEventTx(ctx, tx, id, botID, jobID, assignmentID, kind, turnSource, payload, origin, now); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (e *Engine) insertEventTx(ctx context.Context, tx *sql.Tx, id, botID, jobID, assignmentID, kind, turnSource string, payload any, origin TurnOrigin, now string) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		b = []byte("{}")
@@ -4187,15 +4244,12 @@ func (e *Engine) recordEventWithOriginTx(ctx context.Context, tx *sql.Tx, botID,
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, botID, nullString(jobID), nullString(assignmentID), kind, turnSource, string(b), now)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if n, raErr := evRes.RowsAffected(); raErr != nil || n != 1 {
-		return "", fmt.Errorf("pa_events insert affected %d rows", n)
+		return fmt.Errorf("pa_events insert affected %d rows", n)
 	}
-	if err := saveOriginTx(ctx, tx, paEventOriginPrefix+id, origin); err != nil {
-		return "", err
-	}
-	return id, nil
+	return saveOriginTx(ctx, tx, paEventOriginPrefix+id, origin)
 }
 
 func (e *Engine) recordEventWithOrigin(ctx context.Context, botID, jobID, assignmentID, kind, turnSource string, payload any, origin TurnOrigin) (string, error) {
@@ -4387,7 +4441,7 @@ const botSelectSQL = `
 const assignmentSelectSQL = `
 	SELECT a.id, a.bot_id, a.job_id, a.session_id, a.root_id, a.title, a.spec, a.status,
 		COALESCE(s.agent_id, ''), COALESCE(s.model, ''), COALESCE(s.thinking_effort, ''),
-		a.created_at, a.updated_at
+		a.created_at, a.updated_at, COALESCE(` + setAsideReasonSQL + `, '')
 	FROM pa_assignments a
 	LEFT JOIN sessions s ON s.id = a.session_id
 `
@@ -4489,7 +4543,7 @@ func scanAssignment(row rowScanner) (Assignment, error) {
 	var jobID, rootID sql.NullString
 	err := row.Scan(
 		&a.ID, &a.BotID, &jobID, &a.SessionID, &rootID, &a.Title, &a.Spec, &a.Status,
-		&a.AgentID, &a.Model, &a.Effort, &a.CreatedAt, &a.UpdatedAt,
+		&a.AgentID, &a.Model, &a.Effort, &a.CreatedAt, &a.UpdatedAt, &a.WaitingForDecision,
 	)
 	if err != nil {
 		return Assignment{}, err
@@ -4737,7 +4791,7 @@ func isBackgroundTurnSource(turnSource string) bool {
 
 // Worker pushback wakes the supervisor, not the owner. An explicit ask
 // still reaches the owner independently of this turn's completion policy.
-func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin, text, kind string, quietCompletion bool) (DeliveryResult, error) {
+func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin, text, kind string, quietCompletion bool, deliveryID string) (DeliveryResult, error) {
 	if bot.Paused {
 		return DeliveryResult{State: "pending", SessionID: bot.SessionID}, nil
 	}
@@ -4760,6 +4814,7 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 		Origin:            &effectiveOrigin,
 		InternalEventKind: kind,
 		TriggerKind:       evTriggerKind,
+		DeliveryID:        deliveryID,
 	}
 	dispatch := session.PADispatch{
 		SessionID:         sess.ID,
@@ -4788,74 +4843,6 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 	return deliv, nil
 }
 
-func (e *Engine) flushHeldPausedEvents(ctx context.Context, bot Bot) {
-	if bot.Paused {
-		return
-	}
-	rows, err := e.db.Reader().QueryContext(ctx, `
-		SELECT id, payload_json FROM pa_events
-		WHERE bot_id = ? AND json_extract(payload_json, '$.delivery_state') = 'held_paused'
-		ORDER BY created_at ASC, rowid ASC
-	`, bot.ID)
-	if err != nil {
-		return
-	}
-	type heldItem struct {
-		id      string
-		payload map[string]any
-		text    string
-	}
-	var items []heldItem
-	for rows.Next() {
-		var id, raw string
-		if sErr := rows.Scan(&id, &raw); sErr != nil {
-			continue
-		}
-		var payload map[string]any
-		if json.Unmarshal([]byte(raw), &payload) != nil {
-			continue
-		}
-		text, _ := payload["pending_text"].(string)
-		if strings.TrimSpace(text) == "" {
-			text, _ = payload["text"].(string)
-		}
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		items = append(items, heldItem{id: id, payload: payload, text: text})
-	}
-	_ = rows.Close()
-	if len(items) == 0 {
-		return
-	}
-
-	parts := make([]string, 0, len(items))
-	allQuiet := true
-	for _, it := range items {
-		parts = append(parts, it.text)
-		allQuiet = allQuiet && (it.payload["im_wake"] == true || it.payload["quiet_completion"] == true)
-	}
-	batchText := strings.Join(parts, "\n\n")
-	if len(parts) > 1 {
-		batchText = fmt.Sprintf("[Gian: %d items arrived]\n\n%s", len(parts), batchText)
-	}
-	deliv, dErr := e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, batchText, "", allQuiet)
-	if dErr != nil {
-		return
-	}
-	e.writeMu.Lock()
-	for _, it := range items {
-		it.payload["delivery_state"] = "delivered"
-		if deliv.DeliveryID != "" {
-			it.payload["resumed_delivery_id"] = deliv.DeliveryID
-		}
-		if updatedBytes, mErr := json.Marshal(it.payload); mErr == nil {
-			_, _ = e.db.Writer().ExecContext(ctx, `UPDATE pa_events SET payload_json = ? WHERE id = ?`, string(updatedBytes), it.id)
-		}
-	}
-	e.writeMu.Unlock()
-}
-
 // ShouldRouteWorkerInteraction reports whether sessionID is an active PA Worker
 // session whose supervising bot is alive (not deleted) and not paused (P0-1).
 func (e *Engine) ShouldRouteWorkerInteraction(ctx context.Context, sessionID string) bool {
@@ -4875,38 +4862,62 @@ func (e *Engine) ShouldRouteWorkerInteraction(ctx context.Context, sessionID str
 	return err == nil && count > 0
 }
 
-// RouteWorkerInteraction records a worker.approval or worker.question event and
-// wakes/delivers it to the supervising PA bot's session (P0-1). Returns routed=false
-// when the session is not an active PA Worker or its supervising bot is deleted/paused
-// so the caller can fall back to owner inbox/attention.
+// RouteWorkerInteraction gives a Worker's request to its assistant (P0-1). It returns true only
+// if the assistant got it. Otherwise the caller must show the request to the owner: the session
+// is no active Worker, the assistant is deleted or paused, or it could not be reached. In the
+// last case the request stays stored and is tried again until somebody answered it.
 func (e *Engine) RouteWorkerInteraction(ctx context.Context, req WorkerInteractionRequest) (bool, error) {
 	if e == nil || e.db == nil || strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.InteractionID) == "" {
 		return false, nil
 	}
-	assign, err := e.GetAssignmentBySessionID(ctx, req.SessionID)
-	if err != nil || assign.Status != "running" {
+	assign, err := e.workerTurnRow(ctx, req.SessionID, req.TurnID)
+	if err != nil {
 		return false, nil
 	}
 	bot, err := e.GetBot(ctx, assign.BotID)
 	if err != nil || bot.Paused {
 		return false, nil
 	}
+	evID, state, err := e.storedWorkerRequest(ctx, bot.ID, req.InteractionID)
+	if err != nil {
+		return false, err
+	}
+	if evID == "" {
+		if evID, err = e.storeWorkerRequest(ctx, bot, assign, req); err != nil {
+			return false, err
+		}
+		state = deliveryHeldRetry
+	}
+	if state == deliveryHeldRetry || state == deliverySending {
+		e.deliverAndWait(ctx, bot.ID, e.requestWait)
+		if _, state, err = e.storedWorkerRequest(context.WithoutCancel(ctx), bot.ID, req.InteractionID); err != nil {
+			return false, err
+		}
+	}
+	e.publishChanged(bot.ID)
+	// Events from before the delivery state was stored have none.
+	return state == deliveryDelivered || state == "", nil
+}
 
+// storedWorkerRequest finds the event of a Worker's request, so it is stored only once.
+func (e *Engine) storedWorkerRequest(ctx context.Context, botID, interactionID string) (evID, state string, err error) {
+	err = e.db.Reader().QueryRowContext(ctx, `
+		SELECT id, COALESCE(`+eventStateSQL+`, '') FROM pa_events
+		WHERE bot_id = ? AND kind IN ('worker.approval', 'worker.question')
+		  AND json_extract(payload_json, '$.interaction_id') = ?
+		ORDER BY rowid LIMIT 1
+	`, botID, interactionID).Scan(&evID, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return evID, state, err
+}
+
+func (e *Engine) storeWorkerRequest(ctx context.Context, bot Bot, assign Assignment, req WorkerInteractionRequest) (string, error) {
 	kind := "worker.approval"
 	if req.Kind == "question" || req.Category == "question" {
 		kind = "worker.question"
 	}
-
-	// Idempotency: avoid duplicate routing for the same (assignment_id, interaction_id).
-	var existing int
-	if qErr := e.db.Reader().QueryRowContext(ctx, `
-		SELECT COUNT(1) FROM pa_events
-		WHERE bot_id = ? AND assignment_id = ? AND kind = ?
-		  AND json_extract(payload_json, '$.interaction_id') = ?
-	`, bot.ID, assign.ID, kind, req.InteractionID).Scan(&existing); qErr == nil && existing > 0 {
-		return true, nil
-	}
-
 	assignOrigin, hasOrigin, _ := e.loadStoredOrigin(ctx, paAssignOriginPrefix+assign.ID)
 	if !hasOrigin {
 		assignOrigin = TurnOrigin{Scope: SearchScopeDM, RootID: assign.RootID}
@@ -4918,18 +4929,22 @@ func (e *Engine) RouteWorkerInteraction(ctx context.Context, req WorkerInteracti
 		turnSource = "channel"
 	}
 
+	evID := uuid.NewString()
 	payload := map[string]any{
-		"assignment_id":  assign.ID,
-		"assignmentId":   assign.ID,
-		"session_id":     assign.SessionID,
-		"sessionId":      assign.SessionID,
-		"worker_title":   assign.Title,
-		"workerTitle":    assign.Title,
-		"interaction_id": req.InteractionID,
-		"interactionId":  req.InteractionID,
-		"kind":           req.Kind,
-		"category":       req.Category,
-		"description":    trimPA(req.Description, 4000),
+		"assignment_id":    assign.ID,
+		"assignmentId":     assign.ID,
+		"session_id":       assign.SessionID,
+		"sessionId":        assign.SessionID,
+		"worker_title":     assign.Title,
+		"workerTitle":      assign.Title,
+		"interaction_id":   req.InteractionID,
+		"interactionId":    req.InteractionID,
+		"kind":             req.Kind,
+		"category":         req.Category,
+		"description":      trimPA(req.Description, 4000),
+		"quiet_completion": true,
+		"delivery_state":   deliveryHeldRetry,
+		"pending_text":     formatWorkerInteractionMessage(evID, kind, assign.JobID, assign.Title, assign.SessionID, assign.ID, req, assignOrigin),
 	}
 	if len(req.Subject) > 0 {
 		payload["subject"] = req.Subject
@@ -4938,16 +4953,22 @@ func (e *Engine) RouteWorkerInteraction(ctx context.Context, req WorkerInteracti
 		payload["native_options"] = req.NativeOptions
 		payload["nativeOptions"] = req.NativeOptions
 	}
-
-	evID, evErr := e.recordEventWithOrigin(ctx, bot.ID, assign.JobID, assign.ID, kind, turnSource, payload, assignOrigin)
-	if evErr != nil {
-		return false, evErr
+	now := e.nowISO()
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	tx, err := e.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
 	}
-
-	msg := formatWorkerInteractionMessage(evID, kind, assign.JobID, assign.Title, assign.SessionID, assign.ID, req, assignOrigin)
-	_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, msg, kind, true)
-	e.publishChanged(bot.ID)
-	return true, nil
+	if err := e.insertEventTx(ctx, tx, evID, bot.ID, assign.JobID, assign.ID, kind, turnSource, payload, assignOrigin, now); err != nil {
+		_ = tx.Rollback()
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	e.noteOpenEvent(bot.ID, now)
+	return evID, nil
 }
 
 // ListVisibleOpenJobs returns open work items for botID filtered by conversation

@@ -73,6 +73,6 @@
    mention of you is a little stronger: semibold, with a soft ring. Both
    pass AA on every skin (test/mention-contrast.test.ts). */
 .cv-mention { padding: 0 3px; border-radius: var(--r-1); background: var(--mention-pill-bg); color: var(--mention-pill-fg);
-  font-weight: 500; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.cv-mention[data-self="true"] { font-weight: 600;
+  font-weight: 400; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.cv-mention[data-self="true"] { font-weight: 700;
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--mention-pill-fg) 40%, transparent); }

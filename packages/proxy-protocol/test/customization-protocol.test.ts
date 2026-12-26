@@ -396,6 +396,13 @@ test('redactShellCommandText redacts credential tokens and Bearer values', () =>
   assert.equal(redacted.includes('[REDACTED]'), true);
 });
 
+test('shell summaries mask quoted credential flag assignments including spaces', () => {
+  for (const arg of ['--token="fixture value"', "--api-key='fixture value'"]) {
+    assert.equal(redactShellCommandText('run ' + arg + ' --verbose'),
+      'run ' + arg.split('=')[0] + '=[REDACTED] --verbose');
+  }
+});
+
 test('redactShellCommandText redacts sensitive environment assignments, not ordinary ones', () => {
   const redacted = redactShellCommandText(
     'API_TOKEN=secret123 ./guard.sh --flag x',

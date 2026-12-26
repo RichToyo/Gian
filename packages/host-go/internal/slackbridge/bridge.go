@@ -133,6 +133,12 @@ type Manager struct {
 	thinkingTTL     time.Duration
 	thinkingGen     uint64
 
+	clock      deliveryClock
+	outboundMu sync.Mutex
+	outbound   *outboundRun // of the current or last run
+	// undeliveredMu guards the record of messages that never reached Slack.
+	undeliveredMu sync.Mutex
+
 	writeMu     sync.Mutex
 	syncCh      chan struct{}
 	workspace   workspaceState
@@ -209,6 +215,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	m := &Manager{
 		host:            opts.Host,
+		clock:           systemClock{},
 		syncCh:          make(chan struct{}, 1),
 		store:           st,
 		secrets:         secrets,
@@ -467,7 +474,7 @@ func (m *Manager) startPrimaryRunnerLocked(parentCtx context.Context) {
 
 	go func() {
 		defer close(pDone)
-		runner := NewSocketModeRunner("slack-primary", primary, m.logger, m.handleSlackEvent, func(st ConnectionState, lastErr string, errCode string) {
+		runner := NewSocketModeRunner("slack-primary", primary, m.logger, m.receiveInbound, func(st ConnectionState, lastErr string, errCode string) {
 			m.mu.Lock()
 			prev := m.primaryStatus
 			m.primaryStatus.state = st
@@ -479,11 +486,16 @@ func (m *Manager) startPrimaryRunnerLocked(parentCtx context.Context) {
 			next := m.primaryStatus
 			enabledNow := m.cfg.Enabled
 			m.mu.Unlock()
+			if st == ConnStateConnected && prev.state != st {
+				m.requestCatchUp()
+				m.retryOffline()
+			}
 			if prev.state != next.state || prev.lastError != next.lastError || prev.errorCode != next.errorCode {
 				runningNow := pCtx.Err() == nil
 				m.emitStatusChange("primary", "", next, runningNow, enabledNow)
 			}
 		})
+		runner.admit = m.store.admitInbound
 		_ = runner.Run(pCtx)
 	}()
 }
@@ -553,7 +565,7 @@ func (m *Manager) startBotRunner(parentCtx context.Context, ba *botAppRuntime) {
 
 	go func() {
 		defer close(bDone)
-		runner := NewSocketModeRunner(label, client, m.logger, m.handleSlackEvent, func(st ConnectionState, lastErr string, errCode string) {
+		runner := NewSocketModeRunner(label, client, m.logger, m.receiveInbound, func(st ConnectionState, lastErr string, errCode string) {
 			ba.mu.Lock()
 			prev := ba.status
 			ba.status.state = st
@@ -564,17 +576,19 @@ func (m *Manager) startBotRunner(parentCtx context.Context, ba *botAppRuntime) {
 			}
 			next := ba.status
 			ba.mu.Unlock()
+			if st == ConnStateConnected && prev.state != st {
+				m.requestCatchUp()
+				m.retryOffline()
+			}
 			if prev.state != next.state || prev.lastError != next.lastError || prev.errorCode != next.errorCode {
 				m.mu.RLock()
 				en := m.cfg.Enabled
 				m.mu.RUnlock()
 				rn := bCtx.Err() == nil
-				if st == ConnStateConnected && prev.state == ConnStateConnecting {
-					m.requestSync()
-				}
 				m.emitStatusChange("bot", botID, next, rn, en)
 			}
 		})
+		runner.admit = m.store.admitInbound
 		_ = runner.Run(bCtx)
 	}()
 }
@@ -738,8 +752,10 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 
 	// Build local channel mapping list and unmapped local channel picker list.
 	convMeta := make(map[string]c.Conversation)
+	convsListed := false
 	if lc := m.host.LocalClient(); lc != nil {
 		if convs, err := lc.ListConversations(ctx, m.host.LocalCompanyID()); err == nil {
+			convsListed = true
 			for _, conv := range convs {
 				convMeta[conv.ID] = conv
 			}
@@ -778,12 +794,18 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 	})
 
 	syncing, lastSync, code := m.syncStatus()
+	replies, moreReplies, lostCode := m.undeliveredStatus(convMeta, convsListed, botsOut)
+	if code == "" {
+		code = lostCode
+	}
 	return BridgeStatus{
 		Syncing: syncing, LastSyncAt: lastSync,
 		HasUserToken:          toks.PrimaryUserToken != "",
 		HasConfigurationToken: toks.ConfigurationToken != "",
 		HasRefreshToken:       toks.RefreshToken != "",
 		SyncErrorCode:         code,
+		UndeliveredReplies:    replies,
+		UndeliveredMore:       moreReplies,
 		Enabled:               cfg.Enabled,
 		Running:               running,
 		OwnerSlackUserID:      cfg.OwnerSlackUserID,
@@ -2008,99 +2030,6 @@ func (m *Manager) runReceiptLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) runLocalIMLoop(ctx context.Context, startSeq int64) {
-	lc := m.host.LocalClient()
-	if lc == nil {
-		return
-	}
-	companyID := m.host.LocalCompanyID()
-
-	// Initialize last_event_seq on first run so historical messages are not unexpectedly replayed.
-	lastSeq, err := m.store.GetLastEventSeq()
-	if err == nil && lastSeq == 0 && startSeq > 0 {
-		_ = m.store.SetLastEventSeq(startSeq)
-		lastSeq = startSeq
-	}
-
-	backoff := time.Second
-	const maxBackoff = 15 * time.Second
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		subCtx, cancelSub := context.WithCancel(ctx)
-		rawCh, err := lc.Subscribe(subCtx)
-		if err != nil {
-			cancelSub()
-			if ctx.Err() != nil {
-				return
-			}
-			m.logger.Warn("slackbridge local IM subscribe failed", "error", SanitizeError(err))
-			timer := time.NewTimer(backoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			backoff = min(backoff*2, maxBackoff)
-			continue
-		}
-		backoff = time.Second
-
-		// Catch up any missed local events since last_event_seq.
-		if curSeq, sErr := m.store.GetLastEventSeq(); sErr == nil {
-			lastSeq = curSeq
-		}
-		if startSeq >= 0 || lastSeq > 0 {
-			const page = 100
-			for {
-				batch, lErr := lc.ListEvents(subCtx, companyID, lastSeq, page)
-				if lErr != nil {
-					break
-				}
-				for _, ev := range batch {
-					if ev.Seq <= lastSeq {
-						continue
-					}
-					if hErr := m.handleGianEvent(subCtx, ev, startSeq >= 0 && ev.Seq > startSeq); hErr != nil {
-						m.logger.Warn("slackbridge catch-up event error", "seq", ev.Seq, "type", ev.Type, "error", SanitizeError(hErr))
-					}
-					lastSeq = ev.Seq
-					_ = m.store.SetLastEventSeq(lastSeq)
-				}
-				if len(batch) < page {
-					break
-				}
-			}
-		}
-
-		for {
-			select {
-			case <-ctx.Done():
-				cancelSub()
-				return
-			case ev, ok := <-rawCh:
-				if !ok {
-					cancelSub()
-					goto reconnect
-				}
-				if ev.Seq > 0 && ev.Seq <= lastSeq {
-					continue
-				}
-				if hErr := m.handleGianEvent(ctx, ev, ev.Seq > startSeq); hErr != nil {
-					m.logger.Warn("slackbridge local IM event error", "seq", ev.Seq, "type", ev.Type, "error", SanitizeError(hErr))
-				}
-				if ev.Seq > lastSeq {
-					lastSeq = ev.Seq
-					_ = m.store.SetLastEventSeq(lastSeq)
-				}
-			}
-		}
-	reconnect:
-	}
-}
-
 // --- Gian-IM (Local SQLite) -> Slack Mirroring ---
 
 // HandleGianEvent processes a single Gian-IM V2 event (exported for direct unit testing).
@@ -2122,25 +2051,25 @@ func (m *Manager) handleGianEvent(ctx context.Context, ev c.Event, currentRun bo
 		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
 			return err
 		}
-		return m.mirrorGianMessage(ctx, msg, true)
+		return m.mirrorMessage(ctx, nil, msg, true)
 	case c.MessageUpdated:
 		var msg c.Message
 		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
 			return err
 		}
-		return m.handleGianMessageUpdated(ctx, msg)
+		return m.handleGianMessageUpdated(ctx, nil, msg)
 	case c.MessageDeleted:
 		var msg c.Message
 		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
 			return err
 		}
-		return m.handleGianMessageDeleted(ctx, msg)
+		return m.handleGianMessageDeleted(ctx, nil, msg)
 	case c.ReactionUpdated:
 		var msg c.Message
 		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
 			return err
 		}
-		return m.handleGianReactionUpdated(ctx, msg)
+		return m.handleGianReactionUpdated(ctx, nil, msg)
 	case c.ConversationCreated, c.MemberUpdated:
 		if currentRun && ev.ConversationID != "" {
 			m.syncLocalChannel(ctx, ev)
@@ -2152,6 +2081,13 @@ func (m *Manager) handleGianEvent(ctx context.Context, ev c.Event, currentRun bo
 }
 
 func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live bool) error {
+	return m.mirrorMessage(ctx, nil, msg, live)
+}
+
+// mirrorMessage sends a message to Slack. With a stored event behind it, it
+// continues where an earlier attempt stopped, and returns an error whenever
+// another attempt is worthwhile.
+func (m *Manager) mirrorMessage(ctx context.Context, d *delivery, msg c.Message, live bool) error {
 	if msg.ID == "" || msg.DeletedAt != nil || strings.HasPrefix(msg.ClientMsgID, "slk-") {
 		return nil
 	}
@@ -2186,9 +2122,12 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 	if msg.RootID != "" {
 		if _, rootMapped, err := m.store.GetMessageByGianIDInChannel(msg.RootID, slackChannelID); err != nil {
 			return err
-		} else if !rootMapped && lc != nil {
+		} else if (!rootMapped || d.workingOn(msg.RootID)) && lc != nil {
 			if rootMsg, err := lc.GetMessage(ctx, msg.ConversationID, msg.RootID); err == nil && rootMsg.DeletedAt == nil {
-				if err := m.mirrorGianMessage(ctx, rootMsg, false); err != nil {
+				if err := m.mirrorMessage(ctx, d, rootMsg, false); err != nil {
+					if ctx.Err() != nil || d.again(err) {
+						return err
+					}
 					m.logger.Warn("failed to lazily mirror root message", "root_id", msg.RootID, "error", SanitizeError(err))
 				}
 			}
@@ -2200,7 +2139,8 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 	defer mu.Unlock()
 
 	// 100% loop prevention: skip if already mapped in the current Slack channel.
-	if _, exists, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID); err != nil || exists {
+	sent, exists, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
+	if err != nil || (exists && !d.workingOn(msg.ID)) {
 		return err
 	}
 
@@ -2212,14 +2152,24 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 	replyBroadcast := false
 	if msg.RootID != "" {
 		if rootMap, ok, err := m.store.GetMessageByGianIDInChannel(msg.RootID, slackChannelID); err == nil && ok {
-			if rootMap.SlackTS == "" {
-				return errors.New("waiting for Slack file share timestamp")
+			if err := m.resolveShare(ctx, d, &rootMap); err != nil {
+				return err
 			}
 			threadTS = rootMap.SlackTS
 			if rootMap.SlackThreadTS != "" {
 				threadTS = rootMap.SlackThreadTS
 			}
 			replyBroadcast = msg.AlsoSend
+		}
+	}
+	d.begin(msg.ID, slackChannelID, threadTS)
+	if d != nil && d.event.State.Unclear {
+		finished, err := m.confirmPart(ctx, d, msg, exists)
+		if err != nil || finished {
+			return err
+		}
+		if sent, exists, err = m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID); err != nil {
+			return err
 		}
 	}
 
@@ -2231,8 +2181,8 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 	// reply_broadcast, which files.completeUploadExternal does not support),
 	// bundle them into one Slack message via initial_comment so remote bots
 	// receive the files alongside the text instead of waking prematurely.
-	if hasText && hasAttachments && !replyBroadcast {
-		if fileIDs, shareTS, usedKind, bundleErr := m.mirrorBundledAttachments(ctx, slackChannelID, threadTS, msg); bundleErr == nil && len(fileIDs) > 0 {
+	if hasText && hasAttachments && !replyBroadcast && !exists {
+		if fileIDs, shareTS, usedKind, bundleErr := m.mirrorBundledAttachments(ctx, d, slackChannelID, threadTS, msg); bundleErr == nil && len(fileIDs) > 0 {
 			for _, fileID := range fileIDs {
 				if err := m.store.recordUpload(slackChannelID, fileID); err != nil {
 					return err
@@ -2258,10 +2208,12 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 			if err := m.store.PutMessageMap(mapping); err != nil {
 				return fmt.Errorf("persist bundled message_map for %s: %w", msg.ID, err)
 			}
+			if err := d.landed(bundlePart); err != nil {
+				return err
+			}
+			var reactErr error
 			if shareTS != "" && len(msg.Reactions) > 0 {
-				if err := m.syncGianReactionsLocked(ctx, mapping, msg.Reactions); err != nil {
-					m.logger.Warn("sync initial reactions failed", "msg_id", msg.ID, "error", SanitizeError(err))
-				}
+				reactErr = m.syncInitialReactions(ctx, d, mapping, msg.Reactions)
 			}
 			if live {
 				ownerID := m.host.LocalOwner().ID
@@ -2272,13 +2224,18 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 					m.stopThinking(ctx, msg.ConversationID, msg.RootID, msg.Sender.ID, true)
 				}
 			}
-			return nil
+			return reactErr
 		} else if bundleErr != nil {
+			// Only a refused bundle is worth trying in parts. After an unclear
+			// result, the parts could repeat what Slack already shows.
+			if ctx.Err() != nil || d.again(bundleErr) || (d != nil && m.judge(bundleErr).kind == verdictUnclear) {
+				return fmt.Errorf("slack bundled upload for %s: %w", msg.ID, bundleErr)
+			}
 			m.logger.Warn("bundled attachment upload failed; falling back to separate messages", "msg_id", msg.ID, "error", SanitizeError(bundleErr))
 		}
 	}
 
-	slackTS, tokenKind, uploadClient, err := m.postGianMessageToSlack(ctx, slackChannelID, threadTS, replyBroadcast, msg, fileOnly)
+	slackTS, tokenKind, uploadClient, err := m.postGianMessageToSlack(ctx, d, slackChannelID, threadTS, replyBroadcast, msg, fileOnly || exists)
 	if err != nil {
 		return fmt.Errorf("slack chat.postMessage for %s: %w", msg.ID, err)
 	}
@@ -2294,48 +2251,76 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 		SlackTokenKind: tokenKind,
 		LastBody:       msg.Body,
 	}
-	// Keep text sends durable before the separate file transfers.
-	if !fileOnly {
+	if exists {
+		mapping, slackTS = sent, sent.SlackTS
+	} else if !fileOnly {
+		// Keep text sends durable before the separate file transfers.
 		if err := m.store.PutMessageMap(mapping); err != nil {
 			return fmt.Errorf("persist message_map for %s: %w", msg.ID, err)
+		}
+		if err := d.landed(""); err != nil {
+			return err
 		}
 	}
 
 	var failed []c.AttachmentRef
+	var failure error
 	for _, att := range msg.Attachments {
-		fileID, kind, err := m.mirrorAttachment(ctx, uploadClient, tokenKind, msg, slackChannelID, threadTS, att)
+		if d.done(bundlePart) || d.done(att.ID) {
+			continue
+		}
+		fileID, kind, err := m.mirrorAttachment(ctx, d, uploadClient, tokenKind, msg, slackChannelID, threadTS, att)
 		if err != nil {
+			if ctx.Err() != nil || d.again(err) {
+				return fmt.Errorf("slack file for %s: %w", msg.ID, err)
+			}
 			m.logger.Warn("mirror attachment failed", "att_id", att.ID, "error", SanitizeError(err))
-			failed = append(failed, att)
+			failed, failure = append(failed, att), err
 			continue
 		}
 		if err := m.store.recordUpload(slackChannelID, fileID); err != nil {
 			return err
 		}
-		if fileOnly && mapping.SlackTS == "" {
+		if fileOnly && !exists {
 			// Slack supplies the actual timestamp asynchronously via file_share.
 			mapping.SlackTS = pendingFilePrefix + fileID
 			mapping.SlackTokenKind = kind
-		}
-	}
-	if fileOnly {
-		if len(failed) > 0 {
-			msg.Attachments = failed
-			slackTS, tokenKind, _, err = m.postGianMessageToSlack(ctx, slackChannelID, threadTS, replyBroadcast, msg, false)
-			if err != nil {
-				return fmt.Errorf("post attachment fallback for %s: %w", msg.ID, err)
+			if err := m.store.PutMessageMap(mapping); err != nil {
+				return err
 			}
-			mapping.SlackTS, mapping.SlackTokenKind = slackTS, tokenKind
+			exists = true
 		}
-		if err := m.store.PutMessageMap(mapping); err != nil {
+		if err := d.landed(att.ID); err != nil {
 			return err
 		}
 	}
-
-	if slackTS != "" && len(msg.Reactions) > 0 {
-		if err := m.syncGianReactionsLocked(ctx, mapping, msg.Reactions); err != nil {
-			m.logger.Warn("sync initial reactions failed", "msg_id", msg.ID, "error", SanitizeError(err))
+	if fileOnly && len(failed) > 0 && !d.done(failedFilesPart) {
+		if d != nil {
+			d.part = failedFilesPart
 		}
+		note := msg
+		note.Attachments = failed
+		slackTS, tokenKind, _, err = m.postGianMessageToSlack(ctx, d, slackChannelID, threadTS, replyBroadcast, note, false)
+		if err != nil {
+			return fmt.Errorf("post attachment fallback for %s: %w", msg.ID, err)
+		}
+		if !exists {
+			mapping.SlackTS, mapping.SlackTokenKind = slackTS, tokenKind
+			if err := m.store.PutMessageMap(mapping); err != nil {
+				return err
+			}
+		}
+		if err := d.landed(failedFilesPart); err != nil {
+			return err
+		}
+	} else if len(failed) > 0 && d != nil {
+		// The text arrived without these files, and no note says so.
+		m.noteUndelivered(msg.ConversationID, reasonFiles, ClassifyErrorCode(failure))
+	}
+
+	var reactErr error
+	if slackTS != "" && len(msg.Reactions) > 0 {
+		reactErr = m.syncInitialReactions(ctx, d, mapping, msg.Reactions)
 	}
 
 	if live {
@@ -2347,10 +2332,87 @@ func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live boo
 			m.stopThinking(ctx, msg.ConversationID, msg.RootID, msg.Sender.ID, true)
 		}
 	}
+	return reactErr
+}
+
+// Parts of a message besides its attachments' IDs, see sendState.
+const (
+	bundlePart      = "text and files"
+	failedFilesPart = "note about failed files"
+)
+
+// confirmPart settles the unclear request of an earlier attempt. It reports
+// true if nothing is left to do for this message.
+func (m *Manager) confirmPart(ctx context.Context, d *delivery, msg c.Message, exists bool) (bool, error) {
+	s := &d.event.State
+	if exists && s.Part == "" {
+		// Slack's own event for the message got here first.
+		return false, m.settleFirst(d)
+	}
+	if exists {
+		for _, file := range s.Files {
+			if own, err := m.store.uploaded(s.Channel, file); err != nil {
+				return false, err
+			} else if own {
+				return false, d.landed(s.Part)
+			}
+		}
+	}
+	found, ok, err := m.confirm(ctx, d, msg)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, file := range s.Files {
+		if err := m.store.recordUpload(s.Channel, file); err != nil {
+			return false, err
+		}
+	}
+	if !exists {
+		if copied, err := m.mapOutbound(*s, msg, found.TS); err != nil || copied {
+			return copied, err
+		}
+	}
+	if s.Part == "" {
+		return false, m.settleFirst(d)
+	}
+	return false, d.landed(s.Part)
+}
+
+// settleFirst notes the first post of a message as delivered. With files, it
+// was the bundle of text and files.
+func (m *Manager) settleFirst(d *delivery) error {
+	if len(d.event.State.Files) > 0 {
+		return d.landed(bundlePart)
+	}
+	return d.landed("")
+}
+
+// syncInitialReactions sends the reactions a message already has. If Slack
+// can't take them now, the event continues as a reaction event.
+func (m *Manager) syncInitialReactions(ctx context.Context, d *delivery, mapping MessageMapping, reactions []c.Reaction) error {
+	err := m.syncGianReactionsLocked(ctx, mapping, reactions)
+	if err == nil {
+		return nil
+	}
+	if d != nil && d.event.MessageID == mapping.GianMsgID && d.again(err) {
+		d.event.Type = c.ReactionUpdated
+		return err
+	}
+	m.logger.Warn("sync initial reactions failed", "msg_id", mapping.GianMsgID, "error", SanitizeError(err))
 	return nil
 }
 
-func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, threadTS string, msg c.Message) ([]string, string, string, error) {
+// post sends one chat message. Its result is stored if it stays unknown.
+func (m *Manager) post(ctx context.Context, d *delivery, client *SlackClient, kind string, req PostMessageRequest) (string, string, error) {
+	if err := d.sending(kind, MarkdownToSlackMrkdwn(req.Text), nil); err != nil {
+		return "", kind, err
+	}
+	ts, tokenKind, err := client.PostMessage(ctx, req)
+	d.answered(err)
+	return ts, tokenKind, err
+}
+
+func (m *Manager) mirrorBundledAttachments(ctx context.Context, d *delivery, slackChannelID, threadTS string, msg c.Message) ([]string, string, string, error) {
 	lc := m.host.LocalClient()
 	if lc == nil {
 		return nil, "", "", errors.New("attachment transport unavailable")
@@ -2359,15 +2421,15 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, 
 	for _, att := range msg.Attachments {
 		ref, rc, err := lc.DownloadAttachment(ctx, msg.ConversationID, att.ID)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", &attachmentError{err}
 		}
 		data, err := io.ReadAll(io.LimitReader(rc, maxAttachmentDownloadBytes+1))
 		_ = rc.Close()
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", &attachmentError{err}
 		}
 		if len(data) > maxAttachmentDownloadBytes {
-			return nil, "", "", errors.New("attachment too large")
+			return nil, "", "", &attachmentError{errors.New("attachment too large")}
 		}
 		files = append(files, ExternalUploadFile{
 			Filename: firstText(att.Name, ref.Name, att.ID),
@@ -2375,9 +2437,15 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, 
 		})
 	}
 
-	_, kind, uploadClient, err := m.postGianMessageToSlack(ctx, slackChannelID, threadTS, false, msg, true)
+	_, kind, uploadClient, err := m.postGianMessageToSlack(ctx, d, slackChannelID, threadTS, false, msg, true)
 	if err != nil {
 		return nil, "", "", err
+	}
+	share := func(client *SlackClient, token, usedKind, comment string) ([]string, string, error) {
+		ids, ts, err := client.uploadFiles(ctx, token, slackChannelID, threadTS, comment, files,
+			func(ids []string) error { return d.sending(usedKind, "", ids) })
+		d.answered(err)
+		return ids, ts, err
 	}
 
 	outText := m.prepareOutboundSlackText(msg)
@@ -2387,7 +2455,7 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, 
 	primary := m.primaryClient()
 
 	if isOwner && primary.HasUserToken() {
-		ids, ts, uErr := primary.uploadFiles(ctx, primary.userToken, slackChannelID, threadTS, comment, files)
+		ids, ts, uErr := share(primary, primary.userToken, TokenKindUser, comment)
 		if uErr == nil {
 			return ids, ts, TokenKindUser, nil
 		}
@@ -2397,20 +2465,20 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, 
 	}
 
 	if !uploadClient.HasBotToken() {
-		return nil, "", "", errors.New("slack bot token unavailable for bundled upload")
+		return nil, "", "", errNoSlackApp
 	}
 	botComment := comment
 	if isOwner && m.botAppByDMChannel(slackChannelID) != nil {
 		botComment = formatOwnerDMFallbackText(comment)
 	}
-	ids, ts, uErr := uploadClient.uploadFiles(ctx, uploadClient.botToken, slackChannelID, threadTS, botComment, files)
+	ids, ts, uErr := share(uploadClient, uploadClient.botToken, kind, botComment)
 	if uErr != nil && primary.HasBotToken() {
 		if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil {
 			botSlackUserID := senderBotApp.config().SlackBotUserID
 			var apiErr *SlackAPIError
 			if botSlackUserID != "" && errors.As(uErr, &apiErr) && apiErr.Code == "not_in_channel" {
 				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
-					ids, ts, uErr = uploadClient.uploadFiles(ctx, uploadClient.botToken, slackChannelID, threadTS, botComment, files)
+					ids, ts, uErr = share(uploadClient, uploadClient.botToken, kind, botComment)
 				}
 			}
 		}
@@ -2421,32 +2489,44 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, slackChannelID, 
 	return ids, ts, kind, nil
 }
 
-func (m *Manager) mirrorAttachment(ctx context.Context, bot *SlackClient, kind string, msg c.Message, channel, thread string, att c.AttachmentRef) (string, string, error) {
+func (m *Manager) mirrorAttachment(ctx context.Context, d *delivery, bot *SlackClient, kind string, msg c.Message, channel, thread string, att c.AttachmentRef) (string, string, error) {
 	lc := m.host.LocalClient()
 	if lc == nil || bot == nil {
 		return "", "", errors.New("attachment transport unavailable")
 	}
 	ref, rc, err := lc.DownloadAttachment(ctx, msg.ConversationID, att.ID)
 	if err != nil {
-		return "", "", err
+		return "", "", &attachmentError{err}
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, maxAttachmentDownloadBytes+1))
 	_ = rc.Close()
 	if err != nil {
-		return "", "", err
+		return "", "", &attachmentError{err}
 	}
 	if len(data) > maxAttachmentDownloadBytes {
-		return "", "", errors.New("attachment too large")
+		return "", "", &attachmentError{errors.New("attachment too large")}
 	}
 	name := firstText(att.Name, ref.Name, att.ID)
+	if d != nil {
+		d.part = att.ID
+	}
+	share := func(client *SlackClient, token, usedKind string) (string, error) {
+		id, err := client.uploadFile(ctx, token, channel, thread, name, data,
+			func(ids []string) error { return d.sending(usedKind, "", ids) })
+		d.answered(err)
+		return id, err
+	}
 	owner := m.primaryClient()
 	if msg.Sender.Kind == c.Human && msg.Sender.ID == m.host.LocalOwner().ID && owner.HasUserToken() {
-		id, err := owner.uploadFile(ctx, owner.userToken, channel, thread, name, data)
+		id, err := share(owner, owner.userToken, TokenKindUser)
 		if !isSlackUserTokenFallbackError(err) {
 			return id, TokenKindUser, err
 		}
 	}
-	id, err := bot.UploadFile(ctx, channel, thread, name, data)
+	if !bot.HasBotToken() {
+		return "", kind, errors.New("slack bot token is required for file upload")
+	}
+	id, err := share(bot, bot.botToken, kind)
 	return id, kind, err
 }
 
@@ -2502,7 +2582,7 @@ func isSlackUserTokenFallbackError(err error) bool {
 	return false
 }
 
-func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, threadTS string, replyBroadcast bool, msg c.Message, uploadOnly bool) (string, string, *SlackClient, error) {
+func (m *Manager) postGianMessageToSlack(ctx context.Context, d *delivery, slackChannelID, threadTS string, replyBroadcast bool, msg c.Message, uploadOnly bool) (string, string, *SlackClient, error) {
 	var outText string
 	if !uploadOnly {
 		outText = m.prepareOutboundSlackText(msg)
@@ -2523,17 +2603,18 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, th
 		}
 
 		if m.canonicalLocalBotMemberID(msg.Sender.ID) == botMemberID {
-			ts, _, err := botClient.PostMessage(ctx, PostMessageRequest{
+			ts, _, err := m.post(ctx, d, botClient, botTokenKind, PostMessageRequest{
 				Channel:        slackChannelID,
 				Text:           outText,
 				ThreadTS:       threadTS,
 				ReplyBroadcast: replyBroadcast,
+				Key:            outboundKey(msg.ID),
 			})
 			return ts, botTokenKind, botClient, err
 		}
 		if isOwner {
 			if primary.HasUserToken() {
-				ts, tokKind, err := primary.PostMessage(ctx, PostMessageRequest{
+				ts, tokKind, err := m.post(ctx, d, primary, TokenKindUser, PostMessageRequest{
 					Channel:        slackChannelID,
 					Text:           outText,
 					ThreadTS:       threadTS,
@@ -2547,17 +2628,18 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, th
 					return "", tokKind, botClient, err
 				}
 			}
-			ts, _, err := botClient.PostMessage(ctx, PostMessageRequest{
+			ts, _, err := m.post(ctx, d, botClient, botTokenKind, PostMessageRequest{
 				Channel:        slackChannelID,
 				Text:           formatOwnerDMFallbackText(outText),
 				ThreadTS:       threadTS,
 				ReplyBroadcast: replyBroadcast,
+				Key:            outboundKey(msg.ID),
 			})
 			return ts, botTokenKind, botClient, err
 		}
 		req := m.buildSlackPostRequest(slackChannelID, threadTS, replyBroadcast, msg, outText)
 		req.UseUserToken = false
-		ts, _, err := botClient.PostMessage(ctx, req)
+		ts, _, err := m.post(ctx, d, botClient, botTokenKind, req)
 		return ts, botTokenKind, botClient, err
 	}
 
@@ -2580,13 +2662,14 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, th
 			Text:           outText,
 			ThreadTS:       threadTS,
 			ReplyBroadcast: replyBroadcast,
+			Key:            outboundKey(msg.ID),
 		}
-		ts, _, err := botClient.PostMessage(ctx, postReq)
+		ts, _, err := m.post(ctx, d, botClient, botTokenKind, postReq)
 		if err != nil && botSlackUserID != "" && primary.HasBotToken() {
 			var apiErr *SlackAPIError
 			if errors.As(err, &apiErr) && apiErr.Code == "not_in_channel" {
 				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
-					ts, _, err = botClient.PostMessage(ctx, postReq)
+					ts, _, err = m.post(ctx, d, botClient, botTokenKind, postReq)
 				}
 			}
 		}
@@ -2600,7 +2683,7 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, th
 	}
 	postReq := m.buildSlackPostRequest(slackChannelID, threadTS, replyBroadcast, msg, outText)
 	if postReq.UseUserToken {
-		ts, _, err := primary.PostMessage(ctx, postReq)
+		ts, _, err := m.post(ctx, d, primary, TokenKindUser, postReq)
 		if !isSlackUserTokenFallbackError(err) {
 			return ts, TokenKindUser, bot, err
 		}
@@ -2608,9 +2691,9 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, th
 		postReq.Username = m.host.OwnerProfile().DisplayName
 	}
 	if !bot.HasBotToken() {
-		return "", kind, bot, errors.New("no Slack app in channel")
+		return "", kind, bot, errNoSlackApp
 	}
-	ts, _, err := bot.PostMessage(ctx, postReq)
+	ts, _, err := m.post(ctx, d, bot, kind, postReq)
 	return ts, kind, bot, err
 }
 
@@ -2620,6 +2703,7 @@ func (m *Manager) buildSlackPostRequest(slackChannelID, threadTS string, replyBr
 		Text:           text,
 		ThreadTS:       threadTS,
 		ReplyBroadcast: replyBroadcast,
+		Key:            outboundKey(msg.ID),
 	}
 
 	prof, _ := m.resolveMember(msg.Sender.ID)
@@ -2664,7 +2748,7 @@ func isPublicHTTPSURL(raw string) bool {
 	return true
 }
 
-func (m *Manager) handleGianMessageUpdated(ctx context.Context, msg c.Message) error {
+func (m *Manager) handleGianMessageUpdated(ctx context.Context, d *delivery, msg c.Message) error {
 	if !m.host.IsLocalConversation(msg.ConversationID) {
 		return nil
 	}
@@ -2677,8 +2761,14 @@ func (m *Manager) handleGianMessageUpdated(ctx context.Context, msg c.Message) e
 	defer mu.Unlock()
 
 	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
-	if err != nil || !ok || mapping.Deleted || mapping.SlackTS == "" {
+	if err != nil || !ok || mapping.Deleted {
 		return err
+	}
+	if err := m.resolveShare(ctx, d, &mapping); err != nil {
+		if d.again(err) {
+			return err
+		}
+		return nil
 	}
 	if mapping.LastBody == msg.Body {
 		return nil
@@ -2701,7 +2791,7 @@ func (m *Manager) handleGianMessageUpdated(ctx context.Context, msg c.Message) e
 	return m.store.UpdateMessageBody(msg.ID, msg.Body)
 }
 
-func (m *Manager) handleGianMessageDeleted(ctx context.Context, msg c.Message) error {
+func (m *Manager) handleGianMessageDeleted(ctx context.Context, d *delivery, msg c.Message) error {
 	if !m.host.IsLocalConversation(msg.ConversationID) {
 		return nil
 	}
@@ -2714,8 +2804,14 @@ func (m *Manager) handleGianMessageDeleted(ctx context.Context, msg c.Message) e
 	defer mu.Unlock()
 
 	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
-	if err != nil || !ok || mapping.Deleted || mapping.SlackTS == "" {
+	if err != nil || !ok || mapping.Deleted {
 		return err
+	}
+	if err := m.resolveShare(ctx, d, &mapping); err != nil {
+		if d.again(err) {
+			return err
+		}
+		return nil
 	}
 	client, useUser := m.clientAndUseUserForTokenKind(mapping.SlackTokenKind)
 	if err := client.DeleteMessage(ctx, DeleteMessageRequest{
@@ -2728,7 +2824,7 @@ func (m *Manager) handleGianMessageDeleted(ctx context.Context, msg c.Message) e
 	return m.store.MarkMessageDeleted(msg.ID)
 }
 
-func (m *Manager) handleGianReactionUpdated(ctx context.Context, msg c.Message) error {
+func (m *Manager) handleGianReactionUpdated(ctx context.Context, d *delivery, msg c.Message) error {
 	if !m.host.IsLocalConversation(msg.ConversationID) {
 		return nil
 	}
@@ -2741,8 +2837,14 @@ func (m *Manager) handleGianReactionUpdated(ctx context.Context, msg c.Message) 
 	defer mu.Unlock()
 
 	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
-	if err != nil || !ok || mapping.Deleted || mapping.SlackTS == "" {
+	if err != nil || !ok || mapping.Deleted {
 		return err
+	}
+	if err := m.resolveShare(ctx, d, &mapping); err != nil {
+		if d.again(err) {
+			return err
+		}
+		return nil
 	}
 	return m.syncGianReactionsLocked(ctx, mapping, msg.Reactions)
 }
@@ -2831,10 +2933,12 @@ func (m *Manager) syncGianReactionsLocked(ctx context.Context, mapping MessageMa
 
 // HandleSlackEvent processes a single Slack Events API event (exported for direct unit testing).
 func (m *Manager) HandleSlackEvent(ctx context.Context, ev SlackEvent) {
-	m.handleSlackEvent(ctx, ev)
+	if err := m.handleSlackEvent(ctx, ev); err != nil {
+		m.logger.Warn("handle slack event", "channel", ev.lane(), "error", SanitizeError(err))
+	}
 }
 
-func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) {
+func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) error {
 	switch ev.Type {
 	case "member_joined_channel", "member_left_channel":
 		if ev.Type == "member_left_channel" {
@@ -2852,27 +2956,16 @@ func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) {
 	case "message", "app_mention":
 		switch ev.Subtype {
 		case "", "file_share", "thread_broadcast", "bot_message":
-			if err := m.handleSlackMessageCreated(ctx, ev); err != nil {
-				m.logger.Warn("handle slack message error", "channel", ev.Channel, "ts", ev.TS, "error", SanitizeError(err))
-			}
+			return m.handleSlackMessageCreated(ctx, ev)
 		case "message_changed":
-			if err := m.handleSlackMessageChanged(ctx, ev); err != nil {
-				m.logger.Warn("handle slack message_changed error", "channel", ev.Channel, "error", SanitizeError(err))
-			}
+			return m.handleSlackMessageChanged(ctx, ev)
 		case "message_deleted":
-			if err := m.handleSlackMessageDeleted(ctx, ev); err != nil {
-				m.logger.Warn("handle slack message_deleted error", "channel", ev.Channel, "error", SanitizeError(err))
-			}
+			return m.handleSlackMessageDeleted(ctx, ev)
 		}
-	case "reaction_added":
-		if err := m.handleSlackReaction(ctx, ev, true); err != nil {
-			m.logger.Warn("handle slack reaction_added error", "error", SanitizeError(err))
-		}
-	case "reaction_removed":
-		if err := m.handleSlackReaction(ctx, ev, false); err != nil {
-			m.logger.Warn("handle slack reaction_removed error", "error", SanitizeError(err))
-		}
+	case "reaction_added", "reaction_removed":
+		return m.handleSlackReaction(ctx, ev, ev.Type == "reaction_added")
 	}
+	return nil
 }
 
 func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) error {
@@ -2880,11 +2973,19 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		return nil
 	}
 	channel := isChannel(ev.Channel) && ev.ChannelType != "im"
+	if own, err := m.adoptOutbound(ctx, ev); err != nil || own {
+		return err
+	}
 	if ev.Channel != "" && ev.TS != "" && len(ev.Files) > 0 {
 		mu := m.channelLock(ev.Channel)
 		mu.Lock()
 		resolved, err := m.store.resolveFileShare(ev)
 		mu.Unlock()
+		if resolved {
+			if conversationID, _, err := m.store.GianConvForSlack(ev.Channel); err == nil {
+				m.retryConversation(conversationID)
+			}
+		}
 		if resolved || err != nil {
 			return err
 		}
@@ -2932,7 +3033,7 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 		} else if !found {
 			// A reply can arrive before discovery finishes or target an older root.
 			client, _ := m.channelClient(ev.Channel)
-			replies, err := m.readTimeline(ctx, client, ev.Channel, ev.ThreadTS)
+			replies, err := m.readTimeline(ctx, client, ev.Channel, ev.ThreadTS, "")
 			if err != nil {
 				return err
 			}
@@ -2948,6 +3049,10 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 			}
 		}
 	}
+	mu := m.channelLock(ev.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
 	dedupKey := "msg:" + ev.Channel + ":" + ev.TS
 	if !m.claimSlackEvent(dedupKey) {
 		return nil
@@ -2958,10 +3063,6 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 			m.releaseSlackEvent(dedupKey)
 		}
 	}()
-
-	mu := m.channelLock(ev.Channel)
-	mu.Lock()
-	defer mu.Unlock()
 
 	if _, exists, err := m.store.GetMessageBySlackTS(ev.Channel, ev.TS); err != nil || exists {
 		succeeded = err == nil
@@ -3007,6 +3108,9 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 			continue
 		}
 		data, err := dlClient.DownloadFile(ctx, dlURL)
+		if err == nil && f.Size > 0 && int64(len(data)) != f.Size {
+			err = errors.New("Slack file size mismatch")
+		}
 		if err != nil {
 			m.logger.Warn("download slack file failed", "name", f.Name, "error", SanitizeError(err))
 			continue
@@ -3065,6 +3169,10 @@ func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) 
 	if ev.history && staleHistory(ev.TS) {
 		clientMsgID = "slk-history-" + strings.TrimPrefix(clientMsgID, "slk-")
 	}
+	clientMsgID, err = m.store.pinInboundID(ctx, ev.Channel, ev.TS, clientMsgID)
+	if err != nil {
+		return err
+	}
 
 	sendCmd := c.SendMessageCmd{
 		ClientMsgID:    clientMsgID,
@@ -3114,6 +3222,14 @@ func (m *Manager) handleSlackMessageChanged(ctx context.Context, ev SlackEvent) 
 	if ev.Message == nil {
 		return nil
 	}
+	if prev := ev.PreviousMessage; prev != nil {
+		// A preview refresh can carry the last edit's timestamp even though
+		// Slack has only regenerated the fallback text.
+		edit := ev.Message.Edited
+		if prev.Text == ev.Message.Text || (edit != nil && edit.TS != "" && prev.Edited != nil && prev.Edited.TS == edit.TS) {
+			return nil
+		}
+	}
 	if !isChannel(ev.Channel) && (m.isOwnBotSender(ev.Message.User, ev.Message.BotID) || ev.Message.User != m.ownerSlackUserID()) {
 		return nil
 	}
@@ -3121,7 +3237,24 @@ func (m *Manager) handleSlackMessageChanged(ctx context.Context, ev SlackEvent) 
 		return err
 	}
 
-	dedupKey := "edit:" + ev.Channel + ":" + ev.Message.TS + ":" + ev.Message.Text
+	mu := m.channelLock(ev.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Channel, ev.Message.TS)
+	if err != nil || !ok || mapping.Deleted {
+		return err
+	}
+	// Slack also emits message_changed when it adds a link preview. Only
+	// an explicit edit may replace the original Gian Markdown.
+	if mapping.Origin == OriginGian && ev.Message.Edited == nil {
+		return nil
+	}
+	editTS := ev.EventTS
+	if ev.Message.Edited != nil && ev.Message.Edited.TS != "" {
+		editTS = ev.Message.Edited.TS
+	}
+	dedupKey := "edit:" + ev.Channel + ":" + ev.Message.TS + ":" + editTS + ":" + ev.Message.Text
 	if !m.claimSlackEvent(dedupKey) {
 		return nil
 	}
@@ -3132,18 +3265,12 @@ func (m *Manager) handleSlackMessageChanged(ctx context.Context, ev SlackEvent) 
 		}
 	}()
 
-	mu := m.channelLock(ev.Channel)
-	mu.Lock()
-	defer mu.Unlock()
-
-	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Channel, ev.Message.TS)
-	if err != nil || !ok || mapping.Deleted {
-		succeeded = err == nil
-		return err
-	}
 	members, apps := m.mentionDirectory()
 	body, _ := ResolveSlackMentions(ev.Message.Text, members, apps)
-	if mapping.LastBody == body {
+	// The outbound fallback loses structure such as headings. Compare both
+	// sides in the same format, including Slack's automatic links and emoji.
+	if mapping.LastBody == body || (mapping.Origin == OriginGian &&
+		SlackMrkdwnToMarkdown(MarkdownToSlackMrkdwn(mapping.LastBody)) == body) {
 		succeeded = true
 		return nil
 	}
@@ -3205,7 +3332,8 @@ func (m *Manager) handleSlackMessageDeleted(ctx context.Context, ev SlackEvent) 
 
 	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Channel, deletedTS)
 	if err != nil || !ok || mapping.Deleted {
-		succeeded = err == nil
+		// A replay can find a mapping that did not exist on the first delivery.
+		succeeded = err == nil && ok && mapping.Deleted
 		return err
 	}
 

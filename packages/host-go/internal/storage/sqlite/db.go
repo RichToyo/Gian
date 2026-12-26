@@ -313,7 +313,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		return nil, err
 	}
 
-	if err := runMigrations(ctx, writer, opts.LogWriter); err != nil {
+	if err := runMigrations(ctx, writer, opts.LogWriter, migrationsFS); err != nil {
 		cleanupNew()
 		return nil, err
 	}
@@ -939,7 +939,7 @@ func verifyReaderPool(ctx context.Context, reader *sql.DB) error {
 	return nil
 }
 
-func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) error {
+func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer, source fs.FS) error {
 	_, err := writer.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS host_schema_migrations (
 			filename TEXT PRIMARY KEY,
@@ -971,7 +971,7 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) err
 		return fmt.Errorf("sqlite migrations: close applied rows: %w", err)
 	}
 
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	entries, err := fs.ReadDir(source, "migrations")
 	if err != nil {
 		return fmt.Errorf("sqlite migrations: read embedded dir: %w", err)
 	}
@@ -987,7 +987,7 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) err
 		if applied[name] {
 			continue
 		}
-		raw, err := fs.ReadFile(migrationsFS, "migrations/"+name)
+		raw, err := fs.ReadFile(source, "migrations/"+name)
 		if err != nil {
 			return fmt.Errorf("sqlite migrations: read %s: %w", name, err)
 		}
@@ -1001,6 +1001,28 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) err
 			if err := repairAndUpgradeInboxItems(ctx, tx); err != nil {
 				_ = tx.Rollback()
 				return fmt.Errorf("sqlite migrations: apply %s inbox upgrade: %w", name, err)
+			}
+		}
+		if name == "0013_connector_status.sql" {
+			// Keep the existing names and inbound descriptions in place.
+			for _, col := range []struct{ table, name, definition string }{
+				{"pa_connectors", "icon", "TEXT NOT NULL DEFAULT ''"},
+				{"pa_connectors", "last_seen", "TEXT"},
+				{"pa_connectors", "last_heartbeat_at", "TEXT"},
+				{"mcp_servers", "description", "TEXT NOT NULL DEFAULT ''"},
+				{"mcp_servers", "icon", "TEXT NOT NULL DEFAULT ''"},
+			} {
+				if err := ensureIdempotentColumn(ctx, tx, col.table, col.name, col.definition); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+			}
+		}
+		if name == "0014_connector_refusals.sql" {
+			// Whether the bot was told about the event: 0 for one that is only listed.
+			if err := ensureIdempotentColumn(ctx, tx, "pa_connector_recent", "told", "INTEGER"); err != nil {
+				_ = tx.Rollback()
+				return err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, string(raw)); err != nil {
@@ -1152,7 +1174,10 @@ func backfillLegacySidechatAnchors(ctx context.Context, writer *sql.DB) error {
 
 // ensureIdempotentColumn checks PRAGMA table_info before running ALTER TABLE ADD COLUMN
 // so migrations remain safely re-applicable without duplicate-column failures (P2-01).
-func ensureIdempotentColumn(ctx context.Context, writer *sql.DB, table, column, colType string) error {
+func ensureIdempotentColumn(ctx context.Context, writer interface {
+	connQuerier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, table, column, colType string) error {
 	rows, err := writer.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
 		return fmt.Errorf("sqlite migrations: inspect %s columns: %w", table, err)

@@ -6,7 +6,7 @@
   align-items: center;
   gap: 6px;
   color: var(--text-2);
-  font: 500 var(--fz-12)/1 var(--font-sans);
+  font: 400 var(--fz-12)/1 var(--font-sans);
   white-space: nowrap;
 }
 .st .st-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--text-3); }
@@ -66,7 +66,7 @@
   align-items: center;
   gap: 10px;
 }
-.page-head h1 { margin: 0; flex: none; font: 600 var(--fz-15) var(--font-sans); }
+.page-head h1 { margin: 0; flex: none; font: 700 var(--fz-15) var(--font-sans); }
 .page-head .sub { color: var(--text-3); font-size: var(--fz-12); white-space: nowrap; }
 .page-head .spacer { flex: 1; }
 .page-body { flex: 1; min-height: 0; overflow: hidden auto; padding: 16px 16px 12px; }
@@ -94,12 +94,12 @@
   gap: 8px;
 }
 .p2-head h2,
-.p2-head .p2-title { margin: 0; font: 600 var(--fz-13)/1.2 var(--font-sans); }
+.p2-head .p2-title { margin: 0; font: 700 var(--fz-13)/1.2 var(--font-sans); }
 .p2-head .spacer { flex: 1; }
 .p2-head .exec-name-input {
   flex: 1;
   min-width: 0;
-  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  font: 700 var(--fz-13)/1.2 var(--font-sans);
 }
 .p2-body {
   flex: 1;
@@ -174,7 +174,7 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
   align-self: start;
   padding-top: 1px;
   color: var(--text-2);
-  font: 500 var(--fz-12)/1.4 var(--font-sans);
+  font: 400 var(--fz-12)/1.4 var(--font-sans);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -211,7 +211,7 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
   align-items: center;
   gap: 6px;
   color: var(--text-2);
-  font: 500 var(--fz-12)/1.3 var(--font-sans);
+  font: 400 var(--fz-12)/1.3 var(--font-sans);
   cursor: pointer;
 }
 .home-custom input { margin: 0; accent-color: var(--accent); }
@@ -249,7 +249,7 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
   gap: 6px;
   border-bottom: 1px solid var(--hairline-2);
   color: var(--text-2);
-  font: 500 var(--fz-12)/1 var(--font-sans);
+  font: 400 var(--fz-12)/1 var(--font-sans);
 }
 .tty .term-bar .spacer { flex: 1; }
 .integration-install-terminal { margin-top: 12px; }
@@ -318,11 +318,11 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
   border: 0;
   background: transparent;
   color: var(--text);
-  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  font: 700 var(--fz-12)/1.3 var(--font-sans);
   text-align: left;
   cursor: pointer;
 }
-.integration-section.nested > .integration-section-toggle { padding: 4px 0; font-weight: 500; color: var(--text-2); }
+.integration-section.nested > .integration-section-toggle { padding: 4px 0; font-weight: 400; color: var(--text-2); }
 .integration-section-chevron { flex: none; color: var(--text-3); transition: transform 120ms ease; }
 .integration-section.open > .integration-section-toggle .integration-section-chevron { transform: rotate(90deg); }
 .integration-section-toggle:hover .integration-section-chevron { color: var(--text); }
@@ -334,7 +334,7 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
 .integration-path .cli-path-val { flex: 1; color: var(--text-2); }
 .integration-secondary-actions { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
 .whats-new { display: flex; flex-direction: column; gap: 14px; }
-.whats-new-cli { margin: 0 0 6px; font: 600 var(--fz-12)/1.3 var(--font-sans); color: var(--text); }
+.whats-new-cli { margin: 0 0 6px; font: 700 var(--fz-12)/1.3 var(--font-sans); color: var(--text); }
 .whats-new-note + .whats-new-note { margin-top: 10px; }
 .whats-new-day { color: var(--text-3); font-size: var(--fz-11); margin-bottom: 2px; }
 .p2 .ag-runtime { display: flex; flex-direction: column; gap: 8px; }

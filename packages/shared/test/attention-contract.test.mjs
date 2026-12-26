@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   ATTENTION_EVENT_LABELS,
   AttentionBurstCoalescer,
+  RuntimeContractError,
   attentionBurstKey,
   attentionSessionName,
   formatAttentionBurstBody,
@@ -39,6 +40,12 @@ const semantic = {
   target: { type: 'session', session_id: 's1', turn: 2, interaction_id: null },
   inbox_ref: { id: 'item-01', generation: 3 },
 };
+
+test('legacy attention rejects non-string kinds without coercion', () => {
+  for (const kind of [[legacy.kind], { toString: null }]) {
+    assert.throws(() => parseAttentionServerFrame({ ...legacy, kind }), RuntimeContractError);
+  }
+});
 
 test('legacy attention stays valid and semantic frames require name, event, and target', () => {
   assert.deepEqual(parseAttentionServerFrame(legacy), legacy);

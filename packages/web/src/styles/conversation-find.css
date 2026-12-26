@@ -46,7 +46,7 @@
   flex-shrink: 0;
   font-family: var(--font-sans);
   font-size: 0.625rem;
-  font-weight: 600;
+  font-weight: 700;
   padding: 1px 0.3125rem;
   border-radius: var(--r-1);
   background: oklch(from var(--warn, #f0a500) l c h / 0.12);
@@ -81,7 +81,7 @@
   background: var(--surface);
   color: var(--accent-text);
   font-size: var(--fz-12);
-  font-weight: 500;
+  font-weight: 400;
   box-shadow: var(--shadow-2);
   cursor: pointer;
 }

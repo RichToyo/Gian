@@ -29,11 +29,42 @@ test('a delayed capture cannot re-hide a restored native surface', async () => {
   tab.bounds.x = 55;
   setBrowserSurfaceVisible(window, tab, true);
   pending.resolve({
+    getScaleFactors: () => [1],
     isEmpty: () => false, getSize: () => ({ width: 400 }), toPNG: () => Buffer.from('frame'),
   } as NativeImage);
   assert.equal(await frame, 'data:image/png;base64,ZnJhbWU=');
   assert.equal(tab.attached, true);
   assert.deepEqual(events, ['capture', false, 'detach', 'attach', tab.bounds, true]);
+});
+
+test('freeze frames preserve native pixels up to the display scale', async () => {
+  for (const { scale, width, factors, encoded, expected } of [
+    { scale: 2, width: 1600, factors: [1], encoded: 1, expected: [] },
+    { scale: 2, width: 2000, factors: [1], encoded: 1, expected: [1600] },
+    { scale: 2, width: 640, factors: [1], encoded: 1, expected: [] },
+    { scale: 1, width: 1600, factors: [1], encoded: 1, expected: [800] },
+    { scale: 1.25, width: 1600, factors: [1], encoded: 1, expected: [1000] },
+    { scale: 4, width: 3200, factors: [1], encoded: 1, expected: [2400] },
+    { scale: 2, width: 800, factors: [1, 2], encoded: 2, expected: [] },
+    { scale: 2, width: 800, factors: [2], encoded: 2, expected: [] },
+    { scale: 1, width: 800, factors: [2, 1], encoded: 1, expected: [] },
+    { scale: 1.5, width: 800, factors: [1, 2], encoded: 2, expected: [600] },
+    { scale: 3, width: 800, factors: [1, 2], encoded: 2, expected: [] },
+  ]) {
+    const resized: number[] = [];
+    const pngScales: number[] = [];
+    const image = {
+      isEmpty: () => false,
+      getSize: () => ({ width, height: width * 5 / 8 }),
+      getScaleFactors: () => factors,
+      resize(options: { width: number }) { resized.push(options.width); return this; },
+      toPNG({ scaleFactor }: { scaleFactor: number }) { pngScales.push(scaleFactor); return Buffer.from('frame'); },
+    };
+    const contents = { isDestroyed: () => false, capturePage: async () => image } as unknown as WebContents;
+    assert.equal(await captureBrowserFrame(contents, 800, scale), 'data:image/png;base64,ZnJhbWU=');
+    assert.deepEqual(resized, expected, `width ${width} on a ${scale}x display`);
+    assert.deepEqual(pngScales, [encoded]);
+  }
 });
 
 test('failed or stalled captures release the IPC caller without a frame', async t => {

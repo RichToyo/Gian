@@ -126,7 +126,7 @@ describe('sent messages', () => {
     const { readFileSync } = await import('node:fs');
     const css = readFileSync('src/conversations/im-v2.css', 'utf8');
     expect(css).toMatch(/\.cv-mention \{[^}]*background: var\(--mention-pill-bg\);[^}]*color: var\(--mention-pill-fg\)/);
-    expect(css).toMatch(/\.cv-mention\[data-self="true"\] \{[^}]*font-weight: 600/);
+    expect(css).toMatch(/\.cv-mention\[data-self="true"\] \{[^}]*font-weight: 700/);
     const composer = readFileSync('src/im-composer/im-composer.css', 'utf8');
     expect(composer).toMatch(/\.imc-mention-mark \{[^}]*background: var\(--mention-pill-bg\)/);
     expect(composer).toMatch(/::highlight\(im-mention\) \{ color: var\(--mention-pill-fg\); \}/);

@@ -34,7 +34,7 @@
 }
 .slb-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .slb-row-text strong,
-.slb-row-text label { color: var(--text); font-weight: 500; font-size: var(--type-body); line-height: var(--lh-body); }
+.slb-row-text label { color: var(--text); font-weight: 400; font-size: var(--type-body); line-height: var(--lh-body); }
 .slb-row-text > span { color: var(--text-3); font-size: var(--type-caption); line-height: var(--lh-caption); }
 .slb-row-text > span.slb-text-error { color: var(--danger); }
 .slb-row-controls { flex: none; display: flex; align-items: center; gap: var(--space-2); }
@@ -58,9 +58,9 @@
   flex: none; width: 22px; height: 22px; border-radius: 50%;
   display: grid; place-items: center;
   background: var(--accent-soft); color: var(--accent-text);
-  font-size: var(--type-micro); font-weight: 600;
+  font-size: var(--type-micro); font-weight: 700;
 }
-.slb-step strong { display: block; font-weight: 500; }
+.slb-step strong { display: block; font-weight: 400; }
 .slb-step span { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--type-caption); line-height: 1.45; }
 
 /* Bot rows */
@@ -72,7 +72,7 @@
 .slb-empty-inset.ui-empty { padding: 26px 0 22px; }
 
 /* ---------- Status chip and spinner ---------- */
-.slb-chip.ui-chip { height: 22px; font-weight: 500; }
+.slb-chip.ui-chip { height: 22px; font-weight: 400; }
 .slb-chip-outline.ui-chip { background: transparent; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--line-control); }
 .slb-chip .slb-spin { width: 9px; height: 9px; border-width: 1.5px; }
 .slb-spin {
@@ -104,11 +104,15 @@
   display: flex; flex-direction: column; gap: 4px;
   color: var(--text-2); font-size: var(--type-caption); line-height: 1.45;
 }
-.slb-note-text > strong { color: var(--text); font-weight: 600; font-size: var(--type-small); }
+.slb-note-text > strong { color: var(--text); font-weight: 700; font-size: var(--type-small); }
 .slb-note-text .slb-mono { font-size: var(--type-caption); overflow-wrap: anywhere; }
 .slb-note .ui-btn { flex: none; }
 .slb-note-dismiss { margin: -2px -4px 0 0; }
 .slb-shared-note { padding-bottom: 12px; }
+.slb-lost { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.slb-lost li { display: flex; align-items: center; gap: 10px; }
+.slb-lost-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.slb-lost-text > strong { color: var(--text); font-weight: 400; font-size: var(--type-small); }
 
 .slb-checks { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .slb-checks li { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
@@ -152,7 +156,7 @@
 .slb-field { display: flex; flex-direction: column; gap: 5px; }
 .slb-field[hidden] { display: none; }
 .slb-field .slb-input-wrap { width: 100%; }
-.slb-field-label { color: var(--text); font-weight: 500; }
+.slb-field-label { color: var(--text); font-weight: 400; }
 .slb-field-hint { color: var(--text-3); font-size: var(--type-caption); line-height: 1.45; }
 .slb-field-hint.is-error { color: var(--danger); }
 
@@ -160,7 +164,7 @@
 .slb-sublabel {
   position: relative;
   padding: 12px 0 2px;
-  color: var(--text-3); font-size: var(--type-micro); font-weight: 500;
+  color: var(--text-3); font-size: var(--type-micro); font-weight: 400;
 }
 .slb-relayed { position: relative; }
 .slb-map { min-height: 44px; gap: 10px; flex-wrap: wrap; }
@@ -209,7 +213,7 @@
   height: 26px; padding: 0 10px 0 4px;
   border-radius: var(--r-pill);
   background: var(--surface-2); color: var(--text-3);
-  font-size: var(--type-caption); font-weight: 500;
+  font-size: var(--type-caption); font-weight: 400;
 }
 .slb-stepper b {
   width: 18px; height: 18px; border-radius: 50%;
@@ -223,7 +227,7 @@
 .slb-stepper li.done b { background: var(--ok-soft); color: var(--ok); }
 
 .slb-howto { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; color: var(--text-2); line-height: 1.5; }
-.slb-howto li::marker { color: var(--text-3); font-weight: 600; }
+.slb-howto li::marker { color: var(--text-3); font-weight: 700; }
 .slb-howto-copy { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .slb-disclosure {
   margin-top: 6px; padding: 0; border: 0; background: none; cursor: pointer;
@@ -244,7 +248,7 @@
   background: var(--surface-2);
 }
 .slb-verify .ui-switch { margin-top: 1px; flex: none; }
-.slb-verify strong { display: block; font-weight: 500; }
+.slb-verify strong { display: block; font-weight: 400; }
 .slb-verify span { display: block; color: var(--text-3); font-size: var(--type-caption); line-height: 1.45; }
 .slb-secret { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-3); font-size: var(--type-caption); }
 .slb-secret svg { flex: none; width: 14px; height: 14px; color: var(--ok); }
@@ -265,7 +269,7 @@
   background: var(--surface-2);
 }
 .slb-tokrow-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.slb-tokrow-text strong { font-weight: 500; }
+.slb-tokrow-text strong { font-weight: 400; }
 .slb-tokrow-sub { color: var(--text-3); font-size: var(--type-caption); }
 .slb-danger-text.ui-btn { color: var(--danger); }
 .slb-confirm { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--type-caption); }

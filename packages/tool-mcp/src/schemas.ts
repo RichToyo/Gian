@@ -503,8 +503,8 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   write('pa.finish', 'Bot conversation only: close a work item only when its acceptance conditions are met, citing evidence. Worker completion alone does not close it.', input({summary:id('Outcome and acceptance evidence'),job_id:id('Work item to close; optional when exactly one is open'),outcome:{type:'string',enum:['succeeded','failed'],description:'Whether the goal was met (default succeeded)'}},['summary'])),
   write('pa.work', 'Bot conversation only: open a work item (title and goal) to group Workers and follow-ups. It is a record in this conversation, not a new chat.', input({title:id('Short title'),goal:id('Goal and acceptance conditions')},['title'])),
   write('pa.ask', 'Bot conversation only: ask the owner with a Needs-you card. The answer arrives in this conversation as an owner message. For a Worker request you want the owner to decide, pass its session_id and interaction_id, then resolve it with interaction.respond.', input({question:id('The question, with what you need decided'),options:{type:'array',items:{type:'string'},description:'Optional suggested answers'},job_id:id('Optional work item'),session_id:id('Optional Worker Session the question is about'),interaction_id:id('Optional pending Worker interaction the question is about')},['question'])),
-  read('pa.channel.read','Read your bot channel or a thread rooted at a channel entry. Browsing does not acknowledge owner reads.',
-    input({channel_id:id('Authorized channel ID; requires epoch'),epoch:id('Current epoch; requires channel_id'),root_id:id('Thread root'),cursor:id('Continuation cursor'),around:id('Center on this entry'),limit:{type:'integer',minimum:1,maximum:100}},[])),
+  read('pa.channel.read','Read your bot channel or a thread rooted at a channel entry: the latest messages, in time order. has_more means that older ones exist; pass next_cursor as cursor to read the page before. With root_id, root is the message that started the thread when it is not on the page. Browsing does not acknowledge owner reads.',
+    input({channel_id:id('Authorized channel ID; requires epoch'),epoch:id('Current epoch; requires channel_id'),root_id:id('Thread root'),cursor:id('next_cursor of the previous page. A message ID also works: the answer is the messages before it.'),around:id('Center on this entry'),limit:{type:'integer',minimum:1,maximum:100}},[])),
   write('pa.channel.react','Set or remove your bot’s reaction on one canonical message.',
     input({entry_id:id('Entry to react to'),emoji:id('Supported channel emoji'),present:{type:'boolean'}},['entry_id','emoji','present'])),
   write('pa.channel.reply', 'Reply to the current dispatch thread. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and reply into that thread instead of starting a new post. Also show in its timeline only when requested.', stagedChannelToolInputs['pa.channel.reply']),
@@ -606,9 +606,9 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     mentioned_bot_ids: { type: 'array', items: { type: 'string' }, maxItems: 100 },
     attachment_paths: { type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 20 },
   }, ['text'])),
-  read('im.messages.read', 'Read messages from a conversation or thread available to this PA bot.', input({
+  read('im.messages.read', 'Read a conversation or thread available to this PA bot: the latest messages, in time order. has_more means that older ones exist; pass next_cursor as cursor to read the page before. With root_id, root is the message that started the thread when it is not on the page.', input({
     conversation_id: { type: 'string', maxLength: 128 }, root_id: { type: 'string', maxLength: 128 },
-    cursor: { type: 'string', maxLength: 128 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
+    cursor: { type: 'string', maxLength: 128, description: 'next_cursor of the previous page. A message ID also works: the answer is the messages before it.' }, limit: { type: 'integer', minimum: 1, maximum: 100 },
   })),
   read('im.messages.search', 'Search message text in conversations available to this PA bot.', input({
     conversation_id: { type: 'string', maxLength: 128 },

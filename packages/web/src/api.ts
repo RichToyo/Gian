@@ -203,6 +203,70 @@ export async function loadAbsoluteFile(path: string): Promise<{ content: string;
   return (await res.json()) as { content: string; size: number };
 }
 
+/** A row of the Host's own filesystem (docs/desktop-local-files.md). */
+export interface LocalEntry {
+  name: string;
+  /** Absolute. */
+  path: string;
+  /** A package (an app, a document that is a folder) is one entry. */
+  kind: 'folder' | 'file' | 'link' | 'package';
+  hidden: boolean;
+  modTime: string;
+  linkTarget: string | null;
+  /** What a link leads to, where the Host may look: null when it can't say. */
+  linkIsDir: boolean | null;
+  /** How well a search match fits, best is 0 (left out then). */
+  rank?: number;
+}
+
+export interface LocalListing {
+  path: string;
+  entries: LocalEntry[];
+  /** Asks for the next page; '' at the end. */
+  nextCursor: string;
+}
+
+export interface LocalSearchResult {
+  matches: LocalEntry[];
+  /** What stopped the search early: results, entries, depth, time. */
+  limits: string[];
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+/** `code` is the Host's, or `unavailable`: this Host has no such route. */
+export class LocalFilesError extends Error {
+  constructor(readonly code: string) {
+    super(`Local files: ${code}`);
+    this.name = 'LocalFilesError';
+  }
+}
+
+/** This Host or this window has no access to local folders at all: an older
+ *  Host, or a browser instead of the desktop app. */
+export const noLocalFiles = (error: unknown): boolean => error instanceof LocalFilesError
+  && ['unavailable', 'desktop_client_required', 'desktop_origin_required', 'unauthorized'].includes(error.code);
+
+async function readLocalFiles<T>(route: string, query: Record<string, string>, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`/api/local-fs/${route}?${new URLSearchParams(query)}`, signal ? { signal } : {});
+  // An older Host answers with the app's page or a 404 of its own.
+  const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
+  signal?.throwIfAborted();
+  if (!res.ok || !body) throw new LocalFilesError(typeof body?.error === 'string' && body.error !== 'Not Found' ? body.error : 'unavailable');
+  return body;
+}
+
+export const loadLocalRoots = () => readLocalFiles<{ roots: Array<{ name: string; path: string }> }>('roots', {});
+
+export const loadLocalFolder = (path: string, { hidden = false, cursor = '', signal }: { hidden?: boolean; cursor?: string; signal?: AbortSignal } = {}) =>
+  readLocalFiles<LocalListing>('list', { path, includeHidden: String(hidden), limit: '500', cursor }, signal);
+
+export function searchLocalFiles(root: string, query: string, { hidden = false, ignored = false, signal }: { hidden?: boolean; ignored?: boolean; signal?: AbortSignal } = {}) {
+  const [q, nfd] = [query.normalize('NFC'), query.normalize('NFD')];
+  return readLocalFiles<LocalSearchResult>('search', {
+    root, q, ...(nfd === q ? {} : { nfd }), includeHidden: String(hidden), includeIgnored: String(ignored), limit: '200',
+  }, signal);
+}
+
 export interface ChangedEntry {
   path: string;
   kind: 'create' | 'update' | 'delete' | 'rename';
@@ -2542,8 +2606,7 @@ async function paWrite<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELE
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const result = await response.json().catch(() => undefined) as (T & { error?: unknown }) | undefined;
   if (!response.ok || !result) {
@@ -2654,12 +2717,23 @@ export function answerPaDecision(occurrenceId: string, envelope: unknown): Promi
   return paWrite(`/api/pa/decisions/${encodeURIComponent(occurrenceId)}/answer`, 'POST', envelope);
 }
 
-export function createPaBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {
-  return paWrite(`${paBotPath(botId)}/connectors`, 'POST', { name, wake });
+/** The commands stand beside the binding here, and in it when a bot's are listed. */
+type IssuedBotConnector = { binding: BotConnector; token?: string } & Pick<BotConnector, 'send_command' | 'curl_command'>;
+
+export function createPaBotConnector(
+  botId: string, input: { name: string; wake: boolean; description?: string; icon?: string },
+): Promise<IssuedBotConnector> {
+  return paWrite(`${paBotPath(botId)}/connectors`, 'POST', input);
 }
 
-export function rotatePaBotConnector(botId: string, bindingId: string, wake: boolean): Promise<{ binding: BotConnector; token?: string }> {
-  return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}/rotate`, 'POST', { wake });
+export function updatePaBotConnector(
+  botId: string, bindingId: string, change: { name?: string; description?: string; icon?: string; wake?: boolean },
+): Promise<{ binding: BotConnector }> {
+  return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}`, 'PATCH', change);
+}
+
+export function rotatePaBotConnector(botId: string, bindingId: string): Promise<IssuedBotConnector> {
+  return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}/rotate`, 'POST', {});
 }
 
 export function revokePaBotConnector(botId: string, bindingId: string): Promise<{ revoked?: boolean }> {
@@ -2679,42 +2753,41 @@ export function cancelPaJobRequest(jobId: string): Promise<{ stopErrors?: string
   return paWrite(`/api/pa/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
 }
 
+/** What the Host says about a registered MCP server (docs/connectors-custom-api.md). */
 export interface ConnectorHealthApiResponse {
-  state?: 'alive' | 'unreachable' | 'disabled';
-  ok?: boolean;
-  status?: string;
-  checkedAt?: number;
-  latencyMs?: number;
-  error?: string;
+  id: string;
+  status: 'healthy' | 'unhealthy' | 'disabled' | 'misconfigured';
+  detail: string;
+  checked_at: string;
+  duration_ms: number;
+  /** `command`: only looked up. `mcp`: the server answered. */
+  scope?: 'command' | 'mcp';
+  reason?: string;
+  exit_code?: number;
+  http_status?: number;
+  /** The file a test starts, and the names of the variables it gets or misses. */
+  command?: string;
+  env?: string[];
+  env_missing?: string[];
 }
 
-export interface ConnectorTestApiResponse {
-  ok?: boolean;
-  message?: string;
-  error?: string;
+export interface ConnectorTestApiResponse extends ConnectorHealthApiResponse {
+  ok: boolean;
+  tools: Array<{ name: string; description: string }>;
 }
 
-export async function checkConnectorHealth(connectorId: string): Promise<ConnectorHealthApiResponse | null> {
-  const response = await fetch(`/api/connectors/${encodeURIComponent(connectorId)}/health`, { method: 'POST' });
-  if (!response.ok) return null;
-  return await response.json() as ConnectorHealthApiResponse;
+/** Looks a server up, or asks it over HTTP. Starts nothing. */
+export function checkConnectorHealth(connectorId: string): Promise<ConnectorHealthApiResponse> {
+  return paWrite(`/api/connectors/${encodeURIComponent(connectorId)}/health`, 'POST', undefined);
 }
 
-export async function testConnector(connectorId: string): Promise<ConnectorTestApiResponse | null> {
-  const response = await fetch(`/api/connectors/${encodeURIComponent(connectorId)}/test`, { method: 'POST' });
-  if (!response.ok) return null;
-  return await response.json() as ConnectorTestApiResponse;
+/** Starts a command once (or asks a server) and lists its tools. */
+export function testConnector(connectorId: string): Promise<ConnectorTestApiResponse> {
+  return paWrite(`/api/connectors/${encodeURIComponent(connectorId)}/test`, 'POST', undefined);
 }
 
 export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Promise<void> {
-  const response = await fetch(`${paBotPath(botId)}/mcp-opt-outs`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ optOuts }),
-  });
-  if (!response.ok) {
-    throw new Error(`Failed to update MCP opt-outs (HTTP ${response.status})`);
-  }
+  await paWrite(`${paBotPath(botId)}/mcp-opt-outs`, 'PUT', { optOuts });
 }
 
 export class ImRequestError extends Error {
@@ -2816,6 +2889,19 @@ export interface SlackBridgeLocalChannel {
   kind?: string;
 }
 
+/** Messages of one conversation that never reached Slack. No text. */
+export interface SlackBridgeUndelivered {
+  gianConvId: string;
+  name?: string;
+  kind?: string;
+  /** The conversation no longer exists, so there is nothing to open. */
+  deleted?: boolean;
+  /** When the last one was given up (UTC). */
+  at: string;
+  reason: string;
+  count: number;
+}
+
 export interface SlackBridgeStatus {
   enabled: boolean;
   running: boolean;
@@ -2830,6 +2916,11 @@ export interface SlackBridgeStatus {
   lastSyncAt?: string;
   /** 0.8.3: the last pass was partial or failed (channels that synced stay). */
   syncErrorCode?: string;
+  /** 0.8.4: conversations with messages that never reached Slack, newest
+   *  first. An older Host reports only `syncErrorCode` for them. */
+  undeliveredReplies?: SlackBridgeUndelivered[];
+  /** 0.8.4: how many more conversations have such messages. */
+  undeliveredMore?: number;
   /** 0.8.3: an owner `xoxp-` token is stored (never its value). */
   hasUserToken?: boolean;
   /** 0.8.3: the app management configuration token is stored. */

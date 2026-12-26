@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
@@ -218,98 +219,87 @@ type InternalCredentialOptions struct {
 	SearchScope       pa.SearchScope
 }
 
-// lookupWorkerSessionDB queries pa_assignments directly from SQLite independently of
-// optional PA engine wiring, failing closed on DB errors (P0-3).
-func (s *CredentialStore) lookupWorkerSessionDB(ctx context.Context, sessionID string) (bool, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return false, nil
+// HostSessionOptions reads the stored type and PA bindings together. Do not
+// use the wire representation here: it maps unknown types to coding.
+func (s *CredentialStore) HostSessionOptions(ctx context.Context, sessionID string) (InternalCredentialOptions, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" || s.db == nil {
+		return InternalCredentialOptions{}, fmt.Errorf("%w: session storage and ID required", ErrCredentialInvalid)
 	}
-	var count int
+	var typ, creator string
+	var bound sql.NullString
+	var assigned, botParent, deleted bool
 	err := s.db.Reader().QueryRowContext(ctx, `
-		SELECT COUNT(1) FROM pa_assignments WHERE session_id = ?
-	`, sessionID).Scan(&count)
+		SELECT s.session_type, coalesce(s.created_by_actor_id, ''),
+		       EXISTS(SELECT 1 FROM pa_assignments WHERE session_id = s.id),
+		       (SELECT id FROM pa_bots WHERE session_id = s.id AND deleted_at IS NULL LIMIT 1),
+		       EXISTS(SELECT 1 FROM pa_bots WHERE session_id = trim(s.created_by_actor_id)),
+		       EXISTS(SELECT 1 FROM pa_bots WHERE session_id = s.id AND deleted_at IS NOT NULL)
+		FROM sessions s WHERE s.id = ?
+	`, id).Scan(&typ, &creator, &assigned, &bound, &botParent, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return InternalCredentialOptions{}, fmt.Errorf("%w: session: %w", ErrCredentialInvalid, storage.ErrNotFound)
+	}
 	if err != nil {
-		return false, err
+		return InternalCredentialOptions{}, fmt.Errorf("verify session authority: %w", err)
 	}
-	return count > 0, nil
-}
 
-// lookupBotBySessionDB queries pa_bots directly from SQLite independently of
-// optional PA engine wiring (P0-3). When called during initial PA bot session
-// creation before pa_bots.session_id is committed, it falls back to verifying
-// the session row's trusted session_type ('manager'/'pa_bot') and bot actor ID.
-func (s *CredentialStore) lookupBotBySessionDB(ctx context.Context, sessionID string) (string, bool, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return "", false, nil
+	switch typ {
+	case "coding", "manager", "subtask", "pa_bot", "pa_worker":
+	default:
+		return InternalCredentialOptions{}, fmt.Errorf("%w: unsupported session type %q", ErrCredentialInvalid, typ)
 	}
-	var botID string
-	err := s.db.Reader().QueryRowContext(ctx, `
-		SELECT id FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL LIMIT 1
-	`, sessionID).Scan(&botID)
-	if err == nil {
-		return botID, true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", false, err
-	}
-	var sessType string
-	var actorID sql.NullString
-	sErr := s.db.Reader().QueryRowContext(ctx, `
-		SELECT COALESCE(session_type, ''), created_by_actor_id
-		FROM sessions
-		WHERE id = ? LIMIT 1
-	`, sessionID).Scan(&sessType, &actorID)
-	if errors.Is(sErr, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if sErr != nil {
-		return "", false, sErr
-	}
-	if (sessType == "manager" || sessType == "pa_bot") && actorID.Valid && strings.HasPrefix(actorID.String, "bot:") {
-		candidate := strings.TrimSpace(strings.TrimPrefix(actorID.String, "bot:"))
-		if candidate != "" {
-			var deletedAt sql.NullString
-			bErr := s.db.Reader().QueryRowContext(ctx, `
-				SELECT deleted_at FROM pa_bots WHERE id = ? LIMIT 1
-			`, candidate).Scan(&deletedAt)
-			if errors.Is(bErr, sql.ErrNoRows) || (bErr == nil && !deletedAt.Valid) {
-				return candidate, true, nil
-			}
+
+	opts := InternalCredentialOptions{SessionID: id}
+	creator = strings.TrimSpace(creator)
+	switch {
+	case assigned || typ == "pa_worker" || (typ == "subtask" && botParent):
+		// Worker attachment can precede insertion of the assignment.
+		opts.Role = RolePAWorker
+	case bound.Valid:
+		// Older primary sessions may have type coding and no creator marker.
+		opts.Role, opts.BotID = RolePABot, bound.String
+	case strings.HasPrefix(creator, "bot:"):
+		// The first attachment can precede creation of the pa_bots row.
+		if (typ != "manager" && typ != "pa_bot") || deleted {
+			return InternalCredentialOptions{}, fmt.Errorf("%w: invalid bot session", ErrCredentialInvalid)
 		}
+		opts.Role, opts.BotID = RolePABot, strings.TrimSpace(strings.TrimPrefix(creator, "bot:"))
+		if err := s.db.Reader().QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM pa_bots WHERE id = ? AND deleted_at IS NOT NULL)", opts.BotID,
+		).Scan(&deleted); err != nil || deleted {
+			return InternalCredentialOptions{}, fmt.Errorf("%w: cannot verify bot identity", ErrCredentialInvalid)
+		}
+	case typ == "pa_bot" || deleted:
+		return InternalCredentialOptions{}, fmt.Errorf("%w: unbound bot session", ErrCredentialInvalid)
+	case typ == "coding" || typ == "manager" || typ == "subtask":
+		opts.Role = RoleAdmin
+	default:
+		return InternalCredentialOptions{}, fmt.Errorf("%w: no session role", ErrCredentialInvalid)
 	}
-	return "", false, nil
+	if opts.Role == RolePABot && strings.TrimSpace(opts.BotID) == "" {
+		return InternalCredentialOptions{}, fmt.Errorf("%w: empty bot identity", ErrCredentialInvalid)
+	}
+	return opts, nil
 }
 
-// resolveTrustedSessionRoleAndGrants derives the authoritative role & grants directly
-// from SQLite pa_assignments/pa_bots independently of optional PA engine wiring,
-// failing closed on DB lookup errors so assigned PA Workers ALWAYS receive strictly
-// pa.progress + browser.* + cua_* (P0-3, P2-1).
 func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context, opts InternalCredentialOptions) (ActorRole, []string, string, error) {
-	sessID := strings.TrimSpace(opts.SessionID)
 	role := opts.Role
 	if role == "" {
 		role = RoleStandard
 	}
-	botID := strings.TrimSpace(opts.BotID)
-
-	if sessID != "" {
-		isWorker, err := s.lookupWorkerSessionDB(ctx, sessID)
-		if err != nil {
-			return "", nil, "", fmt.Errorf("failed to verify worker assignment: %w", err)
-		}
-		if isWorker {
-			// Workers receive pa.progress + browser.* + cua_* by default and never
-			// widen into other PA, session, interaction, IM, or schedule methods (P0-3).
-			return RolePAWorker, append(PAWorkerToolGrants(), cuaGrant), "", nil
-		}
-		dbBotID, isBot, err := s.lookupBotBySessionDB(ctx, sessID)
-		if err != nil {
-			return "", nil, "", fmt.Errorf("failed to verify bot session binding: %w", err)
-		}
-		if isBot {
-			botID = dbBotID
-			role = RolePABot
-		}
+	if !validActorRole(ActorInternalSession, role) {
+		return "", nil, "", fmt.Errorf("%w: unknown internal role", ErrCredentialInvalid)
+	}
+	trusted, err := s.HostSessionOptions(ctx, opts.SessionID)
+	if err != nil {
+		return "", nil, "", err
+	}
+	botID := trusted.BotID
+	if trusted.Role != RoleAdmin {
+		role = trusted.Role
+	} else if role == RolePABot {
+		return "", nil, "", fmt.Errorf("%w: missing bot binding", ErrCredentialInvalid)
 	}
 
 	grants := opts.Grants
@@ -477,6 +467,15 @@ func (s *CredentialStore) IssueProvisionalInternalCredential(opts InternalCreden
 	}, nil
 }
 
+func (s *CredentialStore) validProvisionalBinding(ctx context.Context, rec *provisionalRecord) bool {
+	trusted, err := s.HostSessionOptions(ctx, rec.sessionID)
+	if err != nil || trusted.BotID != rec.botID {
+		return false
+	}
+	// Explicitly narrower roles are allowed on ordinary sessions.
+	return trusted.Role == RoleAdmin || trusted.Role == rec.role
+}
+
 // ActivateProvisionalInternalSession promotes an in-memory provisional credential
 // into an active, renewable 30-day persisted row in tool_credentials AND persists
 // its scope atomically in ONE SQLite transaction (P0-1).
@@ -488,6 +487,9 @@ func (s *CredentialStore) ActivateProvisionalInternalSession(ctx context.Context
 	s.evictExpiredProvisionalsLocked(now)
 	rec, ok := s.provisional[credID]
 	if !ok {
+		return ErrInvalidCredential
+	}
+	if !s.validProvisionalBinding(ctx, rec) {
 		return ErrInvalidCredential
 	}
 	scope := rec.searchScope
@@ -547,13 +549,13 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 	}
 	credID := matches[1]
 	gotHash := sha256Token(rawToken)
-	now := s.clock().UTC()
 
 	// 1. Check in-memory provisional credentials first (evicting expired entries).
 	s.mu.Lock()
+	now := s.clock().UTC()
 	s.evictExpiredProvisionalsLocked(now)
 	if prov, ok := s.provisional[credID]; ok {
-		if !constTimeEqual(gotHash, prov.tokenHash) {
+		if !constTimeEqual(gotHash, prov.tokenHash) || !s.validProvisionalBinding(ctx, prov) {
 			s.mu.Unlock()
 			return Actor{}, ErrInvalidCredential
 		}
@@ -597,7 +599,7 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 	if !constTimeEqual(gotHash, storedHash) {
 		return Actor{}, ErrInvalidCredential
 	}
-	if revokedAt.Valid && revokedAt.String != "" {
+	if revokedAt.Valid || !validActorRole(ActorKind(actorKind), ActorRole(roleStr)) {
 		return Actor{}, ErrInvalidCredential
 	}
 	exp, err := time.Parse(time.RFC3339Nano, expiresStr)
@@ -605,17 +607,10 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 		return Actor{}, ErrInvalidCredential
 	}
 
-	if renewable != 0 && exp.Sub(now) <= InternalRenewalWindow {
-		newExp := now.Add(InternalSessionTTL).Format(time.RFC3339Nano)
-		s.mu.Lock()
-		_, _ = s.db.Writer().ExecContext(ctx, `
-			UPDATE tool_credentials SET expires_at = ?, updated_at = ? WHERE id = ?
-		`, newExp, now.Format(time.RFC3339Nano), credID)
-		s.mu.Unlock()
-	}
-
 	var grants []string
-	_ = json.Unmarshal([]byte(grantsJSON), &grants)
+	if err := json.Unmarshal([]byte(grantsJSON), &grants); err != nil || grants == nil {
+		return Actor{}, ErrInvalidCredential
+	}
 
 	actor := Actor{
 		CredentialID: credID,
@@ -646,53 +641,48 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 		}
 		actor.SearchScope = parsedScope
 
-		// P0-3: Re-derive trusted Worker/Bot classification directly from SQLite independently of
-		// optional PA engine wiring, failing closed on DB errors!
-		if actor.SessionID != "" {
-			isWorker, wErr := s.lookupWorkerSessionDB(ctx, actor.SessionID)
-			if wErr != nil {
-				return Actor{}, fmt.Errorf("failed to verify worker assignment: %w", wErr)
-			}
-			if isWorker {
-				actor.Role = RolePAWorker
-				actor.BotID = ""
-				actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
+		trusted, err := s.HostSessionOptions(ctx, actor.SessionID)
+		if err != nil || actor.ActorID != actor.SessionID {
+			return Actor{}, ErrInvalidCredential
+		}
+		switch {
+		case trusted.Role == RolePAWorker || actor.Role == RolePAWorker:
+			actor.Role = RolePAWorker
+			actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
+		case trusted.Role == RolePABot && actor.Role == RolePABot:
+			actor.BotID = trusted.BotID
+			var origin pa.TurnOrigin
+			if s.paEngine != nil {
+				origin, err = s.paEngine.ActiveTurnOriginChecked(ctx, actor.BotID)
+				actor.ChannelEpochReady = s.paEngine.IsChannelEpochReady(ctx, actor.BotID)
 			} else {
-				dbBotID, isBot, bErr := s.lookupBotBySessionDB(ctx, actor.SessionID)
-				if bErr != nil {
-					return Actor{}, fmt.Errorf("failed to verify bot session binding: %w", bErr)
-				}
-				if isBot {
-					actor.BotID = dbBotID
-					actor.Role = RolePABot
-					if s.paEngine != nil {
-						origin, oErr := s.paEngine.ActiveTurnOriginChecked(ctx, dbBotID)
-						if oErr != nil {
-							return Actor{}, fmt.Errorf("%w: unreadable bot active turn origin", ErrInvalidCredential)
-						}
-						if origin.Scope == pa.SearchScopeChannel {
-							actor.SearchScope = pa.SearchScopeChannel
-						}
-						if s.paEngine.IsChannelEpochReady(ctx, dbBotID) {
-							actor.ChannelEpochReady = true
-						}
-					} else {
-						// R13-P0-1 & R13-P1-1: Even without PA engine wired, strictly verify BOTH live
-						// running turns AND persisted bot origin fail-closed in one SQLite snapshot!
-						origin, oErr := pa.VerifyBotActiveTurnOriginDB(ctx, s.db, dbBotID)
-						if oErr != nil {
-							return Actor{}, fmt.Errorf("%w: unreadable or inconsistent bot origin: %v", ErrInvalidCredential, oErr)
-						}
-						if origin.Scope == pa.SearchScopeChannel {
-							actor.SearchScope = pa.SearchScopeChannel
-						}
-					}
-				}
+				origin, err = pa.VerifyBotActiveTurnOriginDB(ctx, s.db, actor.BotID)
 			}
+			if err != nil {
+				return Actor{}, fmt.Errorf("%w: unreadable or inconsistent bot origin: %v", ErrInvalidCredential, err)
+			}
+			if origin.Scope == pa.SearchScopeChannel {
+				actor.SearchScope = pa.SearchScopeChannel
+			}
+		case trusted.Role == RolePABot || actor.Role == RolePABot:
+			// Never carry ordinary grants into a new bot binding or vice versa.
+			return Actor{}, ErrInvalidCredential
 		}
 	} else {
+		if sessionID.Valid || renewable != 0 {
+			return Actor{}, ErrInvalidCredential
+		}
 		actor.CallerID = "external:" + actor.ActorID
 		actor.SearchScope = pa.SearchScopeDM
+	}
+
+	if renewable != 0 && exp.Sub(now) <= InternalRenewalWindow {
+		newExp := now.Add(InternalSessionTTL).Format(time.RFC3339Nano)
+		s.mu.Lock()
+		_, _ = s.db.Writer().ExecContext(ctx, `
+			UPDATE tool_credentials SET expires_at = ?, updated_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at = ?
+		`, newExp, now.Format(time.RFC3339Nano), credID, expiresStr)
+		s.mu.Unlock()
 	}
 	return actor, nil
 }

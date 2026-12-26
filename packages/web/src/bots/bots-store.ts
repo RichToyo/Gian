@@ -1,4 +1,4 @@
-import { notifyConnectorsChanged } from './connector-tokens.js';
+import { notifyConnectorsChanged } from './connectors-changed.js';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { PaBotActivityView, PaTaskDetail } from '@gian/shared';
 import {
@@ -165,7 +165,7 @@ export function onBotInvalidated(listener: (botId: string | null) => void): () =
 /** The Host's `pa:changed` hint: the list and that bot's detail are stale. */
 export function invalidateBot(botId: string): void {
   for (const listener of invalidationListeners) listener(botId);
-  notifyConnectorsChanged();
+  notifyConnectorsChanged(botId);
   void refreshBots();
   if (watched.has(botId)) void refreshBot(botId);
   if (watchedActivities.has(botId)) void refreshBotActivity(botId);
@@ -195,12 +195,6 @@ export function useBots(): BotView[] | null {
 export function useBotHistory(): BotHistoryChat[] {
   useBots();
   return useSyncExternalStore(subscribe, () => state.history, () => state.history);
-}
-
-/** Whether this Host has bots turned on (false until it answered). */
-export function useBotsAvailable(): boolean {
-  useBots();
-  return useSyncExternalStore(subscribe, () => state.available, () => state.available);
 }
 
 /** The name of the Agent a bot runs on. */

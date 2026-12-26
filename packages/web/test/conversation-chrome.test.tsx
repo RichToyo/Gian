@@ -162,7 +162,7 @@ describe('message and Worker-line menus', () => {
 
   it('names the pane a Worker opens in', () => {
     const entries = workerLineMenuEntries({ title: 'Fix flaky test', side: 'left', onOpenBeside: vi.fn(), onOpenHere: vi.fn() }, t);
-    expect(labels(entries)).toEqual(['Fix flaky test', 'Open in left pane', 'Open as tab']);
+    expect(labels(entries)).toEqual(['Fix flaky test', 'Open in left pane', 'Open in new tab']);
   });
 });
 
@@ -228,7 +228,7 @@ describe('transcript wiring', () => {
     fireEvent.contextMenu(line);
     const menu = screen.getByRole('menu');
     expect(menu).toHaveTextContent('Fix flaky relay test');
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Open as tab/ }));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Open in new tab/ }));
     expect(openHere).toHaveBeenCalledWith('worker-1');
   });
 

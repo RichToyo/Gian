@@ -159,16 +159,25 @@ export class ManagedHostProcessTree {
    */
   reapOrphanedHosts(hostCommand: string): number[] {
     if (!this.ops) return [];
-    let orphans: number[];
+    const orphans: number[] = [];
+    const matches = (entry: { pid: number; ppid: number; command: string }) =>
+      entry.ppid === 1 && entry.pid !== process.pid && entry.command === hostCommand;
     try {
-      orphans = this.ops.commands()
-        .filter(entry => entry.ppid === 1 && entry.pid !== process.pid && entry.command === hostCommand)
-        .map(entry => entry.pid);
+      const candidates = this.ops.commands().filter(matches);
+      if (!candidates.length) return [];
+      // Taking the tree snapshot can outlive the original Host. Recheck
+      // ownership before retaining descendants or signalling the root PID.
+      const processes = this.ops.list();
+      const current = new Set(this.ops.commands().filter(matches).map(entry => entry.pid));
+      for (const { pid } of candidates) {
+        if (!current.has(pid)) continue;
+        for (const entry of descendantsOf(pid, processes)) this.known.set(entry.pid, entry);
+        orphans.push(pid);
+      }
     } catch {
       return [];
     }
     for (const pid of orphans) {
-      this.snapshot(pid);
       try { this.ops.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
     if (orphans.length > 0) this.reap();

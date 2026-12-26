@@ -1,8 +1,5 @@
 // Generates skins.css (the per-skin token maps) from skins.json, the skin
-// catalog: the 0.8.2 design spec's 20 skins (copied verbatim, frozen) and
-// the 0.8.3 gradient skins, which catalog/build-catalog.mjs generates from
-// catalog/skins-0.8.3.mjs (docs/releases/0.8.3/skins.md). One rule per skin sets every token's
-// CSS variable to the skin's value, plus --accent-h / --accent-c and the
+// catalog. One rule per skin sets every token's CSS variable to the skin's value, plus --accent-h / --accent-c and the
 // --content-* copies the frame zone resets overlays to (implementation.md
 // §2.1–2.3). The same rule also matches `[data-skin-scope="<id>"]`, so a
 // thumbnail on the Appearance page is drawn from the skin's own tokens.
@@ -14,7 +11,7 @@
 // in oklch(): Chromium treats the hue of a low-chroma sRGB colour as
 // powerless inside `color-mix(in oklch, …)`, so mixing two near-neutral hex
 // surfaces (the thread drawer, ui.css) came out at hue 0, visibly pink. The
-// 0.8.1 tokens were oklch() already. Shadows and gradients stay verbatim.
+// 0.8.1 tokens were oklch() already. Shadows stay verbatim.
 //
 // test/skins-catalog.test.ts regenerates the file and diffs it, so a hand
 // edit to skins.css fails the tests; it also checks every oklch() value
@@ -51,18 +48,14 @@ export function renderSkinsCss(data) {
   const lines = [
     '/* ============================================================',
     `   Theme skin token maps, generated from skins.json (${data.version}).`,
-    `   ${data.skins.length} skins x ${data.tokens.length} tokens. Do not edit by hand: change the`,
-    '   0.8.3 skins in catalog/skins-0.8.3.mjs, run catalog/build-catalog.mjs, then',
-    '   node packages/web/src/styles/skins/build-skins.mjs',
+    `   ${data.skins.length} skins x ${data.tokens.length} tokens. Do not edit by hand: change`,
+    '   skins.json, then run node packages/web/src/styles/skins/build-skins.mjs',
     '   ============================================================ */',
   ];
   for (const skin of data.skins) {
-    const kind = skin.sidebar.kind;
     const translucency = skin.sidebar.translucency;
-    const range = translucency.locked
-      ? 'translucency locked off'
-      : `translucent ${pct(translucency.minOpacity)}-${pct(translucency.maxOpacity)}, default ${translucency.default ? 'on' : 'off'} at ${pct(translucency.defaultOpacity)}`;
-    lines.push('', `/* ${skin.name} (${skin.mode}, ${kind} sidebar, ${range}) */`);
+    const range = `translucent ${pct(translucency.minOpacity)}-${pct(translucency.maxOpacity)}, default ${translucency.default ? 'on' : 'off'} at ${pct(translucency.defaultOpacity)}`;
+    lines.push('', `/* ${skin.name} (${skin.mode}, ${range}) */`);
     lines.push(`body[data-skin="${skin.id}"],`, `[data-skin-scope="${skin.id}"] {`);
     for (const token of data.tokens) {
       const value = skin.tokens[token.key];

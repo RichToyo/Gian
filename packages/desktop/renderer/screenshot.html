@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+      content="default-src 'none'; img-src data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self';"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Gian Screenshot</title>
+    <link rel="stylesheet" href="./lato.css" />
     <link rel="stylesheet" href="./screenshot.css" />
   </head>
   <body>
@@ -16,66 +17,150 @@
 
       <div id="target-label" class="target-label" aria-live="polite"></div>
       <div id="selection-size" class="selection-size" hidden></div>
-      <div id="capture-status" class="capture-status" hidden></div>
+      <!-- The size is announced by the selection label; this is a visual aid. -->
+      <div id="loupe" class="loupe" aria-hidden="true" hidden>
+        <canvas id="loupe-canvas"></canvas>
+        <div class="loupe-color"><i id="loupe-swatch"></i><span id="loupe-color"></span></div>
+        <div id="loupe-size"></div>
+      </div>
+      <div id="capture-status" class="capture-status" role="status" hidden></div>
 
       <section id="toolbar" class="toolbar" aria-label="Screenshot tools" hidden>
-        <div class="tool-group" role="group" aria-label="Annotation tools">
-          <button class="tool active" type="button" data-tool="cursor" title="Move selection (V)" aria-label="Move selection">
-            <span class="cursor-icon">↖</span>
+        <div class="tools" role="group" aria-label="Annotation tools">
+          <button data-tool="cursor" aria-pressed="true" title="Move selection (V)" aria-label="Move selection">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.97 15.76a3 3 0 0 1 1.8-1.8l5.71-2.08a1 1 0 0 0-.1-1.8l-17-7a1 1 0 0 0-1.3 1.3l7 17a1 1 0 0 0 1.86-.04z"></path></svg>
           </button>
-          <button class="tool" type="button" data-tool="rect" title="Rectangle (R)" aria-label="Rectangle">
-            <span class="rect-icon"></span>
+          <button data-tool="rect" aria-pressed="false" title="Rectangle (R)" aria-label="Rectangle">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect></svg>
           </button>
-          <button class="tool" type="button" data-tool="ellipse" title="Ellipse (O)" aria-label="Ellipse">
-            <span class="ellipse-icon"></span>
+          <button data-tool="ellipse" aria-pressed="false" title="Ellipse (O)" aria-label="Ellipse">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle></svg>
           </button>
-          <button class="tool" type="button" data-tool="line" title="Line (L)" aria-label="Line">
-            <span class="line-icon"></span>
+          <button data-tool="line" aria-pressed="false" title="Line (L)" aria-label="Line">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 2 22"></path></svg>
           </button>
-          <button class="tool" type="button" data-tool="arrow" title="Arrow (A)" aria-label="Arrow">
-            <span class="arrow-icon">↗</span>
+          <button data-tool="arrow" aria-pressed="false" title="Arrow (A)" aria-label="Arrow">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6"></path><path d="M19 5 5 19"></path></svg>
           </button>
-          <button class="tool" type="button" data-tool="pen" title="Pen (P)" aria-label="Pen">
-            <span class="pen-icon">⌁</span>
+          <button data-tool="pen" aria-pressed="false" title="Pen (P)" aria-label="Pen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
           </button>
-          <button class="tool text-tool" type="button" data-tool="text" title="Text (T)" aria-label="Text">T</button>
-          <button class="tool mosaic-tool" type="button" data-tool="mosaic" title="Mosaic (M)" aria-label="Mosaic">
-            <span class="mosaic-grid"><i></i><i></i><i></i><i></i></span>
+          <button data-tool="cover" aria-pressed="false" title="Mosaic or blur (M, B)" aria-label="Mosaic or blur">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18"></path><path d="M3 15h18"></path><path d="M9 3v18"></path><path d="M15 3v18"></path></svg>
+          </button>
+          <button data-tool="fill" aria-pressed="false" title="Filled rectangle, hides what is below it (F)" aria-label="Filled rectangle">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2" fill="currentColor"></rect></svg>
+          </button>
+          <button data-tool="text" aria-pressed="false" title="Text (T)" aria-label="Text">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16"></path><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"></path><path d="M9 20h6"></path></svg>
+          </button>
+          <button data-tool="stamp" aria-pressed="false" title="Numbered stamp (N)" aria-label="Numbered stamp">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9.5 9 3-2v10"></path></svg>
+          </button>
+          <span class="divider"></span>
+          <button id="undo-button" title="Undo (Cmd+Z)" aria-label="Undo" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"></path></svg>
+          </button>
+          <button id="redo-button" title="Redo (Shift+Cmd+Z)" aria-label="Redo" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"></path><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13"></path></svg>
+          </button>
+          <span class="divider"></span>
+          <button id="save-button" title="Save PNG (Cmd+S)" aria-label="Save PNG">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></svg>
+          </button>
+          <button id="pin-button" title="Pin to desktop (Cmd+P). Close a pin with Esc or a double-click." aria-label="Pin to desktop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
+          </button>
+          <button id="copy-button" title="Copy (Cmd+C)" aria-label="Copy">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>
+          </button>
+          <button id="cancel-button" title="Cancel (Esc)" aria-label="Cancel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+          </button>
+          <button id="complete-button" title="Confirm (Enter)" aria-label="Confirm">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
           </button>
         </div>
-
-        <div class="divider"></div>
-
-        <div class="tool-group colors" role="group" aria-label="Color">
-          <button type="button" class="color-swatch active" data-color="#ff4d4f" style="--swatch: #ff4d4f" aria-label="Red"></button>
-          <button type="button" class="color-swatch" data-color="#ffcc00" style="--swatch: #ffcc00" aria-label="Yellow"></button>
-          <button type="button" class="color-swatch" data-color="#35c759" style="--swatch: #35c759" aria-label="Green"></button>
-          <button type="button" class="color-swatch" data-color="#2f80ed" style="--swatch: #2f80ed" aria-label="Blue"></button>
-          <button type="button" class="color-swatch" data-color="#ffffff" style="--swatch: #ffffff" aria-label="White"></button>
-          <label class="custom-color" title="Custom color">
-            <input id="custom-color" type="color" value="#ff4d4f" aria-label="Custom color" />
-          </label>
-        </div>
-
-        <div class="divider"></div>
-
-        <div class="tool-group widths" role="group" aria-label="Stroke width">
-          <button type="button" class="width-option active" data-width="2" title="Thin" aria-label="Thin line"><i></i></button>
-          <button type="button" class="width-option" data-width="4" title="Medium" aria-label="Medium line"><i></i></button>
-          <button type="button" class="width-option" data-width="8" title="Thick" aria-label="Thick line"><i></i></button>
-        </div>
-
-        <div class="divider"></div>
-
-        <div class="tool-group actions" role="group" aria-label="Actions">
-          <button id="undo-button" class="tool" type="button" title="Undo (⌘Z)" aria-label="Undo" disabled>↶</button>
-          <button id="cancel-button" class="action-button cancel" type="button">Cancel</button>
-          <button id="complete-button" class="action-button complete" type="button">Done</button>
+        <div class="options" hidden>
+          <div class="widths" role="group" aria-label="Stroke width">
+            <button data-width="2" aria-pressed="true" title="Thin" aria-label="Thin"><i style="width: 4px"></i></button>
+            <button data-width="4" aria-pressed="false" title="Medium" aria-label="Medium"><i style="width: 6px"></i></button>
+            <button data-width="8" aria-pressed="false" title="Thick" aria-label="Thick"><i style="width: 10px"></i></button>
+          </div>
+          <div class="covers" role="group" aria-label="Cover with" hidden>
+            <button data-cover="mosaic" aria-pressed="true" title="Mosaic (M). To hide a secret, use the filled rectangle (F).">Mosaic</button>
+            <button data-cover="blur" aria-pressed="false" title="Blur (B). To hide a secret, use the filled rectangle (F).">Blur</button>
+          </div>
+          <div class="selected" role="group" aria-label="Selected stamp" hidden>
+            <button id="delete-selected" title="Delete selected stamp (Delete)" aria-label="Delete selected stamp" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+          <div class="fonts" role="group" aria-label="Font size" hidden>
+            <button data-size="14" aria-pressed="false" title="14 px">14</button>
+            <button data-size="18" aria-pressed="true" title="18 px">18</button>
+            <button data-size="24" aria-pressed="false" title="24 px">24</button>
+            <button data-size="32" aria-pressed="false" title="32 px">32</button>
+          </div>
+          <div class="colors" role="group" aria-label="Color">
+            <button data-color="#ff4d4f" style="--swatch: #ff4d4f" aria-pressed="true" title="Red" aria-label="Red"></button>
+            <button data-color="#ff922e" style="--swatch: #ff922e" aria-pressed="false" title="Orange" aria-label="Orange"></button>
+            <button data-color="#ffd538" style="--swatch: #ffd538" aria-pressed="false" title="Yellow" aria-label="Yellow"></button>
+            <button data-color="#30d080" style="--swatch: #30d080" aria-pressed="false" title="Green" aria-label="Green"></button>
+            <button data-color="#3895ff" style="--swatch: #3895ff" aria-pressed="false" title="Blue" aria-label="Blue"></button>
+            <button data-color="#ae7aff" style="--swatch: #ae7aff" aria-pressed="false" title="Purple" aria-label="Purple"></button>
+            <button data-color="#ffffff" style="--swatch: #ffffff" aria-pressed="false" title="White" aria-label="White"></button>
+            <button data-color="#111111" style="--swatch: #111111" aria-pressed="false" title="Black" aria-label="Black"></button>
+            <label class="custom-color" title="Custom color">
+              <input id="custom-color" type="color" value="#ff4d4f" aria-label="Custom color" />
+            </label>
+          </div>
         </div>
       </section>
 
       <textarea id="text-editor" class="text-editor" rows="1" aria-label="Screenshot text" hidden></textarea>
     </main>
-    <script src="./screenshot.js"></script>
+    <script type="module" src="./screenshot.js"></script>
   </body>
 </html>
+
+<!-- Inline icons from Lucide. No runtime icon package is loaded.
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The MIT License (MIT) for Feather icons
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->

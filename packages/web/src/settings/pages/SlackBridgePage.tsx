@@ -37,7 +37,8 @@ import {
   setSlackBridgeEnabled,
   testSlackBridgeShared,
 } from '../../operations/slack-bridge.js';
-import { Button, Card, Chip, Dialog, EmptyState, IconButton, Section, Switch, cx } from '../../ui/index.js';
+import { Button, Card, Chip, EmptyState, IconButton, Section, Switch, cx } from '../../ui/index.js';
+import { HoldTab } from '../../workbench/dirty-tabs.js';
 import type { SettingsPageProps } from '../registry.js';
 import { openBots, useSlackBridgeApp } from '../slack-bridge/app-bridge.js';
 import { BotRow, type BotRowActions } from '../slack-bridge/BotRow.js';
@@ -45,7 +46,7 @@ import { ConnectDialog } from '../slack-bridge/ConnectDialog.js';
 import { AppTokensDialog, ClearCredentialDialog, OwnerTokenDialog } from '../slack-bridge/CredentialDialogs.js';
 import { DeleteAppDialog, StopRelayDialog, UpdateAppDialog, type CreatedApp } from '../slack-bridge/AppDialogs.js';
 import { syncErrorLeadKey } from '../slack-bridge/error-copy.js';
-import { errorText, fmt, type Translate } from '../slack-bridge/copy.js';
+import { errorText, fmt, plural, type Translate } from '../slack-bridge/copy.js';
 import { DisconnectDialog } from '../slack-bridge/DisconnectDialog.js';
 import { failureCauses, Note, CheckList, sharedChecks, Spinner, StatusChip } from '../slack-bridge/parts.js';
 import { RelayChannelDialog } from '../slack-bridge/RelayChannelDialog.js';
@@ -79,6 +80,7 @@ import {
   sharedConfigured,
   sharedTokensLine,
   syncSummary,
+  undeliveredLines,
 } from '../slack-bridge/status-model.js';
 import { useSlackBridgeStatus } from '../slack-bridge/use-slack-bridge-status.js';
 
@@ -164,8 +166,7 @@ type DialogState =
   | { kind: 'clearPair' }
   | { kind: 'updateApp'; bot: SlackBridgeBot; appId: string }
   | { kind: 'deleteApp'; bot: SlackBridgeBot; appId: string }
-  | { kind: 'stop'; gianConvId: string; name: string }
-  | { kind: 'leave'; resume: () => void };
+  | { kind: 'stop'; gianConvId: string; name: string };
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'failed'; text: string };
 
@@ -223,6 +224,7 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
   const manage = canManageApps(status);
   const pair = managementPair(status);
   const sync = syncSummary(t, status);
+  const lost = undeliveredLines(t, status);
   const relay = relayState(status);
   // The legacy shared app (0.8.2) is only drawn when it is still in use.
   const showLegacy = shared || status.autoChannels || draft.auto;
@@ -297,29 +299,6 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [dirty, doSave]);
-
-  // Leaving with unsaved edits asks first (§8). The shell has no guard API,
-  // so the Settings nav and Back are intercepted before they navigate.
-  const bypass = useRef(false);
-  useEffect(() => {
-    if (!dirty) return;
-    const onClick = (event: MouseEvent) => {
-      if (bypass.current) return;
-      const target = (event.target as Element | null)?.closest?.('[data-testid^="settings8-nav-"], [data-testid="settings-back"]');
-      if (!target || target.getAttribute('data-testid') === 'settings8-nav-slack-bridge') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setDialog({
-        kind: 'leave',
-        resume: () => {
-          bypass.current = true;
-          try { (target as HTMLElement).click(); } finally { bypass.current = false; }
-        },
-      });
-    };
-    document.addEventListener('click', onClick, true);
-    return () => document.removeEventListener('click', onClick, true);
-  }, [dirty]);
 
   // ── Rows ──────────────────────────────────────────────────────────────
   const applyBot = useCallback((bot: SlackBridgeBot) => {
@@ -613,6 +592,30 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
               <Note tone="warn" title={t(syncErrorLeadKey(status.syncErrorCode))} testId="sb-sync-error">
                 <span className="slb-mono">{status.syncErrorCode}</span>
                 <span>{t('slackBridge.sync.errorFollow')}</span>
+              </Note>
+            </div>
+          )}
+          {lost.length > 0 && (
+            <div className="slb-shared-note">
+              <Note tone="warn" title={t('slackBridge.lost.title')} testId="sb-undelivered">
+                <span>{t('slackBridge.lost.body')}</span>
+                <ul className="slb-lost">
+                  {lost.map(line => (
+                    <li key={line.id} data-testid={`sb-undelivered-${line.id}`}>
+                      <span className="slb-lost-text">
+                        <strong>{line.title}</strong>
+                        <span>{line.detail}</span>
+                      </span>
+                      {line.open && app.openConversation && (
+                        <Button size="sm" onClick={() => app.openConversation?.(line.open!)} aria-label={fmt(t, 'slackBridge.lost.openNamed', { name: line.title })}
+                          data-testid={`sb-undelivered-open-${line.id}`}>
+                          {t('slackBridge.lost.open')}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {!!status.undeliveredMore && <span data-testid="sb-undelivered-more">{plural(t, 'slackBridge.lost.more', status.undeliveredMore)}</span>}
               </Note>
             </div>
           )}
@@ -942,29 +945,7 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
           onDone={() => { const { gianConvId, name } = dialog; setDialog(null); channelStopped(gianConvId, name); }}
         />
       )}
-      {dialog?.kind === 'leave' && (
-        <Dialog
-          open
-          role="alertdialog"
-          size="sm"
-          title={t('slackBridge.save.leave')}
-          description={t('slackBridge.save.leaveBody')}
-          onClose={() => setDialog(null)}
-          hideClose
-          data-testid="sb-leave-dialog"
-          footer={(
-            <>
-              <Button onClick={() => setDialog(null)} data-autofocus="" data-testid="sb-leave-keep">{t('slackBridge.save.leaveKeep')}</Button>
-              <Button variant="danger" data-testid="sb-leave-discard" onClick={() => {
-                const resume = dialog.resume;
-                setDialog(null);
-                discard();
-                resume();
-              }}>{t('slackBridge.save.leaveDiscard')}</Button>
-            </>
-          )}
-        />
-      )}
+      {dirty && <HoldTab />}
     </div>
   );
 }

@@ -37,15 +37,15 @@ func imStrings(params map[string]any, key string) []string {
 func imLimit(params map[string]any) int {
 	switch value := params["limit"].(type) {
 	case float64:
-		if value > 0 && value <= 100 {
-			return int(value)
+		if value > 0 {
+			return int(min(value, im.MaxPageLimit))
 		}
 	case int:
-		if value > 0 && value <= 100 {
-			return value
+		if value > 0 {
+			return min(value, im.MaxPageLimit)
 		}
 	}
-	return 50
+	return im.DefaultPageLimit
 }
 
 func (d *imPAChannelDriver) ownerDM(ctx context.Context, botID string) (string, error) {

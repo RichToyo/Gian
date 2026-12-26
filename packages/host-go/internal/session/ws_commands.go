@@ -391,10 +391,13 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 
 	// ---- Turns & Approvals (P0-04: expected_inbox occurrence identity validated) ----
 	sendWithLazyRecover := func(ctx context.Context, in SendMessageInput) error {
+		ctx = WithOwnerComposer(ctx)
 		_, err := m.SendMessage(ctx, in)
 		if errors.Is(err, ErrProxyNotReady) && m.proxySpawner != nil && in.SessionID != "" {
 			if _, recErr := m.RecoverSession(ctx, in.SessionID); recErr == nil || errors.Is(recErr, ErrSessionBusy) {
 				_, err = m.SendMessage(ctx, in)
+			} else if errors.Is(recErr, ErrProxyNotReady) {
+				return recErr
 			}
 		}
 		return err
@@ -469,9 +472,10 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, _, _, err := m.AddQueue(ctx, in.SessionID, in.Text, in.Items, in.ContextItems, in.ComposerDocument, in.TranslationID); err != nil {
+		if _, _, _, err := m.AddQueue(WithOwnerComposer(ctx), in.SessionID, in.Text, in.Items, in.ContextItems, in.ComposerDocument, in.TranslationID); err != nil {
 			return nil, mapWSError(err)
 		}
+		m.queueHasNews(in.SessionID, false) // the turn may have ended while the owner was typing
 		return nil, nil
 	})
 
@@ -528,7 +532,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, _, _, err := m.SendQueueNow(ctx, in.SessionID, in.ExpectedQueueRevision); err != nil {
+		if _, _, _, err := m.SendQueueNow(WithOwnerComposer(ctx), in.SessionID, in.ExpectedQueueRevision); err != nil {
 			return nil, mapWSError(err)
 		}
 		return nil, nil

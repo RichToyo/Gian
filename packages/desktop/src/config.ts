@@ -166,6 +166,8 @@ export const MAX_EXTERNAL_URL_LENGTH = 32 * 1024;
 export function parseExternalWebUrl(candidate: unknown): string | null {
   if (typeof candidate !== 'string') return null;
   if (!candidate || candidate.length > MAX_EXTERNAL_URL_LENGTH) return null;
+  // URL repairs missing slashes and silently strips embedded tabs/newlines.
+  if (/[\x00-\x1f\x7f]/u.test(candidate) || !/^https?:\/\/[^/\\\s]/iu.test(candidate.trim())) return null;
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -173,7 +175,7 @@ export function parseExternalWebUrl(candidate: unknown): string | null {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  if (!parsed.hostname) return null;
+  if (!parsed.hostname || parsed.href.length > MAX_EXTERNAL_URL_LENGTH) return null;
   return parsed.href;
 }
 
@@ -209,10 +211,9 @@ export function resolveDesktopWindowChrome(
   return {
     titleBarStyle: 'hiddenInset',
     titleBarOverlay: true,
-    /* Center the native traffic lights on the 46px IDE topbar's geometric
-       middle (23px): each macOS button frame is ~14px tall, so y=16 puts
-       its visual center at 23px (matching headerHeight / 2). */
-    trafficLightPosition: { x: 16, y: 16 },
+    /* The traffic lights sit in the middle of the web shell's top bar, which
+       is 40px high: each button's frame is 14px, so 13px above it. */
+    trafficLightPosition: { x: 16, y: 13 },
   };
 }
 

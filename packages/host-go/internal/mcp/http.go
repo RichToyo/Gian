@@ -2,13 +2,16 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -211,7 +214,6 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 	// Global stdio controllers also advertise gian_call. Give the session
 	// dispatcher an unambiguous name even when a client flattens namespaces.
 	bot := actor.Kind == ActorInternalSession && actor.Role == RolePABot
-	const botCall = "gian_pa_call"
 	switch rpcReq.Method {
 	case "initialize":
 		instructions := "Gian Tool MCP Server. Use canonical Gian tools or gian_call to interact with Gian Host."
@@ -253,28 +255,24 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		for _, tool := range native {
 			tools = append(tools, tool)
 		}
-		dispatch := BuildGianCallTool(actor.Grants)
-		if len(native) > 0 {
-			props := dispatch.InputSchema["properties"].(map[string]any)
-			method := props["method"].(map[string]any)
-			values := method["enum"].([]any)
-			for _, tool := range native {
-				values = append(values, tool.Name)
-			}
-			method["enum"] = values
-			dispatch.Description += " For cua_ tools, pass native arguments in params. Results are native MCP content; calls are not deduplicated."
-			dispatch.Annotations.IdempotentHint = false
-		}
-		tools = append(tools, dispatch)
+		dispatchers := []string{"gian_call"}
 		if bot {
-			alias := dispatch
-			alias.Name = botCall
-			alias.Signature = strings.Replace(alias.Signature, "gian_call", botCall, 1)
-			alias.Description = "Session-bound PA bot dispatcher. " + alias.Description
-			if hints := FormatPAParamHints(actor.Grants); hints != "" {
-				alias.Description += "\n" + hints
+			dispatchers = append(dispatchers, botCall)
+		}
+		for _, name := range dispatchers {
+			dispatch := buildCallTool(name, actor.Grants)
+			if len(native) > 0 {
+				props := dispatch.InputSchema["properties"].(map[string]any)
+				method := props["method"].(map[string]any)
+				values := method["enum"].([]any)
+				for _, tool := range native {
+					values = append(values, tool.Name)
+				}
+				method["enum"] = values
+				dispatch.Description += " For cua_ tools, pass native arguments in params. Results are native MCP content; calls are not deduplicated."
+				dispatch.Annotations.IdempotentHint = false
 			}
-			tools = append(tools, alias)
+			tools = append(tools, dispatch)
 		}
 		writeJSONRPCResult(w, trimmedID, map[string]any{
 			"tools": tools,
@@ -322,7 +320,11 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			if m, ok := callParams.Arguments["method"].(string); ok {
 				targetMethod = m
 			}
-			toolRes = s.dispatcher.DispatchGianCall(r.Context(), actor, reqIDStr, callParams.Arguments)
+			if callParams.Name == botCall {
+				toolRes = s.dispatcher.dispatchPACall(r.Context(), actor, reqIDStr, targetMethod, callParams.Arguments)
+			} else {
+				toolRes = s.dispatcher.DispatchGianCall(r.Context(), actor, reqIDStr, callParams.Arguments)
+			}
 		} else {
 			if _, ok := LookupTool(callParams.Name); !ok {
 				start := s.dispatcher.nowUTC()
@@ -340,6 +342,83 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONRPCError(w, trimmedID, -32601, fmt.Sprintf("unknown JSON-RPC method %q", rpcReq.Method))
 	}
+}
+
+// Keep PA shorthand local to this envelope. Only the canonical call can
+// authorize and enumerate memory; never use the filter for filesystem access.
+func (d *Dispatcher) dispatchPACall(ctx context.Context, actor Actor, reqID, method string, args map[string]any) ToolResult {
+	params, _ := args["params"].(map[string]any)
+	if params == nil {
+		return d.DispatchGianCall(ctx, actor, reqID, args)
+	}
+	var prefix string
+	switch method {
+	case "pa.memory.list":
+		var err error
+		prefix, err = memoryListPrefix(params)
+		if err != nil {
+			start := d.nowUTC()
+			_, turnID, botID := d.resolveTraceIDs(ctx, actor)
+			res := errResult(reqID, ErrCodeInvalidArgument, err.Error())
+			d.recordMCPTrace(ctx, actor, method, params, res, start, turnID, botID)
+			return res
+		}
+		delete(params, "path")
+		delete(params, "prefix")
+	case "pa.memory.read":
+		if _, present := params["line"]; !present {
+			params["line"] = 1
+		}
+		if n, ok := params["max_chars"].(float64); ok && n > pa.MaxMemoryReadChars && n == math.Trunc(n) {
+			params["max_chars"] = pa.MaxMemoryReadChars
+		}
+	case "pa.routes":
+		if _, present := params["difficulty"]; !present {
+			params["difficulty"] = "standard"
+		}
+	}
+	res := d.DispatchGianCall(ctx, actor, reqID, args)
+	if !res.OK || prefix == "" {
+		return res
+	}
+	data, _ := res.Data.(map[string]any)
+	files, ok := data["files"].([]pa.MemoryTreeEntry)
+	if !ok {
+		return errResult(reqID, ErrCodeInternalError, "unexpected pa.memory.list result")
+	}
+	matches := make([]pa.MemoryTreeEntry, 0, len(files))
+	for _, file := range files {
+		if file.Path == prefix || strings.HasPrefix(file.Path, prefix+"/") {
+			matches = append(matches, file)
+		}
+	}
+	data["files"] = matches
+	return res
+}
+
+func memoryListPrefix(params map[string]any) (string, error) {
+	var prefix string
+	for _, key := range []string{"path", "prefix"} {
+		raw, present := params[key]
+		if !present {
+			continue
+		}
+		value, ok := raw.(string)
+		value = strings.TrimSpace(value)
+		// Reject parent segments before path.Clean can erase them.
+		if !ok || len(value) > 1024 || path.IsAbs(value) || strings.ContainsAny(value, "\\\x00:") || strings.Contains("/"+value+"/", "/../") {
+			return "", fmt.Errorf("pa.memory.list %s must be a safe relative path", key)
+		}
+		clean := path.Clean(value)
+		if clean == "." {
+			continue
+		}
+		if prefix != "" && clean != prefix {
+			return "", errors.New("pa.memory.list path and prefix must agree")
+		}
+		prefix = clean
+	}
+	return prefix, nil
 }
 
 // parseValidJSONRPCID ensures JSON-RPC id is strictly a JSON string or finite number

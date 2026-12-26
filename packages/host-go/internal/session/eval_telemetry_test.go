@@ -100,7 +100,7 @@ func TestEvalTelemetryTurnMetricsAndSteerStopFeedback(t *testing.T) {
 	})
 	turn2, err := mgr.SendMessage(schedCtx, SendMessageInput{
 		SessionID:   sess.ID,
-		Text:        "hold:eval-running",
+		Text:        "hold:through-steer",
 		TriggerKind: "worker_completed",
 	})
 	if err != nil {

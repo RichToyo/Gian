@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_MENUBAR_PREFERENCES, FileMenubarPreferences, formatTrayTitle, formatTrayTokens, isLocalMenubarOrigin, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, menubarRequestTimeout, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from '../src/menubar-state.js';
+import { DEFAULT_MENUBAR_PREFERENCES, FileMenubarPreferences, formatTrayTitle, formatTrayTokens, isLocalMenubarOrigin, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, menubarRequestTimeout, menubarTheme, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from '../src/menubar-state.js';
 
 describe('menubar Desktop local policy', () => {
   it('checks the active breakdown and rejects unexpected snapshot fields', () => {
@@ -18,6 +18,24 @@ describe('menubar Desktop local policy', () => {
     assert.equal(isMenubarSnapshotV2({ ...snapshot, pendingTotal: 1 }), false);
     assert.equal(isMenubarSnapshotV2({ ...snapshot, today: { ...today, activeTokens: 100 } }), false);
     assert.equal(isMenubarSnapshotV2({ ...snapshot, today: { ...today, byProvider: [{ ...row, extra: true }] } }), false);
+  });
+  it('passes on the stored settings of a Slack or custom theme, and nothing it cannot check', () => {
+    const custom = { colors: ['#112233', '#445566', '#778899', '#AABBCC'], window_gradient: false, darker_sidebar: true };
+    const surprise = 'slack-surprise-jade-60-indigo-gray-rose';
+    const settings = { skin_light: surprise, skin_dark: 'custom', custom_theme: custom, window_gradient: true,
+      rail_scrims: { [surprise]: { light: 'none' }, custom: { light: 'dark' } } };
+    assert.deepEqual(menubarTheme(settings, 'light'), { id: surprise, custom: null, windowGradient: true, railScrim: 'none' });
+    assert.deepEqual(menubarTheme(settings, 'dark'), { id: 'custom', custom, windowGradient: true, railScrim: null });
+    // Catalog skins and malformed themes: no theme, so the catalog skin shows.
+    for (const patch of [{ skin_dark: 'default-dark' }, { skin_dark: undefined }, { skin_dark: 7 }, { skin_dark: 'slack-<b>' }, { custom_theme: null },
+      { custom_theme: { ...custom, colors: ['#112233'] } }, { custom_theme: { ...custom, extra: 1 } }]) {
+      assert.equal(menubarTheme({ ...settings, ...patch }, 'dark'), null, JSON.stringify(patch));
+    }
+    // A malformed switch or pick reads as unset, as in the app.
+    for (const railScrims of [null, 'custom', 4, [], { custom: null }, { custom: { dark: 'deep' } }, { custom: 'dark' }]) {
+      assert.deepEqual(menubarTheme({ ...settings, window_gradient: 'on', rail_scrims: railScrims }, 'dark'),
+        { id: 'custom', custom, windowGradient: null, railScrim: null }, JSON.stringify(railScrims));
+    }
   });
   it('lets quota refresh finish its Host budget without slowing local snapshot failures', () => {
     assert.equal(menubarRequestTimeout('/api/agents/saved-codex/official-quota/refresh', 'POST'), 40_000);
@@ -82,8 +100,8 @@ describe('menubar Desktop local policy', () => {
     assert.equal(isLocalMenubarOrigin('https://example.com'), false);
     assert.equal(isLocalMenubarOrigin('http://user:secret@localhost'), false);
     const entry = new URL('http://127.0.0.1:8992/menubar.html');
-    for (const path of ['/menubar.html', '/assets/menubar.js', '/api/proxies/codex/logo/dark']) assert.equal(isMenubarResource(new URL(path, entry).href, entry), true);
-    for (const url of ['http://127.0.0.1:8992/api/sessions', 'http://127.0.0.1:8992/', 'http://127.0.0.1:8990/menubar.html',
+    for (const path of ['/menubar.html', '/assets/menubar.js', '/fonts/lato/LatoLatin-Regular.woff2', '/api/proxies/codex/logo/dark']) assert.equal(isMenubarResource(new URL(path, entry).href, entry), true);
+    for (const url of ['http://127.0.0.1:8992/api/sessions', 'http://127.0.0.1:8992/fonts/lato/OFL.txt', 'http://127.0.0.1:8992/', 'http://127.0.0.1:8990/menubar.html',
       'https://example.com/menubar.html', 'file:///etc/passwd', 'ws://127.0.0.1:8992/ws', 'http://user:secret@127.0.0.1:8992/menubar.html']) {
       assert.equal(isMenubarResource(url, entry), false);
     }

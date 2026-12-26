@@ -99,9 +99,10 @@ type ptySession struct {
 type Manager struct {
 	hub *ws.Hub
 
-	mu     sync.Mutex
-	terms  map[string]*ptySession
-	closed bool
+	mu      sync.Mutex
+	terms   map[string]*ptySession
+	busy    map[string]chan struct{}
+	drained chan struct{}
 }
 
 // NewManager creates a Workbench PTY Manager broadcasting output/exit frames to hub.
@@ -109,6 +110,7 @@ func NewManager(hub *ws.Hub) *Manager {
 	return &Manager{
 		hub:   hub,
 		terms: make(map[string]*ptySession),
+		busy:  make(map[string]chan struct{}),
 	}
 }
 
@@ -181,6 +183,33 @@ func buildTerminalEnv() []string {
 	return out
 }
 
+// Serialize changes to a tab, including the time spent draining its old
+// session. Never hold the manager lock across a process start or wait.
+func (m *Manager) beginChange(id string) (*ptySession, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.drained == nil {
+		if done := m.busy[id]; done != nil {
+			m.mu.Unlock()
+			<-done
+			m.mu.Lock()
+			continue
+		}
+		m.busy[id] = make(chan struct{})
+		prev := m.terms[id]
+		delete(m.terms, id)
+		return prev, true
+	}
+	return nil, false
+}
+
+func (m *Manager) endChange(id string) {
+	m.mu.Lock()
+	close(m.busy[id])
+	delete(m.busy, id)
+	m.mu.Unlock()
+}
+
 // Spawn starts (or restarts) a PTY shell for opts.TermID.
 func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
 	termID := strings.TrimSpace(opts.TermID)
@@ -191,16 +220,19 @@ func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
 		return ReplaySnapshot{}, &ws.CommandError{Code: "REMOTE_CAPABILITY_DENIED", Message: "A terminal is not available for sessions running on another Gian."}
 	}
 
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
+	prev, ok := m.beginChange(termID)
+	if !ok {
 		return ReplaySnapshot{}, &ws.CommandError{Code: "shutting_down", Message: "terminal manager is closed"}
 	}
-	prev := m.terms[termID]
-	delete(m.terms, termID)
-	m.mu.Unlock()
+	defer m.endChange(termID)
 	if prev != nil {
 		m.terminateSession(prev)
+		m.mu.Lock()
+		closing := m.drained != nil
+		m.mu.Unlock()
+		if closing {
+			return ReplaySnapshot{}, &ws.CommandError{Code: "shutting_down", Message: "terminal manager is closed"}
+		}
 	}
 
 	cols := opts.Cols
@@ -255,17 +287,19 @@ func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
 	}
 
 	m.mu.Lock()
-	if m.closed {
+	if m.drained != nil {
 		m.mu.Unlock()
+		// Start succeeded, so Wait must run even for an unpublished session.
+		sess.closed = true
+		go m.waitLoop(sess)
 		m.terminateSession(sess)
 		return ReplaySnapshot{}, &ws.CommandError{Code: "shutting_down", Message: "terminal manager is closed"}
 	}
-	m.terms[termID] = sess
-	m.mu.Unlock()
-
 	sess.readWG.Add(1)
 	go m.readLoop(sess)
 	go m.waitLoop(sess)
+	m.terms[termID] = sess
+	m.mu.Unlock()
 
 	return ReplaySnapshot{
 		Chunks: []string{},
@@ -394,7 +428,11 @@ func (m *Manager) Resize(termID string, cols, rows int) error {
 	sess.cols = cols
 	sess.rows = rows
 	sess.mu.Unlock()
-	return resizePTY(sess.master, cols, rows)
+	err := resizePTY(sess.master, cols, rows)
+	if errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // Replay returns the buffered output chunks and current liveness of termID.
@@ -421,10 +459,11 @@ func (m *Manager) Replay(termID string) ReplaySnapshot {
 
 // Kill terminates a single terminal process group cleanly and waits for exit.
 func (m *Manager) Kill(termID string) {
-	m.mu.Lock()
-	sess := m.terms[termID]
-	delete(m.terms, termID)
-	m.mu.Unlock()
+	sess, ok := m.beginChange(termID)
+	if !ok {
+		return
+	}
+	defer m.endChange(termID)
 	if sess != nil {
 		m.terminateSession(sess)
 	}
@@ -433,31 +472,23 @@ func (m *Manager) Kill(termID string) {
 // Close tears down all active PTY sessions cleanly (SIGHUP -> grace -> SIGKILL -pgid).
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return nil
+	if m.drained == nil {
+		m.drained = make(chan struct{})
+		var wg sync.WaitGroup
+		for id, s := range m.terms {
+			delete(m.terms, id)
+			wg.Go(func() { m.terminateSession(s) })
+		}
+		for _, change := range m.busy {
+			wg.Go(func() { <-change })
+		}
+		go func() {
+			wg.Wait()
+			close(m.drained)
+		}()
 	}
-	m.closed = true
-	all := make([]*ptySession, 0, len(m.terms))
-	for id, s := range m.terms {
-		all = append(all, s)
-		delete(m.terms, id)
-	}
+	done := m.drained
 	m.mu.Unlock()
-
-	var wg sync.WaitGroup
-	for _, s := range all {
-		wg.Add(1)
-		go func(sess *ptySession) {
-			defer wg.Done()
-			m.terminateSession(sess)
-		}(s)
-	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
 	select {
 	case <-done:
 		return nil
@@ -473,17 +504,39 @@ func (m *Manager) terminateSession(sess *ptySession) {
 	pid := sess.pid
 	sess.mu.Unlock()
 
+	if alreadyExited || pid <= 1 {
+		<-sess.done
+		return
+	}
+	// Job control can put the foreground command in its own process group.
+	// Capture it before hanging up the master.
+	groups := []int{pid}
+	if fg := foregroundGroup(sess.master); fg > 1 && fg != pid {
+		groups = append(groups, fg)
+	}
 	_ = sess.master.Close()
-	if !alreadyExited && pid > 0 {
-		// Hang up the entire session process group (login shells ignore SIGTERM).
-		_ = syscall.Kill(-pid, syscall.SIGHUP)
-		timer := time.NewTimer(closeGraceTimeout)
-		select {
-		case <-sess.done:
-			timer.Stop()
-			return
-		case <-timer.C:
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+	for _, group := range groups {
+		_ = syscall.Kill(-group, syscall.SIGHUP)
+	}
+	// The shell can exit while a child ignores SIGHUP. Retire groups as
+	// soon as they disappear rather than signaling stale IDs after grace.
+	deadline := time.Now().Add(closeGraceTimeout)
+	for len(groups) > 0 {
+		alive := groups[:0]
+		for _, group := range groups {
+			if syscall.Kill(-group, 0) == nil {
+				alive = append(alive, group)
+			}
+		}
+		groups = alive
+		if time.Now().After(deadline) {
+			for _, group := range groups {
+				_ = syscall.Kill(-group, syscall.SIGKILL)
+			}
+			break
+		}
+		if len(groups) > 0 {
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	<-sess.done

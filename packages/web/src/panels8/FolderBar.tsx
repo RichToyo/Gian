@@ -1,25 +1,25 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { Check, ChevronsUpDown, Clock, File, Folder, FolderGit2, FolderPlus, House, Info, Pin } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { useV08Prefs } from '../settings/prefs-adapter.js';
 import {
-  FolderGatedError, canBrowse, completeFolder, displayPath, expandPath, listFolder, setSessionFolder, trimSlash, useRecentFolders,
+  FOLDER_LIMIT, FolderGatedError, canBrowse, completeFolder, displayPath, expandPath, listFolder, trimSlash, useRecentFolders,
   type FolderEntry, type TreeRoot,
 } from './folder-nav.js';
 
-/** What the App knows about where a Session's File sidebar can go. */
+/** Where the bar can go: beside a Session (its Files), and in the rail's Files. */
 export interface FolderNav {
-  /** The Session's own folder (its working tree). */
+  /** What Home goes back to: the Session's own folder (its working tree), or
+   *  the home folder ('' while it is not known). */
   root: string;
-  /** Its workspace's name, for "This session · {name}". */
-  sessionLabel: string;
+  /** The Session's workspace, for "This session · {name}"; null in Files. */
+  sessionLabel: string | null;
   /** Settings › General › Default Workspace (or the Host's workspace root). */
   defaultWorkspace: string | null;
   /** Gian Workspaces, each with a line under its name. */
   workspaces: ReadonlyArray<{ id: string; name: string; path: string; sub?: string }>;
-  /** Working trees the Host serves (these folders list for real). */
+  /** Working trees the Host serves (also an older one lists these). */
   trees: readonly TreeRoot[];
-  onOpenFile: (path: string, permanent: boolean) => void;
   /** Open Folder…: the desktop picker; absent where there is none. */
   onPickFolder?: () => Promise<string | null>;
 }
@@ -32,6 +32,7 @@ function basename(path: string): string {
 }
 
 function crumbsOf(path: string, home: string | null): Array<{ label: string; path: string }> {
+  if (!path) return [];
   const clean = trimSlash(path);
   const underHome = !!home && (clean === home || clean.startsWith(`${home}/`));
   const start = underHome ? home! : '';
@@ -46,30 +47,36 @@ function crumbsOf(path: string, home: string | null): Array<{ label: string; pat
 }
 
 /** Home · editable breadcrumb · folder switcher (mock 8 `pbar`, Q19). */
-export function FolderBar({ sessionId, nav, current, home, overlay, setOverlay }: {
-  sessionId: string;
+export function FolderBar({ nav, current, home, overlay, setOverlay, onGo, testId }: {
   nav: FolderNav;
   /** Absolute folder being shown (the root when at Home). */
   current: string;
   home: string | null;
   overlay: FolderOverlay;
   setOverlay: (overlay: FolderOverlay) => void;
+  /** Shows a folder; null is Home. */
+  onGo: (path: string | null) => void;
+  testId: string;
 }) {
   const t = useT();
-  const atHome = trimSlash(current) === trimSlash(nav.root);
+  const atHome = !!current && trimSlash(current) === trimSlash(nav.root);
   const go = (path: string | null) => {
-    setSessionFolder(sessionId, path, nav.root);
+    onGo(path);
     setOverlay(null);
   };
   const crumbs = crumbsOf(current, home);
+  // A path too long for the bar shows its end: that is where you are.
+  const crumbsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (crumbsRef.current) crumbsRef.current.scrollLeft = crumbsRef.current.scrollWidth; });
   return (
-    <div className="s8-folder" data-testid="session-side-root" title={current}>
+    <div className="s8-folder" data-testid={testId} title={current}>
       <div className="s8-pbar">
-        <button type="button" className={`s8-ibtn${atHome ? ' on' : ''}`} aria-label={t('panels8.folder.homeLabel')} title={t('panels8.folder.home')}
+        <button type="button" className={`s8-ibtn${atHome ? ' on' : ''}`} aria-label={t('panels8.folder.homeLabel')} disabled={!nav.root}
+                title={t(nav.sessionLabel === null ? 'panels8.folder.homeFolder' : 'panels8.folder.home')}
                 data-testid="s8-folder-home" onClick={() => go(null)}>
           <House aria-hidden />
         </button>
-        <div className={`s8-crumbs${overlay === 'goto' ? ' editing' : ''}`} title={t('panels8.folder.crumbsTitle')} data-testid="s8-crumbs">
+        <div ref={crumbsRef} className={`s8-crumbs${overlay === 'goto' ? ' editing' : ''}`} title={t('panels8.folder.crumbsTitle')} data-testid="s8-crumbs">
           {crumbs.map((crumb, index) => (
             <span key={crumb.path} className="s8-cr-wrap">
               {index > 0 && <span className="s8-crs" aria-hidden>/</span>}
@@ -208,7 +215,11 @@ function SwitcherPopover({ nav, current, atHome, home, onGo, onClose }: {
   const here = trimSlash(current);
   const sections = useMemo(() => {
     const out: Array<{ key: string; label?: string; rows: Array<{ id: string; icon: 'home' | 'folder' | 'repo' | 'pin' | 'clock'; title: string; sub: string; path: string | null }> }> = [];
-    out.push({ key: 'session', rows: [{ id: 'session', icon: 'home', title: t('panels8.folder.this').replace('{name}', nav.sessionLabel), sub: t('panels8.folder.thisSub').replace('{path}', displayPath(nav.root, home)), path: null }] });
+    if (nav.sessionLabel !== null) {
+      out.push({ key: 'session', rows: [{ id: 'session', icon: 'home', title: t('panels8.folder.this').replace('{name}', nav.sessionLabel), sub: t('panels8.folder.thisSub').replace('{path}', displayPath(nav.root, home)), path: null }] });
+    } else if (nav.root) {
+      out.push({ key: 'home', rows: [{ id: 'home', icon: 'home', title: t('panels8.folder.homeLabel'), sub: nav.root, path: null }] });
+    }
     if (nav.defaultWorkspace) {
       out.push({ key: 'default', rows: [{ id: 'default', icon: 'folder', title: t('panels8.folder.default'), sub: t('panels8.folder.defaultSub').replace('{path}', displayPath(nav.defaultWorkspace, home)), path: nav.defaultWorkspace }] });
     }
@@ -311,6 +322,7 @@ export function FolderListing({ path, trees, onNavigate, onOpenFile, onHome }: {
           </button>
         </li>
       ))}
+      {state.entries!.length >= FOLDER_LIMIT && <li className="s8-folder-note">{t('panels8.folder.many').replace('{n}', FOLDER_LIMIT.toLocaleString())}</li>}
     </ul>
   );
 }

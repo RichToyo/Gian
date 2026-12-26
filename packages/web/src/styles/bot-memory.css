@@ -17,7 +17,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--text);
-  font: 500 12px/1.4 var(--font-sans);
+  font: 400 12px/1.4 var(--font-sans);
 }
 .bot-memory .bot-memory-pick:hover { background: var(--surface); }
 .bot-memory .bot-memory-meta { flex: none; }
@@ -37,7 +37,7 @@
   border-radius: 6px;
   background: var(--accent);
   color: var(--on-accent, var(--text-inv));
-  font: 600 11.5px/1 var(--font-sans);
+  font: 700 11.5px/1 var(--font-sans);
   cursor: pointer;
 }
 .bot-memory .bot-memory-save:disabled {

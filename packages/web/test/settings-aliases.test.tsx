@@ -146,7 +146,7 @@ describe('Settings alias table', () => {
   it('opens Slack Bridge for its key again (0.8.3), and gates its search entries on features.slackBridge', () => {
     expect(resolveSettingsLink('slack-bridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
     expect(resolveSettingsLink('slackBridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
-    const slack = SETTINGS_SEARCH_REGISTRY.filter(entry => /slack/i.test(`${entry.id} ${entry.navKey}`));
+    const slack = SETTINGS_SEARCH_REGISTRY.filter(entry => /slack-?bridge/i.test(`${entry.id} ${entry.navKey}`));
     expect(slack.map(entry => entry.id)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.ownerToken', 'slackBridge.appManagement']);
     for (const entry of slack) expect(entry.capability, entry.id).toBe('slackBridge');
   });

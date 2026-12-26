@@ -226,9 +226,17 @@ export async function runPaConnectorEffect(options) {
       },
     };
   } finally {
+    let revokeError;
     if (job) {
       const path = '/api/pa/jobs/' + encodeURIComponent(job.id);
-      for (const id of bindings) await client.post(path + '/connectors/' + id + '/revoke', {});
+      for (const id of bindings) {
+        try {
+          await client.post(path + '/connectors/' + id + '/revoke', {});
+        } catch (error) {
+          // Still revoke the other feed and stop the job before reporting failure.
+          revokeError ??= error;
+        }
+      }
       const detail = await client.request(path);
       if (!closed && !['done', 'cancelled'].includes(detail.job.status)) {
         const stop = await client.post(path + '/cancel', {});
@@ -236,5 +244,6 @@ export async function runPaConnectorEffect(options) {
       }
     }
     await rm(workspaceDir, { recursive: true, force: true });
+    if (revokeError) throw revokeError;
   }
 }

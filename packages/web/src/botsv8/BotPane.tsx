@@ -3,9 +3,9 @@ import { ArrowUpRight, CalendarClock, Plug } from 'lucide-react';
 import type { Schedule } from '@gian/shared';
 import { loadSchedules } from '../api.js';
 import { botAutomations } from '../automations8/automations-adapter.js';
-import { loadBotConnectors, type BotConnector, type BotDetail, type BotView } from '../bots/bots-client.js';
+import type { BotDetail, BotView } from '../bots/bots-client.js';
 import { useBotActivity } from '../bots/bots-store.js';
-import { useConnectorsRevision } from '../bots/connector-tokens.js';
+import { useInbound } from '../connectors8/inbound.js';
 import { useT } from '../i18n/index.js';
 import { frequencySummary, scheduleStatusLabelKey } from '../presentation/schedule.js';
 import { BotPaneMemory } from './BotPaneMemory.js';
@@ -60,18 +60,10 @@ export function BotPane({
 }) {
   const t = useT();
   const activity = useBotActivity(bot.id);
-  const connectorsRevision = useConnectorsRevision();
-  const [bindings, setBindings] = useState<BotConnector[]>([]);
+  const shown = useMemo(() => (tab === 'plugin' ? [bot] : []), [bot, tab]);
+  const inbound = useInbound(shown);
+  const { links } = inbound;
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-
-  useEffect(() => {
-    if (tab !== 'plugin') return;
-    const controller = new AbortController();
-    void loadBotConnectors(bot.id, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setBindings(result.bindings); })
-      .catch(() => { if (!controller.signal.aborted) setBindings([]); });
-    return () => controller.abort();
-  }, [bot.id, connectorsRevision, tab]);
 
   useEffect(() => {
     if (tab !== 'plugin') return;
@@ -128,7 +120,7 @@ export function BotPane({
   const compactConnectors = useMemo<CompactConnector[]>(() => {
     const seen = new Set<string>();
     const list: CompactConnector[] = [];
-    for (const binding of bindings) {
+    for (const { binding } of links) {
       seen.add(binding.id);
       seen.add(binding.name.toLowerCase());
       list.push({
@@ -148,7 +140,7 @@ export function BotPane({
       });
     }
     return list;
-  }, [bindings, watchingConnectors, t]);
+  }, [links, watchingConnectors, t]);
 
   return (
     <div className="bp8" role="region" aria-label={t('bots8.pane.label').replace('{bot}', bot.name)} data-testid="botpane" data-tab={tab}>
@@ -199,7 +191,8 @@ export function BotPane({
                   </button>
                 )}
               </h4>
-              {compactConnectors.length === 0 ? (
+              {inbound.failed.length > 0 && <p className="bp8-empty" role="alert">{t('conn8.read.bots').replace('{bots}', bot.name)}</p>}
+              {compactConnectors.length === 0 ? inbound.failed.length === 0 && (
                 <p className="bp8-empty">{t('bots8.pane.noConnectors')}</p>
               ) : (
                 <ul className="bp8-compact-list">

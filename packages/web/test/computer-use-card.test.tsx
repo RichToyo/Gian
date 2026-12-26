@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { ConnectorsSettingsPage } from '../src/connectors8/ConnectorsV8.js';
+import { ConnectorsPage } from '../src/connectors8/ConnectorsPage.js';
 import { ComputerUseCard } from '../src/connectors8/computer-use-card.js';
 
 function connector(screenRecording: string, accessibility: boolean) {
@@ -36,7 +36,7 @@ describe('ComputerUseCard permissions', () => {
       return Response.json({ ...data, enabled, broker_available: true, status: { ...data.status, enabled } });
     }));
     render(<LocaleProvider locale="en"><ContextMenuProvider>
-      <ConnectorsSettingsPage bots={[]} sessions={[]} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} />
+      <ConnectorsPage bots={[]} sessions={[]} />
     </ContextMenuProvider></LocaleProvider>);
     const row = screen.getByTestId('conn8-row-computer-use');
     await waitFor(() => expect(row).toHaveTextContent('Enabled'));

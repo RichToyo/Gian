@@ -148,9 +148,8 @@ describe('BILLING-001: read-only App navigation', () => {
       expect(requests.map(request => request.url)).toContain('/api/proxy/claude/capabilities');
     });
 
-    // Settings opens as a tab from the Avatar's Quick Popover (0.8 shell).
-    await user.click(screen.getByTestId('topbar-avatar'));
-    await user.click(await screen.findByTestId('avatar-settings'));
+    // Settings opens as a tab from the rail (v0.8.4).
+    await user.click(screen.getByTestId('topbar-scope-settings'));
     expect(await screen.findByTestId('settings8-nav')).toBeInTheDocument();
     // Agents & Usage is a Settings section (0.8 M10)
     // (read-only GET loads: agents + proxy catalog).

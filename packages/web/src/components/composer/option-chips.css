@@ -11,7 +11,7 @@
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text);
-  font: 600 var(--type-small)/1 var(--font-sans);
+  font: 700 var(--type-small)/1 var(--font-sans);
 }
 .composer-bar .composer-opt.cmp-chip:hover:not(:disabled),
 .composer-bar .composer-opt.cmp-chip.open {

@@ -5,8 +5,8 @@
  * under their new items, and Theme / Accent / Edit (without Agent usage,
  * which lives in the toolbar).
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ReactNode } from 'react';
 import type { SystemConfig } from '@gian/shared';
@@ -19,7 +19,9 @@ import { registerSettingsPage, type SettingsLocation } from '../src/settings/reg
 import type { SettingsHost } from '../src/settings/host.js';
 import { getV08Prefs, resetV08Prefs } from '../src/settings/prefs-adapter.js';
 import { IdeShell } from '../src/workbench/IdeShell.js';
-import { useIdeLayout } from '../src/workbench/use-ide-layout.js';
+import { HoldTab } from '../src/workbench/dirty-tabs.js';
+import { useIdeLayout, type IdeLayoutController } from '../src/workbench/use-ide-layout.js';
+import { pageOf } from '../src/workbench/views.js';
 
 function inApp(node: ReactNode) {
   return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
@@ -194,40 +196,67 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
   });
 });
 
-describe('IdeShell full view (Settings)', () => {
-  function Shell({ full }: { full: boolean }) {
-    const ide = useIdeLayout();
+describe('Settings in the main pane', () => {
+  let ide!: IdeLayoutController;
+  function Field() {
+    const [text, setText] = useState('');
+    return <label>Name<input value={text} onChange={event => setText(event.target.value)} />{text && <HoldTab />}</label>;
+  }
+  function Shell() {
+    ide = useIdeLayout();
+    const page = pageOf(ide.layout);
     return (
-      <>
-        <button type="button" data-testid="open-p2" onClick={() => ide.setRightView('terminal')}>p2</button>
-        <IdeShell
-          ide={ide}
-          sidebar={<div data-testid="sidebar-body" />}
-          onSelectView={vi.fn()}
-          {...(full ? { onSettingsBack: vi.fn() } : {})}
-          settingsBackTo="IM · Dev Bot"
-          fullView={full ? { sidebar: <div data-testid="full-side" />, main: <div data-testid="full-main" /> } : null}
-          workbench={{ describe: () => ({ title: 'tab' }) as TabDescription, renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn() }}
-          rightPanel={<div data-testid="p2-body" />}
-        />
-      </>
+      <IdeShell
+        ide={ide}
+        sidebar={<div data-testid={page ? 'page-side' : 'view-side'} />}
+        sideTitle="IM"
+        back={page ? { to: 'IM · Dev Bot', go: ide.leavePage } : null}
+        page={{ render: () => <div data-testid="page-main"><Field /></div>, place: () => 'settings:general' }}
+        workbench={{ describe: () => ({ title: 'tab' }) as TabDescription, renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn() }}
+        rightPanel={<div data-testid="p2-body" />}
+      />
     );
   }
+  beforeEach(() => { localStorage.clear(); render(inApp(<Shell />)); });
 
-  it('swaps in its sidebar and main, hides Panel 1 and Panel 2, and drops the "…" menu', async () => {
-    localStorage.clear();
-    const user = userEvent.setup();
-    const { rerender } = render(inApp(<Shell full={false} />));
-    await user.click(screen.getByTestId('open-p2'));
-    expect(screen.getByTestId('right-panel')).not.toHaveAttribute('hidden');
-    rerender(inApp(<Shell full />));
-    expect(screen.getByTestId('full-side')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-body')).toBeNull();
-    expect(screen.getByTestId('full-main')).toBeInTheDocument();
-    expect(screen.getByTestId('workbench').parentElement).toHaveAttribute('hidden');
-    expect(screen.getByTestId('right-panel')).toHaveAttribute('hidden');
-    expect(screen.queryByTestId('sidebar-more')).toBeNull();
+  it('is a page: its own sidebar, no row of tabs, and Back returns to the view under it', async () => {
+    act(() => ide.showPage('settings'));
+    expect(screen.getByTestId('page-settings')).toContainElement(screen.getByTestId('page-main'));
+    expect(screen.getByTestId('page-side')).toBeInTheDocument();
+    expect([screen.queryByTestId('workbench'), screen.queryByRole('tablist'), screen.queryByTestId('sidebar-more')]).toEqual([null, null, null]);
     expect(screen.getByTestId('settings-back')).toHaveTextContent('Backto IM · Dev Bot');
+    await userEvent.setup().click(screen.getByTestId('settings-back'));
+    expect(screen.queryByTestId('page-settings')).toBeNull();
+    expect([screen.getByTestId('view-side'), screen.getByTestId('workbench')].every(Boolean)).toBe(true);
+  });
+
+  it('leaves Panel 2 as it is, open or closed, and its buttons work there', () => {
+    const panel = screen.getByTestId('right-panel');
+    act(() => ide.setRightView('terminal'));
+    act(() => ide.showPage('settings'));
+    expect(panel).not.toHaveAttribute('hidden');
+    expect(panel).toHaveAttribute('data-mode', 'terminal');
+    act(() => ide.setRightView('preview'));
+    expect([panel.dataset.mode, screen.getByTestId('page-settings').hidden]).toEqual(['preview', false]);
+    act(() => ide.setRightView(null));
+    expect(panel).toHaveAttribute('hidden');
+    act(() => ide.setRightView('browser'));
+    expect(panel).not.toHaveAttribute('hidden');
+    act(() => ide.showView('bots'));
+    expect(panel).toHaveAttribute('data-mode', 'browser');
+  });
+
+  it('what is typed there stays while another view is on screen; without it the page goes', async () => {
+    const user = userEvent.setup();
+    act(() => ide.showPage('settings'));
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'half a name');
+    act(() => ide.showView('im'));
+    expect(screen.getByTestId('page-settings').hidden).toBe(true);
+    act(() => ide.showPage('settings'));
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('half a name');
+    await user.clear(screen.getByRole('textbox', { name: 'Name' }));
+    act(() => ide.showView('im'));
+    expect(screen.queryByTestId('page-settings')).toBeNull();
   });
 });
 
@@ -247,7 +276,7 @@ describe('Avatar popover items (mock 1 --avatar)', () => {
         onOpenSettings={onOpenSettings}
         onOpenProfile={onOpenProfile}
         onOpenAppearance={onOpenAppearance}
-        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'nocturne' }, onPatch }}
+        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'tidewater' }, onPatch }}
       />,
     ));
     await user.click(screen.getByTestId('topbar-avatar'));
@@ -266,7 +295,7 @@ describe('Avatar popover items (mock 1 --avatar)', () => {
       <AvatarQuickPopover
         onOpenSettings={onOpenSettings}
         onOpenProfile={onOpenProfile}
-        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'nocturne' }, onPatch }}
+        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'tidewater' }, onPatch }}
       />,
     ));
     await user.click(screen.getByTestId('topbar-avatar'));

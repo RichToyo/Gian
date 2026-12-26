@@ -9,8 +9,9 @@
  * palette context, so an unavailable command is never offered. Only commands
  * the shared dispatcher actually executes are listed.
  */
-import { KEYMAP_COMMANDS, type KeymapCommand } from '@gian/shared';
+import { KEYMAP_COMMANDS, SKIN_CATALOG, type KeymapCommand } from '@gian/shared';
 import type { NavKey } from '../settings/aliases.js';
+import { SLACK_PRESETS } from '../theme-engine/slack-themes.js';
 
 export interface SearchPaletteContext {
   hasActiveSession: boolean;
@@ -74,8 +75,10 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   // The anchors keep their 0.8.1 ids (`appearance.theme` is the mode row,
   // `appearance.frameOpacity` the translucency switch).
   { id: 'appearance.mode', navKey: 'appearance', control: 'appearance.theme', titleKey: 'settings.appearance.mode', aliases: ['theme', 'dark mode', 'light mode', 'system'] },
-  { id: 'appearance.lightSkin', navKey: 'appearance', control: 'appearance.lightSkin', titleKey: 'settings.appearance.lightSkin', aliases: ['skin', 'theme', 'accent', 'accent color', 'colors'] },
-  { id: 'appearance.darkSkin', navKey: 'appearance', control: 'appearance.darkSkin', titleKey: 'settings.appearance.darkSkin', aliases: ['skin', 'theme', 'dark theme', 'accent', 'accent color'] },
+  // Every theme is found by its name; a plain one by both of its two.
+  { id: 'appearance.themes', navKey: 'appearance', control: 'appearance.themes', titleKey: 'settings.themes.list', aliases: ['skin', 'your themes', 'saved themes', 'light skin', 'dark skin', 'dark theme', 'accent color', 'colors', ...SKIN_CATALOG.map(skin => skin.name)] },
+  { id: 'appearance.slackThemes', navKey: 'appearance', control: 'appearance.slackThemes', titleKey: 'settings.themes.slackThemes', aliases: ['theme', ...SLACK_PRESETS.map(theme => theme.name)] },
+  { id: 'appearance.customTheme', navKey: 'appearance', control: 'appearance.customTheme', titleKey: 'settings.themes.new', aliases: ['custom theme', 'surprise me', 'import theme', 'share theme', 'save theme'] },
   { id: 'appearance.sidebarTranslucency', navKey: 'appearance', control: 'appearance.frameOpacity', titleKey: 'settings.appearance.sidebarTranslucency', aliases: ['frame transparency', 'transparency', 'vibrancy', 'translucency'] },
   { id: 'appearance.sidebarOpacity', navKey: 'appearance', control: 'appearance.sidebarOpacity', titleKey: 'settings.appearance.sidebarOpacity', aliases: ['opacity', 'frame opacity', 'transparency'] },
   { id: 'appearance.zoom', navKey: 'appearance', control: 'appearance.zoom', titleKey: 'settings.appearance.zoom', aliases: ['zoom', 'scale'] },
@@ -84,6 +87,7 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size'] },
   { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family'] },
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
+  { id: 'files.repos', navKey: 'files', control: 'files.repos', titleKey: 'settings8.files.repos', aliases: ['new repo', 'remove repo', 'workspace', 'repository'] },
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
   { id: 'diffs.layout', navKey: 'diffs', control: 'diffs.layout', titleKey: 'settings.tool.diffs.layout', aliases: ['diff layout', 'split diff'] },
   // v0.8.3 WS-4: Settings › Slack Bridge (anchors rendered by SlackBridgePage).

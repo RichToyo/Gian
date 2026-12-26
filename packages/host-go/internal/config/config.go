@@ -234,7 +234,11 @@ func (c Config) ValidateBindSecurity() error {
 
 // ListenAddr returns host:port formatted for net.Listen.
 func (c Config) ListenAddr() string {
-	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	host := c.Host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && net.ParseIP(host[1:len(host)-1]) != nil {
+		host = host[1 : len(host)-1]
+	}
+	return net.JoinHostPort(host, strconv.Itoa(c.Port))
 }
 
 // DesktopOrigin returns the canonical http://<host>:<port> origin checked on /ws and Company IM routes.

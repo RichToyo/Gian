@@ -1,38 +1,7 @@
 /* ============================================================
-   Shell — topbar, nav, stage
+   shell.css: a list and its page inside a pane (.view, .main). The window,
+   the top bar and the panes are in ide-shell.css.
    ============================================================ */
-
-.app {
-  display: grid;
-  grid-template-rows: var(--topbar-h) 1fr;
-  height: 100vh;
-}
-
-/* ---------- Top bar ---------- */
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  padding: 0 var(--sp-6) 0 var(--sp-5);
-  background: transparent;
-}
-
-/* Runner */
-/* — ported from design/shell.css — runner chip focus ring */
-.runner-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 0 3px var(--ok-soft);
-}
-
-
-/* ---------- Body ---------- */
-.body {
-  display: grid;
-  grid-template-columns: var(--nav-w) 1fr;
-  min-height: 0;
-  padding: 0 var(--gutter) var(--gutter) 0;
-}
 
 /* View: rail | main | [preview] — gap matches design (var(--gutter)). */
 .view {
@@ -83,7 +52,7 @@
 }
 .main-head-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .main-title {
-  font-size: var(--fz-14); font-weight: 600;
+  font-size: var(--fz-14); font-weight: 700;
   letter-spacing: -0.005em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }

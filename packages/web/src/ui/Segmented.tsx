@@ -20,6 +20,11 @@ export interface SegmentedProps<T extends string> {
   role?: 'radiogroup' | 'tablist';
   /** Accessible name of the group. */
   label: string;
+  /** Id of the text that explains the group (its help, or why it is locked). */
+  describedBy?: string;
+  /** Not in use right now: nothing can be picked, but the selected segment
+   *  stays focusable, so `describedBy` is within reach. */
+  locked?: boolean;
   size?: ControlSize;
   className?: string;
   /** Prefix for each segment's `data-testid` (`<prefix>-<value>`). */
@@ -32,7 +37,7 @@ export interface SegmentedProps<T extends string> {
  * the selection.
  */
 export function Segmented<T extends string>({
-  options, value, onValueChange, role = 'radiogroup', label, size = 'md', className, testIdPrefix,
+  options, value, onValueChange, role = 'radiogroup', label, describedBy, locked = false, size = 'md', className, testIdPrefix,
 }: SegmentedProps<T>) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   const enabled = options.map((option, index) => (option.disabled ? -1 : index)).filter(index => index >= 0);
@@ -40,7 +45,7 @@ export function Segmented<T extends string>({
   const focusable = current >= 0 && !options[current]!.disabled ? current : (enabled[0] ?? -1);
 
   const move = (event: KeyboardEvent<HTMLButtonElement>, from: number) => {
-    if (enabled.length === 0) return;
+    if (enabled.length === 0 || locked) return;
     const at = enabled.indexOf(from);
     let next: number | undefined;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = enabled[(at + 1) % enabled.length];
@@ -55,7 +60,13 @@ export function Segmented<T extends string>({
 
   const itemRole = role === 'tablist' ? 'tab' : 'radio';
   return (
-    <div role={role} aria-label={label} className={cx('ui-seg', size === 'sm' && 'ui-seg-sm', className)}>
+    <div
+      role={role}
+      aria-label={label}
+      aria-describedby={describedBy}
+      aria-disabled={locked || undefined}
+      className={cx('ui-seg', size === 'sm' && 'ui-seg-sm', locked && 'is-locked', className)}
+    >
       {options.map((option, index) => {
         const selected = option.value === value;
         return (
@@ -70,7 +81,7 @@ export function Segmented<T extends string>({
             disabled={option.disabled}
             data-testid={testIdPrefix ? `${testIdPrefix}-${option.value}` : undefined}
             className={cx('ui-seg-item', selected && 'is-selected')}
-            onClick={() => { if (!selected) onValueChange(option.value); }}
+            onClick={() => { if (!selected && !locked) onValueChange(option.value); }}
             onKeyDown={event => move(event, index)}
           >
             {option.icon && <span className="ui-seg-icon" aria-hidden>{option.icon}</span>}

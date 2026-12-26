@@ -98,20 +98,17 @@ func NewOpenAIProvider(baseURL string, client *http.Client) *OpenAIProvider {
 	}
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	// Copy HTTP client and enforce redirect rejection (P1-07).
-	var httpClient *http.Client
+	var httpClient http.Client
 	if client != nil {
-		cp := *client
-		cp.CheckRedirect = rejectAllRedirects
-		httpClient = &cp
-	} else {
-		httpClient = &http.Client{
-			Timeout:       120 * time.Second,
-			CheckRedirect: rejectAllRedirects,
-		}
+		httpClient = *client
+	}
+	httpClient.CheckRedirect = rejectAllRedirects
+	if httpClient.Timeout <= 0 {
+		httpClient.Timeout = 120 * time.Second
 	}
 	return &OpenAIProvider{
 		BaseURL:              base,
-		HTTPClient:           httpClient,
+		HTTPClient:           &httpClient,
 		AllowedModels:        TextResponseModelEffort,
 		AllowLoopbackForTest: false,
 	}
@@ -208,6 +205,9 @@ func (p *OpenAIProvider) Translate(ctx context.Context, req ProviderRequest) ([]
 
 	respBytes, err := readBoundedBody(resp.Body, MaxProviderResponseBytes)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ErrRequestCanceled
+		}
 		return nil, &SafeError{Status: http.StatusBadGateway, Message: "OpenAI translation response exceeded size limit."}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

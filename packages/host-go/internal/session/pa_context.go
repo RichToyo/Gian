@@ -48,8 +48,9 @@ func FeedbackActorKindFromContext(ctx context.Context) string {
 	return "owner"
 }
 
-// QueueOrderSQL reads only trusted host snapshots. Legacy entries retain FIFO.
-const QueueOrderSQL = `COALESCE((SELECT CASE
+// QueueOrderSQL reads only trusted host snapshots. Legacy entries retain FIFO. Entries that are
+// set aside come last.
+const QueueOrderSQL = queueHeldSQL + `, COALESCE((SELECT CASE
  WHEN json_extract(config_snapshot_json,'$.owner_im')=1 THEN 0
  WHEN json_extract(config_snapshot_json,'$.internal_event_kind') IN ('worker.approval','worker.question') THEN 1
  ELSE 2 END FROM tool_deliveries td
@@ -153,6 +154,10 @@ func (m *Manager) getPANativeContextProvider() PANativeContextProvider {
 	defer m.hostServicesMu.RUnlock()
 	return m.paNativeContextProvider
 }
+
+// PATurnNoteProvider returns what an assistant should know together with the message deliveryID
+// that starts its turn, or "". Nobody is woken for it.
+type PATurnNoteProvider func(ctx context.Context, sessionID, deliveryID string) string
 
 func botDynamicDelta(name, instructions string, open []PAWorkItemSummary) string {
 	openText := " none"

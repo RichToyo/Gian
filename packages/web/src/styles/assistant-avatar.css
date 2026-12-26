@@ -81,10 +81,10 @@
   border-radius: 8px; background: var(--surface-2);
   font-size: 12.5px; color: var(--text-2);
 }
-.worker-origin b { color: var(--text); font-weight: 600; }
+.worker-origin b { color: var(--text); font-weight: 700; }
 .worker-origin-open {
   margin-left: auto; padding: 0; border: 0; background: none;
-  color: var(--accent-text); font: 500 12px var(--font-sans); cursor: pointer;
+  color: var(--accent-text); font: 400 12px var(--font-sans); cursor: pointer;
 }
 .worker-origin-open:hover { text-decoration: underline; }
 /* Above a bot's composer: its Agent can't run bots. */

@@ -2,214 +2,9 @@
    Gian Redesign v2 — APP CSS
    Reuses the original visual vocabulary (tokens.css), redoes layout.
 
-   Layout deltas vs the old app:
-   - LEFT icon nav removed (Sessions/Spaces/Bots now in topbar dropdown)
-   - Topbar simplified (no Host status chip)
-   - RIGHT dock added (Files / Changes / Settings icons)
-   - SHEET column added (between Main and Inspector) — multi-tab, can be
-     vertically split. Default closed.
-   - INSPECTOR (was preview) now keyed to dock selection (Files / Changes)
-   - Path breadcrumbs: workspace › branch › session
+   What is left of it: lists, documents, inspectors, dialogs. The window,
+   the top bar and the rail are in ide-shell.css and side-rail.css.
    ============================================================ */
-
-/* ---------- App shell grid ---------- */
-.app {
-  display: grid;
-  grid-template-rows: var(--topbar-h) 1fr;
-  height: 100vh;
-  background: transparent;
-}
-.body {
-  display: flex;
-  min-height: 0;
-  background: transparent;
-}
-.body.wb-only .sheet { flex: 1; min-width: 0; width: auto; }
-
-/* splitter — 4px drag handle; on hover a long accent bar appears across the full edge */
-.splitter {
-  flex: none;
-  width: 4px;
-  background: transparent;
-  cursor: col-resize;
-  position: relative;
-  z-index: 5;
-}
-.splitter::after {
-  content: "";
-  position: absolute;
-  left: 50%; top: 8px; bottom: 8px;
-  transform: translateX(-50%);
-  width: 2px;
-  border-radius: var(--r-1);
-  background: var(--accent);
-  opacity: 0;
-  transition: opacity 140ms var(--ease), width 140ms var(--ease);
-  pointer-events: none;
-  box-shadow: 0 0 0 0 var(--accent-ring);
-}
-.splitter:hover::after,
-.splitter.dragging::after { opacity: 0.85; width: 3px; box-shadow: 0 0 6px 0 var(--accent-ring); }
-.splitter.h {
-  width: auto;
-  height: 4px;
-  cursor: row-resize;
-}
-.splitter.h::after {
-  left: 8px; right: 8px;
-  top: 50%; bottom: auto;
-  transform: translateY(-50%);
-  width: auto; height: 2px;
-  transition: opacity 140ms var(--ease), height 140ms var(--ease);
-}
-.splitter.h:hover::after,
-.splitter.h.dragging::after { height: 3px; width: auto; }
-
-/* ---------- Topbar ---------- */
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  /* Right inset centers the trailing panel-3 toggle over the dock column
-     below it (dock-w 38px → center at 19px; tb-toggle is 26px → 19−13=6). */
-  padding: 0 6px 0 8px;
-  background: transparent;
-}
-
-/* Hairline between the window-chrome button cluster and the path breadcrumb —
-   restored per Owner call (2026-08-21), reverting the 2363ae8 blanking. */
-.tb-toggle {
-  width: 26px; height: 26px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-2);
-  color: var(--text-3);
-  background: transparent; border: 0;
-  cursor: pointer;
-}
-.tb-toggle:hover:not(:disabled) { background: var(--surface); color: var(--text); }
-.tb-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
-.tb-toggle.active { color: var(--accent-text); }
-
-
-/* mode dropdown — switches Sessions / Spaces / Bots */
-.mode-anchor { position: relative; }
-
-.mode-pop {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 160px;
-  background: var(--surface);
-  border-radius: var(--r-2);
-  box-shadow: var(--shadow-2);
-  padding: 4px;
-  z-index: 80;
-  display: flex; flex-direction: column;
-  gap: 1px;
-}
-.mode-pop-item {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  background: transparent; border: 0;
-  border-radius: var(--r-1);
-  text-align: left;
-  font-size: var(--fz-13);
-  color: var(--text);
-  cursor: pointer;
-}
-.mode-pop-item:hover { background: var(--surface-2); }
-.mode-pop-item.active { background: var(--accent-soft); color: var(--accent-text); }
-.mode-pop-item .check { width: 12px; color: var(--accent-text); font-size: 11px; }
-
-/* path */
-.path {
-  display: inline-flex; align-items: center; gap: 4px;
-  flex: 1;
-  min-width: 0;
-  margin-left: 4px;
-}
-.path-sep {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-3);
-  font-size: 11px;
-  flex: none;
-  opacity: 0.7;
-}
-.path-seg {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 3px 7px;
-  border-radius: var(--r-1);
-  font-size: var(--fz-12);
-  color: var(--text-2);
-  max-width: 240px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  background: transparent;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), background 120ms var(--ease);
-}
-.path-seg:hover { background: var(--surface); color: var(--text); border-color: var(--hairline); }
-.path-seg.copied {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  border-color: oklch(from var(--accent) l c h / 0.5);
-}
-.path-copied {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  display: inline-flex; align-items: center; gap: 4px;
-  background: var(--text);
-  color: var(--text-inv);
-  font: 500 10.5px/1 var(--font-mono);
-  letter-spacing: 0.06em;
-  text-transform: none;
-  padding: 4px 7px 4px 6px;
-  border-radius: var(--r-1);
-  box-shadow: var(--shadow-2);
-  pointer-events: none;
-  white-space: nowrap;
-  z-index: 60;
-  animation: path-copied-in 140ms var(--ease);
-}
-.path-copied::before {
-  content: "";
-  position: absolute;
-  top: -3px; left: 50%; transform: translateX(-50%) rotate(45deg);
-  width: 6px; height: 6px;
-  background: var(--text);
-}
-.path-copied svg { color: var(--ok); }
-@keyframes path-copied-in {
-  from { opacity: 0; transform: translate(-50%, -2px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
-}
-/* `.path-seg.branch` / `.path-seg.session` carry no face/size/color
-   overrides — every breadcrumb segment reads in the same style, one path,
-   no per-kind emphasis (2026-08-04; the branch's mono + 11px and the
-   session's --text made the three segments look mismatched). */
-.path-seg-icon {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-3);
-  flex: none;
-}
-.path-editing { display: inline-flex; align-items: center; gap: 6px; }
-
-.path-rename-input {
-  padding: 3px 7px;
-  border-radius: var(--r-1);
-  font: 500 var(--fz-12)/1.4 var(--font-sans);
-  background: var(--surface);
-  border: 0;
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-  color: var(--text);
-  min-width: 200px;
-}
 
 /* sidebar — part of the outer frame; fixed width (not draggable) */
 .sidebar {
@@ -225,18 +20,6 @@
   display: flex; flex-direction: column; gap: 8px;
   flex: none;
 }
-.sb-mode {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 3px 6px;
-  background: transparent; border: 0; border-radius: var(--r-2);
-  font-family: var(--font-sans);
-  font-size: 15px; font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--text);
-  cursor: pointer;
-}
-.sb-mode:hover { background: var(--surface); }
-.sb-mode .caret { color: var(--text-3); font-size: 10px; margin-top: 1px; }
 
 .sb-scroll {
   flex: 1;
@@ -278,7 +61,7 @@
   /* Airy rail scale (2026-09-07 owner call): the sidebar matches the rest of
      Gian — 13px/600 labels, generous spacing, 17px primary icons (the same
      size the collapsed icon rail uses). */
-  font: 600 var(--fz-12)/1.2 var(--font-sans);
+  font: 700 var(--fz-12)/1.2 var(--font-sans);
   letter-spacing: 0.02em;
   color: var(--text-3);
   cursor: pointer;
@@ -323,7 +106,7 @@
   margin: 6px 2px 1px;
   padding: 6px 10px;
   border-radius: var(--r-2);
-  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  font: 700 var(--fz-13)/1.2 var(--font-sans);
   color: var(--text);
   cursor: pointer;
   user-select: none;
@@ -396,9 +179,8 @@
   background: var(--row-active);
   box-shadow: inset 3px 0 0 0 var(--accent);
 }
-.rail-item.active .ri-title { color: var(--text); font-weight: 600; }
+.rail-item.active .ri-title { color: var(--text); font-weight: 700; }
 /* Row-action buttons keep a visible hover backdrop on the selected wash. */
-.rail-item.active .ri-act:hover { background: var(--surface-2); }
 .ri-body {
   min-width: 0; display: flex; flex-direction: column; gap: 2px;
 }
@@ -406,7 +188,7 @@
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
 .ri-title {
-  font: 600 var(--fz-13)/1.3 var(--font-sans);
+  font: 700 var(--fz-13)/1.3 var(--font-sans);
   color: var(--text);
   letter-spacing: -0.005em;
   flex: 1; min-width: 0;
@@ -415,7 +197,7 @@
 /* Unread is now merged into the StatusIcon (spec 2026-06-28 §D); the standalone
    `.ri-unread-dot` was removed. */
 .ri-exec {
-  font-weight: 600;
+  font-weight: 700;
   display: inline-flex; align-items: center; gap: 3px;
 }
 .ri-exec.claude { color: var(--claude); }
@@ -470,24 +252,7 @@
 /* Session-row hover actions (pin / archive / complete). They cover the
    row-end glyph (age / status) on hover; nothing stays visible off-hover
    except a pinned subtask's pin (Tasks rail, .ri-act.on). */
-.ri-acts {
-  position: absolute; right: 6px; top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex; align-items: center; gap: 1px;
-}
-.ri-act {
-  width: 20px; height: 20px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 0; background: transparent; color: var(--text-3); cursor: pointer;
-  border-radius: var(--r-1);
-  opacity: 0; pointer-events: none;
-  transition: opacity 100ms var(--ease), background 100ms var(--ease), color 100ms var(--ease);
-}
-.session-row:hover .ri-act, .ri-act.on { opacity: 1; pointer-events: auto; }
-.ri-act:hover { background: var(--surface-3); color: var(--text); }
-.ri-act.on { color: var(--text-2); }
-.session-row:hover .ri-age,
-.session-row:hover .ri-status { opacity: 0; }
+.session-row:hover .ri-age { opacity: 0; }
 
 /* status pill */
 .pill {
@@ -651,7 +416,7 @@
 }
 .tm-preview-prompt {
   overflow: hidden;
-  font: 600 var(--fz-12)/1.45 var(--font-sans);
+  font: 700 var(--fz-12)/1.45 var(--font-sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -745,14 +510,14 @@
    keeps --font-mono through the chat-ui .msg-text code / .md pre rules. */
 .msg-text {
   font: var(--fz-13)/1.6 var(--chat-font-family, var(--font-sans));
-  color: var(--text);
+  color: var(--msg-text, var(--text));
 }
 .msg-text p + p { margin-top: 6px; }
 .msg-text code {
   line-height: 1.4;
   padding: 1px 5px;
   border-radius: var(--r-1);
-  background: var(--surface-2);
+  background: var(--msg-code, var(--surface-2));
   color: var(--text);
 }
 /* User message bubble + attachments styling moved to @gian/chat-ui. */
@@ -784,14 +549,81 @@
   box-shadow: 0 12px 48px oklch(0 0 0 / 0.5);
   cursor: default;
 }
+/* Over any picture and any page, so white on dark, as the buttons below. */
 .img-lightbox-close {
   position: absolute;
   top: 16px;
   right: 16px;
-  font-size: 22px;
-  line-height: 1;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: oklch(0 0 0 / 0.5);
   color: #fff;
+  cursor: pointer;
 }
+.img-lightbox-close:hover { background: oklch(0 0 0 / 0.8); }
+.img-lightbox-close svg { width: 18px; height: 18px; }
+.img-lightbox:focus { outline: none; }
+.img-lightbox-missing { margin: 0; color: #fff; font-size: var(--fz-14); }
+/* With the images around it (the Search panel's Images): room for the buttons
+   at the sides and for what it is under it. */
+.img-lightbox.has-gallery { padding: 56px 76px 84px; }
+.img-lightbox-step {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: oklch(0 0 0 / 0.5);
+  color: #fff;
+  cursor: pointer;
+}
+.img-lightbox-step.previous { left: 16px; }
+.img-lightbox-step.next { right: 16px; }
+.img-lightbox-step:hover:not(:disabled) { background: oklch(0 0 0 / 0.8); }
+.img-lightbox-step:disabled { opacity: 0.35; cursor: default; }
+.img-lightbox-step svg { width: 22px; height: 22px; }
+.img-lightbox-caption {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  color: #fff;
+  font-size: var(--fz-13);
+  cursor: default;
+}
+.img-lightbox-what { display: inline-flex; gap: 10px; min-width: 0; }
+.img-lightbox-what b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-lightbox-caption button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: oklch(0 0 0 / 0.5);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.img-lightbox-caption button:hover { background: oklch(0 0 0 / 0.8); }
+.img-lightbox-caption button svg { width: 14px; height: 14px; }
+.img-lightbox :is(button, a):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* event card */
 .evt {
@@ -878,7 +710,7 @@
 }
 .approval.high .approval-ico { background: var(--danger-soft); color: var(--danger); }
 .approval-title {
-  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  font: 700 var(--fz-12)/1.3 var(--font-sans);
   color: var(--text);
 }
 .approval-sub {
@@ -927,7 +759,8 @@
 }
 .composer {
   max-width: var(--composer-max-width); margin: 0 auto;
-  background: var(--surface-2);
+  background: var(--composer, var(--surface-2));
+  box-shadow: var(--composer-edge, none);
   border-radius: var(--r-3);
   overflow: hidden;
   transition: background 120ms var(--ease), box-shadow 120ms var(--ease);
@@ -965,7 +798,7 @@
 .composer-rich-paragraph { margin: 0; min-height: 20px; }
 /* Markdown blocks inside the composer input — deliberately restrained so a
  * heading or list still reads as a chat draft, not a document. */
-.composer-md-h { margin: 3px 0 1px; font-weight: 600; line-height: 1.4; }
+.composer-md-h { margin: 3px 0 1px; font-weight: 700; line-height: 1.4; }
 .composer-md-h1 { font-size: var(--fz-15); }
 .composer-md-h2 { font-size: var(--fz-14); }
 .composer-md-h3 { font-size: var(--fz-13); }
@@ -1000,7 +833,7 @@
   font-family: var(--font-mono);
   font-size: 0.92em;
 }
-.composer-md-bold { font-weight: 600; }
+.composer-md-bold { font-weight: 700; }
 .composer-md-italic { font-style: italic; }
 .composer-md-strikethrough { text-decoration: line-through; }
 .composer-md-link { color: var(--accent-text); text-decoration: underline; }
@@ -1084,7 +917,7 @@
   border: 1px solid var(--hairline);
   border-radius: var(--r-1);
   font: inherit;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.4;
   text-decoration: none;
   text-overflow: ellipsis;
@@ -1110,7 +943,7 @@
   align-items: center;
   flex: none;
   color: var(--text-3);
-  font-weight: 600;
+  font-weight: 700;
 }
 /* Context chips read as @-mentions; the glyph lives in CSS so it never
  * pollutes text content, copy, or selection. File- and session-reference
@@ -1119,7 +952,7 @@
 .composer-inline-reference[data-reference-type="context"]::before {
   content: '@';
   color: var(--text-3);
-  font-weight: 600;
+  font-weight: 700;
 }
 .composer-inline-reference[data-reference-kind="file"]::before,
 .composer-inline-reference[data-reference-kind="session"]::before {
@@ -1188,7 +1021,7 @@
 }
 .composer-act.primary {
   background: var(--accent);
-  color: var(--text-inv);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 .composer-act.primary:hover:not(:disabled) { filter: brightness(1.06); }
@@ -1285,7 +1118,7 @@
   padding: 0 7px;
   border-radius: var(--r-2) 0 0 var(--r-2);
 }
-.sheet-open-split .sheet-open-label { font: 500 var(--fz-11)/1 var(--font-sans); }
+.sheet-open-split .sheet-open-label { font: 400 var(--fz-11)/1 var(--font-sans); }
 .sheet-open-split .sheet-open-caret {
   width: 16px;
   border-radius: 0 var(--r-2) var(--r-2) 0;
@@ -1325,7 +1158,7 @@
 .sheet-act-item.dim { color: var(--text-3); }
 .sheet-act-section {
   padding: 4px 8px 2px;
-  font: 600 10.5px/1.2 var(--font-sans);
+  font: 700 10.5px/1.2 var(--font-sans);
   letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -1390,7 +1223,7 @@
 }
 .md-preview h1, .md-preview h2, .md-preview h3, .md-preview h4 {
   font-family: var(--font-sans);
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text);
   margin: 18px 0 8px;
   line-height: 1.25;
@@ -1422,7 +1255,7 @@
   font: 11.5px/1.55 var(--font-mono);
   color: var(--text);
 }
-.md-preview strong { font-weight: 600; color: var(--text); }
+.md-preview strong { font-weight: 700; color: var(--text); }
 .md-preview em { font-style: italic; }
 .md-preview a { color: var(--accent, var(--text)); text-decoration: underline; }
 .md-preview blockquote {
@@ -1454,7 +1287,7 @@
 }
 .md-preview th {
   background: var(--surface-2);
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text);
 }
 .md-preview tbody tr:nth-child(even) { background: var(--surface-2); }
@@ -1597,7 +1430,7 @@
    name would land in the 14px icon track and ellipsize to nothing. */
 .tree-item.folder { grid-template-columns: 14px 1fr; }
 .tree-item.active { background: var(--surface-2); color: var(--text); }
-.tree-item.folder .tree-name { color: var(--text); font-weight: 500; }
+.tree-item.folder .tree-name { color: var(--text); font-weight: 400; }
 .tree-item .tree-caret {
   width: 14px;
   color: var(--text-3);
@@ -1690,7 +1523,7 @@
   cursor: pointer;
 }
 .changes-scope-menu button:hover { background: var(--surface-2); }
-.changes-scope-menu button.active { color: var(--text); font-weight: 600; }
+.changes-scope-menu button.active { color: var(--text); font-weight: 700; }
 /* Hairline between scope groups: working-tree slices | history | Last Turn.
  * Inset on both sides — breathing room, not an edge-to-edge rule. */
 .changes-scope-sep {
@@ -1796,7 +1629,7 @@
   cursor: pointer;
 }
 .changes-base-menu button:hover { background: var(--surface-2); }
-.changes-base-menu button.active { font-weight: 600; }
+.changes-base-menu button.active { font-weight: 700; }
 .changes-base-menu .ck {
   width: 12px; flex: none;
   color: var(--accent, var(--text));
@@ -1927,14 +1760,13 @@
 
 /* Count badge (e.g. the Side Chat button's open-side-chat count). */
 
-
 /* ---------- Buttons ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   height: 26px;
   padding: 0 10px;
   border-radius: var(--r-2);
-  font: 500 var(--fz-12)/1 var(--font-sans);
+  font: 400 var(--fz-12)/1 var(--font-sans);
   white-space: nowrap;
   color: var(--text);
   background: transparent;
@@ -1945,7 +1777,7 @@
 .btn svg { flex: none; }
 .btn.primary {
   background: var(--accent);
-  color: var(--text-inv);
+  color: var(--on-accent);
 }
 .btn.primary:hover { filter: brightness(1.06); }
 .btn.secondary { background: var(--surface-2); }
@@ -2012,7 +1844,7 @@
 .segm-item {
   padding: 4px 10px;
   border-radius: var(--r-1);
-  font: 500 var(--fz-11)/1 var(--font-sans);
+  font: 400 var(--fz-11)/1 var(--font-sans);
   color: var(--text-2);
   background: transparent; border: 0;
   cursor: pointer;
@@ -2032,7 +1864,7 @@
   width: 100%;
 }
 .detail h1 {
-  font: 600 28px/1.1 var(--font-sans);
+  font: 700 28px/1.1 var(--font-sans);
   margin: 0 0 4px;
   letter-spacing: -0.02em;
 }
@@ -2072,7 +1904,7 @@
 }
 .detail-tab {
   padding: 8px 0;
-  font: 500 12.5px/1 var(--font-sans);
+  font: 400 12.5px/1 var(--font-sans);
   color: var(--text-3);
   border: 0; background: transparent;
   border-bottom: 2px solid transparent;
@@ -2082,7 +1914,7 @@
 .detail-tab:hover { color: var(--text-2); }
 .detail-tab.active {
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: 700;
   border-bottom-color: var(--accent);
 }
 .detail-tab .count {
@@ -2114,7 +1946,7 @@
   margin-bottom: 6px;
 }
 .stat-card .v {
-  font: 600 var(--fz-16)/1.2 var(--font-sans);
+  font: 700 var(--fz-16)/1.2 var(--font-sans);
   color: var(--text);
 }
 .stat-card .v .sub {
@@ -2199,7 +2031,7 @@
 }
 .wt-state {
   display: inline-flex; align-items: center; gap: 5px;
-  font: 500 var(--fz-12)/1 var(--font-sans);
+  font: 400 var(--fz-12)/1 var(--font-sans);
 }
 .wt-state .dot { width: 6px; height: 6px; border-radius: 50%; }
 .wt-state.clean { color: var(--text-3); }
@@ -2276,16 +2108,7 @@
   display: flex; align-items: center; gap: 8px;
   margin-bottom: 10px;
 }
-.exec-name { font: 500 13px/1 var(--font-sans); color: var(--text); }
-.exec-status {
-  margin-left: auto;
-  font: 500 10.5px/1 var(--font-mono);
-  text-transform: none;
-  letter-spacing: 0.06em;
-  padding: 3px 6px;
-  border-radius: var(--r-1);
-}
-.exec-status.ok { background: oklch(from var(--ok) l c h / 0.15); color: var(--ok); }
+.exec-name { font: 400 13px/1 var(--font-sans); color: var(--text); }
 
 /* Compact segm in settings */
 .segm.sm .segm-item { font-size: 11px; padding: 4px 8px; }
@@ -2304,75 +2127,6 @@
   border-radius: var(--r-1);
 }
 
-/* ---------- session menu (when path session-segment is clicked) ---------- */
-.session-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 200px;
-  background: var(--surface);
-  border-radius: var(--r-2);
-  box-shadow: var(--shadow-2);
-  padding: 4px;
-  z-index: 80;
-}
-.session-menu .item {
-  display: flex; align-items: center; gap: 10px;
-  width: 100%;
-  padding: 7px 10px;
-  background: transparent; border: 0;
-  border-radius: var(--r-1);
-  text-align: left;
-  font: var(--fz-12)/1 var(--font-sans);
-  color: var(--text);
-  cursor: pointer;
-}
-.session-menu .item:hover { background: var(--surface-2); }
-.session-menu .item.danger { color: var(--danger); }
-.session-menu .item.danger:hover { background: var(--danger-soft); }
-.session-menu .item svg { flex: none; color: var(--text-3); }
-.session-menu .item.danger svg { color: var(--danger); }
-.session-menu .item .sub {
-  margin-left: auto;
-  font: 10px/1 var(--font-mono);
-  color: var(--text-3);
-}
-.session-menu .rule { height: 1px; margin: 4px 10px; background: var(--hairline); }
-
-/* ============================================================
-   v3 REVIEW PASS — dock groups, hints, etc.
-   (Mode rail removed — see Topbar dropdown)
-   ============================================================ */
-
-/* ---------- Path segment affordances ---------- */
-.path-seg {
-  position: relative;
-}
-.path-seg-label { display: inline-block; }
-.path-seg-affordance {
-  display: inline-flex; align-items: center;
-  margin-left: 2px;
-  color: var(--text-3);
-  opacity: 0;
-  transform: translateX(-2px);
-  transition: opacity 120ms var(--ease), transform 120ms var(--ease);
-}
-.path-seg:hover .path-seg-affordance,
-.path-seg:focus-visible .path-seg-affordance {
-  opacity: 0.8;
-  transform: translateX(0);
-}
-.path-seg-affordance.caret {
-  opacity: 0.55;
-  transform: none;
-}
-.path-seg:hover .path-seg-affordance.caret { opacity: 1; }
-.path-seg.session {
-  padding-right: 5px;
-}
-
-/* ---------- Dock groups ---------- */
-/* per-group hover affordance to reinforce visual difference */
 /* ---------- Composer — bypass warning state ---------- */
 .composer-wrap.is-bypass .composer {
   box-shadow:
@@ -2383,7 +2137,7 @@
 .composer-bypass-banner {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 12px;
-  font: 600 11px/1.3 var(--font-sans);
+  font: 700 11px/1.3 var(--font-sans);
   color: var(--danger);
   background: oklch(from var(--danger) l c h / 0.10);
   border-bottom: 1px solid oklch(from var(--danger) l c h / 0.18);
@@ -2438,7 +2192,7 @@
   transition: opacity 120ms var(--ease), transform 120ms var(--ease);
   z-index: 60;
 }
-.help-hint-pop b { color: var(--text); font-weight: 600; }
+.help-hint-pop b { color: var(--text); font-weight: 700; }
 .help-hint:hover .help-hint-pop,
 .help-hint:focus-within .help-hint-pop {
   opacity: 1;
@@ -2519,7 +2273,7 @@
 .toast-error .toast-ico   { color: var(--danger); }
 .toast-body { flex: 1; min-width: 0; }
 .toast-title {
-  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  font: 700 var(--fz-12)/1.3 var(--font-sans);
   color: var(--text);
   margin-bottom: 1px;
 }
@@ -2562,7 +2316,7 @@
   animation: confirm-pop 140ms var(--ease);
 }
 .confirm-title {
-  font: 600 var(--fz-14)/1.3 var(--font-sans);
+  font: 700 var(--fz-14)/1.3 var(--font-sans);
   color: var(--text);
   margin-bottom: 6px;
 }
@@ -2575,7 +2329,7 @@
 .confirm-danger {
   margin-top: 10px;
   color: var(--danger);
-  font: 500 var(--fz-12)/1.5 var(--font-sans);
+  font: 400 var(--fz-12)/1.5 var(--font-sans);
   white-space: pre-line;
   word-break: break-word;
 }
@@ -2592,7 +2346,7 @@
   margin: 10px 0 8px;
   overflow: hidden;
   color: var(--text-2);
-  font: 500 var(--fz-12)/1.4 var(--font-sans);
+  font: 400 var(--fz-12)/1.4 var(--font-sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2716,7 +2470,7 @@
   white-space: nowrap; cursor: pointer;
 }
 .h-menu button:hover { background: var(--surface-2); }
-.h-menu button.active { font-weight: 600; }
+.h-menu button.active { font-weight: 700; }
 .h-menu .ck { width: 12px; flex: none; align-self: center; color: var(--accent); font-size: 11px; text-align: center; }
 .h-menu .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; max-width: 120px; align-self: center; }
 .h-menu .sub { margin-left: auto; padding-left: 10px; flex: none; font: 9.5px/1.3 var(--font-mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
@@ -2745,7 +2499,7 @@
 .h-row .l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h-row .subject {
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: 500 var(--fz-12)/1.35 var(--font-sans); color: var(--text);
+  font: 400 var(--fz-12)/1.35 var(--font-sans); color: var(--text);
 }
 .h-row.sel .subject { color: var(--accent-text); }
 .h-row .desc {
@@ -2791,7 +2545,7 @@
 
 .h-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 34px 18px; text-align: center; }
 .h-empty svg { color: var(--text-3); opacity: 0.7; }
-.h-empty .t { font-size: var(--fz-12); color: var(--text-2); font-weight: 500; }
+.h-empty .t { font-size: var(--fz-12); color: var(--text-2); font-weight: 400; }
 .h-empty .s { font-size: var(--fz-11); color: var(--text-3); line-height: 1.5; }
 .h-empty .btn { margin-top: 4px; }
 
@@ -2801,7 +2555,7 @@
   background: var(--warn-soft); color: var(--text); font: var(--fz-11)/1.45 var(--font-sans);
 }
 .h-moved svg { flex: none; margin-top: 1px; color: var(--warn); }
-.h-moved .lnk { color: var(--accent-text); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; cursor: pointer; margin-left: 4px; }
+.h-moved .lnk { color: var(--accent-text); font-weight: 400; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; cursor: pointer; margin-left: 4px; }
 
 /* ---------- panel 2: commit change-set review ---------- */
 .cs-root { display: flex; flex-direction: column; min-height: 100%; background: var(--surface); }
@@ -2813,7 +2567,7 @@
   font: var(--fz-11)/1.45 var(--font-sans);
 }
 .cs-banner svg { flex: none; margin-top: 1px; color: var(--warn); }
-.cs-banner b { font-weight: 600; }
+.cs-banner b { font-weight: 700; }
 
 .cs-pinned-head {
   position: sticky;
@@ -2824,10 +2578,10 @@
 }
 .cs-head { flex: none; padding: 14px 16px 12px; }
 .cs-head-skeleton { flex: none; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
-.cs-subject { font: 600 var(--fz-14)/1.35 var(--font-sans); letter-spacing: -0.01em; color: var(--text); }
+.cs-subject { font: 700 var(--fz-14)/1.35 var(--font-sans); letter-spacing: -0.01em; color: var(--text); }
 .cs-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; font: var(--fz-11)/1.4 var(--font-sans); color: var(--text-2); }
-.cs-author { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--text); }
-.cs-avatar { width: 18px; height: 18px; border-radius: 50%; background: var(--surface-3); color: var(--text-2); font: 600 9px/18px var(--font-sans); text-align: center; flex: none; }
+.cs-author { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--text); }
+.cs-avatar { width: 18px; height: 18px; border-radius: 50%; background: var(--surface-3); color: var(--text-2); font: 700 9px/18px var(--font-sans); text-align: center; flex: none; }
 .cs-date { color: var(--text-3); }
 .cs-sha-btn {
   display: inline-flex; align-items: center; gap: 5px;
@@ -2862,7 +2616,7 @@
 .cs-base {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 8px; border-radius: var(--r-2);
-  background: var(--surface-2); font: 500 var(--fz-11)/1.3 var(--font-sans); color: var(--text-2);
+  background: var(--surface-2); font: 400 var(--fz-11)/1.3 var(--font-sans); color: var(--text-2);
 }
 .cs-base svg { color: var(--text-3); flex: none; }
 

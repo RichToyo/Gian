@@ -1,8 +1,8 @@
 package systemproxy
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -38,7 +38,8 @@ func resolveProxy(lookup proxyLookup) func(*http.Request) (*url.URL, error) {
 	var mu sync.Mutex
 	return func(req *http.Request) (*url.URL, error) {
 		host := strings.TrimSuffix(req.URL.Hostname(), ".")
-		if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+		ip, _ := netip.ParseAddr(host)
+		if strings.EqualFold(host, "localhost") || ip.IsLoopback() {
 			return nil, nil
 		}
 		origin := req.URL.Scheme + "://" + req.URL.Host

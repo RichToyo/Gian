@@ -66,7 +66,7 @@ func TestEncodeDecodeCustomTheme(t *testing.T) {
 }
 
 func TestCustomSkinSetting(t *testing.T) {
-	if !IsValidLightSkinSetting("harbor", false) || !IsValidDarkSkinSetting("nocturne", false) {
+	if !IsValidLightSkinSetting("harbor", false) || !IsValidDarkSkinSetting("tidewater", false) {
 		t.Fatalf("curated skins must stay valid")
 	}
 	if IsValidLightSkinSetting(CustomSkinID, false) || IsValidDarkSkinSetting(CustomSkinID, false) {
@@ -75,7 +75,7 @@ func TestCustomSkinSetting(t *testing.T) {
 	if !IsValidLightSkinSetting(CustomSkinID, true) || !IsValidDarkSkinSetting(CustomSkinID, true) {
 		t.Fatalf("custom with a stored custom theme must be accepted in both modes")
 	}
-	if IsValidLightSkinSetting("nocturne", true) || IsValidDarkSkinSetting("harbor", true) {
+	if IsValidLightSkinSetting("tidewater", true) || IsValidDarkSkinSetting("harbor", true) {
 		t.Fatalf("wrong-mode curated skins must stay rejected")
 	}
 	if IsValidSkinID(CustomSkinID) {

@@ -13,13 +13,13 @@ import {
 } from '../api.js';
 import { define } from './bots.js';
 
-export const runCheckConnectorHealth = define<{ connectorId: string }, ConnectorHealthApiResponse | null>(
+export const runCheckConnectorHealth = define<{ connectorId: string }, ConnectorHealthApiResponse>(
   'connector.checkHealth',
   input => `connector-health:${input.connectorId}`,
   input => checkConnectorHealth(input.connectorId),
 );
 
-export const runTestConnector = define<{ connectorId: string }, ConnectorTestApiResponse | null>(
+export const runTestConnector = define<{ connectorId: string }, ConnectorTestApiResponse>(
   'connector.test',
   input => `connector-test:${input.connectorId}`,
   input => testConnector(input.connectorId),

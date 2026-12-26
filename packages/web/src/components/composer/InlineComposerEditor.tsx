@@ -129,6 +129,7 @@ import {
   normalizeComposerDocument,
 } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
+import { hasUncommittedEdit } from '../../utils/lexical-uncommitted.js';
 import type { ComposerFileOption } from './capabilities.js';
 import { FormatShortcutPlugin, FormatToolbarPlugin } from './FormatSelectionToolbar.js';
 import { highlightMatch } from './highlight-match.js';
@@ -558,11 +559,13 @@ export interface InlineComposerEditorHandle {
   focus(): void;
   rootElement(): HTMLElement | null;
   setDocument(document: ComposerDocument): void;
-  clear(): void;
   insertText(text: string): void;
   insertReference(reference: Omit<ComposerReferenceSegment, 'type'>): void;
   removeReference(id: string): void;
   deleteBackward(): void;
+  /** Reports an edit Lexical has taken but not committed yet, so that
+   *  `onChange` has everything typed so far. */
+  flush(): void;
 }
 
 interface CommandPluginProps {
@@ -1203,9 +1206,11 @@ function hasLiveCaret(editor: LexicalEditor): boolean {
 function EditorBridge({
   handleRef,
   disabled,
+  report,
 }: {
   handleRef: MutableRefObject<InlineComposerEditorHandle | null>;
   disabled: boolean;
+  report: (document: ComposerDocument) => void;
 }) {
   const [editor] = useLexicalComposerContext();
   useEffect(() => editor.setEditable(!disabled), [disabled, editor]);
@@ -1214,7 +1219,6 @@ function EditorBridge({
       focus: () => editor.focus(undefined, { defaultSelection: 'rootEnd' }),
       rootElement: () => editor.getRootElement(),
       setDocument: documentValue => editor.update(() => writeDocument(documentValue), { discrete: true }),
-      clear: () => editor.update(() => writeDocument({ version: 1, segments: [] }), { discrete: true }),
       insertText: text => {
         editor.update(() => {
           const selection = $getSelection();
@@ -1262,12 +1266,15 @@ function EditorBridge({
       deleteBackward: () => {
         editor.dispatchCommand(KEY_BACKSPACE_COMMAND, new KeyboardEvent('keydown', { key: 'Backspace' }));
       },
+      flush: () => {
+        if (hasUncommittedEdit(editor, () => JSON.stringify(readDocument()))) report(editor.read('pending', readDocument));
+      },
     };
     handleRef.current = handle;
     return () => {
       if (handleRef.current === handle) handleRef.current = null;
     };
-  }, [editor, handleRef]);
+  }, [editor, handleRef, report]);
   return null;
 }
 
@@ -1311,14 +1318,17 @@ export const InlineComposerEditor = forwardRef<InlineComposerEditorHandle, Inlin
       focus: () => handleRef.current?.focus(),
       rootElement: () => handleRef.current?.rootElement() ?? null,
       setDocument: value => handleRef.current?.setDocument(value),
-      clear: () => handleRef.current?.clear(),
       insertText: text => handleRef.current?.insertText(text),
       insertReference: reference => handleRef.current?.insertReference(reference),
       removeReference: id => handleRef.current?.removeReference(id),
       deleteBackward: () => handleRef.current?.deleteBackward(),
+      flush: () => handleRef.current?.flush(),
     }), []);
     const changeRef = useRef(onChange);
     changeRef.current = onChange;
+    const report = useCallback((documentValue: ComposerDocument) => {
+      changeRef.current(documentValue, composerDocumentUserText(documentValue));
+    }, []);
     const namespaceRef = useRef(`GianComposer-${crypto.randomUUID()}`);
 
     const initialConfig = {
@@ -1407,10 +1417,7 @@ export const InlineComposerEditor = forwardRef<InlineComposerEditorHandle, Inlin
         <OnChangePlugin
           ignoreSelectionChange
           onChange={(state: EditorState, _editor: LexicalEditor) => {
-            state.read(() => {
-              const documentValue = readDocument();
-              changeRef.current(documentValue, composerDocumentUserText(documentValue));
-            });
+            report(state.read(readDocument));
           }}
         />
         <CommandPlugin
@@ -1419,7 +1426,7 @@ export const InlineComposerEditor = forwardRef<InlineComposerEditorHandle, Inlin
           onPaste={onPaste}
           fileMenuOpenRef={fileMenuOpenRef}
         />
-        <EditorBridge handleRef={handleRef} disabled={disabled} />
+        <EditorBridge handleRef={handleRef} disabled={disabled} report={report} />
         {!disabled && onFileQuery && onFileReference && (
           <FileMentionPlugin
             onFileQuery={onFileQuery}

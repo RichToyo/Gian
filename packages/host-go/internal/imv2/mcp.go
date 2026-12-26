@@ -116,30 +116,35 @@ func (d *ChannelDriver) resolveConversation(ctx context.Context, botID, convID s
 	return conv, nil
 }
 
-// ReadChannel implements pa.ChannelDriver.
+// ReadChannel implements pa.ChannelDriver. It returns the newest page, or the
+// one before req.Cursor or around req.Around. A thread's root is its first
+// message, so it is on the oldest page; a read that starts at a newer page of a
+// thread gets it in Root as well.
 func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadRequest) (any, error) {
 	conv, err := d.resolveConversation(ctx, req.BotID, req.ChannelID)
 	if err != nil {
 		return nil, err
 	}
 	actor := d.botActor(ctx, req.BotID)
-	msgs, err := d.rt.Client().ListMessages(sdk.WithAsBot(ctx, actor.ID), conv.ID, strings.TrimSpace(req.RootID))
+	rootID, cursor := strings.TrimSpace(req.RootID), strings.TrimSpace(req.Cursor)
+	page, start, rootMsg, err := d.readPage(sdk.WithAsBot(ctx, actor.ID), conv.ID, rootID, cursor, strings.TrimSpace(req.Around), req.Limit)
 	if err != nil {
-		return nil, mapSDKErrorToPA(err)
+		return nil, err
 	}
-	limit := req.Limit
-	if limit <= 0 || limit > im.MaxPageLimit {
-		limit = im.DefaultPageLimit
-	}
-	hasMore := false
-	if len(msgs) > limit {
-		msgs = msgs[:limit]
-		hasMore = true
-	}
+	// Newest first, so that the size limit cuts the oldest messages.
 	remainingTotal := maxReadTotalPasteBytes
-	out := make([]im.Message, 0, len(msgs))
-	for _, m := range msgs {
-		out = append(out, d.enrichReadMessage(ctx, conv.ID, actor.ID, m, &remainingTotal))
+	out := make([]im.Message, len(page))
+	for i := len(page) - 1; i >= 0; i-- {
+		out[i] = d.enrichReadMessage(ctx, conv.ID, actor.ID, page[i], &remainingTotal)
+	}
+	var nextCursor string
+	if start > 0 {
+		nextCursor = page[0].ID
+	}
+	var root *im.Message
+	if rootMsg != nil && cursor == "" {
+		m := d.enrichReadMessage(ctx, conv.ID, actor.ID, *rootMsg, &remainingTotal)
+		root = &m
 	}
 	var namePtr *string
 	if conv.Name != "" {
@@ -151,19 +156,90 @@ func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadReque
 		Kind:           string(conv.Kind),
 		Name:           namePtr,
 		Messages:       out,
-		HasMore:        hasMore,
+		HasMore:        start > 0,
+		NextCursor:     nextCursor,
+		Root:           root,
 	}, nil
+}
+
+// readPage reads one page of a timeline or thread, oldest message first, and
+// how many messages come before it. root is the root of a thread when it is one
+// of those. A position is the ID of a message, so messages that arrive between
+// two reads cannot shift it.
+func (d *ChannelDriver) readPage(ctx context.Context, convID, rootID, cursor, around string, limit int) (page []contract.Message, start int, root *contract.Message, err error) {
+	if cursor != "" && around != "" {
+		return nil, 0, nil, fmt.Errorf("%w: use cursor or around, not both", pa.ErrInvalidArgument)
+	}
+	position := cursor + around
+	bounds := func(n, at int) (int, int, error) { return readBounds(n, at, position, around != "", limit) }
+	client := d.rt.Client()
+	if history := d.rt.historyOf(ctx, client, convID); history != nil {
+		page, start, root, err = history.pageByTime(ctx, historyScope{conv: convID, root: rootID}, position, bounds)
+		if err == nil || errors.Is(err, pa.ErrInvalidArgument) {
+			return page, start, root, err
+		}
+	}
+	msgs, err := client.ListMessages(ctx, convID, rootID)
+	if err != nil {
+		return nil, 0, nil, mapSDKErrorToPA(err)
+	}
+	// The store lists messages as they arrived. Imported history can arrive late.
+	slices.SortStableFunc(msgs, func(a, b contract.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	find := func(id string) int {
+		return slices.IndexFunc(msgs, func(m contract.Message) bool { return m.ID == id })
+	}
+	start, end, err := bounds(len(msgs), find(position))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if i := find(rootID); i >= 0 && i < start {
+		root = &msgs[i]
+	}
+	return msgs[start:end], start, root, nil
+}
+
+// readBounds picks the page of n messages that ends before the one at i, or has
+// it in its middle; without a position, the last page.
+func readBounds(n, i int, position string, around bool, limit int) (start, end int, err error) {
+	limit = clampReadLimit(limit)
+	end = n
+	if position != "" {
+		if i < 0 {
+			return 0, 0, fmt.Errorf("%w: %q is not a message of this conversation or thread; pass next_cursor from a read with the same conversation and root_id, or omit it to read the newest messages", pa.ErrInvalidArgument, position)
+		}
+		if around {
+			end = min(end, max(0, i-limit/2)+limit)
+		} else {
+			end = i
+		}
+	}
+	return max(0, end-limit), end, nil
+}
+
+func clampReadLimit(limit int) int {
+	if limit <= 0 {
+		return im.DefaultPageLimit
+	}
+	return min(limit, im.MaxPageLimit)
 }
 
 func (d *ChannelDriver) enrichReadMessage(ctx context.Context, convID, botMemberID string, m contract.Message, remainingTotal *int) im.Message {
 	imMsg := toIMMessage(m)
+	if m.DeletedAt != nil {
+		imMsg.Body = deletedMessageNote
+		return imMsg
+	}
 	if len(m.Attachments) == 0 {
 		return imMsg
 	}
 	msgBudget := maxReadInlinePasteBytes
 	var notes []string
+	described := 0
 	for _, att := range m.Attachments {
 		if !isPastedTextAttachment(att) {
+			if described++; described <= maxAttachmentNotes {
+				notes = append(notes, attachmentNote(att))
+			}
 			continue
 		}
 		displayName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(att.Name), "\\", "/"))
@@ -203,6 +279,9 @@ func (d *ChannelDriver) enrichReadMessage(ctx context.Context, convID, botMember
 		if *remainingTotal < 0 {
 			*remainingTotal = 0
 		}
+	}
+	if more := described - maxAttachmentNotes; more > 0 {
+		notes = append(notes, moreAttachmentsNote(more))
 	}
 	return appendWakeAttachmentNotes(imMsg, notes)
 }
@@ -775,13 +854,9 @@ func paramStrings(params map[string]any, key string) []string {
 func paramLimit(params map[string]any) int {
 	switch v := params["limit"].(type) {
 	case float64:
-		if v > 0 && v <= im.MaxPageLimit {
-			return int(v)
-		}
+		return clampReadLimit(int(min(v, im.MaxPageLimit)))
 	case int:
-		if v > 0 && v <= im.MaxPageLimit {
-			return v
-		}
+		return clampReadLimit(v)
 	}
 	return im.DefaultPageLimit
 }

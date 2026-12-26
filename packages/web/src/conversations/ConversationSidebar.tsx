@@ -16,10 +16,11 @@
  * - a remote bot's host is a muted "@ host" suffix; offline dims the row;
  * - no divider lines anywhere (styles/im-sidebar.css).
  */
-import { type MouseEvent, type ReactNode } from 'react';
-import { Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, MessagesSquare, Monitor, MoreHorizontal, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, MessagesSquare, Monitor, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { useAnchoredMenu, useContextMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
+import { newTabEntry, useRowMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
+import { OPENS } from '../workbench/open-gesture.js';
 import { useT } from '../i18n/index.js';
 import { StatusDot } from '../ui/index.js';
 import { Slot, useGroupSlots } from './group-slots.js';
@@ -42,10 +43,11 @@ export interface SidebarActions {
 }
 
 /**
- * The row ⋯ menu (im.md §4 "Hover"). Each item shows only when its action is
- * wired; with none wired the row has no ⋯ button. Mute and Move to section
- * wait for Host support (Mute has no directory field; user sections are
- * deferred, Q13).
+ * The row's menu: right-click, or ⇧F10 on the row (v0.8.4: it had a ⋯ button
+ * too). Each item shows only when its action is wired. The head of the
+ * conversation has the same in its title's menu. Mute and Move to section wait
+ * for Host support (Mute has no directory field; user sections are deferred,
+ * Q13).
  */
 export interface SidebarRowActions {
   /** Mark the conversation read (shown on unread rows). */
@@ -71,6 +73,7 @@ export function ConversationSidebar({ model, activeKey, actions, rowActions, thr
   drafts?: UtilityEntry;
 }) {
   const t = useT();
+  const menu = useRowMenu();
   const slots = useGroupSlots();
   const [collapsed, setCollapsed] = useCollapsedSections();
   // The Unreads view (⌘⇧A, see use-app-shortcuts.ts) has no toggle on screen.
@@ -84,7 +87,8 @@ export function ConversationSidebar({ model, activeKey, actions, rowActions, thr
       <div className="ims-utils" data-testid="im-utilities">
         {threads && (
           <button type="button" className="ims-row ims-util" aria-current={threads.active ? 'page' : undefined}
-                  data-testid="threads-entry" data-unread={threads.unread > 0 ? 'true' : undefined} onClick={threads.onOpen}>
+                  data-testid="threads-entry" data-unread={threads.unread > 0 ? 'true' : undefined}
+                  {...OPENS} {...menu(t('conversations.threads.title'), [newTabEntry(t, threads.onOpen)])} onClick={threads.onOpen}>
             <MessagesSquare className="ims-ic" aria-hidden />
             <span className="ims-name"><span className="ims-title">{t('conversations.threads.title')}</span></span>
             {threads.unread > 0 && (
@@ -125,8 +129,11 @@ export function ConversationSidebar({ model, activeKey, actions, rowActions, thr
 }
 
 function Utility({ id, icon, label, entry }: { id: string; icon: ReactNode; label: string; entry: UtilityEntry }) {
+  const t = useT();
+  const menu = useRowMenu();
   return (
-    <button type="button" className="ims-row ims-util" aria-current={entry.active ? 'page' : undefined} data-testid={`im-${id}-entry`} onClick={entry.onOpen}>
+    <button type="button" className="ims-row ims-util" aria-current={entry.active ? 'page' : undefined} data-testid={`im-${id}-entry`}
+            {...OPENS} {...menu(label, [newTabEntry(t, entry.onOpen)])} onClick={entry.onOpen}>
       {icon}
       <span className="ims-name"><span className="ims-title">{label}</span></span>
       {entry.count > 0 && <span className="ims-count ims-trail" data-tone="quiet" data-testid={`im-${id}-count`}>{entry.count}</span>}
@@ -177,7 +184,7 @@ function Section({ id, label, collapsed, onCollapse, section, empty, add, childr
   );
 }
 
-/** One conversation row (and its ⋯ menu when row actions are wired). */
+/** One conversation row. */
 function SidebarItem({ row, active, rowActions, onOpen }: {
   row: ImSidebarRow;
   active: boolean;
@@ -185,20 +192,18 @@ function SidebarItem({ row, active, rowActions, onOpen }: {
   onOpen: () => void;
 }) {
   const t = useT();
-  const openAt = useContextMenu();
-  const openUnder = useAnchoredMenu();
-  const entries: ContextMenuEntry[] = [];
+  const menu = useRowMenu();
+  const entries: ContextMenuEntry[] = [newTabEntry(t, onOpen)];
   if (rowActions?.markRead && isUnreadRow(row)) entries.push({ id: 'read', label: t('im.sidebar.row.markRead'), onSelect: () => rowActions.markRead!(row) });
   if (rowActions?.leave && row.kind === 'channel') entries.push({ id: 'leave', label: t('im.sidebar.row.leave'), danger: true, onSelect: () => rowActions.leave!(row) });
   const title = row.kind === 'channel' ? row.entry.title : row.title;
   const offline = row.kind === 'dm' && row.host !== null && !row.host.connected;
   return (
-    <div className="ims-item" data-active={active ? 'true' : undefined}
-         onContextMenu={entries.length ? (event: MouseEvent) => openAt(event, entries) : undefined}>
-      <button type="button" className="ims-row" aria-current={active ? 'page' : undefined} data-testid={row.key}
+    <div className="ims-item" data-active={active ? 'true' : undefined}>
+      <button type="button" className="ims-row" {...menu(fill(t('im.sidebar.row.more'), { name: title }), entries)} aria-current={active ? 'page' : undefined} data-testid={row.key}
               data-unread={isUnreadRow(row) ? 'true' : undefined} data-draft={row.draft ? 'true' : undefined}
               data-presence={row.kind === 'dm' ? row.presence : undefined} data-offline={offline ? 'true' : undefined}
-              onClick={onOpen}>
+              {...OPENS} onClick={onOpen}>
         {row.kind === 'channel' ? <Hash className="ims-ic ims-hash" aria-hidden /> : <DmAvatar row={row} />}
         <span className="ims-name">
           <span className="ims-title">{title}</span>
@@ -206,12 +211,6 @@ function SidebarItem({ row, active, rowActions, onOpen }: {
         </span>
         <Indicator row={row} />
       </button>
-      {entries.length > 0 && (
-        <button type="button" className="ims-more" aria-label={fill(t('im.sidebar.row.more'), { name: title })} aria-haspopup="menu"
-                data-testid={`${row.key}:more`} onClick={event => openUnder(event.currentTarget, entries)}>
-          <MoreHorizontal aria-hidden />
-        </button>
-      )}
     </div>
   );
 }

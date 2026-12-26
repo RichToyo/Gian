@@ -42,14 +42,22 @@ function destination(host) {
   return u.origin + '/integrations/pa/events';
 }
 function statusError(name, res) {
+  const now = Date.now();
   const reset = Number(res.headers.get('x-ratelimit-reset') || 0) * 1000;
-  const retry = Number(res.headers.get('retry-after') || 0);
+  const after = res.headers.get('retry-after') ?? '';
+  const retryMs = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
   const limited =
     res.status === 429 ||
-    (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retry > 0));
+    (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryMs > 0));
   const error = new Error(name + ' returned HTTP ' + res.status + (limited ? ' (rate limited)' : ''));
   error.statusCode = res.status;
-  if (limited) error.retryMs = Math.max(60000, retry * 1000, reset - Date.now());
+  if (limited) {
+    error.retryMs = Math.max(
+      60000,
+      Number.isFinite(retryMs) ? retryMs : 0,
+      Number.isFinite(reset) ? reset - now : 0,
+    );
+  }
   return error;
 }
 async function readGithub(path, token, fetcher) {

@@ -10,6 +10,7 @@ import { Check, CircleHelp } from 'lucide-react';
 import type { ChannelRow, ThreadRow } from './channel-model.js';
 import { useT } from '../../i18n/index.js';
 import { useChannelEnv } from './channel-context.js';
+import { HoldTab } from '../../workbench/dirty-tabs.js';
 
 type Question = Extract<ChannelRow | ThreadRow, { kind: 'question' }>;
 
@@ -72,6 +73,7 @@ export function QuestionCard({ question }: { question: Question }) {
       )}
       {question.freeText && !env.readOnly && (typing || options.length === 0 ? (
         <form className="bc-ask-own" onSubmit={event => { event.preventDefault(); void answer(text); }}>
+          {text.trim() && <HoldTab />}
           <input className="input" value={text} autoFocus={typing} disabled={busy}
                  aria-label={t('channel.question.own')} placeholder={t('channel.question.ownPlaceholder')}
                  onChange={event => setText(event.target.value)}

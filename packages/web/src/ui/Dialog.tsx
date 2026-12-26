@@ -113,6 +113,8 @@ export function Dialog({
     <div
       className="ui-scrim"
       onPointerDown={event => { if (dismissOnScrim && event.target === event.currentTarget) onClose(); }}
+      // A click beside a dialog that stays leaves the focus in it, for Esc and Tab.
+      onMouseDown={event => { if (event.target === event.currentTarget) event.preventDefault(); }}
     >
       <div
         ref={panelRef}

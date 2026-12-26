@@ -327,6 +327,15 @@ test('requests require a JSON-RPC 2.0 envelope and a string id', () => {
   );
 });
 
+test('object prototype names are unknown RPC methods, not bad parameters', () => {
+  for (const method of ['constructor', 'toString', '__proto__']) {
+    assert.throws(
+      () => parseProxyRequest(rpc({ id: 'req', method, params: {} })),
+      { code: 'METHOD_NOT_FOUND', jsonRpcCode: JSONRPC_ERROR_CODES.METHOD_NOT_FOUND },
+    );
+  }
+});
+
 test('initialize is first and static capabilities gate optional methods', () => {
   const validator = new HostProtocolValidator({
     pluginId: 'codex',

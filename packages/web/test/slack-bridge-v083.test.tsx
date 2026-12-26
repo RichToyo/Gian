@@ -28,7 +28,8 @@ import { SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
 import type { SettingsHost } from '../src/settings/host.js';
 import { connectSlackBridgeApp } from '../src/settings/slack-bridge/app-bridge.js';
 import { resetSlackBridgeCapability, slackBridgeCapability } from '../src/settings/slack-bridge/capability.js';
-import { requestErrorText, syncErrorLeadKey } from '../src/settings/slack-bridge/error-copy.js';
+import { requestErrorText, syncErrorLeadKey, undeliveredReasonKey } from '../src/settings/slack-bridge/error-copy.js';
+import { undeliveredLines } from '../src/settings/slack-bridge/status-model.js';
 import { SYNC_POLL_MS } from '../src/settings/slack-bridge/use-slack-bridge-status.js';
 import { createOperationHarness } from './operation-test-utils.js';
 import { mockFetch } from './setup.js';
@@ -508,5 +509,56 @@ describe('every error code reads as plain copy', () => {
     ['something_new', 'Some channels didn’t sync.'],
   ])('syncErrorCode %s', (code, text) => {
     expect(t(syncErrorLeadKey(code))).toBe(text);
+  });
+});
+
+// ── 0.8.4: messages that never reached Slack ─────────────────────────────
+
+describe('messages that never reached Slack', () => {
+  it('has a line per conversation that says when and why, and opens it', async () => {
+    const openConversation = vi.fn();
+    disconnectApp = connectSlackBridgeApp({ openConversation });
+    const { user } = setup({ scenario: 'undelivered' });
+    await page();
+    const note = screen.getByTestId('sb-undelivered');
+    expect(within(note).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      expect.stringMatching(/^#design-review.*09:38 · The Slack channel is archived\.Open$/),
+      expect.stringMatching(/^Direct message with Research3 messages, the last at .*09:21 · Gian couldn’t reach Slack\.Open$/),
+      expect.stringMatching(/^A deleted conversation.*08:05 · Slack can’t find that channel, or the app isn’t in it\.$/),
+    ]);
+    // Channel discovery itself is fine.
+    expect(screen.queryByTestId('sb-sync-error')).toBeNull();
+    expect(screen.getByTestId('sb-sync-row')).toHaveAttribute('data-phase', 'synced');
+    await user.click(within(note).getByRole('button', { name: 'Open Direct message with Research' }));
+    expect(openConversation).toHaveBeenCalledTimes(1);
+    expect(openConversation).toHaveBeenCalledWith('dm-research');
+  });
+
+  it('Sync now clears it', async () => {
+    const { user } = setup({ scenario: 'undelivered' });
+    await page();
+    await user.click(screen.getByTestId('sb-sync-now'));
+    await waitFor(() => expect(screen.queryByTestId('sb-undelivered')).toBeNull(), { timeout: 5_000 });
+  });
+
+  it('shows what it always showed for a Host without the new fields', async () => {
+    setup({ scenario: 'sync-error' });
+    await page();
+    expect(screen.getByTestId('sb-sync-error')).toHaveTextContent('missing_scope');
+    expect(screen.queryByTestId('sb-undelivered')).toBeNull();
+  });
+
+  it('reads every reason, name and count as plain copy', () => {
+    const at = '2026-12-25T09:00:00';
+    const now = new Date('2026-12-25T10:00:00');
+    const line = (reply: object) => undeliveredLines(t, { undeliveredReplies: [{ gianConvId: 'c1', name: 'plans', kind: 'channel', at, reason: 'files', count: 1, ...reply }] }, now)[0]!;
+    expect(line({ reason: 'something_new' }).detail).toBe('09:00 · Slack returned an error.');
+    expect(line({ name: undefined })).toMatchObject({ title: 'A conversation without a name', open: 'c1' });
+    expect(line({ deleted: true, name: undefined })).toMatchObject({ title: 'A deleted conversation', open: null });
+    for (const reason of ['channel_archived', 'not_allowed', 'message_too_long', 'files', 'bad_file', 'no_app', 'invalid_auth', 'missing_scope', 'rate_limited', 'network', 'missing_token']) {
+      expect(EN[undeliveredReasonKey(reason)], reason).toBeTruthy();
+      expect(undeliveredReasonKey(reason), reason).not.toBe('slackBridge.error.detail.slack');
+    }
+    expect(undeliveredLines(t, {})).toEqual([]);
   });
 });

@@ -70,6 +70,10 @@ func (r *SearchRepo) Delete(ctx context.Context, documentID string) error {
 // and falls back to indexed substring LIKE matching for 1-2 code point queries.
 func (r *SearchRepo) Query(ctx context.Context, q storage.SearchQuery) ([]storage.SearchHit, string, error) {
 	trimmed := strings.TrimSpace(q.Query)
+	// SQLite LIKE and FTS5 stop at NUL instead of matching the entire query.
+	if strings.IndexByte(trimmed, 0) >= 0 {
+		return nil, "", fmt.Errorf("%w: query must not contain NUL", storage.ErrInvalid)
+	}
 	if trimmed == "" || utf8.RuneCountInString(trimmed) > 256 {
 		return nil, "", fmt.Errorf("%w: query must be 1..256 code points", storage.ErrInvalid)
 	}

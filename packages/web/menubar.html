@@ -5,9 +5,11 @@
     <title>Gian</title>
     <link rel="icon" type="image/svg+xml" href="/gian-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- No webfonts: the panel resolves the token font stack to system fonts
-         and makes no network requests outside the Host origin. Theme, accent
-         and frame opacity are applied from the contracted appearance. -->
+    <!-- The panel has the app's own font, from the Host like the page itself:
+         no network requests outside the Host origin. Theme, accent and frame
+         opacity are applied from the contracted appearance. -->
+    <link rel="preload" href="/fonts/lato/LatoLatin-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/lato/LatoLatin-Bold.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body data-theme="dark">
     <div id="root"></div>

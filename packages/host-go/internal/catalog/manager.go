@@ -333,7 +333,7 @@ func (m *Manager) defaultProductionSelfTestGate(ctx context.Context, entryPath s
 		PluginID:         manifest.ID,
 		ProtocolVersions: []string{"2.2", "2.3"},
 	})
-	out, err := cmd.Output()
+	out, err := proxy.ProbeOutput(cmd)
 	if err != nil {
 		return "", fmt.Errorf("catalog: plugin self-test failed: %w", err)
 	}
@@ -555,7 +555,7 @@ func (m *Manager) LoadWatermark() (int, error) {
 		var wm catalogWatermarkState
 		dec := json.NewDecoder(bytes.NewReader(rawWM))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&wm); err != nil || wm.SourceID != expectedSource || wm.Sequence < 1 || wm.UpdatedAt == "" {
+		if err := dec.Decode(&wm); err != nil || !json.Valid(rawWM) || wm.SourceID != expectedSource || wm.Sequence < 1 || wm.UpdatedAt == "" {
 			return 0, fmt.Errorf("%w: corrupted catalog watermark metadata", ErrInvalidCatalogBundle)
 		}
 		if wm.Sequence > watermark {
@@ -593,7 +593,7 @@ func (m *Manager) LoadWatermark() (int, error) {
 	if err := dec.Decode(&st); err != nil {
 		return 0, fmt.Errorf("%w: parse pointer: %v", ErrInvalidCatalogBundle, err)
 	}
-	if st.SourceID != expectedSource || st.Sequence < 1 || strings.TrimSpace(st.UpdatedAt) == "" {
+	if !json.Valid(raw) || st.SourceID != expectedSource || st.Sequence < 1 || strings.TrimSpace(st.UpdatedAt) == "" {
 		return 0, fmt.Errorf("%w: invalid catalog pointer metadata (missing sourceId, positive sequence, or updatedAt)", ErrInvalidCatalogBundle)
 	}
 	if st.Sequence > watermark {
@@ -780,7 +780,7 @@ func (m *Manager) LoadVerifiedCatalog() (*CatalogIndexV1, error) {
 	if err := dec.Decode(&ptr); err != nil {
 		return nil, fmt.Errorf("%w: parse pointer: %v", ErrInvalidCatalogBundle, err)
 	}
-	if ptr.SourceID != expectedSource || ptr.Sequence < 1 || strings.TrimSpace(ptr.UpdatedAt) == "" {
+	if !json.Valid(rawPtr) || ptr.SourceID != expectedSource || ptr.Sequence < 1 || strings.TrimSpace(ptr.UpdatedAt) == "" {
 		return nil, fmt.Errorf("%w: invalid catalog pointer metadata on reload", ErrInvalidCatalogBundle)
 	}
 	if ptr.Sequence < watermark {
@@ -804,7 +804,6 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 	}
 	m.mu.RLock()
 	curETag := m.etag
-	curIdx := m.current
 	m.mu.RUnlock()
 
 	// Retry only the failed operation, not the entire signed bundle. One
@@ -845,8 +844,11 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 	if err != nil {
 		return nil, err
 	}
-	if relResp.NotModified && curIdx != nil {
-		return curIdx, nil
+	if relResp.NotModified {
+		// Another refresh may have committed a newer generation during the fetch.
+		if idx := m.CurrentIndex(); idx != nil {
+			return idx, nil
+		}
 	}
 
 	type brokerAsset struct {
@@ -2822,7 +2824,7 @@ func RunPluginSelfTest(ctx context.Context, nodeBin, entryPath string, manifest 
 		PluginID:         manifest.ID,
 		ProtocolVersions: []string{"2.2"},
 	})
-	out, err := cmd.Output()
+	out, err := proxy.ProbeOutput(cmd)
 	if err != nil {
 		return fmt.Errorf("catalog: plugin self-test failed: %w", err)
 	}

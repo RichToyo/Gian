@@ -61,8 +61,8 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
 
   it('keeps each boolean switch label visible only once', () => {
     renderSettingsPage('files', config());
-    expect(screen.getAllByText('Compact folders')).toHaveLength(1);
-    expect(screen.getByRole('switch', { name: 'Compact folders' })).toBeTruthy();
+    expect(screen.getAllByText('Show hidden files')).toHaveLength(1);
+    expect(screen.getByRole('switch', { name: 'Show hidden files' })).toBeTruthy();
   });
 
   it('uses command-based Keymap entries without Provider or approval commands', () => {
@@ -86,7 +86,8 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
     expect(card.textContent).toContain('⌥⇧↓');
     expect(card.textContent).toContain('Show or hide the Unreads view');
     expect(card.textContent).toContain('⌘⇧A');
-    expect(card.querySelectorAll('.set-shortcut')).toHaveLength(9);
+    expect(card.textContent).toContain('Search this conversation');
+    expect(card.querySelectorAll('.set-shortcut')).toHaveLength(10);
     expect(card.querySelector('button')).toBeNull();
     fireEvent.change(screen.getByTestId('settings8-shortcuts-search'), { target: { value: 'unread' } });
     expect(screen.getByTestId('settings8-shortcuts-im').querySelectorAll('.set-shortcut')).toHaveLength(3);
@@ -96,20 +97,24 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
 
   // 0.8.3 WS-1: Option-click opens a link in the default browser. One fixed,
   // read-only row under Navigation, found by its label or the modifier words.
-  it('lists Option-click for links under Navigation and finds it by search', () => {
+  it('lists the fixed keys under Navigation (IM, Bots, Option-click on a link) and finds them by search', () => {
     renderSettingsPage('shortcuts', config());
     const section = screen.getByTestId('settings8-shortcuts-navigation');
     const card = screen.getByTestId('settings8-shortcuts-links');
     expect(section.contains(card)).toBe(true);
-    expect(card.querySelectorAll('.set-shortcut')).toHaveLength(1);
-    expect(card.textContent).toContain('Open a link in your default browser');
-    expect([...card.querySelectorAll('kbd')].map(kbd => kbd.textContent)).toEqual(['⌥', 'Click']);
+    const rows = () => [...screen.getByTestId('settings8-shortcuts-links').querySelectorAll('.set-shortcut')].map(row => [...row.querySelectorAll('kbd')].reduce((text, kbd) => text.replace(kbd.textContent!, ''), row.textContent!).trim());
+    expect(rows()).toEqual(['Show IM', 'Show Bots', 'New tab', 'Reopen closed tab', 'Open in a tab behind the one you see', 'Open a link in your default browser']);
+    expect([...card.querySelectorAll('.set-shortcut:last-child kbd')].map(kbd => kbd.textContent)).toEqual(['⌥', 'Click']);
     expect(card.querySelector('button')).toBeNull();
     const search = screen.getByTestId('settings8-shortcuts-search');
-    for (const query of ['default browser', 'option', 'alt', 'click']) {
+    for (const query of ['default browser', 'option', 'alt']) {
       fireEvent.change(search, { target: { value: query } });
-      expect(screen.getByTestId('settings8-shortcuts-links')).toBeTruthy();
+      expect(rows()).toEqual(['Open a link in your default browser']);
     }
+    fireEvent.change(search, { target: { value: 'click' } });
+    expect(rows()).toEqual(['Open in a tab behind the one you see', 'Open a link in your default browser']);
+    fireEvent.change(search, { target: { value: 'show bots' } });
+    expect(rows()).toEqual(['Show Bots']);
     fireEvent.change(search, { target: { value: 'unread' } });
     expect(screen.queryByTestId('settings8-shortcuts-links')).toBeNull();
     fireEvent.change(search, { target: { value: 'terminal' } });

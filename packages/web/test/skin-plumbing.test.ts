@@ -1,29 +1,15 @@
-// 0.8.2 skin engine (WS-6a; WS-2 shipped the plumbing for the two default
-// skins). theme.ts now reads the @gian/shared catalog and settings types
-// instead of its own mirror: the appearance settings are read (and 0.8.1
-// configs migrated, settings-ux.md §6), the skin on screen resolves from
-// the mode, and the frame follows resolveSkinFrameState (§4.2).
-//
-// Replaced WS-2 tests, and why: "ships only the two default skins" (the
-// catalog has 20 now; skins-catalog.test.ts checks it against skins.json);
-// "maps light and warm to Default Light…" / "treats a missing or unknown
-// theme as light" (resolveSkin takes the appearance settings, not a
-// theme; the theme cases are the migration table below); "reads the
-// inline legacy frame opacity", "syncs the attributes from data-theme and
-// --frame-opacity" and "follows theme and frame changes once installed"
-// (the body observer is gone: the App applies the settings directly with
-// applyAppearance). The frameState and legacy frame_opacity cases are kept
-// with the shared catalog's skins.
+// The appearance settings (theme.ts): how they are read, also from a Host
+// before 0.8.2 (its keys are migrated, settings-ux.md §6), and how the frame
+// follows resolveSkinFrameState (§4.2). Which theme they give is
+// app-theme.test.ts; the catalog itself is skins-catalog.test.ts.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { SKIN_CATALOG, getSkinEntry, type SkinId } from '@gian/shared';
+import { SKIN_CATALOG, getSkinEntry } from '@gian/shared';
 import {
   applyAppearance,
   frameState,
   migrateLegacyAppearance,
-  previewSkin,
   readAppearance,
-  resolveSkin,
   skinAttributes,
   type FrameEnvironment,
 } from '../src/theme.js';
@@ -36,31 +22,28 @@ afterEach(() => {
 });
 
 describe('readAppearance', () => {
-  it('defaults a new install to System with Default Light / Default Dark and no translucency key (Q17)', () => {
-    for (const config of [null, undefined, {}]) {
-      expect(readAppearance(config)).toEqual({
-        appearance_mode: 'system', skin_light: 'default-light', skin_dark: 'default-dark', source: 'stored',
-      });
-    }
+  const read = (config: Parameters<typeof readAppearance>[0]) => {
+    const { theme, saved, undecided, ...rest } = readAppearance(config);
+    expect([saved, undecided]).toEqual([[], false]);
+    return { theme: theme.id, ...rest };
+  };
+
+  it('defaults a new install to System with Default and no translucency key (Q17)', () => {
+    for (const config of [null, undefined, {}]) expect(read(config)).toEqual({ appearance_mode: 'system', theme: 'default' });
   });
 
-  it('reads the 0.8.2 keys and falls back for unknown or wrong-mode skin ids', () => {
-    expect(readAppearance({ appearance_mode: 'dark', skin_light: 'harbor', skin_dark: 'nocturne', sidebar_translucency: 'on', frame_opacity: 70 }))
-      .toEqual({ appearance_mode: 'dark', skin_light: 'harbor', skin_dark: 'nocturne', sidebar_translucency: 'on', frame_opacity: 70, source: 'stored' });
-    expect(readAppearance({ appearance_mode: 'light', skin_light: 'tidewater' as never, skin_dark: 'retired' as never }))
-      .toMatchObject({ skin_light: 'default-light', skin_dark: 'default-dark' });
+  it('reads the stored keys, and Default for skins that are unknown or of the other mode', () => {
+    expect(read({ appearance_mode: 'dark', app_theme: 'harbor', sidebar_translucency: 'on', frame_opacity: 70, window_gradient: false }))
+      .toEqual({ appearance_mode: 'dark', theme: 'harbor', sidebar_translucency: 'on', frame_opacity: 70, window_gradient: false });
+    expect(read({ appearance_mode: 'light', skin_light: 'default-light', skin_dark: 'retired' })).toEqual({ appearance_mode: 'light', theme: 'default' });
   });
 
   it('migrates a config that has only the 0.8.1 keys', () => {
-    expect(readAppearance({ theme: 'dark', accent: 'teal', frame_opacity: 100 })).toEqual({
-      appearance_mode: 'dark', skin_light: 'harbor', skin_dark: 'tidewater', sidebar_translucency: 'off', source: 'migrated',
-    });
+    expect(read({ theme: 'dark', accent: 'teal', frame_opacity: 100 })).toEqual({ appearance_mode: 'dark', theme: 'harbor', sidebar_translucency: 'off' });
   });
 
   it('fills a partly migrated config from the 0.8.1 keys, not the new-install defaults', () => {
-    expect(readAppearance({ theme: 'warm', accent: 'moss', frame_opacity: 100, skin_dark: 'basalt' })).toEqual({
-      appearance_mode: 'light', skin_light: 'spruce', skin_dark: 'basalt', sidebar_translucency: 'off', source: 'stored',
-    });
+    expect(read({ theme: 'warm', accent: 'moss', frame_opacity: 100, skin_dark: 'fernlight' })).toEqual({ appearance_mode: 'light', theme: 'spruce', sidebar_translucency: 'off' });
   });
 });
 
@@ -100,16 +83,6 @@ describe('Q17 / Q19 migration (settings-ux.md §6, client side for a Host withou
   });
 });
 
-describe('resolveSkin', () => {
-  const settings = { appearance_mode: 'system' as const, skin_light: 'harbor' as const, skin_dark: 'nocturne' as const };
-  it('shows the light or dark skin for the mode, System following the OS', () => {
-    expect(resolveSkin(settings, false).id).toBe('harbor');
-    expect(resolveSkin(settings, true).id).toBe('nocturne');
-    expect(resolveSkin({ ...settings, appearance_mode: 'light' }, true).id).toBe('harbor');
-    expect(resolveSkin({ ...settings, appearance_mode: 'dark' }, false).id).toBe('nocturne');
-  });
-});
-
 describe('frameState', () => {
   const light = getSkinEntry('default-light');
   const harbor = getSkinEntry('harbor');
@@ -126,7 +99,6 @@ describe('frameState', () => {
 
   it('clamps the stored opacity to every solid skin\'s range when painting (stored value kept)', () => {
     for (const skin of SKIN_CATALOG) {
-      if (skin.translucency.locked) continue;
       const min = Math.round(skin.translucency.minOpacity * 100);
       const max = Math.round(skin.translucency.maxOpacity * 100);
       expect(frameState(skin, { sidebar_translucency: 'on', frame_opacity: 10 }, MAC)).toMatchObject({ opacity: min, min, clamped: true });
@@ -141,57 +113,36 @@ describe('frameState', () => {
     expect(frameState(light, {}, BROWSER)).toMatchObject({ on: true, glass: false });
     expect(frameState(light, {}, { vibrancy: true, reducedTransparency: true })).toMatchObject({ on: true, glass: false });
   });
-
-  it('locks every gradient skin opaque whatever is stored', () => {
-    for (const skin of SKIN_CATALOG.filter(entry => entry.kind === 'gradient')) {
-      expect(frameState(skin, { sidebar_translucency: 'on', frame_opacity: 50 }, MAC))
-        .toMatchObject({ locked: true, on: false, glass: false, opacity: 100 });
-    }
-  });
 });
 
 describe('applyAppearance', () => {
-  it('paints the five attributes and the frame opacity on the element', () => {
+  it('paints the attributes and the frame opacity on the element', () => {
     const element = document.createElement('div');
-    const applied = applyAppearance(element, { appearance_mode: 'dark', skin_light: 'harbor', skin_dark: 'tidewater', sidebar_translucency: 'on', frame_opacity: 70 }, false, MAC);
+    const applied = applyAppearance(element, { appearance_mode: 'dark', app_theme: 'harbor', sidebar_translucency: 'on', frame_opacity: 70 }, false, MAC);
     expect(applied.mode).toBe('dark');
     expect(applied.skin.id).toBe('tidewater');
     expect(Object.fromEntries([...element.attributes].map(attribute => [attribute.name, attribute.value]))).toMatchObject({
-      'data-theme': 'dark', 'data-skin': 'tidewater', 'data-sidebar-kind': 'solid',
+      'data-theme': 'dark', 'data-skin': 'tidewater',
       'data-sidebar-translucency': 'adjustable', 'data-glass': 'on',
     });
     expect(element.style.getPropertyValue('--frame-opacity')).toBe('70');
   });
 
-  it('a gradient skin paints locked and opaque, and the next solid skin gets the stored opacity back', () => {
+  it('a Slack theme paints locked and opaque, and the next plain theme gets the stored opacity back', () => {
     const element = document.createElement('div');
-    const stored = { appearance_mode: 'light' as const, skin_dark: 'default-dark' as const, sidebar_translucency: 'on' as const, frame_opacity: 65 };
-    applyAppearance(element, { ...stored, skin_light: 'marmalade' }, false, MAC);
-    expect(element.dataset).toMatchObject({ sidebarKind: 'gradient', sidebarTranslucency: 'locked', glass: 'off' });
+    const stored = { appearance_mode: 'light' as const, sidebar_translucency: 'on' as const, frame_opacity: 65 };
+    applyAppearance(element, { ...stored, app_theme: 'slack-jade' }, false, MAC);
+    expect(element.dataset).toMatchObject({ sidebarTranslucency: 'locked', glass: 'off' });
     expect(element.style.getPropertyValue('--frame-opacity')).toBe('100');
-    applyAppearance(element, { ...stored, skin_light: 'porcelain' }, false, MAC);
-    expect(element.dataset).toMatchObject({ sidebarKind: 'solid', glass: 'on' });
+    applyAppearance(element, { ...stored, app_theme: 'porcelain' }, false, MAC);
+    expect(element.dataset).toMatchObject({ sidebarTranslucency: 'adjustable', glass: 'on' });
     expect(element.style.getPropertyValue('--frame-opacity')).toBe('65');
   });
 
   it('skinAttributes matches the catalog for every skin', () => {
     for (const skin of SKIN_CATALOG) {
-      const attributes = skinAttributes(skin, frameState(skin, {}, MAC));
-      expect(attributes['data-theme']).toBe(skin.mode);
-      expect(attributes['data-skin']).toBe(skin.id);
-      expect(attributes['data-sidebar-kind']).toBe(skin.kind);
-      expect(attributes['data-sidebar-translucency']).toBe(skin.kind === 'gradient' ? 'locked' : 'adjustable');
+      expect(skinAttributes(skin, frameState(skin, {}, MAC), false)).toMatchObject({ 'data-theme': skin.mode, 'data-skin': skin.id, 'data-sidebar-translucency': 'adjustable' });
     }
-  });
-
-  it('previews a skin without storing it, then returns to the applied one', () => {
-    const element = document.createElement('div');
-    applyAppearance(element, { appearance_mode: 'light', skin_light: 'default-light', skin_dark: 'default-dark' }, false, BROWSER);
-    const stop = previewSkin(element, 'nocturne' as SkinId);
-    expect(element.dataset.skin).toBe('nocturne');
-    expect(element.dataset.theme).toBe('dark');
-    stop();
-    expect(element.dataset.skin).toBe('default-light');
   });
 
   it('is live on document.body as soon as theme.ts is imported (System default, no glass in a browser)', () => {

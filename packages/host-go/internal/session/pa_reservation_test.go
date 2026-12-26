@@ -18,6 +18,7 @@ func TestPAReservedOriginMCP(t *testing.T) {
 	ctx := context.Background()
 	mgr, db, _, _, _ := session.NewTestSessionEnv(t, "")
 	mgr.SetPAOriginBinder(pa.BindReservedTurnOrigin)
+	session.StopQueueRunner(mgr) // this test starts every queued message itself
 	check := func(err error) {
 		t.Helper()
 		if err != nil {

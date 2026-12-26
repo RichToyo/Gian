@@ -7,9 +7,9 @@ import { desktopBridge, type GianDesktopUpdateState } from '../../desktop-bridge
 import type { WsState } from '../../ws.js';
 
 /**
- * "Reconnecting to Host…" (top bar, left of the search). Informational:
- * nothing is blocked while it shows; messages go out once the Host is back.
- * Clicking it shows the Host's details.
+ * "Offline" at the foot of the rail (v0.8.4; it was a chip in the top bar)
+ * while the Host is away. Informational: nothing is blocked while it shows;
+ * messages go out once the Host is back. Clicking it shows the details.
  */
 export function HostStatusChip({
   wsState,
@@ -53,15 +53,17 @@ export function HostStatusChip({
     <span ref={anchorRef} className="chip-anchor">
       <button
         type="button"
-        className="tb-chip warn"
+        className={`rail-go rail-status warn${open ? ' on' : ''}`}
         data-testid="runner-chip"
         data-state={state}
+        aria-label={`${t('ide.offline')}: ${t('ide.reconnecting')}`}
+        aria-haspopup="dialog"
         aria-expanded={open}
-        title={t('ide.reconnecting.tip')}
+        title={`${t('ide.reconnecting')}\n${t('ide.reconnecting.tip')}`}
         onClick={() => setOpen(value => !value)}
       >
-        <LoaderCircle aria-hidden />
-        <span>{t('ide.reconnecting')}</span>
+        <span className="rail-ic"><LoaderCircle aria-hidden /></span>
+        <span className="rail-label">{t('ide.offline')}</span>
       </button>
       {open && (
         <div className="runner-pop chip-pop" role="dialog" aria-label={t('ide.reconnecting')}>
@@ -97,7 +99,8 @@ export function HostStatusChip({
   );
 }
 
-/** "Update ready · Restart" once the desktop app has downloaded an update. */
+/** "Update" at the foot of the rail once the desktop app has downloaded one:
+ *  a click asks to restart. */
 export function UpdateReadyChip() {
   const t = useT();
   const updater = desktopBridge()?.updater;
@@ -122,15 +125,14 @@ export function UpdateReadyChip() {
   return (
     <button
       type="button"
-      className="tb-chip new"
+      className="rail-go rail-status new"
       data-testid="update-chip"
-      title={state.update?.version ? `Gian ${state.update.version}` : undefined}
+      aria-label={`${t('ide.updateReady')}: ${t('ide.updateRestart')}`}
+      title={`${t('ide.updateReady')}: ${t('ide.updateRestart')}${state.update?.version ? `\nGian ${state.update.version}` : ''}`}
       onClick={() => void restart()}
     >
-      <CircleArrowUp aria-hidden />
-      <span>{t('ide.updateReady')}</span>
-      <span className="chip-dot" aria-hidden>·</span>
-      <b>{t('ide.updateRestart')}</b>
+      <span className="rail-ic"><CircleArrowUp aria-hidden /></span>
+      <span className="rail-label">{t('ide.update')}</span>
     </button>
   );
 }

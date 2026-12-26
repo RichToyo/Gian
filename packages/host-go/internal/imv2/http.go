@@ -183,7 +183,8 @@ func (r *Runtime) RegisterRoutesWithOptions(mux *http.ServeMux, opts im.HTTPOpti
 
 	// --- Messages, Search, Threads, Reactions, Pins ---
 	mux.HandleFunc("GET /api/im/conversations/{id}/messages", guard(r.handleListMessages))
-	mux.HandleFunc("GET /api/im/conversations/{id}/search", guard(r.handleSearchMessages))
+	mux.HandleFunc("GET /api/im/conversations/{id}/search", guard(r.handleHistorySearch))
+	mux.HandleFunc("GET /api/im/search", guard(r.handleSearchAllMessages))
 	mux.HandleFunc("GET /api/im/conversations/{id}/threads/{rootId}", guard(r.handleGetThread))
 	mux.HandleFunc("POST /api/im/conversations/{id}/messages", guard(r.handleSendMessage))
 	mux.HandleFunc("PATCH /api/im/conversations/{id}/messages/{messageId}", guard(r.handleEditMessage))
@@ -354,6 +355,25 @@ func (r *Runtime) setReactionAs(ctx context.Context, actor contract.Actor, convI
 	if emoji == "" {
 		return nil, &contract.Error{Code: contract.Invalid, Message: "emoji required"}
 	}
+	// The SDK only offers a toggle. Serialize the read and toggle for one
+	// reaction so duplicate setters cannot undo each other.
+	key := [4]string{convID, msgID, actor.ID, emoji}
+	done := make(chan struct{})
+	for {
+		pending, loaded := r.reactionWrites.LoadOrStore(key, done)
+		if !loaded {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pending.(chan struct{}):
+		}
+	}
+	defer func() {
+		r.reactionWrites.Delete(key)
+		close(done)
+	}()
 	client := r.Client()
 	readCtx := ctx
 	if actor.Kind == contract.Bot && actor.ID != "" {
@@ -2184,14 +2204,26 @@ func (r *Runtime) requestActor(req *http.Request) (contract.Actor, context.Conte
 }
 
 func (r *Runtime) handleListMessages(w http.ResponseWriter, req *http.Request) {
-	id := req.PathValue("id")
-	msgs, err := r.Client().ListMessages(req.Context(), id, "")
-	if err != nil {
-		writeSDKError(w, err)
-		return
+	id, limit := req.PathValue("id"), parseLimit(req, im.DefaultPageLimit)
+	client := r.Client()
+	var (
+		msgs []contract.Message
+		read bool
+	)
+	if history := r.historyOf(req.Context(), client, id); history != nil {
+		part, err := history.first(req.Context(), historyScope{conv: id}, limit+1)
+		msgs, read = part, err == nil
 	}
-	r.cacheMessages(id, msgs)
-	out, hasMore := paginateMessages(msgs, parseLimit(req, im.DefaultPageLimit))
+	if !read {
+		all, err := client.ListMessages(req.Context(), id, "")
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		r.cacheMessages(id, all)
+		msgs = all
+	}
+	out, hasMore := paginateMessages(msgs, limit)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"messages": out,
 		"has_more": hasMore,
@@ -2501,7 +2533,7 @@ func (r *Runtime) handleMarkRead(w http.ResponseWriter, req *http.Request) {
 		writeSDKError(w, err)
 		return
 	}
-	r.cacheReadCursor(convID, contract.ReadCursor{
+	effective := r.cacheReadCursor(convID, contract.ReadCursor{
 		ConversationID: convID,
 		MemberID:       snap.owner.ID,
 		Seq:            seq,
@@ -2509,7 +2541,7 @@ func (r *Runtime) handleMarkRead(w http.ResponseWriter, req *http.Request) {
 	r.emitChanged("read", convID)
 	now := im.FormatTimestamp(time.Now())
 	var lastID *string
-	if body.LastReadMessageID != "" {
+	if body.LastReadMessageID != "" && effective == seq {
 		id := body.LastReadMessageID
 		lastID = &id
 	}
@@ -2518,7 +2550,7 @@ func (r *Runtime) handleMarkRead(w http.ResponseWriter, req *http.Request) {
 			"conversation_id":      convID,
 			"member_id":            snap.owner.ID,
 			"last_read_message_id": lastID,
-			"seq":                  seq,
+			"seq":                  effective,
 			"updated_at":           now,
 		},
 	})
@@ -2561,7 +2593,7 @@ func (r *Runtime) handleMarkThreadRead(w http.ResponseWriter, req *http.Request)
 		writeSDKError(w, err)
 		return
 	}
-	r.cacheThreadReadCursor(convID, rootID, contract.ThreadReadCursor{
+	seq = r.cacheThreadReadCursor(convID, rootID, contract.ThreadReadCursor{
 		ConversationID: convID,
 		MemberID:       snap.owner.ID,
 		RootID:         rootID,
@@ -2945,7 +2977,19 @@ func (r *Runtime) buildHomeItems(ctx context.Context) ([]im.HomeItem, error) {
 			if c.Archived {
 				return
 			}
-			msgs, loaded := r.cachedMessagesIfLoaded(c.ID)
+			isMention := func(m contract.Message) bool {
+				return slices.ContainsFunc(m.Mentions, func(a contract.Actor) bool { return a.ID == snap.owner.ID }) ||
+					ownerHandle != "" && hasPlainTextMention(m.Body, ownerHandle)
+			}
+			var msgs []contract.Message
+			loaded := false
+			if history := r.historyOf(workCtx, snap.client, c.ID); history != nil {
+				found, hErr := history.mentioning(workCtx, c.ID, snap.owner.ID+" @"+ownerHandle, isMention)
+				msgs, loaded = found, hErr == nil
+			}
+			if !loaded {
+				msgs, loaded = r.cachedMessagesIfLoaded(c.ID)
+			}
 			if !loaded {
 				callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
 				fetched, mErr := snap.client.ListMessages(callCtx, c.ID, "")
@@ -2962,14 +3006,7 @@ func (r *Runtime) buildHomeItems(ctx context.Context) ([]im.HomeItem, error) {
 				threadReadSeqs map[string]int64
 			)
 			for _, m := range msgs {
-				if m.Sender.ID == snap.owner.ID || m.DeletedAt != nil {
-					continue
-				}
-				mentioned := slices.ContainsFunc(m.Mentions, func(a contract.Actor) bool { return a.ID == snap.owner.ID })
-				if !mentioned && ownerHandle != "" && hasPlainTextMention(m.Body, ownerHandle) {
-					mentioned = true
-				}
-				if !mentioned {
+				if m.Sender.ID == snap.owner.ID || m.DeletedAt != nil || !isMention(m) {
 					continue
 				}
 				isRead := false

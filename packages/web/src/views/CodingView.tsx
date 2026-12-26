@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { MessageSquareText } from 'lucide-react';
 import type { ApprovalDecision, ApprovalMode, ComposerDocument, ConfigValue, Executor, MessageContextItem, NativeConfigValue, Session, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import type { Mode } from '../components/Topbar.js';
 import { useResizableWidth, RailSplitter } from '../components/RailLayout.js';
 import type { RailLayoutController } from '../components/RailLayout.js';
 import type { ActionControlState } from '../components/action-gating.js';
@@ -18,9 +17,7 @@ export type { CreateSessionInput, SessionCreateFormState } from './new-session-v
 
 
 export interface CodingViewProps {
-  /** Top-level app mode — the persistent sidebar navigation reads/drives this. */
-  mode: Mode;
-  onSetAppMode: (mode: Mode) => void;
+  onOpenAgents: () => void;
   /** The shared Chats list (App-owned: repos, bots and tasks in one list);
    *  omitted, the view shows its own repo list. */
   sidebar?: React.ReactNode;
@@ -379,7 +376,7 @@ export function CodingView(p: CodingViewProps) {
             ? (optionId, value) => p.onSetTurnConfig!(p.activeSession!.id, optionId, value)
             : undefined}
           onReopen={() => p.onReopenSession(p.activeSession!.id)}
-          onOpenAgents={() => p.onSetAppMode('agents')}
+          onOpenAgents={p.onOpenAgents}
           onShowLastTurnChanges={(turn, path) =>
             p.onShowLastTurnChanges(p.activeSession!, turn, path)}
           forkAtTurnControl={p.forkAtTurnControl}

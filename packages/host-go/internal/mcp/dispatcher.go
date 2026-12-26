@@ -1283,6 +1283,9 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 	}
 
 	// 1. Capability / RBAC grant check.
+	if !validActorRole(actor.Kind, actor.Role) || (actor.Kind == ActorInternalSession && actor.SessionID == "") {
+		return errResult(reqID, ErrCodePermissionDenied, "invalid actor kind or role")
+	}
 	if actor.Kind == ActorExternalController && InternalOnlyMethod(method) {
 		if isAuditedTool(method) {
 			d.logToolAccessAudit(ctx, actor, method, "denied", "external_controller_denied")
@@ -1291,7 +1294,7 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 	}
 	// P0-3: Re-check Worker session guard directly against SQLite independently of optional PA engine wiring!
 	// Fail CLOSED on DB lookup error so workers can NEVER escalate beyond pa.progress + browser.* (+ cua_*).
-	if actor.Kind == ActorInternalSession && actor.SessionID != "" {
+	if actor.Kind == ActorInternalSession {
 		var workerCnt int
 		wErr := d.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_assignments WHERE session_id = ?`, actor.SessionID).Scan(&workerCnt)
 		if wErr != nil {
@@ -1300,7 +1303,7 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 			}
 			return errResult(reqID, ErrCodePermissionDenied, "failed to verify worker assignment authority")
 		}
-		if workerCnt > 0 && method != "pa.progress" && !strings.HasPrefix(method, "browser.") {
+		if (actor.Role == RolePAWorker || workerCnt > 0) && method != "pa.progress" && !strings.HasPrefix(method, "browser.") {
 			if isAuditedTool(method) {
 				d.logToolAccessAudit(ctx, actor, method, "denied", "worker_denied")
 			}
@@ -2237,6 +2240,9 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			deliv, err = d.pa.SendWorkerFollowup(feedbackCtx, actor.SessionID, sess, sendReq)
 		} else {
 			feedbackCtx = session.WithFeedbackActorKind(ctx, "owner")
+			if actor.Role == RoleAdmin { // an assistant that is busy keeps it as part of the direct conversation
+				feedbackCtx = session.WithOwnerComposer(feedbackCtx)
+			}
 			deliv, err = drv.SendMessage(feedbackCtx, sendReq)
 		}
 		if err != nil {
@@ -2303,6 +2309,7 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		d.writeMu.Unlock()
+		d.endWithdrawnAssignments(ctx, sessID)
 		return okResult(reqID, map[string]any{
 			"delivery_id": delivID,
 			"state":       "cancelled",
@@ -2644,6 +2651,7 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		d.writeMu.Unlock()
+		d.endWithdrawnAssignments(ctx, sessID)
 		queue := d.listQueueEntries(ctx, sessID)
 		return okResult(reqID, map[string]any{"removed": qID, "queue": queue, "queue_revision": newRev})
 
@@ -2680,6 +2688,7 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		d.writeMu.Unlock()
+		d.endWithdrawnAssignments(ctx, sessID)
 		return okResult(reqID, map[string]any{"removed": before, "queue": []any{}, "queue_revision": newRev})
 
 	case "queue.send_now":
@@ -2693,7 +2702,7 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		}
 		rows, qErr := tx.QueryContext(ctx, `
 			SELECT id, position, text, items_json, context_items_json, composer_document_json, created_at
-			FROM queue_entries WHERE session_id = ? ORDER BY position ASC, id ASC
+			FROM queue_entries WHERE session_id = ? AND `+session.QueueStartableSQL+` ORDER BY position ASC, id ASC
 		`, sessID)
 		if qErr != nil {
 			d.writeMu.Unlock()
@@ -3687,6 +3696,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		globalInFlightFences[fenceKey] = execFence
 		d.writeMu.Unlock()
 		globalInteractionMu.Unlock()
+		defer d.publishRequestAnswered(sessID) // however it ends; copies of the request may close
 
 		normalExit := false
 		// R8-P0-4 & R9-P1-3: Once execution enters provider runtime, panic recovery MUST NEVER restore 'pending'
@@ -5307,6 +5317,9 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 				MentionedBotIDs: strSliceParam(params, "mentioned_bot_ids"),
 			})
 		}
+		if err != nil && method == "pa.channel.read" {
+			return mapPAError(reqID, err)
+		}
 		if err != nil {
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
@@ -5355,13 +5368,16 @@ func (d *Dispatcher) execSchedule(ctx context.Context, actor Actor, reqID, metho
 			return errResult(reqID, ErrCodeInvalidArgument, err.Error())
 		}
 		// confirmation_timeout_ms is deprecated and intentionally ignored; schedules are created directly.
+		creator := actor.SessionID
 		var target *schedule.ScheduleTarget
 		if actor.BotID != "" {
+			creator = actor.BotID
 			target = &schedule.ScheduleTarget{Kind: "bot", BotID: actor.BotID}
 		} else {
 			target = &schedule.ScheduleTarget{Kind: "session", SessionID: actor.SessionID}
 		}
 		created, err := d.sched.Create(ctx, schedule.CreateScheduleRequest{
+			CreatedBy:        creator,
 			ControlSessionID: actor.SessionID,
 			Target:           target,
 			Name:             strParam(params, "name"),
@@ -5559,6 +5575,20 @@ func (d *Dispatcher) mergeSessionConfigJSON(ctx context.Context, sessionID strin
 	return tx.Commit()
 }
 
+// endWithdrawnAssignments ends the assignments of messages that were taken out of a Worker's
+// queue.
+func (d *Dispatcher) endWithdrawnAssignments(ctx context.Context, sessionID string) {
+	if d.pa != nil {
+		_ = d.pa.SettleWorkerTurns(ctx, sessionID, "")
+	}
+}
+
+func (d *Dispatcher) publishRequestAnswered(sessionID string) {
+	if d.bus != nil {
+		d.bus.Publish(bus.Event{Topic: "approval:updated", SessionID: sessionID, Timestamp: d.clock().UTC()})
+	}
+}
+
 func (d *Dispatcher) publishSessionUpdated(sessionID string) {
 	if d.bus == nil {
 		return
@@ -5658,7 +5688,9 @@ func (d *Dispatcher) listEventsForTurns(ctx context.Context, sessionID string, t
 
 func listQueueEntriesFrom(ctx context.Context, qr queryRower, sessionID string) []map[string]any {
 	rows, err := qr.QueryContext(ctx, `
-		SELECT id, position, text, created_at FROM queue_entries WHERE session_id = ? ORDER BY position ASC
+		SELECT q.id, q.position, q.text, q.created_at, COALESCE(h.reason, '')
+		FROM queue_entries q LEFT JOIN queue_entry_holds h ON h.queue_id = q.id
+		WHERE q.session_id = ? ORDER BY q.position ASC
 	`, sessionID)
 	if err != nil {
 		return []map[string]any{}
@@ -5666,10 +5698,14 @@ func listQueueEntriesFrom(ctx context.Context, qr queryRower, sessionID string) 
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, text, created string
+		var id, text, created, heldReason string
 		var pos int
-		if err := rows.Scan(&id, &pos, &text, &created); err == nil {
-			out = append(out, map[string]any{"id": id, "position": pos, "text": text, "created_at": created})
+		if err := rows.Scan(&id, &pos, &text, &created, &heldReason); err == nil {
+			entry := map[string]any{"id": id, "position": pos, "text": text, "created_at": created}
+			if heldReason != "" {
+				entry["hold_reason"] = heldReason // set aside: it isn't sent by itself
+			}
+			out = append(out, entry)
 		}
 	}
 	return out

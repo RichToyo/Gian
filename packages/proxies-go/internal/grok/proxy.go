@@ -358,6 +358,11 @@ func (p *Proxy) ensureAuxClient(ctx context.Context) (*acp.Client, error) {
 		return nil, err
 	}
 	p.mu.Lock()
+	if current := p.auxClient; current != nil && current.Running() {
+		p.mu.Unlock()
+		_ = newCli.Stop()
+		return current, nil
+	}
 	p.auxClient = newCli
 	p.mu.Unlock()
 	return newCli, nil
@@ -2695,12 +2700,7 @@ func (p *Proxy) handleSidechatCreate(ctx context.Context, raw json.RawMessage) (
 		createdAt:       now,
 		updatedAt:       now,
 	}
-	p.mu.Lock()
-	p.sessions[sc.id] = sc
-	p.byNative[sc.nativeSessionID] = sc
-	snap := p.serializeSidechatLocked(sc)
-	p.mu.Unlock()
-	return proxysdk.SidechatResult{Sidechat: snap}, nil
+	return p.installSidechat(sc)
 }
 
 func (p *Proxy) handleSidechatResume(ctx context.Context, raw json.RawMessage) (proxysdk.SidechatResult, error) {
@@ -2755,11 +2755,32 @@ func (p *Proxy) handleSidechatResume(ctx context.Context, raw json.RawMessage) (
 		createdAt:       rec.CreatedAt,
 		updatedAt:       now,
 	}
+	return p.installSidechat(sc)
+}
+
+func (p *Proxy) installSidechat(sc *grokSession) (proxysdk.SidechatResult, error) {
 	p.mu.Lock()
+	var previous *acp.Client
+	if old := p.sessions[sc.id]; old != nil {
+		if !old.isSidechat || old.closing || old.activeTurn != nil || old.terminalBusy > 0 || old.reattaching != nil {
+			p.mu.Unlock()
+			_ = sc.client.Stop()
+			return proxysdk.SidechatResult{}, proxysdk.ErrSessionBusy("Cannot replace an active session.", true)
+		}
+		p.clearIdleStopLocked(old)
+		old.closing = true
+		previous = old.client
+		if p.byNative[old.nativeSessionID] == old {
+			delete(p.byNative, old.nativeSessionID)
+		}
+	}
 	p.sessions[sc.id] = sc
 	p.byNative[sc.nativeSessionID] = sc
 	snap := p.serializeSidechatLocked(sc)
 	p.mu.Unlock()
+	if previous != nil {
+		_ = previous.Stop()
+	}
 	return proxysdk.SidechatResult{Sidechat: snap}, nil
 }
 

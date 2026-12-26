@@ -38,16 +38,21 @@ type SlackFile struct {
 	URLPrivateDownload string `json:"url_private_download"`
 }
 
+type SlackMessageEdit struct {
+	TS string `json:"ts"`
+}
+
 // SlackMessagePayload represents a nested message object inside message_changed events.
 type SlackMessagePayload struct {
-	Type     string      `json:"type"`
-	Subtype  string      `json:"subtype"`
-	User     string      `json:"user"`
-	BotID    string      `json:"bot_id"`
-	Text     string      `json:"text"`
-	TS       string      `json:"ts"`
-	ThreadTS string      `json:"thread_ts"`
-	Files    []SlackFile `json:"files"`
+	Type     string            `json:"type"`
+	Subtype  string            `json:"subtype"`
+	User     string            `json:"user"`
+	BotID    string            `json:"bot_id"`
+	Text     string            `json:"text"`
+	TS       string            `json:"ts"`
+	ThreadTS string            `json:"thread_ts"`
+	Files    []SlackFile       `json:"files"`
+	Edited   *SlackMessageEdit `json:"edited,omitempty"`
 }
 
 // SlackReactionItem represents the target item in reaction_added / reaction_removed events.
@@ -82,15 +87,18 @@ type SlackEvent struct {
 	PreviousMessage *SlackMessagePayload `json:"previous_message,omitempty"`
 	Reaction        string               `json:"reaction"`
 	Item            *SlackReactionItem   `json:"item,omitempty"`
+
+	Metadata *SlackMessageMetadata `json:"metadata,omitempty"`
 }
 
-// SocketModeRunner connects to Slack Socket Mode, ACKs every envelope immediately,
+// SocketModeRunner connects to Slack Socket Mode, ACKs envelopes on admission,
 // dispatches events_api frames, reports live connection state, and reconnects automatically.
 type SocketModeRunner struct {
 	label         string
 	slack         *SlackClient
 	dialer        *websocket.Dialer
 	logger        *slog.Logger
+	admit         func(context.Context, string, SlackEvent) error
 	onEvent       func(context.Context, SlackEvent)
 	onStateChange func(state ConnectionState, lastErr string, errorCode string)
 }
@@ -142,7 +150,7 @@ func (r *SocketModeRunner) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		r.reportState(ConnStateConnecting, "", "")
-		refreshRequested, err := r.runOnce(ctx)
+		refreshRequested, connected, err := r.runOnce(ctx)
 		if ctx.Err() != nil {
 			r.reportState(ConnStateStopped, "", "")
 			return ctx.Err()
@@ -150,6 +158,9 @@ func (r *SocketModeRunner) Run(ctx context.Context) error {
 		if refreshRequested {
 			backoff = time.Second
 			continue
+		}
+		if connected >= time.Minute {
+			backoff = time.Second
 		}
 		if err != nil {
 			sanitized := SanitizeError(err)
@@ -172,14 +183,14 @@ func (r *SocketModeRunner) Run(ctx context.Context) error {
 	}
 }
 
-func (r *SocketModeRunner) runOnce(ctx context.Context) (bool, error) {
+func (r *SocketModeRunner) runOnce(ctx context.Context) (bool, time.Duration, error) {
 	wsURL, err := r.slack.OpenSocketModeConnection(ctx)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	conn, _, err := r.dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer conn.Close()
 
@@ -188,21 +199,66 @@ func (r *SocketModeRunner) runOnce(ctx context.Context) (bool, error) {
 	})
 	defer stop()
 
-	var writeMu sync.Mutex
+	connected := time.Now()
+	lanes := &socketLanes{pending: make(map[string][]SlackEvent), slots: make(chan struct{}, 128)}
+	defer lanes.workers.Wait()
+	refresh, err := r.readEvents(ctx, conn, lanes)
+	return refresh, time.Since(connected), err
+}
+
+// One worker per busy conversation. Release the lane as soon as its FIFO drains.
+type socketLanes struct {
+	mu      sync.Mutex
+	pending map[string][]SlackEvent
+	slots   chan struct{}
+	workers sync.WaitGroup
+}
+
+func (ev SlackEvent) lane() string {
+	if ev.Channel == "" && ev.Item != nil {
+		return ev.Item.Channel
+	}
+	return ev.Channel
+}
+
+func (l *socketLanes) push(ctx context.Context, ev SlackEvent, handle func(context.Context, SlackEvent)) {
+	channel := ev.lane()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	queue, busy := l.pending[channel]
+	l.pending[channel] = append(queue, ev)
+	if busy {
+		return
+	}
+	l.workers.Go(func() {
+		for {
+			l.mu.Lock()
+			q := l.pending[channel]
+			if len(q) == 0 {
+				delete(l.pending, channel)
+				l.mu.Unlock()
+				return
+			}
+			next := q[0]
+			q[0] = SlackEvent{}
+			l.pending[channel] = q[1:]
+			l.mu.Unlock()
+			handle(ctx, next)
+			<-l.slots
+		}
+	})
+}
+
+func (r *SocketModeRunner) readEvents(ctx context.Context, conn *websocket.Conn, lanes *socketLanes) (bool, error) {
 	ack := func(envelopeID string) error {
 		if envelopeID == "" {
 			return nil
 		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return conn.WriteJSON(map[string]string{"envelope_id": envelopeID})
 	}
 
 	r.reportState(ConnStateConnected, "", "")
-
-	var wg sync.WaitGroup
-	defer wg.Wait()
 
 	for {
 		var env SocketModeEnvelope
@@ -212,10 +268,30 @@ func (r *SocketModeRunner) runOnce(ctx context.Context) (bool, error) {
 			}
 			return false, err
 		}
-		if env.EnvelopeID != "" {
-			if err := ack(env.EnvelopeID); err != nil {
+		// Apply backpressure before ACK rather than dropping an accepted frame.
+		dispatch := env.Type == "events_api" && r.onEvent != nil
+		var ev SlackEvent
+		if dispatch {
+			var wrapper EventsAPIWrapper
+			if err := json.Unmarshal(env.Payload, &wrapper); err != nil {
 				return false, err
 			}
+			if err := json.Unmarshal(wrapper.Event, &ev); err != nil {
+				return false, err
+			}
+			select {
+			case lanes.slots <- struct{}{}:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+			if r.admit != nil {
+				if err := r.admit(ctx, wrapper.EventID, ev); err != nil {
+					return false, err
+				}
+			}
+		}
+		if err := ack(env.EnvelopeID); err != nil {
+			return false, err
 		}
 
 		switch env.Type {
@@ -226,23 +302,10 @@ func (r *SocketModeRunner) runOnce(ctx context.Context) (bool, error) {
 			r.logger.Info("slack socket mode disconnect frame received, reconnecting", "label", r.label, "reason", env.Reason)
 			return true, nil
 		case "events_api":
-			var wrapper EventsAPIWrapper
-			if err := json.Unmarshal(env.Payload, &wrapper); err != nil {
-				r.logger.Warn("slack socket mode malformed events_api wrapper", "label", r.label, "error", err)
+			if !dispatch {
 				continue
 			}
-			var ev SlackEvent
-			if err := json.Unmarshal(wrapper.Event, &ev); err != nil {
-				r.logger.Warn("slack socket mode malformed inner event", "label", r.label, "error", err)
-				continue
-			}
-			if r.onEvent != nil {
-				wg.Add(1)
-				go func(event SlackEvent) {
-					defer wg.Done()
-					r.onEvent(ctx, event)
-				}(ev)
-			}
+			lanes.push(ctx, ev, r.onEvent)
 		default:
 			if env.Type == "" {
 				return false, errors.New("empty socket mode envelope type")

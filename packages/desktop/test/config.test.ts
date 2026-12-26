@@ -197,7 +197,7 @@ test('macOS uses full-height content with inset native traffic lights', () => {
   assert.deepEqual(resolveDesktopWindowChrome('darwin'), {
     titleBarStyle: 'hiddenInset',
     titleBarOverlay: true,
-    trafficLightPosition: { x: 16, y: 16 },
+    trafficLightPosition: { x: 16, y: 13 },
   });
   assert.deepEqual(resolveDesktopWindowChrome('win32'), {});
 });
@@ -359,6 +359,22 @@ test('GianDev auto-boots directly into dev mode without an environment picker an
 });
 
 // 0.8.3 WS-1: the Option-click allowlist (http and https only).
+for (const [reason, url] of [
+  ['a control character in the scheme', 'ht\ntps://example.com/'],
+  ['a missing authority delimiter', 'https:example.com'],
+  ['an oversized canonical URL', 'https://example.com/' + ' '.repeat(MAX_EXTERNAL_URL_LENGTH / 2) + 'x'],
+] as const) {
+  test('the external link IPC refuses ' + reason, async () => {
+    let opened = 0;
+    const handler = createOpenExternalLinkHandler({
+      isTrustedSender: () => true,
+      openExternal: async () => { opened++; },
+    });
+    assert.equal(await handler({ sender: 'main' }, url), false);
+    assert.equal(opened, 0);
+  });
+}
+
 test('only http and https URLs are allowed, in canonical form', () => {
   assert.equal(parseExternalWebUrl('https://example.com/docs?q=1#top'), 'https://example.com/docs?q=1#top');
   assert.equal(parseExternalWebUrl('http://example.com'), 'http://example.com/');

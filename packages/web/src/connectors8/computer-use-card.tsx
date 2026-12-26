@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Info, Monitor, ShieldCheck } from 'lucide-react';
 import { desktopBridge } from '../desktop-bridge.js';
 import { loadComputerUse, setComputerUseEnabled, type ComputerUseConnector } from './computer-use-api.js';
-import { Toggle8 } from './ConnectorsV8.js';
+import { Switch } from '../ui/index.js';
 
 const capabilities = ['Windows', 'Accessibility tree', 'Screenshots', 'Mouse and keyboard', 'Clipboard', 'Virtual display'];
 
@@ -82,8 +82,8 @@ export function ComputerUsePanel({ model }: { model: ReturnType<typeof useComput
     <section className="card8 c8-card" data-testid="computer-use-card">
       <div className="c8-card-head">
         <p className="cap8"><Monitor aria-hidden />Computer Use</p>
-        <Toggle8 on={state?.enabled ?? false} disabled={!state || busy || !state.broker_available || (!state.enabled && !status?.installed)}
-                 label="Enable Computer Use" testId="computer-use-toggle" onChange={update} />
+        <Switch checked={state?.enabled ?? false} disabled={!state || busy || !state.broker_available || (!state.enabled && !status?.installed)}
+                label="Enable Computer Use" data-testid="computer-use-toggle" onCheckedChange={update} />
       </div>
       <p className="c8-line">Powered by Cua Driver{status?.version ? ' ' + status.version : ''} · Private bot DMs only</p>
       {status?.installed === false && <p className="c8-line" role="status">

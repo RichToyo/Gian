@@ -618,6 +618,127 @@ test('signature and checksum errors fail immediately with zero retries', async (
   }
 });
 
+test('the automatic download rejection is observed without handling the error event twice', async () => {
+  const updater = new FakeUpdater();
+  const download = Promise.withResolvers<string[]>();
+  updater.check = async () => ({ ...checkResult(true), downloadPromise: download.promise });
+  const warnings: string[] = [];
+  const subject = controller(updater, { logger: { warn: message => warnings.push(message) } });
+  assert.equal((await subject.checkForUpdates()).state.status, 'downloading');
+  // electron-updater emits the error and rethrows it on the separate download promise.
+  const error = new Error('checksum mismatch');
+  updater.emitError(error);
+  download.reject(error);
+  await flushTasks();
+  assert.equal(subject.getState().status, 'error');
+  assert.equal(warnings.length, 1);
+});
+
+test('feed and background download failures share a single attempt budget', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => {
+    if (updater.checks === 1) throw new Error('ECONNRESET');
+    return checkResult(true);
+  };
+  const subject = controller(updater, { scheduler, maxCheckAttempts: 2 });
+  const pending = subject.checkForUpdates();
+  await flushTasks();
+  scheduler.runTimeout();
+  assert.equal((await pending).state.status, 'downloading');
+  updater.emitError(new Error('ECONNRESET'));
+  assert.equal(scheduler.timeouts.size, 0);
+  assert.equal(subject.getState().status, 'error');
+  assert.equal(updater.checks, 2);
+});
+
+test('an integrity failure cancels a queued background download retry', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => checkResult(true);
+  const subject = controller(updater, { scheduler });
+  await subject.checkForUpdates();
+  updater.emitError(new Error('ECONNRESET'));
+  assert.equal(scheduler.timeouts.size, 1);
+  updater.emitError(new Error('checksum mismatch'));
+  assert.equal(subject.getState().status, 'error');
+  assert.equal(scheduler.timeouts.size, 0);
+});
+
+test('a terminal error during feed backoff prevents a stale retry', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => { throw new Error('ECONNRESET'); };
+  const subject = controller(updater, { scheduler });
+  const pending = subject.checkForUpdates();
+  await flushTasks();
+  assert.equal(scheduler.timeouts.size, 1);
+  updater.emitError(new Error('checksum mismatch'));
+  assert.equal(scheduler.timeouts.size, 0);
+  assert.match((await pending).state.error ?? '', /checksum mismatch/);
+  assert.equal(updater.checks, 1);
+});
+
+test('stop releases joined check callers in backoff without another feed request', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => { throw new Error('ECONNRESET'); };
+  const subject = controller(updater, { scheduler });
+  subject.start();
+  const pending = [subject.checkForUpdates('automatic'), subject.checkForUpdates('manual')];
+  await flushTasks();
+  subject.stop();
+  assert.equal(scheduler.timeouts.size, 0);
+  const outcomes = await Promise.all(pending);
+  assert.ok(outcomes.every(result => result.state.status === 'error'));
+  assert.equal(updater.checks, 1);
+});
+
+test('a check failing after stop settles instead of scheduling another feed attempt', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  const feed = Promise.withResolvers<ElectronUpdateCheckResult>();
+  updater.check = () => feed.promise;
+  const subject = controller(updater, { scheduler });
+  subject.start();
+  const pending = subject.checkForUpdates();
+  subject.stop();
+  feed.reject(new Error('ECONNRESET'));
+  await flushTasks();
+  assert.equal(scheduler.timeouts.size, 0);
+  assert.equal((await pending).state.status, 'error');
+});
+
+test('stop during download backoff allows a fresh check after a cancelled quit', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => checkResult(true);
+  const subject = controller(updater, { scheduler });
+  subject.start();
+  await subject.checkForUpdates();
+  updater.emitError(new Error('ECONNRESET'));
+  subject.stop();
+  assert.equal(scheduler.timeouts.size, 0);
+  subject.start();
+  scheduler.runTimeout();
+  await flushTasks();
+  assert.equal(updater.checks, 2);
+  subject.stop();
+});
+
+test('a late download failure after stop cannot restart the updater', async () => {
+  const updater = new FakeUpdater();
+  const scheduler = new FakeScheduler();
+  updater.check = async () => checkResult(true);
+  const subject = controller(updater, { scheduler });
+  subject.start();
+  await subject.checkForUpdates();
+  subject.stop();
+  updater.emitError(new Error('ECONNRESET'));
+  assert.equal(scheduler.timeouts.size, 0);
+  assert.equal(subject.getState().status, 'error');
+});
+
 test('background download transient TLS disconnect retries with bounded backoff and recovers', async () => {
   const updater = new FakeUpdater();
   const scheduler = new FakeScheduler();

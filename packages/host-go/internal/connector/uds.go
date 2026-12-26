@@ -335,6 +335,9 @@ func (s *Service) handlePostEvents(w http.ResponseWriter, r *http.Request) {
 
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		if binding, err := s.AuthenticateBearer(r.Context(), r.Header.Get("Authorization")); err == nil {
+			s.noteRefusal(r.Context(), binding, "", "content_type")
+		}
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Expected JSON"})
 		return
 	}
@@ -356,6 +359,7 @@ func (s *Service) handlePostEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rawBody) > MaxEventBodyBytes {
+		s.noteRefusal(r.Context(), binding, "", "too_large")
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Payload exceeds 16 KiB limit"})
 		return
 	}

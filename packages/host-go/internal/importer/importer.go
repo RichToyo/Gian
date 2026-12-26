@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -710,6 +711,10 @@ func Import(ctx context.Context, target *sqlite.DB, opts Options) (*ImportReport
 	}
 
 	emitProgress("copying files", "migrating bot memory, connectors, and attachments")
+	if err := ctx.Err(); err != nil {
+		report.DurationMs = time.Since(started).Milliseconds()
+		return report, err
+	}
 	// Perform requested filesystem copies ONLY after DB commit; mark Verified & complete ONLY if ALL copies succeed (P0-02, R2-02, R2-03, R2-05).
 	if opts.CopyBotMemory && len(plan.BotIDs) > 0 {
 		if err := copyBotMemoryDirs(legacyDataDir, targetDataDir, plan.BotIDs, report); err != nil {
@@ -875,7 +880,8 @@ func collectExpectedCopyPlan(ctx context.Context, legacy *legacyReader, legacyDa
 			}
 		}
 		seenAttIDs := map[string]bool{}
-		if err := legacy.streamRows(ctx, `SELECT id, channel_id, storage_path FROM pa_group_attachments ORDER BY created_at ASC, rowid ASC`, func(r map[string]any) error {
+		query := `SELECT id, channel_id, storage_path FROM pa_group_attachments` + legacy.creationOrder("pa_group_attachments")
+		if err := legacy.streamRows(ctx, query, func(r map[string]any) error {
 			// R13-01 & R16-03: Validate EVERY attachment ID unconditionally before DB commit!
 			attID := rowString(r, "id")
 			chID := rowString(r, "channel_id")
@@ -4121,11 +4127,14 @@ func importEventsAndArtifacts(
 		hasSeq := legacy.hasColumn("events", "sequence")
 		orderBy := "ORDER BY session_id ASC, rowid ASC"
 		if hasSeq {
-			orderBy = "ORDER BY session_id ASC, CASE WHEN sequence IS NULL THEN 1 ELSE 0 END ASC, sequence ASC, rowid ASC"
+			// Reserve explicit positive sequences before assigning any missing or non-positive ones.
+			orderBy = `ORDER BY session_id ASC,
+				CASE WHEN CAST(sequence AS INTEGER) > 0 THEN CAST(sequence AS INTEGER) END ASC NULLS LAST,
+				rowid ASC`
 		}
-		// Track max sequence per session ONLY to fill NULL sequences in pre-v3 or mixed DBs;
-		// explicit non-NULL legacy sequences (including gaps like 1, 5, 10) are preserved verbatim (P1-11)!
-		maxSeq := map[string]int{}
+		// Track max sequence per session to fill unassigned sequences in pre-v3 or mixed DBs;
+		// explicit positive legacy sequences (including gaps like 1, 5, 10) are preserved verbatim (P1-11)!
+		maxSeq := map[string]int64{}
 		retainedEventCount := 0
 		processEventRow := func(r map[string]any) error {
 			expected.recordSource("events")
@@ -4147,13 +4156,16 @@ func importEventsAndArtifacts(
 				return fmt.Errorf("%w: events row %q has empty id or missing session/turn (%q, %q)", ErrInvalidLegacyData, id, sessID, turnID)
 			}
 
-			var seq int
+			var seq int64
 			if rawSeq := rowNullInt(r, "sequence"); rawSeq.Valid && rawSeq.Int64 > 0 {
-				seq = int(rawSeq.Int64)
+				seq = rawSeq.Int64
 				if seq > maxSeq[sessID] {
 					maxSeq[sessID] = seq
 				}
 			} else {
+				if maxSeq[sessID] == math.MaxInt64 {
+					return fmt.Errorf("%w: no remaining event sequence for session %q", ErrInvalidLegacyData, sessID)
+				}
 				maxSeq[sessID]++
 				seq = maxSeq[sessID]
 			}
@@ -4790,11 +4802,23 @@ func importSchedules(ctx context.Context, legacy *legacyReader, tx *sql.Tx, know
 	})
 }
 
+// Older tables can omit created_at. Keep copy planning and projection in the same order.
+func (l *legacyReader) creationOrder(table string) string {
+	if l.hasColumn(table, "created_at") {
+		return " ORDER BY created_at ASC, rowid ASC"
+	}
+	return " ORDER BY rowid ASC"
+}
+
 func importScheduleRuns(ctx context.Context, legacy *legacyReader, tx *sql.Tx, knownSchedules map[string]bool, expected *reconcileExpectations, report *ImportReport) error {
 	if !legacy.hasTable("schedule_runs") {
 		return nil
 	}
-	return legacy.streamRows(ctx, `SELECT * FROM schedule_runs ORDER BY created_at ASC`, func(r map[string]any) error {
+	query := `SELECT * FROM schedule_runs`
+	if legacy.hasColumn("schedule_runs", "created_at") {
+		query += " ORDER BY created_at ASC"
+	}
+	return legacy.streamRows(ctx, query, func(r map[string]any) error {
 		expected.recordSource("schedule_runs")
 		id := rowString(r, "id")
 		schedID := rowString(r, "schedule_id")
@@ -5210,7 +5234,7 @@ func importPAEvents(ctx context.Context, legacy *legacyReader, tx *sql.Tx, known
 	if !legacy.hasTable("pa_events") {
 		return nil
 	}
-	return legacy.streamRows(ctx, `SELECT * FROM pa_events ORDER BY created_at ASC, rowid ASC`, func(r map[string]any) error {
+	return legacy.streamRows(ctx, `SELECT * FROM pa_events`+legacy.creationOrder("pa_events"), func(r map[string]any) error {
 		expected.recordSource("pa_events")
 		id := rowString(r, "id")
 		botID := rowString(r, "bot_id")
@@ -6009,7 +6033,7 @@ func importPAIntoUnifiedIM(
 
 	var groupAttachments []pendingAttachmentRef
 	if legacy.hasTable("pa_group_attachments") {
-		err = legacy.streamRows(ctx, `SELECT * FROM pa_group_attachments ORDER BY created_at ASC, rowid ASC`, func(r map[string]any) error {
+		err = legacy.streamRows(ctx, `SELECT * FROM pa_group_attachments`+legacy.creationOrder("pa_group_attachments"), func(r map[string]any) error {
 			expected.recordSource("pa_group_attachments")
 			// R13-01: Preserve exact non-empty raw attachment, channel, and message IDs verbatim
 			// (never TrimSpace) so distinct IDs like "a", "a ", and " a" never collide!
