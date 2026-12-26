@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "2e3a04c444fe1aa9f058351223334f55e0580493",
+  "sourceCommit": "699029404fb786205b3b09ff9926678d4af7525f",
   "workingTree": false,
   "files": [
     {
@@ -18029,7 +18029,7 @@
     {
       "path": "packages/web/test/connectors-page.test.tsx",
       "mode": 420,
-      "sha256": "68c58834732079d5c026ab9997914071610038816916b9f6439a18884518ab68"
+      "sha256": "160e2c978db9239545b31c85d83ec1f5d649ad17a38eac3084c0eb0a38801bc9"
     },
     {
       "path": "packages/web/test/connectors8-host.test.tsx",

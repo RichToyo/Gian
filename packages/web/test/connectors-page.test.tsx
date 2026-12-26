@@ -2,7 +2,7 @@
  * The Connectors page: what a connector's page can do and says. The Host is in
  * memory; its answers to checks and tests are the ones its own tests wrote.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -27,6 +27,25 @@ async function answer(yes: boolean, says: RegExp) {
 const toasts = () => getSnapshot().toasts.map(toast => [toast.title, toast.message].filter(Boolean).join(': '));
 /** The table, a line per event: kind, bot (when there are several), result. */
 const events = () => screen.queryAllByTestId('conn8-event').map(row => within(row).getAllByRole('cell').slice(1).map(cell => cell.textContent).join(' | '));
+
+function hostRefusalReasons(): string[] {
+  const dir = join(__dirname, '../../host-go/internal/connector');
+  const reasons = new Set<string>();
+  // Validation errors, direct errors, and refusals logged before ingestion.
+  const sources = [
+    /\brefuse\(\s*"([^"]+)"/g,
+    /\brefusedError\s*\{[^}]*?\breason:\s*"([^"]+)"/g,
+    /\.noteRefusal\([^,]+,[^,]+,[^,]+,\s*"([^"]+)"/g,
+  ];
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.go') || file.endsWith('_test.go')) continue;
+    const source = readFileSync(join(dir, file), 'utf8');
+    for (const pattern of sources) {
+      for (const match of source.matchAll(pattern)) reasons.add(match[1]!);
+    }
+  }
+  return [...reasons].sort();
+}
 
 describe('the list', () => {
   it('one connector for a name: its bots, and its server', async () => {
@@ -133,14 +152,26 @@ describe('a connector that sends events', () => {
     expect(within(screen.getByTestId('conn8-events')).getAllByRole('columnheader').map(head => head.textContent)).toEqual(['Time', 'Kind', 'Bot', 'Result']);
   });
 
-  it('every documented reason for refusing one is in words', async () => {
-    const list = /with a `reason`: ([^.]+)\./.exec(readFileSync(join(__dirname, '../../../docs/connectors-custom-api.md'), 'utf8'))![1]!;
-    const reasons = [...list.matchAll(/`([a-z_]+)`/g)].map(found => found[1]!);
-    expect(reasons).toHaveLength(13);
+  it('every Host and documented reason for refusing one is in words', async () => {
+    const reasons = hostRefusalReasons();
     host.bind('ada', 'Builds', { recentEvents: reasons.map((reason, index) => ({ time: iso(index * 1000), kind: 'x', result: 'refused', reason })) });
     await openPage(host, { bots: [ADA] });
-    expect(new Set(events()).size).toBe(reasons.length);
-    for (const line of events()) expect(line).toMatch(/^x \| Refused(?!conn8)\S/);
+    const lines = events();
+    expect(lines).toHaveLength(reasons.length);
+    reasons.forEach((reason, index) => {
+      expect(lines[index], `Missing UI copy for ${reason}`).toMatch(/^x \| Refused(?!conn8)\S/);
+      expect(lines[index]).not.toBe(`x | Refused${reason}`);
+    });
+    expect(new Set(lines).size).toBe(reasons.length);
+    expect(reasons).toHaveLength(13);
+
+    const doc = join(__dirname, '../../../docs/connectors-custom-api.md');
+    if (existsSync(doc)) {
+      const list = /with a `reason`: ([^.]+)\./.exec(readFileSync(doc, 'utf8'))?.[1];
+      expect(list, 'Expected a refusal reason list in connectors-custom-api.md').toBeDefined();
+      const documented = [...list!.matchAll(/`([^`]+)`/g)].map(found => found[1]!);
+      expect(documented.sort()).toEqual(reasons);
+    }
   });
 
   it('an event is on the page as soon as the Host says so, and only the last 20', async () => {
