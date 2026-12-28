@@ -85,6 +85,8 @@ type RouteAdvisor interface {
 }
 
 type RouteQuotaWindow struct {
+	ID              string   `json:"-"`
+	Label           string   `json:"-"`
 	UsedRatio       *float64 `json:"usedRatio"`
 	ResetAt         *int64   `json:"resetAt"`
 	ResetsInMinutes *int     `json:"resetsInMinutes"`
@@ -277,7 +279,7 @@ func (e *Engine) enrichRouteCandidates(ctx context.Context, req RouteRequest, ag
 				break
 			}
 		}
-		q := quotas[c.AgentID]
+		q := quotas[c.AgentID].forModel(c.Model)
 		if q.State == "exhausted" || (q.RemainingRatio != nil && *q.RemainingRatio <= 0) {
 			continue
 		}
@@ -297,7 +299,7 @@ func (e *Engine) enrichRouteCandidates(ctx context.Context, req RouteRequest, ag
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		qa, qb := quotas[a.AgentID], quotas[b.AgentID]
+		qa, qb := a.Quota, b.Quota
 		if routeQuotaTier(qa) != routeQuotaTier(qb) {
 			return routeQuotaTier(qa) < routeQuotaTier(qb)
 		}

@@ -241,12 +241,12 @@ func postMCP(t *testing.T, mux *http.ServeMux, token, host, origin string, body 
 
 func TestCanonicalToolsGrantsHashesAndSchemas(t *testing.T) {
 	tools := mcp.AllCanonicalTools()
-	if len(tools) != 78 {
-		t.Fatalf("expected exactly 78 canonical tools, got %d", len(tools))
+	if len(tools) != 82 {
+		t.Fatalf("expected exactly 82 canonical tools, got %d", len(tools))
 	}
 	mutations := mcp.AllMutationMethodNames()
-	if len(mutations) != 47 {
-		t.Fatalf("expected exactly 47 write mutations, got %d", len(mutations))
+	if len(mutations) != 50 {
+		t.Fatalf("expected exactly 50 write mutations, got %d", len(mutations))
 	}
 	errCodes := mcp.AllErrorCodes()
 	if len(errCodes) != 22 {
@@ -328,11 +328,11 @@ func TestCanonicalToolsGrantsHashesAndSchemas(t *testing.T) {
 	if got := len(mcp.DefaultInternalSessionGrants()); got != 57 {
 		t.Fatalf("P2-1: expected 57 ordinary internal grants, got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(false)); got != 63 {
-		t.Fatalf("P2-1: expected 63 bot grants (epoch=false), got %d", got)
+	if got := len(mcp.PABotToolGrants(false)); got != 67 {
+		t.Fatalf("P2-1: expected 67 bot grants (epoch=false), got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(true)); got != 67 {
-		t.Fatalf("P2-1: expected 67 bot grants (epoch=true), got %d", got)
+	if got := len(mcp.PABotToolGrants(true)); got != 71 {
+		t.Fatalf("P2-1: expected 71 bot grants (epoch=true), got %d", got)
 	}
 	workerGrants := mcp.PAWorkerToolGrants()
 	if len(workerGrants) < 2 || workerGrants[0] != "pa.progress" {
@@ -1560,7 +1560,7 @@ func TestUDSIntegrationAndMCPRegistryRoutes(t *testing.T) {
 	var schemaDoc connector.SchemaDocument
 	_ = json.NewDecoder(resp.Body).Decode(&schemaDoc)
 	_ = resp.Body.Close()
-	if len(schemaDoc.Methods) != 78 || len(schemaDoc.Mutations) != 47 || len(schemaDoc.Errors) != 22 {
+	if len(schemaDoc.Methods) != 82 || len(schemaDoc.Mutations) != 50 || len(schemaDoc.Errors) != 22 {
 		t.Fatalf("unexpected UDS /schema counts: methods=%d mutations=%d errors=%d", len(schemaDoc.Methods), len(schemaDoc.Mutations), len(schemaDoc.Errors))
 	}
 
@@ -1712,6 +1712,7 @@ func TestGolden63MCPToolSchemasAnnotationsAndJSStringifyHashesWithNode24(t *test
 
 	// Compare the original 0.7.9 catalog while the canonical test above validates all additions.
 	expanded := map[string]bool{
+		"slack.app.create": true, "slack.app.audit": true, "slack.app.update": true, "slack.bot.configure": true,
 		"workspace.list": true, "session.fork": true, "pa.bot.update": true,
 		"pa.bots.list": true, "pa.job.cancel": true, "pa.memory.list": true, "pa.memory.write": true,
 		"im.messages.send": true, "im.messages.read": true, "im.messages.search": true,

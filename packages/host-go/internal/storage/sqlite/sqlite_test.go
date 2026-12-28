@@ -455,7 +455,7 @@ func TestSettingsRepoStrictValidationAndPersistedPort(t *testing.T) {
 	if cfg.AppearanceMode != "system" || cfg.SkinLight != "default-light" || cfg.SkinDark != "default-dark" ||
 		cfg.SidebarTranslucency != nil || cfg.FrameOpacity != nil ||
 		cfg.Theme != "system" || cfg.Accent != "ember" || cfg.SystemLightTheme != "warm" ||
-		cfg.ChatFontSize != 17.5 || cfg.Port != 8990 {
+		cfg.ChatFontSize != 15 || cfg.Port != 8990 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
@@ -468,7 +468,7 @@ func TestSettingsRepoStrictValidationAndPersistedPort(t *testing.T) {
 		},
 		"keymap": map[string]any{
 			"preset":   "default",
-			"bindings": map[string]any{"app.quickSwitcher": "mod+k", "session.later": nil},
+			"bindings": map[string]any{"app.quickSwitcher": "mod+k", "session.later": nil, "channel.create": "mod+shift+c"},
 		},
 	})
 	if err != nil {
@@ -491,6 +491,9 @@ func TestSettingsRepoStrictValidationAndPersistedPort(t *testing.T) {
 	}
 	defer dbEnv.Close()
 	cfgEnv, _ := dbEnv.Settings().Load(ctx)
+	if shortcut := cfgEnv.Keymap.Bindings["channel.create"]; shortcut == nil || *shortcut != "mod+shift+c" {
+		t.Fatal("channel.create shortcut not persisted")
+	}
 	if cfgEnv.Port != 8999 {
 		t.Fatalf("expected env port 8999 to win over persisted 9123, got %d", cfgEnv.Port)
 	}

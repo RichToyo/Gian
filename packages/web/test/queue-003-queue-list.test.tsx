@@ -189,6 +189,13 @@ describe('QUEUE-003: remove / clear', () => {
     expect(onRemove).toHaveBeenCalledWith('b');
   });
 
+  it('of a conversation that is only read, it can be read: nothing in it can be changed or sent', () => {
+    render(<QueueList sessionId="sess-1" queue={[entry('a', 'first'), entry('b', 'second')]} readOnly />);
+    expect(screen.getByText('first')).toBeInTheDocument();
+    expect(screen.getByText('second')).toBeInTheDocument();
+    for (const name of [/Remove/, /Edit/, /Clear/, /Send now/]) expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
   it('QUEUE-003: Clear button fires onClear()', async () => {
     const user = userEvent.setup();
     const { onClear } = renderQueue({ queue: [entry('a', 'first')] });

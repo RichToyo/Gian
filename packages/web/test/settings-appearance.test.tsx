@@ -21,6 +21,7 @@ import { patchSettings } from '../harness/acceptance/settings-host.js';
 import { renderSettingsPage } from './settings-page-harness.js';
 import { renderWithOperations } from './operation-test-utils.js';
 import { renderThemePage } from './theme-page.js';
+import { choose, optionsOf } from './select.js';
 
 vi.mock('../src/api.js', async () => {
   const actual = await vi.importActual<typeof import('../src/api.js')>('../src/api.js');
@@ -93,10 +94,10 @@ describe('Settings › Appearance', () => {
 
   it('controls device zoom from a dropdown on the same 10% steps as Cmd +/-', () => {
     renderSettingsPage('appearance', baseConfig());
-    const select = screen.getByRole('combobox', { name: 'Zoom' }) as HTMLSelectElement;
-    expect(Array.from(select.options).map(option => option.value)).toEqual(['80', '90', '100', '110', '120', '130', '140', '150']);
+    const select = screen.getByRole('combobox', { name: 'Zoom' }) as HTMLButtonElement;
+    expect(optionsOf(select).map(option => option.value)).toEqual(['80', '90', '100', '110', '120', '130', '140', '150']);
     expect(select.value).toBe('100');
-    fireEvent.change(select, { target: { value: '130' } });
+    choose(select, '130');
     expect(select.value).toBe('130');
     expect(localStorage.getItem('gian.appearance.zoom-percent')).toBe('130');
   });

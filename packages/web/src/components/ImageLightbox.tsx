@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
+import { enter, focusables, goBack, isOnTop, keepTrail, lastFocus, trailOf } from '../ui/dialog-stack.js';
+import { named } from '../ui/index.js';
 
 export interface ZoomImage {
   src: string;
@@ -48,10 +50,14 @@ export function ImageLightbox({
 
   useEffect(() => {
     if (!open) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const dialog = root.current;
-    dialog?.focus({ preventScroll: true });
+    const frame = root.current!;
+    const trail = trailOf(lastFocus());
+    keepTrail(frame, trail);
+    const leave = enter(frame);
+    frame.focus({ preventScroll: true });
     function onKey(e: KeyboardEvent) {
+      // A dialog over it (opened by one of its buttons) has the keys.
+      if (!isOnTop(frame)) return;
       const { onClose: close, gallery: images } = latest.current;
       if (e.key === 'Escape') {
         // The panel or the page under it stays.
@@ -61,7 +67,7 @@ export function ImageLightbox({
         return;
       }
       if (e.key === 'Tab') {
-        const stops = [...(dialog?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]') ?? [])];
+        const stops = focusables(frame);
         const at = stops.indexOf(document.activeElement as HTMLElement);
         e.preventDefault();
         stops[(at + (e.shiftKey ? (at < 0 ? 0 : -1) : 1) + stops.length) % stops.length]?.focus();
@@ -75,9 +81,12 @@ export function ImageLightbox({
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
+      leave();
       const now = document.activeElement;
-      if (now && now !== document.body && !dialog?.contains(now) && now.isConnected) return;
-      (latest.current.returnTo?.() ?? before)?.focus({ preventScroll: true });
+      if (now && now !== document.body && !frame.contains(now)) return;
+      const to = latest.current.returnTo?.();
+      if (to) to.focus({ preventScroll: true });
+      else goBack(trail);
     };
   }, [open]);
 
@@ -87,8 +96,7 @@ export function ImageLightbox({
     <button
       type="button"
       className={`img-lightbox-step ${side}`}
-      aria-label={label}
-      title={label}
+      {...named(label)}
       disabled={!go}
       onClick={event => { event.stopPropagation(); go?.(); }}
     >
@@ -111,8 +119,7 @@ export function ImageLightbox({
       <button
         type="button"
         className="img-lightbox-close"
-        aria-label={t('common.close')}
-        title={t('common.close')}
+        {...named(t('common.close'))}
         onClick={onClose}
       >
         <X aria-hidden />

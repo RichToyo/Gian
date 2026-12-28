@@ -307,6 +307,27 @@ export function reconcileHistoryAfterFetch(workingTreeId: string, refsChanged: b
   }
 }
 
+/** What a page of history shows: its commits with their labels, and the branches to pick from. */
+const shownIn = (state: HistoryViewState): string =>
+  JSON.stringify([state.snapshot, state.availableRefs, state.items.slice(0, HISTORY_PAGE_SIZE).map(item => [item.sha, item.refs])]);
+
+/** After a Fetch of a Host that doesn't say whether a ref changed: load page 1
+ *  again and compare. The open commits are asked about in any case; what
+ *  moved may be a branch that isn't in the list. */
+export async function findHistoryMoves(workingTreeId: string): Promise<boolean> {
+  const matching = [...owners.values()].filter(owner => owner.workingTreeId === workingTreeId);
+  const moves = await Promise.all(matching.map(async ({ ownerSessionId }) => {
+    const before = getHistoryState(workingTreeId, ownerSessionId);
+    patch(workingTreeId, { movementRevision: before.movementRevision + 1 }, ownerSessionId);
+    await reloadHistory(workingTreeId, ownerSessionId);
+    const after = getHistoryState(workingTreeId, ownerSessionId);
+    const moved = before.status !== 'idle' && after.status === 'ready' && shownIn(before) !== shownIn(after);
+    if (moved) patch(workingTreeId, { moved }, ownerSessionId);
+    return moved;
+  }));
+  return moves.includes(true);
+}
+
 export function dismissHistoryMoved(
   workingTreeId: string,
   ownerSessionId?: string | null,

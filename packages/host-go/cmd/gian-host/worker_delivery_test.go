@@ -139,9 +139,13 @@ func TestStubAgentProcess(t *testing.T) {
 			switch {
 			case strings.Contains(text, "STUB-HOLD"):
 			case strings.Contains(text, "STUB-ASK"):
+				inputs := []any{}
+				if strings.Contains(text, "STUB-ASK-FIELDS") {
+					inputs = append(inputs, map[string]any{"id": "dryRun", "label": "Dry run", "type": "boolean", "required": true})
+				}
 				notify("interaction.requested", p.SessionID, p.StreamID, p.TurnID, map[string]any{
 					"interactionId": "inter-" + p.TurnID, "title": "Run command", "description": "run the tests",
-					"presentation": map[string]any{"kind": "approval", "tone": "warning"}, "inputs": []any{}, "context": map[string]any{"category": "command"},
+					"presentation": map[string]any{"kind": "approval", "tone": "warning"}, "inputs": inputs, "context": map[string]any{"category": "command"},
 					"actions": []map[string]any{{"id": "allow", "label": "Allow once", "style": "primary"}, {"id": "deny", "label": "Decline", "style": "danger"}},
 				})
 			default:
@@ -163,6 +167,9 @@ func TestStubAgentProcess(t *testing.T) {
 		case "interaction.respond":
 			var p proxy.InteractionRespondParams
 			_ = json.Unmarshal(req.Params, &p)
+			if p.Values["dryRun"] == true {
+				got("approval", p.SessionID, []proxy.InputItem{{Text: p.ActionID}})
+			}
 			reply(req.ID, proxy.InteractionRespondResult{Accepted: true, InteractionID: p.InteractionID, ResponseID: p.ResponseID})
 			end(p.SessionID, p.StreamID, p.TurnID, "Approved and done.", "completed")
 		default:
@@ -186,6 +193,7 @@ type workerHost struct {
 	m2   *m2Runtime
 	m45  *m4m5Runtime
 	bus  *bus.Bus
+	hub  *ws.Hub
 }
 
 func newWorkerHost(t *testing.T) *workerHost {
@@ -247,6 +255,7 @@ func (h *workerHost) start() {
 		h.Fatal(err)
 	}
 	h.db, h.m2, h.m45, h.bus = db, m2, m45, evBus
+	h.hub = hub
 }
 
 func (h *workerHost) stop() {

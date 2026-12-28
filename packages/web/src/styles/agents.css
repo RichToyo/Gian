@@ -1,0 +1,81 @@
+/* ============================================================
+   agents.css: what only the pages of an agent and an integration have
+   (v0.8.5): the arguments and variables of a start, the command, the steps of
+   an install, the terminal of a sign-in. Their header is content-head.css,
+   their sections and rows are page.css.
+   ============================================================ */
+
+.agent-lock { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+.agent-path-text { display: block; overflow-wrap: anywhere; }
+.agent-quiet { margin: 4px 0 0; color: var(--text-2); font-size: var(--fs-small); }
+.agent-home { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--link); }
+.agent-home > svg { flex: none; width: 12px; height: 12px; }
+
+/* ---------- The runtime: a file of one's own ---------- */
+.agent-path { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.agent-path > .ui-input { flex: 1 1 240px; width: auto; min-width: 0; }
+
+/* ---------- Arguments, one box each ---------- */
+.agent-args { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.agent-arg {
+  display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; min-width: 0; max-width: 100%; min-height: var(--button-sm-h); padding: 0 8px;
+  border: 1px solid var(--border, var(--hairline)); border-radius: var(--radius-control); background: var(--surface); color: var(--text);
+  font: var(--fs-small)/1.4 var(--font-mono); overflow-wrap: anywhere;
+}
+.agent-arg svg { flex: none; width: 12px; height: 12px; }
+.agent-arg[draggable="true"] { cursor: grab; }
+.agent-arg:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.agent-arg.is-locked { background: var(--surface-2); color: var(--text-2); cursor: help; }
+.agent-arg.is-locked.is-active { border-color: var(--text-2); }
+.agent-arg.is-changed { border-color: var(--accent); }
+.agent-arg.is-warned { border-color: var(--st-warn); color: var(--st-warn-word); }
+.agent-arg.is-bad { border-color: var(--danger); color: var(--danger); }
+.agent-arg.is-dragging { opacity: 0.5; }
+.agent-arg.is-add { border-style: dashed; background: none; color: var(--text-2); font-family: var(--font-sans); cursor: pointer; }
+.agent-arg.is-add:hover { background: var(--row-hover); color: var(--text); }
+.agent-arg-x { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: inherit; cursor: pointer; }
+.agent-arg-x:hover { background: var(--row-hover); }
+.agent-arg-x:focus-visible { outline: 2px solid var(--focus-ring); }
+.agent-arg-field { min-width: 120px; border-color: var(--focus-ring); outline: 0; box-shadow: 0 0 0 1px var(--focus-ring); }
+.agent-issues { display: flex; flex-direction: column; gap: 4px; }
+.agent-issue { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.agent-issue .ui-word { white-space: normal; }
+
+/* ---------- Variables, one line each ---------- */
+/* A name and its value read as text; the frame of a field comes with the pointer,
+   while one types in it, and where there is nothing in it yet. */
+.agent-env { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto auto; align-items: center; gap: 4px 8px; min-height: calc(var(--button-sm-h) + var(--row-gap)); }
+.agent-env > :first-child { margin-left: calc(-1 * var(--field-sm-pad)); }
+.agent-env .ui-input:not(:hover, :focus, :placeholder-shown, [aria-invalid="true"]) { border-color: transparent; background: none; }
+.agent-env .ui-input:read-only { border-color: transparent; background: none; box-shadow: none; }
+.agent-env.is-changed .agent-env-key { color: var(--accent-text); }
+.agent-env-value { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 0; }
+.agent-env-value > .ui-input { flex: 1; min-width: 0; }
+.agent-env-value > span { padding-left: var(--field-sm-pad); }
+.agent-env > .ui-ibtn { margin-right: calc((var(--icon-size) - var(--icon-button)) / 2); }
+.agent-env-says { grid-column: 1 / -1; padding-bottom: 4px; }
+@container ui-page (max-width: 480px) {
+  .agent-env { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 4px; }
+  .agent-env-value { grid-area: 2 / 1 / 3 / -1; margin-left: calc(-1 * var(--field-sm-pad)); }
+}
+
+/* ---------- The command ---------- */
+.ui-code .is-gians { color: var(--text-2); }
+.ui-code.is-stale { opacity: 0.6; }
+
+/* ---------- What is used, and an install ---------- */
+.agent-usage { width: 120px; }
+.agent-usage-left { min-width: 64px; text-align: right; }
+.agent-steps { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; color: var(--text-2); font-size: var(--fs-small); list-style: none; }
+.agent-steps li { display: inline-flex; align-items: center; gap: 6px; }
+.agent-steps li.is-on { color: var(--text); font-weight: var(--fw-bold); }
+.agent-steps svg { width: 12px; height: 12px; color: var(--st-ok); }
+@container ui-page (max-width: 300px) { .agent-usage { display: none; } }
+
+.agent-add-about { display: flex; align-items: flex-start; gap: 8px; }
+
+/* The dialog that signs an agent in: a terminal, which needs a height of its
+   own; the dialog takes what there is. */
+.ui-dialog.agent-login-dialog { width: 860px; }
+.agent-login-tty { box-sizing: border-box; height: min(420px, calc(100dvh - 260px)); min-height: 160px; padding: 12px; border: 1px solid var(--border, var(--hairline)); border-radius: var(--radius-button); background: var(--surface); }
+.agent-login-tty .gian-terminal { width: 100%; height: 100%; }

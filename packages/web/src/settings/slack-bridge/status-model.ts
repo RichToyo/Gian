@@ -1,5 +1,5 @@
 /**
- * Chips, row details and the Bridge card summary for Settings › Slack
+ * States, row details and the bridge's own summary for Settings › Slack
  * Bridge (slack-bridge.md §2–§3). Pure functions of the Host's status, so
  * the tables in the spec are tested directly.
  */
@@ -11,28 +11,22 @@ import type {
   SlackBridgeStatusEvent,
   SlackConnectionState,
 } from '../../api.js';
+import { formatDayTime } from '@gian/shared';
 import { fmt, plural, type Translate } from './copy.js';
+import type { StatusState } from '../../ui/index.js';
 import { undeliveredReasonKey } from './error-copy.js';
-
-export type ChipTone = 'neutral' | 'accent' | 'success' | 'danger';
 
 export interface ChipModel {
   labelKey: string;
-  tone: ChipTone;
-  /** A 6 px dot before the label. */
-  dot: boolean;
-  /** A spinner before the label (connecting). */
-  spinner: boolean;
-  /** Outline only (not set up). */
-  outline: boolean;
+  look: StatusState;
 }
 
 const CHIPS: Record<SlackConnectionState, ChipModel> = {
-  unconfigured: { labelKey: 'slackBridge.chip.unconfigured', tone: 'neutral', dot: false, spinner: false, outline: true },
-  stopped: { labelKey: 'slackBridge.chip.stopped', tone: 'neutral', dot: true, spinner: false, outline: false },
-  connecting: { labelKey: 'slackBridge.chip.connecting', tone: 'accent', dot: false, spinner: true, outline: false },
-  connected: { labelKey: 'slackBridge.chip.connected', tone: 'success', dot: true, spinner: false, outline: false },
-  error: { labelKey: 'slackBridge.chip.error', tone: 'danger', dot: true, spinner: false, outline: false },
+  unconfigured: { labelKey: 'slackBridge.chip.unconfigured', look: 'off' },
+  stopped: { labelKey: 'slackBridge.chip.stopped', look: 'stopped' },
+  connecting: { labelKey: 'slackBridge.chip.connecting', look: 'busy' },
+  connected: { labelKey: 'slackBridge.chip.connected', look: 'ready' },
+  error: { labelKey: 'slackBridge.chip.error', look: 'failed' },
 };
 
 /** A state the web doesn't know reads as not set up. */
@@ -44,15 +38,11 @@ export function chipFor(state: string | null | undefined): ChipModel {
   return CHIPS[normalizeState(state)];
 }
 
-/** 24-hour local time ("09:12"); a date first when it is not today. */
+/** "09:12"; the day first when it is not today. Null for no time, or none that can be read. */
 export function formatSince(iso: string | null | undefined, now: Date = new Date()): string | null {
   if (!iso) return null;
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return null;
-  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-  const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-  if (sameDay) return time;
-  return `${at.toLocaleDateString('en', { month: 'short', day: 'numeric' })}, ${time}`;
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? null : formatDayTime(at, now);
 }
 
 export type BotDetailKind = 'unconfigured' | 'stopped' | 'connecting' | 'connected' | 'connectedNoDm' | 'connectedDmPending' | 'dmError' | 'error';
@@ -105,10 +95,11 @@ export function secretNoteKey(backend: string | null | undefined): string {
   return 'slackBridge.secretNote.other';
 }
 
-export type SummaryTone = 'off' | 'accent' | 'success' | 'danger';
 
 export interface BridgeSummary {
-  tone: SummaryTone;
+  look: StatusState;
+  /** The state in a word or two, for the page's header. */
+  word: string;
   title: string;
   summary: string;
 }
@@ -118,7 +109,7 @@ export function isConfigured(bot: Pick<SlackBridgeBot, 'configured' | 'connectio
   return bot.configured || normalizeState(bot.connectionState) !== 'unconfigured';
 }
 
-/** The Bridge card (slack-bridge.md §3, second table). A `dmError` alone
+/** How the bridge is (slack-bridge.md §3, second table). A `dmError` alone
  *  does not count as needing attention. */
 export function bridgeSummary(t: Translate, status: Pick<SlackBridgeStatus, 'enabled' | 'running' | 'bots' | 'primaryApp' | 'secretBackend'>): BridgeSummary {
   const secret = t(secretLineKey(status.secretBackend));
@@ -126,23 +117,23 @@ export function bridgeSummary(t: Translate, status: Pick<SlackBridgeStatus, 'ena
   const states = bots.map(bot => normalizeState(bot.connectionState));
   if (!status.enabled) {
     const configured = bots.some(isConfigured) || status.primaryApp.configured;
-    return { tone: 'off', title: t('slackBridge.bridge.off'), summary: t(configured ? 'slackBridge.bridge.offConfigured' : 'slackBridge.bridge.offFirst') };
+    return { look: 'off', word: t('status.off'), title: t('slackBridge.bridge.off'), summary: t(configured ? 'slackBridge.bridge.offConfigured' : 'slackBridge.bridge.offFirst') };
   }
   if (bots.length === 0) {
-    return { tone: 'success', title: t('slackBridge.bridge.running'), summary: `${t('slackBridge.bridge.noBots')} · ${secret}` };
+    return { look: 'ready', word: t('status.running'), title: t('slackBridge.bridge.running'), summary: `${t('slackBridge.bridge.noBots')} · ${secret}` };
   }
   const connected = states.filter(state => state === 'connected').length;
   const count = plural(t, 'slackBridge.bridge.countConnected', bots.length, { c: connected });
   const attention = states.filter(state => state === 'error').length + (normalizeState(status.primaryApp.connectionState) === 'error' ? 1 : 0);
   if (attention > 0) {
-    return { tone: 'danger', title: plural(t, 'slackBridge.bridge.attention', attention), summary: `${count} · ${secret}` };
+    return { look: 'failed', word: t('slackBridge.bridge.needsAttention'), title: plural(t, 'slackBridge.bridge.attention', attention), summary: `${count} · ${secret}` };
   }
   const connecting = states.filter(state => state === 'connecting').length;
   if (!status.running || connecting > 0) {
     const n = connecting > 0 ? connecting : bots.filter(isConfigured).length;
-    return { tone: 'accent', title: t('slackBridge.bridge.starting'), summary: `${plural(t, 'slackBridge.bridge.connectingN', n)} · ${secret}` };
+    return { look: 'busy', word: t('slackBridge.bridge.starting'), title: t('slackBridge.bridge.starting'), summary: `${plural(t, 'slackBridge.bridge.connectingN', n)} · ${secret}` };
   }
-  return { tone: 'success', title: t('slackBridge.bridge.running'), summary: `${count} · ${secret}` };
+  return { look: 'ready', word: t('status.running'), title: t('slackBridge.bridge.running'), summary: `${count} · ${secret}` };
 }
 
 /** The Host's masked value (`xoxb-...1234`) as drawn: `xoxb-••••1234`. */
@@ -207,9 +198,6 @@ export function managementPair(status: Pick<SlackBridgeStatus, 'hasConfiguration
 export function canManageApps(status: Pick<SlackBridgeStatus, 'hasConfigurationToken' | 'hasRefreshToken'>): boolean {
   return managementPair(status) === 'saved';
 }
-
-/** Slack app IDs (the Host's check for update and delete). */
-export const APP_ID = /^A[A-Z0-9_]{2,31}$/;
 
 /** Only https links on slack.com hosts are offered as Install / app token links. */
 export function slackLink(url: string | null | undefined): string | null {

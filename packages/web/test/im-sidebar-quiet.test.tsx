@@ -6,9 +6,10 @@
 // and the row ⋯ menu.
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotView } from '../src/bots/bots-client.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { openHow } from '../src/workbench/open-gesture.js';
 import { ConversationSidebar, type SidebarRowActions } from '../src/conversations/ConversationSidebar.js';
@@ -51,16 +52,18 @@ const directory: ConversationDirectoryEntry[] = [
 ];
 const bots = [bot('inbox'), bot('scribe')];
 const model = (activeKey: string | null = null) => buildImSidebar({
-  directory, bots, activeKey,
+  directory, bots, shown: new Set(activeKey ? [activeKey.replace('channel:', '')] : []),
   drafts: new Set(['build', 'design', 'inbox-dm']),
   mentions: new Map([['build', 2]]),
 });
 const row = (rows: readonly ImSidebarRow[], key: string) => rows.find(item => item.key === key)!;
 
 describe('quiet IM sidebar model (im.md §4, change #6)', () => {
-  it('picks one trailing indicator: mention > needs you > unread count > draft', () => {
+  it('picks one trailing indicator: needs you > mention > unread count > draft', () => {
     const m = model();
-    expect(rowIndicator(row(m.channels, 'channel:build'))).toEqual({ kind: 'mention', n: 2 });
+    const build = row(m.channels, 'channel:build');
+    expect(rowIndicator(build)).toEqual({ kind: 'needs', n: 1 });
+    expect(rowIndicator({ ...build, needsYou: 0 })).toEqual({ kind: 'mention', n: 2 });
     expect(rowIndicator(row(m.channels, 'channel:ops-alerts'))).toEqual({ kind: 'needs', n: 1 });
     expect(rowIndicator(row(m.channels, 'channel:release'))).toEqual({ kind: 'unread', n: 3 });
     expect(rowIndicator(row(m.dms, 'channel:inbox-dm'))).toEqual({ kind: 'unread', n: 2 });
@@ -81,10 +84,11 @@ describe('quiet IM sidebar model (im.md §4, change #6)', () => {
     expect(hasAttention(item)).toBe(attention);
   });
 
-  it('does not count the open conversation as unread, but keeps its mention', () => {
+  it('does not count the open conversation as unread, but keeps what waits and its mention', () => {
     const build = row(model('channel:build').channels, 'channel:build');
     expect(build.unread).toBe(0);
-    expect(rowIndicator(build)).toEqual({ kind: 'mention', n: 2 });
+    expect(rowIndicator(build)).toEqual({ kind: 'needs', n: 1 });
+    expect(build.mentions).toBe(2);
   });
 
   it('matches the open row by key, and a bot without a DM by bot:<id>', () => {
@@ -135,9 +139,9 @@ describe('quiet IM sidebar (component)', () => {
     const actions = { openChannel: vi.fn(), openBot: vi.fn(), startDm: vi.fn() };
     const view = render(
       <LocaleProvider>
-        <ContextMenuProvider>
+        <MenuProvider>
           <ConversationSidebar model={model(activeKey)} activeKey={activeKey} actions={actions} {...(rowActions ? { rowActions } : {})} />
-        </ContextMenuProvider>
+        </MenuProvider>
       </LocaleProvider>,
     );
     return { actions, view };
@@ -146,30 +150,34 @@ describe('quiet IM sidebar (component)', () => {
   it('draws one trailing indicator per row and marks unread rows', () => {
     renderSidebar();
     const build = screen.getByTestId('channel:build');
-    expect(within(build).getByTestId('channel:build:mentions')).toHaveTextContent('@2');
-    expect(within(build).getByTestId('channel:build:mentions')).toHaveAccessibleName('2 mentions of you');
-    expect(within(build).queryByTestId('channel:build:needs')).toBeNull();
+    // What waits first, for "Needs you" leads here; the mentions are in the tooltip and keep the name bold.
+    expect(within(build).getByTestId('channel:build:needs')).toHaveAccessibleName('1 waiting for you');
+    expect(build).toHaveAttribute('data-tip', 'build\n2 mentions of you');
+    expect(within(build).queryByTestId('channel:build:mentions')).toBeNull();
     expect(within(build).queryByTestId('channel:build:count')).toBeNull();
     expect(within(build).queryByTestId('channel:build:draft')).toBeNull();
     expect(build).toHaveAttribute('data-unread', 'true');
-    expect(within(screen.getByTestId('channel:ops-alerts')).getByRole('img', { name: 'Needs you' })).toBeInTheDocument();
+    // How many wait, once: no dot or word next to the number.
+    expect(screen.getByTestId('channel:ops-alerts:needs')).toHaveAccessibleName('1 waiting for you');
+    expect(within(screen.getByTestId('channel:ops-alerts')).getAllByRole('img')).toHaveLength(1);
     expect(screen.getByTestId('channel:ops-alerts')).not.toHaveAttribute('data-unread');
     expect(screen.getByTestId('channel:release:count')).toHaveAccessibleName('3 unread');
     expect(screen.getByTestId('channel:inbox-dm:count')).toHaveTextContent('2');
     expect(screen.queryByTestId('channel:inbox-dm:draft')).toBeNull();
     expect(screen.getByTestId('channel:inbox-dm')).toHaveAttribute('data-draft', 'true');
     expect(within(screen.getByTestId('channel:design')).getByRole('img', { name: 'Unsent draft' })).toBeInTheDocument();
-    expect(screen.getByTestId('channel:quiet').querySelector('.ims-trail')).toBeNull();
+    expect(screen.getByTestId('channel:quiet').querySelector('.side-end')).toBeNull();
   });
 
   it('shows a remote bot’s host as a quiet suffix; offline dims the row', () => {
     renderSidebar();
     const review = screen.getByTestId('channel:review-dm');
     expect(within(review).getByTestId('host-badge')).toHaveTextContent('@ Mac mini');
+    expect(review).toHaveAttribute('data-tip-cut', 'Review @ Mac mini');
     expect(review).not.toHaveAttribute('data-offline');
     const ops = screen.getByTestId('channel:ops-dm');
     expect(within(ops).getByTestId('host-badge')).toHaveAttribute('data-off', 'true');
-    expect(within(ops).getByTestId('host-badge')).toHaveAttribute('title', 'Studio is offline');
+    expect(within(ops).getByTestId('host-badge')).toHaveAttribute('data-tip', 'Studio is offline');
     expect(ops).toHaveAttribute('data-offline', 'true');
     expect(within(ops).getByRole('img', { name: 'Offline' })).toBeInTheDocument();
   });
@@ -208,6 +216,12 @@ describe('quiet IM sidebar (component)', () => {
     expect(screen.getByTestId('im-utilities')).toBe(screen.getByTestId('conversation-sidebar').firstElementChild);
     fireEvent.click(screen.getByTestId('bot-add'));
     expect(actions.startDm).toHaveBeenCalledTimes(1);
+    // So does the last row of the section, while it is open.
+    expect(screen.getByTestId('section-dms').lastElementChild).toBe(screen.getByTestId('bot-add-row'));
+    fireEvent.click(screen.getByTestId('bot-add-row'));
+    expect(actions.startDm).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTestId('section-dms-toggle'));
+    expect(screen.queryByTestId('bot-add-row')).toBeNull();
   });
 
   it('a collapsed section counts its unread conversations, keeps them listed and ends with "N more"', () => {
@@ -228,6 +242,30 @@ describe('quiet IM sidebar (component)', () => {
     expect(screen.getByTestId('section-channels-more')).toHaveTextContent('2 more');
   });
 
+  it('draws only the two rows again when another conversation opens, and does what the actions of now say', () => {
+    const drawn: string[] = [];
+    const many = Array.from({ length: 40 }, (_, n) => Object.defineProperty(entry(`c${n}`, 'group'), 'title', { get: () => { drawn.push(`c${n}`); return `c${n}`; } }));
+    const at = (activeKey: string, openChannel = vi.fn()) => (
+      <ConversationSidebar model={buildImSidebar({ directory: many, bots, shown: new Set([activeKey.replace('channel:', '')]) })} activeKey={activeKey} actions={{ openChannel, openBot: vi.fn() }} />
+    );
+    let show!: (list: ReactNode) => void;
+    function App() {
+      const [list, setList] = useState<ReactNode>(() => at('channel:c3'));
+      show = setList;
+      return <>{list}</>;
+    }
+    render(<LocaleProvider><MenuProvider><App /></MenuProvider></LocaleProvider>);
+    expect(new Set(drawn).size).toBe(40);
+    drawn.length = 0;
+    const openNow = vi.fn();
+    act(() => show(at('channel:c8', openNow)));
+    expect([...new Set(drawn)].sort()).toEqual(['c3', 'c8']);
+    expect(screen.getByTestId('channel:c8')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('channel:c3')).not.toHaveAttribute('aria-current');
+    fireEvent.click(screen.getByTestId('channel:c20'));
+    expect(openNow).toHaveBeenCalledWith('c20');
+  });
+
   it('names one mention in the singular', () => {
     render(
       <LocaleProvider>
@@ -236,6 +274,7 @@ describe('quiet IM sidebar (component)', () => {
       </LocaleProvider>,
     );
     expect(screen.getByTestId('channel:release:mentions')).toHaveAccessibleName('1 mention of you');
+    expect(screen.getByTestId('channel:release:mentions')).toHaveTextContent('@1');
   });
 
   it('a row is one button, without a ⋯; its menu offers a new tab and only the wired actions', async () => {
@@ -243,7 +282,8 @@ describe('quiet IM sidebar (component)', () => {
     const leave = vi.fn();
     renderSidebar({ rowActions: { markRead, leave } });
     const row = (key: string) => screen.getByTestId(`channel:${key}`);
-    expect(within(row('release').parentElement!).getAllByRole('button')).toEqual([row('release')]);
+    expect(row('release').tagName).toBe('BUTTON');
+    expect(row('release').querySelector('button, [role="button"]')).toBeNull();
     fireEvent.contextMenu(row('release'));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }));
     expect(markRead).toHaveBeenCalledWith(expect.objectContaining({ key: 'channel:release' }));

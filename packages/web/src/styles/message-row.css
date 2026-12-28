@@ -1,0 +1,172 @@
+/* ============================================================
+   message-row.css: what only IM puts into a message's row, over the messages
+   and under the composer (v0.8.5). The row itself, the day line, the bar under
+   a message, the toolbar over it and a question's frame are one set for all of
+   Gian: @gian/chat-ui, styles/message-row.css.
+   ============================================================ */
+
+/* ---------- The list ---------- */
+/* A layer of its own: without it every key in the box under it has the browser
+   walk all of its rows again to paint the page. */
+.cv-scroll { flex: 1; min-height: 0; overflow: hidden auto; isolation: isolate; padding: 0 0 12px; container: chat-pane / inline-size; }
+.cv-end { display: block; height: 0; }
+/* A conversation shorter than its window rests on the message box: channels,
+   DMs, sessions and a bot's page (v0.8.5). Once it is longer, this does
+   nothing. To have it hang from the top again, take out this line. */
+.cv-rests { align-content: safe end; }
+/* Where a conversation begins, over its first day; alone in an empty one. */
+.cv-beginning { margin: 0; padding: 16px 20px 8px; color: var(--text-3); font-size: var(--msg-small); }
+/* An agent's: the outline at its right edge measures from here. */
+.main-scroll.cv-scroll, .sidechat-scroll.cv-scroll { position: relative; padding: 0 0 12px; }
+/* Room for the amber pill over the end of the list (below): the last message
+   is read over it, not under it. In a thread it is in the dock of the composer,
+   and what passes there can be read and clicked beside the pill. */
+.cv-scroll[data-asked="true"] .cv-end { height: 28px; }
+.cv-thread-dock:has(> .cv-pills > .cv-pill-needs) { border-top: 28px solid transparent; background-clip: padding-box; pointer-events: none; }
+.cv-thread-dock:has(> .cv-pills > .cv-pill-needs) > * { pointer-events: auto; }
+/* The first unread message: a line, and "New" at its end. On a day's own line
+   when the day starts with it. */
+.cv-new { position: relative; z-index: 2; display: flex; align-items: center; justify-content: flex-end; flex: none; height: 0; padding-right: 16px; pointer-events: none; }
+.cv-new::before { content: ""; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--danger); }
+.cv-new > span { position: relative; padding: 0 4px; background: var(--surface); color: var(--danger); font: var(--fw-bold) var(--fs-small)/var(--lh-small-text) var(--font-sans); }
+.cv-day + .cv-new { top: -20px; }
+
+/* ---------- In a row ---------- */
+.cv-msg[data-saved="true"] { background: color-mix(in oklch, var(--accent-soft) 45%, transparent); }
+.cv-msg[data-saved="true"]:hover { background: color-mix(in oklch, var(--accent-soft) 70%, transparent); }
+.cv-saved-mark { position: absolute; top: 8px; left: 2px; display: inline-flex; color: var(--accent-text); }
+.cv-saved-mark svg { width: 13px; height: 13px; }
+.cv-author, .cv-author-av { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.cv-author { text-align: left; }
+.cv-author:hover b { text-decoration: underline; text-underline-offset: 2px; }
+.cv-author-av { border-radius: var(--radius-button); }
+.cv-remote { color: var(--text-3); font-size: var(--msg-meta); }
+.cv-remote[data-offline="true"] { text-decoration: line-through; }
+.cv-edited, .cv-edit-hint { color: var(--text-3); font-size: var(--msg-small); }
+.cv-edit-hint { font-style: italic; }
+.cv-cont-meta { display: flex; gap: 6px; }
+.cv-edit { margin-top: 4px; }
+/* What it says: nothing of the Markdown is restyled here (see the top). */
+.cv-tombstone { color: var(--text-3); font-size: var(--msg); font-style: italic; line-height: var(--msg-row-line); }
+.cv-mention { padding: 1px 2px; border-radius: 2px; background: var(--mention-pill-bg); color: var(--mention-pill-fg); font-weight: 400;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+/* You: a little stronger. Both pass AA on every skin (test/mention-contrast.test.ts). */
+.cv-mention[data-self="true"] { font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--mention-pill-fg) 40%, transparent); }
+
+/* A reply that also went to the channel: which thread it is from. */
+.cv-broadcast { display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-2); font: inherit;
+  font-size: var(--msg-small); line-height: 1.4; white-space: nowrap; cursor: pointer; }
+.cv-broadcast svg { flex: none; width: 13px; height: 13px; }
+.cv-broadcast-excerpt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-broadcast:hover .cv-broadcast-excerpt { text-decoration: underline; }
+.cv-also-tag { display: inline-block; color: var(--text-3); font-size: var(--msg-small); }
+
+/* ---------- Reactions ---------- */
+.cv-rx { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0; }
+.cv-rc { position: relative; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 24px; padding: 0 8px; border: 0; border-radius: 12px;
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); font: inherit; font-size: var(--fs-meta); line-height: 1; font-variant-numeric: tabular-nums; cursor: default; }
+.cv-rc .e { font-size: 16px; line-height: 1; }
+.cv-rc[data-mine="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); color: var(--accent-text); font-weight: 700; }
+button.cv-rc { cursor: pointer; }
+button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.cv-rx-add-wrap { display: inline-flex; }
+.cv-rx-add { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: var(--surface-2); color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--hairline); font: inherit; font-size: var(--fs-text); line-height: 1; cursor: pointer; }
+.cv-rx-add:hover, .cv-rx-add[aria-expanded="true"] { color: var(--text); background: var(--surface-3); }
+.cv-rc:focus-visible, .cv-rx-add:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* The message a dialog asks about: its first lines. */
+.cv-delete-what { max-height: 4lh; overflow: hidden; padding-left: 12px; border-left: 4px solid var(--hairline); overflow-wrap: anywhere; }
+.cv-msg-delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; font-size: var(--msg-small); line-height: 1.4; }
+.cv-msg-delivery[data-state="pending"] { color: var(--text-3); }
+.cv-msg-delivery[data-state="failed"] { color: var(--danger); }
+.cv-msg-delivery-err { color: var(--text-2); }
+.cv-deliveries { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 4px; }
+.cv-delivery { display: inline-flex; align-items: center; gap: 6px; min-height: 20px; color: var(--text-2); font-size: var(--msg-small); }
+.cv-delivery-retry { padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+.cv-delivery-retry:hover { text-decoration: underline; }
+.cv-delivery-retry:disabled { color: var(--text-disabled); cursor: default; }
+.cv-delivery-retry:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* A failed delivery: neutral text with a red dot, its reason in muted text
+   under it; never a tinted box. */
+.cv-delivery-fail { display: flex; flex-direction: column; gap: 2px; max-width: 100%; }
+.cv-delivery-fail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cv-delivery-reason { margin: 0 0 0 13px; color: var(--text-3); font-size: var(--msg-small); line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-delivery-reason[data-tone="retry-error"] { color: var(--danger); }
+/* "Seen by": a quiet strip, so its signs never look like reactions. */
+.cv-seen { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; color: var(--text-3); font-size: var(--msg-meta); }
+.cv-seen-k { margin-right: 2px; }
+.cv-seen > .ima-receipt { height: 20px; padding: 0 6px 0 2px; background: none; }
+.cv-seen > .ima-receipt > :first-child { flex: none; }
+.cv-seen > .ima-receipt .ima-receipt-emoji { font-size: var(--msg-meta); }
+
+/* ---------- Picking messages to forward ---------- */
+.cv-msg[data-selecting="true"] { padding-left: 44px; cursor: pointer; }
+.cv-msg[data-selected="true"] { background: color-mix(in oklab, var(--accent-soft) 60%, transparent); }
+.cv-select { position: absolute; top: 18px; left: 16px; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.cv-msg[data-continued="true"] > .cv-select { top: 8px; }
+
+/* ---------- The jump flash (jump-flash.ts) ---------- */
+/* Fades to the row's own background (no end colour), then the marks clear. */
+.cv-msg[data-flash="true"] { animation: cv-jump-flash var(--time-flash) ease-out; }
+@keyframes cv-jump-flash {
+  0%, 30% { background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  100% { box-shadow: inset 3px 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-msg[data-flash="true"] { background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+}
+
+/* ---------- Files in a sent message ---------- */
+.imc-sent { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; }
+.imc-sent .imc-tiles, .imc-sent .imc-cards { gap: 8px; }
+.imc-sent .imc-tile { width: 160px; height: 120px; border-radius: var(--radius-button); }
+.imc-sent .imc-card { box-sizing: border-box; height: 62px; border-radius: var(--radius-float); font-size: var(--msg-small); }
+.imc-sent .imc-card-main { gap: 12px; padding: 0 12px; }
+.imc-sent .imc-type { box-sizing: border-box; width: 36px; height: 36px; padding: 9px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); }
+.imc-sent .imc-type[data-tone="fail"] { color: var(--danger); }
+.imc-sent .imc-card-name { font-size: var(--msg); font-weight: var(--fw-bold); }
+.imc-sent .imc-card-meta { font-size: var(--msg-small); }
+
+/* The same in a session and on a bot's page (MessageFiles.tsx). */
+.msg-file { position: relative; display: inline-flex; min-width: 0; max-width: min(320px, 100%); }
+.msg-file > .msg-file-att { max-width: 100%; cursor: pointer; }
+.msg-file > .msg-file-att:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.msg-file:is(:hover, .ctx-on, :has(.ctx-on, [aria-expanded="true"])) > .msg-file-att { background: var(--surface-2); }
+.msg-file-more { position: absolute; top: 3px; right: 3px; opacity: 0; }
+.msg-file:hover .msg-file-more, .msg-file:has(:focus-visible) .msg-file-more, .msg-file-more[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .msg-file-more { opacity: 1; } }
+.msg-file[data-gone="true"] .msg-file-name { color: var(--text-2); text-decoration: line-through; }
+
+/* ---------- Over and under the messages ---------- */
+/* Pills over the last message: what waits for you further up, new messages
+   further down. They lie over the list and take no room of it. */
+.cv-pills, .cv-pills-top { position: relative; z-index: 12; display: flex; flex: none; justify-content: center; gap: 8px; height: 0; }
+.cv-pills { align-items: flex-end; }
+.cv-pills-top { top: 44px; align-items: flex-start; }
+.cv-pills > *, .cv-pills-top > * { flex: none; }
+.cv-pills > .cv-pill { margin-bottom: 8px; }
+.cv-pill { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; padding: 0 12px; border: 0; border-radius: 24px; background: var(--accent); color: var(--on-accent);
+  box-shadow: var(--shade-pill); font: var(--fw-bold) var(--fs-small)/1 var(--font-sans); white-space: nowrap; cursor: pointer; }
+.cv-pill > svg { flex: none; width: 14px; height: 14px; }
+.cv-pill:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* The way down, while nothing new came (components/BackToBottom.tsx). */
+.cv-pill-down { width: 28px; padding: 0; justify-content: center; background: var(--surface); color: var(--text-2); box-shadow: 0 0 0 1px var(--hairline), var(--shade-pill); }
+.cv-pill-down:hover { background: linear-gradient(var(--row-hover) 0 0), var(--surface); color: var(--text); }
+/* Solid: words pass under it. */
+.cv-pill-needs { background: linear-gradient(var(--st-warn-fill) 0 0), var(--surface); color: var(--st-warn-word); box-shadow: 0 0 0 1px color-mix(in oklab, var(--warn) 45%, transparent), var(--shade-pill); }
+/* Room for both: the note of a moment stands over the pills. */
+.imc-toast-region:has(+ .cv-pills) > .ui-toast { bottom: 48px; }
+/* The band under a composer, always there: what the bots do. */
+.cv-under { display: flex; align-items: center; flex: none; box-sizing: border-box; height: 24px; min-width: 0; padding: 0 20px; }
+.cv-live-status { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/1.25 var(--font-sans); }
+.cv-live-status[data-state="waiting"] { color: var(--st-warn-word); }
+.cv-live-status b { color: var(--text); }
+.cv-live-status > span:not(.cv-typing), .cv-live-more { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-live-more { padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: inherit; font: inherit; cursor: pointer; }
+.cv-live-more:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cv-live-more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cv-typing { display: inline-flex; flex: none; gap: 2px; margin-left: -2px; }
+.cv-typing i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; animation: ima-dot var(--time-dots) infinite; }
+.cv-typing i:nth-child(2) { animation-delay: calc(var(--time-dots) / 6); }
+.cv-typing i:nth-child(3) { animation-delay: calc(var(--time-dots) / 3); }

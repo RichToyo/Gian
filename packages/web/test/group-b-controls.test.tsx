@@ -14,6 +14,7 @@ import { chatRowMenuEntries, type ChatRowActions } from '../src/components/chat-
 import { LocaleProvider } from '../src/i18n/index.js';
 import { EN } from '../src/i18n/en.js';
 import { COMMANDS_SEARCH_REGISTRY, matchRegistryEntries } from '../src/search/registry.js';
+import { choose } from './select.js';
 
 const t = (key: string) => EN[key] ?? key;
 
@@ -123,10 +124,10 @@ describe('Group B controls', () => {
       </LocaleProvider>,
     );
 
-    const select = await screen.findByTestId('bot-dm-visibility') as HTMLSelectElement;
+    const select = await screen.findByTestId('bot-dm-visibility') as HTMLButtonElement;
     expect(select.value).toBe('private');
 
-    fireEvent.change(select, { target: { value: 'public' } });
+    choose(select, 'public');
     await waitFor(() => expect(puts).toEqual([{ dm_visibility: 'public' }]));
     expect(select.value).toBe('public');
   });

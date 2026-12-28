@@ -77,6 +77,7 @@ type Dispatcher struct {
 	conn                 *connector.Service
 	creds                *CredentialStore
 	ledger               *Ledger
+	slack                slackBinding
 	browser              BrowserRuntime
 	cua                  cuaBridge
 	computer             ComputerRuntime
@@ -1317,6 +1318,12 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 		return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("caller is not granted method %q", method))
 	}
 
+	if strings.HasPrefix(method, "slack.") {
+		if denied := d.checkSlackAccess(ctx, actor, reqID, idempotencyKey); denied != nil {
+			return *denied
+		}
+	}
+
 	// PA Bot hard guards (Section 2.3 & P0-1).
 	if actor.Role == RolePABot {
 		if method == "session.create" {
@@ -1492,6 +1499,8 @@ func (d *Dispatcher) execute(ctx context.Context, actor Actor, reqID, method str
 		return d.execQueue(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "browser."):
 		return d.execBrowser(ctx, actor, reqID, method, params)
+	case strings.HasPrefix(method, "slack."):
+		return d.execSlack(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "interaction."):
 		return d.execInteraction(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "im."):
@@ -3696,7 +3705,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		globalInFlightFences[fenceKey] = execFence
 		d.writeMu.Unlock()
 		globalInteractionMu.Unlock()
-		defer d.publishRequestAnswered(sessID) // however it ends; copies of the request may close
+		defer d.publishRequestAnswered(sessID, interID) // however it ends; copies of the request may close
 
 		normalExit := false
 		// R8-P0-4 & R9-P1-3: Once execution enters provider runtime, panic recovery MUST NEVER restore 'pending'
@@ -5583,9 +5592,9 @@ func (d *Dispatcher) endWithdrawnAssignments(ctx context.Context, sessionID stri
 	}
 }
 
-func (d *Dispatcher) publishRequestAnswered(sessionID string) {
+func (d *Dispatcher) publishRequestAnswered(sessionID, interactionID string) {
 	if d.bus != nil {
-		d.bus.Publish(bus.Event{Topic: "approval:updated", SessionID: sessionID, Timestamp: d.clock().UTC()})
+		d.bus.Publish(bus.Event{Topic: "approval:updated", SessionID: sessionID, Payload: interactionID, Timestamp: d.clock().UTC()})
 	}
 }
 

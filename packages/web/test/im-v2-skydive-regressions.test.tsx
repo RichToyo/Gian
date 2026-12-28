@@ -6,12 +6,14 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { invalidateImDirectory } from '../src/conversations/im-directory.js';
 import { StartDmDialog } from '../src/conversations/StartDmDialog.js';
 import { BotDmVisibilityControl } from '../src/botsv8/GearRuntime.js';
+import { PreviewRouteContext } from '../src/panels8/preview-routing.js';
 import { SentAttachments } from '../src/im-composer/SentAttachments.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import { Slot, useGroupSlots } from '../src/conversations/group-slots.js';
 import type { BotView } from '../src/bots/bots-client.js';
+import { choose } from './select.js';
 
 const bot = (id: string, name: string) => ({ id, name, icon: 'bot', color: 'blue' }) as unknown as BotView;
 
@@ -85,14 +87,16 @@ describe('IM V2 Skydive Bug Regressions', () => {
       </LocaleProvider>,
     );
 
-    const searchInput = screen.getByRole('textbox');
+    const searchInput = screen.getByRole('searchbox');
     await waitFor(() => expect(screen.getByText('Bot B')).toBeInTheDocument());
     expect(screen.getByText('@bota')).toBeInTheDocument();
 
+    // Without a word Enter takes nobody.
+    await user.type(searchInput, '{Enter}');
+    expect(calls.some(c => c.method === 'POST')).toBe(false);
     await user.type(searchInput, 'Bot B');
-    const remoteChoice = screen.getByRole('button', { name: /Bot B/i });
-    expect(remoteChoice).toHaveTextContent('Host B');
-    await user.click(remoteChoice);
+    expect(screen.getByRole('button', { name: /Bot B/i })).toHaveTextContent('Host B');
+    await user.keyboard('{Enter}');
 
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith('conv_dm_remote_b'));
     expect(calls.find(c => c.url === '/api/im/dm' && c.method === 'POST')?.body).toEqual({ member_id: 'mem_bot_remote_b' });
@@ -152,7 +156,7 @@ describe('IM V2 Skydive Bug Regressions', () => {
     resolveReload?.();
   });
 
-  it('BUG-3: V2 cross-host file and image attachments pass strict schema and render real download & preview URLs', () => {
+  it('BUG-3: V2 cross-host file and image attachments pass strict schema and render real file & preview URLs', () => {
     const historyPage = conversationHistorySchema.parse({
       channelId: 'conv_att_room',
       epoch: '1',
@@ -182,20 +186,23 @@ describe('IM V2 Skydive Bug Regressions', () => {
     });
 
     const msg = historyPage.items[0]!;
+    const openAttachment = vi.fn();
     render(
       <LocaleProvider>
-        <SentAttachments
-          entryId={msg.id}
-          attachments={msg.attachments}
-          testId="sent-v2-atts"
-          attachmentUrl={ref => `/api/pa/channels/${historyPage.channelId}/entries/${msg.id}/attachments/${ref}`}
-        />
+        <PreviewRouteContext.Provider value={{ openPath: vi.fn(), openAttachment, openUrl: () => true }}>
+          <SentAttachments
+            entryId={msg.id}
+            attachments={msg.attachments}
+            testId="sent-v2-atts"
+            attachmentUrl={ref => `/api/pa/channels/${historyPage.channelId}/entries/${msg.id}/attachments/${ref}`}
+          />
+        </PreviewRouteContext.Provider>
       </LocaleProvider>,
     );
 
-    const downloadLink = screen.getByTestId('sent-file-att_txt_01-download') as HTMLAnchorElement;
-    expect(downloadLink.getAttribute('href')).toBe('/api/pa/channels/conv_att_room/entries/msg_att_1/attachments/att_txt_01');
-    expect(downloadLink.getAttribute('download')).toBe('im-v2-attachment-test.txt');
+    fireEvent.click(screen.getByRole('button', { name: 'im-v2-attachment-test.txt' }));
+    expect(openAttachment).toHaveBeenCalledWith({ key: 'msg_att_1:att_txt_01', name: 'im-v2-attachment-test.txt',
+      url: '/api/pa/channels/conv_att_room/entries/msg_att_1/attachments/att_txt_01' }, { pin: false });
 
     const imgTile = screen.getByTestId('sent-image-att_img_02');
     const imgEl = within(imgTile).getByRole('img', { name: 'diagram.png' }) as HTMLImageElement;
@@ -312,11 +319,11 @@ describe('IM V2 Skydive Bug Regressions', () => {
       </LocaleProvider>,
     );
 
-    const select = await screen.findByTestId('bot-dm-visibility') as HTMLSelectElement;
+    const select = await screen.findByTestId('bot-dm-visibility') as HTMLButtonElement;
     expect(select.value).toBe('private');
     expect(screen.queryByTestId('bot-dm-visibility-auto')).toBeNull();
 
-    fireEvent.change(select, { target: { value: 'public' } });
+    choose(select, 'public');
     await waitFor(() => expect(puts).toEqual([{ dm_visibility: 'public' }]));
     expect(select.value).toBe('public');
 
@@ -328,7 +335,7 @@ describe('IM V2 Skydive Bug Regressions', () => {
       </LocaleProvider>,
     );
     await waitFor(() => {
-      const reloaded = screen.getByTestId('bot-dm-visibility') as HTMLSelectElement;
+      const reloaded = screen.getByTestId('bot-dm-visibility') as HTMLButtonElement;
       expect(reloaded.value).toBe('public');
     });
   });

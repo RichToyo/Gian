@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLaunchConfig, AgentLaunchPreview, ProviderLaunchCatalog, UserAgentStatus } from '@gian/shared';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
@@ -81,6 +82,8 @@ interface Host {
   requests: string[];
   /** GET /launch's runtimeInstalledAt (Host 45cd3f12); null for a custom runtime. */
   installedAt?: string | null;
+  /** A probe answers after this. */
+  probing?: Promise<void>;
 }
 
 /**
@@ -153,6 +156,7 @@ function stubHost(host: Host) {
       }
       if (route === 'check-runtime') return json({ agent: current });
       if (route === 'probe') {
+        await host.probing;
         return json({ ok: true, pluginId: 'claude', runtimeKind: 'custom', binary: { ok: true, code: 'OK', path: body.runtime?.path, version: '2.2.0', verification: 'unverified', message: '' }, validation: { valid: true, errors: [], warnings: [] }, runningSessionCount: 0, runningSessionIds: [] });
       }
     }
@@ -232,7 +236,7 @@ describe('Agent launch editor (v0.8.2 WS-4c)', () => {
     const row = rows[rows.length - 1]!;
     fireEvent.change(within(row).getByTestId('agent-env-key'), { target: { value: 'NEW_API_TOKEN' } });
     // Secret starts on for a credential-looking key; the field is write-only.
-    expect(within(row).getByTestId('agent-env-secret').getAttribute('aria-checked')).toBe('true');
+    expect(within(row).getByRole('checkbox', { name: /Secret/ })).toBeChecked();
     const field = within(row).getByTestId('agent-env-secret-input') as HTMLInputElement;
     expect(field.type).toBe('password');
     fireEvent.change(field, { target: { value: SECRET } });
@@ -393,7 +397,7 @@ describe('Agent launch editor (v0.8.2 WS-4c)', () => {
     await waitFor(() => expect(toasts()).toContain('Created Claude Code copy. MY_API_TOKEN came over as Not set: add its value there.'));
     // The list refreshes with the copy, which is selected on its Launch tab.
     expect(await screen.findByTestId('agent-row-ag-copy')).toBeTruthy();
-    await waitFor(() => expect(screen.getByTestId('agent-row-ag-copy').getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(screen.getByTestId('agent-row-ag-copy').getAttribute('aria-current')).toBe('page'));
     await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-copy/launch'));
     await waitFor(() => {
       const token = screen.getAllByTestId('agent-env-row').find(row => row.getAttribute('data-key') === 'MY_API_TOKEN')!;
@@ -449,6 +453,25 @@ describe('Agent launch editor (v0.8.2 WS-4c)', () => {
     await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-kimi/launch'));
     expect(await screen.findByTestId('agent-launch-summary')).toBeTruthy();
     expect(screen.queryByTestId('agent-launch-tab')).toBeNull();
+  });
+
+  it('opens the program chooser with one press from a path that was just typed, though leaving the field checks it', async () => {
+    const pickProgram = vi.fn().mockResolvedValue('/opt/tools/claude-next');
+    vi.stubGlobal('gianDesktop', { files: { pickProgram } });
+    render();
+    const tab = await openEditor();
+    const card = within(tab).getByTestId('agent-runtime-card'), user = userEvent.setup();
+    await user.click(within(card).getByTestId('agent-runtime-kind-custom'));
+    const field = within(card).getByTestId<HTMLInputElement>('agent-runtime-input');
+    await user.type(field, '/opt/tools/typed');
+    let checked!: () => void;
+    host.probing = new Promise(resolve => { checked = resolve; });
+    await user.click(within(card).getByTestId('agent-runtime-choose'));
+    expect(host.requests).toContain('POST /api/agents/ag-claude/probe');
+    await waitFor(() => expect(field.value).toBe('/opt/tools/claude-next'));
+    expect(pickProgram.mock.calls).toEqual([[{ defaultPath: '/opt/tools/typed' }]]);
+    checked();
+    await waitFor(() => expect(field.readOnly).toBe(false));
   });
 
   it('checks an unsaved custom path with the agent probe and offers Use anyway for an unverified version (V2)', async () => {
@@ -613,15 +636,17 @@ describe('Agent launch editor follow-ups (v0.8.2 WS-4c, Host 45cd3f12)', () => {
     fireEvent.click(screen.getByTestId('agent-tab-usage'));
     const dialog = await screen.findByTestId('agent-launch-unsaved');
     expect(dialog.textContent).toContain('Discard unsaved launch changes?');
+    // Enter throws nothing away.
+    expect(within(dialog).getByTestId('agent-launch-unsaved-keep')).toHaveFocus();
     expect(dialog.textContent).toContain('Claude Code has launch changes that aren’t saved.');
     fireEvent.click(within(dialog).getByTestId('agent-launch-unsaved-keep'));
     await waitFor(() => expect(screen.queryByTestId('agent-launch-unsaved')).toBeNull());
     expect(screen.getByTestId('agent-launch-dirty-summary').textContent).toBe('1 argument');
-    expect(screen.getByTestId('agent-tab-launch').getAttribute('aria-checked') ?? screen.getByTestId('agent-tab-launch').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('agent-tab-launch').getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getByTestId('agent-row-ag-review'));
     fireEvent.click(within(await screen.findByTestId('agent-launch-unsaved')).getByTestId('agent-launch-unsaved-discard'));
-    await waitFor(() => expect(screen.getByTestId('agent-row-ag-review').getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(screen.getByTestId('agent-row-ag-review').getAttribute('aria-current')).toBe('page'));
     await waitFor(() => expect(host.requests).toContain('GET /api/agents/ag-review/launch'));
     expect(host.puts).toHaveLength(0);
   });

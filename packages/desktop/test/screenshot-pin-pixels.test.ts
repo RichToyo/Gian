@@ -32,26 +32,43 @@ describe('pinned screenshot pixels', { ...options, concurrency: true }, () => {
     });
   }
 
-  it('fills the window at other sizes and returns to exact pixels', async () => {
-    const quarters = encodePng(400, 200, (x, y) => [x < 200 ? 250 : 20, y < 100 ? 240 : 30, 90]);
-    const pin = await PinPage.open(browser!, quarters, { width: 200, height: 100, scale: 2 });
-    try {
-      for (const [width, height] of [[300, 150], [80, 40], [200, 100]] as const) {
-        await pin.page.setViewportSize({ width, height });
-        // The browser can report the new width and height one after the other.
-        await pin.page.waitForFunction(([w, h]) => {
-          const canvas = document.getElementById('pin') as HTMLCanvasElement;
-          return innerWidth === w && innerHeight === h && canvas.width === w! * 2 && canvas.height === h! * 2;
-        }, [width, height]);
-        await pin.page.evaluate(() => { (document.activeElement as HTMLElement).blur(); });
-        const shown = decodePng(await pin.page.screenshot());
-        assertPixel(shown.at(0, 0), [250, 240, 90], 'top left');
-        assertPixel(shown.at(shown.width - 1, 0), [20, 240, 90], 'top right');
-        assertPixel(shown.at(0, shown.height - 1), [250, 30, 90], 'bottom left');
-        assertPixel(shown.at(shown.width - 1, shown.height - 1), [20, 30, 90], 'bottom right');
-        assertPixel(shown.at(shown.width / 2 - 8, 8), [250, 240, 90], 'left of the middle');
-        assertPixel(shown.at(shown.width / 2 + 8, 8), [20, 240, 90], 'right of the middle');
+  for (const [name, width, height] of [['', 400, 200], [', also an odd image', 399, 199]] as const) {
+    it(`fills the window at other sizes and returns to exact pixels${name}`, async () => {
+      const quarters = encodePng(width, height, (x, y) => [x < 200 ? 250 : 20, y < 100 ? 240 : 30, 90]);
+      const pin = await PinPage.open(browser!, quarters, { width: 200, height: 100, scale: 2 });
+      try {
+        for (const view of [{ width: 300, height: 150 }, { width: 80, height: 40 }, { width: 200, height: 100 }]) {
+          await pin.page.setViewportSize(view);
+          // The browser can report the new width and height one after the other.
+          await pin.page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, view);
+          // A picture taken now can still be of a frame with half of the change.
+          await pin.page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+          // A canvas has its content one frame after its new size, and the pin
+          // blinked. It only repeats the edge of an odd image at its own size.
+          assert.equal(await pin.page.isVisible('canvas'), view.width === 200 && width === 399);
+          await pin.page.evaluate(() => { (document.activeElement as HTMLElement).blur(); });
+          const shown = decodePng(await pin.page.screenshot());
+          assertPixel(shown.at(0, 0), [250, 240, 90], 'top left');
+          assertPixel(shown.at(shown.width - 1, 0), [20, 240, 90], 'top right');
+          assertPixel(shown.at(0, shown.height - 1), [250, 30, 90], 'bottom left');
+          assertPixel(shown.at(shown.width - 1, shown.height - 1), [20, 30, 90], 'bottom right');
+          assertPixel(shown.at(shown.width / 2 - 8, 8), [250, 240, 90], 'left of the middle');
+          assertPixel(shown.at(shown.width / 2 + 8, 8), [20, 240, 90], 'right of the middle');
+        }
+      } finally {
+        await pin.page.close();
       }
+    });
+  }
+
+  it('has a frame one point wide while it is the one that Escape closes', async () => {
+    const pin = await PinPage.open(browser!, encodePng(399, 200, () => [10, 20, 30]), { width: 200, height: 100, scale: 2 });
+    try {
+      const shown = decodePng(await pin.page.screenshot());
+      for (const [x, y] of [[0, 0], [399, 199], [200, 1], [1, 100]] as const) assertPixel(shown.at(x, y), [0x27, 0xd8, 0x85], `frame at ${x},${y}`);
+      assertPixel(shown.at(2, 2), [10, 20, 30], 'inside the frame');
+      await pin.page.evaluate(() => { (document.activeElement as HTMLElement).blur(); });
+      assertPixel(decodePng(await pin.page.screenshot()).at(0, 0), [10, 20, 30], 'not the active one');
     } finally {
       await pin.page.close();
     }

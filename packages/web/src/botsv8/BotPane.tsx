@@ -1,24 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, CalendarClock, Plug } from 'lucide-react';
-import type { Schedule } from '@gian/shared';
+import { useClock } from '@gian/chat-ui';
+import { formatDayTime, type Schedule, type Session } from '@gian/shared';
 import { loadSchedules } from '../api.js';
 import { botAutomations } from '../automations8/automations-adapter.js';
 import type { BotDetail, BotView } from '../bots/bots-client.js';
-import { useBotActivity } from '../bots/bots-store.js';
-import { useInbound } from '../connectors8/inbound.js';
+import { refreshBotActivity, useBotActivity } from '../bots/bots-store.js';
+import { usePendingApprovalIds } from '../controllers/pending-approvals.js';
+import { agoWords } from '../connectors8/connector-parts.js';
+import { tookIt, useInbound, useNow } from '../connectors8/inbound.js';
 import { useT } from '../i18n/index.js';
-import { frequencySummary, scheduleStatusLabelKey } from '../presentation/schedule.js';
+import { kindWords } from '../presentation/assistant-transcript.js';
+import { frequencySummary, scheduleStatusLabelKey, watchWords } from '../presentation/schedule.js';
+import { Button, EmptyLine, PageBody, Row, Section, Status } from '../ui/index.js';
 import { BotPaneMemory } from './BotPaneMemory.js';
+import { BotSessions } from './BotSessions.js';
 import { BotTaskDrawer } from './BotTaskDrawer.js';
 
 import type { BotViewTab } from './bot-side.js';
 
 export type BotPaneTab = BotViewTab;
-
-function clock(at: number | null | undefined): string {
-  if (!at) return '';
-  return new Date(at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-}
 
 interface CompactAutomation {
   id: string;
@@ -31,15 +32,19 @@ interface CompactAutomation {
 interface CompactConnector {
   id: string;
   name: string;
+  /** Its last event and how long ago, or that there was none. */
+  last?: string;
   statusLabel: string;
   active: boolean;
 }
 
-/** Body of the unified bot sidebar. */
+/** A bot's tabs Tasks, Sessions, Plugins and Memory. */
 export function BotPane({
   bot,
   detail,
   tab,
+  sessions,
+  onOpenMessages,
   openWorkerId,
   onOpenWorker,
   onOpenSession,
@@ -51,8 +56,10 @@ export function BotPane({
   detail: BotDetail | null;
   /** The bot view to show (chosen in the main title row's tabs). */
   tab: BotPaneTab;
+  sessions: readonly Session[];
+  onOpenMessages: () => void;
   openWorkerId: string | null;
-  onOpenWorker: (sessionId: string) => void;
+  onOpenWorker: (sessionId: string, title?: string) => void;
   onOpenSession: (sessionId: string) => void;
   onOpenMemory: (path: string, mode?: 'preview' | 'source') => void;
   onOpenAutomationsSettings?: () => void;
@@ -60,9 +67,19 @@ export function BotPane({
 }) {
   const t = useT();
   const activity = useBotActivity(bot.id);
+  // The Host doesn't say that a bot's Activity changed when an approval of its
+  // own session comes or is answered; the app knows of it.
+  const asked = usePendingApprovalIds(bot.sessionId ?? '');
+  const read = useRef(asked);
+  useEffect(() => {
+    if (read.current === asked) return;
+    read.current = asked;
+    void refreshBotActivity(bot.id);
+  }, [asked, bot.id]);
   const shown = useMemo(() => (tab === 'plugin' ? [bot] : []), [bot, tab]);
   const inbound = useInbound(shown);
   const { links } = inbound;
+  const now = useNow();
   const [schedules, setSchedules] = useState<Schedule[]>([]);
 
   useEffect(() => {
@@ -91,6 +108,7 @@ export function BotPane({
     [activity],
   );
 
+  const clock = useClock();
   const compactAutomations = useMemo<CompactAutomation[]>(() => {
     const merged: Schedule[] = [];
     const seen = new Set<string>();
@@ -111,11 +129,11 @@ export function BotPane({
     return watchingAutomations.map(item => ({
       id: item.id,
       name: item.title,
-      schedule: item.detail ?? '',
+      schedule: watchWords(item.detail ?? '', t),
       status: item.status === 'paused' ? 'paused' : 'active',
-      statusLabel: t(item.status === 'paused' ? 'bots8.status.paused' : 'bots8.pane.enabled'),
+      statusLabel: t(item.status === 'paused' ? 'status.paused' : 'bots8.pane.enabled'),
     }));
-  }, [detail?.automations, schedules, watchingAutomations, t]);
+  }, [clock, detail?.automations, schedules, watchingAutomations, t]);
 
   const compactConnectors = useMemo<CompactConnector[]>(() => {
     const seen = new Set<string>();
@@ -123,9 +141,11 @@ export function BotPane({
     for (const { binding } of links) {
       seen.add(binding.id);
       seen.add(binding.name.toLowerCase());
+      const last = binding.recentEvents?.find(tookIt);
       list.push({
         id: binding.id,
         name: binding.name,
+        last: last ? `${kindWords(last.kind)} · ${agoWords(Date.parse(last.time), now, t)}` : t('conn8.noEvent'),
         statusLabel: t(binding.wake ? 'bots8.pane.wake' : 'bots8.pane.recordOnly'),
         active: binding.wake,
       });
@@ -140,79 +160,42 @@ export function BotPane({
       });
     }
     return list;
-  }, [links, watchingConnectors, t]);
+  }, [links, now, watchingConnectors, t]);
+
+  const manage = (go: (() => void) | undefined, testId: string) => go && (
+    <Button size="sm" variant="ghost" data-testid={testId} onClick={go}>{t('bots8.pane.manage')}<ArrowUpRight aria-hidden /></Button>
+  );
 
   return (
-    <div className="bp8" role="region" aria-label={t('bots8.pane.label').replace('{bot}', bot.name)} data-testid="botpane" data-tab={tab}>
-      <div className="bp8-body">
-        {tab === 'task' && (
-          <BotTaskDrawer botId={bot.id} detail={detail} activity={activity} openWorkerId={openWorkerId}
-                         onOpenWorker={onOpenWorker} onOpenSession={onOpenSession} />
-        )}
-        {tab === 'plugin' && (
-          <>
-            <section className="bp8-section" data-testid="botpane-automations" aria-label={t('bots8.pane.timers')}>
-              <h4 className="cap8 bp8-split">
-                <span>{t('bots8.pane.timers')}</span>
-                {onOpenAutomationsSettings && (
-                  <button type="button" className="link8 bp8-manage" data-testid="botpane-automations-settings" onClick={onOpenAutomationsSettings}>
-                    {t('bots8.pane.manage')}<ArrowUpRight aria-hidden />
-                  </button>
-                )}
-              </h4>
-              {(detail?.followups ?? []).map(timer => (
-                <div key={timer.id} className="bp8-line"><CalendarClock aria-hidden /><span>{timer.note}</span><span className="bp8-dim">{clock(timer.dueAt)}</span></div>
-              ))}
-              {compactAutomations.length === 0 ? (
-                <p className="bp8-empty">{t('bots8.pane.noAutomations')}</p>
-              ) : (
-                <ul className="bp8-compact-list">
-                  {compactAutomations.map(item => (
-                    <li key={item.id} className="bp8-compact-row" data-testid={`botpane-automation-${item.id}`}>
-                      <CalendarClock aria-hidden className="bp8-compact-ic" />
-                      <div className="bp8-compact-main">
-                        <span className="bp8-compact-name">{item.name}</span>
-                        {item.schedule && <span className="bp8-compact-sub">{item.schedule}</span>}
-                      </div>
-                      <span className="pill8 bp8-compact-pill" data-tone={item.status === 'active' ? 'running' : 'paused'}>
-                        {item.statusLabel}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-            <section className="bp8-section" data-testid="botpane-connectors" aria-label={t('bots8.tab.connectors')}>
-              <h4 className="cap8 bp8-split">
-                <span>{t('bots8.tab.connectors')}</span>
-                {onOpenConnectorsSettings && (
-                  <button type="button" className="link8 bp8-manage" data-testid="botpane-connectors-settings" onClick={onOpenConnectorsSettings}>
-                    {t('bots8.pane.manage')}<ArrowUpRight aria-hidden />
-                  </button>
-                )}
-              </h4>
-              {inbound.failed.length > 0 && <p className="bp8-empty" role="alert">{t('conn8.read.bots').replace('{bots}', bot.name)}</p>}
-              {compactConnectors.length === 0 ? inbound.failed.length === 0 && (
-                <p className="bp8-empty">{t('bots8.pane.noConnectors')}</p>
-              ) : (
-                <ul className="bp8-compact-list">
-                  {compactConnectors.map(item => (
-                    <li key={item.id} className="bp8-compact-row" data-testid={`botpane-connector-${item.id}`}>
-                      <Plug aria-hidden className="bp8-compact-ic" />
-                      <div className="bp8-compact-main">
-                        <span className="bp8-compact-name">{item.name}</span>
-                      </div>
-                      <span className="pill8 bp8-compact-pill" data-tone={item.active ? 'running' : 'paused'}>
-                        {item.statusLabel}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>          </>
-        )}
-        {tab === 'memory' && <BotPaneMemory botId={bot.id} updatedAt={bot.memoryUpdatedAt} onOpen={onOpenMemory} />}
-      </div>
-    </div>
+    <PageBody side label={t('bots8.pane.label').replace('{bot}', bot.name)} testId="botpane" data-tab={tab}>
+      {tab === 'task' && (
+        <BotTaskDrawer botId={bot.id} detail={detail} activity={activity} openWorkerId={openWorkerId}
+                       onOpenWorker={onOpenWorker} onOpenSession={onOpenSession} />
+      )}
+      {tab === 'sessions' && <BotSessions key={bot.id} bot={bot} detail={detail} activity={activity} sessions={sessions} onOpenMessages={onOpenMessages} onOpen={onOpenWorker} onOpenTab={onOpenSession} />}
+      {tab === 'plugin' && (
+        <>
+          <Section title={t('bots8.pane.timers')} aside={manage(onOpenAutomationsSettings, 'botpane-automations-settings')} data-testid="botpane-automations">
+            {(detail?.followups ?? []).map(timer => (
+              <Row key={timer.id} inline className="is-line" leading={<CalendarClock aria-hidden />} label={timer.note} control={<span className="ui-row-help">{timer.dueAt ? formatDayTime(timer.dueAt) : ''}</span>} />
+            ))}
+            {compactAutomations.length === 0 && <EmptyLine>{t('bots8.pane.noAutomations')}</EmptyLine>}
+            {compactAutomations.length > 0 && <div role="list">{compactAutomations.map(item => (
+              <Row key={item.id} role="listitem" inline className="is-line" data-testid={`botpane-automation-${item.id}`} leading={<CalendarClock aria-hidden />} label={item.name} help={item.schedule}
+                   control={<Status state={item.status === 'active' ? 'ready' : 'paused'}>{item.statusLabel}</Status>} />
+            ))}</div>}
+          </Section>
+          <Section title={t('bots8.tab.connectors')} aside={manage(onOpenConnectorsSettings, 'botpane-connectors-settings')} data-testid="botpane-connectors">
+            {inbound.failed.length > 0 && <EmptyLine role="alert">{t('conn8.read.bots').replace('{bots}', bot.name)}</EmptyLine>}
+            {compactConnectors.length === 0 && inbound.failed.length === 0 && <EmptyLine>{t('bots8.pane.noConnectors')}</EmptyLine>}
+            {compactConnectors.length > 0 && <div role="list">{compactConnectors.map(item => (
+              <Row key={item.id} role="listitem" inline className="is-line" data-testid={`botpane-connector-${item.id}`} leading={<Plug aria-hidden />} label={item.name} help={item.last}
+                   control={<Status state={item.active ? 'ready' : 'off'}>{item.statusLabel}</Status>} />
+            ))}</div>}
+          </Section>
+        </>
+      )}
+      {tab === 'memory' && <BotPaneMemory botId={bot.id} updatedAt={activity?.memoryUpdatedAt} onOpen={onOpenMemory} />}
+    </PageBody>
   );
 }

@@ -154,9 +154,12 @@ export function requestErrorKeys(error: unknown, context: RequestContext = 'defa
   }
   if (code === 'INVALID_ARGUMENT' || failure.status === 400) {
     const text = failure.error.trim();
-    if (/configuration token required|management/i.test(text)) return { lead: 'slackBridge.error.request.needPair' };
+    if (/configuration token (pair )?required|management/i.test(text)) return { lead: 'slackBridge.error.request.needPair' };
     if (/confirmAppId|deletion requires/i.test(text)) return { lead: 'slackBridge.error.request.confirmMismatch' };
     if (/configuration token pair|supply both/i.test(text)) return { lead: 'slackBridge.error.request.pairInvalid' };
+    if (/belongs to another app|membership in the Slack app/i.test(text)) return { lead: 'slackBridge.error.request.otherApp' };
+    if (/identity or workspace mismatch/i.test(text)) return { lead: 'slackBridge.error.request.otherWorkspace' };
+    if (/matching Keychain binding/i.test(text)) return { lead: 'slackBridge.error.request.noBinding' };
     if (/managed by bot bindings|DM channel/i.test(text)) return { lead: 'slackBridge.error.request.dmChannel' };
     if (/userToken|primaryUserToken|xoxp/i.test(text)) return { lead: 'slackBridge.error.request.ownerToken' };
     return text ? { lead: 'slackBridge.error.request.invalid', detail: text } : { lead: 'slackBridge.error.request.invalid' };

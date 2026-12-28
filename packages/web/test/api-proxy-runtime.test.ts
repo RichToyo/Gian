@@ -3,7 +3,9 @@ import {
   discoverProxyRuntime,
   installManagedRuntime,
   loadManagedRuntimeStatus,
+  loadAgentImpact,
   pickAgentHome,
+  pickAgentRuntime,
   probeProxyRuntime,
 } from '../src/api.js';
 import { mockFetch } from './setup.js';
@@ -169,17 +171,31 @@ describe('Proxy Runtime API (discover/probe)', () => {
       .rejects.toThrow('digest mismatch');
   });
 
-  it('opens the draft or saved-Agent HOME picker without sending a path', async () => {
+  it('opens the folder picker the Host has, for the HOME of any Agent', async () => {
     const calls: Array<[string, string]> = [];
+    let answer: () => Response = () => json({ path: '/home/test/home' });
     mockFetch(async (input, init) => {
       calls.push([String(input), init?.method ?? 'GET']);
-      return json({ path: '/Users/test/home' });
+      return answer();
     });
-    await expect(pickAgentHome()).resolves.toBe('/Users/test/home');
-    await expect(pickAgentHome('agent/1')).resolves.toBe('/Users/test/home');
-    expect(calls).toEqual([
-      ['/api/agents/pick-home', 'POST'],
-      ['/api/agents/agent%2F1/pick-home', 'POST'],
-    ]);
+    await expect(pickAgentHome()).resolves.toBe('/home/test/home');
+    expect(calls).toEqual([['/api/workspaces/pick-folder', 'POST']]);
+    answer = () => json({ canceled: true });
+    await expect(pickAgentHome()).resolves.toBeNull();
+    answer = () => json({ error: 'directory picker only available on macOS' }, 400);
+    await expect(pickAgentHome()).rejects.toThrow('directory picker only available on macOS');
+  });
+
+  it('says in words that the Host has no picker for a file', async () => {
+    // Go's router answers a route it doesn't have in plain text.
+    mockFetch(async () => new Response('Method Not Allowed\n', { status: 405 }));
+    await expect(pickAgentRuntime()).rejects.toThrow('This Gian can’t open a file chooser. Type or paste the path.');
+    mockFetch(async () => json({ path: '/home/test/bin/acme' }));
+    await expect(pickAgentRuntime()).resolves.toBe('/home/test/bin/acme');
+  });
+
+  it('any other answer that is no JSON is a refusal with its number, and no riddle', async () => {
+    mockFetch(async () => new Response('404 page not found\n', { status: 404 }));
+    await expect(loadAgentImpact('a')).rejects.toThrow('Agent request failed (404)');
   });
 });

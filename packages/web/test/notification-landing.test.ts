@@ -39,13 +39,14 @@ describe('the newest bot message in a DM', () => {
 });
 
 describe('where a bot-session notification lands in its DM', () => {
+  const nowhere = () => { throw new Error('not to the bot'); };
   const runtime = (tasks: unknown[], items: unknown[]) => {
     const history = page(0, items);
     return {
       requestPane: vi.fn(), requestEntry: vi.fn(),
       store: {
         loadTasks: vi.fn(async () => tasks), loadHistory: vi.fn(async () => history),
-        channel: () => ({ tasks, history }), entry: () => ({ epoch: 'dm-epoch' }), subscribe: () => () => {},
+        channel: () => ({ tasks, history }), entry: () => ({ epoch: 'dm-epoch', members: [{ kind: 'owner', id: 'owner' }, { kind: 'bot', id: 'inbox' }] }), subscribe: () => () => {},
       },
     };
   };
@@ -53,17 +54,30 @@ describe('where a bot-session notification lands in its DM', () => {
 
   it('an approval or a question: the waiting decision’s thread, at its card', async () => {
     const r = runtime([waiting], [post('x', 1, 1, bot)]);
-    await landBotNotification(r as never, 'inbox-dm', 'approval');
+    await landBotNotification(r as never, 'inbox-dm', 'approval', nowhere);
     expect(r.requestPane).toHaveBeenCalledWith('inbox-dm', { kind: 'thread', rootId: 'job', focusEntryId: 'card' });
     expect(r.requestEntry).not.toHaveBeenCalled();
   });
 
+  it('an approval or a question no message holds: the DM goes on to where its buttons are, not to the newest message', async () => {
+    for (const kind of ['approval', 'question'] as const) {
+      const r = runtime([], [post('x', 1, 1, bot)]);
+      // The Go Host's task list does not fit: the read fails.
+      r.store.loadTasks.mockRejectedValueOnce(new Error('The task list does not fit'));
+      const toCard = vi.fn();
+      await landBotNotification(r as never, 'inbox-dm', kind, toCard);
+      expect(toCard.mock.calls).toEqual([['inbox']]);
+      expect(r.requestPane).not.toHaveBeenCalled();
+      expect(r.requestEntry).not.toHaveBeenCalled();
+    }
+  });
+
   it('a message or a finished turn: the newest bot message', async () => {
     const r = runtime([waiting], [post('ask', 1, 1, owner, { id: 'answer', at: 2, author: bot, unread: true })]);
-    await landBotNotification(r as never, 'inbox-dm', 'turn-completed');
+    await landBotNotification(r as never, 'inbox-dm', 'turn-completed', nowhere);
     expect(r.requestPane).toHaveBeenCalledWith('inbox-dm', { kind: 'thread', rootId: 'ask', focusEntryId: 'answer' });
     const top = runtime([], [post('note', 1, 1, bot)]);
-    await landBotNotification(top as never, 'inbox-dm', 'error');
+    await landBotNotification(top as never, 'inbox-dm', 'error', nowhere);
     expect(top.requestEntry).toHaveBeenCalledWith('inbox-dm', 'note');
   });
 
@@ -76,11 +90,11 @@ describe('where a bot-session notification lands in its DM', () => {
       store: {
         // Superseded (the store keeps only the newest read): null.
         loadTasks: vi.fn(async () => []), loadHistory: vi.fn(async () => null),
-        channel: () => ({ tasks: [], history: shown }), entry: () => ({ epoch: 'dm-epoch' }),
+        channel: () => ({ tasks: [], history: shown }), entry: () => ({ epoch: 'dm-epoch', members: [{ kind: 'owner', id: 'owner' }, { kind: 'bot', id: 'inbox' }] }),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       },
     };
-    const landing = landBotNotification(r as never, 'inbox-dm', 'turn-completed');
+    const landing = landBotNotification(r as never, 'inbox-dm', 'turn-completed', nowhere);
     await Promise.resolve();
     expect(r.requestPane).not.toHaveBeenCalled();
     // The tab's read arrives.

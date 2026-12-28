@@ -14,7 +14,7 @@ import type { Session } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { useScheduleDetail } from '../src/controllers/use-schedules.js';
 import { notifyScheduleChanged } from '../src/presentation/schedule-sync.js';
-import { DefinitionForm } from '../src/views/ScheduleDetail.js';
+import { EditAutomationDialog } from '../src/views/ScheduleDetail.js';
 import { mockFetch } from './setup.js';
 import { createOperationHarness } from './operation-test-utils.js';
 import {
@@ -23,6 +23,7 @@ import {
   makeSchedule,
   scheduleErrorResponse,
 } from './schedule-fixtures.js';
+import { choose } from './select.js';
 
 const CONTROL_SESSION = {
   id: 'session-1',
@@ -30,12 +31,14 @@ const CONTROL_SESSION = {
   status: 'done',
 } as unknown as Session;
 
-/** The form over the Host's automation, read again after a save (as in the Edit sheet). */
-function Form({ session, onOpenConversation }: { session: Session | null; onOpenConversation: (sessionId: string) => void }) {
+/** The dialog over the Host's automation, as automations8/AutomationsV8.tsx
+ *  opens it, but it stays there after a save, so that a test can go on. */
+function Form({ session, onOpenConversation, onClose }: { session: Session | null; onOpenConversation: (sessionId: string) => void; onClose?: () => void }) {
   const detail = useScheduleDetail('sch-1');
   return detail.schedule && (
     <>
-      <DefinitionForm schedule={detail.schedule} controlSession={session} onOpenConversation={onOpenConversation} onSaved={() => void detail.refresh()} />
+      <EditAutomationDialog schedule={detail.schedule} controlSession={session} onOpenConversation={onOpenConversation}
+                            onReload={() => void detail.refresh()} onClose={() => { onClose?.(); void detail.refresh(); }} />
       <output data-testid="revision">{detail.schedule.revision}</output>
     </>
   );
@@ -179,11 +182,11 @@ describe('The form of an automation', () => {
     await screen.findByTestId('schedule-field-name');
 
     // interval: value + unit → every_ms (2 hours).
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeat'), 'interval');
+    choose(screen.getByTestId('schedule-repeat'), 'interval');
     const value = screen.getByTestId('schedule-trigger-interval-value');
     await userEvent.clear(value);
     await userEvent.type(value, '2');
-    await userEvent.selectOptions(screen.getByTestId('schedule-trigger-interval-unit'), 'hours');
+    choose(screen.getByTestId('schedule-trigger-interval-unit'), 'hours');
     await userEvent.click(screen.getByTestId('schedule-save'));
     await waitFor(() => {
       const patch = router.calls.find(call => call.method === 'PATCH');
@@ -192,24 +195,21 @@ describe('The form of an automation', () => {
       });
     });
 
-    // once: datetime-local → RFC3339 instant.
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeat'), 'once');
-    const at = screen.getByTestId('schedule-trigger-once-at');
-    await userEvent.clear(at);
-    await userEvent.type(at, '2026-10-01T08:30');
+    // once: a date and a time of this place → RFC3339 instant.
+    choose(screen.getByTestId('schedule-repeat'), 'once');
+    fireEvent.change(screen.getByTestId('schedule-trigger-once-date'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByTestId('schedule-trigger-once-time'), { target: { value: '8:30 PM' } });
     await userEvent.click(screen.getByTestId('schedule-save'));
     await waitFor(() => {
       const patches = router.calls.filter(call => call.method === 'PATCH');
       const last = patches[patches.length - 1]!;
       expect((last.body as { trigger: { kind: string; at: string } }).trigger.kind).toBe('once');
-      expect((last.body as { trigger: { at: string } }).trigger.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect((last.body as { trigger: { at: string } }).trigger.at).toBe(new Date(2026, 9, 1, 20, 30).toISOString());
     });
 
     // custom daily: structured time row → compiled cron expression.
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeat'), 'custom');
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeats'), 'daily');
-    // jsdom sanitizes <input type="time"> per keystroke, so set the final
-    // valid value in one change event instead of typing.
+    choose(screen.getByTestId('schedule-repeat'), 'custom');
+    choose(screen.getByTestId('schedule-repeats'), 'daily');
     fireEvent.change(screen.getByTestId('schedule-custom-time'), { target: { value: '09:30' } });
     await userEvent.click(screen.getByTestId('schedule-save'));
     await waitFor(() => {
@@ -220,7 +220,7 @@ describe('The form of an automation', () => {
     });
 
     // custom hourly: every 2 hours at minute 5.
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeats'), 'hourly');
+    choose(screen.getByTestId('schedule-repeats'), 'hourly');
     // The onChange clamps empty strings back to the minimum while typing, so
     // set the final values with single change events.
     fireEvent.change(screen.getByTestId('schedule-custom-every'), { target: { value: '2' } });
@@ -287,7 +287,7 @@ describe('The form of an automation', () => {
     renderDetail(createOperationHarness());
     await screen.findByTestId('schedule-field-name');
 
-    await userEvent.selectOptions(screen.getByTestId('schedule-repeat'), 'interval');
+    choose(screen.getByTestId('schedule-repeat'), 'interval');
     const value = screen.getByTestId('schedule-trigger-interval-value');
     await userEvent.clear(value);
     await userEvent.type(value, '1');
@@ -297,12 +297,13 @@ describe('The form of an automation', () => {
     expect(router.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
 
-  it('shows the conflict notice and reloads canonical state on a 409', async () => {
+  it('on a 409 it stays open with what was typed, says so and reads the automation again', async () => {
     const router = detailRouter({
       patch: () => scheduleErrorResponse('SCHEDULE_REVISION_CONFLICT', 409, 'stale revision'),
     });
     mockFetch(router.handler);
-    renderDetail(createOperationHarness());
+    const onClose = vi.fn();
+    renderDetail(createOperationHarness(), { onClose });
 
     const nameInput = await screen.findByTestId('schedule-field-name');
     await userEvent.type(nameInput, 'x');
@@ -311,10 +312,91 @@ describe('The form of an automation', () => {
     await screen.findByTestId('schedule-conflict');
     expect(screen.getByTestId('schedule-conflict'))
       .toHaveTextContent('changed elsewhere');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(nameInput).toHaveValue('Nightly digestx');
+    expect(screen.getByTestId('schedule-save')).toBeEnabled();
     // The conflict reloads the canonical definition.
     await waitFor(() => {
       expect(router.calls.filter(call => call.url === '/api/schedules/sch-1' && call.method === 'GET').length)
         .toBeGreaterThan(1);
+    });
+  });
+
+  describe('changed elsewhere while something is typed', () => {
+    /** A Host with revisions: it refuses a save over another than its own. */
+    function host() {
+      let schedule = makeSchedule();
+      const saves: { expected_revision: number; name: string; prompt: string }[] = [];
+      mockFetch(createFetchRouter([
+        { match: url => url.includes('/runs'), respond: () => jsonResponse({ runs: [], next_cursor: null }) },
+        { match: (url, method) => url === '/api/schedules/sch-1' && method === 'PATCH', respond: call => {
+          const body = call.body as (typeof saves)[number];
+          saves.push(body);
+          if (body.expected_revision !== schedule.revision) return scheduleErrorResponse('SCHEDULE_REVISION_CONFLICT', 409, 'stale revision');
+          schedule = { ...schedule, name: body.name, prompt: body.prompt, revision: schedule.revision + 1 };
+          return jsonResponse(schedule);
+        } },
+        { match: url => url === '/api/schedules/sch-1', respond: () => jsonResponse(schedule) },
+      ]).handler);
+      return {
+        saves,
+        now: () => schedule,
+        /** `heard`: the page learns of it at once. */
+        change: (over: Partial<typeof schedule>, heard = true) => {
+          schedule = { ...schedule, ...over, revision: schedule.revision + 1 };
+          if (heard) act(() => notifyScheduleChanged({ type: 'schedule:changed', reason: 'updated', schedule_id: 'sch-1', revision: schedule.revision }));
+        },
+      };
+    }
+    const open = async (onClose = vi.fn()) => {
+      renderDetail(createOperationHarness(), { onClose });
+      await userEvent.type(await screen.findByTestId('schedule-field-prompt'), ' Also the tests.');
+      return onClose;
+    };
+    const save = () => userEvent.click(screen.getByTestId('schedule-save'));
+
+    it.each([['the page has heard of it', true], ['it hasn’t', false]])('the save goes over nothing unseen: a notice, and only the next one counts (%s)', async (_, heard) => {
+      const { saves, change, now } = host();
+      const onClose = await open();
+      change({ name: 'Renamed elsewhere' }, heard);
+      if (heard) await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('4'));
+      await save();
+      expect(await screen.findByTestId('schedule-conflict')).toHaveTextContent('changed elsewhere');
+      expect(saves.map(entry => entry.expected_revision)).toEqual([3]);
+      expect(now().prompt).not.toContain('Also the tests.');
+      expect(screen.getByTestId('schedule-field-prompt')).toHaveValue(`${makeSchedule().prompt} Also the tests.`);
+      expect(onClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('4'));
+      // What was typed stays; a field that wasn't touched shows what it is now.
+      expect(screen.getByTestId('schedule-field-name')).toHaveValue('Renamed elsewhere');
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(saves.map(entry => entry.expected_revision)).toEqual([3, 4]);
+      expect(now()).toMatchObject({ name: 'Renamed elsewhere', prompt: `${makeSchedule().prompt} Also the tests.` });
+    });
+
+    it('the same field changed on both sides: what was typed stays, and the next save goes over the other', async () => {
+      const { change, now } = host();
+      const onClose = await open();
+      change({ prompt: 'Something else.' });
+      await save();
+      await screen.findByTestId('schedule-conflict');
+      expect(screen.getByTestId('schedule-field-prompt')).toHaveValue(`${makeSchedule().prompt} Also the tests.`);
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(now().prompt).toContain('Also the tests.');
+    });
+
+    it.each([['the page has heard of it', true], ['it hasn’t', false]])('a run in between is nobody’s change: the save goes through without a word (%s)', async (_, heard) => {
+      const { change, now } = host();
+      const onClose = await open();
+      change({ last_run_at: '2026-12-26T09:00:00.000Z', next_run_at: '2026-12-27T09:00:00.000Z' }, heard);
+      change({ last_run_at: '2026-12-26T09:05:00.000Z' }, heard);
+      if (heard) await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('5'));
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(screen.queryByTestId('schedule-conflict')).toBeNull();
+      expect(now().prompt).toContain('Also the tests.');
     });
   });
 

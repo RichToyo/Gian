@@ -246,6 +246,7 @@ type Manager struct {
 	installMu     sync.Mutex
 	providerMu    sync.Mutex
 	providerLocks map[string]*sync.Mutex
+	verifiedTrees sync.Map
 	current       *CatalogIndexV1
 	etag          string
 	lastSyncErr   *SyncError
@@ -387,7 +388,7 @@ func (m *Manager) resolveInstallPlanEntry(pluginID string) (string, error) {
 			bundledEntry = ""
 		}
 	}
-	activePlugin, err := m.ActivePlugin(pluginID)
+	activePlugin, err := m.VerifyActivePlugin(pluginID)
 	if err == nil && activePlugin != nil && strings.TrimSpace(activePlugin.EntryPath) != "" {
 		if preferBundled, _ := ShouldPreferBundledProxy(activePlugin, bundledEntry, pluginID); preferBundled {
 			return bundledEntry, nil
@@ -1181,6 +1182,10 @@ func verifyNativeExecutableEntry(path, entryRel string) error {
 // verifyRuntimeComponentOnDisk validates a content-addressed runtime or companion component
 // strictly from its own directory and fingerprint (independent of mutable per-runtimeId active.json, P1-07).
 func (m *Manager) verifyRuntimeComponentOnDisk(st *ManagedRuntimeState) error {
+	return m.checkRuntimeComponent(st, verificationScope{}, "")
+}
+
+func (m *Manager) checkRuntimeComponent(st *ManagedRuntimeState, scope verificationScope, component string) error {
 	if st == nil {
 		return fmt.Errorf("%w: missing runtime component state", ErrInvalidManifest)
 	}
@@ -1210,11 +1215,13 @@ func (m *Manager) verifyRuntimeComponentOnDisk(st *ManagedRuntimeState) error {
 	if st.ActivatedAt != "" && !isValidRFC3339Timestamp(st.ActivatedAt) {
 		return fmt.Errorf("%w: invalid component activatedAt timestamp %q", ErrInvalidManifest, st.ActivatedAt)
 	}
-	actualFP, err := ComputeDirectoryFingerprint(targetDir, true)
-	if err != nil || actualFP != st.Fingerprint {
-		return fmt.Errorf("%w: component fingerprint mismatch", ErrChecksumMismatch)
-	}
-	return nil
+	return scope.check(component, targetDir, st.ArtifactSHA256+":"+st.Fingerprint, func() error {
+		actualFP, err := ComputeDirectoryFingerprint(targetDir, true)
+		if err != nil || actualFP != st.Fingerprint {
+			return fmt.Errorf("%w: component fingerprint mismatch", ErrChecksumMismatch)
+		}
+		return nil
+	})
 }
 
 // ErrNoActiveRuntime is returned by ActiveRuntimeForPlugin ONLY when no managed runtime pointer
@@ -1323,7 +1330,7 @@ func (m *Manager) InstallManagedRuntimeFromCatalog(ctx context.Context, pluginID
 	defer unlock()
 
 	// P1-08: Require a valid verified installed Proxy plugin before activating any Managed Runtime!
-	activeProxy, err := m.ActivePlugin(pluginID)
+	activeProxy, err := m.VerifyActivePlugin(pluginID)
 	if err != nil || activeProxy == nil {
 		return nil, fmt.Errorf("%w: verified installed proxy plugin required for %q before runtime install (%v)", ErrInvalidManifest, pluginID, err)
 	}
@@ -1701,6 +1708,7 @@ func (m *Manager) InstallManagedRuntimeFromCatalog(ctx context.Context, pluginID
 	if err := atomicWriteFile(byPluginPath, persistedBytes, 0o600); err != nil {
 		return nil, err
 	}
+	m.invalidateVerification(pluginID)
 	// Update component active.json snapshots ONLY AFTER the entire tuple succeeded and activated!
 	if primaryBytes, err := json.MarshalIndent(primaryState, "", "  "); err == nil {
 		_ = atomicWriteFile(filepath.Join(m.dataDir, "runtimes", primaryState.RuntimeID, "active.json"), primaryBytes, 0o600)
@@ -1730,6 +1738,7 @@ func findCatalogPluginEntry(idx *CatalogIndexV1, pluginID string) *CompiledCatal
 // primary runtime ownership/id/version/digest/entryRelativePath (forbidding omitRuntime), and exact
 // companion cardinality/id/version/digest/entryRelativePath (forbidding omitCompanion) (P0-03, P1-06).
 func (m *Manager) verifyGenerationAgainstSignedEntry(
+	scope verificationScope,
 	gen *ManagedRuntimeGeneration,
 	persisted *persistedRuntimeGeneration,
 	activeProxy *PluginInstallState,
@@ -1773,7 +1782,7 @@ func (m *Manager) verifyGenerationAgainstSignedEntry(
 		if gen.Runtime == nil || persisted.RuntimeState == nil {
 			return nil, fmt.Errorf("%w: required primary runtime missing from persisted generation", ErrInvalidManifest)
 		}
-		if err := m.verifyRuntimeComponentOnDisk(persisted.RuntimeState); err != nil {
+		if err := m.checkRuntimeComponent(persisted.RuntimeState, scope, "runtime"); err != nil {
 			return nil, fmt.Errorf("catalog: verify primary runtime: %w", err)
 		}
 		rs := persisted.RuntimeState
@@ -1821,7 +1830,7 @@ func (m *Manager) verifyGenerationAgainstSignedEntry(
 		if !okPub || !okMeta {
 			return nil, fmt.Errorf("%w: required signed companion %q missing from persisted generation", ErrInvalidManifest, expComp.ID)
 		}
-		if err := m.verifyRuntimeComponentOnDisk(&cs); err != nil {
+		if err := m.checkRuntimeComponent(&cs, scope, "companion:"+expComp.ID); err != nil {
 			return nil, fmt.Errorf("catalog: verify companion %q: %w", expComp.ID, err)
 		}
 		if cs.Platform != gen.Platform || cs.GenerationID != gen.GenerationID ||
@@ -1846,10 +1855,17 @@ func (m *Manager) verifyGenerationAgainstSignedEntry(
 	return rebuiltComps, nil
 }
 
-// ActiveRuntimeForPlugin resolves and cryptographically re-verifies EVERY component of the active
-// ManagedRuntimeGeneration (signed catalog bundle + proxy + primary runtime + all companions)
-// directly from Ed25519-signed catalog state and content-addressed storage on disk (P0-03, P1-06).
+// ActiveRuntimeForPlugin resolves status, reusing byte checks only for unchanged trees.
 func (m *Manager) ActiveRuntimeForPlugin(pluginID string) (*ManagedRuntimeGeneration, error) {
+	return m.activeRuntimeForPlugin(pluginID, &m.verifiedTrees)
+}
+
+// VerifyActiveRuntimeForPlugin always rehashes the proxy, primary runtime and companions.
+func (m *Manager) VerifyActiveRuntimeForPlugin(pluginID string) (*ManagedRuntimeGeneration, error) {
+	return m.activeRuntimeForPlugin(pluginID, nil)
+}
+
+func (m *Manager) activeRuntimeForPlugin(pluginID string, cache *sync.Map) (*ManagedRuntimeGeneration, error) {
 	if !proxy.ValidatePluginID(pluginID) {
 		return nil, fmt.Errorf("%w: invalid pluginId", ErrInvalidManifest)
 	}
@@ -1897,7 +1913,7 @@ func (m *Manager) ActiveRuntimeForPlugin(pluginID string) (*ManagedRuntimeGenera
 		return nil, fmt.Errorf("%w: verified signed catalog required for active runtime %q: %v", ErrInvalidCatalogBundle, pluginID, loadErr)
 	}
 
-	activeProxy, err := m.ActivePlugin(pluginID)
+	activeProxy, err := m.activePlugin(pluginID, cache)
 	if err != nil || activeProxy == nil {
 		return nil, fmt.Errorf("catalog: active plugin verification failed for %q: %w", pluginID, err)
 	}
@@ -1926,7 +1942,12 @@ func (m *Manager) ActiveRuntimeForPlugin(pluginID string) (*ManagedRuntimeGenera
 		}
 	}
 	origPE := findCatalogPluginEntry(origIdx, pluginID)
-	rebuiltComps, err := m.verifyGenerationAgainstSignedEntry(&gen, &persisted, activeProxy, origPE)
+	receiptBytes, err := json.Marshal(activeProxy.Receipt)
+	if err != nil {
+		return nil, err
+	}
+	scope := verificationScope{cache, pluginID, sha256.Sum256(append(raw, receiptBytes...))}
+	rebuiltComps, err := m.verifyGenerationAgainstSignedEntry(scope, &gen, &persisted, activeProxy, origPE)
 	if err != nil {
 		return nil, err
 	}
@@ -1934,8 +1955,8 @@ func (m *Manager) ActiveRuntimeForPlugin(pluginID string) (*ManagedRuntimeGenera
 	// P1-06 (Round 6): Also verify against the CURRENT signed catalog channel!
 	// - If current catalog has the SAME generationId, verify the ENTIRE tuple against curPE (catching signed Runtime version/digest/companion drift!).
 	// - If current catalog has the SAME pluginVersion under a newer generationId, verify proxy archive & manifest digests match!
-	if curPE.Stable.Combination.GenerationID == gen.GenerationID {
-		if _, err := m.verifyGenerationAgainstSignedEntry(&gen, &persisted, activeProxy, curPE); err != nil {
+	if curPE != origPE && curPE.Stable.Combination.GenerationID == gen.GenerationID {
+		if _, err := m.verifyGenerationAgainstSignedEntry(scope, &gen, &persisted, activeProxy, curPE); err != nil {
 			return nil, err
 		}
 	} else if curPE.Stable.PluginVersion == gen.Proxy.PluginVersion {
@@ -2193,7 +2214,7 @@ func (m *Manager) InstallPluginFromCatalogWithProgress(
 	}
 
 	var prevList []PluginGeneration
-	if existing, err := m.ActivePlugin(pluginID); err == nil && existing != nil {
+	if existing, err := m.VerifyActivePlugin(pluginID); err == nil && existing != nil {
 		if existing.Directory != targetRel {
 			prevList = append([]PluginGeneration{{
 				Version:     existing.Version,
@@ -2229,6 +2250,7 @@ func (m *Manager) InstallPluginFromCatalogWithProgress(
 	if err := atomicWriteFile(filepath.Join(pluginRoot, "active.json"), stateBytes, 0o600); err != nil {
 		return nil, err
 	}
+	m.invalidateVerification(pluginID)
 	emit(InstallProgress{
 		PluginID:        pluginID,
 		Version:         manifest.PluginVersion,
@@ -2256,7 +2278,7 @@ func highestMatchingProtocolVersion(rangeExpr string) string {
 // verifyPluginGenerationOnDisk derives the executable entry path strictly from the verified
 // manifest.json + install-receipt.json inventory on disk, validates canonical directory identity,
 // and rejects tampered/non-receipted/nonexistent entryPath values (P0-01).
-func verifyPluginGenerationOnDisk(pluginRoot, pluginID, version string, platform PlatformID, directory, declaredEntryPath string) (string, *InstallReceiptV1, error) {
+func verifyPluginGenerationOnDisk(scope verificationScope, pluginRoot, pluginID, version string, platform PlatformID, directory, declaredEntryPath string) (string, *InstallReceiptV1, error) {
 	if !semverPattern.MatchString(version) {
 		return "", nil, fmt.Errorf("%w: invalid plugin version %q", ErrInvalidManifest, version)
 	}
@@ -2272,8 +2294,13 @@ func verifyPluginGenerationOnDisk(pluginRoot, pluginID, version string, platform
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: missing install-receipt.json", ErrInvalidReceipt)
 	}
-	receipt, err := VerifyReceiptBytesOnDisk(targetDir, receiptBytes)
+	receipt, err := ParseInstallReceiptV1(receiptBytes)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := scope.check("proxy", targetDir, fmt.Sprintf("%x", sha256.Sum256(receiptBytes)), func() error {
+		return VerifyReceiptOnDisk(targetDir, *receipt)
+	}); err != nil {
 		return "", nil, err
 	}
 	if receipt.PluginID != pluginID || receipt.PluginVersion != version || receipt.Platform != platform {
@@ -2325,9 +2352,17 @@ func verifyPluginGenerationOnDisk(pluginRoot, pluginID, version string, platform
 	return derivedEntry, receipt, nil
 }
 
-// ActivePlugin reads and cryptographically verifies the active plugin generation on disk,
-// deriving and validating entryPath strictly from verified manifest + receipt (P0-01, P1-10).
+// ActivePlugin resolves status using a fresh manifest and receipt and a stat-checked inventory.
 func (m *Manager) ActivePlugin(pluginID string) (*PluginInstallState, error) {
+	return m.activePlugin(pluginID, &m.verifiedTrees)
+}
+
+// VerifyActivePlugin bypasses status caching before using an executable.
+func (m *Manager) VerifyActivePlugin(pluginID string) (*PluginInstallState, error) {
+	return m.activePlugin(pluginID, nil)
+}
+
+func (m *Manager) activePlugin(pluginID string, cache *sync.Map) (*PluginInstallState, error) {
 	if !proxy.ValidatePluginID(pluginID) {
 		return nil, fmt.Errorf("%w: invalid pluginId", ErrInvalidManifest)
 	}
@@ -2343,7 +2378,8 @@ func (m *Manager) ActivePlugin(pluginID string) (*PluginInstallState, error) {
 	if st.SchemaVersion != 1 || st.PluginID != pluginID {
 		return nil, ErrInvalidManifest
 	}
-	derivedEntry, receipt, err := verifyPluginGenerationOnDisk(pluginRoot, pluginID, st.Version, st.Platform, st.Directory, st.EntryPath)
+	scope := verificationScope{cache, pluginID, sha256.Sum256(raw)}
+	derivedEntry, receipt, err := verifyPluginGenerationOnDisk(scope, pluginRoot, pluginID, st.Version, st.Platform, st.Directory, st.EntryPath)
 	if err != nil {
 		return nil, err
 	}
@@ -2360,7 +2396,7 @@ func (m *Manager) RollbackPlugin(ctx context.Context, pluginID string) (*PluginI
 	unlock := m.lockProvider(pluginID)
 	defer unlock()
 
-	cur, err := m.ActivePlugin(pluginID)
+	cur, err := m.VerifyActivePlugin(pluginID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrRollbackUnavailable
@@ -2372,7 +2408,7 @@ func (m *Manager) RollbackPlugin(ctx context.Context, pluginID string) (*PluginI
 	}
 	prev := cur.Previous[0]
 	pluginRoot := filepath.Join(m.dataDir, "plugins", pluginID)
-	derivedEntry, receipt, err := verifyPluginGenerationOnDisk(pluginRoot, pluginID, prev.Version, prev.Platform, prev.Directory, prev.EntryPath)
+	derivedEntry, receipt, err := verifyPluginGenerationOnDisk(verificationScope{}, pluginRoot, pluginID, prev.Version, prev.Platform, prev.Directory, prev.EntryPath)
 	if err != nil {
 		return nil, err
 	}
@@ -2395,6 +2431,7 @@ func (m *Manager) RollbackPlugin(ctx context.Context, pluginID string) (*PluginI
 	if err := atomicWriteFile(filepath.Join(pluginRoot, "active.json"), stateBytes, 0o600); err != nil {
 		return nil, err
 	}
+	m.invalidateVerification(pluginID)
 	return restored, nil
 }
 
@@ -2410,6 +2447,7 @@ func (m *Manager) UninstallPlugin(ctx context.Context, pluginID string) error {
 	if err := os.RemoveAll(pluginRoot); err != nil {
 		return err
 	}
+	m.invalidateVerification(pluginID)
 	return nil
 }
 

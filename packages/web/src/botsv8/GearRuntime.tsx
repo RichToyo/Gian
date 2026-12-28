@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Info } from 'lucide-react';
-import { updateBot, type BotView } from '../bots/bots-client.js';
+import { switchBotAgent, updateBot, type BotView } from '../bots/bots-client.js';
 import { putBot, refreshBot, useBotAgents } from '../bots/bots-store.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
@@ -9,7 +8,9 @@ import { readBotDmPolicy, runSetBotDmPolicy, runSetBotExternalChannels, type Bot
 import { useSessionDirectory } from '../presentation/session-directory.js';
 import { applyBotSessionConfig, useBotSessionConfig, type BotConfigField } from '../assistants/bot-session-config.js';
 import { toast } from '../feedback.js';
-import { setPendingAgent, useBotConfigApi, usePendingAgent } from './bot-config-api.js';
+import { useHostFeatures } from '../utils/host-features.js';
+import { useBotAgentNow } from './agent-now.js';
+import { Button, FieldError, Row, Select, Switch, tip } from '../ui/index.js';
 
 type RuntimeKey = 'model' | 'thinking' | 'approval';
 
@@ -20,7 +21,12 @@ type RuntimeKey = 'model' | 'thinking' | 'approval';
  * at once). These used to live in the Edit instructions dialog; Gear is now
  * the one place for them (consolidation).
  */
-export function BotRuntimeSettings({ sessionId, disabled = false }: { sessionId: string | null; disabled?: boolean }) {
+export function BotRuntimeSettings({ sessionId, disabled = false, first = {} }: {
+  sessionId: string | null;
+  disabled?: boolean;
+  /** What the bot starts with, before it has a session. */
+  first?: { [key in RuntimeKey]?: string | null | undefined };
+}) {
   const t = useT();
   const directory = useSessionDirectory();
   const dispatch = useOperationDispatchOptional();
@@ -29,32 +35,29 @@ export function BotRuntimeSettings({ sessionId, disabled = false }: { sessionId:
   const [picked, setPicked] = useState<Partial<Record<RuntimeKey, string>>>({});
   const off = disabled || !session || !config || !dispatch;
   const field = (key: RuntimeKey, label: string, value: BotConfigField | undefined) => {
-    const current = picked[key] ?? value?.value ?? '';
-    const choices = value?.choices ?? [];
+    const start = session ? null : first[key];
+    const current = picked[key] ?? value?.value ?? start ?? '';
+    const choices = value?.choices ?? (start ? [{ value: start, label: start }] : []);
     return (
-      <div className="row8 inset8" key={key}>
-        <div className="row8-text"><strong>{label}</strong></div>
-        <div className="row8-ctl">
-          <select className="select8" aria-label={label} value={current} disabled={off || choices.length === 0} data-testid={`bot-settings-${key}`}
-                  onChange={event => {
-                    if (!session || !config || !dispatch) return;
-                    const next = event.target.value;
-                    setPicked(previous => ({ ...previous, [key]: next }));
-                    applyBotSessionConfig(dispatch, session, config, key, next);
-                  }}>
-            {key === 'thinking' && !choices.some(choice => choice.value === current) && <option value="">{t('bot.settings.default')}</option>}
-            {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-          </select>
-        </div>
-      </div>
+      <Row key={key} label={label} control={(
+        <Select aria-label={label} value={current} disabled={off || choices.length === 0} data-testid={`bot-settings-${key}`}
+                // Nothing is named: the agent runs as it does by itself.
+                placeholder={t('bot.settings.agentDefault')}
+                options={choices}
+                onValueChange={next => {
+                  if (!session || !config || !dispatch) return;
+                  setPicked(previous => ({ ...previous, [key]: next }));
+                  applyBotSessionConfig(dispatch, session, config, key, next);
+                }} />
+      )} />
     );
   };
   return (
-    <div className="gear8-runtime" data-testid="bot-settings-runtime">
+    <div data-testid="bot-settings-runtime">
       {field('model', t('bot.settings.model'), config?.model)}
       {field('thinking', t('bot.settings.thinking'), config?.thinking)}
       {field('approval', t('bot.settings.approval'), config?.approval)}
-      <p className="foot8 gear8-note" data-testid="bot-settings-note">
+      <p className="ui-section-foot" data-testid="bot-settings-note">
         {session ? t('bot.settings.appliesNow') : t('bot.settings.noSession')}
       </p>
     </div>
@@ -107,30 +110,25 @@ export function BotWorkspaceSelect({
   };
 
   return (
-    <div className="row8 inset8">
-      <div className="row8-text">
-        <strong>{t('bots8.gear.workspace')}</strong>
-        <span>{t('bots8.gear.homeGated')}</span>
-      </div>
-      <div className="row8-ctl" data-testid="gear-workspace">
-        <select
-          className="select8"
+    <Row
+      label={t('bots8.gear.workspace')}
+      help={t('bots8.gear.homeGated')}
+      data-testid="gear-workspace"
+      control={(
+        <Select
           aria-label={t('bots8.gear.workspace')}
           data-testid="gear-workspace-select"
           value={showFallbackName && !selected ? fallbackValue : selected}
           disabled={disabled || busy}
-          onChange={event => { void change(event.target.value); }}
-        >
-          <option value="">{t('bots8.gear.workspace.home')}</option>
-          {workspaces.map(ws => (
-            <option key={ws.id} value={ws.id}>{ws.name}</option>
-          ))}
-          {showFallbackName && fallbackValue && (
-            <option value={fallbackValue}>{fallbackLabel}</option>
-          )}
-        </select>
-      </div>
-    </div>
+          onValueChange={next => { void change(next); }}
+          options={[
+            { value: '', label: t('bots8.gear.workspace.home') },
+            ...workspaces.map(ws => ({ value: ws.id, label: ws.name })),
+            ...(showFallbackName && fallbackValue ? [{ value: fallbackValue, label: fallbackLabel }] : []),
+          ]}
+        />
+      )}
+    />
   );
 }
 
@@ -153,20 +151,13 @@ export function ExternalChannelsToggle({ botId, initial, disabled = false }: { b
       .finally(() => setBusy(false));
   };
   return (
-    <div className="row8 inset8">
-      <div className="row8-text">
-        <strong>{t('bot.externalChannels')}</strong>
-        <span>{error || t('bot.externalChannels.hint')}</span>
-      </div>
-      <div className="row8-ctl">
-        <label className="switch" data-testid="bot-external-channels">
-          <input type="checkbox" checked={allow} disabled={disabled || busy} aria-label={t('bot.externalChannels')}
-                 onChange={event => change(event.target.checked)} />
-          <span className="visually-hidden">{t('bot.externalChannels')}</span>
-        </label>
-      </div>
-      {error && <span className="visually-hidden" role="alert">{error}</span>}
-    </div>
+    <Row
+      label={t('bot.externalChannels')}
+      help={t('bot.externalChannels.hint')}
+      control={<Switch checked={allow} disabled={disabled || busy} label={t('bot.externalChannels')} data-testid="bot-external-channels" onCheckedChange={change} />}
+    >
+      {error && <FieldError>{error}</FieldError>}
+    </Row>
   );
 }
 
@@ -218,61 +209,53 @@ export function BotDmVisibilityControl({ botId, disabled = false }: { botId: str
   };
 
   return (
-    <div className="row8 inset8" data-testid="bot-dm-visibility-row">
-      <div className="row8-text">
-        <strong>{t('bots8.gear.dmVisibility')}</strong>
-        <span>{error || t('bots8.gear.dmVisibility.hint')}</span>
-      </div>
-      <div className="row8-ctl">
-        <select
-          className="select8"
+    <Row
+      data-testid="bot-dm-visibility-row"
+      label={t('bots8.gear.dmVisibility')}
+      help={t('bots8.gear.dmVisibility.hint')}
+      control={(
+        <Select
           aria-label={t('bots8.gear.dmVisibility')}
           data-testid="bot-dm-visibility"
           value={visibility}
           disabled={disabled || busy}
-          onChange={event => change(event.target.value === 'public' ? 'public' : 'private')}
-        >
-          <option value="private">{t('bots8.gear.dmVisibility.private')}</option>
-          <option value="public">{t('bots8.gear.dmVisibility.public')}</option>
-        </select>
-      </div>
-      {error && <span className="visually-hidden" role="alert">{error}</span>}
-    </div>
+          onValueChange={next => change(next === 'public' ? 'public' : 'private')}
+          options={[
+            { value: 'private', label: t('bots8.gear.dmVisibility.private') },
+            { value: 'public', label: t('bots8.gear.dmVisibility.public') },
+          ]}
+        />
+      )}
+    >
+      {error && <FieldError>{error}</FieldError>}
+    </Row>
   );
 }
 
 /**
- * Gear › Agent (Rev 3 §4, Q22, M5.9): pick another Primary Agent and see
- * what happens — a new native session on the bot's next turn, after the
- * current one; Memory, conversation history and Automations stay. The
- * switch itself needs the Host (M5.H2): without it this is a preview and
- * Apply stays off. A switch the Host accepted shows as "Next turn: …".
+ * Gear › Agent: another agent for the bot, from its next turn on; a running
+ * turn goes on with the one it has. The Host keeps the choice (v0.8.5), so it
+ * stands here after a restart and in a second window too: "Next turn: …", with
+ * the way back as long as nothing has changed. A Host that can't switch shows
+ * what it would do, and Apply stays off.
  */
-export function AgentSwitch({ bot }: { bot: Pick<BotView, 'id' | 'name' | 'agentId'> }) {
+export function AgentSwitch({ bot }: { bot: Pick<BotView, 'id' | 'name' | 'agentId' | 'pendingAgentId' | 'sessionId'> }) {
   const t = useT();
   const agents = useBotAgents();
-  const api = useBotConfigApi();
-  const pendingId = usePendingAgent(bot.id);
-  const [open, setOpen] = useState(false);
+  const can = useHostFeatures().agentSwitch === true;
+  const now = useBotAgentNow(bot);
+  const next = bot.pendingAgentId || null;
   const [choice, setChoice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const nameOf = (id: string | null) => agents.find(agent => agent.id === id)?.name ?? id ?? '—';
-  const proxyOf = (id: string | null) => {
-    const found = agents.find(agent => agent.id === id);
-    return found?.proxy ?? found?.pluginId ?? null;
-  };
-  const current = nameOf(bot.agentId);
-  const currentProxy = proxyOf(bot.agentId);
-  const picked = choice && choice !== bot.agentId ? choice : null;
+  const picked = choice && choice !== now && choice !== next ? choice : null;
+  const shown = now ?? bot.agentId;
 
-  const apply = async () => {
-    if (!picked) return;
+  const change = async (agentId: string) => {
     setBusy(true);
     try {
-      const result = await api.switchAgent(bot.id, picked);
-      setPendingAgent(bot.id, result.agentId);
+      putBot(await switchBotAgent(bot.id, agentId));
       setChoice(null);
-      setOpen(false);
     } catch (error) {
       toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -281,61 +264,54 @@ export function AgentSwitch({ bot }: { bot: Pick<BotView, 'id' | 'name' | 'agent
   };
 
   return (
-    <div className="gear8-agent" data-testid="gear-agent">
-      <div className="row8">
-        <div className="row8-text">
-          <strong>{t('bots8.gear.agent')}</strong>
-          {pendingId && pendingId !== bot.agentId && (
-            <span data-testid="gear-agent-pending">{t('bots8.agent.pending').replace('{agent}', nameOf(pendingId))}</span>
-          )}
-        </div>
-        <div className="row8-ctl">
-          <button type="button" className="chip8 gear8-agent-btn" aria-expanded={open} data-testid="gear-agent-toggle"
-                  onClick={() => { setOpen(value => !value); setChoice(null); }}>
-            {currentProxy && <AgentLogo proxy={currentProxy} fallback={current} size={16} />}
-            <span>{current}</span>
-            {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-          </button>
-        </div>
-      </div>
-      {open && (
-        <div className="gear8-agents" role="listbox" aria-label={t('bots8.gear.agent')}>
-          {agents.map(agent => {
-            const isCurrent = agent.id === bot.agentId;
+    <Row
+      data-testid="gear-agent"
+      label={t('bots8.gear.agent')}
+      help={next && <span data-testid="gear-agent-pending">{t('bots8.agent.pending').replace('{agent}', nameOf(next))}</span>}
+      control={(
+        <Select
+          aria-label={t('bots8.gear.agent')}
+          data-testid="gear-agent-select"
+          value={picked ?? shown ?? ''}
+          disabled={busy}
+          onValueChange={setChoice}
+          options={[...(shown && !agents.some(agent => agent.id === shown)
+            // Removed since, or not read yet: it is what the bot has.
+            ? [{ value: shown, label: nameOf(shown), detail: t('bots8.agent.current') }] : []), ...agents.map(agent => {
             const cant = agent.canRunBots === 'no';
-            const on = (picked ?? bot.agentId) === agent.id;
-            return (
-              <button key={agent.id} type="button" role="option" aria-selected={on} disabled={cant || busy}
-                      className={`gear8-agent-o${on ? ' on' : ''}`} data-testid={`gear-agent-${agent.id}`}
-                      title={cant ? t('assistants.agent.cantRunBots').replace('{agent}', agent.name) : undefined}
-                      onClick={() => setChoice(agent.id)}>
-                <AgentLogo proxy={agent.proxy ?? agent.pluginId ?? null} fallback={agent.name} size={18} />
-                <span className="gear8-agent-t"><b>{agent.name}</b><small>{isCurrent ? t('bots8.agent.current') : cant ? t('bots8.agent.cant') : ''}</small></span>
-                {on && <Check aria-hidden />}
-              </button>
-            );
-          })}
-          {picked && (
-            <div className="gear8-agent-note" data-testid="gear-agent-note">
-              <Info aria-hidden />
-              <span>
-                <b>{t('bots8.agent.note.head').replace('{agent}', nameOf(picked)).replace('{bot}', bot.name)}</b>
-                {' '}{t('bots8.agent.note.body').replace('{previous}', current)}
-                {!api.agentSwitch && <em data-testid="gear-agent-gated">{' '}{t('bots8.agent.gated')}</em>}
-              </span>
-            </div>
-          )}
-          {picked && (
-            <div className="gear8-agent-act">
-              <button type="button" className="btn8" onClick={() => setChoice(null)} disabled={busy}>{t('common.cancel')}</button>
-              <button type="button" className="btn8 primary8" data-testid="gear-agent-apply" disabled={busy || !api.agentSwitch}
-                      title={api.agentSwitch ? undefined : t('bots8.agent.gated')} onClick={() => { void apply(); }}>
-                {t('bots8.agent.apply')}
-              </button>
-            </div>
-          )}
+            return {
+              value: agent.id, label: agent.name,
+              picture: <AgentLogo proxy={agent.proxy ?? agent.pluginId ?? null} fallback={agent.name} size={16} />,
+              ...(agent.id === now ? { detail: t('bots8.agent.current') } : agent.id === next ? { detail: t('bots8.agent.next') } : cant ? { detail: t('bots8.agent.cant') } : {}),
+              ...(cant && { disabled: true, tip: t('assistants.agent.cantRunBots').replace('{agent}', agent.name) }),
+            };
+          })]}
+        />
+      )}
+    >
+      {picked ? (
+        <>
+          <p className="ui-section-about" data-testid="gear-agent-note">
+            {t('bots8.agent.note.head').replace('{agent}', nameOf(picked)).replace('{bot}', bot.name)}
+            {' '}{t('bots8.agent.note.body').replace('{previous}', nameOf(shown))}
+            {can ? ` ${t('bots8.agent.note.waits').replace('{agent}', nameOf(picked))}` : <span data-testid="gear-agent-gated">{' '}{t('bots8.agent.gated')}</span>}
+          </p>
+          <div className="ui-section-acts">
+            <Button size="sm" onClick={() => setChoice(null)} disabled={busy}>{t('common.cancel')}</Button>
+            <Button size="sm" variant="primary"
+              data-testid="gear-agent-apply"
+              disabled={busy || !can}
+              {...tip(can ? undefined : t('bots8.agent.gated'))}
+              onClick={() => { void change(picked); }}>
+              {t('bots8.agent.apply')}
+            </Button>
+          </div>
+        </>
+      ) : next && now && can && (
+        <div className="ui-section-acts">
+          <Button size="sm" busy={busy} data-testid="gear-agent-keep" onClick={() => { void change(now); }}>{t('bots8.agent.keep').replace('{agent}', nameOf(now))}</Button>
         </div>
       )}
-    </div>
+    </Row>
   );
 }

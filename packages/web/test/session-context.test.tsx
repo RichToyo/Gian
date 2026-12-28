@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { EventEnvelope } from '@gian/shared';
-import { PlanChip } from '../src/components/PlanChip.js';
 import { projectSessionContext } from '../src/presentation/session-context.js';
 import type { ApprovalItem, AgentSpawnItem, TranscriptItem } from '../src/types.js';
 import { applyEnvelope } from '../src/transcript/apply.js';
@@ -344,63 +343,5 @@ describe('session persistent context projection', () => {
       sessionId: 'session-1',
     });
     expect(projected.agents[0]?.description).toBe('Review issue20 tests');
-  });
-});
-
-describe('PlanChip persistent Agent runs panel', () => {
-  it('shows provider-native agent metadata in a single expandable panel', async () => {
-    const user = userEvent.setup();
-    render(
-      <PlanChip
-        sessionId="session-1"
-        items={[
-          agent(),
-          agent({
-            id: 'agent-2',
-            provider: 'codex',
-            description: 'Review reducer behavior',
-            status: 'done',
-            output: 'Reducer is stable.',
-            updatedAt: 200,
-          }),
-        ]}
-      />,
-    );
-
-    const trigger = screen.getByRole('button', { name: /Agent/i });
-    expect(trigger).toHaveTextContent('Agent1/2');
-    expect(trigger).not.toHaveTextContent('running');
-    expect(trigger).not.toHaveTextContent('done');
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    await user.click(trigger);
-
-    expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    const panel = screen.getByRole('region', { name: 'Agent runs' });
-    expect(panel.querySelector('.context-agent-panel-head')).toHaveTextContent('Agent runs1/2');
-    expect(screen.getByText('Claude')).toBeInTheDocument();
-    expect(screen.getByText('Codex')).toBeInTheDocument();
-    expect(screen.getByText('Reducer is stable.')).toBeInTheDocument();
-  });
-
-  it('keeps the inline Plan and Agent panels mutually exclusive', async () => {
-    const user = userEvent.setup();
-    render(
-      <PlanChip
-        sessionId="session-1"
-        planText={'## Plan\n- [ ] inspect'}
-        items={[agent()]}
-      />,
-    );
-
-    const planTrigger = screen.getByRole('button', { name: /Plan/i });
-    const agentTrigger = screen.getByRole('button', { name: /Agent/i });
-    await user.click(planTrigger);
-    expect(screen.getByRole('region', { name: 'Plan' })).toBeInTheDocument();
-
-    await user.click(agentTrigger);
-    expect(screen.queryByRole('region', { name: 'Plan' })).not.toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Agent runs' })).toBeInTheDocument();
-    expect(planTrigger).toHaveAttribute('aria-expanded', 'false');
-    expect(agentTrigger).toHaveAttribute('aria-expanded', 'true');
   });
 });

@@ -120,13 +120,16 @@ describe('describeAssistantEvent', () => {
 });
 
 describe('presentWorkerItems', () => {
-  it('shows the assistant\'s task as coming from the assistant, without the supervision block', () => {
+  it('shows the task without the supervision block, and says who gave it where its author is not known', () => {
     const task = { kind: 'user', id: 'w1', text: '[Supervised Gian Worker] Use pa.progress for material intermediate results.\n\nCount the lines of price.js.', ts: 1, turn: 1 } as TranscriptItem;
     const plain = { kind: 'user', id: 'w2', text: 'Thanks', ts: 2, turn: 2 } as TranscriptItem;
-    const [first, second] = presentWorkerItems([task, plain], 'Release bot');
-    expect(first).toMatchObject({ kind: 'user', text: '[From Release bot] Count the lines of price.js.' });
+    // The bot is the message's author (authors.tsx): its words alone.
+    const [first, second] = presentWorkerItems([task, plain], true);
+    expect(first).toMatchObject({ kind: 'user', text: 'Count the lines of price.js.' });
     expect(second).toBe(plain);
-    expect(presentWorkerItems([plain], 'Release bot')[0]).toBe(plain);
+    // A bot this app does not know, a deleted one: the words say it.
+    expect(presentWorkerItems([task], false)[0]).toMatchObject({ text: '[From your assistant] Count the lines of price.js.' });
+    expect(presentWorkerItems([plain], false)[0]).toBe(plain);
   });
 });
 
@@ -163,6 +166,23 @@ describe('presentBotItems (0.7 bots)', () => {
     expect(items.map(item => item.id)).toEqual(['u1', 'u1#1', 'u1#2', 'u1#3']);
     expect(items[2]).toMatchObject({ kind: 'status', tag: 'Worker', targetSessionId: 'w-1' });
     expect([...shownEventIds]).toEqual(['ev-2']);
+  });
+
+  it('has no line for a question that stands in the conversation itself, nor for its answer', () => {
+    const batch = user('u1', [
+      '[Gian: 3 items arrived]',
+      '',
+      '[Gian event / bot / ask.opened / ev-7]',
+      '{"askId":"ask-1","question":"Reply now?"}',
+      '',
+      '[Gian event / bot / ask.opened / ev-8]',
+      '{"askId":"ask-9","question":"Which branch?"}',
+      '',
+      'Owner answered your question ask-1 "Reply now?": Later',
+    ].join('\n'));
+    const told = (askIds?: Set<string>) => presentBotItems([batch], undefined, askIds).items.map(item => (item as { text: string }).text);
+    expect(told()).toHaveLength(3);
+    expect(told(new Set(['ask-1']))).toEqual([told()[1]]);
   });
 
   it('says a Worker that finished by asking something waits for a reply, and when it works again', () => {
@@ -211,6 +231,37 @@ describe('presentBotItems (0.7 bots)', () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: 'status', tag: 'Memory', text: 'Updated memory: MEMORY.md' });
     expect([...shownEventIds]).toEqual(['ev-4', 'ev-5', 'ev-6']);
+  });
+
+  it('reads a Worker\'s event as the Go Host words it: its name, its session and what it says', () => {
+    const batch = user('u1', [
+      '[Gian: 3 items arrived]',
+      '',
+      '[Gian event / worker / worker.completed / ev-7] (work item job-1) conversation_id: c-1 root_id: m-1',
+      'Worker "Tidy the importer" (session w-1, assignment as-1) completed.',
+      'Report:',
+      'The importer has one job now.',
+      '',
+      '- Both callers use it',
+      '',
+      '[Gian event / worker / worker.completed / ev-8]',
+      'Worker "Worker" (session w-2, assignment as-2) completed and waits for a reply (awaitingReply).',
+      '',
+      '[Gian event / worker / worker.approval / ev-9]',
+      'Worker "Fix relay" (session w-3, assignment as-3) asks for approval: git push origin release',
+      'category: command',
+      'session_id: w-3',
+      'interaction_id: i-1',
+      'options: allow=Allow once, reject=Reject',
+      'Decide with interaction.respond or ask the owner with pa.ask.',
+    ].join('\n'));
+    const { items, shownEventIds } = presentBotItems([batch], id => (id === 'w-2' ? { name: 'Read the notes', proxy: 'codex' } : undefined));
+    expect(items.map(item => (item.kind === 'status' ? [item.tag, item.text, item.targetSessionId] : item.kind))).toEqual([
+      ['Worker', 'Tidy the importer finished: The importer has one job now.', 'w-1'],
+      ['Worker', 'Read the notes finished and waits for a reply', 'w-2'],
+      ['Worker', 'Fix relay asks for approval: git push origin release', 'w-3'],
+    ]);
+    expect([...shownEventIds]).toEqual(['ev-7', 'ev-8', 'ev-9']);
   });
 
   it('still reads turns from the first 0.7 Hosts, which began with the instructions', () => {

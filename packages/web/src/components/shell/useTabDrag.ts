@@ -102,7 +102,7 @@ export function useTabDrag() {
         if (typeof ResizeObserver !== 'undefined') {
           observer = new ResizeObserver(invalidate);
           observer.observe(root);
-          root.querySelectorAll(':scope > [data-pane-id], :scope > .tabs, :scope > [data-pane-id] > .pane-card > .wtabs').forEach(el => observer!.observe(el));
+          root.querySelectorAll(':scope > [data-pane-id], :scope > [data-pane-id] > .pane-card > .wtabs').forEach(el => observer!.observe(el));
         }
       }
       position(e);

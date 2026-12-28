@@ -38,7 +38,7 @@ vi.mock('../src/operations/use-operations.js', async importOriginal => ({
   useOperationDispatch: () => vi.fn(),
 }));
 
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
+const { MenuProvider } = await import('../src/ui/index.js');
 const { LocaleProvider } = await import('../src/i18n/index.js');
 const { GearSheet } = await import('../src/botsv8/GearSheet.js');
 const { BotPage } = await import('../src/botsv8/BotPage.js');
@@ -47,7 +47,7 @@ const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
 const { RenameBotDialog } = await import('../src/assistants/AssistantDialogs.js');
 
 function inApp(node: ReactNode) {
-  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+  return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 }
 
 const baseBot = {

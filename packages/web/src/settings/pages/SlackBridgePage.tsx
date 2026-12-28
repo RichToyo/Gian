@@ -1,54 +1,65 @@
 /**
- * Settings › Conversations › Slack Bridge (v0.8.2 WS-3d;
- * docs/releases/0.8.2/design/slack-bridge.md, mockups/slack-bridge.html),
- * extended for 0.8.3 WS-4 (docs/releases/0.8.3/slack-bridge-contract.md on
- * feat/0.8.3-slack-channel-backbone @ c273598e).
+ * Settings › Conversations › Slack Bridge (v0.8.2, 0.8.3; contract in
+ * docs/releases/0.8.3/slack-bridge-contract.md): one header with the bridge's
+ * state and its switch, which applies at once, and three parts under it.
  *
- * A Form page: the Bridge card with the overall switch (applies at once),
- * You on Slack (member ID and the optional owner token), Bots (one Slack app
- * each, created through the manifest API when the app management pair is
- * saved, or by hand from the manifest), Channels (cross-host discovery: sync
- * state, Sync now, Stop relaying), Reactions, App management (the token
- * pair), the legacy shared app when it is in use, and a floating save bar.
- * Connect, Replace tokens, the credential dialogs, Update / Delete Slack app
- * and Disconnect apply at once. Tokens never enter this page's state: they
- * live in their dialog's inputs until the request is sent, and the page only
- * reads the Host's presence flags.
+ * Overview: what the bridge does now, the first steps, you on Slack (member ID
+ * and the optional owner token), the reactions. Bots: one Slack app each,
+ * created through the manifest API when the app management pair is saved, or by
+ * hand from the manifest, and that pair. Channels: discovery across Macs, what
+ * is relayed, and the older shared app while it is in use. A Host with
+ * onboarding (v0.8.5) helps to connect a bot: one dialog has the three ways.
+ *
+ * Fields wait for Save, in a bar under every part; Connect, Replace tokens, the
+ * credential dialogs, Update / Delete Slack app and Disconnect apply at once.
+ * Tokens never enter this page's state: they live in their dialog's inputs
+ * until the request is sent, and the page only reads the Host's presence flags.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Copy, Hash, KeyRound, MessagesSquare, MoreHorizontal, Plus, RefreshCw, Waypoints, X } from 'lucide-react';
+import { Bot, Copy, Hash, KeyRound, LayoutGrid, MoreHorizontal, Plus, RefreshCw, Waypoints, X } from 'lucide-react';
 import {
   loadSlackBridgeManifest,
   loadSlackBridgePrimaryManifest,
   SlackBridgeRequestError,
+  type SlackBridgeAppResult,
+  type SlackBridgeAppTokens,
   type SlackBridgeBot,
   type SlackBridgeLocalChannel,
   type SlackBridgePrimaryTestResult,
   type SlackBridgeStatus,
 } from '../../api.js';
-import { useAnchoredMenu } from '../../components/ContextMenu.js';
 import { toast } from '../../feedback.js';
 import { useT } from '../../i18n/index.js';
 import { useOperationDispatchOptional } from '../../operations/use-operations.js';
 import {
   createSlackBridgeBotApp,
+  finishSlackBridgeBotSetup,
+  renewSlackBridgeConfigToken,
   requestSlackBridgeSync,
   saveSlackBridgeConfig,
+  saveSlackBridgeConfigToken,
+  saveSlackBridgeManagementTokens,
+  saveSlackBridgeOwnerToken,
   setSlackBridgeEnabled,
   testSlackBridgeShared,
 } from '../../operations/slack-bridge.js';
-import { Button, Card, Chip, EmptyState, IconButton, Section, Switch, cx } from '../../ui/index.js';
+import {
+  Button, ContentHead, ContentTabs, EmptyLine, EmptyState, FieldError, IconButton, Input, PageBody, Row, SaveBar, Section, Spinner, Status, StepMark, Switch, tip, useMenuButton,
+  type ContentTab,
+} from '../../ui/index.js';
 import { HoldTab } from '../../workbench/dirty-tabs.js';
+import { useKeptState } from '../../workbench/kept-state.js';
 import type { SettingsPageProps } from '../registry.js';
-import { openBots, useSlackBridgeApp } from '../slack-bridge/app-bridge.js';
-import { BotRow, type BotRowActions } from '../slack-bridge/BotRow.js';
+import { BRIDGE_PART, openBots, useSlackBridgeApp, type BridgePart } from '../slack-bridge/app-bridge.js';
+import { BotRow, type BotRowActions, type Unfinished } from '../slack-bridge/BotRow.js';
 import { ConnectDialog } from '../slack-bridge/ConnectDialog.js';
 import { AppTokensDialog, ClearCredentialDialog, OwnerTokenDialog } from '../slack-bridge/CredentialDialogs.js';
 import { DeleteAppDialog, StopRelayDialog, UpdateAppDialog, type CreatedApp } from '../slack-bridge/AppDialogs.js';
 import { syncErrorLeadKey } from '../slack-bridge/error-copy.js';
 import { errorText, fmt, plural, type Translate } from '../slack-bridge/copy.js';
 import { DisconnectDialog } from '../slack-bridge/DisconnectDialog.js';
-import { failureCauses, Note, CheckList, sharedChecks, Spinner, StatusChip } from '../slack-bridge/parts.js';
+import { pairLine, SetUpDialog, useSlackConfigToken } from '../slack-bridge/onboarding.js';
+import { BotState, CheckList, failureCauses, Note, sharedChecks } from '../slack-bridge/parts.js';
 import { RelayChannelDialog } from '../slack-bridge/RelayChannelDialog.js';
 import { ReplaceTokensDialog } from '../slack-bridge/ReplaceTokensDialog.js';
 import { SharedAppDialog } from '../slack-bridge/SharedAppDialog.js';
@@ -84,77 +95,78 @@ import {
 } from '../slack-bridge/status-model.js';
 import { useSlackBridgeStatus } from '../slack-bridge/use-slack-bridge-status.js';
 
-/** Nothing is drawn for a first read under this long (S1). */
-const SKELETON_DELAY_MS = 300;
+/** Nothing is said about a first read under this long. */
+const LOADING_DELAY_MS = 300;
+
+const PARTS: Array<ContentTab<BridgePart>> = [
+  { key: 'overview', label: 'slackBridge.part.overview', icon: LayoutGrid, testId: 'sb-part-overview' },
+  { key: 'bots', label: 'slackBridge.bots.caption', icon: Bot, testId: 'sb-part-bots' },
+  { key: 'channels', label: 'slackBridge.channels.caption', icon: Hash, testId: 'sb-part-channels' },
+];
 
 export function SlackBridgePage({ navigate }: SettingsPageProps) {
   const t = useT() as Translate;
   const model = useSlackBridgeStatus();
   const { phase } = model;
 
-  if (phase.kind === 'loading') return <LoadingView t={t} />;
-  if (phase.kind === 'unavailable') {
-    const im = phase.reason === 'im_unavailable';
-    return (
-      <EmptyState
-        kind="unavailable"
-        className="slb-unavailable"
-        data-testid="sb-unavailable"
-        data-reason={im ? 'im_unavailable' : 'unsupported'}
-        icon={<Waypoints />}
-        title={t('slackBridge.unavailable.title')}
-        description={t(im ? 'slackBridge.unavailable.bodyIm' : 'slackBridge.unavailable.bodyUnsupported')}
-        action={(
-          <div className="slb-actions">
-            {!im && <Button variant="primary" onClick={() => navigate('updates')} data-testid="sb-unavailable-updates">{t('slackBridge.unavailable.updates')}</Button>}
-            <Button onClick={model.reload} data-testid="sb-unavailable-retry">{t('slackBridge.unavailable.retry')}</Button>
-          </div>
-        )}
-      />
-    );
-  }
-  if (phase.kind === 'error') {
-    const failure = phase.error instanceof SlackBridgeRequestError ? phase.error : null;
-    const detail = failure && failure.status > 0
-      ? failure.error || fmt(t, 'slackBridge.loadError.status', { status: failure.status })
-      : t('slackBridge.loadError.network');
-    return (
-      <EmptyState
-        kind="unavailable"
-        className="slb-unavailable"
-        data-testid="sb-load-error"
-        icon={<Waypoints />}
-        title={t('slackBridge.loadError.title')}
-        description={detail}
-        action={<Button onClick={model.reload} data-testid="sb-load-retry">{t('slackBridge.unavailable.retry')}</Button>}
-      />
-    );
-  }
-  return <SlackBridgeForm t={t} status={phase.status} replace={model.replace} refresh={model.refresh} markSyncing={model.markSyncing} />;
-}
-
-function LoadingView({ t }: { t: Translate }) {
-  const [show, setShow] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setShow(true), SKELETON_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, []);
+  if (phase.kind === 'ready') return <SlackBridgeForm t={t} status={phase.status} replace={model.replace} refresh={model.refresh} markSyncing={model.markSyncing} />;
   return (
-    <div className="slb-loading" role="status" aria-label={t('slackBridge.loading')} data-testid="sb-loading">
-      {show && (
-        <>
-          <div className="slb-skel slb-skel-card" />
-          <div className="slb-skel slb-skel-caption" />
-          <div className="slb-skel slb-skel-card" />
-          <div className="slb-skel slb-skel-caption" />
-          <div className="slb-skel slb-skel-card slb-skel-tall" />
-        </>
-      )}
+    <div className="page-entry">
+      <ContentHead title={t('slackBridge.title')} />
+      <PageBody>
+        {phase.kind === 'loading' ? <Loading t={t} />
+          : phase.kind === 'unavailable' ? <Unavailable t={t} im={phase.reason === 'im_unavailable'} onUpdates={() => navigate('updates')} onRetry={model.reload} />
+          : (
+            <EmptyState
+              kind="unavailable"
+              data-testid="sb-load-error"
+              icon={<Waypoints />}
+              title={t('slackBridge.loadError.title')}
+              description={loadErrorWords(t, phase.error)}
+              action={<Button onClick={model.reload} data-testid="sb-load-retry">{t('slackBridge.unavailable.retry')}</Button>}
+            />
+          )}
+      </PageBody>
     </div>
   );
 }
 
+function loadErrorWords(t: Translate, error: unknown): string {
+  const failure = error instanceof SlackBridgeRequestError ? error : null;
+  if (!failure || failure.status <= 0) return t('slackBridge.loadError.network');
+  return failure.error || fmt(t, 'slackBridge.loadError.status', { status: failure.status });
+}
+
+function Unavailable({ t, im, onUpdates, onRetry }: { t: Translate; im: boolean; onUpdates: () => void; onRetry: () => void }) {
+  return (
+    <EmptyState
+      kind="unavailable"
+      data-testid="sb-unavailable"
+      data-reason={im ? 'im_unavailable' : 'unsupported'}
+      icon={<Waypoints />}
+      title={t('slackBridge.unavailable.title')}
+      description={t(im ? 'slackBridge.unavailable.bodyIm' : 'slackBridge.unavailable.bodyUnsupported')}
+      action={(
+        <>
+          {!im && <Button variant="primary" onClick={onUpdates} data-testid="sb-unavailable-updates">{t('slackBridge.unavailable.updates')}</Button>}
+          <Button onClick={onRetry} data-testid="sb-unavailable-retry">{t('slackBridge.unavailable.retry')}</Button>
+        </>
+      )}
+    />
+  );
+}
+
+function Loading({ t }: { t: Translate }) {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShow(true), LOADING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return <div role="status" aria-label={t('slackBridge.loading')} data-testid="sb-loading">{show && <EmptyLine busy>{t('slackBridge.loading')}</EmptyLine>}</div>;
+}
+
 type DialogState =
+  | { kind: 'setUp'; bot: SlackBridgeBot }
   | { kind: 'connect'; bot: SlackBridgeBot; app?: CreatedApp }
   | { kind: 'replace'; bot: SlackBridgeBot }
   | { kind: 'unbind'; bot: SlackBridgeBot }
@@ -162,7 +174,8 @@ type DialogState =
   | { kind: 'relay' }
   | { kind: 'ownerToken'; replacing: boolean }
   | { kind: 'clearOwner' }
-  | { kind: 'appTokens'; replacing: boolean }
+  /** `then`: the bot whose dialog asked for them, and comes back after. */
+  | { kind: 'appTokens'; replacing: boolean; then?: SlackBridgeBot }
   | { kind: 'clearPair' }
   | { kind: 'updateApp'; bot: SlackBridgeBot; appId: string }
   | { kind: 'deleteApp'; bot: SlackBridgeBot; appId: string }
@@ -181,8 +194,8 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
 }) {
   const dispatch = useOperationDispatchOptional();
   const app = useSlackBridgeApp();
-  const openMenu = useAnchoredMenu();
-  const ids = { owner: useId(), ownerHelp: useId(), autoHelp: useId(), thinkingHelp: useId(), doneHelp: useId() };
+  const [part, setPart] = useKeptState<BridgePart>(BRIDGE_PART, 'overview');
+  const ids = { owner: useId(), ownerHelp: useId(), tokenLabel: useId(), autoHelp: useId(), thinkingHelp: useId(), doneHelp: useId() };
 
   // ── The save-bar draft (never a token) ────────────────────────────────
   const [draft, setDraft] = useState<SlackBridgeDraft>(() => draftFrom(status));
@@ -205,12 +218,16 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [sharedTest, setSharedTest] = useState<{ result?: SlackBridgePrimaryTestResult; text?: string } | null>(null);
   const [sharedTesting, setSharedTesting] = useState(false);
-  const sharedMoreRef = useRef<HTMLButtonElement>(null);
   // 0.8.3: apps this page created or updated (the Host's answer, no secret),
   // the bot whose app is being created, and Sync now.
   const [createdApps, setCreatedApps] = useState<Record<string, CreatedApp>>({});
   const [creatingFor, setCreatingFor] = useState<string | null>(null);
   const [syncRequesting, setSyncRequesting] = useState(false);
+  // v0.8.5: what the Host knows of the pair; it says so only when it helps to
+  // connect a bot. And the bots whose tokens are saved without a connection.
+  const [token, setToken] = useSlackConfigToken(status.hasConfigurationToken);
+  const [renewing, setRenewing] = useState(false);
+  const [unfinished, setUnfinished] = useState<Record<string, Unfinished>>({});
 
   const enabled = pendingEnabled ?? status.enabled;
   const summary = bridgeSummary(t, { ...status, enabled });
@@ -221,8 +238,8 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
   const addedIds = new Set(draft.added.map(row => row.gianConvId));
   const unmapped = status.unmappedLocalChannels.filter(channel => !addedIds.has(channel.gianConvId));
   const autoAllowed = primary.botTokenSet;
-  const manage = canManageApps(status);
-  const pair = managementPair(status);
+  const manage = token ? token.configured : canManageApps(status);
+  const pair = manage ? 'saved' : managementPair(status) === 'partial' ? 'partial' : 'none';
   const sync = syncSummary(t, status);
   const lost = undeliveredLines(t, status);
   const relay = relayState(status);
@@ -320,14 +337,63 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
     return next;
   });
 
+  // ── v0.8.5: a Host that helps to connect ──────────────────────────────
+  const setUnfinishedFor = (botId: string, next: Unfinished | null) => setUnfinished(({ [botId]: _gone, ...rest }) => (next ? { ...rest, [botId]: next } : rest));
+
+  /** Connected is what the Host has seen live, not what was typed. */
+  const finish = (bot: SlackBridgeBot, appId: string, turnOn: boolean, again = false) => {
+    if (again) setUnfinishedFor(bot.botId, { appId, turnOn });
+    finishSlackBridgeBotSetup(dispatch, bot.botId, appId, turnOn).then(
+      report => {
+        setUnfinishedFor(bot.botId, report.ok ? null : { appId, turnOn: false, waits: true, text: t('slackBridge.finish.notLive') });
+        if (report.ok) toast({ kind: 'success', message: fmt(t, 'slackBridge.connect.done', { bot: botName(bot) }) });
+        void refresh();
+      },
+      (error: unknown) => {
+        setUnfinishedFor(bot.botId, { appId, turnOn, text: errorText(t, error) });
+        void refresh();
+      },
+    );
+  };
+  // It came up after all.
+  useEffect(() => {
+    const live = new Set(status.bots.filter(bot => normalizeState(bot.connectionState) === 'connected').map(bot => bot.botId));
+    setUnfinished(current => {
+      const left = Object.entries(current).filter(([botId, item]) => !(item.waits && live.has(botId)));
+      return left.length === Object.keys(current).length ? current : Object.fromEntries(left);
+    });
+  }, [status.bots]);
+
+  /** Saves the pair, or removes it, where this Host takes it. */
+  const savePair = async (tokens: SlackBridgeAppTokens | null) => {
+    if (!token) { replace(await saveSlackBridgeManagementTokens(dispatch, tokens ?? { configurationToken: '', refreshToken: '' })); return; }
+    setToken(await saveSlackBridgeConfigToken(dispatch, tokens));
+    void refresh();
+  };
+  const renewPair = () => {
+    if (renewing) return;
+    setRenewing(true);
+    renewSlackBridgeConfigToken(dispatch).then(
+      next => { setRenewing(false); setToken(next); toast({ kind: 'success', message: t('slackBridge.apps.renewDone') }); },
+      (error: unknown) => {
+        setRenewing(false);
+        toast({ kind: 'error', message: fmt(t, 'slackBridge.apps.renewFailed', { error: errorText(t, error, 'apps') }) });
+      },
+    );
+  };
+
+  const appCreated = (bot: SlackBridgeBot, result: SlackBridgeAppResult) => {
+    setCreatedApps(current => ({ ...current, [bot.botId]: { ...result, action: 'create' } }));
+    toast({ kind: 'success', message: fmt(t, 'slackBridge.appCreated.toastCreated', { bot: botName(bot), app: result.appId }) });
+  };
+
   const createApp = (bot: SlackBridgeBot) => {
     if (creatingFor) return;
     setCreatingFor(bot.botId);
     createSlackBridgeBotApp(dispatch, bot.botId).then(
       result => {
         setCreatingFor(null);
-        setCreatedApps(current => ({ ...current, [bot.botId]: { ...result, action: 'create' } }));
-        toast({ kind: 'success', message: fmt(t, 'slackBridge.appCreated.toastCreated', { bot: botName(bot), app: result.appId }) });
+        appCreated(bot, result);
       },
       (error: unknown) => {
         setCreatingFor(null);
@@ -347,6 +413,9 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
     deleteApp: (bot, appId) => setDialog({ kind: 'deleteApp', bot, appId }),
     connectCreated: (bot, created) => setDialog({ kind: 'connect', bot, app: created }),
     dismissCreated: bot => forgetCreated(bot.botId),
+    setUp: bot => setDialog({ kind: 'setUp', bot }),
+    finishAgain: (bot, { appId, turnOn }) => finish(bot, appId, turnOn, true),
+    dismissUnfinished: bot => setUnfinishedFor(bot.botId, null),
   };
 
   const testShared = () => {
@@ -358,14 +427,10 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
       (error: unknown) => { setSharedTesting(false); setSharedTest({ text: errorText(t, error) }); },
     );
   };
-  const sharedMore = () => {
-    const button = sharedMoreRef.current;
-    if (!button) return;
-    openMenu(button, [
-      { id: 'manifest', label: t('slackBridge.menu.manifest'), icon: Copy, onSelect: () => { button.focus(); copyManifest(loadSlackBridgePrimaryManifest); } },
-      { id: 'replace', label: t('slackBridge.channels.replace'), icon: KeyRound, onSelect: () => { button.focus(); setDialog({ kind: 'shared' }); } },
-    ]);
-  };
+  const sharedMore = useMenuButton(() => [
+    { id: 'manifest', label: t('slackBridge.menu.manifest'), icon: Copy, onSelect: () => copyManifest(loadSlackBridgePrimaryManifest) },
+    { id: 'replace', label: t('slackBridge.channels.replace'), icon: KeyRound, onSelect: () => setDialog({ kind: 'shared' }) },
+  ], { label: fmt(t, 'slackBridge.action.more', { name: t('slackBridge.channels.shared') }), align: 'end' });
   // A shared test result clears when the shared app's state changes.
   const primaryKey = `${primary.connectionState}|${primary.errorCode ?? ''}`;
   const lastPrimaryKey = useRef(primaryKey);
@@ -412,18 +477,17 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
     const label = t(key === 'thinking' ? 'slackBridge.reactions.working' : 'slackBridge.reactions.done');
     const help = t(key === 'thinking' ? 'slackBridge.reactions.workingHint' : 'slackBridge.reactions.doneHint');
     const helpId = key === 'thinking' ? ids.thinkingHelp : ids.doneHelp;
-    const changed = key === 'thinking' ? changes.thinking : changes.done;
     const problem = problems[key];
     return (
-      <div className="slb-row" data-testid={`sb-reaction-${key}`}>
-        <div className="slb-row-text">
-          <strong>{label}</strong>
-          <span id={helpId}>{problem ?? help}</span>
-        </div>
-        <div className="slb-row-controls">
-          <span className={cx('slb-input-wrap slb-emoji', changed && value.on && 'is-changed', !!problem && 'is-invalid', !value.on && 'is-off')}>
-            <input
-              className="slb-input slb-mono"
+      <Row
+        data-testid={`sb-reaction-${key}`}
+        label={label}
+        help={problem ? <FieldError>{problem}</FieldError> : help}
+        helpId={helpId}
+        control={(
+          <>
+            <Input
+              code
               aria-label={label}
               aria-describedby={helpId}
               aria-invalid={problem ? true : undefined}
@@ -437,10 +501,10 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
               onChange={event => setReaction(key, { code: event.target.value })}
               data-testid={`sb-reaction-${key}-input`}
             />
-          </span>
-          <Switch checked={value.on} label={label} disabled={saving} onCheckedChange={on => setReaction(key, { on })} data-testid={`sb-reaction-${key}-switch`} />
-        </div>
-      </div>
+            <Switch checked={value.on} label={label} disabled={saving} onCheckedChange={on => setReaction(key, { on })} data-testid={`sb-reaction-${key}-switch`} />
+          </>
+        )}
+      />
     );
   };
 
@@ -470,312 +534,318 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
 
   const syncBusy = syncRequesting || status.syncing === true;
 
-  return (
-    <div className={cx('slb-page', dirty && 'has-savebar')} id="settings-section-slackBridge" data-testid="slack-bridge-page" aria-busy={saving || undefined}>
-      <div className="slb-sr-only" aria-live="polite" data-testid="sb-announce">{announcement}</div>
+  const attention = status.bots.filter(bot => normalizeState(bot.connectionState) === 'error').length;
+  const channelProblems = Object.values(problems.channels);
+  const needs: Record<BridgePart, number> = {
+    overview: [problems.owner ?? ownerError, problems.thinking, problems.done].filter(Boolean).length,
+    bots: attention,
+    channels: channelProblems.length + lost.length + (status.syncErrorCode && !status.syncing ? 1 : 0) + (primaryState === 'error' ? 1 : 0),
+  };
+  // Why Save waits, when that stands in a part that isn't open.
+  const elsewhere = part !== 'overview' && needs.overview > 0 ? { part: 'overview' as const, why: problems.owner ?? ownerError ?? problems.thinking ?? problems.done }
+    : part !== 'channels' && channelProblems.length > 0 ? { part: 'channels' as const, why: channelProblems[0] }
+    : null;
 
-      {/* 1 · Bridge card */}
-      <Card className="slb-card" data-testid="sb-bridge-card" data-tone={summary.tone}>
-        <div className="slb-row slb-bridge-row">
-          <span className={`slb-bigdot slb-bigdot-${summary.tone}`} aria-hidden />
-          <div className="slb-row-text">
-            <strong data-testid="sb-bridge-title">{summary.title}</strong>
-            <span data-testid="sb-bridge-summary">{summary.summary}</span>
-          </div>
-          <div className="slb-row-controls">
-            <Switch checked={enabled} label={t('slackBridge.bridge.switch')} onCheckedChange={toggle} data-testid="sb-bridge-switch" />
-          </div>
-        </div>
-      </Card>
+  const overview = (
+    <>
+      <Section about={t('slackBridge.subtitle')}>
+        <Row data-testid="sb-bridge-card" data-state={summary.look}
+             label={<span data-testid="sb-bridge-title">{summary.title}</span>}
+             help={<span data-testid="sb-bridge-summary">{summary.summary}</span>} />
+      </Section>
 
       {firstRun && (
-        <Card className="slb-card slb-steps" data-testid="sb-get-started" aria-label={t('slackBridge.start.label')} role="group">
+        <Section title={t('slackBridge.start.label')} data-testid="sb-get-started">
           {[1, 2, 3].map(n => (
-            <div key={n} className="slb-step">
-              <b aria-hidden>{n}</b>
-              <div>
-                <strong>{t(`slackBridge.start.${n}.title`)}</strong>
-                <span>{t(`slackBridge.start.${n}.body`)}</span>
-              </div>
-            </div>
+            <Row key={n} leading={<StepMark n={n} />} label={t(`slackBridge.start.${n}.title`)} help={t(`slackBridge.start.${n}.body`)}
+                 control={n === 2 && <Button size="sm" onClick={() => setPart('bots')} data-testid="sb-start-bots">{t('slackBridge.start.showBots')}</Button>} />
           ))}
-        </Card>
+        </Section>
       )}
 
-      {/* 2 · You on Slack: member ID (save bar) and the optional owner token */}
-      <Section title={t('slackBridge.owner.caption')} className="slb-section">
-        <Card className="slb-card">
-          <div className="slb-row">
-            <div className="slb-row-text">
-              <label htmlFor={ids.owner}><strong>{t('slackBridge.owner.label')}</strong></label>
-              <span id={ids.ownerHelp} className={cx((problems.owner || ownerError) && 'slb-text-error')}>
-                {ownerError ?? problems.owner ?? t('slackBridge.owner.hint')}
-              </span>
-            </div>
-            <div className="slb-row-controls">
-              <span className={cx('slb-input-wrap slb-owner', changes.owner && 'is-changed', !!(problems.owner || ownerError) && 'is-invalid')}>
-                <input
-                  id={ids.owner}
-                  className="slb-input slb-mono"
-                  value={draft.owner}
-                  placeholder={t('slackBridge.owner.placeholder')}
-                  spellCheck={false}
-                  autoComplete="off"
-                  disabled={saving}
-                  aria-describedby={ids.ownerHelp}
-                  aria-invalid={problems.owner || ownerError ? true : undefined}
-                  onChange={event => { setOwnerError(null); setDraft(current => ({ ...current, owner: event.target.value })); }}
-                  data-testid="sb-owner-input"
-                />
-              </span>
-            </div>
-          </div>
-          <div className="slb-row" id="settings-control-slackBridge.ownerToken" data-testid="sb-owner-token-row" data-stored={status.hasUserToken ? 'yes' : 'no'}>
-            <div className="slb-row-text">
-              <strong>{t('slackBridge.ownerToken.label')} <span className="slb-quiet-inline">{t('slackBridge.field.optional')}</span></strong>
-              <span>{t('slackBridge.ownerToken.hint')}</span>
-            </div>
-            <div className="slb-row-controls">
-              <Chip tone={status.hasUserToken ? 'success' : 'neutral'} dot={!!status.hasUserToken} className={cx('slb-chip', !status.hasUserToken && 'slb-chip-outline')} data-testid="sb-owner-token-state">
+      <Section title={t('slackBridge.owner.caption')}>
+        <Row
+          label={t('slackBridge.owner.label')}
+          htmlFor={ids.owner}
+          help={problems.owner || ownerError ? <FieldError>{ownerError ?? problems.owner}</FieldError> : t('slackBridge.owner.hint')}
+          helpId={ids.ownerHelp}
+          control={(
+            <Input
+              id={ids.owner}
+              code
+              value={draft.owner}
+              placeholder={t('slackBridge.owner.placeholder')}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={saving}
+              aria-describedby={ids.ownerHelp}
+              aria-invalid={problems.owner || ownerError ? true : undefined}
+              onChange={event => { setOwnerError(null); setDraft(current => ({ ...current, owner: event.target.value })); }}
+              data-testid="sb-owner-input"
+            />
+          )}
+        />
+        <Row
+          id="settings-control-slackBridge.ownerToken"
+          data-testid="sb-owner-token-row"
+          data-stored={status.hasUserToken ? 'yes' : 'no'}
+          label={<>{t('slackBridge.ownerToken.label')} <span className="slb-optional">{t('slackBridge.field.optional')}</span></>}
+          help={t('slackBridge.ownerToken.hint')}
+          control={(
+            <>
+              <Status state={status.hasUserToken ? 'ready' : 'off'} data-testid="sb-owner-token-state">
                 {t(status.hasUserToken ? 'slackBridge.credential.stored' : 'slackBridge.credential.notSet')}
-              </Chip>
+              </Status>
               <Button size="sm" onClick={() => setDialog({ kind: 'ownerToken', replacing: !!status.hasUserToken })} data-testid="sb-owner-token-set">
                 {t(status.hasUserToken ? 'slackBridge.credential.replace' : 'slackBridge.credential.set')}
               </Button>
               {status.hasUserToken && (
-                <Button size="sm" variant="ghost" className="slb-danger-text" onClick={() => setDialog({ kind: 'clearOwner' })} data-testid="sb-owner-token-clear">
+                <Button size="sm" variant="danger-soft" onClick={() => setDialog({ kind: 'clearOwner' })} data-testid="sb-owner-token-clear">
                   {t('slackBridge.credential.clear')}
                 </Button>
               )}
-            </div>
-          </div>
-        </Card>
-      </Section>
-
-      {/* 3 · Bots */}
-      <Section title={t('slackBridge.bots.caption')} aside={<span className="slb-aside">{t('slackBridge.bots.note')}</span>} className="slb-section">
-        <Card className="slb-card" data-testid="sb-bots">
-          {status.bots.length === 0 ? (
-            <EmptyState
-              className="slb-empty-inset"
-              data-testid="sb-bots-empty"
-              icon={<Waypoints />}
-              title={t('slackBridge.bots.empty.title')}
-              description={t('slackBridge.bots.empty.body')}
-              action={<Button onClick={() => openBots(app)} data-testid="sb-open-bots">{t('slackBridge.bots.empty.action')}</Button>}
-            />
-          ) : status.bots.map(bot => (
-            <BotRow key={bot.botId} t={t} bot={bot} ownerSlackUserId={status.ownerSlackUserId} dispatch={dispatch} actions={botActions}
-              canManageApps={manage} created={createdApps[bot.botId] ?? null} creating={creatingFor === bot.botId} />
-          ))}
-          <p className="slb-card-foot" data-testid="sb-messages-mode"><MessagesSquare aria-hidden />{t('slackBridge.bots.messagesMode')}</p>
-        </Card>
-      </Section>
-
-      {/* 4 · Channels: cross-host discovery */}
-      <Section title={t('slackBridge.channels.caption')} className="slb-section" data-testid="sb-channels">
-        <Card className="slb-card" id="settings-control-slackBridge.channels">
-          <div className="slb-row" data-testid="sb-sync-row" data-phase={sync.phase}>
-            <div className="slb-row-text">
-              <strong>{t('slackBridge.sync.title')}</strong>
-              <span data-testid="sb-sync-summary">{syncBusy ? <><Spinner />{' '}{sync.phase === 'syncing' ? sync.text : t('slackBridge.sync.syncing')}</> : sync.text}</span>
-            </div>
-            <div className="slb-row-controls">
-              <Button size="sm" icon={syncBusy ? <Spinner /> : <RefreshCw />} onClick={syncNow} disabled={syncBusy || !status.running}
-                aria-busy={syncBusy || undefined} title={!status.running ? t('slackBridge.sync.needsBridge') : undefined} data-testid="sb-sync-now">
-                {syncBusy ? t('slackBridge.sync.syncingShort') : t('slackBridge.sync.now')}
-              </Button>
-            </div>
-          </div>
-          {status.syncErrorCode && !status.syncing && (
-            <div className="slb-shared-note" aria-live="polite">
-              <Note tone="warn" title={t(syncErrorLeadKey(status.syncErrorCode))} testId="sb-sync-error">
-                <span className="slb-mono">{status.syncErrorCode}</span>
-                <span>{t('slackBridge.sync.errorFollow')}</span>
-              </Note>
-            </div>
+            </>
           )}
-          {lost.length > 0 && (
-            <div className="slb-shared-note">
-              <Note tone="warn" title={t('slackBridge.lost.title')} testId="sb-undelivered">
-                <span>{t('slackBridge.lost.body')}</span>
-                <ul className="slb-lost">
-                  {lost.map(line => (
-                    <li key={line.id} data-testid={`sb-undelivered-${line.id}`}>
-                      <span className="slb-lost-text">
-                        <strong>{line.title}</strong>
-                        <span>{line.detail}</span>
-                      </span>
-                      {line.open && app.openConversation && (
-                        <Button size="sm" onClick={() => app.openConversation?.(line.open!)} aria-label={fmt(t, 'slackBridge.lost.openNamed', { name: line.title })}
-                          data-testid={`sb-undelivered-open-${line.id}`}>
-                          {t('slackBridge.lost.open')}
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {!!status.undeliveredMore && <span data-testid="sb-undelivered-more">{plural(t, 'slackBridge.lost.more', status.undeliveredMore)}</span>}
-              </Note>
-            </div>
-          )}
-          <p className="slb-card-text" data-testid="sb-channels-explain">{t('slackBridge.channels.explain')}</p>
-          {relayed.length === 0 && draft.added.length === 0 ? (
-            <div className="slb-row slb-channels-empty" data-testid="sb-channels-empty">
-              <Hash className="slb-row-icon" aria-hidden />
-              <div className="slb-row-text">
-                <strong>{t('slackBridge.channels.emptyTitle')}</strong>
-                <span>{t('slackBridge.channels.emptyBody')}</span>
-              </div>
-            </div>
-          ) : (
-            <div className="slb-relayed" data-testid="sb-relayed">
-              {relayed.map(mapping => {
-                const name = channelName(mapping);
-                return (
-                  <div key={mapping.gianConvId} className="slb-row slb-chan" data-testid={`sb-channel-${mapping.gianConvId}`} data-relay={relay}>
-                    <Hash className="slb-row-icon" aria-hidden />
-                    <div className="slb-row-text">
-                      <strong>{name}</strong>
-                      <span className="slb-chan-ids">
-                        <span>{t('slackBridge.channels.slackLabel')} <span className="slb-mono">{mapping.slackChannelId}</span></span>
-                        <span aria-hidden>·</span>
-                        <span>{t('slackBridge.channels.gianLabel')} <span className="slb-mono">{mapping.gianConvId}</span></span>
-                      </span>
-                    </div>
-                    <div className="slb-row-controls">
-                      <Chip tone={relay === 'relaying' ? 'success' : 'neutral'} dot className="slb-chip" data-testid={`sb-channel-state-${mapping.gianConvId}`}>
-                        {t(relay === 'relaying' ? 'slackBridge.channels.relaying' : 'slackBridge.channels.paused')}
-                      </Chip>
-                      <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'stop', gianConvId: mapping.gianConvId, name })} disabled={saving}
-                        data-testid={`sb-channel-stop-${mapping.gianConvId}`}>
-                        {t('slackBridge.channels.stop')}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-              {draft.added.map(row => (
-                <MapRow key={row.gianConvId} t={t} name={channelName(row)} value={row.slackChannelId} changed problem={problems.channels[row.gianConvId]} disabled={saving}
-                  testId={`sb-map-${row.gianConvId}`}
-                  onChange={next => setDraft(current => ({ ...current, added: current.added.map(item => (item.gianConvId === row.gianConvId ? { ...item, slackChannelId: next } : item)) }))}
-                  onRemove={() => setDraft(current => ({ ...current, added: current.added.filter(item => item.gianConvId !== row.gianConvId) }))} />
-              ))}
-            </div>
-          )}
-          <div className="slb-row slb-addmap">
-            <Button size="sm" variant="ghost" icon={<Plus />} onClick={() => setDialog({ kind: 'relay' })} disabled={saving} data-testid="sb-relay-open">
-              {t('slackBridge.channels.add')}
-            </Button>
-            <span className="slb-quiet-inline">{t('slackBridge.channels.dmNote')}</span>
-          </div>
-        </Card>
+        />
       </Section>
 
-      {/* 5 · Reactions */}
-      <Section title={t('slackBridge.reactions.caption')} className="slb-section" data-testid="sb-reactions">
-        <Card className="slb-card">
-          {reactionRow('thinking')}
-          {reactionRow('done')}
-        </Card>
+      <Section title={t('slackBridge.reactions.caption')} data-testid="sb-reactions">
+        {reactionRow('thinking')}
+        {reactionRow('done')}
+      </Section>
+    </>
+  );
+
+  const bots = (
+    <>
+      <Section about={t('slackBridge.bots.note')} foot={<span data-testid="sb-messages-mode">{t('slackBridge.bots.messagesMode')}</span>} data-testid="sb-bots">
+        {status.bots.length === 0 ? (
+          <Row data-testid="sb-bots-empty" label={t('slackBridge.bots.empty.title')} help={t('slackBridge.bots.empty.body')}
+               control={<Button size="sm" onClick={() => openBots(app)} data-testid="sb-open-bots">{t('slackBridge.bots.empty.action')}</Button>} />
+        ) : status.bots.map(bot => (
+          <BotRow key={bot.botId} t={t} bot={bot} ownerSlackUserId={status.ownerSlackUserId} dispatch={dispatch} actions={botActions}
+            canManageApps={manage} created={createdApps[bot.botId] ?? null} creating={creatingFor === bot.botId}
+            onboarding={!!token} unfinished={unfinished[bot.botId] ?? null} />
+        ))}
       </Section>
 
-      {/* 6 · App management: the configuration token pair */}
-      <Section title={t('slackBridge.apps.caption')} className="slb-section" data-testid="sb-apps">
-        <Card className="slb-card" id="settings-control-slackBridge.appManagement">
-          <div className="slb-row" data-testid="sb-app-tokens-row" data-pair={pair}>
-            <div className="slb-row-text">
-              <strong>{t('slackBridge.apps.pairLabel')} <span className="slb-quiet-inline">{t('slackBridge.field.optional')}</span></strong>
-              <span>{t(pair === 'partial' ? 'slackBridge.apps.pairPartial' : 'slackBridge.apps.pairHint')}</span>
-            </div>
-            <div className="slb-row-controls">
-              <Chip tone={pair === 'saved' ? 'success' : pair === 'partial' ? 'danger' : 'neutral'} dot={pair !== 'none'}
-                className={cx('slb-chip', pair === 'none' && 'slb-chip-outline')} data-testid="sb-app-tokens-state">
+      <Section title={t('slackBridge.apps.caption')} id="settings-control-slackBridge.appManagement" data-testid="sb-apps"
+               foot={<span data-testid="sb-apps-manual">{t(token ? (manage ? 'slackBridge.apps.withPairNow' : 'slackBridge.apps.manualNow') : manage ? 'slackBridge.apps.withPair' : 'slackBridge.apps.manual')}</span>}>
+        <Row
+          data-testid="sb-app-tokens-row"
+          data-pair={pair}
+          label={<>{t('slackBridge.apps.pairLabel')} <span className="slb-optional">{t('slackBridge.field.optional')}</span></>}
+          help={token?.configured ? pairLine(t, token) : t(pair === 'partial' ? 'slackBridge.apps.pairPartial' : 'slackBridge.apps.pairHint')}
+          control={(
+            <>
+              <Status state={pair === 'saved' ? 'ready' : pair === 'partial' ? 'failed' : 'off'} data-testid="sb-app-tokens-state">
                 {t(pair === 'saved' ? 'slackBridge.credential.stored' : pair === 'partial' ? 'slackBridge.credential.incomplete' : 'slackBridge.credential.notSet')}
-              </Chip>
+              </Status>
+              {token?.configured && (
+                <Button size="sm" busy={renewing} onClick={renewPair} data-testid="sb-app-tokens-renew">{t('slackBridge.apps.renew')}</Button>
+              )}
               <Button size="sm" onClick={() => setDialog({ kind: 'appTokens', replacing: pair !== 'none' })} data-testid="sb-app-tokens-set">
                 {t(pair === 'none' ? 'slackBridge.credential.set' : 'slackBridge.credential.replace')}
               </Button>
               {pair !== 'none' && (
-                <Button size="sm" variant="ghost" className="slb-danger-text" onClick={() => setDialog({ kind: 'clearPair' })} data-testid="sb-app-tokens-clear">
+                <Button size="sm" variant="danger-soft" onClick={() => setDialog({ kind: 'clearPair' })} data-testid="sb-app-tokens-clear">
                   {t('slackBridge.credential.clear')}
                 </Button>
               )}
-            </div>
-          </div>
-          <p className="slb-card-text" data-testid="sb-apps-manual">{t(manage ? 'slackBridge.apps.withPair' : 'slackBridge.apps.manual')}</p>
-        </Card>
+            </>
+          )}
+        />
+      </Section>
+    </>
+  );
+
+  const channels = (
+    <>
+      <Section id="settings-control-slackBridge.channels" data-testid="sb-channels" about={<span data-testid="sb-channels-explain">{t('slackBridge.channels.explain')}</span>}>
+        <Row
+          data-testid="sb-sync-row"
+          data-phase={sync.phase}
+          label={t('slackBridge.sync.title')}
+          help={<span data-testid="sb-sync-summary">{syncBusy && sync.phase !== 'syncing' ? t('slackBridge.sync.syncing') : sync.text}</span>}
+          control={(
+            <Button size="sm" icon={<RefreshCw />} busy={syncBusy} onClick={syncNow} disabled={!status.running}
+              aria-busy={syncBusy || undefined} {...tip(!status.running ? t('slackBridge.sync.needsBridge') : undefined)} data-testid="sb-sync-now">
+              {syncBusy ? t('slackBridge.sync.syncingShort') : t('slackBridge.sync.now')}
+            </Button>
+          )}
+        />
+        {status.syncErrorCode && !status.syncing && (
+          <Note tone="warn" title={t(syncErrorLeadKey(status.syncErrorCode))} testId="sb-sync-error">
+            <span className="mono">{status.syncErrorCode}</span>
+            <span>{t('slackBridge.sync.errorFollow')}</span>
+          </Note>
+        )}
       </Section>
 
-      {/* 7 · The legacy shared app (0.8.2), only while it is in use */}
+      {lost.length > 0 && (
+        <Section title={t('slackBridge.lost.title')} about={t('slackBridge.lost.body')} data-testid="sb-undelivered"
+                 foot={!!status.undeliveredMore && <span data-testid="sb-undelivered-more">{plural(t, 'slackBridge.lost.more', status.undeliveredMore)}</span>}>
+          <div role="list">
+            {lost.map(line => (
+              <Row key={line.id} role="listitem" data-testid={`sb-undelivered-${line.id}`} label={line.title} help={line.detail} control={line.open && app.openConversation && (
+                <Button size="sm" onClick={() => app.openConversation?.(line.open!)} aria-label={fmt(t, 'slackBridge.lost.openNamed', { name: line.title })}
+                  data-testid={`sb-undelivered-open-${line.id}`}>
+                  {t('slackBridge.lost.open')}
+                </Button>
+              )} />
+            ))}
+          </div>
+        </Section>
+      )}
+
+      <Section title={t('slackBridge.channels.relayed')} about={t('slackBridge.channels.dmNote')} data-testid="sb-relayed">
+        {relayed.length === 0 && draft.added.length === 0 && (
+          <Row leading={<Hash aria-hidden />} label={t('slackBridge.channels.emptyTitle')} help={t('slackBridge.channels.emptyBody')} data-testid="sb-channels-empty" />
+        )}
+        {relayed.map(mapping => {
+          const name = channelName(mapping);
+          return (
+            <Row
+              key={mapping.gianConvId}
+              data-testid={`sb-channel-${mapping.gianConvId}`}
+              data-relay={relay}
+              leading={<Hash aria-hidden />}
+              label={name}
+              help={(
+                <>
+                  {t('slackBridge.channels.slackLabel')} <span className="mono">{mapping.slackChannelId}</span>
+                  {' · '}{t('slackBridge.channels.gianLabel')} <span className="mono">{mapping.gianConvId}</span>
+                </>
+              )}
+              control={(
+                <>
+                  <Status state={relay === 'relaying' ? 'ready' : 'paused'} data-testid={`sb-channel-state-${mapping.gianConvId}`}>
+                    {t(relay === 'relaying' ? 'slackBridge.channels.relaying' : 'slackBridge.channels.paused')}
+                  </Status>
+                  <Button size="sm" onClick={() => setDialog({ kind: 'stop', gianConvId: mapping.gianConvId, name })} disabled={saving}
+                    data-testid={`sb-channel-stop-${mapping.gianConvId}`}>
+                    {t('slackBridge.channels.stop')}
+                  </Button>
+                </>
+              )}
+            />
+          );
+        })}
+        {draft.added.map(row => (
+          <MapRow key={row.gianConvId} t={t} name={channelName(row)} value={row.slackChannelId} problem={problems.channels[row.gianConvId]} disabled={saving}
+            testId={`sb-map-${row.gianConvId}`}
+            onChange={next => setDraft(current => ({ ...current, added: current.added.map(item => (item.gianConvId === row.gianConvId ? { ...item, slackChannelId: next } : item)) }))}
+            onRemove={() => setDraft(current => ({ ...current, added: current.added.filter(item => item.gianConvId !== row.gianConvId) }))} />
+        ))}
+        <div className="ui-section-acts">
+          <Button size="sm" icon={<Plus />} onClick={() => setDialog({ kind: 'relay' })} disabled={saving} data-testid="sb-relay-open">
+            {t('slackBridge.channels.add')}
+          </Button>
+        </div>
+      </Section>
+
+      {/* The shared app of 0.8.2, only while it is in use. */}
       {showLegacy && (
-        <Section title={t('slackBridge.legacy.caption')} className="slb-section" data-testid="sb-legacy">
-          <Card className="slb-card">
-            <div className="slb-row" data-testid="sb-shared-row" data-state={primaryState}>
-              <div className="slb-row-text">
-                <strong>{t('slackBridge.channels.shared')}</strong>
-                <span>{shared ? sharedTokensLine(t, primary) : t('slackBridge.channels.sharedHintOff')}</span>
-              </div>
-              <div className="slb-row-controls">
-                <StatusChip state={primaryState} t={t} />
+        <Section title={t('slackBridge.legacy.caption')} about={t('slackBridge.legacy.note')} data-testid="sb-legacy">
+          <Row
+            data-testid="sb-shared-row"
+            data-state={primaryState}
+            label={t('slackBridge.channels.shared')}
+            help={shared ? sharedTokensLine(t, primary) : t('slackBridge.channels.sharedHintOff')}
+            control={(
+              <>
+                <BotState state={primaryState} t={t} />
                 {!shared ? (
                   <Button size="sm" onClick={() => setDialog({ kind: 'shared' })} data-testid="sb-shared-setup">{t('slackBridge.channels.setUp')}</Button>
                 ) : (
                   <>
-                    <Button size="sm" variant="ghost" onClick={testShared} disabled={sharedTesting} data-testid="sb-shared-test-button">
-                      {sharedTesting ? <><Spinner />{t('slackBridge.action.testing')}</> : t('slackBridge.action.test')}
+                    <Button size="sm" busy={sharedTesting} onClick={testShared} data-testid="sb-shared-test-button">
+                      {sharedTesting ? t('slackBridge.action.testing') : t('slackBridge.action.test')}
                     </Button>
-                    <IconButton ref={sharedMoreRef} size="sm" label={fmt(t, 'slackBridge.action.more', { name: t('slackBridge.channels.shared') })}
-                      icon={<MoreHorizontal />} aria-haspopup="menu" onClick={sharedMore} data-testid="sb-shared-more" />
+                    <IconButton size="sm" label={fmt(t, 'slackBridge.action.more', { name: t('slackBridge.channels.shared') })}
+                      icon={<MoreHorizontal />} {...sharedMore.button} data-testid="sb-shared-more" />
+                    {sharedMore.menu}
                   </>
                 )}
-              </div>
-            </div>
-            {sharedNote && <div className="slb-shared-note" aria-live="polite">{sharedNote}</div>}
-
-            <div className="slb-row" data-testid="sb-auto-row">
-              <div className="slb-row-text">
-                <strong>{t('slackBridge.channels.auto')}</strong>
-                <span id={ids.autoHelp}>{autoAllowed ? t('slackBridge.channels.autoHint') : t('slackBridge.channels.autoNeedsShared')}</span>
-              </div>
-              <div className="slb-row-controls">
-                <Switch
-                  checked={draft.auto}
-                  label={t('slackBridge.channels.auto')}
-                  disabled={!autoAllowed || saving}
-                  aria-disabled={!autoAllowed || undefined}
-                  aria-describedby={ids.autoHelp}
-                  className={cx(changes.auto && 'is-changed')}
-                  onCheckedChange={auto => setDraft(current => ({ ...current, auto }))}
-                  data-testid="sb-auto-switch"
-                />
-              </div>
-            </div>
-            <p className="slb-card-text">{t('slackBridge.legacy.note')}</p>
-          </Card>
+              </>
+            )}
+          >
+            {sharedNote && <div aria-live="polite">{sharedNote}</div>}
+          </Row>
+          <Row
+            data-testid="sb-auto-row"
+            label={t('slackBridge.channels.auto')}
+            help={autoAllowed ? t('slackBridge.channels.autoHint') : t('slackBridge.channels.autoNeedsShared')}
+            helpId={ids.autoHelp}
+            off={!autoAllowed}
+            control={(
+              <Switch
+                checked={draft.auto}
+                label={t('slackBridge.channels.auto')}
+                disabled={!autoAllowed || saving}
+                aria-disabled={!autoAllowed || undefined}
+                aria-describedby={ids.autoHelp}
+                onCheckedChange={auto => setDraft(current => ({ ...current, auto }))}
+                data-testid="sb-auto-switch"
+              />
+            )}
+          />
         </Section>
       )}
+    </>
+  );
 
-      {/* Save bar */}
+  return (
+    <div className="page-entry" id="settings-section-slackBridge" data-testid="slack-bridge-page" aria-busy={saving || undefined}>
+      <div className="sr-only" aria-live="polite" data-testid="sb-announce">{announcement}</div>
+      <ContentHead
+        title={t('slackBridge.title')}
+        actions={(
+          <span className="content-head-switch">
+            <span aria-hidden>{t('agents.detail.enabled')}</span>
+            <Switch checked={enabled} label={t('slackBridge.bridge.switch')} onCheckedChange={toggle} data-testid="sb-bridge-switch" />
+          </span>
+        )}
+      >
+        <Status state={summary.look} as="chip" data-testid="sb-bridge-state">{summary.word}</Status>
+      </ContentHead>
+      <ContentTabs label={t('slackBridge.parts')} active={part} onSelect={setPart} items={PARTS.map(item => ({ ...item, label: t(item.label), needs: needs[item.key] }))} />
+      <PageBody key={part}>{part === 'bots' ? bots : part === 'channels' ? channels : overview}</PageBody>
+
       {(dirty || save.kind === 'failed') && (
-        <div className="slb-savebar" role="region" aria-label={t('slackBridge.save.unsaved')} data-testid="sb-savebar" data-state={save.kind}>
-          {saving ? (
-            <span className="slb-savebar-state"><Spinner />{t('slackBridge.save.saving')}</span>
-          ) : save.kind === 'failed' ? (
-            <span className="slb-savebar-state is-error" role="alert">{save.text}</span>
-          ) : (
-            <span className="slb-savebar-state is-dirty">{t('slackBridge.save.unsaved')}</span>
+        <SaveBar label={t('slackBridge.save.unsaved')} testId="sb-savebar" state={save.kind} actions={(
+          <>
+            <Button size="sm" onClick={discard} disabled={saving} data-testid="sb-save-discard">{t('slackBridge.save.discard')}</Button>
+            <Button size="sm" variant="primary" busy={saving} onClick={doSave} disabled={!canSave} icon={save.kind === 'failed' ? <RefreshCw /> : undefined} data-testid="sb-save">
+              {saving ? t('slackBridge.save.saving') : save.kind === 'failed' ? t('slackBridge.save.retry') : t('slackBridge.save.save')}
+            </Button>
+          </>
+        )}>
+          {saving ? <><Spinner />{t('slackBridge.save.saving')}</>
+            : save.kind === 'failed' ? <Status state="failed" role="alert">{save.text}</Status>
+            : <Status state="changed">{t('slackBridge.save.unsaved')}</Status>}
+          {save.kind !== 'failed' && <span data-testid="sb-savebar-summary">{changesSummary(t, changes)}</span>}
+          {elsewhere && !saving && (
+            <Button size="sm" variant="ghost" onClick={() => setPart(elsewhere.part)} data-testid="sb-savebar-where">
+              {fmt(t, 'slackBridge.save.where', { part: t(PARTS.find(item => item.key === elsewhere.part)!.label), why: elsewhere.why ?? '' })}
+            </Button>
           )}
-          {save.kind !== 'failed' && <span className="slb-quiet-inline" data-testid="sb-savebar-summary">{changesSummary(t, changes)}</span>}
-          <span className="slb-spacer" />
-          <Button variant="ghost" onClick={discard} disabled={saving} data-testid="sb-save-discard">{t('slackBridge.save.discard')}</Button>
-          <Button variant="primary" onClick={doSave} disabled={!canSave} data-testid="sb-save">
-            {saving ? <><Spinner inverse />{t('slackBridge.save.saving')}</> : save.kind === 'failed' ? <><RefreshCw />{t('slackBridge.save.retry')}</> : t('slackBridge.save.save')}
-          </Button>
-        </div>
+        </SaveBar>
       )}
 
       {/* Dialogs */}
+      {dialog?.kind === 'setUp' && (
+        <SetUpDialog
+          t={t}
+          bot={dialog.bot}
+          pairSaved={manage}
+          dispatch={dispatch}
+          onClose={() => setDialog(null)}
+          onPair={() => setDialog({ kind: 'appTokens', replacing: pair !== 'none', then: dialog.bot })}
+          onCreated={result => { const bot = dialog.bot; setDialog(null); appCreated(bot, result); }}
+          onByHand={() => setDialog({ kind: 'connect', bot: dialog.bot })}
+        />
+      )}
       {dialog?.kind === 'connect' && (
         <ConnectDialog
           t={t}
@@ -784,13 +854,17 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
           secretBackend={status.secretBackend}
           dispatch={dispatch}
           {...(dialog.app ? { startAtTokens: true, appId: dialog.app.appId } : {})}
+          askToTurnOn={!!token && !status.enabled}
           onClose={() => setDialog(null)}
           onDone={outcome => {
             setDialog(null);
             if (outcome.kind === 'connected' && outcome.result) {
               forgetCreated(dialog.bot.botId);
               applyBot(outcome.result.bot);
-              toast({ kind: 'success', message: fmt(t, 'slackBridge.connect.done', { bot: botName(dialog.bot) }) });
+              // With the app's ID the Host can say whether it is really connected.
+              if (token && outcome.appId && (status.enabled || outcome.turnOn)) { finish(dialog.bot, outcome.appId, !!outcome.turnOn); return; }
+              if (outcome.turnOn) toggle(true);
+              toast({ kind: 'success', message: fmt(t, token && !status.enabled && !outcome.turnOn ? 'slackBridge.finish.savedOff' : 'slackBridge.connect.done', { bot: botName(dialog.bot) }) });
             } else {
               toast({ kind: 'error', message: t('slackBridge.connect.goneBot') });
               void refresh();
@@ -880,9 +954,9 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
         <ClearCredentialDialog
           t={t}
           kind="owner"
-          dispatch={dispatch}
+          clear={async () => replace(await saveSlackBridgeOwnerToken(dispatch, ''))}
           onClose={() => setDialog(null)}
-          onCleared={answer => { setDialog(null); replace(answer); toast({ kind: 'success', message: t('slackBridge.ownerToken.cleared') }); }}
+          onCleared={() => { setDialog(null); toast({ kind: 'success', message: t('slackBridge.ownerToken.cleared') }); }}
         />
       )}
       {dialog?.kind === 'appTokens' && (
@@ -890,18 +964,18 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
           t={t}
           replacing={dialog.replacing}
           secretBackend={status.secretBackend}
-          dispatch={dispatch}
-          onClose={() => setDialog(null)}
-          onSaved={answer => { setDialog(null); replace(answer); toast({ kind: 'success', message: t('slackBridge.apps.saved') }); }}
+          save={savePair}
+          onClose={() => setDialog(dialog.then ? { kind: 'setUp', bot: dialog.then } : null)}
+          onSaved={() => { setDialog(dialog.then ? { kind: 'setUp', bot: dialog.then } : null); toast({ kind: 'success', message: t('slackBridge.apps.saved') }); }}
         />
       )}
       {dialog?.kind === 'clearPair' && (
         <ClearCredentialDialog
           t={t}
           kind="pair"
-          dispatch={dispatch}
+          clear={() => savePair(null)}
           onClose={() => setDialog(null)}
-          onCleared={answer => { setDialog(null); replace(answer); toast({ kind: 'success', message: t('slackBridge.apps.cleared') }); }}
+          onCleared={() => { setDialog(null); toast({ kind: 'success', message: t('slackBridge.apps.cleared') }); }}
         />
       )}
       {dialog?.kind === 'updateApp' && (
@@ -910,6 +984,7 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
           bot={dialog.bot}
           appId={dialog.appId}
           dispatch={dispatch}
+          adds={!!token}
           onClose={() => setDialog(null)}
           onDone={result => {
             const bot = dialog.bot;
@@ -950,38 +1025,41 @@ function SlackBridgeForm({ t, status, replace, refresh, markSyncing }: {
   );
 }
 
-function MapRow({ t, name, value, changed, problem, disabled, testId, onChange, onRemove }: {
+/** A channel that is relayed once it is saved. */
+function MapRow({ t, name, value, problem, disabled, testId, onChange, onRemove }: {
   t: Translate;
   name: string;
   value: string;
-  changed: boolean;
   problem?: string;
   disabled: boolean;
   testId: string;
   onChange: (value: string) => void;
   onRemove: () => void;
 }) {
-  const errorId = useId();
+  const helpId = useId();
   return (
-    <div className={cx('slb-row slb-map', changed && 'is-changed')} data-testid={testId}>
-      <span className="slb-hash slb-mono"><Hash aria-hidden />{name}</span>
-      <ArrowRight className="slb-arrow" aria-hidden />
-      <span className={cx('slb-input-wrap slb-cid', changed && 'is-changed', !!problem && 'is-invalid')}>
-        <input
-          className="slb-input slb-mono"
-          aria-label={`${t('slackBridge.channels.slackId')} · #${name}`}
-          aria-invalid={problem ? true : undefined}
-          aria-describedby={problem ? errorId : undefined}
-          value={value}
-          spellCheck={false}
-          autoComplete="off"
-          disabled={disabled}
-          onChange={event => onChange(event.target.value)}
-        />
-      </span>
-      {problem && <span id={errorId} className="slb-map-error">{problem}</span>}
-      <span className="slb-spacer" />
-      <IconButton size="sm" label={fmt(t, 'slackBridge.channels.remove', { channel: name })} icon={<X />} onClick={onRemove} disabled={disabled} data-testid={`${testId}-remove`} />
-    </div>
+    <Row
+      data-testid={testId}
+      leading={<Hash aria-hidden />}
+      label={name}
+      help={problem ? <FieldError>{problem}</FieldError> : t('slackBridge.channels.notSaved')}
+      helpId={helpId}
+      control={(
+        <>
+          <Input
+            code
+            aria-label={`${t('slackBridge.channels.slackId')} · #${name}`}
+            aria-invalid={problem ? true : undefined}
+            aria-describedby={helpId}
+            value={value}
+            spellCheck={false}
+            autoComplete="off"
+            disabled={disabled}
+            onChange={event => onChange(event.target.value)}
+          />
+          <IconButton size="sm" label={fmt(t, 'slackBridge.channels.remove', { channel: name })} icon={<X />} onClick={onRemove} disabled={disabled} data-testid={`${testId}-remove`} />
+        </>
+      )}
+    />
   );
 }

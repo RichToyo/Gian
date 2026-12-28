@@ -481,7 +481,7 @@ export function cycleTab(state: WorkbenchState, delta: 1 | -1): WorkbenchState {
 
 // ─── Persistence ────────────────────────────────────────────────────────────
 
-const PERSISTED_PANEL_KINDS = new Set(['summary', 'activity']);
+const PERSISTED_PANEL_KINDS = new Set(['summary']);
 
 /** Tabs that can come back after a restart: their content can be found
  *  again from the ref alone. */
@@ -491,7 +491,7 @@ export function isPersistable(ref: TabRef): boolean {
   return true;
 }
 
-function persistedRef(ref: TabRef): TabRef {
+export function persistedRef(ref: TabRef): TabRef {
   // A document comes back by path; its store id is gone with the session.
   if (ref.kind === 'doc') return { kind: 'doc', docId: null, path: ref.path, ...(ref.name ? { name: ref.name } : {}) };
   return ref;
@@ -519,6 +519,12 @@ export function serializeWorkbench(state: WorkbenchState): PersistedWorkbench {
     focused: state.focusedPaneId,
     split: state.split,
   };
+}
+
+/** One stored tab as it comes back; null for a page, and for what is malformed or gone. */
+export function readTabRef(value: unknown): TabRef | null {
+  const ref = restoredRef(value);
+  return ref && !isPage(ref) ? ref : null;
 }
 
 /** A stored tab as it comes back, or null to drop it. The Tasks view is

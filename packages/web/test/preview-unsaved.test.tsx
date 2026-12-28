@@ -63,15 +63,15 @@ async function boot() {
   fireEvent.change(await editor('a.ts'), { target: { value: 'one, edited' } });
 }
 const editor = (path: string) => screen.findByRole<HTMLTextAreaElement>('textbox', { name: path });
-const show = (path: string) => fireEvent.click(within(screen.getByTestId(`preview-tab-${tabId(path)}`)).getByRole('tab'));
+const show = (path: string) => fireEvent.click(screen.getByTestId(`preview-tab-${tabId(path)}`));
 const close = (path: string) => fireEvent.click(screen.getByTestId(`preview-close-${tabId(path)}`));
 const open = () => getPreview().tabs.map(tab => tab.id);
 
 describe('unsaved text in Preview', () => {
   it('is still there after another Preview tab, and the tab says that it isn’t saved', async () => {
     await boot();
-    expect(screen.getByTestId(`preview-tab-${tabId('a.ts')}`)).toHaveClass('dirty');
-    expect(screen.getByTestId(`preview-tab-${tabId('b.ts')}`)).not.toHaveClass('dirty');
+    expect(within(screen.getByTestId(`preview-tab-${tabId('a.ts')}`)).getByRole('img', { name: 'Unsaved changes' })).toBeInTheDocument();
+    expect(within(screen.getByTestId(`preview-tab-${tabId('b.ts')}`)).queryByRole('img', { name: 'Unsaved changes' })).toBeNull();
     show('b.ts');
     expect(await editor('b.ts')).toHaveValue('two');
     expect(screen.queryByRole('textbox', { name: 'a.ts' })).toBeNull();
@@ -95,7 +95,7 @@ describe('unsaved text in Preview', () => {
     show('b.ts');
     close('a.ts');
     const ask = await screen.findByTestId('unsaved-dialog');
-    expect(screen.getByRole('dialog')).toHaveTextContent('a.ts');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('a.ts');
     fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByTestId('unsaved-dialog')).toBeNull());
     expect(open()).toContain(tabId('a.ts'));

@@ -215,9 +215,14 @@ export interface AgentImpactResult {
   runningSessionIds: string[];
 }
 
+/** A Host that can't do one of the optional ones doesn't name it. */
 export interface HostFeatures {
   agentLaunch: boolean;
   themeSkins: boolean;
+  /** A bot's agent can be changed (`agentId` of `PATCH /api/pa/bots/{id}`). */
+  agentSwitch?: boolean;
+  /** Agents can use a connector that is a command on this Mac. */
+  stdioMcpGateway?: boolean;
 }
 
 export interface HostCapabilitiesResponse {

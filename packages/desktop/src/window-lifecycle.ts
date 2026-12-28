@@ -42,6 +42,9 @@ export async function loadSurfaceUrlSafely(
     await window.loadURL(url);
     return isWindowUsable(window, options.isQuitting());
   } catch {
+    // The load may have failed because the page's process has ended. Electron is
+    // still busy with that: another load at this moment takes the whole app down.
+    await new Promise<void>(resolve => { setImmediate(resolve); });
     if (!isWindowUsable(window, options.isQuitting())) return false;
     await options.onUnavailable();
     return false;

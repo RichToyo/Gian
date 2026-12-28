@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import type { Executor, Session } from '@gian/shared';
+import type { EventEnvelope, Executor, Session } from '@gian/shared';
 import {
   EventHistoryLoadError,
   loadEvents,
@@ -51,6 +51,26 @@ export interface TranscriptHistoryState {
    *  locate request that was in flight. Detached-flag transitions are not
    *  this command. */
   returnToLatestGeneration?: number;
+  /** The first thing each loaded turn brought: the Host's ID of that event. */
+  firstEvents?: Readonly<Record<number, string>> | undefined;
+}
+
+/** Not brought by a turn: the owner's own words, and the marks of its start and end. */
+const NOT_INCOMING = new Set(['user_message', 'user.message', 'user.steer', 'state.turn-started', 'state.turn-completed']);
+
+/** What each turn of `events` brought first, over what was `known`. */
+function firstEventsOf(events: readonly EventEnvelope[], known?: TranscriptHistoryState['firstEvents']): TranscriptHistoryState['firstEvents'] {
+  const found: Record<number, string> = {};
+  for (const event of events) {
+    if (event.id && found[event.turn] === undefined && !NOT_INCOMING.has(event.event)) found[event.turn] = event.id;
+  }
+  return Object.keys(found).length > 0 ? { ...known, ...found } : known;
+}
+
+/** The turn that brought the event `id`; null when it isn't loaded. */
+export function turnOfFirstEvent(history: TranscriptHistoryState | undefined, id: string | null): number | null {
+  const turn = id !== null && Object.entries(history?.firstEvents ?? {}).find(([, first]) => first === id)?.[0];
+  return turn ? Number(turn) : null;
 }
 
 export type TranscriptHistoryLoadOperation = 'initial' | 'refresh' | 'rebuild' | 'older' | 'context';
@@ -66,7 +86,7 @@ interface TranscriptHydrationResult {
   historyBySession: Record<string, TranscriptHistoryState>;
   loadOlder: (sessionId: string, executor: Executor) => void;
   retry: (sessionId: string, executor: Executor) => void;
-  markLive: (sessionId: string) => void;
+  markLive: (sessionId: string, event?: EventEnvelope) => void;
   rebuild: (sessionId: string, executor: Executor) => void;
   /** Load one bounded context window around a search target (0.6.7 contract
    *  GET /api/sessions/:id/context). Replaces the loaded window and detaches
@@ -252,11 +272,13 @@ export function useTranscriptHydration({
               loadingOlder: false,
               cursor: page.nextCursor,
               error: null,
+              firstEvents: firstEventsOf(page.events, previous[sessionId]?.firstEvents),
             }
           : {
               ...(previous[sessionId] ?? unloadedHistoryState()),
               loading: false,
               error: null,
+              firstEvents: firstEventsOf(page.events, previous[sessionId]?.firstEvents),
             },
       }));
     }).catch(error => {
@@ -337,6 +359,7 @@ export function useTranscriptHydration({
           loadingOlder: false,
           cursor: page.nextCursor,
           error: null,
+          firstEvents: firstEventsOf(page.events, previous[sessionId]?.firstEvents),
         },
       }));
     }).catch(error => {
@@ -373,10 +396,15 @@ export function useTranscriptHydration({
     });
   }, [setItemsBySession]);
 
-  const markLive = useCallback((sessionId: string) => {
+  const markLive = useCallback((sessionId: string, event?: EventEnvelope) => {
     setHistoryBySession(previous => {
       const state = previous[sessionId];
-      if (historyIsHydrated(state) || state?.phase === 'live') return previous;
+      // What a page said comes first: this window may have joined in the middle of the turn.
+      const firstEvents = event && state?.firstEvents?.[event.turn] === undefined
+        ? firstEventsOf([event], state?.firstEvents) : state?.firstEvents;
+      if (state && (historyIsHydrated(state) || state.phase === 'live')) {
+        return firstEvents === state.firstEvents ? previous : { ...previous, [sessionId]: { ...state, firstEvents } };
+      }
       return {
         ...previous,
         [sessionId]: {
@@ -384,6 +412,7 @@ export function useTranscriptHydration({
           phase: 'live',
           hasMore: false,
           cursor: null,
+          firstEvents,
         },
       };
     });
@@ -436,6 +465,7 @@ export function useTranscriptHydration({
           cursor: page.window.from_turn > 1 ? page.window.from_turn : null,
           error: null,
           detachedFromLatest: true,
+          firstEvents: firstEventsOf(page.events, previous[sessionId]?.firstEvents),
           ...(page.history_complete === false ? { historyIncomplete: true as const } : {}),
         },
       }));

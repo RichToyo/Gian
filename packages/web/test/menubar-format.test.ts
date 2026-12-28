@@ -1,8 +1,8 @@
+import { formatTime } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   bucketRangeLabel,
   formatExact,
-  formatTime,
   formatTokens,
   ongoingBucketIndex,
   sparkAxisLabels,
@@ -59,14 +59,14 @@ describe('bucketRangeLabel', () => {
     const from = new Date(2026, 9, 21, 17, 0, 0).getTime();
     const label = bucketRangeLabel({ from, to: from + 3_600_000, tokens: 1, coverage: 'complete' }, false,
       { mode: 'calendar', period: 'day' });
-    expect(label).toBe('5:00 PM – 6:00 PM');
+    expect(label).toBe('17:00 – 18:00');
   });
 
   it('never claims a future endpoint for the ongoing hour bucket', () => {
     const from = new Date(2026, 9, 21, 17, 0, 0).getTime();
     const label = bucketRangeLabel({ from, to: from + 1_800_000, tokens: 1, coverage: 'complete' }, true,
       { mode: 'calendar', period: 'day' });
-    expect(label).toBe('5:00 PM – Now');
+    expect(label).toBe('17:00 – Now');
   });
 
   it('labels midnight-aligned calendar day buckets by day name', () => {
@@ -86,9 +86,9 @@ describe('bucketRangeLabel', () => {
   it('distinguishes the midnight hour from a truncated calendar day with identical endpoints', () => {
     const from = new Date(2026, 9, 21, 0, 0, 0).getTime();
     const bucket = { from, to: from + 1_800_000, tokens: 1, coverage: 'complete' as const };
-    expect(bucketRangeLabel(bucket, true, { mode: 'calendar', period: 'day' })).toBe('12:00 AM – Now');
+    expect(bucketRangeLabel(bucket, true, { mode: 'calendar', period: 'day' })).toBe('00:00 – Now');
     expect(bucketRangeLabel(bucket, true, { mode: 'calendar', period: 'month' })).toBe('Wed, Oct 21 · ongoing');
-    expect(bucketRangeLabel(bucket, true, { mode: 'rolling', period: 'day' })).toBe('Oct 21, 12:00 AM – Now');
+    expect(bucketRangeLabel(bucket, true, { mode: 'rolling', period: 'day' })).toBe('Oct 21, 00:00 – Now');
   });
 
   it('keeps natural-day labels across 23-hour and 25-hour DST days', () => {
@@ -109,21 +109,21 @@ describe('bucketRangeLabel', () => {
   it('keeps exact rolling endpoints even when a 24-hour bucket aligns with midnight', () => {
     const from = new Date(2026, 9, 20).getTime();
     expect(bucketRangeLabel({ from, to: from + 86_400_000, tokens: 1, coverage: 'complete' }, false,
-      { mode: 'rolling', period: 'week' })).toBe('Oct 20, 12:00 AM – Oct 21, 12:00 AM');
+      { mode: 'rolling', period: 'week' })).toBe('Oct 20, 00:00 – Oct 21, 00:00');
   });
 
   it('labels rolling 24h buckets with exact day and time endpoints', () => {
     const from = new Date(2026, 9, 20, 17, 37, 0).getTime();
     const label = bucketRangeLabel({ from, to: from + 86_400_000, tokens: 1, coverage: 'complete' }, false,
       { mode: 'rolling', period: 'week' });
-    expect(label).toBe('Oct 20, 5:37 PM – Oct 21, 5:37 PM');
+    expect(label).toBe('Oct 20, 17:37 – Oct 21, 17:37');
   });
 
   it('labels rolling hour buckets with day context when misaligned', () => {
     const from = new Date(2026, 9, 20, 17, 37, 0).getTime();
     const label = bucketRangeLabel({ from, to: from + 3_600_000, tokens: 1, coverage: 'complete' }, false,
       { mode: 'rolling', period: 'day' });
-    expect(label).toBe('Oct 20, 5:37 PM – 6:37 PM');
+    expect(label).toBe('Oct 20, 17:37 – 18:37');
   });
 });
 
@@ -136,7 +136,7 @@ describe('sparkAxisLabels', () => {
       tokens: null,
       coverage: 'complete' as const,
     }));
-    expect(sparkAxisLabels({ mode: 'calendar', period: 'day' }, buckets)).toEqual(['12:00 AM', '11:00 PM']);
+    expect(sparkAxisLabels({ mode: 'calendar', period: 'day' }, buckets)).toEqual(['00:00', '23:00']);
   });
 
   it('labels calendar week with day names and dates', () => {
@@ -161,9 +161,10 @@ describe('sparkAxisLabels', () => {
   });
 });
 
-describe('formatTime', () => {  it('formats 12-hour clock with AM/PM', () => {
-    expect(formatTime(new Date(2026, 9, 21, 0, 0, 0))).toBe('12:00 AM');
-    expect(formatTime(new Date(2026, 9, 21, 12, 0, 0))).toBe('12:00 PM');
-    expect(formatTime(new Date(2026, 9, 21, 17, 37, 0))).toBe('5:37 PM');
+describe('formatTime', () => {
+  it('writes 24 hours, as the app does', () => {
+    expect(formatTime(new Date(2026, 9, 21, 0, 0, 0))).toBe('00:00');
+    expect(formatTime(new Date(2026, 9, 21, 12, 0, 0))).toBe('12:00');
+    expect(formatTime(new Date(2026, 9, 21, 17, 37, 0))).toBe('17:37');
   });
 });

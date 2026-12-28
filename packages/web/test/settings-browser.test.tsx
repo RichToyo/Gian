@@ -8,6 +8,7 @@ import {
   resolveConfirm,
 } from '../src/feedback.js';
 import { renderSettingsPage } from './settings-page-harness.js';
+import { optionsOf } from './select.js';
 
 const config: SystemConfig = {
   host: '127.0.0.1', port: 8990, workspace_root: '~/Coding',
@@ -42,15 +43,15 @@ describe('Settings Browser integration', () => {
     'shows the saved conversation target %s', (target, label) => {
       const stored = target === 'system' ? config : { ...config, conversation_link_target: target };
       renderSettingsPage('browser', stored);
-      expect(screen.getByRole('combobox', { name: 'Open links in' })).toHaveDisplayValue(label);
+      expect(screen.getByRole('combobox', { name: 'Open links in' })).toHaveTextContent(label);
     },
   );
 
   it('shows Browser as the default HTML opener', () => {
     renderSettingsPage('openwith', config);
-    const webSelect = screen.getByLabelText('Web (HTML)') as HTMLSelectElement;
+    const webSelect = screen.getByLabelText('Web (HTML)') as HTMLButtonElement;
     expect(webSelect.value).toBe('@browser');
-    expect(Array.from(webSelect.options).some(option => option.text === 'Browser')).toBe(true);
+    expect(optionsOf(webSelect).some(option => option.label === 'Browser')).toBe(true);
   });
 
   it('confirms and clears the isolated Browser profile through an operation', async () => {

@@ -1,13 +1,13 @@
-// SES-001 navigation lifecycle: New Session is a recoverable draft surface,
-// not a modal route lock. Existing sidebar Sessions must take precedence;
-// reopening the same Workspace resumes its draft, while a confirmed create
-// clears that draft for the next Session.
+// SES-001 navigation lifecycle: a new session is a tab with a draft that comes
+// back, not a modal route lock. Another session may take its place at any time;
+// opening it again for the same Workspace resumes its draft, while a confirmed
+// create clears that draft for the next session.
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Session, Workspace } from '@gian/shared';
+import type { Workspace } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { createOperationStore } from '../src/operations/store.js';
 import { OperationStoreProvider } from '../src/operations/use-operations.js';
@@ -47,35 +47,6 @@ const workspace: Workspace = {
   updated_at: '2026-08-01T00:00:00Z',
 };
 
-const existingSession: Session = {
-  id: 'session-1',
-  name: 'Existing session',
-  type: 'coding',
-  task_id: null,
-  workspace_id: workspace.id,
-  executor: 'kimi',
-  model: null,
-  approval_mode: null,
-  executor_config: { schemaVersion: 1, values: {} },
-  native_config_options: [],
-  thinking_effort: null,
-  service_tier: null,
-  active_channel: 'web',
-  status: 'done',
-  archived: 0,
-  pinned_at: null,
-  unread: 0,
-  worktree_path: null,
-  branch: null,
-  base_branch: null,
-  worktree_outcome: null,
-  native_session_id: null,
-  summary: null,
-  completed_at: null,
-  created_at: '2026-08-01T00:00:00Z',
-  updated_at: '2026-08-01T00:00:00Z',
-};
-
 const pendingRun: OperationRun = {
   id: 'create-1',
   name: 'session.create',
@@ -96,49 +67,12 @@ function wrapper({ children }: { children: ReactNode }) {
 
 function props(overrides: Partial<CodingViewProps> = {}): CodingViewProps {
   return {
-    mode: 'sessions',
-    onSetAppMode: vi.fn(),
     workspaces: [workspace],
-    sessions: [existingSession],
-    activeSession: null,
-    activeWorkspace: null,
-    activeSessionId: null,
-    itemsBySession: {},
-    pendingBySession: {},
-    queueBySession: {},
-    planStateBySession: {},
-    historyBySession: {},
-    onLoadOlder: vi.fn(),
-    onRetryHistory: vi.fn(),
-    onSelectSession: vi.fn(),
     onNewWorkspace: vi.fn(),
-    onEditWorkspace: vi.fn(),
     onCreateSession: vi.fn(() => pendingRun),
     creatingSession: false,
     onClearSessionCreateRun: vi.fn(),
     onVerifySessionCreate: vi.fn().mockResolvedValue(undefined),
-    onSend: vi.fn(),
-    onSendSkill: vi.fn(),
-    onStop: vi.fn(),
-    onApprove: vi.fn(),
-    onQueueAdd: vi.fn(),
-    onQueueRemove: vi.fn(),
-    onQueueUpdate: vi.fn(),
-    onQueueClear: vi.fn(),
-    onQueueSendNow: vi.fn(),
-    onSteer: vi.fn(),
-    onSetMode: vi.fn(),
-    onSetModel: vi.fn(),
-    onSetEffort: vi.fn(),
-    onSetServiceTier: vi.fn(),
-    onSetNativeConfig: vi.fn(),
-    onReopenSession: vi.fn(),
-    onPinSession: vi.fn(),
-    onArchiveSession: vi.fn(),
-    onShowChanges: vi.fn(),
-    onShowLastTurnChanges: vi.fn(),
-    activeWorkingTreeId: null,
-    activeBranch: null,
     ...overrides,
   };
 }
@@ -149,43 +83,31 @@ describe('New Session navigation lifecycle', () => {
     localStorage.clear();
   });
 
-  it('lets an existing Session replace the draft, restores it on return, and clears it on confirm', async () => {
-    // The App's list (Bots & Sessions) drives the view: New posts gian:new-session,
-    // a row selects through App, and the new active session closes the form.
-    const initial: CodingViewProps = props();
-    const sidebar = (
-      <nav>
-        <button type="button" data-testid="chats-new" onClick={() => window.dispatchEvent(new Event('gian:new-session'))}>New</button>
-        <button type="button" data-testid="session-row-session-1" onClick={() => initial.onSelectSession('session-1')}>Session 1</button>
-      </nav>
-    );
-    Object.assign(initial, { sidebar });
-    const view = render(<CodingView {...initial} />, { wrapper });
-
-    await userEvent.click(screen.getByTestId('chats-new'));
+  it('comes back with its draft after another session took its place, and is empty again once it is confirmed', async () => {
+    const page = props();
+    const first = render(<CodingView {...page} />, { wrapper });
     await screen.findByText('Kimi Code');
     await userEvent.type(screen.getByTestId('ns-title-input'), 'Recoverable draft');
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'keep this work');
+    // Another session is picked: its tab is no longer on screen.
+    first.unmount();
 
-    await userEvent.click(screen.getByTestId('session-row-session-1'));
-    expect(initial.onSelectSession).toHaveBeenCalledWith('session-1');
-    view.rerender(<CodingView {...initial} activeSessionId="session-1" />);
-    expect(screen.queryByTestId('ns-message-input')).toBeNull();
-
-    await userEvent.click(screen.getByTestId('chats-new'));
+    const again = render(<CodingView {...page} />, { wrapper });
     expect(await screen.findByTestId('ns-title-input')).toHaveValue('Recoverable draft');
     expect(screen.getByTestId('ns-message-input')).toHaveTextContent('keep this work');
     await userEvent.click(screen.getByTestId('ns-send'));
-    expect(initial.onCreateSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(page.onCreateSession).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: 'ws-1',
       firstMessage: 'keep this work',
     }));
+    // Until the Host has it, the draft is there in case it fails.
+    again.rerender(<CodingView {...page} sessionCreateRun={pendingRun} />);
+    expect(page.onClearSessionCreateRun).not.toHaveBeenCalled();
+    again.rerender(<CodingView {...page} sessionCreateRun={{ ...pendingRun, phase: 'confirmed' }} />);
+    expect(page.onClearSessionCreateRun).toHaveBeenCalledTimes(1);
+    again.unmount();
 
-    const confirmedRun = { ...pendingRun, phase: 'confirmed' as const };
-    view.rerender(<CodingView {...initial} activeSessionId="session-1" sessionCreateRun={confirmedRun} />);
-    await waitFor(() => expect(screen.queryByTestId('ns-message-input')).toBeNull());
-
-    await userEvent.click(screen.getByTestId('chats-new'));
+    render(<CodingView {...page} />, { wrapper });
     expect(await screen.findByTestId('ns-title-input')).toHaveValue('');
     expect(screen.getByTestId('ns-message-input')).toHaveTextContent('');
   });

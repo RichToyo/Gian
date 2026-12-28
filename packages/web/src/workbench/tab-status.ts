@@ -38,25 +38,3 @@ export function sessionTabDot(session: TabDotSource | null | undefined, viewing:
 export function canMarkUnread(session: Pick<TabDotSource, 'status' | 'unread'> | null | undefined): boolean {
   return !!session && session.status === 'done' && session.unread !== 1;
 }
-
-export interface LaterSource {
-  status: SessionStatus;
-  later_at?: string | null;
-}
-
-/** Later (Messages): only a Done conversation can be set aside; the Host
- *  refuses anything else and takes it out again when it runs. */
-export function canAddToLater(session: LaterSource | null | undefined): boolean {
-  return !!session && session.status === 'done' && !session.later_at;
-}
-
-/** The "Later" command toggles: it adds a Done conversation, or takes one
- *  that is already in Later out. */
-export function canToggleLater(session: LaterSource | null | undefined): boolean {
-  return !!session && session.status === 'done';
-}
-
-/** Accessible label key for a tab dot (i18n `tabs.dot.*`). */
-export function tabDotLabelKey(dot: TabDot): string {
-  return `tabs.dot.${dot}`;
-}

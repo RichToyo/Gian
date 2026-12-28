@@ -1,0 +1,108 @@
+/* The app's look for the pages that open without the Host: the start page, the
+   page for a Host that is away, and the screenshot overlay (v0.8.5). Colours are
+   the default skin's, light or dark with the app's mode; sizes are the app's.
+   test/renderer-look.test.ts keeps both equal to packages/web/src/styles. */
+:root {
+  color-scheme: light dark;
+  --surface: oklch(0.99253 0.00511 67.765);
+  --surface-2: oklch(0.95838 0.01697 76.112);
+  --surface-3: oklch(0.92158 0.02288 71.776);
+  --surface-overlay: oklch(0.99751 0.0017 67.803);
+  --border: oklch(0.2788 0.04004 54.029 / 0.149);
+  --hairline: oklch(0.2788 0.04004 54.029 / 0.0902);
+  --text: oklch(0.26511 0.04001 56.846);
+  --text-2: oklch(0.45522 0.03373 54.704);
+  --text-3: oklch(0.50583 0.02785 54.855);
+  --text-disabled: oklch(0.69927 0.02019 51.856);
+  --text-inv: oklch(0.98381 0.00789 73.745);
+  --accent: oklch(0.55024 0.15076 37.666);
+  --accent-hover: oklch(0.50107 0.15006 37.97);
+  --on-accent: oklch(0.99059 0.00504 48.688);
+  --accent-text: oklch(0.47077 0.15052 37.883);
+  --focus-ring: oklch(0.55024 0.15076 37.666);
+  --row-hover: oklch(0.2788 0.04004 54.029 / 0.051);
+  --row-active: oklch(0.55024 0.15076 37.666 / 0.1098);
+
+  --tool-button: 32px;
+  --tool-icon: 18px;
+  --icon-line-18: 2;
+  --button-h: 36px;
+  --button-pad: 12px;
+  --tip-pad-y: 8px;
+  --tip-pad-x: 12px;
+  --tip-arrow: 9px;
+  --fs-meta: 12px;
+  --lh-meta: 1.5;
+  --fs-small: 13px;
+  --lh-small-text: 1.25;
+  --fs-text: 15px;
+  --lh-text: 1.5;
+  --fs-head: 18px;
+  --lh-head: 1.33;
+  --fw-regular: 400;
+  --fw-bold: 700;
+  --fw-black: 900;
+  --radius-button: 8px;
+  --radius-float: 12px;
+  --time-control: 80ms;
+  --time-knob: 200ms;
+  --time-work: 1600ms;
+  --ease-control: cubic-bezier(0.36, 0.19, 0.29, 1);
+  --tip-bg: color-mix(in oklab, var(--text), black 25%);
+  --tip-text: var(--text-inv);
+  --tip-edge: drop-shadow(0 1px 3px rgb(0 0 0 / 0.2));
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: oklch(0.22933 0.00897 255.602);
+    --surface-2: oklch(0.27953 0.00854 255.574);
+    --surface-3: oklch(0.3193 0.00678 248.04);
+    --surface-overlay: oklch(0.25891 0.0087 255.585);
+    --border: oklch(0.58539 0.00842 260.73 / 0.502);
+    --hairline: oklch(0.58539 0.00842 260.73 / 0.302);
+    --text: oklch(0.97913 0 none);
+    --text-2: oklch(0.78901 0.00435 271.358);
+    --text-3: oklch(0.68959 0.00451 271.348);
+    --text-disabled: oklch(0.58539 0.00842 260.73);
+    --text-inv: oklch(0.22933 0.00897 255.602);
+    --accent: oklch(0.73068 0.13969 45.109);
+    --accent-hover: oklch(0.77947 0.13738 44.96);
+    --on-accent: oklch(0.20006 0.05072 45.417);
+    --accent-text: oklch(0.79074 0.12942 45.496);
+    --focus-ring: oklch(0.73068 0.13969 45.109);
+    --row-hover: oklch(0.97913 0 none / 0.0588);
+    --row-active: oklch(0.73068 0.13969 45.109 / 0.1686);
+    --tip-bg: color-mix(in oklab, var(--text-inv), black 45%);
+    --tip-text: var(--text);
+    --tip-edge: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.5)) drop-shadow(0 1px 3px rgb(0 0 0 / 0.5));
+  }
+}
+
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --time-control: 0s; --time-knob: 0s; --time-work: 0s; }
+}
+
+/* A tooltip, as .ui-tip in styles/controls.css. */
+.tip {
+  position: fixed; z-index: 10; left: 0; top: 0;
+  box-sizing: border-box;
+  width: max-content; max-width: min(320px, calc(100vw - 8px));
+  padding: var(--tip-pad-y) var(--tip-pad-x);
+  border-radius: var(--radius-button);
+  background: var(--tip-bg); color: var(--tip-text);
+  filter: var(--tip-edge);
+  font-weight: var(--fw-bold); font-size: var(--fs-small); line-height: var(--lh-small-text);
+  text-align: center; overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.tip kbd { margin-left: 8px; font: inherit; white-space: nowrap; opacity: 0.75; }
+.tip small { display: block; margin-top: 2px; font-weight: var(--fw-regular); font-size: inherit; }
+.tip::after {
+  content: ""; position: absolute; left: var(--tip-at, 50%); top: 100%;
+  width: var(--tip-arrow); height: var(--tip-arrow);
+  background: inherit;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.tip[data-side="below"]::after { top: 0; }

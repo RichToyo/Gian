@@ -21,9 +21,9 @@ vi.mock('../src/feedback.js', async importOriginal => ({
 }));
 const feedback = await import('../src/feedback.js');
 
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
+const { MenuProvider } = await import('../src/ui/index.js');
 const { LocaleProvider } = await import('../src/i18n/index.js');
-const { AutomationsSettingsPage, BotAutomationsTab } = await import('../src/automations8/AutomationsV8.js');
+const { AutomationsSettingsPage } = await import('../src/automations8/AutomationsV8.js');
 const adapter = await import('../src/automations8/automations-adapter.js');
 
 function bot(id: string, name: string, sessionId: string): BotView {
@@ -74,7 +74,7 @@ function scheduleRoutes() {
 let harness: ReturnType<typeof createOperationHarness>;
 function inApp(node: ReactNode) {
   const Wrapper = harness.wrapper;
-  return <Wrapper><LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider></Wrapper>;
+  return <Wrapper><LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider></Wrapper>;
 }
 
 beforeEach(() => {
@@ -142,10 +142,11 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
     await waitFor(() => expect(within(detail).getByTestId('auto8-when')).toHaveTextContent('Time zone Europe/Lisbon'));
     expect(within(detail).getByTestId('auto8-target')).toHaveTextContent('Target · Bot');
     expect(within(detail).getByTestId('auto8-target')).toHaveTextContent('Dev Bot');
-    await user.click(await within(detail).findByTestId('auto8-open-run-run-7'));
-    expect(openRun).toHaveBeenCalledWith('s-dev', 'run-7');
     await user.click(within(detail).getByTestId('auto8-open-target'));
     expect(openTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: 'bot', sessionId: 's-dev' }));
+    await user.click(within(detail).getByTestId('auto8-tab-runs'));
+    await user.click(await within(detail).findByTestId('auto8-open-run-run-7'));
+    expect(openRun).toHaveBeenCalledWith('s-dev', 'run-7');
   });
 
   it('Delete (C6) is a distinct permanent delete: never Archive, and the row leaves only after the adapter confirms', async () => {
@@ -240,49 +241,6 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
   it('labels time zones with their UTC offset', () => {
     expect(adapter.timeZoneLabel('UTC')).toBe('UTC (UTC+0)');
     expect(adapter.timeZones('Mars/Olympus')[0]).toBe('Mars/Olympus');
-  });
-});
-
-describe('Bot page › Automations (0.8 M6, mock 4 --automations)', () => {
-  it('lists only this bot\'s automations, with + New for the bot and a link to Settings', async () => {
-    mockFetch(scheduleRoutes().handler);
-    const onOpenSettings = vi.fn();
-    const onOpenAutomation = vi.fn();
-    const user = userEvent.setup();
-    render(inApp(
-      <BotAutomationsTab bot={dev} bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }}
-                         onOpenAutomation={onOpenAutomation} onOpenSettings={onOpenSettings} />,
-    ));
-    const row = await screen.findByTestId('auto8-bot-row-nightly');
-    expect(row).toHaveTextContent('Europe/Lisbon');
-    expect(screen.queryByTestId('auto8-bot-row-digest')).toBeNull();
-    expect(screen.queryByTestId('auto8-bot-row-old')).toBeNull();
-    await user.click(within(row).getByText('Nightly e2e'));
-    expect(onOpenAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'nightly' }));
-    // 0.8 Host: + New is enabled.
-    expect(screen.getByTestId('auto8-new-for-bot')).toBeEnabled();
-    await user.click(screen.getByTestId('auto8-open-settings'));
-    expect(onOpenSettings).toHaveBeenCalled();
-  });
-
-  it('+ New for the bot creates into the bot\'s own conversation (mock adapter)', async () => {
-    mockFetch(scheduleRoutes().handler);
-    adapter.configureAutomationsApi(adapter.createMockAutomationsApi({ schedules: SCHEDULES }));
-    const user = userEvent.setup();
-    render(inApp(
-      <BotAutomationsTab bot={dev} bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }}
-                         onOpenAutomation={vi.fn()} onOpenSettings={vi.fn()} />,
-    ));
-    await screen.findByTestId('auto8-bot-row-nightly');
-    await user.click(screen.getByTestId('auto8-new-for-bot'));
-    expect(screen.getByTestId('auto8-new')).toHaveTextContent('New for Dev Bot');
-    expect(screen.getByTestId('auto8-new-fixed')).toHaveTextContent('Dev Bot');
-    await user.type(screen.getByTestId('auto8-new-name'), 'Standup');
-    await user.type(screen.getByTestId('auto8-new-prompt'), 'Post the standup.');
-    await user.click(screen.getByTestId('auto8-new-save'));
-    const created = await waitFor(() => SCHEDULES.find(entry => entry.name === 'Standup')!);
-    expect(created.control_session_id).toBe('s-dev');
-    expect(await screen.findByTestId(`auto8-bot-row-${created.id}`)).toBeInTheDocument();
   });
 });
 

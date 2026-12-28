@@ -12,9 +12,6 @@ export type NavKey =
   | 'chat'
   | 'translation'
   | 'files'
-  | 'diffs'
-  | 'history'
-  | 'sidechat'
   | 'browser'
   | 'terminal'
   | 'openwith'
@@ -46,7 +43,7 @@ export interface SettingsLinkAlias {
 }
 
 /** Keys that no longer name a Settings page (each resolves to a live one). */
-type RetiredSettingsKey = 'remote' | 'custom' | 'companyIm' | 'company-im' | 'github' | 'githubAccount';
+type RetiredSettingsKey = 'remote' | 'custom' | 'companyIm' | 'company-im' | 'github' | 'githubAccount' | 'diffs' | 'history' | 'sidechat';
 
 /** Every 0.7.7 `NavKey` and every retired key, with its new home. */
 export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey, SettingsLinkAlias>> = {
@@ -56,9 +53,6 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey,
   chat: { section: 'chat', anchor: 'settings-section-chat' },
   translation: { section: 'translation', anchor: 'settings-section-translation' },
   files: { section: 'files', anchor: 'settings-section-files' },
-  diffs: { section: 'files', anchor: 'settings-section-diffs' },
-  history: { section: 'files', anchor: 'settings-section-history' },
-  sidechat: { section: 'files', anchor: 'settings-section-sidechat' },
   browser: { section: 'browser', anchor: 'settings-section-browser' },
   terminal: { section: 'terminal', anchor: 'settings-section-terminal' },
   openwith: { section: 'openwith', anchor: 'settings-section-openwith' },
@@ -76,6 +70,10 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey,
   'company-im': { section: 'general', anchor: false },
   github: { section: 'profile', anchor: 'settings-section-account' },
   githubAccount: { section: 'profile', anchor: 'settings-section-account' },
+  // v0.8.5: sections of Files & Git that set nothing.
+  diffs: { section: 'files', anchor: false },
+  history: { section: 'files', anchor: false },
+  sidechat: { section: 'files', anchor: false },
 };
 
 /** The new item keys (compile-time exhaustive against `SettingsItemKey`). */

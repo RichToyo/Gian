@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { Lock, Plus, X } from 'lucide-react';
 import type { AgentLaunchPreview, ProviderLaunchCatalog } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { Button, Card, cx } from '../ui/index.js';
-import { StatusWord, fill } from './ProxyProgress.js';
+import { Button, cx, named, Row, Section, Status, TextArea, tip } from '../ui/index.js';
+import { fill } from './ProxyProgress.js';
 import {
   chipIssues,
   chipLabel,
@@ -60,7 +60,7 @@ export function argIssueText(t: (key: string) => string, issue: LaunchIssue, chi
 function withMonoFlag(sentence: string, flag: string): ReactNode {
   const at = sentence.indexOf(flag);
   if (at < 0) return sentence;
-  return <>{sentence.slice(0, at)}<span className="agp-mono">{flag}</span>{sentence.slice(at + flag.length)}</>;
+  return <>{sentence.slice(0, at)}<span className="mono">{flag}</span>{sentence.slice(at + flag.length)}</>;
 }
 
 /**
@@ -168,45 +168,34 @@ export function ArgsEditor({
     setTextMode(false);
   }
 
-  const note = readOnlyNote ?? t('agents.launch.args.note');
-  const differsFromDefault = args.length > 0;
-
   return (
-    <Card
-      variant="padded"
-      className={cx('agp-card agl-card', !editable && 'is-dim')}
+    <Section
+      title={t('agents.launch.args')}
+      about={readOnlyNote ? <><Lock aria-hidden className="agent-lock" />{readOnlyNote}</> : t('agents.launch.args.note')}
+      aside={editable && (
+        <>
+          {args.length > 0 && !textMode && (
+            <Button variant="ghost" size="sm" data-testid="agent-args-reset" onClick={() => onChange([])}>{t('agents.launch.args.resetCard')}</Button>
+          )}
+          <Button size="sm" data-testid="agent-args-text-toggle" onClick={() => (textMode ? applyText() : openText())}>
+            {t(textMode ? 'agents.launch.args.editChips' : 'agents.launch.args.editText')}
+          </Button>
+        </>
+      )}
       data-testid="agent-args-card"
       aria-readonly={!editable || undefined}
     >
-      <div className="agp-card-head">
-        <strong>{t('agents.launch.args')}</strong>
-        <span className="agp-muted agp-small agp-note">
-          {readOnlyNote && <Lock aria-hidden className="agp-inline-ic" />}
-          {note}
-        </span>
-        <span className="agp-spacer" />
-        {editable && differsFromDefault && !textMode && (
-          <Button variant="ghost" size="sm" data-testid="agent-args-reset" onClick={() => onChange([])}>{t('agents.launch.args.resetCard')}</Button>
-        )}
-        {editable && (
-          <Button variant="ghost" size="sm" data-testid="agent-args-text-toggle" onClick={() => (textMode ? applyText() : openText())}>
-            {t(textMode ? 'agents.launch.args.editChips' : 'agents.launch.args.editText')}
-          </Button>
-        )}
-      </div>
-
-      <div className="agp-argsec">
-        <span className="agp-lbl">{t('agents.launch.args.gian')}</span>
+      <Row label={t('agents.launch.args.gian')}>
         {pending ? (
-          <span className="agp-muted agp-small agp-args-none" data-testid="agent-args-pending">{t('agents.proxy.args.pending')}</span>
+          <p className="ui-row-help" data-testid="agent-args-pending">{t('agents.proxy.args.pending')}</p>
         ) : (
-          <div className="agl-locked">
-            <div className="agp-args" data-testid="agent-args-locked">
+          <>
+            <div className="agent-args" data-testid="agent-args-locked">
               {locked.chips.map((chip, index) => (
                 <span
                   key={`${index}:${chip.label}`}
-                  className={cx('agl-arg is-locked', activeLocked === index && 'is-active')}
-                  title={chip.reason || t('agents.launch.args.gian')}
+                  className={cx('agent-arg is-locked', activeLocked === index && 'is-active')}
+                  {...tip(chip.reason || t('agents.launch.args.gian'))}
                   tabIndex={0}
                   role="button"
                   aria-label={fill(t('agents.launch.args.lockedLabel'), { arg: chip.label, reason: chip.reason })}
@@ -221,35 +210,34 @@ export function ArgsEditor({
                     }
                   }}
                 >
-                  <Lock aria-hidden className="agl-arg-ic" />
+                  <Lock aria-hidden />
                   {chip.label}
                 </span>
               ))}
             </div>
             {activeLocked !== null && locked.chips[activeLocked] && (
-              <p className="agl-reason" id={reasonId} data-testid="agent-arg-locked-reason">
-                <span className="agp-mono">{locked.chips[activeLocked]!.flag}</span>
+              <p className="ui-row-help" id={reasonId} data-testid="agent-arg-locked-reason">
+                <span className="mono">{locked.chips[activeLocked]!.flag}</span>{' '}
                 <span>{locked.chips[activeLocked]!.reason}</span>
               </p>
             )}
             {locked.reserved.length > 0 && (
-              <p className="agl-reserved agp-small agp-muted" data-testid="agent-args-reserved">
+              <p className="ui-row-help" data-testid="agent-args-reserved">
                 {t('agents.launch.args.reserved')}{' '}
                 {locked.reserved.map((flag, index) => (
-                  <span key={flag}><span className="agp-mono">{flag}</span>{index < locked.reserved.length - 1 ? ', ' : '.'}</span>
+                  <span key={flag}><span className="mono">{flag}</span>{index < locked.reserved.length - 1 ? ', ' : '.'}</span>
                 ))}
               </p>
             )}
-          </div>
+          </>
         )}
-      </div>
+      </Row>
 
-      <div className="agp-argsec">
-        <span className="agp-lbl">{t('agents.launch.args.yours')}</span>
+      <Row label={t('agents.launch.args.yours')}>
         {textMode ? (
-          <div className="agl-text">
-            <textarea
-              className={cx('agl-textarea agp-mono', textError && 'is-invalid')}
+          <>
+            <TextArea
+              code
               aria-label={t('agents.launch.args.textLabel')}
               aria-invalid={textError ? true : undefined}
               data-testid="agent-args-text"
@@ -265,13 +253,13 @@ export function ArgsEditor({
               }}
             />
             {textError
-              ? <StatusWord tone="danger" data-testid="agent-args-text-error">{textError}</StatusWord>
-              : <span className="agp-muted agp-small">{t('agents.launch.args.textHint')}</span>}
-          </div>
+              ? <Status state="failed" data-testid="agent-args-text-error">{textError}</Status>
+              : <p className="ui-row-help">{t('agents.launch.args.textHint')}</p>}
+          </>
         ) : (
-          <div className="agp-args" data-testid="agent-args-user" aria-description={editable ? t('agents.launch.args.moveHint') : undefined}>
+          <div className="agent-args" data-testid="agent-args-user" aria-description={editable ? t('agents.launch.args.moveHint') : undefined}>
             {chips.length === 0 && !editable && (
-              <span className="agp-muted agp-small agp-args-none">{t('agents.launch.args.none')}</span>
+              <span className="ui-row-help">{t('agents.launch.args.none')}</span>
             )}
             {chips.map((chip, index) => {
               const label = chipLabel(chip);
@@ -282,7 +270,7 @@ export function ArgsEditor({
               return (
                 <span
                   key={`${chip.start}:${label}`}
-                  className={cx('agl-arg is-user', changed && 'is-changed', bad && 'is-bad', warned && 'is-warned', dragFrom === index && 'is-dragging')}
+                  className={cx('agent-arg', changed && 'is-changed', bad && 'is-bad', warned && 'is-warned', dragFrom === index && 'is-dragging')}
                   data-testid="agent-arg-user"
                   data-state={bad ? 'error' : warned ? 'warning' : changed ? 'changed' : undefined}
                   aria-invalid={bad || undefined}
@@ -302,8 +290,8 @@ export function ArgsEditor({
                   {editable && (
                     <button
                       type="button"
-                      className="agl-x"
-                      aria-label={fill(t('agents.launch.args.remove'), { arg: label })}
+                      className="agent-arg-x"
+                      {...named(fill(t('agents.launch.args.remove'), { arg: label }))}
                       data-testid="agent-arg-remove"
                       onClick={() => onChange(removeChip(args, chip))}
                     >
@@ -316,7 +304,7 @@ export function ArgsEditor({
             {editable && (adding ? (
               <input
                 ref={inputRef}
-                className="agl-arg-input agp-mono"
+                className="agent-arg agent-arg-field"
                 aria-label={t('agents.launch.args.inputLabel')}
                 placeholder={t('agents.launch.args.placeholder')}
                 data-testid="agent-arg-input"
@@ -329,22 +317,22 @@ export function ArgsEditor({
                 onBlur={() => { commit(); setAdding(false); }}
               />
             ) : (
-              <button type="button" className="agl-arg is-add" data-testid="agent-arg-add" onClick={() => setAdding(true)}>
-                <Plus aria-hidden className="agl-arg-ic" />
+              <button type="button" className="agent-arg is-add" data-testid="agent-arg-add" onClick={() => setAdding(true)}>
+                <Plus aria-hidden />
                 {t('agents.launch.args.add')}
               </button>
             ))}
           </div>
         )}
         {!textMode && visibleIssues.length > 0 && (
-          <div className="agl-errs" data-testid="agent-args-errors" role={visibleIssues.some(issue => issue.severity === 'error') ? 'alert' : undefined}>
+          <div className="agent-issues" data-testid="agent-args-errors" role={visibleIssues.some(issue => issue.severity === 'error') ? 'alert' : undefined}>
             {visibleIssues.map((issue, index) => (
-              <span key={`${issue.code}:${index}`} className="agl-err-line" data-code={issue.code}>
-                <StatusWord tone={issue.severity === 'error' ? 'danger' : 'warning'}>
+              <span key={`${issue.code}:${index}`} className="agent-issue" data-code={issue.code}>
+                <Status state={issue.severity === 'error' ? 'failed' : 'setup'}>
                   {issue.token && (issue.code === 'LOCKED_ARG' || issue.code === 'MISSING_ARG_VALUE' || issue.code === 'UNKNOWN_FLAG' || issue.code === 'DUPLICATE_ARG')
                     ? withMonoFlag(argIssueText(t, issue, chipNumber(issue), providerLabel), issue.token)
                     : argIssueText(t, issue, chipNumber(issue), providerLabel)}
-                </StatusWord>
+                </Status>
                 {issue.code === 'UNKNOWN_FLAG' && issue.token && editable && (
                   <>
                     <Button variant="ghost" size="sm" data-testid="agent-arg-keep" onClick={() => onKeepFlag(issue.token!)}>{t('agents.launch.warn.keep')}</Button>
@@ -365,7 +353,7 @@ export function ArgsEditor({
             ))}
           </div>
         )}
-      </div>
-    </Card>
+      </Row>
+    </Section>
   );
 }

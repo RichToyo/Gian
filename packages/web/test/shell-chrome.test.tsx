@@ -15,7 +15,7 @@ import type { SheetActions } from '../src/components/sheet-model.js';
 import { SideRail } from '../src/components/shell/SideRail.js';
 import { HostStatusChip, UpdateReadyChip } from '../src/components/shell/StatusChips.js';
 import { Workbench, type TabDescription } from '../src/components/shell/Workbench.js';
-import { ContextMenuProvider, tidyEntries, useContextMenu } from '../src/components/ContextMenu.js';
+import { MenuProvider, tidyEntries, useContextMenu } from '../src/ui/index.js';
 import { Topbar } from '../src/components/Topbar.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -28,9 +28,10 @@ import {
   type Tab,
   type WorkbenchState,
 } from '../src/workbench/model.js';
+import { tipOf } from './ui.js';
 
 function inApp(node: ReactNode) {
-  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+  return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 }
 
 /** Every Topbar prop, for tests that only care about a few. */
@@ -63,7 +64,7 @@ describe('top bar', () => {
     expect(screen.getByTestId('topbar-back')).toBeDisabled();
     expect(screen.getByTestId('topbar-forward')).toBeDisabled();
     rerender(inApp(<Topbar {...topbarProps({ onBack, onForward, canGoBack: true, canGoForward: true })} />));
-    expect(screen.getByTestId('topbar-back')).toHaveAttribute('title', 'Back  ⌘[');
+    expect(tipOf(screen.getByTestId('topbar-back'))).toBe('Back  ⌘[');
     await user.click(screen.getByTestId('topbar-back'));
     await user.click(screen.getByTestId('topbar-forward'));
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -89,7 +90,7 @@ describe('top bar', () => {
 
   it('shows the same focus ring on every control', () => {
     render(inApp(<Topbar {...topbarProps()} />));
-    const rings = [...readFileSync('src/styles/ide-shell.css', 'utf8').matchAll(/([^{}]+):focus-visible \{ outline: 2px solid var\(--focus-ring, var\(--accent\)\); outline-offset: 1px; \}/g)].map(match => match[1]!.trim());
+    const rings = ['src/styles/ide-shell.css', 'src/styles/controls.css'].flatMap(file => [...readFileSync(file, 'utf8').matchAll(/([^{}]+):focus-visible \{ outline: 2px solid var\(--focus-ring(?:, var\(--accent\))?\); outline-offset: \dpx; \}/g)].map(match => match[1]!.trim()));
     const controls = within(screen.getByTestId('topbar')).getAllByRole('button');
     expect(controls.length).toBeGreaterThanOrEqual(6);
     for (const control of controls) expect(rings.some(ring => control.matches(ring)), control.className).toBe(true);
@@ -104,26 +105,27 @@ describe('Avatar Quick Popover (Rev 2 B5, Q6)', () => {
     render(inApp(popover()));
     const avatar = screen.getByTestId('topbar-avatar');
     expect(avatar).toHaveAccessibleName('Profile and appearance');
-    expect(avatar).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(avatar).toHaveAttribute('aria-haspopup', 'menu');
     expect(avatar).toHaveAttribute('aria-expanded', 'false');
     await user.click(avatar);
     const pop = screen.getByTestId('avatar-popover');
-    expect(pop).toHaveAttribute('role', 'dialog');
+    expect(pop).toHaveAttribute('role', 'menu');
+    expect(avatar).toHaveAttribute('aria-expanded', 'true');
     expect(pop).toHaveTextContent('You');
-    expect(screen.getByTestId('avatar-status')).toHaveTextContent('Local · this Mac');
+    expect(pop).toHaveTextContent('Local · this Mac');
     expect(pop).not.toHaveTextContent('Settings');
-    expect(screen.getByTestId('avatar-edit')).toHaveFocus();
+    expect(pop).toHaveFocus();
   });
 
   it('says whether the Host is there: a dot in the avatar’s corner, its name and the line in the menu', async () => {
     const { rerender } = render(inApp(popover()));
-    const root = screen.getByTestId('topbar-avatar').parentElement!;
-    expect(root).toHaveAttribute('data-connected', 'true');
+    const corner = () => screen.getByTestId('topbar-avatar').querySelector('.ui-presence');
+    expect(corner()).toHaveAttribute('data-presence', 'here');
     rerender(inApp(popover({ connected: false })));
-    expect(root).toHaveAttribute('data-connected', 'false');
+    expect(corner()).toHaveAttribute('data-presence', 'away');
     expect(screen.getByTestId('topbar-avatar')).toHaveAccessibleName('Profile and appearance · Offline');
     await userEvent.setup().click(screen.getByTestId('topbar-avatar'));
-    expect(screen.getByTestId('avatar-status')).toHaveTextContent('Offline');
+    expect(screen.getByTestId('avatar-edit')).toHaveTextContent('Offline');
   });
 
   it('closes on Esc (focus back on the Avatar) and on a click elsewhere', async () => {
@@ -161,7 +163,7 @@ describe('status, at the foot of the rail (v0.8.4)', () => {
     const chip = screen.getByTestId('runner-chip');
     expect(chip).toHaveTextContent('Offline');
     expect(chip).toHaveAccessibleName('Offline: Reconnecting to Host…');
-    expect(chip.getAttribute('title')).toMatch(/Nothing is blocked/);
+    expect(chip.getAttribute('data-tip')).toMatch(/Nothing is blocked/);
     await user.click(chip);
     expect(screen.getByRole('dialog', { name: 'Reconnecting to Host…' })).toHaveTextContent('Nothing is blocked');
     await user.keyboard('{Escape}');
@@ -178,7 +180,7 @@ describe('status, at the foot of the rail (v0.8.4)', () => {
       render(inApp(<SideRail active="im" sidebarOpen onSelect={vi.fn()} onToggleSidebar={vi.fn()} foot={<UpdateReadyChip />} avatar={<AvatarQuickPopover onOpenProfile={vi.fn()} onOpenAppearance={vi.fn()} />} />));
       const chip = await screen.findByRole('button', { name: 'Update ready: Restart' });
       expect(chip).toHaveTextContent('Update');
-      expect(chip.title).toContain('Gian 9.9.9');
+      expect(tipOf(chip)).toContain('Gian 9.9.9');
       // Under the stack, outside of what scrolls, and over the avatar.
       expect([...screen.getByTestId('topbar-scope').children].slice(1)).toEqual([chip, screen.getByTestId('topbar-avatar').parentElement]);
       await userEvent.setup().click(chip);
@@ -198,7 +200,7 @@ describe('rail and sidebar', () => {
       <>
         <IdeShell
           ide={ide}
-          rail={<SideRail active={ide.layout.view} sidebarOpen={!ide.layout.sidebar.collapsed} onSelect={item => ide.showView(item as ViewId)} onToggleSidebar={() => ide.setSidebarCollapsed(!ide.layout.sidebar.collapsed)} />}
+          rail={<SideRail active={ide.layout.view} sidebarOpen={ide.sidebarOpen} onSelect={item => ide.showView(item as ViewId)} onToggleSidebar={() => ide.setSidebarOpen(!ide.sidebarOpen)} />}
           sidebar={<div data-testid="sidebar-body" />}
           sideTitle={`The list of ${ide.layout.view}`}
           back={onBack ? { to: 'IM', go: onBack } : null}
@@ -251,9 +253,10 @@ describe('shell chrome has no full-row dividers', () => {
       return start < 0 ? '' : css.slice(start, css.indexOf('}', start));
     };
     const files: Array<[string, string[]]> = [
-      ['src/styles/ide-shell.css', ['.strip', '.ide-topbar', '.side-top']],
-      // The channel, thread / Status pane and Worker headers (owner lock: headers are divider-free).
-      ['src/styles/conversations.css', ['.cv-head', '.cv-pane-hd', '.cv-worker-hd']],
+      ['src/styles/ide-shell.css', ['.wtabs', '.ide-topbar', '.side-top']],
+      // A conversation's head and its right pane's (owner lock: headers are divider-free; the line is under the tabs).
+      ['src/styles/content-head.css', ['.content-head']],
+      ['src/styles/right-pane.css', ['.right-pane-head']],
     ];
     for (const [file, selectors] of files) {
       const css = await readFile(file, 'utf8');
@@ -291,10 +294,9 @@ describe('Panel 2 modes in the top bar (Rev 5)', () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(bar('preview', onSelect));
-    expect(screen.getByTestId('topbar-mode-preview')).toHaveClass('on');
     expect(screen.getByTestId('topbar-mode-preview')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('topbar-mode-browser')).not.toHaveClass('on');
-    expect(screen.getByTestId('topbar-mode-terminal')).not.toHaveClass('on');
+    expect(screen.getByTestId('topbar-mode-browser')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('topbar-mode-terminal')).toHaveAttribute('aria-pressed', 'false');
     screen.getByTestId('topbar-mode-terminal').focus();
     await user.keyboard('{Enter}');
     expect(onSelect).toHaveBeenLastCalledWith('terminal');
@@ -530,13 +532,10 @@ describe('panes and folder tabs', () => {
     render(inApp(<Harness initial={state} dots={{
       'chat:run': 'running', 'chat:need': 'pending', 'chat:done': 'done', 'chat:fail': 'failed',
     }} />));
-    expect(screen.getByTestId('tab-chat:run')).toHaveClass('dotted', 'st-work');
-    expect(screen.getByTestId('tab-chat:need')).toHaveClass('dotted', 'st-need');
-    expect(screen.getByTestId('tab-chat:done')).toHaveClass('dotted', 'st-done');
-    expect(screen.getByTestId('tab-chat:fail')).toHaveClass('dotted', 'st-fail');
-    expect(screen.getByTestId('tab-chat:quiet')).not.toHaveClass('dotted');
+    const dot = (id: string) => screen.getByTestId(`tab-chat:${id}`).querySelector('.tab-dot')?.getAttribute('data-state') ?? null;
+    expect(['run', 'need', 'done', 'fail', 'quiet'].map(dot)).toEqual(['running', 'needs', 'done', 'failed', null]);
     // The dot is announced, and the × is still there to close the tab.
-    expect(within(screen.getByTestId('tab-chat:run')).getByText('Running')).toHaveClass('visually-hidden');
+    expect(within(screen.getByTestId('tab-chat:run')).getByRole('img', { name: 'Running' })).toBeInTheDocument();
     expect(within(screen.getByTestId('tab-chat:run')).getByRole('button', { name: /Close/ })).toBeInTheDocument();
   });
 
@@ -584,7 +583,7 @@ function MenuTarget({ onPick }: { onPick: (id: string) => void }) {
       data-testid="target"
       onContextMenu={event => open(event, [
         { kind: 'header', id: 'head', label: 'Worker · Codex' },
-        { id: 'open', label: 'Open in left pane', shortcut: '⌘\\', onSelect: () => onPick('open') },
+        { id: 'open', label: 'Open in left pane', shortcut: 'panel.toggle', onSelect: () => onPick('open') },
         { kind: 'separator', id: 's1' },
         { id: 'stop', label: 'Stop Worker', danger: true, onSelect: () => onPick('stop') },
         { id: 'off', label: 'Unavailable', disabled: true, onSelect: () => onPick('off') },
@@ -604,7 +603,7 @@ describe('right-click menus', () => {
     const menu = screen.getByRole('menu');
     expect(menu).toHaveTextContent('Worker · Codex');
     expect(screen.getByTestId('target')).toHaveClass('ctx-on');
-    expect(screen.getByRole('menuitem', { name: /Stop Worker/ })).toHaveClass('danger');
+    expect(screen.getByRole('menuitem', { name: /Stop Worker/ })).toHaveClass('is-danger');
     expect(screen.getByRole('menuitem', { name: /Unavailable/ })).toBeDisabled();
     await user.click(screen.getByRole('menuitem', { name: /Open in left pane/ }));
     expect(onPick).toHaveBeenCalledWith('open');

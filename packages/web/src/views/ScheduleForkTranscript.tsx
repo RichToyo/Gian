@@ -10,7 +10,6 @@
  * App's sessions state.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
 import type { Executor } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { loadEvents } from '../api.js';
@@ -18,7 +17,9 @@ import { onScheduleChanged, onScheduleResync } from '../presentation/schedule-sy
 import { applyEnvelope } from '../transcript/apply.js';
 import { transcriptItemIdentity } from '../transcript/identity.js';
 import { Transcript } from '../transcript/Transcript.js';
+import { agentLook, useAuthors } from '../transcript/authors.js';
 import type { TranscriptItem } from '../types.js';
+import { Alert, Button, ContentHead, Spinner } from '../ui/index.js';
 
 export function ScheduleForkTranscript({
   sessionId,
@@ -26,6 +27,7 @@ export function ScheduleForkTranscript({
   scheduleId,
   scheduleName,
   executor,
+  agentName,
   onBack,
 }: {
   sessionId: string;
@@ -33,9 +35,12 @@ export function ScheduleForkTranscript({
   scheduleId: string;
   scheduleName: string;
   executor: Executor;
+  /** The Agent the run was made with, where the Host names it. */
+  agentName?: string | null;
   onBack: () => void;
 }) {
   const t = useT();
+  const authors = useAuthors(agentLook({ agent_name: agentName, executor }));
   const [items, setItems] = useState<TranscriptItem[]>([]);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -116,37 +121,26 @@ export function ScheduleForkTranscript({
 
   return (
     <>
-      <div className="p2-head schedule-detail-head">
-        <button
-          type="button"
-          className="btn icon ghost"
-          data-testid="schedule-fork-back"
-          aria-label={t('timer.runs.backToRuns')}
-          onClick={onBack}
-        >
-          <ChevronLeft aria-hidden />
-        </button>
-        <span className="p2-title schedule-detail-name">
-          {t('timer.runs.forkTitle').replace('{name}', scheduleName)}
-        </span>
-      </div>
-      <div className="p2-body schedule-fork-body" data-testid="schedule-fork-transcript">
+      <ContentHead back={{ label: t('timer.runs.backToRuns'), onBack, testId: 'schedule-fork-back' }} title={t('timer.runs.forkTitle').replace('{name}', scheduleName)} />
+      <div className="schedule-fork-body cv-scroll chat-column" data-testid="schedule-fork-transcript">
         {phase === 'error' && (
-          <div className="spaces-error" role="alert" data-testid="schedule-fork-error">
-            <span>{error}</span>
-            <button type="button" className="btn xs" onClick={() => void loadFirstPage()}>
+          <Alert tone="danger" data-testid="schedule-fork-error" action={(
+            <Button size="sm" onClick={() => void loadFirstPage()}>
               {t('timer.retry')}
-            </button>
-          </div>
+            </Button>
+          )}>
+            {error}
+          </Alert>
         )}
         {phase === 'loading' && (
           <div className="timer-state" data-testid="schedule-fork-loading">
-            <span className="spinner" />
+            <Spinner />
             <span>{t('timer.loading')}</span>
           </div>
         )}
         {phase === 'ready' && (
           <Transcript
+            authors={authors}
             items={items}
             pending={false}
             onApprove={() => undefined}
@@ -155,6 +149,7 @@ export function ScheduleForkTranscript({
             loadingOlder={loadingOlder}
             onLoadOlder={() => void loadOlder()}
             inlineEventDetails
+            scrollerSelector=".schedule-fork-body"
             scheduleFocus={focusPending ? { runId } : null}
             onConsumeScheduleFocus={() => setFocusPending(false)}
           />

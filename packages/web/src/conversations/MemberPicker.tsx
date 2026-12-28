@@ -7,6 +7,7 @@
 import { useT } from '../i18n/index.js';
 import type { IdentityLook } from '../identity/looks.js';
 import { MemberFace, OriginLabel, type MemberOrigin } from './MembersPanel.js';
+import { Checkbox } from '../ui/index.js';
 
 /** Someone the channel may take. */
 export interface PanelCandidate {
@@ -79,7 +80,7 @@ export function PickerRows({ shown, ticked, busy, onTick }: {
           {rows.map(who => (
             <li key={who.key}>
               <label className="cv-mp-row cv-mp-pick" data-testid={`member-pick-${who.key}`} data-offline={who.remote && !who.remote.connected ? 'true' : undefined}>
-                <input type="checkbox" data-nav-item checked={ticked.has(who.key)} aria-disabled={busy || undefined} onChange={event => { if (!busy) onTick(who.key, event.target.checked); }} />
+                <Checkbox data-nav-item checked={ticked.has(who.key)} aria-disabled={busy || undefined} onCheckedChange={on => { if (!busy) onTick(who.key, on); }} />
                 <CandidateMain who={who} />
               </label>
             </li>

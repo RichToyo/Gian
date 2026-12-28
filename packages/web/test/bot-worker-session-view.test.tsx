@@ -8,8 +8,7 @@ import { __resetBotsStoreForTests, putBot } from '../src/bots/bots-store.js';
 import {
   __resetBotWorkersForTest,
   setBotWorker,
-  useBotWorkersVersion,
-  visibleBotTabSessionId,
+  useBotWorker,
 } from '../src/botsv8/bot-worker.js';
 import { BotPage } from '../src/botsv8/BotPage.js';
 import { useTranscriptHydration } from '../src/controllers/use-transcript-hydration.js';
@@ -147,14 +146,6 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
     __resetBotWorkersForTest();
   });
 
-  it('switches visibleBotTabSessionId between bot session and open worker session', () => {
-    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-bot');
-    setBotWorker(BOT.id, 'sess-worker-1');
-    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-worker-1');
-    setBotWorker(BOT.id, null);
-    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-bot');
-  });
-
   it('loads archived worker sessions via loadSession without error', async () => {
     const archivedWorker = sessionContractFixture({
       id: 'sess-worker-archived',
@@ -173,12 +164,11 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
   });
 
   function BotWorkerHarness({ workerSession }: { workerSession: Session }) {
-    const botWorkersVersion = useBotWorkersVersion();
-    void botWorkersVersion;
+    const open = useBotWorker(BOT.id);
     const [itemsBySession, setItemsBySession] = useState<Record<string, TranscriptItem[]>>({});
     const [, setPlanStateBySession] = useState<Record<string, PlanLifecycleState>>({});
-    const visibleId = visibleBotTabSessionId(BOT.id, BOT.sessionId);
-    const backgroundSessionIds = visibleId ? [visibleId] : [];
+    // Both are on screen: the bot's conversation and the Worker beside it.
+    const backgroundSessionIds = open ? [BOT.sessionId, open] : [BOT.sessionId];
     const botSession = sessionContractFixture({ id: BOT.sessionId, status: 'done' });
     const sessions = [botSession, workerSession];
 
@@ -216,7 +206,7 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
           }}
           workspaceName="Gian-Dev"
           activity={<div data-testid="bot-main-stream">Bot activity stream</div>}
-          renderSession={sessionId => {
+          renderWorker={sessionId => {
             const target = sessions.find(candidate => candidate.id === sessionId)!;
             return (
               <SessionMain
@@ -286,6 +276,12 @@ describe('Bot worker session view hydration and read-only composer UX', () => {
     const workerPane = screen.getByTestId('bot-worker');
     expect(await within(workerPane).findByText('Investigate flaky worker transcript hydration')).toBeInTheDocument();
     expect(await within(workerPane).findByText('Root cause fixed: worker session now hydrates and streams.')).toBeInTheDocument();
+    // Its bot gave it the task: its face and name stand over the bubble, which is not the owner's. And the Worker answers.
+    const [task, answer] = within(workerPane).getAllByRole('article');
+    expect([...task!.querySelector('.cv-from-bot')!.children].map(part => part.textContent)).toEqual(['D', 'Dev Bot']);
+    expect(task).toHaveAttribute('data-shown', 'true');
+    expect(answer).toHaveAttribute('data-author', 'agent');
+    expect(answer).not.toHaveTextContent('Dev Bot');
 
     const composerWrap = within(workerPane).getByTestId('worker-readonly');
     expect(composerWrap).toHaveAttribute('data-readonly', 'true');

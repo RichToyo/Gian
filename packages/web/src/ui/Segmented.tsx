@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { cx } from './cx.js';
 import type { ControlSize } from './Button.js';
+import { tip } from './tip.js';
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -10,6 +11,8 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean;
   /** Accessible name when `label` is not plain text. */
   ariaLabel?: string;
+  /** What a short label means, in the tooltip. */
+  hint?: string;
 }
 
 export interface SegmentedProps<T extends string> {
@@ -83,6 +86,7 @@ export function Segmented<T extends string>({
             className={cx('ui-seg-item', selected && 'is-selected')}
             onClick={() => { if (!selected && !locked) onValueChange(option.value); }}
             onKeyDown={event => move(event, index)}
+            {...tip(option.hint)}
           >
             {option.icon && <span className="ui-seg-icon" aria-hidden>{option.icon}</span>}
             {option.label}

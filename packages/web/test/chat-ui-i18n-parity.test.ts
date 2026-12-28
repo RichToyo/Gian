@@ -15,8 +15,12 @@ describe('chat-ui i18n parity', () => {
     }
   });
 
+  /** A page of the web app without a message is a place for work; Remote Web, a chat with an agent, keeps its line. */
+  const OWN: ReadonlySet<string> = new Set(['transcript.empty']);
+
   it('chat-ui English fallbacks match web English copy', () => {
     for (const key of CHAT_UI_MESSAGE_KEYS) {
+      if (OWN.has(key)) { expect(CHAT_UI_DEFAULT_EN[key], key).not.toBe(EN[key as keyof typeof EN]); continue; }
       expect(CHAT_UI_DEFAULT_EN[key], key).toBe(EN[key as keyof typeof EN]);
     }
   });

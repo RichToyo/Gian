@@ -85,7 +85,7 @@ describe('Cmd+F in a conversation', () => {
     await act(async () => { await store.loadDirectory(); });
     render(
       <LocaleProvider>
-        <HostConversationTab runtime={createRuntime(store, null)} channelId="build" bots={[]} agentOf={() => null} onOpenWorker={() => {}} onOpenInBots={() => {}} />
+        <HostConversationTab runtime={createRuntime(store, null)} channelId="build" bots={[]} agentOf={() => null} onOpenWorker={() => {}} onOpenInBot={() => {}} />
       </LocaleProvider>,
     );
     const view = within(await screen.findByTestId('conversation-build'));

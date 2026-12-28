@@ -49,6 +49,10 @@ type ServiceOptions struct {
 	BotWaker   BotWaker
 	RPCHandler RPCHandler
 	Clock      func() time.Time
+
+	StdioSecrets     StdioSecrets
+	StdioIdleTTL     time.Duration
+	StdioCallTimeout time.Duration
 }
 
 // Service manages PA inbound connector bindings, secret token files, event ingress
@@ -62,6 +66,7 @@ type Service struct {
 	rpcHandler RPCHandler
 	clock      func() time.Time
 	probeSlots chan struct{}
+	stdio      *stdioPool
 
 	writeMu sync.Mutex
 
@@ -96,6 +101,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		rpcHandler: opts.RPCHandler,
 		clock:      clk,
 		probeSlots: make(chan struct{}, 4),
+		stdio:      newStdioPool(opts),
 		refusals:   map[string]*refusalLog{},
 		hinted:     map[string]bool{},
 	}, nil
@@ -918,7 +924,7 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 
 func (s *Service) ListExternalConnectors(ctx context.Context) ([]ExternalConnector, error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `
-		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
+		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at, stdio_json
 		FROM mcp_servers ORDER BY created_at ASC, id ASC
 	`)
 	if err != nil {
@@ -939,7 +945,7 @@ func (s *Service) ListExternalConnectors(ctx context.Context) ([]ExternalConnect
 
 func (s *Service) GetExternalConnector(ctx context.Context, id string) (ExternalConnector, error) {
 	row := s.db.Reader().QueryRowContext(ctx, `
-		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at
+		SELECT id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at, stdio_json
 		FROM mcp_servers WHERE id = ?
 	`, id)
 	c, err := scanExternalConnector(row)
@@ -967,30 +973,67 @@ func validateExternalMetadata(c ExternalConnector) error {
 }
 
 func (s *Service) CreateExternalConnector(ctx context.Context, c ExternalConnector) (ExternalConnector, error) {
-	c.Name = strings.TrimSpace(c.Name)
-	c.Description = strings.TrimSpace(c.Description)
-	c.Icon = strings.TrimSpace(c.Icon)
-	if err := validateExternalMetadata(c); err != nil {
+	return s.CreateExternalConnectorWithSecrets(ctx, ExternalConnectorInput{ExternalConnector: c})
+}
+
+func (s *Service) CreateExternalConnectorWithSecrets(ctx context.Context, in ExternalConnectorInput) (ExternalConnector, error) {
+	s.stdio.mu.Lock()
+	defer s.stdio.mu.Unlock()
+	if in.ID == "" {
+		in.ID = uuid.NewString()
+	}
+	in.secretRefs = nil
+	return s.saveExternal(ctx, in, true)
+}
+
+func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch map[string]any) (ExternalConnector, error) {
+	s.stdio.mu.Lock()
+	defer s.stdio.mu.Unlock()
+	curr, err := s.GetExternalConnector(ctx, id)
+	if err != nil {
 		return ExternalConnector{}, err
 	}
-	c.Transport = strings.TrimSpace(c.Transport)
+	in := ExternalConnectorInput{ExternalConnector: curr}
+	// PATCH replaces whole fields, including maps. Never accept an ID or
+	// Keychain reference from the request as the target of an update.
+	if _, ok := patch["env"]; ok {
+		in.Env = nil
+	}
+	if _, ok := patch["secret_env_keys"]; !ok {
+		in.SecretEnvKeys = nil // infer from retained references and new values
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil || json.Unmarshal(raw, &in) != nil {
+		return ExternalConnector{}, fmt.Errorf("%w: invalid connector fields", ErrInvalidArgument)
+	}
+	in.ID = id
+	return s.saveExternal(ctx, in, false)
+}
+
+func (s *Service) saveExternal(ctx context.Context, in ExternalConnectorInput, create bool) (ExternalConnector, error) {
+	c := in.ExternalConnector
+	c.Name, c.Description, c.Icon = strings.TrimSpace(c.Name), strings.TrimSpace(c.Description), strings.TrimSpace(c.Icon)
+	c.Command, c.Transport, c.URL = strings.TrimSpace(c.Command), strings.TrimSpace(c.Transport), strings.TrimSpace(c.URL)
 	if c.Name == "" || len(c.Name) > 120 {
 		return ExternalConnector{}, fmt.Errorf("%w: name must be 1..120 chars", ErrInvalidArgument)
 	}
+	if err := validateExternalMetadata(c); err != nil {
+		return ExternalConnector{}, err
+	}
 	switch c.Transport {
 	case "stdio":
-		if strings.TrimSpace(c.Command) == "" {
-			return ExternalConnector{}, fmt.Errorf("%w: stdio connector requires command", ErrInvalidArgument)
+		if err := validateStdio(&c, in.SecretEnv); err != nil {
+			return ExternalConnector{}, err
 		}
 	case "streamable-http", "sse":
-		if strings.TrimSpace(c.URL) == "" {
+		if c.URL == "" {
 			return ExternalConnector{}, fmt.Errorf("%w: %s connector requires url", ErrInvalidArgument, c.Transport)
+		}
+		if len(in.SecretEnv)+len(c.SecretEnvKeys)+len(c.Env) != 0 || c.Cwd != "" {
+			return ExternalConnector{}, fmt.Errorf("%w: stdio fields require stdio transport", ErrInvalidArgument)
 		}
 	default:
 		return ExternalConnector{}, fmt.Errorf("%w: transport must be stdio, streamable-http, or sse", ErrInvalidArgument)
-	}
-	if c.ID == "" {
-		c.ID = uuid.NewString()
 	}
 	if c.Args == nil {
 		c.Args = []string{}
@@ -1000,110 +1043,53 @@ func (s *Service) CreateExternalConnector(ctx context.Context, c ExternalConnect
 	}
 	argsJSON, _ := json.Marshal(c.Args)
 	envJSON, _ := json.Marshal(c.EnvKeys)
-	nowStr := s.nowUTC().Format(time.RFC3339Nano)
-	enabledInt := 0
-	if c.Enabled {
-		enabledInt = 1
-	}
-
-	s.writeMu.Lock()
-	_, err := s.db.Writer().ExecContext(ctx, `
-		INSERT INTO mcp_servers (id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, c.ID, c.Name, c.Description, c.Icon, c.Transport, strings.TrimSpace(c.Command), string(argsJSON), strings.TrimSpace(c.URL), string(envJSON), enabledInt, nowStr, nowStr)
-	s.writeMu.Unlock()
+	now := s.nowUTC().Format(time.RFC3339Nano)
+	refs, err := s.stdio.stageSecrets(ctx, c, in.SecretEnv)
 	if err != nil {
+		return ExternalConnector{}, err
+	}
+	cfg, _ := json.Marshal(stdioConfig{Cwd: c.Cwd, Env: c.Env, SecretRefs: refs})
+	var result sql.Result
+	if create {
+		result, err = s.db.Writer().ExecContext(ctx, `
+			INSERT INTO mcp_servers (id, name, description, icon, transport, command, args_json, url, env_keys_json, enabled, created_at, updated_at, stdio_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, c.ID, c.Name, c.Description, c.Icon, c.Transport, c.Command, string(argsJSON), c.URL, string(envJSON), c.Enabled, now, now, string(cfg))
+	} else {
+		result, err = s.db.Writer().ExecContext(ctx, `
+			UPDATE mcp_servers
+			SET name = ?, description = ?, icon = ?, transport = ?, command = ?, args_json = ?, url = ?, env_keys_json = ?, enabled = ?, updated_at = ?, stdio_json = ?
+			WHERE id = ?
+		`, c.Name, c.Description, c.Icon, c.Transport, c.Command, string(argsJSON), c.URL, string(envJSON), c.Enabled, now, string(cfg), c.ID)
+	}
+	if err == nil {
+		if n, _ := result.RowsAffected(); n == 0 {
+			err = ErrNotFound
+		}
+	}
+	if err != nil {
+		s.stdio.retireSecrets(refs, c.secretRefs)
+		return ExternalConnector{}, err
+	}
+	s.stdio.stopLocked(c.ID)
+	if err := s.stdio.retireSecrets(c.secretRefs, refs); err != nil {
 		return ExternalConnector{}, err
 	}
 	return s.GetExternalConnector(ctx, c.ID)
 }
 
-func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch map[string]any) (ExternalConnector, error) {
-	curr, err := s.GetExternalConnector(ctx, id)
-	if err != nil {
-		return ExternalConnector{}, err
-	}
-	if v, ok := patch["name"].(string); ok {
-		curr.Name = strings.TrimSpace(v)
-	}
-	if v, ok := patch["description"].(string); ok {
-		curr.Description = strings.TrimSpace(v)
-	}
-	if v, ok := patch["icon"].(string); ok {
-		curr.Icon = strings.TrimSpace(v)
-	}
-	if v, ok := patch["transport"].(string); ok {
-		curr.Transport = strings.TrimSpace(v)
-	}
-	if v, ok := patch["command"].(string); ok {
-		curr.Command = strings.TrimSpace(v)
-	}
-	if v, ok := patch["url"].(string); ok {
-		curr.URL = strings.TrimSpace(v)
-	}
-	if v, ok := patch["enabled"].(bool); ok {
-		curr.Enabled = v
-	}
-	if rawArgs, ok := patch["args"].([]any); ok {
-		args := make([]string, 0, len(rawArgs))
-		for _, a := range rawArgs {
-			if str, ok := a.(string); ok {
-				args = append(args, str)
-			}
-		}
-		curr.Args = args
-	}
-	if rawEnv, ok := patch["env_keys"].([]any); ok {
-		keys := make([]string, 0, len(rawEnv))
-		for _, k := range rawEnv {
-			if str, ok := k.(string); ok {
-				keys = append(keys, str)
-			}
-		}
-		curr.EnvKeys = keys
-	}
-	if curr.Name == "" || len(curr.Name) > 120 {
-		return ExternalConnector{}, fmt.Errorf("%w: name must be 1..120 chars", ErrInvalidArgument)
-	}
-	if err := validateExternalMetadata(curr); err != nil {
-		return ExternalConnector{}, err
-	}
-
-	argsJSON, _ := json.Marshal(curr.Args)
-	envJSON, _ := json.Marshal(curr.EnvKeys)
-	nowStr := s.nowUTC().Format(time.RFC3339Nano)
-	enabledInt := 0
-	if curr.Enabled {
-		enabledInt = 1
-	}
-
-	s.writeMu.Lock()
-	res, err := s.db.Writer().ExecContext(ctx, `
-		UPDATE mcp_servers
-		SET name = ?, description = ?, icon = ?, transport = ?, command = ?, args_json = ?, url = ?, env_keys_json = ?, enabled = ?, updated_at = ?
-		WHERE id = ?
-	`, curr.Name, curr.Description, curr.Icon, curr.Transport, curr.Command, string(argsJSON), curr.URL, string(envJSON), enabledInt, nowStr, id)
-	s.writeMu.Unlock()
-	if err != nil {
-		return ExternalConnector{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ExternalConnector{}, ErrNotFound
-	}
-	return s.GetExternalConnector(ctx, id)
-}
-
 func (s *Service) DeleteExternalConnector(ctx context.Context, id string) error {
-	s.writeMu.Lock()
-	res, err := s.db.Writer().ExecContext(ctx, `DELETE FROM mcp_servers WHERE id = ?`, id)
-	s.writeMu.Unlock()
+	s.stdio.mu.Lock()
+	defer s.stdio.mu.Unlock()
+	c, err := s.GetExternalConnector(ctx, id)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if _, err := s.db.Writer().ExecContext(ctx, `DELETE FROM mcp_servers WHERE id = ?`, id); err != nil {
+		return err
 	}
-	return nil
+	s.stdio.stopLocked(id)
+	return s.stdio.retireSecrets(c.secretRefs, nil)
 }
 
 func (s *Service) getBindingLocked(ctx context.Context, botID, bindingID string) (Binding, error) {
@@ -1171,9 +1157,9 @@ func scanBinding(row rowScanner) (Binding, error) {
 
 func scanExternalConnector(row rowScanner) (ExternalConnector, error) {
 	var c ExternalConnector
-	var argsJSON, envJSON string
+	var argsJSON, envJSON, stdioJSON string
 	var enabled int
-	err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Icon, &c.Transport, &c.Command, &argsJSON, &c.URL, &envJSON, &enabled, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Icon, &c.Transport, &c.Command, &argsJSON, &c.URL, &envJSON, &enabled, &c.CreatedAt, &c.UpdatedAt, &stdioJSON)
 	if err != nil {
 		return ExternalConnector{}, err
 	}
@@ -1182,6 +1168,17 @@ func scanExternalConnector(row rowScanner) (ExternalConnector, error) {
 	c.EnvKeys = []string{}
 	_ = json.Unmarshal([]byte(argsJSON), &c.Args)
 	_ = json.Unmarshal([]byte(envJSON), &c.EnvKeys)
+	if c.Transport == "stdio" {
+		var cfg stdioConfig
+		if json.Unmarshal([]byte(stdioJSON), &cfg) != nil {
+			return ExternalConnector{}, errors.New("invalid stdio configuration")
+		}
+		c.Cwd, c.Env, c.secretRefs = cfg.Cwd, cfg.Env, cfg.SecretRefs
+		for key := range c.secretRefs {
+			c.SecretEnvKeys = append(c.SecretEnvKeys, key)
+		}
+		slices.Sort(c.SecretEnvKeys)
+	}
 	return c, nil
 }
 

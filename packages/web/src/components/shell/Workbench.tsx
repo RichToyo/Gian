@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useRef,
   memo,
   type PointerEvent as ReactPointerEvent,
@@ -18,10 +19,10 @@ import {
   type WorkbenchState,
 } from '../../workbench/model.js';
 import { useScrollMemory } from '../../workbench/scroll-memory.js';
-import type { ContextMenuEntry } from '../ContextMenu.js';
+import { type MenuEntry } from '../../ui/index.js';
 import { ToastHost } from '../ToastHost.js';
 import { measureTabs, useTabDrag, type DropTarget, type DragState } from './useTabDrag.js';
-import { TabGhost, type TabFace } from './TabStrip.js';
+import { TabGhost, type TabFace } from './TabRow.js';
 import { WindowTabs, tabPanelId } from './WindowTabs.js';
 
 /** A main-pane tab's title, icon and status dot ('dirty' when unsaved). */
@@ -33,8 +34,8 @@ interface WorkbenchProps {
   describe: (tab: Tab) => TabDescription;
   renderTab: (tab: Tab, pane: Pane, focused: boolean) => ReactNode;
   renderEmpty: (pane: Pane) => ReactNode;
-  tabMenu: (tab: Tab, pane: Pane) => ContextMenuEntry[];
-  stripMenu: (pane: Pane) => ContextMenuEntry[];
+  tabMenu: (tab: Tab, pane: Pane) => MenuEntry[];
+  stripMenu: (pane: Pane) => MenuEntry[];
   /** Close one tab (App runs its side effects, then updates the model). */
   onClose: (tab: Tab) => void;
   /** The + of the row, and a double click on its empty part. */
@@ -44,6 +45,9 @@ interface WorkbenchProps {
   /** False while another view or a page is on screen: then only the pages that
    *  hold unsaved work are there, and nobody looks at them. */
   onScreen?: boolean;
+  /** The window has room for one pane only (workbench/fit.ts): the one in use
+   *  shows, and its row lists the tabs of the other too. */
+  alone?: boolean;
 }
 
 /**
@@ -53,7 +57,7 @@ interface WorkbenchProps {
  * pane (move), or onto the right part of a single pane (split).
  */
 export function Workbench(props: WorkbenchProps) {
-  const { state, update } = props;
+  const { state, update, alone = false } = props;
   const rootRef = useRef<HTMLDivElement>(null);
   const { drag, ghost, start, suppressClick } = useTabDrag();
 
@@ -91,20 +95,22 @@ export function Workbench(props: WorkbenchProps) {
   const draggedTab = drag ? state.panes.flatMap(pane => pane.tabs).find(tab => tab.id === drag.id) : undefined;
 
   return (
-    <div className="wb-main" ref={rootRef} data-testid="workbench" data-panes={state.panes.length}>
+    <div className="wb-main" ref={rootRef} data-testid="workbench" data-panes={alone ? 1 : state.panes.length}>
       {state.panes.map((pane, index) => (
         <PaneView
           key={pane.id}
           {...props}
           pane={pane}
           focused={pane.id === state.focusedPaneId}
-          style={state.panes.length === 2
+          hidden={alone && pane.id !== state.focusedPaneId}
+          other={alone ? state.panes.find(candidate => candidate !== pane) : undefined}
+          style={state.panes.length === 2 && !alone
             ? { flex: `${index === 0 ? state.split : 1 - state.split} 1 0` }
             : undefined}
           drag={drag}
           onTabPointerDown={startDrag}
           suppressClickRef={suppressClick}
-          sash={index === 1 ? <div className="sash" role="separator" aria-orientation="vertical" onPointerDown={sashDrag} /> : null}
+          sash={index === 1 && !alone ? <div className="sash" role="separator" aria-orientation="vertical" onPointerDown={sashDrag} /> : null}
         />
       ))}
       {drag && draggedTab && (
@@ -160,10 +166,11 @@ const PaneContent = memo(function PaneContent({ pane, focused, onScreen, renderT
 
 function TabPage({ tab, front, children }: { tab: Tab; front: boolean; children: ReactNode }) {
   const scroll = useScrollMemory(tab.id);
+  const inFront = useContext(TabInFrontContext);
   return (
     <TabIdContext.Provider value={tab.id}>
       <div ref={scroll} className="pane-body" data-tab-page={tab.id} hidden={!front} role="tabpanel" id={tabPanelId(tab)}>
-        <TabInFrontContext.Provider value={front}>{children}</TabInFrontContext.Provider>
+        <TabInFrontContext.Provider value={inFront && front}>{children}</TabInFrontContext.Provider>
       </div>
     </TabIdContext.Provider>
   );
@@ -186,10 +193,16 @@ function PaneView({
   onTabPointerDown,
   suppressClickRef,
   toasts = true,
-  onScreen = true,
+  onScreen: shown = true,
+  hidden,
+  other,
 }: WorkbenchProps & {
   pane: Pane;
   focused: boolean;
+  /** Behind the other pane, as a view behind another. */
+  hidden: boolean;
+  /** The pane that is hidden behind this one. */
+  other?: Pane;
   style?: React.CSSProperties;
   drag: DragState | null;
   sash: ReactNode;
@@ -197,6 +210,7 @@ function PaneView({
   suppressClickRef: { current: boolean };
 }) {
   const t = useT();
+  const onScreen = shown && !hidden;
 
   return (
     <>
@@ -204,6 +218,7 @@ function PaneView({
       <section
         className={`pane${focused ? ' focused' : ''}`}
         style={style}
+        hidden={hidden}
         data-pane-id={pane.id}
         data-testid={`pane-${pane.id}`}
         onPointerDownCapture={() => { if (!focused) update(s => focusPane(s, pane.id)); }}
@@ -212,6 +227,7 @@ function PaneView({
           {onScreen && (
             <WindowTabs
               pane={pane}
+              other={other}
               drag={drag}
               describe={describe}
               tabMenu={tabMenu}

@@ -1,7 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import { ChevronRight, RefreshCw, Search, X } from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { loadTree, loadCommits, loadAllFiles } from '../api.js';
 import type { TreeEntry, ChangedEntry, BranchCommit, WorkingTree, ChangeScope } from '../api.js';
 import {
@@ -26,28 +25,21 @@ import {
   useFilesInspectorState,
 } from '../controllers/use-files-inspector.js';
 import { gitIndexEntityKey } from '../operations/git.js';
+import { fileIcoKind } from '../editor/file-kind.js';
 import { useOperationDispatch, useOperationRun, usePendingOperations } from '../operations/use-operations.js';
 import { useT } from '../i18n/index.js';
+import { DocIcon } from '../workbench/doc-icon.js';
 import { OPENS } from '../workbench/open-gesture.js';
+import { Button, EmptyLine, EmptyState, IconButton, SearchInput, tip, tipIfCut, useMenuButton, type MenuEntry } from '../ui/index.js';
+import { changeMark, FileMark, FilePath, LineCounts } from './DocParts.js';
 
 // App.tsx routes the 'workspaces' / 'settings' inspector kinds to dedicated
 // components; the generic Inspector below only handles the working-tree-scoped
 // 'files' / 'changes' tabs.
 export type InspectorTab = 'files' | 'changes';
 
-// Per-extension badge swatch shared by the tree files and the search hits.
-const EXT_COLORS: Record<string, string> = {
-  md: 'oklch(0.55 0.04 250)',
-  ts: 'oklch(0.55 0.13 260)',
-  tsx: 'oklch(0.55 0.13 260)',
-  json: 'oklch(0.55 0.11 80)',
-  css: 'oklch(0.55 0.13 320)',
-};
-
-function extBadge(name: string): { bg: string; label: string } {
-  const ext = (name.match(/\.([a-z0-9]+)$/i)?.[1] || 'txt').toLowerCase();
-  return { bg: EXT_COLORS[ext] || 'oklch(0.55 0.01 280)', label: ext.toUpperCase().slice(0, 2) };
-}
+/** A row of the tree starts a level further in for each folder around it. */
+const indent = (depth: number) => ({ paddingLeft: 4 + depth * 16 });
 
 interface Props {
   tab: InspectorTab;
@@ -138,43 +130,22 @@ function FilesInspector({
 
   return (
     <aside className="inspector">
-      <div className="insp-head">
-        <span className="label">{t('dock.files')}</span>
-        <button className="iconbtn" title={t('common.refresh')} onClick={() => {
-          if (ownerKey) refreshFilesInspector(ownerKey);
-        }}>
-          <RefreshCw aria-hidden />
-        </button>
+      <div className="insp-tools">
+        <SearchInput size="sm" className="insp-search" value={query} placeholder={t('inspector.files.search')}
+                     onValueChange={value => { if (ownerKey) setFilesInspectorQuery(ownerKey, value); }} />
+        <IconButton size="composer" icon={<RefreshCw />} label={t('common.refresh')}
+                    onClick={() => { if (ownerKey) refreshFilesInspector(ownerKey); }} />
       </div>
-      <div className="insp-search">
-        <Search size={ICON_SIZE_SMALL} aria-hidden />
-        <input
-          value={query}
-          onChange={e => { if (ownerKey) setFilesInspectorQuery(ownerKey, e.target.value); }}
-          placeholder={t('inspector.files.search')}
-          aria-label={t('inspector.files.search')}
-          spellCheck={false}
-        />
-        {query && (
-          <button className="insp-search-x" aria-label={t('common.clear')} onClick={() => {
-            if (ownerKey) setFilesInspectorQuery(ownerKey, '');
-          }}>
-            <X size={ICON_SIZE_SMALL} aria-hidden />
-          </button>
-        )}
-      </div>
-      <div className="insp-scroll" ref={scrollRef}
+      <div className="insp-scroll" ref={scrollRef} data-files-root={wt?.path}
            onScroll={e => { if (ownerKey) saveFilesInspectorScroll(ownerKey, e.currentTarget.scrollTop); }}>
         {!workingTreeId ? (
-          <div style={{ padding: '12px', color: 'var(--text-3)', fontSize: 'var(--fz-12)', fontStyle: 'italic' }}>
-            No active working tree.
-          </div>
+          <EmptyLine>{t('history.noTree')}</EmptyLine>
         ) : q ? (
           <div className="tree">
             {loadingAll && allFiles === null ? (
-              <div className="insp-note">{t('inspector.files.searching')}</div>
+              <EmptyLine busy>{t('inspector.files.searching')}</EmptyLine>
             ) : matches.length === 0 ? (
-              <div className="insp-note">{t('inspector.files.noMatch')}</div>
+              <EmptyLine>{t('inspector.files.noMatch')}</EmptyLine>
             ) : (
               matches.map(p => <SearchHit key={p} path={p} onOpenFile={onOpenFile} />)
             )}
@@ -201,28 +172,13 @@ function FilesInspector({
   );
 }
 
-// Flat search result: file badge + name with a dimmed directory prefix.
+// Flat search result: the file's name after its folder.
 function SearchHit({ path, onOpenFile }: { path: string; onOpenFile: (p: string, perm: boolean) => void }) {
-  const slash = path.lastIndexOf('/');
-  const dir = slash >= 0 ? path.slice(0, slash + 1) : '';
-  const name = slash >= 0 ? path.slice(slash + 1) : path;
-  const { bg, label } = extBadge(name);
   return (
-    <div
-      className="tree-item"
-      {...OPENS}
-      onClick={() => onOpenFile(path, false)}
-      onDoubleClick={() => onOpenFile(path, true)}
-      title={path}
-    >
-      <span className="tree-caret" />
-      <span className="tree-ico" style={{
-        width: 14, height: 14, borderRadius: 2,
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        background: bg, color: 'white', font: '700 7.5px/1 var(--font-mono)',
-      }}>{label}</span>
-      <span className="tree-name"><span className="hit-dir">{dir}</span>{name}</span>
-    </div>
+    <button type="button" className="tree-item" data-file-path={path} {...OPENS} onClick={() => onOpenFile(path, false)} onDoubleClick={() => onOpenFile(path, true)}>
+      <DocIcon kind={fileIcoKind(path)} />
+      <FilePath path={path} />
+    </button>
   );
 }
 
@@ -265,23 +221,16 @@ function TreeFolder({
 
   return (
     <>
-      <div className={`tree-item folder ${open ? 'open' : ''}`}
-           style={{ paddingLeft: 6 + depth * 10 }}
-           onClick={() => toggleFilesFolder(ownerKey, relPath, openInitial)}>
-        <span className="tree-caret"><ChevronRight size={ICON_SIZE_SMALL} aria-hidden /></span>
+      <button type="button" className="tree-item folder" aria-expanded={open} style={indent(depth)}
+              onClick={() => toggleFilesFolder(ownerKey, relPath, openInitial)}>
+        <ChevronRight className="tree-caret" aria-hidden />
         <span className="tree-name">{name}</span>
-      </div>
+      </button>
       {/* Row-level loader while loadTree is in flight (proposal §4.5) — the
           expand must not wait silently. */}
-      {open && entries === null && (
-        <div className="tree-item tree-loading" style={{ paddingLeft: 6 + (depth + 1) * 10 }}>
-          <span className="tree-caret" />
-          <span className="spinner" aria-hidden="true" />
-          <span className="tree-name" style={{ color: 'var(--text-3)' }}>{t('inspector.files.loading')}</span>
-        </div>
-      )}
+      {open && entries === null && <EmptyLine busy>{t('inspector.files.loading')}</EmptyLine>}
       {open && entries && (
-        <div className="tree-children">
+        <>
           {entries.map(e => e.type === 'dir' ? (
             <TreeFolder
               key={e.path}
@@ -301,7 +250,7 @@ function TreeFolder({
               onOpenFile={onOpenFile}
             />
           ))}
-        </div>
+        </>
       )}
     </>
   );
@@ -318,24 +267,17 @@ function TreeFile({
   depth: number;
   onOpenFile: (p: string, perm: boolean) => void;
 }) {
-  const { bg, label } = extBadge(name);
-
   return (
-    <div className="tree-item"
+    <button type="button" className="tree-item"
          data-file-path={path}
-         style={{ paddingLeft: 6 + depth * 10 }}
+         style={indent(depth + 1)}
          {...OPENS}
          onClick={() => onOpenFile(path, false)}
          onDoubleClick={() => onOpenFile(path, true)}
-         title={path}>
-      <span className="tree-caret" />
-      <span className="tree-ico" style={{
-        width: 14, height: 14, borderRadius: 2,
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        background: bg, color: 'white', font: '700 7.5px/1 var(--font-mono)',
-      }}>{label}</span>
+         {...tip(path)}>
+      <DocIcon kind={fileIcoKind(name)} />
       <span className="tree-name">{name}</span>
-    </div>
+    </button>
   );
 }
 
@@ -345,12 +287,6 @@ function TreeFile({
 // use-changes-diff store (keyed by working tree); this component is a view
 // over it. The changed files are presented as a collapsible file tree (built
 // client-side from the flat /changed list), reusing the FILES tree chrome.
-
-function sigBadge(kind: ChangedEntry['kind']) {
-  if (kind === 'create') return { cls: 'add', txt: 'A' };
-  if (kind === 'delete') return { cls: 'del', txt: 'D' };
-  return { cls: 'mod', txt: 'M' };
-}
 
 interface ChangeNode {
   /** Path segment (folder or file basename). */
@@ -417,15 +353,17 @@ function ChangeFolder({ node, depth, ctx }: { node: ChangeNode; depth: number; c
   const open = ctx.folderOpen[node.path] ?? true;
   return (
     <>
-      <div
-        className={`tree-item folder ${open ? 'open' : ''}`}
-        style={{ paddingLeft: 6 + depth * 10 }}
+      <button
+        type="button"
+        className="tree-item folder"
+        aria-expanded={open}
+        style={indent(depth)}
         onClick={() => toggleChangesFolder(ctx.workingTreeId, node.path, ctx.ownerSessionId)}
-        title={node.path}
+        {...tip(node.path)}
       >
-        <span className="tree-caret"><ChevronRight size={ICON_SIZE_SMALL} aria-hidden /></span>
+        <ChevronRight className="tree-caret" aria-hidden />
         <span className="tree-name">{node.name}</span>
-      </div>
+      </button>
       {open && node.children.map(ch => (
         <ChangeTreeNode key={ch.path} node={ch} depth={depth + 1} ctx={ctx} />
       ))}
@@ -434,34 +372,25 @@ function ChangeFolder({ node, depth, ctx }: { node: ChangeNode; depth: number; c
 }
 
 function ChangeLeaf({ entry, name, depth, ctx }: { entry: ChangedEntry; name: string; depth: number; ctx: ChangeTreeProps }) {
-  const { cls, txt } = sigBadge(entry.kind);
   return (
-    <div
-      className={`tree-item changes-leaf ${entry.staged ? 'staged' : ''}`}
-      style={{ paddingLeft: 6 + depth * 10 }}
-      title={entry.path}
-      onClick={() => ctx.onReveal(entry.path)}
-      onDoubleClick={() => ctx.onReveal(entry.path)}
-    >
-      <span className="tree-caret" />
-      <span className={`files-badge ${cls}`}>{txt}</span>
-      <span className="tree-name">{name}</span>
-      <span className="stat">
-        {entry.added > 0 && <span className="add">+{entry.added}</span>}
-        {entry.removed > 0 && <span className="del">−{entry.removed}</span>}
-      </span>
+    <div className={`tree-line${entry.staged ? ' staged' : ''}`}>
+      <button type="button" className="tree-item changes-leaf" style={indent(depth + 1)} {...tip(entry.path)} onClick={() => ctx.onReveal(entry.path)}>
+        <FileMark kind={changeMark(entry.kind)} />
+        <span className="tree-name">{name}</span>
+        <LineCounts added={entry.added} removed={entry.removed} />
+      </button>
       {/* Stage/unstage only applies to the working-tree scopes — committed
           (commit/branch) and last-turn diffs have no staging concept. */}
       {(ctx.scope === 'unstaged' || ctx.scope === 'staged') && (
-        <button
+        <Button
+          size="sm"
           className="changes-stage"
-          type="button"
           disabled={ctx.workingTreeId.startsWith('remote:') || ctx.busyPath === entry.path}
-          title={ctx.workingTreeId.startsWith('remote:') ? ctx.t('remote.gitReadOnly') : entry.staged ? ctx.t('changes.unstage') : ctx.t('changes.stage')}
+          {...tip(ctx.workingTreeId.startsWith('remote:') ? ctx.t('remote.gitReadOnly') : undefined)}
           onClick={e => ctx.onToggleStage(e, entry)}
         >
           {entry.staged ? ctx.t('changes.unstage') : ctx.t('changes.stage')}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -520,16 +449,12 @@ function ChangesInspector({
   const busyPath = busyRun && indexPrefix
     ? busyRun.entityKey.slice(indexPrefix.length)
     : null;
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   // Second-row pickers (Codex's two-row Review UI — no nested dropdowns): the
   // Committed row pins a commit (null = HEAD's delta), the Branch row pins a
   // compare base (null = repository remote default). Commit choices are local
   // picker data; branch choices and pinned values live in the shared store.
   const [commits, setCommits] = useState<BranchCommit[]>([]);
   const [commitsLoaded, setCommitsLoaded] = useState(false);
-  const [rowMenuOpen, setRowMenuOpen] = useState(false);
-  const [rowSearch, setRowSearch] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Forward the active session — the Last-turn scope's fallback for trees
@@ -577,7 +502,6 @@ function ChangesInspector({
   function pickBase(branch: string | null) {
     if (!workingTreeId) return;
     setChangesDiffBase(workingTreeId, branch, activeSessionId);
-    setRowMenuOpen(false);
   }
 
   const tree = buildChangeTree(changes);
@@ -610,8 +534,34 @@ function ChangesInspector({
   // reviews and sends. Keeps Gian's Changes panel free of any git write path.
   function fire(promptKey: string) {
     onComposePrompt(t(promptKey));
-    setMenuOpen(false);
   }
+
+  const scopes = useMenuButton(() => SCOPE_OPTIONS.flatMap((option): MenuEntry[] => [
+    ...(SCOPE_SEP_BEFORE.has(option.value) ? [{ kind: 'separator' as const, id: `sep-${option.value}` }] : []),
+    { id: option.value, label: t(option.key), radio: true, checked: scope === option.value, onSelect: () => pickScope(option.value) },
+  ]), { label: t('changes.scope.title'), align: 'end' });
+  const pickCommit = (sha: string | null) => { if (workingTreeId) setChangesDiffCommit(workingTreeId, sha, activeSessionId); };
+  const bases = useMenuButton(() => (scope === 'branch' ? [
+    { id: 'default', label: branches?.base ?? '…', radio: true, checked: defaultBaseSelected, onSelect: () => pickBase(null) },
+    ...(branches?.branches ?? []).filter(branch => branch !== branches?.base).map(branch => ({
+      id: `branch-${branch}`, label: branch, radio: true, checked: (baseBranch ?? branches?.base) === branch, onSelect: () => pickBase(branch),
+    })),
+  ] : [
+    { id: 'latest', label: t('changes.scope.latestCommit'), radio: true, checked: commitSha === null, onSelect: () => pickCommit(null) },
+    ...(commitsLoaded && commits.length === 0 ? [{ kind: 'note' as const, id: 'none', label: t('changes.scope.noCommits') }] : []),
+    ...commits.map(commit => ({
+      id: commit.sha, label: commit.subject, hint: commit.rel, tip: `${commit.subject}\n${commit.sha}`, words: commit.sha,
+      radio: true, checked: commitSha === commit.sha, onSelect: () => pickCommit(commit.sha),
+    })),
+  ]), {
+    label: t(scope === 'branch' ? 'changes.scope.branch' : 'changes.scope.commit'),
+    align: 'end',
+    filter: { placeholder: t(scope === 'branch' ? 'changes.scope.searchBranches' : 'changes.scope.searchCommits'), empty: t('menu.none') },
+  });
+  const commit = useMenuButton(() => [
+    { id: 'commit', label: t('changes.commit'), onSelect: () => fire('changes.prompt.commit') },
+    { id: 'commit-push', label: t('changes.commitAndPush'), onSelect: () => fire('changes.prompt.commitAndPush') },
+  ], { label: t('changes.commitOrPush'), side: 'above' });
 
   // Attach the current scope's diff as a pastedText context chip in the
   // active session's composer (never auto-sent). Loads any per-file patches
@@ -628,147 +578,30 @@ function ChangesInspector({
   }
 
   return (
-    <aside className="inspector changes-inspector">
-      <div className="insp-head">
-        <span className="label">{t('inspector.changes')}</span>
-        <div className="changes-scope">
-          <button
-            className="changes-scope-btn"
-            type="button"
-            title={t('changes.scope.title')}
-            onClick={() => setScopeMenuOpen(o => !o)}
-          >
-            {t(SCOPE_OPTIONS.find(o => o.value === scope)?.key ?? 'changes.scope.branch')}
-            <span className="caret">▾</span>
-          </button>
-          {scopeMenuOpen && (
-            <>
-              <div className="changes-menu-backdrop" onClick={() => setScopeMenuOpen(false)} />
-              <div className="changes-scope-menu" role="menu">
-                {SCOPE_OPTIONS.map(opt => (
-                  <Fragment key={opt.value}>
-                    {SCOPE_SEP_BEFORE.has(opt.value) && <div className="changes-scope-sep" role="separator" />}
-                    <button
-                      role="menuitemradio"
-                      aria-checked={scope === opt.value}
-                      type="button"
-                      className={scope === opt.value ? 'active' : ''}
-                      onClick={() => { pickScope(opt.value); setScopeMenuOpen(false); }}
-                    >
-                      <span className="ck">{scope === opt.value ? '✓' : ''}</span>
-                      {t(opt.key)}
-                    </button>
-                  </Fragment>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+    <aside className="inspector">
+      {/* What is compared; for a branch or a commit, with which one. */}
+      <div className="insp-tools">
+        <Button variant="ghost" size="sm" className="insp-pick" data-testid="changes-scope" {...tip(t('changes.scope.title'))} {...scopes.button}>
+          {t(SCOPE_OPTIONS.find(o => o.value === scope)?.key ?? 'changes.scope.branch')}
+          <ChevronDown aria-hidden />
+        </Button>
+        {scopes.menu}
+        <span className="tool-gap" />
+        {scope === 'branch' && <><span className="insp-from">{branches?.head ?? '…'}</span><span aria-hidden>→</span></>}
+        {(scope === 'branch' || scope === 'commit') && (
+          <Button variant="ghost" size="sm" className="insp-pick" data-testid="changes-base" {...tipIfCut()} {...bases.button}>
+            <span className="insp-pick-text">
+              {scope === 'branch'
+                ? (baseBranch ?? branches?.base ?? '…')
+                : (commitSha
+                    ? `${commitSha.slice(0, 7)} ${commits.find(cm => cm.sha === commitSha)?.subject ?? ''}`.trim()
+                    : t('changes.scope.latestCommit'))}
+            </span>
+            <ChevronDown aria-hidden />
+          </Button>
+        )}
+        {bases.menu}
       </div>
-      {/* Contextual second row for Branch / Committed, right-aligned. */}
-      {(scope === 'branch' || scope === 'commit') && (
-        <div className="changes-controls">
-          <div className="changes-base-row">
-            {scope === 'branch' && <span className="base-head">{branches?.head ?? '…'}</span>}
-            {scope === 'branch' && <span className="base-arrow">→</span>}
-            <div className="changes-base">
-              <button
-                className="changes-base-btn"
-                type="button"
-                onClick={() => { setRowMenuOpen(o => !o); setRowSearch(''); }}
-              >
-                <span className="changes-base-label">
-                  {scope === 'branch'
-                    ? (baseBranch ?? branches?.base ?? '…')
-                    : (commitSha
-                        ? `${commitSha.slice(0, 7)} ${commits.find(cm => cm.sha === commitSha)?.subject ?? ''}`.trim()
-                        : t('changes.scope.latestCommit'))}
-                </span>
-                <span className="caret">▾</span>
-              </button>
-              {rowMenuOpen && (
-                <>
-                  <div className="changes-menu-backdrop" onClick={() => setRowMenuOpen(false)} />
-                  <div className="changes-base-menu" role="menu">
-                    <input
-                      autoFocus
-                      className="changes-base-search"
-                      placeholder={t(scope === 'branch' ? 'changes.scope.searchBranches' : 'changes.scope.searchCommits')}
-                      value={rowSearch}
-                      onChange={e => setRowSearch(e.target.value)}
-                    />
-                    {scope === 'branch' ? (
-                      <>
-                        <button
-                          role="menuitemradio"
-                          aria-checked={defaultBaseSelected}
-                          type="button"
-                          className={defaultBaseSelected ? 'active' : ''}
-                          title={branches?.base ?? undefined}
-                          onClick={() => pickBase(null)}
-                        >
-                          <span className="ck">{defaultBaseSelected ? '✓' : ''}</span>
-                          <span className="branch-name">{branches?.base ?? '…'}</span>
-                        </button>
-                        {(branches?.branches ?? [])
-                          .filter(b => b !== branches?.base)
-                          .filter(b => !rowSearch || b.toLowerCase().includes(rowSearch.toLowerCase()))
-                          .map(b => (
-                            <button
-                              key={b}
-                              role="menuitemradio"
-                              aria-checked={(baseBranch ?? branches?.base) === b}
-                              type="button"
-                              className={(baseBranch ?? branches?.base) === b ? 'active' : ''}
-                              title={b}
-                              onClick={() => pickBase(b)}
-                            >
-                              <span className="ck">{(baseBranch ?? branches?.base) === b ? '✓' : ''}</span>
-                              <span className="branch-name">{b}</span>
-                            </button>
-                          ))}
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          role="menuitemradio"
-                          aria-checked={commitSha === null}
-                          type="button"
-                          className={commitSha === null ? 'active' : ''}
-                          onClick={() => { if (workingTreeId) setChangesDiffCommit(workingTreeId, null, activeSessionId); setRowMenuOpen(false); }}
-                        >
-                          <span className="ck">{commitSha === null ? '✓' : ''}</span>
-                          <span className="subj">{t('changes.scope.latestCommit')}</span>
-                        </button>
-                        {commitsLoaded && commits.length === 0 && (
-                          <div className="changes-commit-empty">{t('changes.scope.noCommits')}</div>
-                        )}
-                        {commits
-                          .filter(cm => !rowSearch || cm.subject.toLowerCase().includes(rowSearch.toLowerCase()) || cm.sha.startsWith(rowSearch.toLowerCase()))
-                          .map(cm => (
-                            <button
-                              key={cm.sha}
-                              role="menuitemradio"
-                              aria-checked={commitSha === cm.sha}
-                              type="button"
-                              className={commitSha === cm.sha ? 'active' : ''}
-                              title={cm.sha}
-                              onClick={() => { if (workingTreeId) setChangesDiffCommit(workingTreeId, cm.sha, activeSessionId); setRowMenuOpen(false); }}
-                            >
-                              <span className="ck">{commitSha === cm.sha ? '✓' : ''}</span>
-                              <span className="subj">{cm.subject}</span>
-                              <span className="rel">{cm.rel}</span>
-                            </button>
-                          ))}
-                      </>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
       <div className="insp-scroll" ref={scrollRef}
            onScroll={e => {
              if (workingTreeId) saveChangesInspectorScroll(
@@ -778,15 +611,10 @@ function ChangesInspector({
              );
            }}>
         {diffState.status === 'error' ? (
-          <div className="changes-empty">
-            {t('changes.diff.loadFailed')}{' '}
-            <button className="btn sm secondary" type="button"
-                    onClick={() => { if (workingTreeId) refreshChangesDiff(workingTreeId, activeSessionId); }}>
-              {t('common.retry')}
-            </button>
-          </div>
+          <EmptyState kind="unavailable" title={t('changes.diff.loadFailed')}
+                      action={<Button onClick={() => { if (workingTreeId) refreshChangesDiff(workingTreeId, activeSessionId); }}>{t('common.retry')}</Button>} />
         ) : changes.length === 0 ? (
-          <div className="changes-empty">{t('changes.empty')}</div>
+          <EmptyLine>{t('changes.empty')}</EmptyLine>
         ) : (
           <div className="tree">
             {tree.children.map(node => (
@@ -814,48 +642,20 @@ function ChangesInspector({
       </div>
       <div className="changes-foot">
         <div className="changes-actions">
-          <div className="changes-commit">
-            <button
-              className="btn primary sm"
-              type="button"
-              disabled={!canCommit}
-              title={canCommit ? undefined : t('changes.needSession')}
-              onClick={() => setMenuOpen(o => !o)}
-            >
-              {t('changes.commitOrPush')} ▾
-            </button>
-            {menuOpen && (
-              <>
-                <div className="changes-menu-backdrop" onClick={() => setMenuOpen(false)} />
-                <div className="changes-commit-menu" role="menu">
-                  <button role="menuitem" type="button" onClick={() => fire('changes.prompt.commit')}>
-                    {t('changes.commit')}
-                  </button>
-                  <button role="menuitem" type="button" onClick={() => fire('changes.prompt.commitAndPush')}>
-                    {t('changes.commitAndPush')}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-          <button
-            className="btn secondary sm"
-            type="button"
+          <Button size="sm" variant="primary" disabled={!canCommit} {...tip(canCommit ? undefined : t('changes.needSession'))} {...commit.button}>
+            {t('changes.commitOrPush')}
+            <ChevronDown aria-hidden />
+          </Button>
+          {commit.menu}
+          <Button size="sm"
             disabled={!canCommit || attaching || changes.length === 0}
-            title={canCommit ? t('changes.attachDiffTitle') : t('changes.needSession')}
-            onClick={() => { void attachDiff(); }}
-          >
+            {...tip(canCommit ? t('changes.attachDiffTitle') : t('changes.needSession'))}
+            onClick={() => { void attachDiff(); }}>
             {t('changes.attachDiff')}
-          </button>
-          <button
-            className="btn secondary sm"
-            type="button"
-            disabled={!canCommit}
-            title={canCommit ? undefined : t('changes.needSession')}
-            onClick={() => fire('changes.prompt.createPr')}
-          >
+          </Button>
+          <Button size="sm" disabled={!canCommit} {...tip(canCommit ? undefined : t('changes.needSession'))} onClick={() => fire('changes.prompt.createPr')}>
             {t('changes.createPr')}
-          </button>
+          </Button>
         </div>
       </div>
     </aside>

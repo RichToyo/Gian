@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { KeyRound } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { Button, Segmented, Select } from '../ui/index.js';
+import { Button, Row, Segmented, Select } from '../ui/index.js';
 import { CodeBlock, say } from './connector-parts.js';
 import type { InboundLink } from './connectors-adapter.js';
 import { LIMITS, snippet, type SnippetKind } from './inbound.js';
@@ -26,37 +26,33 @@ export function SendEvents({ links, limits = LIMITS, onNewToken }: {
     n: limits.events_per_minute, size: Math.floor(limits.event_bytes / 1024), data: limits.data_bytes.toLocaleString('en-US'),
   };
   return (
-    <div className="c8-send" data-testid="conn8-send" data-kind={kind}>
-      <div className="c8-send-head">
+    <div className="conn-send" data-testid="conn8-send" data-kind={kind}>
+      <div className="ui-section-acts">
         <Segmented<SnippetKind> size="sm" label={t('conn8.send.how')} value={kind} onValueChange={setKind} testIdPrefix="conn8-send"
                                 options={KINDS.map(value => ({ value, label: t(`conn8.send.${value}`) }))} />
         {links.length > 1 && kind !== 'json' && (
           <Select size="sm" aria-label={t('conn8.send.bot')} data-testid="conn8-send-bot" value={link.bot.id}
                   options={links.map(({ bot }) => ({ value: bot.id, label: say(t, 'conn8.send.to', { bot: bot.name }) }))}
-                  onChange={change => setBotId(change.target.value)} />
+                  onValueChange={setBotId} />
         )}
       </div>
       {event === null || beat === null ? (
-        <div className="c8-nofiles" data-testid="conn8-send-none">
-          <p className="c8-lead">{t('conn8.send.noFiles')}</p>
-          {onNewToken && <Button size="sm" icon={<KeyRound />} data-testid="conn8-send-token" onClick={() => onNewToken(link)}>{t('conn8.token.new')}</Button>}
-        </div>
+        <Row label={t('conn8.send.noFiles')} data-testid="conn8-send-none"
+             control={onNewToken && <Button size="sm" icon={<KeyRound />} data-testid="conn8-send-token" onClick={() => onNewToken(link)}>{t('conn8.token.new')}</Button>} />
       ) : (
         <>
-          <p className="c8-lead">{t(`conn8.send.${kind}.line`)}</p>
+          <p className="conn-line">{t(`conn8.send.${kind}.line`)}</p>
           <CodeBlock text={event} label={t('conn8.send.event')} testId="conn8-snippet" />
-          <p className="c8-lead">{t('conn8.send.beat.line')}</p>
+          <p className="conn-line">{t('conn8.send.beat.line')}</p>
           <CodeBlock text={beat} label={t('conn8.send.beat')} testId="conn8-snippet-beat" />
         </>
       )}
       {kind === 'json' && (
-        <dl className="c8-fields" data-testid="conn8-fields">
-          {(['id', 'kind', 'data', 'thread_key'] as const).map(field => (
-            <div key={field}><dt><code>{field}</code></dt><dd>{say(t, `conn8.field.${field}`, values)}</dd></div>
-          ))}
-        </dl>
+        <div data-testid="conn8-fields">
+          {(['id', 'kind', 'data', 'thread_key'] as const).map(field => <Row key={field} label={<code className="mono">{field}</code>} help={say(t, `conn8.field.${field}`, values)} />)}
+        </div>
       )}
-      <p className="c8-lead" data-testid="conn8-send-limits">{say(t, 'conn8.send.limits', values)}</p>
+      <p className="conn-line" data-testid="conn8-send-limits">{say(t, 'conn8.send.limits', values)}</p>
     </div>
   );
 }

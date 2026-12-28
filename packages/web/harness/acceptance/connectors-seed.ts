@@ -2,7 +2,9 @@
  * The connectors of the harness page (`&automations=1`): a Host in memory with
  * scripts that send events and MCP servers, one of each kind of health.
  * `&connectors=none` has none, `=empty` one without an event, `=full` a bot and
- * a minute that are nearly full. `window.connectorsHost` is there for scripts:
+ * a minute that are nearly full, `=driver-<state>` one that installs the driver
+ * of Computer Use and is at that state, `=commands` one that runs commands for
+ * the agents, with their folder, variables and secrets. `window.connectorsHost` is there for scripts:
  * its `event()` reaches the page over the socket, like a real one.
  */
 import { ConnectorsHost, HOST_ANSWERS, iso } from '../../test/fixtures/connectors-host.js';
@@ -32,6 +34,12 @@ export function seedConnectors(variant: string | null, tell: (frame: unknown) =>
   });
   host.bind('review', 'Build monitor', { ...build, wake: false, lastEventAt: iso(2 * min), recentEvents: [event(2 * min, 'build.done', 'listed'), event(41 * min, 'build.done', 'listed')] });
   host.bind('inbox', 'Backup script', { description: 'Says whether last night’s backup worked', icon: 'db' });
+  const driver = /^driver-(\w+)$/.exec(variant ?? '')?.[1];
+  if (driver) {
+    const at = { target_version: '0.9.2', total_bytes: 48_200_000 };
+    host.noDriver(driver === 'idle' ? {} : driver === 'error' ? { state: 'error', ...at, error: 'Cua Driver SHA-256 mismatch.' } : { state: driver, ...at, bytes_downloaded: 20_300_000, progress_percent: 42 });
+    if (driver === 'installed') host.installer!.next.push({ state: 'installed', progress_percent: 100 });
+  }
   if (variant === 'full') {
     host.eventsLastMinute.inbox = 12;
     host.eventsLastMinute.review = 9;
@@ -43,7 +51,13 @@ export function seedConnectors(variant: string | null, tell: (frame: unknown) =>
     { id: 'calendar', name: 'Team calendar', description: 'Reads the calendar of the team', icon: 'globe', transport: 'streamable-http', url: 'https://calendar.example.test/mcp', args: [], env_keys: [], enabled: true },
     { id: 'staging', name: 'Staging database', icon: 'db', transport: 'stdio', command: 'db-mcp', args: ['--readonly'], env_keys: [], enabled: false },
   ];
-  const launch = { command: '/opt/tools/search-mcp', env: ['SEARCH_TOKEN'], env_missing: ['SEARCH_LANGUAGE'] };
+  if (variant === 'commands') {
+    host.gateway = true;
+    host.folders.push('/data/my notes');
+    Object.assign(host.servers[0]!, { cwd: '/data/my notes', env: { SEARCH_LANGUAGE: 'en' }, secret_env_keys: ['SEARCH_TOKEN'], env_keys: ['PROXY_REGION'] });
+    host.keychain.set('notes SEARCH_TOKEN', 'kept');
+  }
+  const launch = { command: '/opt/tools/search-mcp', env: ['SEARCH_TOKEN'], env_missing: variant === 'commands' ? [] : ['SEARCH_LANGUAGE'] };
   host.checks = { notes: { ...HOST_ANSWERS.health_command, ...launch, duration_ms: 1 }, tracker: HOST_ANSWERS.health_http_refused! };
   host.tests = {
     notes: { ...HOST_ANSWERS.test_command, ...launch, duration_ms: 212, tools: [{ name: 'search_notes', description: 'Finds notes that contain some words' }, { name: 'read_note', description: 'Reads one note' }] },

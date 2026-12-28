@@ -155,9 +155,9 @@ function overlayFixture() {
 
 describe('BrowserPanel', () => {
   it.each([
-    ['avatar-pop', 'dialog'], ['pal-overlay', ''], ['ctx-menu', 'menu'],
-    ['ui-scrim', ''], ['confirm-overlay', ''], ['ws-dialog-backdrop', ''],
-    ['custom-portal', 'menu'], ['popover', ''], ['cmp-file-pop', 'listbox'],
+    ['pal-overlay', ''], ['ui-menu', 'menu'],
+    ['ui-scrim', ''], ['ui-toast', ''],
+    ['custom-portal', 'menu'], ['cmp-file-pop', 'listbox'],
   ])('freezes only while %s overlaps the native viewport', async (name, role) => {
     const { overlay } = overlayFixture();
     overlay.className = name;
@@ -225,11 +225,9 @@ describe('BrowserPanel', () => {
     expect(screen.queryByRole('menu', { name: 'More Browser actions' })).not.toBeInTheDocument();
 
     await openBrowserMenu();
-    // The menu's Escape listener is attached by the same effect that focuses
-    // its first item; under full-suite load the menu can render before that
-    // effect runs, so wait for the focus before pressing Escape.
-    await waitFor(() => expect(document.activeElement).toHaveAttribute('role', 'menuitem'));
-    fireEvent.keyDown(document, { key: 'Escape' });
+    const menu = screen.getByRole('menu', { name: 'More Browser actions' });
+    expect(menu).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'More Browser actions' })).not.toBeInTheDocument();
   });
 
@@ -295,11 +293,9 @@ describe('BrowserPanel', () => {
   it('floats the menu over a freeze frame instead of resizing the page', async () => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.dataset.testid === 'context-menu') return new DOMRect(110, 40, 300, 400);
       if (!this.classList.contains('browser-viewport')) return originalRect.call(this);
-      return {
-        x: 10, y: 20, left: 10, top: 20, right: 410, bottom: 220,
-        width: 400, height: 200, toJSON: () => ({}),
-      } as DOMRect;
+      return new DOMRect(10, 20, 400, 200);
     });
     renderPanel(true, 'session-browser-menu');
     await waitFor(() => expect(browser.setLayout).toHaveBeenCalledWith(
@@ -309,7 +305,7 @@ describe('BrowserPanel', () => {
     ));
 
     await openBrowserMenu();
-    expect(browser.captureFrame).toHaveBeenCalledWith(TAB_ID);
+    await waitFor(() => expect(browser.captureFrame).toHaveBeenCalledWith(TAB_ID));
     // The native view hides while the menu is open — it never gets squeezed
     // narrower (Electron would paint it over the HTML menu).
     await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(
@@ -360,7 +356,7 @@ describe('BrowserPanel', () => {
       </LocaleProvider>,
     );
     expect(screen.getByTestId('sheet-tab-browser')).toHaveTextContent('Browser');
-    fireEvent.click(screen.getByTitle('New Browser tab'));
+    fireEvent.click(screen.getByRole('button', { name: 'New Browser tab' }));
     expect(onAddTab).toHaveBeenCalledWith('browser');
   });
 
@@ -599,24 +595,24 @@ describe('BrowserPanel', () => {
     renderPanel();
     await screen.findByDisplayValue('https://example.com/');
     await openBrowserMenu();
-    expect(screen.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('100%');
+    expect(screen.getByRole('menuitem', { name: /^Reset zoom/ })).toHaveTextContent('100%');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Zoom in/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenCalledWith(TAB_ID, 1.1));
-    expect(screen.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('110%');
+    expect(screen.getByRole('menuitem', { name: /^Reset zoom/ })).toHaveTextContent('110%');
 
     // Clicking the percentage resets to 100%.
-    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Reset zoom/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenLastCalledWith(TAB_ID, 1));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Zoom out/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenLastCalledWith(TAB_ID, 0.9));
 
     // Bounds disable the step buttons.
     act(() => listener?.(TAB_ID, { ...initialState, zoomFactor: 0.25 }));
-    expect(screen.getByRole('button', { name: 'Zoom out' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: /^Zoom out/ })).toBeDisabled();
     act(() => listener?.(TAB_ID, { ...initialState, zoomFactor: 5 }));
-    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: /^Zoom in/ })).toBeDisabled();
   });
 
   it('handles zoom keyboard shortcuts while the native view is not focused', async () => {
@@ -761,7 +757,7 @@ describe('BrowserPanel', () => {
     }));
 
     expect(screen.getByText('artifact.zip')).toBeInTheDocument();
-    expect(screen.getByText('1 KB / 2 KB')).toBeInTheDocument();
+    expect(screen.getByText(/1 KB \/ 2 KB$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel download' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show in Finder' }));
     expect(browser.cancelDownload).toHaveBeenCalledWith('download-active');
@@ -783,7 +779,7 @@ describe('BrowserPanel', () => {
 
     expect(screen.getByRole('alertdialog', { name: 'Site permission request' }))
       .toHaveTextContent('https://example.com');
-    expect(screen.getByText('Camera, Microphone')).toBeInTheDocument();
+    expect(screen.getByText('Wants to use: Camera, Microphone')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Always allow' }));
     expect(browser.respondPermission).toHaveBeenCalledWith('permission-1', 'allow_always');
   });
@@ -814,9 +810,9 @@ describe('BrowserPanel', () => {
       }],
     }));
     expect(screen.getByText('Fixture Extension')).toBeInTheDocument();
-    expect(screen.getByTitle(/manifest key "action"/)).toBeInTheDocument();
+    expect(document.querySelector('[data-tip*="manifest key \\"action\\""]')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Fixture Extension enabled' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Fixture Extension enabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove extension' }));
     expect(browser.setExtensionEnabled).toHaveBeenCalledWith('extension-1', false);
     expect(browser.removeExtension).toHaveBeenCalledWith('extension-1');

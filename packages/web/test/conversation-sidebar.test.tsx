@@ -89,11 +89,11 @@ describe('sidebar model', () => {
     expect(im.dms.find(row => row.key === 'channel:inbox-dm')!.unread).toBeGreaterThan(0);
   });
 
-  it('does not count the conversation open now as unread', () => {
+  it('does not count what is on the screen as unread', () => {
     const owner = session('chat-inbox', { status: 'done', unread: 1 });
     const input = { directory, bots, sessions: [owner] };
     expect(buildSidebar(input).counts.unread).toBe(1);
-    expect(buildSidebar({ ...input, activeKey: 'bot:inbox' }).counts.unread).toBe(0);
+    expect(buildSidebar({ ...input, shown: { sessions: new Set(['chat-inbox']), conversations: new Set<string>() } }).counts.unread).toBe(0);
   });
 
   it('keeps the production Messages list on the same busy rule (Active filter)', () => {
@@ -208,8 +208,8 @@ describe('IM sidebar model (0.8 PRD §4.2)', () => {
     expect(paused.dms[0]!.presence).toBe('paused');
   });
 
-  it('marks drafts and mentions per channel and does not count the open one as unread', () => {
-    const m = imModel({ drafts: new Set(['inbox-dm']), mentions: new Map([['build', 2]]), activeKey: 'channel:inbox-dm' });
+  it('marks drafts and mentions per channel and does not count the one on the screen as unread', () => {
+    const m = imModel({ drafts: new Set(['inbox-dm']), mentions: new Map([['build', 2]]), shown: new Set(['inbox-dm']) });
     expect(m.channels[0]!.mentions).toBe(2);
     expect(m.dms[0]!.draft).toBe(true);
     expect(m.dms[0]!.unread).toBe(0);
@@ -260,14 +260,15 @@ describe('ConversationSidebar (local IM)', () => {
   it('marks drafts, mentions, unread and presence; a remote bot carries its host badge', () => {
     renderSidebar();
     const build = screen.getByTestId('channel:build');
-    // v0.8.2 im.md change #6: one trailing indicator; the mention outranks the
-    // draft, which stays on the row as data-draft.
+    // v0.8.2 im.md change #6: one trailing indicator; what waits outranks the
+    // mention (v0.8.5) and the draft, which stays on the row as data-draft.
     expect(within(build).queryByRole('img', { name: 'Unsent draft' })).toBeNull();
     expect(build).toHaveAttribute('data-draft', 'true');
-    expect(within(build).getByTestId('channel:build:mentions')).toHaveTextContent('1');
+    expect(within(build).getByTestId('channel:build:needs')).toHaveTextContent('1');
+    expect(build).toHaveAccessibleDescription('1 mention of you');
     expect(build).toHaveAttribute('data-unread', 'true');
     expect(screen.getByTestId('channel:inbox-dm:presence')).toHaveAccessibleName('Idle');
-    expect(screen.getByTestId('bot:review:presence')).toHaveAccessibleName('Working');
+    expect(screen.getByTestId('bot:review:presence')).toHaveAccessibleName('Running');
     const far = screen.getByTestId('channel:remote-dm');
     expect(within(far).getByTestId('host-badge')).toHaveTextContent('@ Mac mini');
     expect(within(far).getByTestId('host-badge')).toHaveAttribute('data-off', 'true');
@@ -305,12 +306,17 @@ describe('ConversationSidebar (local IM)', () => {
     renderSidebar();
     expect(within(screen.getByTestId('section-channels')).queryByRole('button', { name: 'New channel' })).toBeNull();
     render(
-      <GroupSlotsContext.Provider value={{ ...INERT_GROUP_SLOTS, channelCreate: () => <button type="button">New channel</button> }}>
+      <GroupSlotsContext.Provider value={{ ...INERT_GROUP_SLOTS, channelCreate: ({ asRow }: { asRow?: boolean }) => <button type="button">{asRow ? 'Add channels' : 'New channel'}</button> }}>
         <LocaleProvider>
           <ConversationSidebar model={buildImSidebar({ directory, bots })} activeKey={null} actions={{ openChannel: vi.fn(), openBot: vi.fn() }} />
         </LocaleProvider>
       </GroupSlotsContext.Provider>,
     );
-    expect(screen.getByRole('button', { name: 'New channel' })).toBeInTheDocument();
+    const section = screen.getAllByTestId('section-channels').at(-1)!;
+    expect(within(section.querySelector('header')!).getByRole('button', { name: 'New channel' })).toBeInTheDocument();
+    // The same as the section's last row, while it is open.
+    expect(section.lastElementChild).toHaveTextContent('Add channels');
+    fireEvent.click(within(section).getByTestId('section-channels-toggle'));
+    expect(within(section).queryByRole('button', { name: 'Add channels' })).toBeNull();
   });
 });

@@ -72,9 +72,11 @@ export function createHostProxiesApi(ws?: GianWs | null): ProxiesApi {
 let configured: ProxiesApi | null = null;
 let hostApi: { ws: GianWs | null; api: ProxiesApi } | null = null;
 
-/** Harness and tests: use this adapter instead of the Host (null resets). */
+/** Harness and tests: use this adapter instead of the Host (null resets, also
+ *  what was read from the Host before). */
 export function configureProxiesApi(api: ProxiesApi | null): void {
   configured = api;
+  if (!api) hostApi = null;
 }
 
 /** The adapter in use: the configured fixture, else the Host one for `ws`. */

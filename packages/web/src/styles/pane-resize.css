@@ -1,30 +1,18 @@
-/* Drag handle on a right sidebar's left edge (components/pane-resize.tsx).
-   The container is `position: relative`; the handle sits as far from its
-   right edge as the sidebar is wide, centred on the sidebar's edge.
-
-   Owner mandate (0.8 IM unify, kept in 0.8 UI v2): the handle NEVER paints
-   a visible vertical line -- not at rest, not on hover, not while dragging,
-   not on focus. It is an invisible 8px hit zone centred on the sidebar
-   card's left edge, and `col-resize` is the whole affordance. */
+/* The handle on a right pane's left edge (components/pane-resize.tsx). The
+   container is `position: relative`; the handle sits as far from its right edge
+   as the pane is wide, centred on the pane's edge. Its line is the one between
+   any two panes (ide-shell.css, v0.8.5): while the pointer is on it, while it is
+   dragged, and with the keyboard's focus. */
 .pane-resize {
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 6;
-  width: 8px;
+  width: var(--frame-handle);
   transform: translateX(50%);
   cursor: col-resize;
   touch-action: none;
   outline: none;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
 }
-.pane-resize::before,
-.pane-resize::after { content: none; display: none; }
-.pane-resize:hover,
-.pane-resize:focus,
-.pane-resize:focus-visible,
-.pane-resize[data-dragging] { background: transparent; outline: none; box-shadow: none; }
 :root[data-pane-resizing],
 :root[data-pane-resizing] * { cursor: col-resize !important; user-select: none !important; }

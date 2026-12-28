@@ -151,15 +151,15 @@ describe('stamp pixels', { ...options, concurrency: true }, () => {
         await page.refresh();
         await page.drag(40, 40, 440, 240);
         await page.press('n');
-        await page.page.click('[data-color="#3895ff"]');
-        await page.page.click('[data-width="8"]');
+        await page.choose('color="#3895ff"');
+        await page.choose('width="8"');
         await page.click([42, 42]);
         const image = await page.export();
         const radius = 22 * scale;
         assert.deepEqual(image.at(radius - Math.round(radius * 0.72), radius), [0x38, 0x95, 0xff]);
         assert.ok(image.at(0, radius).every(value => value < 60), 'the outer ring touches the edge');
-        await page.page.click('[data-color="#ff4d4f"]');
-        await page.page.click('[data-width="2"]');
+        await page.choose('color="#ff4d4f"');
+        await page.choose('width="2"');
       });
 
       it('does not confirm the capture on a double click, but still does with other tools', async () => {

@@ -100,8 +100,8 @@ describe('a custom theme', () => {
       ['#014374', '#C16853', '#7C6D00', '#6D83E0'], ['#003431', '#00C0E8', '#00A455', '#0388CC'],
       ['#582231', '#B84617', '#9E4F8E', '#D57100'], ['#5F2F00', '#00A385', '#A078E3', '#C7400A'],
     ];
-    // The dark content is every theme's canvas now (dark-canvas.test.ts). The "Needs you" count's own colour came later; see below.
-    const kept = (mode: 'light' | 'dark') => ([name]: [string, string]) => !['--sb-needs', '--sidebar-bg-image'].includes(name) && (mode === 'light' || /^--(sb|wg)-/.test(name));
+    // The dark content is every theme's canvas now (dark-canvas.test.ts).
+    const kept = (mode: 'light' | 'dark') => ([name]: [string, string]) => name !== '--sidebar-bg-image' && (mode === 'light' || /^--(sb|wg)-/.test(name));
     const painted = themes.flatMap(colors => MODES.flatMap(mode => [true, false].flatMap(windowGradient => [true, false].flatMap(darkerSidebar =>
       [true, false].map(environment => customThemeVars(deriveCustomTheme({ colors, windowGradient, darkerSidebar }, mode, environment)).filter(kept(mode)))))));
     expect(painted).toHaveLength(192);
@@ -137,37 +137,12 @@ describe('a custom theme', () => {
     }
   });
 
-  it('the row text also reads on the fill of a count, and the "Needs you" count is light on dark glass in light mode', () => {
+  it('the row text also reads on the fill of a count, on every scrim that is not the mode\'s own', () => {
     for (const windowGradient of [true, false]) for (const mode of MODES) for (const scrim of ['light', 'dark'] as const) {
       const derived = deriveCustomTheme({ ...PALE, windowGradient }, mode, true, scrim);
       const checked = derived.results.some(result => result.id === 'sb/chip');
       expect(checked, `${mode} ${scrim} ${windowGradient}`).toBe(!windowGradient || scrim !== mode);
-      expect(vars({ ...PALE, windowGradient }, mode, scrim).get('--sb-needs')).toBe(mode === 'light' && scrim === 'dark' ? 'var(--sb-fg)' : undefined);
     }
-  });
-
-  it('the "Needs you" count reads on the darker sidebar and on a dark solid frame in light mode', () => {
-    const rgb = (value: string) => paint(value).rgb;
-    // The count sits on the filter's track, a tint of the sidebar's text.
-    const worst = (color: string, text: string, under: readonly Rgb[]) => Math.min(...under.map(base => contrast(rgb(color), composite({ rgb: rgb(text), alpha: 0.08 }, base))));
-    for (const navigation of ['#262A6B', '#007A7A', '#8A2F2F', '#4A154B', '#46624A']) {
-      const theme: CustomTheme = { ...STARTER_CUSTOM_THEME, colors: [navigation, '#C2410C', '#C2410C', '#B91C1C'], darkerSidebar: true };
-      const deep = deriveCustomTheme(theme, 'light').gradient!.chrome;
-      expect(vars(theme, 'light').get('--sb-needs')).toBe('var(--sb-fg)');
-      expect(worst(deep.tokens['sidebar.fg'], deep.tokens['sidebar.fg'], deep.sidebarSamples), navigation).toBeGreaterThanOrEqual(4.5);
-      const solid = { ...theme, windowGradient: false };
-      const { tokens } = deriveCustomTheme(solid, 'light');
-      expect(vars(solid, 'light').get('--sb-needs')).toBe('rgb(255 255 255)');
-      expect(worst('#ffffff', tokens['sidebar.fg'], [rgb(tokens['sidebar.bg'])]), navigation).toBeGreaterThanOrEqual(4.5);
-      for (const windowGradient of [true, false]) expect(vars({ ...theme, windowGradient }, 'dark').has('--sb-needs')).toBe(false);
-    }
-    // Dark text on the sidebar: the count stays amber.
-    for (const windowGradient of [true, false]) expect(vars({ ...PALE, windowGradient }, 'light').has('--sb-needs')).toBe(false);
-  });
-
-  it('the count takes that colour wherever the sidebar is, next to its own rule', () => {
-    const css = readFileSync('src/styles/bots-v08.css', 'utf8');
-    expect(css).toContain('.ide-sidebar .b8-seg-item:not(.is-selected) .b8-seg-n.is-needs { color: var(--sb-needs, var(--warn-text)); }');
   });
 
   it('every scrim on offer passes the contrast gate, for 100 rolls in both modes, with the gradient on and off', () => {

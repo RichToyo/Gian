@@ -30,16 +30,6 @@ export type SheetGroup =
   | 'workspaces'
   | 'settings';
 
-export const SHEET_GROUP_ORDER: readonly SheetGroup[] = [
-  'files',
-  'diffs',
-  'history',
-  'term',
-  'browser',
-  'workspaces',
-  'settings',
-];
-
 export type SheetOpenWith =
   | { kind: 'system'; name: 'default' | 'finder' | 'browser' | 'gian-browser' | 'terminal' }
   | { kind: 'app'; app: string }

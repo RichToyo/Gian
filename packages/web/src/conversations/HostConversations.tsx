@@ -18,7 +18,7 @@
  *   open and after a reconnect.
  */
 import { readPane, writePane } from './scope-memory.js';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Bookmark, FilePenLine, Hash, MessagesSquare, Shield } from 'lucide-react';
 import { StartDmDialog } from './StartDmDialog.js';
 import { useImShortcuts } from '../controllers/use-app-shortcuts.js';
@@ -35,13 +35,14 @@ import { ConversationView, type FocusRequest, type ImSurface, type RightPane } f
 import { ConversationStore } from './conversation-store.js';
 import type { FollowControl } from './ConversationThreadPane.js';
 import { DecisionAnswers, type DecisionTarget } from './decision-answers.js';
-import type { DecisionAction } from './decision-actions.js';
+import type { AnswerActions } from './AnswerHere.js';
 import { charterOf, type BotProfileData } from './BotProfile.js';
-import { HomeView } from './HomeView.js';
-import { mentionsByChannel, useHomeItems } from './home-model.js';
-import { buildImSidebar, isSecurityConversation, localPresence, remotePresence } from './im-sidebar-model.js';
+import { useMentionCounts } from './mention-counts.js';
+import { nextWaiting } from '../ui/index.js';
+import { buildImSidebar, isActiveRow, isSecurityConversation, localPresence, remotePresence } from './im-sidebar-model.js';
+import { botWaiting } from './waiting.js';
 import { useLocalImExtras } from './local-im-extras.js';
-import { draftChannelsKey, draftsVersion, listDrafts, subscribeDrafts } from './scope-memory.js';
+import { countDrafts, draftChannelsKey, subscribeDrafts } from './scope-memory.js';
 import { useLater } from './later-model.js';
 import { DraftsView, LaterView } from './SavedViews.js';
 import type { ForwardTarget } from './ForwardDialog.js';
@@ -53,6 +54,7 @@ import { connectHostConversations } from './host-conversations.js';
 import { dmUploadSession, useSessionUploader } from '../im-composer/uploaders.js';
 import { ImLinkScope } from './im-links.js';
 import { useFindKey } from './use-find-key.js';
+import { onScreen, subscribeOnScreen, useScreen } from '../workbench/on-screen.js';
 import type { ConversationDirectoryEntry, ConversationThread } from './shared-types.js';
 import '../styles/conversations.css';
 
@@ -70,6 +72,10 @@ export interface HostConversationsRuntime {
   requestEntry(channelId: string, entryId: string): void;
   /** The entry a conversation tab should show, taken once. */
   takeEntry(channelId: string): string | null;
+  /** Ask it to show the question that waits for the owner there. */
+  requestQuestion(channelId: string): void;
+  /** Whether it was asked for, taken once. */
+  takeQuestion(channelId: string): boolean;
   onThreadRequest(listener: () => void): () => void;
   /** The conversation in front of the owner: kept within the watch bound
    *  first. Every channel in the directory is watched either way. */
@@ -93,6 +99,7 @@ export function createRuntime(store: ConversationStore, followed: FollowedThread
   } = {}): HostConversationsRuntime {
   const requested = new Map<string, RightPane>();
   const entries = new Map<string, string>();
+  const questions = new Set<string>();
   const listeners = new Set<() => void>();
   // Live counts everywhere: every channel the sidebar lists holds its own
   // `channels.subscribe` (channel + epoch; the Host keeps them side by side on
@@ -147,6 +154,11 @@ export function createRuntime(store: ConversationStore, followed: FollowedThread
       entries.delete(channelId);
       return entryId;
     },
+    requestQuestion(channelId) {
+      questions.add(channelId);
+      for (const listener of listeners) listener();
+    },
+    takeQuestion: channelId => questions.delete(channelId),
     onThreadRequest(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -244,6 +256,10 @@ export interface HostSidebarActions {
   openDrafts?(): void;
   /** A bot's DM, made first when the bot has none (0.7.6: never the bot's own session). */
   openBotDm?(botId: string): void;
+  /** The same, and there what the bot has waiting. */
+  openBotQuestion?(botId: string): void;
+  /** The bot's page in Bots & Sessions. */
+  openInBot?(botId: string): void;
 }
 
 /** The followed threads, live (null without a source). */
@@ -285,9 +301,11 @@ export async function leaveConversation(store: ConversationStore, channelId: str
 }
 
 /** Local IM (0.8 PRD §4.2): Threads, Later, Drafts, Channels and one DMs section. */
-export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: {
+export function HostConversationsSidebar({ runtime, bots, waits, activeKey, actions }: {
   runtime: HostConversationsRuntime;
   bots: readonly BotView[];
+  /** What each bot has waiting for the owner (waiting.ts). */
+  waits?: ReadonlyMap<string, number>;
   activeKey: string | null;
   actions: HostSidebarActions;
 }) {
@@ -296,32 +314,47 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
   const snapshot = useSyncExternalStore(runtime.store.subscribe, runtime.store.getSnapshot);
   const followed = useFollowed(runtime);
   const draftsKey = useSyncExternalStore(subscribeDrafts, draftChannelsKey);
-  useSyncExternalStore(subscribeDrafts, draftsVersion);
-  const draftCount = listDrafts().length;
+  const draftCount = useSyncExternalStore(subscribeDrafts, countDrafts);
   const later = useLater(extras);
   const laterCount = later.items.filter(item => !item.done).length;
-  const { items } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
+  const mentions = useMentionCounts(runtime.store, extras);
   const [startDm, setStartDm] = useState(false);
   // v0.8.2 WS-5c (im.md §11): ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ and ⌘⇧A while the IM sidebar shows.
   const sideRef = useRef<HTMLElement>(null);
   useImShortcuts({ enabled: !startDm, sidebar: sideRef });
-  // The row's menu (WS-5a seam, im.md §4): Mark as read and Leave channel.
+  // The row's menu (WS-5a seam, im.md §4): Open in Bot, Mark as read and Leave channel.
+  const latestActions = useRef(actions);
+  latestActions.current = actions;
+  const hasPages = Boolean(actions.openInBot);
   const rowActions = useMemo<SidebarRowActions>(() => ({
+    ...(hasPages ? { openInBot: botId => latestActions.current.openInBot?.(botId) } : {}),
     markRead: row => {
       const channelId = row.kind === 'channel' ? row.entry.channelId : row.channelId;
       if (channelId) markRead(runtime.store, channelId);
     },
     leave: row => { void leaveConversation(runtime.store, row.entry.channelId).catch(error => console.warn('Could not leave the channel', row.entry.channelId, error)); },
-  }), [runtime]);
-  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, activeKey,
-    drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions: mentionsByChannel(items) }),
-  [snapshot.directory, bots, activeKey, draftsKey, items]);
+  }), [runtime, hasPages]);
+  const { conversations: shown } = useScreen();
+  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, shown, ...(waits ? { waits } : {}),
+    drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions }),
+  [snapshot.directory, bots, waits, shown, draftsKey, mentions]);
+  const waiting = [...model.channels, ...model.dms].filter(row => row.needsYou > 0);
+  // To the conversation, and in it to the question, wherever that is: in a
+  // thread, far up, not read yet, or on a card of the bot's (questions.tsx).
+  const goToWaiting = () => {
+    const row = nextWaiting(waiting, item => isActiveRow(item, activeKey));
+    const channelId = row?.kind === 'channel' ? row.entry.channelId : row?.channelId;
+    if (!channelId) { if (row?.kind === 'dm' && row.bot) actions.openBotQuestion?.(row.bot.id); return; }
+    runtime.requestQuestion(channelId);
+    actions.openChannel(channelId);
+  };
   return (
-    <aside ref={sideRef} className="sidebar messages-list cv-host-side" aria-label={t('conversations.sidebar.label')} data-testid="host-conversations-sidebar">
+    <aside ref={sideRef} className="sidebar messages-list cv-host-side side-scroll" aria-label={t('conversations.sidebar.label')} data-testid="host-conversations-sidebar">
       <ConversationSidebar
         model={model}
         activeKey={activeKey}
         rowActions={rowActions}
+        needsYou={{ n: waiting.reduce((sum, row) => sum + row.needsYou, 0), onGo: goToWaiting }}
         threads={{ unread: followed?.unreadThreadCount ?? 0, active: activeKey === 'threads', onOpen: actions.openThreads }}
         {...(actions.openLater && later.served ? { later: { count: laterCount, active: activeKey === 'im-later', onOpen: actions.openLater } } : {})}
         {...(actions.openDrafts ? { drafts: { count: draftCount, active: activeKey === 'im-drafts', onOpen: actions.openDrafts } } : {})}
@@ -339,29 +372,6 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
         }} />
       )}
     </aside>
-  );
-}
-
-/** Home as a workbench tab (screen 3d). */
-export function HostHomeTab({ runtime, bots, onOpenAt, onOpenWorker, onResolve }: {
-  runtime: HostConversationsRuntime;
-  bots: readonly BotView[];
-  /** Opens a conversation at a thread (and its entry) or a top-level entry. */
-  onOpenAt: (channelId: string, at: { rootId: string | null; entryId: string | null }) => void;
-  onOpenWorker: (sessionId: string) => void;
-  onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
-}) {
-  const extras = useLocalImExtras();
-  const followed = useFollowed(runtime);
-  const { items, home } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
-  const looks = useMemo(() => botLooks(bots), [bots]);
-  return (
-    <div className="cv-host-tab">
-      <ImLinkScope>
-        <HomeView runtime={runtime} items={items} bots={looks} mentionsServed={extras.supports('mentions')}
-                  actions={{ openAt: onOpenAt, onOpenWorker, ...(onResolve ? { onResolve } : {}), done: key => home.markDone(key) }} />
-      </ImLinkScope>
-    </div>
   );
 }
 
@@ -431,7 +441,8 @@ export function openConversationAt(runtime: HostConversationsRuntime, channelId:
 }
 
 /** A bot's profile as local IM shows it (this Gian's bot, or a member from another Gian). */
-export function botProfile(runtime: HostConversationsRuntime, bots: readonly BotView[], author: { id: string; name: string; remote?: { environmentName: string; connected: boolean } | undefined }): BotProfileData {
+export function botProfile(runtime: HostConversationsRuntime, bots: readonly BotView[], author: { id: string; name: string; remote?: { environmentName: string; connected: boolean } | undefined },
+  waits?: ReadonlyMap<string, number>): BotProfileData {
   const directory = runtime.store.getSnapshot().directory;
   const bot = author.remote ? null : bots.find(item => item.id === author.id.replace(/^bot_/, '')) ?? null;
   const dm = directory.find(entry => entry.kind === 'dm' && entry.members.some(member => member.kind === 'bot' && member.id === author.id)) ?? null;
@@ -442,31 +453,10 @@ export function botProfile(runtime: HostConversationsRuntime, bots: readonly Bot
     look: bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null, look: bot.look ?? null } : { id: author.id, name: author.name },
     local: bot !== null,
     host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
-    presence: bot ? localPresence(bot, dm) : remote ? remotePresence(remote, dm) : 'idle',
+    presence: bot ? localPresence(bot, dm, waits?.get(bot.id) ?? botWaiting(bot)) : remote ? remotePresence(remote, dm) : 'idle',
     charter: bot ? charterOf(bot.instructions) : null,
     activeIn,
   };
-}
-
-/** Below this tab width the thread / Status pane floats over the conversation. */
-export const FLOAT_BELOW_PX = 760;
-
-/** 'float' while the element is narrower than FLOAT_BELOW_PX. */
-export function usePaneMode(ref: RefObject<HTMLElement | null>): 'side' | 'float' {
-  const [mode, setMode] = useState<'side' | 'float'>('side');
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const measure = () => {
-      const width = element.clientWidth;
-      setMode(width > 0 && width < FLOAT_BELOW_PX ? 'float' : 'side');
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref]);
-  return mode;
 }
 
 /** A followed-threads row for a thread shown here (manual follow). */
@@ -493,12 +483,11 @@ export function followedRow(thread: ConversationThread, entry: ConversationDirec
   };
 }
 
-/** One channel or DM as a workbench tab, with its thread and Status panes
- *  (floating over the conversation when the tab is narrow). */
+/** One channel or DM as a workbench tab, with its right pane. */
 let focusRequests = 0;
 const focusRequest = (entryId: string | null): FocusRequest | null => (entryId ? { entryId, nonce: (focusRequests += 1) } : null);
 
-export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenInBots, onMessageBot, onSearchEverywhere, translation = null }: {
+export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenInBot, onMessageBot, onSearchEverywhere, waits, workerPane, translation = null }: {
   runtime: HostConversationsRuntime;
   channelId: string;
   /** The tab in front of the owner: its channel gets live updates. */
@@ -507,20 +496,23 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   agentOf: (sessionId: string) => string | null;
   onOpenWorker: (sessionId: string) => void;
   /** Answers a legacy (untargeted) decision through the existing approval path. */
-  onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
+  onResolve?: AnswerActions['onResolve'];
   /** Opens another channel's tab (a decision whose card lives there). */
   onOpenChannel?: (channelId: string) => void;
-  /** The 0.8 IM surface: shows a local bot in Bots & Sessions from its profile. */
-  onOpenInBots?: (botId: string) => void;
+  /** The 0.8 IM surface: "Open in Bot", a local bot's page in Bots & Sessions. */
+  onOpenInBot?: ImSurface['openInBot'];
   /** Opens a DM with a bot (a profile's Message). */
   onMessageBot?: (botId: string) => void;
   /** Looks for words in every conversation (Cmd+K). */
   onSearchEverywhere?: (words: string) => void;
+  /** What each bot has waiting for the owner (waiting.ts). */
+  waits?: ReadonlyMap<string, number>;
+  /** A Worker's conversation, for the right pane. */
+  workerPane?: ImSurface['worker'];
   /** Settings › Chat language pair (IM translation). */
   translation?: TranslationPreferences | null;
 }) {
-  // The right sidebar beside the conversation: a thread (R-UI1, 0.7.6) or
-  // Status. A request (a notification, a followed thread, Needs you, a
+  // The right pane beside the conversation (R-UI1, 0.7.6). A request (a notification, a followed thread, Needs you, a
   // decision card) wins; else what the owner left open here, kept while the
   // app runs (the tab remounts when another tab comes forward).
   const [pane, setPaneState] = useState<RightPane>(() => {
@@ -532,17 +524,18 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   // A top-level entry to show (a notification about a post): each request
   // counts, the same entry again included.
   const [focus, setFocus] = useState<FocusRequest | null>(() => focusRequest(runtime.takeEntry(channelId)));
+  const [question, setQuestion] = useState<number | null>(() => (runtime.takeQuestion(channelId) ? (focusRequests += 1) : null));
   useEffect(() => runtime.onThreadRequest(() => {
     const next = runtime.takePane(channelId);
     if (next !== undefined) setPane(next);
     const entryId = runtime.takeEntry(channelId);
     if (entryId) setFocus(focusRequest(entryId));
+    if (runtime.takeQuestion(channelId)) setQuestion(focusRequests += 1);
   }), [runtime, channelId, setPane]);
   const looks = useMemo(() => botLooks(bots), [bots]);
   const entry = useSyncExternalStore(runtime.store.subscribe, () => runtime.store.entry(channelId));
   const upload = useSessionUploader(dmUploadSession(entry, bots));
   const tabRef = useRef<HTMLDivElement>(null);
-  const mode = usePaneMode(tabRef);
   const epoch = useSyncExternalStore(runtime.store.subscribe,
     () => runtime.store.channel(channelId).epoch ?? runtime.store.entry(channelId)?.epoch ?? null);
   useEffect(() => { if (active && epoch) runtime.watch(channelId); }, [runtime, channelId, active, epoch]);
@@ -555,15 +548,20 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     onOpenChannel?.(target.channelId);
   }, [runtime, channelId, onOpenChannel, setPane]);
   const { decide, decided } = useChannelDecisions(runtime, channelId, { onOpenWorker, ...(onResolve ? { onResolve } : {}), goTo });
-  const im = useMemo<ImSurface | null>(() => (onOpenInBots ? {
-    profileOf: author => botProfile(runtime, bots, author),
-    openInBots: onOpenInBots,
+  const im = useMemo<ImSurface | null>(() => (onOpenInBot ? {
+    profileOf: author => botProfile(runtime, bots, author, waits),
+    openInBot: onOpenInBot,
+    waits: botId => {
+      const bot = bots.find(candidate => candidate.id === botId.replace(/^bot_/, ''));
+      return bot ? waits?.get(bot.id) ?? botWaiting(bot) : 0;
+    },
     forwardTargets: () => forwardTargets(runtime, bots),
     leave: (id: string) => leaveConversation(runtime.store, id),
     markRead: (id: string) => markRead(runtime.store, id),
     ...(onMessageBot ? { message: onMessageBot } : {}),
     ...(onSearchEverywhere ? { searchEverywhere: onSearchEverywhere } : {}),
-  } : null), [runtime, bots, onOpenInBots, onMessageBot, onSearchEverywhere]);
+    ...(workerPane ? { worker: workerPane } : {}),
+  } : null), [runtime, bots, waits, onOpenInBot, onMessageBot, onSearchEverywhere, workerPane]);
   // Cmd+F: the Search panel, or its box when it is open.
   useFindKey(active && im !== null, tabRef, () => {
     const box = tabRef.current?.querySelector<HTMLInputElement>('.cv-sp input[type="search"]');
@@ -597,7 +595,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     <div className="cv-host-tab" ref={tabRef} data-testid={`host-conversation-${channelId}`}>
       {/* Links in the rows go to Panel 2 › Preview / Browser (M1.12, M9.3). */}
       <ImLinkScope>
-        <ConversationView key={channelId} store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
+        <ConversationView key={channelId} store={runtime.store} channelId={channelId} bots={looks} pane={pane} onPane={setPane} focus={focus} question={question}
                           onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow, followedThreads: followed?.threads ?? NO_THREADS } : {})}
                           onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} im={im} translation={translation} />
       </ImLinkScope>
@@ -607,11 +605,11 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
 
 
 /** Threads as a workbench tab. */
-export function HostThreadsTab({ runtime, bots, onOpen }: {
+export function HostThreadsTab({ runtime, bots, onOpen, onOpenWorker, onResolve }: {
   runtime: HostConversationsRuntime;
   bots: readonly BotView[];
   onOpen: (thread: FollowedThread) => void;
-}) {
+} & AnswerActions) {
   const followedStore = runtime.followed;
   const followed = useSyncExternalStore(
     useCallback((listener: () => void) => followedStore?.subscribe(listener) ?? (() => {}), [followedStore]),
@@ -633,7 +631,7 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
       <FollowedThreadsView threads={followed.threads} loaded={followed.loaded} error={followed.error}
                            unreadOnly={unreadOnly} onUnreadOnly={next => { setUnreadOnly(next); saveThreadsUnreadOnly(next); }}
                            unreadThreadCount={followed.unreadThreadCount} pending={followed.pending} bots={looks}
-                           onOpen={onOpen} runtime={runtime} complete={followed.complete}
+                           onOpen={onOpen} runtime={runtime} complete={followed.complete} answer={{ onOpenWorker, ...(onResolve ? { onResolve } : {}) }}
                            onSendReply={(thread, input) => sendFollowedReply(runtime.store, thread, input)}
                            onUnfollow={thread => { void followedStore.unfollow(thread); }}
                            onRetry={thread => { void followedStore.retry(thread); }} />
@@ -665,18 +663,18 @@ export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | nu
   );
 }
 
-/** Whether anything in IM is unread (the rail's dot): a conversation other
- *  than `activeKey`, which the sidebar does not count either, or a thread. */
-export function useImUnread(runtime: HostConversationsRuntime | null, activeKey: string | null): boolean {
+/** Whether anything in IM is unread (the rail's dot): a conversation that isn't
+ *  on the screen (the sidebar doesn't count that either), or a thread. */
+export function useImUnread(runtime: HostConversationsRuntime | null): boolean {
   const store = runtime?.store ?? null;
   const followed = runtime?.followed ?? null;
   return useSyncExternalStore(
     useCallback((listener: () => void) => {
-      const unsubscribe = [store?.subscribe(listener), followed?.subscribe(listener)];
+      const unsubscribe = [store?.subscribe(listener), followed?.subscribe(listener), subscribeOnScreen(listener)];
       return () => { for (const stop of unsubscribe) stop?.(); };
     }, [store, followed]),
     () => (followed?.getSnapshot().unreadThreadCount ?? 0) > 0
-      || (store?.getSnapshot().directory.some(entry => entry.unread > 0 && `channel:${entry.channelId}` !== activeKey) ?? false),
+      || (store?.getSnapshot().directory.some(entry => entry.unread > 0 && !onScreen().conversations.has(entry.channelId)) ?? false),
   );
 }
 

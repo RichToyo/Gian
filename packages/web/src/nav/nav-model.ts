@@ -18,6 +18,10 @@
  * - while Back, Forward or History opens its target, nothing on the way there
  *   is recorded, unless the owner goes somewhere else first.
  *
+ * "Open in Bot" leads from a conversation to a bot's page, and that page says
+ * so: it has a way back (`origins`), for as long as it is that visit in that
+ * tab. The way back is a visit of this history like any other.
+ *
  * Whatever comes to the front is a visit, in the order it was seen: something
  * opened, a click on a tab, the rail. So Back returns to what was there right
  * before, in whichever view or on whichever page, and opens a closed tab again.
@@ -48,8 +52,13 @@ export interface NavLocation {
   file: PreviewRef | null;
 }
 
+/** Where somebody was led to a bot's page from. */
+export type NavOrigin = Extract<NavPlace, { kind: 'conversation' | 'im' }>;
+/** A visit; one of a bot's page may have its way back. */
+export interface NavEntry extends NavLocation { origin?: NavOrigin }
+
 export interface NavState {
-  entries: readonly NavLocation[];
+  entries: readonly NavEntry[];
   /** The entry on screen (or the last one that was). */
   index: number;
   /** The entry Back or Forward is opening. */
@@ -58,6 +67,8 @@ export interface NavState {
   here: NavLocation | null;
   /** The owner's gesture this state belongs to. */
   gesture: number;
+  /** The way back each bot's page has now, by bot. */
+  origins: Readonly<Record<string, NavOrigin>>;
 }
 
 /** Older visits fall off the end. */
@@ -99,7 +110,46 @@ export function isBackOut(from: NavLocation, to: NavLocation): boolean {
 }
 
 export function initialNav(): NavState {
-  return { entries: [], index: -1, pending: null, here: null, gesture: 0 };
+  return { entries: [], index: -1, pending: null, here: null, gesture: 0, origins: {} };
+}
+
+const withOrigin = (state: NavState, botId: string, origin: NavOrigin | undefined): NavState => {
+  if (state.origins[botId] === origin) return state;
+  const { [botId]: _gone, ...others } = state.origins;
+  return { ...state, origins: origin ? { ...others, [botId]: origin } : others };
+};
+
+/** A visit of a bot's page keeps the way back it has: Back and Forward bring it again. */
+function stamp(state: NavState): NavState {
+  const entry = state.entries[state.index];
+  if (entry?.place.kind !== 'bot') return state;
+  const { origin: before, ...location } = entry, origin = state.origins[entry.place.botId];
+  if (before === origin) return state;
+  return { ...state, entries: state.entries.map((item, index) => (index === state.index ? { ...location, ...(origin ? { origin } : {}) } : item)) };
+}
+
+/** The bot opens by itself (its row, a search, History): coming to it from
+ *  somewhere else, it has no way back. Already there, nothing changes. */
+export function openedByItself(state: NavState, botId: string): NavState {
+  const here = state.here?.place;
+  return here?.kind === 'bot' && here.botId === botId ? state : withOrigin(state, botId, undefined);
+}
+
+/** "Open in Bot": the page the owner is led to gets a way back to where they are in IM. */
+export function lead(state: NavState, botId: string): NavState {
+  const from = state.here?.place;
+  return from?.kind === 'conversation' || from?.kind === 'im' ? withOrigin(state, botId, from) : openedByItself(state, botId);
+}
+
+/** The visit the way back of a bot's page leads to; null: it fell off the end. */
+export function originEntry(state: NavState, botId: string, exists: (location: NavLocation) => boolean): number | null {
+  const origin = state.origins[botId];
+  if (!origin) return null;
+  for (let index = state.index; index >= 0; index -= 1) {
+    const entry = state.entries[index]!;
+    if (placeKey(outer(entry.place)) === placeKey(outer(origin)) && exists(entry)) return index;
+  }
+  return null;
 }
 
 /** Puts `location` in the current entry's place; joins it with an equal neighbour. */
@@ -127,29 +177,38 @@ function goOut(state: NavState, location: NavLocation): NavState {
 /**
  * The app is at `location` now. `gesture` counts what the owner did (pointer,
  * key, a notification clicked), `exists` says whether a place can still be
- * opened, and `closed` that the owner closed what was there: a page or a tab.
+ * opened, `closed` that the owner closed what was there: a page or a tab, and
+ * `led` that they were led here: a visit of its own, also when the same
+ * gesture opened the conversation it came from.
  */
-export function arrive(state: NavState, location: NavLocation, { gesture, exists, closed = false }: {
+export function arrive(state: NavState, location: NavLocation, how: {
   gesture: number;
   exists: (location: NavLocation) => boolean;
   closed?: boolean;
+  led?: boolean;
 }): NavState {
-  if (state.pending !== null) {
-    if (sameLocation(location, state.entries[state.pending] ?? null)) {
+  return stamp(arriveAt(state, location, how));
+}
+
+function arriveAt(state: NavState, location: NavLocation, { gesture, exists, closed = false, led = false }: Parameters<typeof arrive>[2]): NavState {
+  if (state.pending !== null && !led) {
+    const target = state.entries[state.pending];
+    if (target && sameLocation(location, target)) {
       const entries = state.entries.map((entry, index) => (index === state.pending ? location : entry));
-      return { entries, index: state.pending, pending: null, here: location, gesture };
+      const next = { ...state, entries, index: state.pending, pending: null, here: location, gesture };
+      return location.place.kind === 'bot' ? withOrigin(next, location.place.botId, target.origin) : next;
     }
     // Still on the way (it loads, or settles in steps), or gone meanwhile.
     if (gesture === state.gesture) return sameLocation(state.here, location) ? state : { ...state, here: location };
-    state = { ...state, pending: null };
   }
+  state = { ...state, pending: null };
   const next = { ...state, gesture, here: location };
   const current = state.entries[state.index];
   if (!current) return { ...next, entries: [location], index: 0 };
-  if (sameLocation(current, location) || gesture === state.gesture || !exists(current)) return replaceCurrent(next, location);
+  if (sameLocation(current, location) || (!led && gesture === state.gesture) || !exists(current)) return replaceCurrent(next, location);
   // The last tab of a view leaves nothing to look at: a visit, so that Back opens it again.
   const out = closed && (location.place.kind !== 'empty' || isPagePlace(current.place));
-  if (out || isBackOut(current, location)) return goOut(next, location);
+  if (!led && (out || isBackOut(current, location))) return goOut(next, location);
   const entries = [...state.entries.slice(0, state.index + 1), location].slice(-NAV_LIMIT);
   return { ...next, entries, index: entries.length - 1 };
 }
@@ -165,9 +224,15 @@ export function nextEntry(state: NavState, delta: -1 | 1, exists: (location: Nav
   return null;
 }
 
-/** Starts opening an entry; `arrive` ends it. */
+/** Starts opening an entry; `arrive` ends it. Back where a bot's page was led
+ *  to from, that page has no way back any more. */
 export function depart(state: NavState, index: number, gesture: number): NavState {
-  return state.entries[index] ? { ...state, pending: index, gesture } : state;
+  const target = state.entries[index];
+  if (!target) return state;
+  const next = { ...state, pending: index, gesture }, from = state.here?.place;
+  if (from?.kind !== 'bot') return next;
+  const origin = state.origins[from.botId];
+  return origin && placeKey(outer(origin)) === placeKey(outer(target.place)) ? withOrigin(next, from.botId, undefined) : next;
 }
 
 /** Forgets every visit; what is on screen stays as the only one. */

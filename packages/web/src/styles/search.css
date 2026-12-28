@@ -1,0 +1,68 @@
+/* ============================================================
+   search.css: the search (v0.8.5, components/CommandPalette.tsx). It lies on
+   its field in the top bar, --search-over wider to each side, and nothing in
+   the window moves for it. Rows are the pick rows of overlays.css, notices and
+   empty lines the shared ones. Sizes from sizes.css.
+   ============================================================ */
+
+/* Takes the click beside the panel. It is clear, and under the toasts: the
+   button of one can still be pressed. */
+.pal-overlay { position: fixed; inset: 0; z-index: calc(var(--layer-toast) - 1); }
+
+.pal-modal {
+  /* --field-x and --field-w are where the field is; without one, in the
+     middle. No narrower than --search-min-w while the window has the room. */
+  --w: min(100% - 2 * var(--row-inset), max(var(--field-w, 643px) + 2 * var(--search-over), var(--search-min-w)));
+  position: fixed; z-index: var(--layer-over);
+  top: var(--search-top);
+  left: clamp(var(--row-inset), var(--field-x, 50% - var(--w) / 2 + var(--search-over)) - var(--search-over), 100% - var(--w) - var(--row-inset));
+  display: flex; flex-direction: column;
+  box-sizing: border-box; width: var(--w); max-height: min(70%, 100% - var(--search-top) - 24px);
+  overflow: hidden;
+  border-radius: var(--radius-button);
+  background: var(--surface-overlay, var(--surface)); color: var(--text);
+  box-shadow: 0 0 0 1px var(--border, var(--hairline)), var(--shadow-3);
+  font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
+}
+.pal-search-row { display: flex; flex: none; align-items: center; gap: 12px; box-sizing: border-box; height: var(--search-input-h); padding: 0 10px 0 16px; border-bottom: 1px solid var(--border, var(--hairline)); }
+.pal-search-row > svg { flex: none; width: 20px; height: 20px; color: var(--text-2); }
+.pal-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+.pal-input::placeholder { color: var(--text-3); opacity: 1; }
+
+.pal-filters { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--hairline); }
+.pal-chip { height: var(--field-sm-h); padding: 0 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--text-2); font: var(--fw-bold) var(--fs-small)/1 var(--font-sans); white-space: nowrap; cursor: pointer; }
+.pal-chip:hover { background: var(--row-hover); color: var(--text); }
+.pal-chip[aria-pressed="true"] { background: var(--row-active); color: var(--text); }
+.pal-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.pal-select { max-width: 200px; }
+
+.pal-list { flex: 1; min-height: 0; padding: 0 var(--pick-pad) 8px; overflow: hidden auto; overscroll-behavior: contain; }
+.pal-list > .ui-alert { margin: 8px 8px 0; }
+.pal-list > .ui-empty-line { padding: 12px 8px; }
+.pal-section-head { display: flex; align-items: center; justify-content: space-between; height: var(--search-head-h); padding: 0 0 0 8px; color: var(--text-2); font-weight: var(--fw-bold); font-size: var(--fs-small); line-height: 1; }
+.pal-list [role="group"]:first-child > .pal-section-head { margin-top: 4px; }
+
+.pal-row { padding-left: 8px; }
+.pal-row:hover:not(.is-now) { background: none; }
+.pal-row.is-now { background: var(--row-active); }
+.pal-row.is-stale { opacity: 0.5; cursor: default; }
+.pal-row .ui-pick-icon { width: var(--search-icon); }
+.pal-row .ui-pick-icon > * { max-width: var(--search-icon); max-height: var(--search-icon); }
+.pal-row .ui-pick-name { font-weight: var(--fw-regular); }
+.pal-row .ui-pick-handle { margin-left: 8px; font-size: var(--fs-small); }
+.pal-im-thread > svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+.pal-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-snippet mark { border-radius: 2px; background: var(--accent-soft); color: var(--accent-text); }
+/* On the chosen row's ground the accent is too weak in some themes (4.3:1). */
+.pal-row.is-now .pal-snippet mark { color: var(--text); }
+.pal-row-more .pal-row-label { color: var(--accent-text); }
+.pal-row-more.is-now .pal-row-label { color: var(--text); }
+/* A last search, and what takes it off the list. */
+.pal-last { position: relative; }
+.pal-last > .pal-row { padding-right: 44px; }
+.pal-last > .ui-ibtn { position: absolute; top: 6px; right: 6px; opacity: 0; }
+.pal-last:is(:hover, :focus-within) > .ui-ibtn, .pal-row.is-now + .ui-ibtn { opacity: 1; }
+.pal-more { display: flex; margin: 8px auto 0; }
+
+.pal-modal > .ui-key-help { height: var(--search-help-h); }
+@media (hover: none) { .pal-last > .ui-ibtn { opacity: 1; } }

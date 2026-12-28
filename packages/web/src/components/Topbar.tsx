@@ -2,6 +2,11 @@ import type { ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Eye, Globe, Search, SquareTerminal, type LucideIcon } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { PANEL2_MODES, type RightPanelView } from '../workbench/use-ide-layout.js';
+import type { KeyId } from '../shortcut-prefs.js';
+import { tip, IconButton } from '../ui/index.js';
+import { keyText } from '../shortcut-prefs.js';
+
+const MODE_KEYS: Partial<Record<RightPanelView, KeyId>> = { browser: 'tool.browser', terminal: 'tool.terminal' };
 
 export type Mode = 'sessions' | 'spaces' | 'agents' | 'timer' | 'settings';
 export type ViewState = 'main' | 'both' | 'workbench';
@@ -59,28 +64,11 @@ export function Topbar({
   return (
     <header className="topbar ide-topbar" data-testid="topbar">
       <div className="tb-lead" data-testid="topbar-lead">
-        <button
-          type="button"
-          className="tb-icon"
-          data-testid="topbar-back"
-          aria-label={t('topbar.back')}
-          title={`${t('topbar.back')}  ⌘[`}
-          disabled={!canGoBack}
-          onClick={onBack}
-        >
-          <ArrowLeft aria-hidden />
-        </button>
-        <button
-          type="button"
-          className="tb-icon"
+        <IconButton size="bar" icon={<ArrowLeft />} label={t('topbar.back')} command="navigation.back" data-testid="topbar-back" disabled={!canGoBack} onClick={onBack} />
+        <IconButton size="bar" icon={<ArrowRight />} label={t('topbar.forward')} command="navigation.forward"
           data-testid="topbar-forward"
-          aria-label={t('topbar.forward')}
-          title={`${t('topbar.forward')}  ⌘]`}
           disabled={!canGoForward}
-          onClick={onForward}
-        >
-          <ArrowRight aria-hidden />
-        </button>
+          onClick={onForward} />
         {history}
       </div>
       <button
@@ -88,13 +76,13 @@ export function Topbar({
         className="cmdc"
         data-testid="topbar-search"
         aria-label={t('topbar.search')}
-        title={`${t('ide.searchPlaceholder')}  ⌘K`}
+        {...tip(t('ide.searchPlaceholder'), 'app.quickSwitcher')}
         onClick={onOpenSearch}
       >
         <Search aria-hidden />
         <span className="long">{t('ide.searchPlaceholder')}</span>
         <span className="short">{t('topbar.search')}</span>
-        <kbd>⌘K</kbd>
+        <kbd>{keyText('app.quickSwitcher')}</kbd>
       </button>
       <div className="tb-end">
         <div className="tb-modes" role="group" aria-label={t('panel2.modes')} data-testid="topbar-panel2-modes">
@@ -109,19 +97,8 @@ export function Topbar({
             const disabled = (mode === 'browser' && !browserAvailable)
               || (mode === 'terminal' && terminalUnavailableReason !== undefined && !on);
             return (
-              <button
-                key={mode}
-                type="button"
-                className={`tb-icon tb-mode${on ? ' on' : ''}`}
-                data-testid={`topbar-mode-${mode}`}
-                aria-label={label}
-                aria-pressed={on}
-                title={label}
-                disabled={disabled}
-                onClick={() => onSelectPanel2(mode)}
-              >
-                <Icon aria-hidden />
-              </button>
+              <IconButton key={mode} size="bar" icon={<Icon />} label={label} command={MODE_KEYS[mode]} data-testid={`topbar-mode-${mode}`} aria-pressed={on} disabled={disabled}
+                          onClick={() => onSelectPanel2(mode)} />
             );
           })}
         </div>

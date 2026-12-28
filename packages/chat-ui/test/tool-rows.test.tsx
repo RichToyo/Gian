@@ -38,6 +38,21 @@ function diffItem(files: number, hunkLines: number): DiffItem {
 }
 
 describe('trow grammar', () => {
+  it('a row that unfolds is a stop of the keyboard, says whether it is open, and works with Enter and Space', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<CommandCard item={cmd({ stdout: 'all green' })} />);
+    const row = container.querySelector<HTMLElement>('.trow.expandable')!;
+    await user.tab();
+    expect(row).toHaveFocus();
+    expect(row).toHaveAttribute('role', 'button');
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    await user.keyboard('{Enter}');
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(container.querySelector('.trow-detail')).toHaveTextContent('all green');
+    await user.keyboard(' ');
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('a row without detail has no caret and is not expandable', () => {
     const { container } = render(<ToolEvent item={tool()} />);
     const row = container.querySelector('.trow')!;
@@ -218,11 +233,11 @@ describe('AutoNoticeCard + CompactionRow', () => {
     const { container } = render(
       <AutoNoticeCard item={{ ...notice, variant: 'circuit-breaker', trigger: 'consecutive', consecutive: 3 }} />,
     );
-    expect(container.querySelector('.approval .error-label')!.textContent).toBe('AUTO-MODE STOPPED');
+    expect(container.querySelector('.cv-decision[data-state="error"] .cv-decision-k')!.textContent).toBe('Auto mode stopped');
   });
   it('error-severity notice renders as an error card; info as a row', () => {
     const err = render(<AutoNoticeCard item={{ ...notice, variant: 'notice', severity: 'error', title: 'Boom', message: 'bad' }} />);
-    expect(err.container.querySelector('.error-label')!.textContent).toBe('Boom');
+    expect(err.container.querySelector('[role="alert"] .cv-decision-k')!.textContent).toBe('Boom');
     err.unmount();
     const info = render(<AutoNoticeCard item={{ ...notice, variant: 'notice', severity: 'info', title: 'FYI', message: 'ok' }} />);
     expect(info.container.querySelector('.trow-verb')!.textContent).toBe('FYI');

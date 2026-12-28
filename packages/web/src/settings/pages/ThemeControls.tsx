@@ -36,7 +36,7 @@ export function ThemeControls({ theme, name, mode, scrims, gradient, onGradient,
     <div className="apr-theme-controls" data-testid="theme-controls">
       <Row
         id="settings-control-appearance.windowGradient"
-        className={forced ? 'apr-row-disabled' : undefined}
+        off={forced}
         label={t('settings.windowGradient')}
         help={help}
         labelId={labelId}
@@ -87,7 +87,7 @@ function RailScrimRow({ theme, mode, pick, gradientOn, forced, onChange }: {
   return (
     <Row
       id="settings-control-appearance.railScrim"
-      className={forced ? 'apr-row-disabled' : undefined}
+      off={forced}
       label={t('settings.railScrim')}
       helpId={helpId}
       help={forced ? <span className="apr-why"><Lock aria-hidden />{t('settings.railScrim.forced')}</span> : (

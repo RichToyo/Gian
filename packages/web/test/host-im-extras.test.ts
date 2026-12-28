@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HomeState } from '../src/conversations/home-model.js';
+import { MentionState } from '../src/conversations/mention-counts.js';
 import { hostImExtras } from '../src/conversations/host-im-extras.js';
 import { unsupportedLocalImExtras, type LocalImExtras, type LocalMention } from '../src/conversations/local-im-extras.js';
 
@@ -124,7 +124,7 @@ describe('Host IM extras', () => {
     })).rejects.toThrow('Configure an OpenAI API key first.');
   });
 
-  it('HomeState queues a follow-up mentions refresh when invalidated mid-flight', async () => {
+  it('queues a follow-up mentions refresh when invalidated mid-flight', async () => {
     const staleMention: LocalMention = {
       id: 'mention-m1',
       channelId: 'c1',
@@ -144,15 +144,15 @@ describe('Host IM extras', () => {
       supports: cap => cap === 'mentions',
       mentions,
     };
-    const home = new HomeState(extras);
-    const p1 = home.load();
+    const state = new MentionState(extras);
+    const p1 = state.load();
     // Simulate AckRead / channels.changed firing while the earlier fetch is still in flight.
-    void home.load();
+    void state.load();
     resolveFirst([staleMention]);
     await p1;
     await vi.waitFor(() => {
       expect(mentions).toHaveBeenCalledTimes(2);
-      expect(home.snapshot.mentions).toEqual([]);
+      expect(state.getSnapshot()).toEqual([]);
     });
   });
 });

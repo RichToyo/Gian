@@ -1,10 +1,6 @@
-import { createContext, useContext, type MouseEvent } from 'react';
+import { createContext, useContext } from 'react';
 import {
-  AlarmClock,
-  AlarmClockOff,
   Archive,
-  Bookmark,
-  BookmarkX,
   Columns2,
   GitFork,
   MailOpen,
@@ -14,9 +10,9 @@ import {
 } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { newTabEntry, useContextMenu, type ContextMenuEntry } from './ContextMenu.js';
-import { canMarkUnread, canToggleLater } from '../workbench/tab-status.js';
-import { clockTime, formatRemindAt, remindPresets, type RemindPreset } from '../presentation/messages-inbox.js';
+import { useRowMenu, type MenuEntry } from '../ui/index.js';
+import { newTabEntry } from '../workbench/new-tab-entry.js';
+import { canMarkUnread } from '../workbench/tab-status.js';
 
 /** What a conversation row can ask the workbench for (App provides it). */
 export interface ChatRowActions {
@@ -27,61 +23,6 @@ export interface ChatRowActions {
   rename: (sessionId: string) => void;
   fork?: (sessionId: string) => { disabled?: boolean; title?: string; onFork: () => void } | null;
   markUnread: (sessionId: string) => void;
-  /** Later (Messages): set a Done conversation aside, with an optional
-   *  reminder (ISO-8601), or take it out. */
-  setLater?: (sessionId: string, input: { later: boolean; remindAt?: string | null; since?: string | null }) => void;
-  /** "Pick a time…": ask for a reminder time, then set it. */
-  pickRemindTime?: (sessionId: string) => void;
-}
-
-const PRESET_LABEL: Record<RemindPreset, string> = {
-  hour: 'messages.remind.hour',
-  evening: 'messages.remind.evening',
-  tomorrow: 'messages.remind.tomorrow',
-};
-
-/** "Later" and "Remind me ›" for a Done conversation; in Later, "Remind me
- *  ›" (with "Don't remind me") and "Remove from Later". */
-export function laterMenuEntries(
-  session: Session,
-  actions: Pick<ChatRowActions, 'setLater' | 'pickRemindTime'> | null,
-  t: (key: string) => string,
-  now: Date = new Date(),
-): ContextMenuEntry[] {
-  const setLater = actions?.setLater;
-  if (!setLater || !canToggleLater(session)) return [];
-  const inLater = !!session.later_at;
-  const since = session.later_at ?? null;
-  const remind = (remindAt: string | null) => setLater(session.id, { later: true, remindAt, since });
-  const submenu: ContextMenuEntry[] = remindPresets(now).map(preset => ({
-    id: `remind-${preset.id}`,
-    label: t(PRESET_LABEL[preset.id]),
-    // "Tomorrow" says the day already: its hint is the time alone.
-    hint: preset.id === 'tomorrow' ? clockTime(preset.at) : formatRemindAt(preset.at.toISOString(), now, t),
-    onSelect: () => remind(preset.at.toISOString()),
-  }));
-  if (actions?.pickRemindTime) {
-    const pick = actions.pickRemindTime;
-    submenu.push(
-      { kind: 'separator', id: 'remind-sep' },
-      { id: 'remind-pick', label: t('messages.remind.pick'), onSelect: () => pick(session.id) },
-    );
-  }
-  if (inLater && session.later_remind_at) {
-    submenu.push(
-      { kind: 'separator', id: 'remind-sep-off' },
-      { id: 'remind-off', label: t('messages.remind.off'), icon: AlarmClockOff, onSelect: () => remind(null) },
-    );
-  }
-  const entries: ContextMenuEntry[] = [];
-  if (!inLater) {
-    entries.push({ id: 'later-add', label: t('messages.later.add'), icon: Bookmark, onSelect: () => remind(null) });
-  }
-  entries.push({ id: 'later-remind', label: t('messages.remind.title'), icon: AlarmClock, onSelect: () => undefined, submenu });
-  if (inLater) {
-    entries.push({ id: 'later-remove', label: t('messages.later.remove'), icon: BookmarkX, onSelect: () => setLater(session.id, { later: false }) });
-  }
-  return entries;
 }
 
 export const ChatRowActionsContext = createContext<ChatRowActions | null>(null);
@@ -98,8 +39,8 @@ export function chatRowMenuEntries(
   base: ChatRowMenuBase,
   actions: ChatRowActions | null,
   t: (key: string) => string,
-): ContextMenuEntry[] {
-  const entries: ContextMenuEntry[] = [];
+): MenuEntry[] {
+  const entries: MenuEntry[] = [];
   if (actions) {
     entries.push(
       { id: 'open', label: t('rowMenu.open'), onSelect: () => actions.open(session.id, {}) },
@@ -108,7 +49,7 @@ export function chatRowMenuEntries(
         id: 'open-split',
         label: t(actions.splitSide() === 'left' ? 'rowMenu.openLeft' : 'rowMenu.openRight'),
         icon: Columns2,
-        shortcut: '⌘\\',
+        shortcut: 'tab.split',
         onSelect: () => actions.open(session.id, { split: true }),
       },
       { kind: 'separator', id: 'sep-open' },
@@ -132,13 +73,11 @@ export function chatRowMenuEntries(
           label: t('fork.title'),
           icon: GitFork,
           disabled: forkInfo.disabled,
-          ...(forkInfo.title ? { title: forkInfo.title } : {}),
+          ...(forkInfo.title ? { tip: forkInfo.title } : {}),
           onSelect: forkInfo.onFork,
         });
       }
     }
-    const later = laterMenuEntries(session, actions, t);
-    if (later.length > 0) entries.push({ kind: 'separator', id: 'sep-later' }, ...later);
   }
   if (base.onArchive) {
     entries.push(
@@ -149,14 +88,9 @@ export function chatRowMenuEntries(
   return entries;
 }
 
-/** Right-click opens the row's menu. */
-export function useChatRowMenu(session: Session, base: ChatRowMenuBase): {
-  onContextMenu: (event: MouseEvent) => void;
-} {
+/** The row's menu: right-click, or ⇧F10 on the row. */
+export function useChatRowMenu(session: Session, base: ChatRowMenuBase): ReturnType<ReturnType<typeof useRowMenu>> {
   const t = useT();
   const actions = useContext(ChatRowActionsContext);
-  const openMenu = useContextMenu();
-  return {
-    onContextMenu: event => openMenu(event, () => chatRowMenuEntries(session, base, actions, t)),
-  };
+  return useRowMenu()(session.name ?? '', () => chatRowMenuEntries(session, base, actions, t));
 }

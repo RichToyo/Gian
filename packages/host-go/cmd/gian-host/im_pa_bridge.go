@@ -19,24 +19,6 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
-// allowedPAReactionEmojis mirrors @gian/shared reactionEmojiSchema so projected
-// IM reactions always satisfy strict frontend Zod validation.
-var allowedPAReactionEmojis = map[string]bool{
-	"👍":  true,
-	"👎":  true,
-	"✅":  true,
-	"❌":  true,
-	"👀":  true,
-	"🙏":  true,
-	"🎉":  true,
-	"❤️": true,
-	"😂":  true,
-	"🚀":  true,
-	"⏸️": true,
-	"🔁":  true,
-	"❓":  true,
-}
-
 func parseIMTimestampMilli(raw string) int64 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -402,7 +384,7 @@ func (b *imUnifiedPABridge) reactionActorID(ctx context.Context, memberID, selfI
 func (b *imUnifiedPABridge) projectReactions(ctx context.Context, reactions []im.Reaction, selfID string, memberCache map[string]*im.Member) []map[string]any {
 	out := make([]map[string]any, 0, len(reactions))
 	for _, r := range reactions {
-		if !allowedPAReactionEmojis[r.Emoji] {
+		if !im.ValidReactionEmoji(r.Emoji) {
 			continue
 		}
 		for _, mid := range r.MemberIDs {
@@ -521,11 +503,16 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 			"members":   members,
 			"busy":      a.Busy,
 			"unread":    a.Unread,
-			"needsYou":  0,
 		})
 	}
 	return items, nil
 }
+
+func (b *imUnifiedPABridge) NotifyOwnerChange(scope, id string) {
+	b.imSvc.NotifyOwnerChange(scope, id)
+}
+
+func (b *imUnifiedPABridge) ReserveOwnerRevision() uint64 { return b.imSvc.ReserveOwnerRevision() }
 
 func imExcerpt(text string) string {
 	runes := []rune(text)
@@ -1303,8 +1290,10 @@ func mapIMChangedToChannelsChanged(ev im.WSChangedEvent) (map[string]any, bool) 
 		reason = "messages"
 	case "conversation", "conversations", "member", "bots", "sync":
 		reason = "membership"
-	case "read":
+	case "read", "pa_attention":
 		reason = "attention"
+	case "pa_tasks":
+		reason = "tasks"
 	default:
 		return nil, false
 	}

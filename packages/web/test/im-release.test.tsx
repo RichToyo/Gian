@@ -57,10 +57,10 @@ it.each([
 it('renders ordered list markers in the mounted stylesheet and clears the editor after send', async () => {
   const props = { onChange: vi.fn(), onSubmit: vi.fn(), onPaste: () => false, testId: 'rich', placeholder: 'Message' };
   const view = render(<RichTextBox {...props} value={'1. one\n2. two'} />);
-  await waitFor(() => expect(view.container.querySelectorAll('ol.imc-ol > li.imc-li')).toHaveLength(2));
-  const css = readFileSync('src/im-composer/im-composer.css', 'utf8');
-  expect(css).toMatch(/ol\.imc-ol\s*\{[^}]*list-style-type: decimal/);
-  expect(css).toMatch(/ol\.imc-ol[^}]*padding-left: [^}]*24px/);
+  await waitFor(() => expect(view.container.querySelectorAll('ol.composer-md-ol > li.composer-md-li')).toHaveLength(2));
+  const css = readFileSync('src/components/composer/composer.css', 'utf8');
+  expect(css).toMatch(/\.composer-md-ol \{[^}]*list-style-type: decimal/);
+  expect(css).toMatch(/\.composer-md-ol \{[^}]*padding-left: [^}]*24px/);
   view.rerender(<RichTextBox {...props} value="" />);
   await waitFor(() => expect(screen.getByTestId('rich-input').textContent).toBe(''));
 });

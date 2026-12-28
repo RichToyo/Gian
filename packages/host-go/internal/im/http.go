@@ -1071,6 +1071,7 @@ func (s *Service) handleListDrafts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		DraftCondition
 		ConversationID string  `json:"conversation_id"`
 		RootID         *string `json:"root_id"`
 		Body           *string `json:"body"`
@@ -1083,12 +1084,18 @@ func (s *Service) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		writeHostError(w, NewHostError(HostErrInvalidArgument, errors.New("body field is required")))
 		return
 	}
-	drafts, err := s.SaveDraft(r.Context(), body.ConversationID, body.RootID, *body.Body)
+	var revision int64
+	drafts, err := s.saveDraft(r.Context(), body.ConversationID, body.RootID, *body.Body, body.DraftCondition, &revision)
+	var conflict *DraftConflict
+	if errors.As(err, &conflict) {
+		writeJSON(w, http.StatusConflict, conflict)
+		return
+	}
 	if err != nil {
 		writeHostError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts, "revision": revision})
 }
 
 func (s *Service) handleForward(w http.ResponseWriter, r *http.Request) {

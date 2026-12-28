@@ -100,12 +100,13 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	s.dispatcher.registerBrowserUseRoutes(mux)
 	mux.HandleFunc("GET /api/mcp/tools", s.handleListBuiltinTools)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleListServers)
-	mux.HandleFunc("POST /api/mcp/servers", s.handleCreateServer)
+	guard := http.NewCrossOriginProtection()
+	mux.Handle("POST /api/mcp/servers", guard.Handler(http.HandlerFunc(s.handleCreateServer)))
 	mux.HandleFunc("GET /api/mcp/servers/{id}", s.handleGetServer)
-	mux.HandleFunc("PATCH /api/mcp/servers/{id}", s.handleUpdateServer)
-	mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleDeleteServer)
+	mux.Handle("PATCH /api/mcp/servers/{id}", guard.Handler(http.HandlerFunc(s.handleUpdateServer)))
+	mux.Handle("DELETE /api/mcp/servers/{id}", guard.Handler(http.HandlerFunc(s.handleDeleteServer)))
 	mux.HandleFunc("POST /api/mcp/servers/{id}/health", s.handleServerHealth)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/test", s.handleServerTest)
+	mux.Handle("POST /api/mcp/servers/{id}/test", guard.Handler(http.HandlerFunc(s.handleServerTest)))
 
 	mux.HandleFunc("GET /api/mcp/credentials", s.handleListCredentials)
 	mux.HandleFunc("POST /api/mcp/credentials", s.handleCreateCredential)
@@ -236,7 +237,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.4",
+				"version": "0.8.5",
 			},
 			"instructions": instructions,
 		})
@@ -253,6 +254,9 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, tool := range native {
+			tools = append(tools, tool)
+		}
+		for _, tool := range s.stdioTools(r.Context(), actor) {
 			tools = append(tools, tool)
 		}
 		dispatchers := []string{"gian_call"}
@@ -289,6 +293,10 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		name, args := callParams.Name, callParams.Arguments
+		if strings.HasPrefix(name, "stdio_") {
+			s.callStdio(w, r, actor, trimmedID, name, rpcReq.Params)
+			return
+		}
 		if name == "gian_call" || (bot && name == botCall) {
 			name, _ = args["method"].(string)
 			if strings.HasPrefix(name, "cua_") {
@@ -547,13 +555,13 @@ func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 	if svc == nil {
 		return
 	}
-	var req connector.ExternalConnector
+	var req connector.ExternalConnectorInput
 	req.Enabled = true
 	if err := json.NewDecoder(io.LimitReader(r.Body, MaxMCPRequestBytes)).Decode(&req); err != nil {
 		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	created, err := svc.CreateExternalConnector(r.Context(), req)
+	created, err := svc.CreateExternalConnectorWithSecrets(r.Context(), req)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, connector.ErrInvalidArgument) {

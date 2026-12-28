@@ -34,7 +34,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/connectors", guard.Handler(http.HandlerFunc(s.handleCreateExternalConnector)))
 	mux.HandleFunc("GET /api/connectors/{id}", s.handleGetExternalConnector)
 	mux.Handle("PATCH /api/connectors/{id}", guard.Handler(http.HandlerFunc(s.handleUpdateExternalConnector)))
-	mux.HandleFunc("DELETE /api/connectors/{id}", s.handleDeleteExternalConnector)
+	mux.Handle("DELETE /api/connectors/{id}", guard.Handler(http.HandlerFunc(s.handleDeleteExternalConnector)))
 	mux.HandleFunc("POST /api/connectors/{id}/health", s.handleExternalConnectorHealth)
 	mux.Handle("POST /api/connectors/{id}/test", guard.Handler(http.HandlerFunc(s.handleExternalConnectorTest)))
 }
@@ -144,13 +144,13 @@ func (s *Service) handleListExternalConnectors(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Service) handleCreateExternalConnector(w http.ResponseWriter, r *http.Request) {
-	var req ExternalConnector
+	var req ExternalConnectorInput
 	req.Enabled = true
 	if err := readMgmtJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	created, err := s.CreateExternalConnector(r.Context(), req)
+	created, err := s.CreateExternalConnectorWithSecrets(r.Context(), req)
 	if err != nil {
 		writeConnectorErr(w, err)
 		return

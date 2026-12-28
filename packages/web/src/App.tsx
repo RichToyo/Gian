@@ -1,7 +1,6 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, SearchResult, Session, SideChatInfo, TerminalOptions, Workspace } from '@gian/shared';
 import {
-  Activity as ActivityIcon,
   Brain,
   CalendarClock,
   Columns2,
@@ -62,8 +61,8 @@ import { SideRail, type RailItem } from './components/shell/SideRail.js';
 import { PreviewPanel } from './panels8/PreviewPanel.js';
 import { AttachmentPreviewView, PreviewRouteContext, type PreviewRoute } from './panels8/preview-routing.js';
 import { closePreview, getPreview, openPreview, previewPageId, prunePreview, updatePreview, usePreview, type PreviewRef, type PreviewTab } from './panels8/preview-model.js';
-import { SessionStatusBody } from './components/StatusPanel.js';
-import { SessionFrame, SessionHeadToolsContext, SessionSideTabs, setSessionGitSubtab, setSessionSide, useAnySessionSide, type SessionGitSubtab } from './panels8/SessionSide.js';
+import { SessionStatusBody } from './components/SessionStatus.js';
+import { SessionFrame, setSessionGitSubtab, setSessionSide, useSessionSides, type SessionGitSubtab } from './panels8/SessionSide.js';
 import { joinPath, resolveInTrees, trimSlash } from './panels8/folder-nav.js';
 import { canQuickLook, prefersQuickLook } from './presentation/quick-look.js';
 import { toolPreferences } from './settings/pages/tool-preferences.js';
@@ -72,15 +71,15 @@ import { sideChatCloseConfirmMessage } from './presentation/sidechat.js';
 import { Topbar } from './components/Topbar.js';
 import type { Mode } from './components/Topbar.js';
 import { Toaster } from './components/Toaster.js';
-import { confirm as confirmDialog, getSnapshot as getFeedbackSnapshot, subscribe as subscribeFeedback, toast } from './feedback.js';
-import { connectSlackBridgeApp } from './settings/slack-bridge/app-bridge.js';
+import { confirm as confirmDialog, dismissToast, getSnapshot as getFeedbackSnapshot, subscribe as subscribeFeedback, toast } from './feedback.js';
+import { connectSlackBridgeApp, showBridgeSetting } from './settings/slack-bridge/app-bridge.js';
 import { elementIsLayoutHidden } from './components/sheet-model.js';
 import type { SheetGroup, SheetTab } from './components/sheet-model.js';
 import { BrowserPanel } from './components/BrowserPanel.js';
 import type { NavKey } from './settings/aliases.js';
 import { makeWorkbenchWire } from './components/terminal-wire.js';
+import { TerminalTab } from './components/TerminalTab.js';
 import { WorkspaceDialog } from './views/workspace-dialog.js';
-import { RemindAtDialog } from './components/RemindAtDialog.js';
 import { GettingStarted } from './getting-started/GettingStarted.js';
 import { SHOW_GETTING_STARTED_EVENT, useGettingStartedHidden } from './getting-started/state.js';
 import type { WorkspaceDialogState } from './views/workspace-dialog.js';
@@ -90,7 +89,6 @@ import { ChatChromeContext, type ChatChrome } from './presentation/chat-chrome.j
 // (it renders on every launch) and its suspension used to tear down the whole
 // shell via the root Suspense boundary (the "full-screen flash" bug).
 import { CodingView } from './views/CodingView.js';
-import { parseHostTimestampMs } from './views/session-list-status.js';
 import type { SystemConfig } from '@gian/shared';
 import type { QueueEntry, TranscriptItem } from './types.js';
 import { applyGianIconAppearance } from './brand-icon.js';
@@ -112,6 +110,8 @@ import {
   useHostTabUnreadSignature,
   useImUnread,
 } from './conversations/HostConversations.js';
+import { scopeKey, useOpenThreads } from './conversations/scope-memory.js';
+import type { AnswerActions } from './conversations/AnswerHere.js';
 import { ImUnavailable } from './conversations/ImUnavailable.js';
 import { GroupSlotsProvider, requestCreateChannel, type GroupRuntime } from './bots/groups/GroupSlotsProvider.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
@@ -121,11 +121,12 @@ import { useWorkbench } from './controllers/use-workbench.js';
 import { useAppShortcuts } from './controllers/use-app-shortcuts.js';
 import { useSessionSelection } from './controllers/use-session-selection.js';
 import { useNavigation } from './nav/use-navigation.js';
-import { describePlace, locationOf, openLocation, openRecent, placeExists, placeGone, placeOf, useConversationIds, type PlaceActions, type PlaceFacts, type PlaceWords } from './nav/places.js';
+import { describePlace, locationOf, openLocation, openRecent, originName, placeExists, placeGone, placeOf, useConversationIds, type PlaceActions, type PlaceFacts, type PlaceWords } from './nav/places.js';
 import { placeKey, type NavLocation } from './nav/nav-model.js';
 import { recentKey, recentPlaces, recentTargets, type RecentTarget } from './nav/recent-places.js';
 import { useWorkingTrees } from './controllers/use-working-trees.js';
 import { sessionActionControlState } from './components/action-gating.js';
+import { backToBox, caretPlace, caretTo, leaveBox, messageBoxOf } from './components/composer/box-caret.js';
 import { fetchCatalogCached, getCatalogCached, peekSteerCached, queueSendNowEnabled } from './components/composer/capabilities.js';
 import { dispatchHeadFork, useForkRunSettledToast } from './components/ForkControls.js';
 import {
@@ -137,8 +138,7 @@ import {
 } from './presentation/fork-navigation.js';
 import { invalidateInbox, markInboxRefRead } from './controllers/inbox.js';
 import { nextPanel2View, useIdeLayout, type RightPanelView } from './workbench/use-ide-layout.js';
-import { IdeShell, panel2Squeezes } from './workbench/IdeShell.js';
-import { sidebarWidth } from './workbench/frame.js';
+import { IdeShell } from './workbench/IdeShell.js';
 import {
   activeTab,
   closeAllTabs,
@@ -165,15 +165,16 @@ import {
   type TabRef,
 } from './workbench/model.js';
 import { pageOf, panesOnScreen, tabOnScreen, viewOf, workbenchOf, type ViewId } from './workbench/views.js';
-import { canMarkUnread, canToggleLater, sessionTabDot } from './workbench/tab-status.js';
+import { canMarkUnread, sessionTabDot } from './workbench/tab-status.js';
 import { conversationMenuEntries } from './workbench/conversation-menu.js';
 import { useBots, putBot, invalidateBot, invalidateAllBots } from './bots/bots-store.js';
 import { ensureBotConversation, pauseBot, type BotView } from './bots/bots-client.js';
 import { BOT_MEMORY_CORE, BotMemoryTab } from './bots/BotMemoryTab.js';
-import { ActivityActionsContext, type ActivityActions } from './bots/activity-ui.js';
 import { isTabDirty, saveDirtyTab, setTabDirty, tabStays, useDirtyTabs } from './workbench/dirty-tabs.js';
 import { openHow, watchOpenGestures, type OpenHow } from './workbench/open-gesture.js';
 import { forgetScroll } from './workbench/scroll-memory.js';
+import { ShowsSession, onScreen } from './workbench/on-screen.js';
+import { ScreenReports } from './controllers/screen-reports.js';
 import { FileEditorTab } from './editor/FileEditorTab.js';
 import { SideChatTab, startSideChat } from './components/SideChatDock.js';
 import { sideChatLabel } from './presentation/sidechat.js';
@@ -186,21 +187,25 @@ import { ConversationMenuHost } from './workbench/ConversationMenuHost.js';
 import { conversationMarkdown, downloadText, markdownFileName } from './workbench/export-markdown.js';
 import { DocIcon } from './workbench/doc-icon.js';
 import type { TabDescription } from './components/shell/Workbench.js';
+import type { TabFace } from './components/shell/TabRow.js';
+import { MessageFilesProvider } from './panels8/MessageFiles.js';
+import { previewKind } from './panels8/shared-file.js';
 import { FilesActions, FilesView, showInFiles } from './files/FilesView.js';
 import { AgentsPageChromeProvider } from './agents/agents-page-context.js';
 import { HostStatusChip, UpdateReadyChip } from './components/shell/StatusChips.js';
-import { ContextMenuProvider, type ContextMenuEntry } from './components/ContextMenu.js';
+import { Button, keepStillInTheBack, type MenuEntry, MenuProvider, TooltipHost } from './ui/index.js';
 import { ChatRowActionsContext, type ChatRowActions } from './components/chat-row-menu.js';
 import { AgentLogo } from './components/AgentLogo.js';
 import { ConversationTab } from './views/ConversationTab.js';
 import { PanelTab } from './views/PanelTab.js';
 import { SettingsNav, SettingsView } from './settings/SettingsView.js';
 import { BotsNewButton, BotsSidebarHost, botsNeedsYouCount } from './botsv8/BotsSidebar.js';
-import { botWorker, setBotWorker, useBotWorker, useBotWorkersVersion, visibleBotTabSessionId } from './botsv8/bot-worker.js';
-import { BotPageTab } from './botsv8/BotPage.js';
+import { WorkerBeside, botWorker, setBotWorker, useBotWorker, useBotWorkersVersion, workersBeside } from './botsv8/bot-worker.js';
+import { BotPageTab, type BotPageActions } from './botsv8/BotPage.js';
+import { setBotPlace, type BotPlace } from './botsv8/bot-side.js';
 import { BotActivitySkeleton } from './botsv8/BotSkeleton.js';
 import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotDelete.js';
-import { AutomationsSettingsPage, NewAutomationSheet, type AutomationLinks } from './automations8/AutomationsV8.js';
+import { AutomationsSettingsPage, NewAutomationDialog, type AutomationLinks } from './automations8/AutomationsV8.js';
 import { automationsApi } from './automations8/automations-adapter.js';
 import { ConnectorsPage } from './connectors8/ConnectorsPage.js';
 import type { SettingsItemKey, SettingsLocation } from './settings/registry.js';
@@ -210,7 +215,7 @@ import { pickWorkspaceFolder } from './api.js';
 import { useV08Prefs } from './settings/prefs-adapter.js';
 import type { ChatPanelRequest } from './presentation/chat-panel.js';
 import { useAppZoom } from './display-prefs.js';
-import { setKeymapPreferences } from './shortcut-prefs.js';
+import { setKeymapPreferences, comboMatches, FIXED_KEYS, type AppCommand } from './shortcut-prefs.js';
 import { createOperationDispatcher, type OperationDispatcher } from './operations/dispatcher.js';
 import { wireInboxOperations } from './operations/inbox.js';
 import { wireBotOperations } from './operations/bots.js';
@@ -219,8 +224,8 @@ import {
   type GianDesktopNavigationTarget,
 } from './desktop-bridge.js';
 import { resolveSessionNavigation, settingsLinkForDesktopTarget, subscribeDesktopNavigation } from './desktop-navigation.js';
+import { botsWaiting } from './conversations/waiting.js';
 import { channelEntryOf, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
-import { panesVersion, readPane, subscribePanes } from './conversations/scope-memory.js';
 import { peekSessionReveal, requestSessionReveal, retireSessionReveal, subscribeSessionReveal } from './presentation/session-reveal.js';
 import type {
   ConversationListMode,
@@ -231,8 +236,6 @@ import type {
 import {
   maybeNotifyForAttention,
   nativeNotificationPreferencesForMigration,
-  visibleNotificationSurfaces,
-  visibleSessionOf,
 } from './notifications.js';
 // Importing the operations modules registers the operation definitions on
 // the product registry as a side effect (session.js directly here;
@@ -293,8 +296,9 @@ const Sheet = lazy(() =>
   import('./components/Sheet.js').then(module => ({ default: module.Sheet })));
 const SheetDocument = lazy(() =>
   import('./components/Sheet.js').then(module => ({ default: module.SheetDocument })));
-/** Below this width, Session sidebar + Panel 2 collapse the app sidebar (Q24). */
-const NARROW_AUTO_COLLAPSE_PX = 1600;
+/** The pane of a tab that is shown a second time, in Panel 2. */
+const SPLIT_PANE = 'p2-split';
+const ATTACHMENT_ICON = { image: 'img', svg: 'img', markdown: 'md', text: 'md', pdf: 'md', code: 'ts', none: 'file' } as const;
 const VIEW_LABEL: Record<ViewId, string> = { im: 'shell.scope.im', bots: 'shell.scope.bots', files: 'ide.view.files' };
 const HistoryInspector8 = lazy(() =>
   import('./components/HistoryInspector.js').then(module => ({ default: module.HistoryInspector })));
@@ -304,8 +308,8 @@ const HistoryCommitBody = lazy(() =>
   import('./components/HistoryCommitBody.js').then(module => ({ default: module.HistoryCommitBody })));
 const ChangesDiffBody = lazy(() =>
   import('./components/ChangesDiffBody.js').then(module => ({ default: module.ChangesDiffBody })));
-const WorkspaceDetailBody = lazy(() =>
-  import('./components/WorkspacesPanel.js').then(module => ({ default: module.WorkspaceDetailBody })));
+const WorkspacePage = lazy(() =>
+  import('./views/WorkspacePage.js').then(module => ({ default: module.WorkspacePage })));
 const LoginView = lazy(() =>
   import('./views/LoginView.js').then(module => ({ default: module.LoginView })));
 const AgentsView = lazy(() =>
@@ -397,7 +401,7 @@ function sessionWithCanonicalMembership(session: Session, taskId: string | null)
 configureLocalImExtras(hostImExtras);
 
 export function App() {
-  return <ErrorBoundary><AppContent /></ErrorBoundary>;
+  return <ErrorBoundary><AppContent /><TooltipHost /></ErrorBoundary>;
 }
 
 function AppContent() {
@@ -475,7 +479,8 @@ function AppContent() {
   // sidebar and right panel, persisted. Every explicit navigation to a session
   // bumps navSeq so it shows even when the target did not change.
   const noteWaitingRef = useRef<(ref: TabRef) => void>(() => undefined);
-  const ide = useIdeLayout(ref => noteWaitingRef.current(ref));
+  const sideOfSession = useSessionSides();
+  const ide = useIdeLayout(ref => noteWaitingRef.current(ref), sessionId => sideOfSession(sessionId) !== null);
   useEffect(() => watchOpenGestures(window), []);
   useEffect(() => connectSlackBridgeApp({
     events: ws,
@@ -522,7 +527,7 @@ function AppContent() {
   const moveInPage = useCallback((id: string, go: () => void) => {
     if (!tabStays(id)) { go(); return; }
     void confirmDialog({
-      title: EN['page.unsaved.title']!, message: EN['page.unsaved.body']!, danger: true,
+      title: EN['page.unsaved.title']!, message: EN['page.unsaved.body']!, danger: true, losesText: true,
       confirmLabel: EN['page.unsaved.discard']!, cancelLabel: EN['page.unsaved.keep']!,
     }).then(discard => { if (discard) go(); });
   }, []);
@@ -570,6 +575,7 @@ function AppContent() {
   // read via ref, never the overlaid render value.
   const systemConfigRef = useRef<SystemConfig | null>(null);
   useEffect(() => { systemConfigRef.current = systemConfig; }, [systemConfig]);
+  useEffect(keepStillInTheBack, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // The words it opens with (Search everywhere, from a conversation's panel).
   const [paletteWords, setPaletteWords] = useState<string | null>(null);
@@ -604,8 +610,6 @@ function AppContent() {
   // Files view's repo menu or the new-session page's "+ New Repo" row; edit
   // from the Files view's repo menu.
   const [wsDialog, setWsDialog] = useState<WorkspaceDialogState | null>(null);
-  // "Remind me › Pick a time…" on a conversation row (Messages Later).
-  const [remindPickFor, setRemindPickFor] = useState<string | null>(null);
   /** A Session's ▾ Schedule… sheet (Q9, S15). */
   const [scheduleSession, setScheduleSession] = useState<Session | null>(null);
   // Timer's New scheduled task CTA (design 05): opens the new-session page with a
@@ -805,10 +809,15 @@ function AppContent() {
   const pendingRuns = useStorePendingOperations(operationStore);
   const sessionCreateRun = useStoreOperationRun(operationStore, sessionCreateRunId);
   const creatingSession = pendingRuns.some(run => run.name === 'session.create');
+  // Forking takes a while: a toast that turns stands there until it is done.
   const forkingSession = pendingRuns.some(run => run.name === 'session.fork');
+  useEffect(() => {
+    if (!forkingSession) return;
+    const id = toast({ message: EN['coding.forking']!, duration: 0, busy: true });
+    return () => dismissToast(id);
+  }, [forkingSession]);
   // A failed / unknown-outcome create must not leave a stale first message in
-  // pendingFirstMessageRef — the session:created handler consumes it for ANY
-  // create, so an orphan would leak into the next session created anywhere.
+  // pendingFirstMessageRef: the next session this window starts would get it.
   useEffect(() => {
     if (sessionCreateRun?.phase === 'failed' || sessionCreateRun?.phase === 'timed-out') {
       pendingFirstMessageRef.current = null;
@@ -825,6 +834,7 @@ function AppContent() {
   // Bots (0.7): each bot's home folder is a workspace of its own that no
   // workspace list shows.
   const bots = useBots();
+  const botWaits = useMemo(() => botsWaiting(bots ?? [], displaySessions), [bots, displaySessions]);
   // 0.7.4 conversations: null until this Host answers the channel reads
   // (conversations/HostConversations.tsx); IM waits for them.
   const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
@@ -886,19 +896,22 @@ function AppContent() {
   }, [sessions]);
   const botLandingRef = useRef<(channelId: string, kind: 'turn-completed' | 'approval' | 'question' | 'error') => void>(() => {});
   botLandingRef.current = (channelId, kind) => {
-    if (hostConversations) void landBotNotification(hostConversations, channelId, kind);
+    if (hostConversations) void landBotNotification(hostConversations, channelId, kind, botId => {
+      // Unless the owner went somewhere else while the DM was read.
+      const front = tabOnScreen(ide.layoutRef.current)?.ref;
+      if (front?.kind === 'conversation' && front.channelId === channelId) openInBot(botId, { tab: 'task', card: true });
+    });
   };
-  // What is on screen, for notification suppression (R-UI4): each pane's
-  // front tab, and the thread open beside a conversation — never the
-  // last-selected session while something else is in front, nor the tabs of
-  // another view or under a page.
-  const paneMemory = useSyncExternalStore(subscribePanes, panesVersion);
+  // Each pane's front tab: not the tabs of another view, nor those under a page.
   const { views, view: viewId, over: pagesOver } = ide.layout;
   const shownPanes = useMemo(() => panesOnScreen({ views, view: viewId, over: pagesOver, pages: {} }), [views, viewId, pagesOver]);
-  const visibleSurfaces = useMemo(() => visibleNotificationSurfaces({ panes: shownPanes, focusedPaneId: views[viewId].focusedPaneId }, channelId => {
-    const pane = readPane(channelId);
-    return pane?.kind === 'thread' ? pane.rootId : null;
-  }), [shownPanes, views, viewId, paneMemory]); // paneMemory: a sidebar changed
+  const preview = usePreview();
+  const splitShown = ide.layout.right.view === 'preview' ? preview.tabs.find(tab => tab.id === preview.activeId)?.ref : undefined;
+  /** What is in front in each pane, and in a split tab of Panel 2. */
+  const shownRefs = useMemo((): TabRef[] => [
+    ...shownPanes.flatMap(pane => pane.tabs.filter(tab => tab.id === pane.activeTabId).map(tab => tab.ref)),
+    ...(splitShown?.kind === 'split' ? [splitShown.tab] : []),
+  ], [shownPanes, splitShown]);
   // A Session's File folder switcher (Q19): served trees list for real;
   // Default Workspace is Settings › General's override of workspace_root.
   const v08Prefs = useV08Prefs();
@@ -983,8 +996,8 @@ function AppContent() {
   }, [activeSessionId, runtimeAuthStatus, ws]);
 
   // Conversations on screen in a pane other than the focused one (plus bot
-  // pages and any Worker opened inside them): hydrated and followed beside
-  // the active conversation.
+  // pages, and any Worker opened beside one or beside a DM): hydrated and
+  // followed beside the active conversation.
   const botWorkersVersion = useBotWorkersVersion();
   const [fetchedWorkerSessions, setFetchedWorkerSessions] = useState<Record<string, Session>>({});
   const fetchedWorkerSessionsRef = useRef(fetchedWorkerSessions);
@@ -993,35 +1006,35 @@ function AppContent() {
   const openBotWorkerIds = useMemo(() => {
     void botWorkersVersion;
     const ids: string[] = [];
-    for (const pane of shownPanes) {
-      const tab = pane.tabs.find(candidate => candidate.id === pane.activeTabId);
-      if (tab?.ref.kind !== 'bot') continue;
-      const workerId = botWorker(tab.ref.botId);
+    for (const ref of shownRefs) {
+      if (ref.kind !== 'bot') continue;
+      const workerId = botWorker(ref.botId);
       if (workerId && !ids.includes(workerId)) ids.push(workerId);
     }
-    return ids;
-  }, [shownPanes, botWorkersVersion]);
+    return [...new Set([...ids, ...workersBeside()])];
+  }, [shownRefs, botWorkersVersion]);
   const openBotWorkerKey = openBotWorkerIds.join('\n');
+  // Asked for and not there: it was deleted, or the Host didn't answer.
+  const [workersGone, setWorkersGone] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!(wsState === 'open' && authed)) return;
-    let cancelled = false;
     for (const workerId of openBotWorkerIds) {
       if (sessionsRef.current.some(candidate => candidate.id === workerId)) continue;
       if (fetchedWorkerSessionsRef.current[workerId]) continue;
       if (fetchingWorkerSessionsRef.current.has(workerId)) continue;
       fetchingWorkerSessionsRef.current.add(workerId);
-      void loadSession(workerId).then(loaded => {
-        if (cancelled || !loaded) return;
-        setFetchedWorkerSessions(previous => (
-          previous[loaded.id]?.updated_at === loaded.updated_at && previous[loaded.id]?.status === loaded.status
-            ? previous
-            : { ...previous, [loaded.id]: loaded }
-        ));
-      }).catch(() => undefined).finally(() => {
+      // The answer counts also when the list of sessions changed meanwhile.
+      void loadSession(workerId).catch(() => null).then(loaded => {
         fetchingWorkerSessionsRef.current.delete(workerId);
+        setWorkersGone(previous => {
+          if (previous.has(workerId) === !loaded) return previous;
+          const next = new Set(previous);
+          if (loaded) next.delete(workerId); else next.add(workerId);
+          return next;
+        });
+        if (loaded) setFetchedWorkerSessions(previous => ({ ...previous, [loaded.id]: loaded }));
       });
     }
-    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openBotWorkerKey, wsState, authed, sessions]);
   const backgroundSessionIds = useMemo(() => {
@@ -1030,20 +1043,18 @@ function AppContent() {
     const pushUnique = (id: string | null | undefined) => {
       if (id && id !== activeSessionId && !ids.includes(id)) ids.push(id);
     };
-    for (const pane of shownPanes) {
-      const tab = pane.tabs.find(candidate => candidate.id === pane.activeTabId);
-      if (tab?.ref.kind === 'chat') pushUnique(tab.ref.sessionId);
-      if (tab?.ref.kind === 'panel') pushUnique(tab.ref.sessionId);
-      // A bot page renders either its open Worker or the bot's own Activity
-      // stream (M5.5 / M5.10): hydrate and follow whichever session is shown.
-      if (tab?.ref.kind === 'bot') {
-        const botId = tab.ref.botId;
-        const botSessionId = bots?.find(candidate => candidate.id === botId)?.sessionId;
-        pushUnique(visibleBotTabSessionId(botId, botSessionId));
+    for (const ref of shownRefs) {
+      if (ref.kind === 'chat' || ref.kind === 'panel') pushUnique(ref.sessionId);
+      // A bot's page shows its own conversation, and beside it the open Worker
+      // (M5.5 / M5.10): hydrate and follow both.
+      if (ref.kind === 'bot') {
+        pushUnique(bots?.find(candidate => candidate.id === ref.botId)?.sessionId);
+        pushUnique(botWorker(ref.botId));
       }
     }
+    for (const id of workersBeside()) pushUnique(id);
     return ids;
-  }, [shownPanes, activeSessionId, bots, botWorkersVersion]);
+  }, [shownRefs, activeSessionId, bots, botWorkersVersion]);
   const hydrationSessions = useMemo(() => {
     const extra: Session[] = [];
     const seen = new Set(sessions.map(session => session.id));
@@ -1353,8 +1364,6 @@ function AppContent() {
       resumeNavigationRef.current(still);
     }
   }, []);
-  const notificationContextRef = useRef(visibleSurfaces);
-  notificationContextRef.current = visibleSurfaces;
   const handleAttentionMessage = useCallback((message: AttentionMessage) => {
     // A Worker's request reached the owner: its assistant's "Needs you" has it
     // now, and the Worker's open chat lets the owner answer.
@@ -1364,7 +1373,7 @@ function AppContent() {
       if (bot) invalidateBot(bot.id);
     }
     maybeNotifyForAttention(message, {
-      visible: notificationContextRef.current,
+      visible: onScreen().surfaces,
       // Renderer fallback localizes the semantic event in the UI language;
       // legacy title/body messages pass through untouched.
       localizeEvent: event => appT(`attention.event.${event}`),
@@ -1492,6 +1501,7 @@ function AppContent() {
     translate: appT,
     onAttention: handleAttentionMessage,
     onSessionSnapshot,
+    onSessionCreatedSelect: sessionId => { if (pendingNewChatRef.current) pendingNewChatRef.current.sessionId = sessionId; },
     onRecoveredForkSession: sessionId => { recoveredForkRef.current(sessionId); },
     isTranscriptDetached: sessionId => historyBySessionRef.current[sessionId]?.detachedFromLatest === true,
   });
@@ -2260,6 +2270,7 @@ function AppContent() {
       if (link.anchor === false) return;
       const targetId = anchorId ?? link.anchor;
       if (!targetId) return;
+      showBridgeSetting(targetId);
       forgetScroll(`settings:${link.section}`);
       const request = settingsScrollRequestRef.current + 1;
       settingsScrollRequestRef.current = request;
@@ -2293,7 +2304,7 @@ function AppContent() {
         // inline display:none, so a [hidden] check still scrolls the concealed
         // control and consumes the request before the page switch.
         if (anchor && !elementIsLayoutHidden(anchor)) {
-          anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          anchor.scrollIntoView({ block: 'start' });
           settingsScrollTimerRef.current = null;
           return;
         }
@@ -2480,7 +2491,7 @@ function AppContent() {
   const focusedTab = tabOnScreen(ide.layout);
   const hostActiveKey = focusedTab?.ref.kind === 'conversation' ? `channel:${focusedTab.ref.channelId}`
     : focusedTab?.ref.kind === 'im' ? (focusedTab.ref.view === 'threads' ? 'threads' : `im-${focusedTab.ref.view}`) : null;
-  const imUnread = useImUnread(hostConversations, hostActiveKey);
+  const imUnread = useImUnread(hostConversations);
   // The Worker its bot's page shows (M5.10); read here, before any early return.
   const focusedBotWorker = useBotWorker(focusedTab?.ref.kind === 'bot' ? focusedTab.ref.botId : null);
   const sessionById = useMemo(() => new Map(displaySessions.map(session => [session.id, session])), [displaySessions]);
@@ -2504,10 +2515,10 @@ function AppContent() {
   // keeps the bot view: there is no DM to go to.)
   const botDmPendingRef = useRef(new Set<string>());
   /** True when it could open at once. */
-  const openBotDm = useCallback((botId: string, how = openHow()): boolean => {
+  const openBotDm = useCallback((botId: string, how = openHow(), before?: (channelId: string) => void): boolean => {
     if (!hostConversations) return false;
     const { store } = hostConversations;
-    const open = (channelId: string) => ide.open({ kind: 'conversation', channelId }, {}, how);
+    const open = (channelId: string) => { before?.(channelId); ide.open({ kind: 'conversation', channelId }, {}, how); };
     const known = store.getSnapshot().directoryLoaded ? dmChannelForBot(botId, store.getSnapshot().directory) : null;
     if (known) { open(known); return true; }
     if (botDmPendingRef.current.has(botId)) return false;
@@ -2541,7 +2552,8 @@ function AppContent() {
   [ide.layoutRef]);
 
   // The new-chat tab that submitted a create: the created chat replaces it.
-  const pendingNewChatRef = useRef<{ tabId: string; since: number } | null>(null);
+  // `sessionId` is known once the Host answered this window's request.
+  const pendingNewChatRef = useRef<{ tabId: string; sessionId?: string } | null>(null);
 
   // Automation names title their tabs (the sidebar list reports them).
   const [scheduleNames, setScheduleNames] = useState<Record<string, string>>({});
@@ -2570,12 +2582,7 @@ function AppContent() {
       : null;
     if (intent || (pendingIntent && pendingIntent.expires < Date.now())) openIntentRef.current = null;
     const pendingNew = pendingNewChatRef.current;
-    const createdAtMs = parseHostTimestampMs(findSession(navTarget.sessionId)?.created_at);
-    const created = pendingNew
-      ? ((!Number.isNaN(createdAtMs) && createdAtMs >= pendingNew.since - 5_000)
-        || (Date.now() - pendingNew.since <= 15_000))
-      : false;
-    if (pendingNew && created) {
+    if (pendingNew?.sessionId === navTarget.sessionId) {
       pendingNewChatRef.current = null;
       const layout = ide.layoutRef.current;
       const waits = findTab(layout.views.bots, pendingNew.tabId);
@@ -2621,8 +2628,7 @@ function AppContent() {
   // tabs; documents closed elsewhere close theirs.
   useEffect(() => {
     const facts = sessionCanonRef.current.facts;
-    ide.updateViews(state => pruneTabs(state, tab => {
-      const ref = tab.ref;
+    const stays = (ref: TabRef) => {
       if (ref.kind === 'chat' || ref.kind === 'panel') {
         const disposition = facts.get(ref.sessionId)?.disposition;
         if (disposition === 'deleted') return false;
@@ -2631,47 +2637,10 @@ function AppContent() {
       }
       if (ref.kind === 'doc' && ref.docId) return allWbTabs.some(sheetTab => sheetTab.id === ref.docId);
       return true;
-    }));
+    };
+    ide.updateViews(state => pruneTabs(state, tab => stays(tab.ref)));
+    updatePreview(state => prunePreview(state, tab => tab.ref.kind !== 'split' || stays(tab.ref.tab)));
   }, [allWbTabs, ide, readOnlySession, sessions]);
-
-  // Viewing a tab marks its conversation read (the other pane too), including
-  // a bot tab when it is showing the bot's own conversation (not a Worker).
-  const visibleChatIds = shownPanes
-    .map(pane => activeTab(pane))
-    .flatMap(tab => {
-      if (tab?.ref.kind === 'chat') return [tab.ref.sessionId];
-      if (tab?.ref.kind === 'bot' && !botWorker(tab.ref.botId)) {
-        const { botId } = tab.ref;
-        const sid = bots?.find(candidate => candidate.id === botId)?.sessionId;
-        return sid ? [sid] : [];
-      }
-      return [];
-    });
-  const visibleChatKey = visibleChatIds.join('\n');
-  // Only over a ready connection: at launch the session list arrives before
-  // the socket is ready, and a write sent then is dropped and rolled back,
-  // which ran this effect again at once — a restored tab on an unread
-  // conversation looped until React gave up. A try that did not succeed is
-  // not repeated for the same update of the conversation (until it changes
-  // or the connection comes back), so a refusal cannot loop either.
-  const markReadTries = useRef(new Map<string, { runId: string; updatedAt: string }>());
-  const markReadReady = wsState === 'open' && authed;
-  useEffect(() => {
-    if (!markReadReady) {
-      markReadTries.current.clear();
-      return;
-    }
-    for (const sessionId of visibleChatIds) {
-      const session = sessionById.get(sessionId);
-      if (session?.unread !== 1 || session.status === 'running' || session.status === 'pending') continue;
-      const tried = markReadTries.current.get(sessionId);
-      if (tried && tried.updatedAt === session.updated_at
-        && ops.store.getRun(tried.runId)?.phase !== 'confirmed') continue;
-      const run = ops.dispatch('session.setUnread', { sessionId, unread: false });
-      markReadTries.current.set(sessionId, { runId: run.id, updatedAt: session.updated_at });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleChatKey, sessionById, ops, markReadReady]);
 
   // The other pane's conversations stream live too: the Host follows them
   // with events:subscribe_set (sent again on every reconnect). Once it
@@ -2742,21 +2711,6 @@ function AppContent() {
 
   // ─── Panel 2 › Preview (0.8 M9, Rev 3–5) ───────────────────────────────
   // Its own tabs: a single click opens an ephemeral tab, a double click pins.
-  // 0.8 (Q24): with a Session sidebar and Panel 2 both open on a narrow
-  // window, the app sidebar collapses so the chat keeps a usable width.
-  const anySessionSide = useAnySessionSide();
-  const setSidebarCollapsed = ide.setSidebarCollapsed;
-  // Q24 order: the left sidebar collapses first — also whenever Panel 2
-  // alone would leave Panel 1 under its minimum — before internal
-  // sidebars overlay and, last, Panel 2 folds (IdeShell).
-  useEffect(() => {
-    if (ide.layout.right.view == null || typeof window === 'undefined') return;
-    const current = ide.layoutRef.current;
-    const squeezed = panel2Squeezes(window.innerWidth, sidebarWidth(current.sidebar.width, window.innerWidth), current.right.width);
-    if (!squeezed && (!anySessionSide || window.innerWidth >= NARROW_AUTO_COLLAPSE_PX)) return;
-    // Fires on the transition only, so the user can reopen the sidebar.
-    if (!current.sidebar.collapsed) setSidebarCollapsed(true);
-  }, [anySessionSide, ide.layout.right.view, ide.layoutRef, setSidebarCollapsed]);
 
   /** Which pane surface last held user focus: Workbench (Panel 1) or Preview (Panel 2). */
   // Where somebody was last: ⌘W closes a tab there when nothing has the focus.
@@ -2781,33 +2735,40 @@ function AppContent() {
   // Closing unsaved files asks first: Save / Don't save / Cancel, once for
   // all of them.
   const [unsavedClose, setUnsavedClose] = useState<{ dirty: Array<Tab | PreviewTab>; close: () => void; keep?: () => void } | null>(null);
-  const confirmClosePreviewTab = useCallback(async (tab: PreviewTab): Promise<boolean> => {
-    if (isTabDirty(previewPageId(tab))) {
-      return new Promise(resolve => setUnsavedClose({ dirty: [tab], close: () => resolve(true), keep: () => resolve(false) }));
+  /** Those of `tabs` that may close: unsaved files ask once for all of them, a
+   *  side chat each time, because closing one deletes it. */
+  const closablePreviewTabs = useCallback(async (tabs: PreviewTab[]): Promise<PreviewTab[]> => {
+    const unsaved = tabs.filter(tab => isTabDirty(previewPageId(tab)));
+    if (unsaved.length > 0 && !(await new Promise<boolean>(resolve =>
+      setUnsavedClose({ dirty: unsaved, close: () => resolve(true), keep: () => resolve(false) })))) return [];
+    const closing: PreviewTab[] = [];
+    for (const tab of tabs) {
+      if (tab.ref.kind === 'sidechat') {
+        const accepted = await confirmDialog({
+          title: appT('sidechat.closeConfirm.title'),
+          message: sideChatCloseConfirmMessage(appT),
+          danger: true,
+          confirmLabel: appT('sidechat.closeConfirm.confirmLabel'),
+        });
+        if (!accepted) continue;
+        ops.dispatch('sidechat.close', { sidechatId: tab.ref.sideChatId });
+      }
+      closing.push(tab);
     }
-    if (tab.ref.kind !== 'sidechat') return true;
-    // Close on a Side Chat deletes permanently.
-    const accepted = await confirmDialog({
-      title: appT('sidechat.close'),
-      message: sideChatCloseConfirmMessage(appT),
-      danger: true,
-      confirmLabel: appT('sidechat.closeConfirm.confirmLabel'),
-    });
-    if (accepted) ops.dispatch('sidechat.close', { sidechatId: tab.ref.sideChatId });
-    return accepted;
+    return closing;
   }, [appT, ops]);
 
   const closeActivePreviewTab = useCallback(async () => {
     const previewState = getPreview();
     const active = previewState.tabs.find(tab => tab.id === previewState.activeId) ?? previewState.tabs.at(-1);
     if (!active) return;
-    if (!(await confirmClosePreviewTab(active))) return;
+    if ((await closablePreviewTabs([active])).length === 0) return;
     updatePreview(state => closePreview(state, active.id));
     if (getPreview().tabs.length === 0) {
       activeSurfaceRef.current = 'workbench';
       ide.setRightView(null);
     }
-  }, [confirmClosePreviewTab, ide]);
+  }, [closablePreviewTabs, ide]);
   /** Run a Sheet opener (diff, commit, path outside a tree) so its document
    *  lands in Preview. */
   const openDocInPreview = useCallback((sessionId: string | null, pin: boolean, open: () => void) => {
@@ -3000,42 +2961,34 @@ function AppContent() {
   }, [closeTabsNow]);
   const closeTabWithEffects = useCallback((tab: Tab) => closeTabsWithEffects([tab]), [closeTabsWithEffects]);
 
-  useEffect(() => {
-    const notifications = desktopBridge()?.notifications;
-    if (!notifications?.native) return;
-    // Focus is owned by the main process (mainWindow.isFocused()); the
-    // renderer reports what is on screen and which language the UI is set
-    // to (main localizes semantic attention events with it). R-UI4:
-    // `visibleSurfaces` (each pane's front session or conversation + open
-    // thread) is additive; `visibleSessionId` is the on-screen session for a
-    // main process that matches by session only — null while a conversation,
-    // Settings or anything else is in front.
-    const context = { visibleSessionId: visibleSessionOf(visibleSurfaces), visibleSurfaces, locale };
-    void notifications.setContext(context);
-  }, [visibleSurfaces, locale]);
-
   // An explicit session navigation (search, Inbox, notification) reveals its
   // row in Bots: bring the sidebar back if it is folded away. Background
   // refreshes never post an intent.
   // Back and Forward leave a collapsed sidebar as it is: the session they are
   // opening, for the moment its reveal takes.
   const quietRevealRef = useRef<{ sessionId: string; until: number } | null>(null);
+  const { setSidebarOpen, setPanel2Full } = ide;
+  const fitRef = useRef(ide.fit);
+  fitRef.current = ide.fit;
   useEffect(() => {
     const expand = () => {
       const reveal = peekSessionReveal();
       if (!reveal) return;
       const quiet = quietRevealRef.current;
       quietRevealRef.current = null;
+      // Over the main pane it would hide the session it reveals.
+      if (fitRef.current.sidebar === 'over') return;
       if (quiet?.sessionId === reveal.sessionId && Date.now() < quiet.until && ide.layoutRef.current.sidebar.collapsed) return;
-      setSidebarCollapsed(false);
+      // What it reveals opens in the main pane: that ends fullscreen, and the sidebar is the one beside it.
+      setPanel2Full(false);
+      setSidebarOpen(true);
     };
     expand();
     return subscribeSessionReveal(expand);
-  }, [ide.layoutRef, setSidebarCollapsed]);
+  }, [ide.layoutRef, setPanel2Full, setSidebarOpen]);
 
   // Back, Forward and History (⌘[ ⌘] and the mouse's buttons, nav/): the
   // focused tab or the page, with what is open in it and the file beside it.
-  const preview = usePreview();
   const previewUnsaved = preview.tabs.some(tab => dirtyTabs.has(previewPageId(tab)));
   /** The commit of a working tree that Preview shows; History marks it. */
   const shownCommit = (treeId: string | null): string | null => {
@@ -3044,7 +2997,10 @@ function AppContent() {
     return doc?.kind === 'commit' && doc.workingTreeId === treeId ? doc.commitSha ?? null : null;
   };
   useConversationIds(hostConversations);
+  useOpenThreads();
   const rightView = ide.layout.right.view;
+  // What a shortcut opened over or beside a message box is gone: the caret is back in the box.
+  useEffect(backToBox, [viewId, shownPage?.kind, rightView]);
   const beforePreviewRef = useRef<RightPanelView | null>(null);
   useEffect(() => { if (rightView !== 'preview') beforePreviewRef.current = rightView; }, [rightView]);
   const placeFacts: PlaceFacts = {
@@ -3111,8 +3067,36 @@ function AppContent() {
   navIntentRef.current = nav.intent;
   navClosedRef.current = nav.closed;
   const { canGoBack, canGoForward, go: navigateHistory } = nav;
-  /** IM → Bots & Sessions for a local bot (PRD §4.3): a real view switch ‹ comes back from. */
-  const openInBots = useCallback((botId: string) => ide.open({ kind: 'bot', botId }), [ide]);
+  /** The message box the caret was in when "Open in Bot" led to a bot's page. */
+  const caretBefore = useRef(new Map<string, string | null>());
+  /** "Open in Bot": from IM to a local bot's page (PRD §4.3), a real view switch ‹ comes back from. */
+  const openInBot = useCallback((id: string, at: BotPlace = {}) => {
+    const botId = id.replace(/^bot_/, '');
+    setBotPlace(botId, at);
+    caretBefore.current.set(botId, caretPlace());
+    nav.led(botId);
+    ide.open({ kind: 'bot', botId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ide, nav.led]);
+  /** Any other way to it: a bot's page that was not in front has no way back then. */
+  const openBot = (botId: string) => { nav.opened(botId); ide.open({ kind: 'bot', botId }); };
+  /** The way back from it: to the conversation as it was, with the caret in its box again. */
+  const wayBack = (botId: string) => {
+    const place = nav.origin(botId);
+    const name = place && placeWordsRef.current && originName(placeWordsRef.current, place);
+    return name ? {
+      label: appT('rightPane.backTo').replace('{name}', name),
+      onBack: (event: { detail: number }) => {
+        if (place.kind === 'conversation') {
+          const { channelId, rootId } = place, left = caretBefore.current.get(botId) ?? '';
+          // From the keyboard the focus is not left behind on a page that is gone.
+          const box = left === channelId || left.startsWith(scopeKey(channelId, '')) ? left : event.detail === 0 ? scopeKey(channelId, rootId) : null;
+          if (box) caretTo(box);
+        }
+        nav.back(botId);
+      },
+    } : null;
+  };
 
   const openNewChatTab = useCallback((options?: OpenOptions) => {
     rememberExplicitListMode('sessions');
@@ -3201,7 +3185,7 @@ function AppContent() {
   const showGitBesideRef = useRef(showGitBeside);
   showGitBesideRef.current = showGitBeside;
 
-  const handleKeymapCommand = useCallback((command: import('@gian/shared').KeymapCommand) => {
+  const handleKeymapCommand = useCallback((command: AppCommand) => {
     if (command === 'app.settings') {
       openSettings();
       return;
@@ -3215,7 +3199,7 @@ function AppContent() {
       return;
     }
     if (command === 'layout.toggleSidebar') {
-      ide.setSidebarCollapsed(!ide.layoutRef.current.sidebar.collapsed);
+      ide.setSidebarOpen(!ide.sidebarOpen);
       return;
     }
     if (command === 'layout.togglePanel2' || command === 'layout.togglePanel3') {
@@ -3250,14 +3234,6 @@ function AppContent() {
         completed: session.completed_at != null,
       })) {
         ops.dispatch('queue.sendNow', { sessionId: activeSessionId });
-      }
-      return;
-    }
-    if (command === 'session.later') {
-      // Later toggles: a Done conversation goes in, one in Later comes out.
-      const session = activeSessionId ? findSession(activeSessionId) : undefined;
-      if (activeSessionId && session && canToggleLater(session)) {
-        ops.dispatch('session.setLater', { sessionId: activeSessionId, later: !session.later_at });
       }
       return;
     }
@@ -3349,8 +3325,10 @@ function AppContent() {
     if (runtimeAuthStatus !== 'authenticated') return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === '\\') {
+      if (comboMatches(event, FIXED_KEYS['tab.split'])) {
         event.preventDefault();
+        const box = messageBoxOf(event.target);
+        if (box) leaveBox(box);
         splitFocusedTab();
       }
     };
@@ -3482,13 +3460,6 @@ function AppContent() {
       return forkEntryForSession(session);
     },
     markUnread: sessionId => ops.dispatch('session.setUnread', { sessionId, unread: true }),
-    setLater: (sessionId, input) => ops.dispatch('session.setLater', {
-      sessionId,
-      later: input.later,
-      ...(input.remindAt !== undefined ? { remindAt: input.remindAt } : {}),
-      ...(input.since !== undefined ? { since: input.since } : {}),
-    }),
-    pickRemindTime: sessionId => setRemindPickFor(sessionId),
   };
   // The conversation's own chrome (title and menu) for the active chat.
   const chatChrome: ChatChrome | null = activeSession ? {
@@ -3501,11 +3472,11 @@ function AppContent() {
   } : null;
 
   // ─── The top bar's path: where the focused pane is ──────────────────────
-  const conversationMenuFor = (session: Session, paneId: string | null): ContextMenuEntry[] => {
+  const conversationMenuFor = (session: Session, paneId: string | null): MenuEntry[] => {
     const isActive = session.id === activeSessionId;
     const side = paneId ? otherPaneSide(wb, paneId) : 'right';
     const bot = botBySession.get(session.id);
-    const resolvedMenu: import('./components/PathBreadcrumb.js').SessionMenuActions | null = isActive && sessionMenu
+    const resolvedMenu: import('./presentation/chat-chrome.js').SessionMenuActions | null = isActive && sessionMenu
       ? sessionMenu
       : session.completed_at == null
         ? {
@@ -3563,7 +3534,7 @@ function AppContent() {
           label: sideChatLabel(appT, entry, index),
           onOpen: () => openSideChatTab(session.id, entry.id, paneId),
         })),
-      onPinSummary: () => openPanelTab(session.id, { kind: bot ? 'activity' : 'summary' }, paneId),
+      onPinSummary: () => openPanelTab(session.id, { kind: 'summary' }, paneId),
       onExport: () => downloadText(
         markdownFileName(session.name, appT('coding.session.untitled')),
         conversationMarkdown(
@@ -3576,7 +3547,6 @@ function AppContent() {
     }, appT);
   };
   const panelTitleKey = (kind: string) => kind === 'summary' ? 'chatStatus.summary'
-    : kind === 'activity' ? 'activity.title'
     : kind === 'sidechat' ? 'sidechat.title'
     : kind === 'plan' ? 'sheet.tab.plan'
     : 'ide.tab.detail';
@@ -3587,27 +3557,17 @@ function AppContent() {
     switch (ref.kind) {
       case 'chat': {
         const session = findSession(ref.sessionId);
-        const viewing = shownPanes.some(pane => pane.activeTabId === id);
         const bot = botBySession.get(ref.sessionId);
         return {
           title: session?.name || bot?.name || appT('coding.session.untitled'),
           icon: bot
             ? <BotAvatar bot={bot} size={16} />
             : <AgentLogo proxy={(session?.proxy_plugin_id ?? session?.executor ?? null) as ProductExecutor | null} fallback={session?.agent_name || session?.executor || ''} size={16} />,
-          dot: sessionTabDot(session, viewing),
+          dot: sessionTabDot(session, onScreen().sessions.has(ref.sessionId)),
         };
       }
       case 'panel': {
         const session = findSession(ref.sessionId);
-        if (ref.panel.kind === 'activity') {
-          // "Activity · gian-app lead" (mockup pinned Activity).
-          const bot = botBySession.get(ref.sessionId);
-          const name = bot?.name ?? session?.name ?? '';
-          return {
-            title: name ? appT('activity.tab').replace('{name}', name) : appT('activity.title'),
-            icon: <ActivityIcon size={16} aria-hidden />,
-          };
-        }
         const label = appT(panelTitleKey(ref.panel.kind));
         return {
           title: label,
@@ -3690,17 +3650,28 @@ function AppContent() {
 
   const describeTab = (tab: Tab): TabDescription => describe(tab.ref);
 
-  const reopenEntry = (): ContextMenuEntry =>
-    ({ id: 'reopen', label: appT('tabs.reopen'), icon: RotateCcw, shortcut: '⌘⇧T', disabled: !lastClosed(wb, canReopen), onSelect: reopenTab });
-  const tabMenu = (tab: Tab, pane: Pane): ContextMenuEntry[] => {
+  const reopenEntry = (): MenuEntry =>
+    ({ id: 'reopen', label: appT('tabs.reopen'), icon: RotateCcw, shortcut: 'tab.reopen', disabled: !lastClosed(wb, canReopen), onSelect: reopenTab });
+  /** What the menu of a file's tab has, in the window and in Panel 2. */
+  const fileEntries = (ref: Extract<TabRef, { kind: 'file' }>): MenuEntry[] => {
+    const absolute = pathOfFile(ref);
+    const file = ref.workingTreeId === null ? { absolutePath: ref.path } : { workingTreeId: ref.workingTreeId, path: ref.path };
+    return [
+      { id: 'show-in-files', label: appT('files.showInFiles'), onSelect: () => { ide.showView('files'); showInFiles(absolute, appT); } },
+      { id: 'copy-path', label: appT('sheet.copyPath'), onSelect: () => { try { void navigator.clipboard?.writeText(absolute); } catch { /* clipboard blocked */ } } },
+      { id: 'open-external', label: appT('editor.openExternal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'default' } }) },
+      { id: 'reveal', label: appT('coding.sidebar.ws.reveal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'finder' } }) },
+    ];
+  };
+  const tabMenu = (tab: Tab, pane: Pane): MenuEntry[] => {
     const index = pane.tabs.findIndex(candidate => candidate.id === tab.id);
     const side = otherPaneSide(wb, pane.id);
     const move = (to: number) => () => ide.updateWorkbench(state => moveTab(state, tab.id, pane.id, to));
-    const entries: ContextMenuEntry[] = [
-      { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: '⌘T', onSelect: () => openNewTab(pane.id) },
+    const entries: MenuEntry[] = [
+      { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: 'tab.new', onSelect: () => openNewTab(pane.id) },
       reopenEntry(),
       { kind: 'separator', id: 'sep-new' },
-      { id: 'close', label: appT('tabs.close'), shortcut: '⌘W', onSelect: () => closeTabWithEffects(tab) },
+      { id: 'close', label: appT('tabs.close'), shortcut: 'workbench.closeTab', onSelect: () => closeTabWithEffects(tab) },
       { id: 'close-others', label: appT('tabs.closeOthers'), disabled: pane.tabs.length < 2, onSelect: () => closeTabsWithEffects(pane.tabs.filter(candidate => candidate.id !== tab.id)) },
       { id: 'close-right', label: appT('tabs.closeRight'), disabled: index === pane.tabs.length - 1, onSelect: () => closeTabsWithEffects(pane.tabs.slice(index + 1)) },
       { id: 'close-all', label: appT('tabs.closeAll'), onSelect: () => closeTabsWithEffects(pane.tabs) },
@@ -3714,27 +3685,16 @@ function AppContent() {
       id: 'split',
       label: appT(side === 'left' ? 'tabs.moveLeft' : 'tabs.moveRight'),
       icon: Columns2,
-      shortcut: '⌘\\',
+      shortcut: 'tab.split',
       onSelect: () => ide.updateWorkbench(state => splitTab(state, tab.id)),
     } : {
       id: 'split',
       label: appT('tabs.splitRight'),
       icon: Columns2,
-      shortcut: '⌘\\',
+      shortcut: 'tab.split',
       onSelect: () => splitRightTab(tab),
     });
-    if (tab.ref.kind === 'file') {
-      const { workingTreeId, path } = tab.ref;
-      const absolute = pathOfFile(tab.ref);
-      const file = workingTreeId === null ? { absolutePath: path } : { workingTreeId, path };
-      entries.push(
-        { kind: 'separator', id: 'sep-file' },
-        { id: 'show-in-files', label: appT('files.showInFiles'), onSelect: () => { ide.showView('files'); showInFiles(absolute, appT); } },
-        { id: 'copy-path', label: appT('sheet.copyPath'), onSelect: () => { try { void navigator.clipboard?.writeText(absolute); } catch { /* clipboard blocked */ } } },
-        { id: 'open-external', label: appT('editor.openExternal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'default' } }) },
-        { id: 'reveal', label: appT('coding.sidebar.ws.reveal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'finder' } }) },
-      );
-    }
+    if (tab.ref.kind === 'file') entries.push({ kind: 'separator', id: 'sep-file' }, ...fileEntries(tab.ref));
     if (tab.ref.kind === 'chat') {
       const session = findSession(tab.ref.sessionId);
       if (session) {
@@ -3742,56 +3702,48 @@ function AppContent() {
         if (canMarkUnread(session)) {
           entries.push({ id: 'mark-unread', label: appT('rowMenu.markUnread'), onSelect: () => ops.dispatch('session.setUnread', { sessionId: session.id, unread: true }) });
         }
-        const isBot = botBySession.has(session.id);
-        entries.push({
+        if (!botBySession.has(session.id)) entries.push({
           id: 'pin-summary',
-          label: appT(isBot
-            ? (side === 'left' ? 'convMenu.pinActivityLeft' : 'convMenu.pinActivityRight')
-            : (side === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight')),
-          onSelect: () => openPanelTab(session.id, { kind: isBot ? 'activity' : 'summary' }, pane.id),
+          label: appT(side === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
+          onSelect: () => openPanelTab(session.id, { kind: 'summary' }, pane.id),
         });
       }
     }
     return entries;
   };
-  const stripMenu = (pane: Pane): ContextMenuEntry[] => [
-    { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: '⌘T', onSelect: () => openNewTab(pane.id) },
+  const stripMenu = (pane: Pane): MenuEntry[] => [
+    { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: 'tab.new', onSelect: () => openNewTab(pane.id) },
     reopenEntry(),
     { kind: 'separator', id: 'sep' },
     { id: 'close-all', label: appT('tabs.closeAll'), disabled: pane.tabs.length === 0, onSelect: () => closeTabsWithEffects(pane.tabs) },
   ];
 
   // ─── Tab contents ──────────────────────────────────────────────────────
-  /** What a bot's Activity opens, from the pane it shows in: pinning it
-   *  beside the conversation, an Automation, a connector, the bot's memory,
-   *  a link. */
-  const activityActionsFor = (sessionId: string, paneId: string, unpin?: () => void): ActivityActions => {
-    const pinnedKey = tabKey({ kind: 'panel', sessionId, panel: { kind: 'activity' } });
-    return {
-      pinned: wb.panes.some(candidate => candidate.tabs.some(tab => tab.id === pinnedKey)),
-      pin: () => openPanelTab(sessionId, { kind: 'activity' }, paneId),
-      ...(unpin ? { unpin } : {}),
-      openAutomation: scheduleId => openSchedule(scheduleId),
-      openConnector: (botId, bindingId, name) => openPage({ kind: 'connectors', connectorId: `${botId}:${bindingId}`, name }),
-      openMemory: botId => ide.open({ kind: 'memory', botId, path: BOT_MEMORY_CORE }, { target: 'other', relativeTo: paneId }),
-      openUrl: openConversationUrl,
-    };
-  };
-  const renderChatTab = (session: Session, pane: Pane, focused: boolean) => {
+  /** `beside`: in the right pane of a bot's page or its DM. */
+  const renderChatTab = (session: Session, pane: Pane, focused: boolean, beside: 'page' | 'dm' | null = null) => {
     const isActive = session.id === activeSessionId;
+    // A bot's own session is what its page shows: its Workers open in the right
+    // pane of that page.
+    const bot = botBySession.get(session.id);
     const directory: SessionDirectory = {
       find: sessionDirectory.find,
-      open: (sessionId, at) => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, allowArchivedReadOnly: true, at }),
+      open: (sessionId, at) => {
+        if (bot && !at && sessionDirectory.find(sessionId)?.created_by_session_id === session.id) setBotWorker(bot.id, sessionId);
+        else openChatTab(sessionId, { target: 'other', relativeTo: pane.id, allowArchivedReadOnly: true, at });
+      },
       openHere: sessionId => openChatTab(sessionId, { target: { paneId: pane.id }, allowArchivedReadOnly: true }),
-      otherSide: otherPaneSide(wb, pane.id),
+      ...(beside === 'page' ? {} : { openBot: openInBot }),
+      otherSide: bot ? 'right' : otherPaneSide(wb, pane.id),
     };
-    // 0.8 (Rev 3 §1, mock 8): a coding Session gets File · Git toggles in
-    // its header and its own sidebar; its files, diffs and commits open in
-    // Panel 2 › Preview. Bot conversations keep the plain chat.
+    // 0.8 (Rev 3 §1, mock 8): a session has its Status, Files and Git beside
+    // it; its files, diffs and commits open in Panel 2 › Preview. A bot's own
+    // session is what its page shows (renderBotPage).
     const isNonBotSession = !botBySession.has(session.id);
     const treeId = isNonBotSession ? viewedWorkingTreeId(session) : null;
     const tree = treeId ? workingTrees.find(candidate => candidate.id === treeId) ?? null : null;
     const conversation = (
+      <>
+        <ShowsSession sessionId={session.id} />
         <ConversationTab
           key={session.id}
           session={session}
@@ -3800,7 +3752,6 @@ function AppContent() {
           history={historyBySession[session.id]}
           pending={pendingBySession[session.id] ?? false}
           queue={queueBySession[session.id] ?? []}
-          plan={planStateBySession[session.id]}
           commands={sessionMainHandlers}
           fileRehype={isActive ? fileRehype : null}
           // 0.8 (mock 8 `--path`, Q20, M9.7): paths, diffs and last-turn
@@ -3811,7 +3762,6 @@ function AppContent() {
           onOpenDiff={item => openDocInPreview(session.id, false, () => { void openTranscriptDiffInSheet(item); })}
           onOpenPlan={payload => openPanelTab(session.id, { kind: 'plan', id: payload.id }, pane.id)}
           onOpenChat={request => openPanelTab(session.id, request, pane.id)}
-          onShowLastTurnChanges={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
           onReopen={() => { ops.dispatch('task.reopenSubtask', { sessionId: session.id }); }}
           onOpenAgents={() => openSettings('agents')}
           onLoadOlder={() => loadOlder(session.id, session.executor)}
@@ -3836,92 +3786,88 @@ function AppContent() {
           onConsumeMessageFocus={() => setMessageFocus(null)}
           directory={directory}
         />
+      </>
     );
     return (
       <ChatChromeContext.Provider value={chatChrome}>
-        <ActivityActionsContext.Provider value={botBySession.has(session.id) ? activityActionsFor(session.id, pane.id) : null}>
         {isNonBotSession ? (
-          <SessionHeadToolsContext.Provider value={sessionId => (sessionId === session.id
-            ? <SessionSideTabs sessionId={session.id} filesAvailable={!!tree} gitAvailable={!!tree?.branch} />
-            : null)}>
-            <SessionFrame
-              sessionId={session.id}
-              root={tree?.path ?? null}
-              branchLine={tree?.branch ? tree.branch : null}
-              filesAvailable={!!tree}
-              gitAvailable={!!tree?.branch}
-              folderNav={tree ? {
-                root: tree.path,
-                sessionLabel: displayWorkspaces.find(candidate => candidate.id === session.workspace_id)?.name ?? tree.path.split('/').filter(Boolean).at(-1) ?? tree.path,
-                defaultWorkspace: folderDefaultWorkspace,
-                workspaces: folderWorkspaces.filter(ws => ws.id !== session.workspace_id),
-                trees: folderTrees,
-                onPickFolder: pickFolder,
-              } : null}
-              onOpenFile={(path, permanent) => openPathInPreview(session.id, path, permanent)}
-              renderStatus={() => {
-                const planState = planStateBySession[session.id];
-                return (
-                  <SessionStatusBody
-                    session={session}
-                    items={itemsBySession[session.id] ?? []}
-                    planText={planState?.text}
-                    planCompleted={planState?.completed}
-                    planStatus={planState?.status}
-                    planTurn={planState?.turn}
-                    onShowLastTurn={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
-                  />
-                );
-              }}
-              renderFiles={() => (
-                <Inspector
-                  key={`s8-files:${treeId ?? ''}`}
-                  tab="files"
-                  workingTreeId={treeId}
-                  workingTrees={workingTrees}
-                  activeSessionId={session.id}
-                  onOpenFile={(rel, permanent) => {
-                    if (!tree) return;
-                    openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
-                  }}
-                  canCommit={false}
-                  onComposePrompt={text => injectComposerDraft(session.id, text)}
+          <SessionFrame
+            session={session}
+            beside={beside !== null}
+            root={tree?.path ?? null}
+            branchLine={tree?.branch ? tree.branch : null}
+            filesAvailable={!!tree}
+            gitAvailable={!!tree?.branch}
+            folderNav={tree ? {
+              root: tree.path,
+              sessionLabel: displayWorkspaces.find(candidate => candidate.id === session.workspace_id)?.name ?? tree.path.split('/').filter(Boolean).at(-1) ?? tree.path,
+              defaultWorkspace: folderDefaultWorkspace,
+              workspaces: folderWorkspaces.filter(ws => ws.id !== session.workspace_id),
+              trees: folderTrees,
+              onPickFolder: pickFolder,
+            } : null}
+            onOpenFile={(path, permanent) => openPathInPreview(session.id, path, permanent)}
+            renderStatus={() => {
+              const planState = planStateBySession[session.id];
+              return (
+                <SessionStatusBody
+                  session={session}
+                  items={itemsBySession[session.id] ?? []}
+                  planText={planState?.text}
+                  planCompleted={planState?.completed}
+                  planStatus={planState?.status}
+                  planTurn={planState?.turn}
+                  onShowLastTurn={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
                 />
-              )}
-              renderGitDiff={() => (
-                <Inspector
-                  key={`s8-changes:${treeId ?? ''}`}
-                  tab="changes"
+              );
+            }}
+            renderFiles={() => (
+              <Inspector
+                key={`s8-files:${treeId ?? ''}`}
+                tab="files"
+                workingTreeId={treeId}
+                workingTrees={workingTrees}
+                activeSessionId={session.id}
+                onOpenFile={(rel, permanent) => {
+                  if (!tree) return;
+                  openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
+                }}
+                canCommit={false}
+                onComposePrompt={text => injectComposerDraft(session.id, text)}
+              />
+            )}
+            renderGitDiff={() => (
+              <Inspector
+                key={`s8-changes:${treeId ?? ''}`}
+                tab="changes"
+                workingTreeId={treeId}
+                workingTrees={workingTrees}
+                activeSessionId={session.id}
+                onOpenFile={(rel, permanent) => {
+                  if (!tree) return;
+                  openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
+                }}
+                canCommit
+                onComposePrompt={text => injectComposerDraft(session.id, text)}
+                onOpenChangesDiff={() => openDocInPreview(session.id, false, () => showChangesDiff())}
+              />
+            )}
+            renderGitHistory={() => (
+              <Suspense fallback={null}>
+                <HistoryInspector8
                   workingTreeId={treeId}
-                  workingTrees={workingTrees}
-                  activeSessionId={session.id}
-                  onOpenFile={(rel, permanent) => {
-                    if (!tree) return;
-                    openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
+                  ownerSessionId={session.id}
+                  selectedSha={shownCommit(treeId)}
+                  onOpenCommit={commit => {
+                    if (treeId) openDocInPreview(null, false, () => openCommitInSheet({ workingTreeId: treeId, ...commit }));
                   }}
-                  canCommit
-                  onComposePrompt={text => injectComposerDraft(session.id, text)}
-                  onOpenChangesDiff={() => openDocInPreview(session.id, false, () => showChangesDiff())}
                 />
-              )}
-              renderGitHistory={() => (
-                <Suspense fallback={null}>
-                  <HistoryInspector8
-                    workingTreeId={treeId}
-                    ownerSessionId={session.id}
-                    selectedSha={shownCommit(treeId)}
-                    onOpenCommit={commit => {
-                      if (treeId) openDocInPreview(null, false, () => openCommitInSheet({ workingTreeId: treeId, ...commit }));
-                    }}
-                  />
-                </Suspense>
-              )}
-            >
-              {conversation}
-            </SessionFrame>
-          </SessionHeadToolsContext.Provider>
+              </Suspense>
+            )}
+          >
+            {conversation}
+          </SessionFrame>
         ) : conversation}
-        </ActivityActionsContext.Provider>
       </ChatChromeContext.Provider>
     );
   };
@@ -3930,11 +3876,10 @@ function AppContent() {
   const automationLinks: AutomationLinks = {
     openRun: openScheduledTurn,
     openTarget: target => {
-      if (target.kind === 'bot') ide.open({ kind: 'bot', botId: target.bot.id });
+      if (target.kind === 'bot') openBot(target.bot.id);
       else openChatTab(target.sessionId, { allowArchivedReadOnly: true });
     },
   };
-  const openBot = (botId: string) => ide.open({ kind: 'bot', botId });
   const renderAgents = (props: { focusAgent?: typeof agentFocus; keeps?: string }) => (
     <Suspense fallback={null}>
       <AgentsView
@@ -3949,11 +3894,11 @@ function AppContent() {
   placeActionsRef.current = {
     conversations: hostConversations,
     rightView,
-    showView: ide.showView,
+    showView: view => ide.showView(view, { quiet: true }),
     open: ref => {
       if (isPage(ref)) { if (ref.kind !== 'settings') openPage(ref); return; }
       const bot = dmBotOf(ref);
-      if (bot) openBotDm(bot.id); else ide.open(ref);
+      if (bot) openBotDm(bot.id); else if (ref.kind === 'bot') openBot(ref.botId); else ide.open(ref);
     },
     isArchived: sessionId => sessionCanonRef.current.facts.get(sessionId)?.disposition === 'archived',
     openSession: sessionId => openExistingSession({ sessionId, allowArchivedReadOnly: true }),
@@ -3975,10 +3920,9 @@ function AppContent() {
       const wsForTab = displayWorkspaces.find(candidate => candidate.id === sheetTab.wsId) ?? null;
       return (
         <Suspense fallback={null}>
-          <WorkspaceDetailBody
+          <WorkspacePage
             workspace={wsForTab}
             ws={ws}
-            systemConfig={systemConfig}
             onChange={() => void loadWorkspaces().then(setWorkspaces)}
             focusTreeId={sheetTab.workingTreeId}
             focusNonce={sheetTab.focusNonce}
@@ -4004,6 +3948,52 @@ function AppContent() {
     return null;
   };
 
+  /** What a bot's page can do. */
+  const botActions = (bot: BotView, pane: Pane, tab: Tab): BotPageActions => ({
+    openDm: () => openBotDm(bot.id),
+    openMemory: (path, mode) => ide.open({
+      kind: 'memory', botId: bot.id, path: path || BOT_MEMORY_CORE, ...(mode ? { mode } : {}),
+    }, { target: 'other', relativeTo: pane.id }),
+    openSession: sessionId => openChatTab(sessionId, { allowArchivedReadOnly: true }),
+    editInstructions: () => setInstructionsBot(bot),
+    rename: () => setRenameBot(bot),
+    pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
+      .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) })); },
+    delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
+    openAutomationsSettings: () => openSettings('automations'),
+    openConnectorsSettings: () => openSettings('connectors'),
+  });
+
+  /** A Worker beside a bot's page or its DM. One the app doesn't list (it is
+   *  archived) is read first. */
+  const renderWorker = (sessionId: string, pane: Pane, focused: boolean, beside: 'page' | 'dm') => {
+    const worker = findSession(sessionId);
+    return worker ? renderChatTab(worker, pane, focused, beside)
+      : workersGone.has(sessionId) ? <div className="pane-note" data-testid="worker-gone"><p>{appT('ide.chat.unavailable')}</p></div>
+      : <BotActivitySkeleton />;
+  };
+
+  const renderBotPage = (bot: BotView, tab: Tab, pane: Pane, focused: boolean) => {
+    const botSession = bot.sessionId ? findSession(bot.sessionId) : null;
+    const sessionNote = bot.conversationError
+      ? <div className="pane-note"><p>{appT('bots8.noConversation')}</p></div>
+      : <BotActivitySkeleton />;
+    return (
+      <BotPageTab
+        bot={bot}
+        sessions={displaySessions}
+        workspaceName={displayWorkspaces.find(candidate => candidate.id === bot.workspaceId)?.name ?? null}
+        workspaces={displayWorkspaces}
+        waiting={botWaits.get(bot.id) ?? 0}
+        // Beside itself in Panel 2 it is another tab.
+        back={pane.id === SPLIT_PANE ? null : wayBack(bot.id)}
+        activity={botSession ? renderChatTab(botSession, pane, focused) : sessionNote}
+        renderWorker={sessionId => renderWorker(sessionId, pane, focused, 'page')}
+        actions={botActions(bot, pane, tab)}
+      />
+    );
+  };
+
   const renderTab = (tab: Tab, pane: Pane, focused: boolean) => (
     <ErrorBoundary key={tab.id}>
       <ViewContent render={() => renderTabContent(tab, pane, focused)} />
@@ -4013,6 +4003,9 @@ function AppContent() {
   const conversationNote = (
     <div className="pane-note" data-testid="conversation-unavailable"><p>{appT(imProbe === 'pending' ? 'sheet.loading' : 'ide.chat.unavailable')}</p></div>
   );
+  /** A request of a Host that names no place for it, answered on the page that shows it. */
+  const resolveDecision: AnswerActions['onResolve'] = action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
+    action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined);
   const renderTabContent = (tab: Tab, pane: Pane, focused: boolean) => {
     const ref = tab.ref;
     switch (ref.kind) {
@@ -4023,34 +4016,25 @@ function AppContent() {
             <div className="pane-note" data-testid="chat-unavailable">
               <p>{appT(sessionSnapshotReadyRef.current ? 'ide.chat.unavailable' : 'sheet.loading')}</p>
               {sessionSnapshotReadyRef.current && (
-                <button type="button" className="btn sm secondary"
-                        onClick={() => openChatTab(ref.sessionId, { allowArchivedReadOnly: true })}>
+                <Button size="sm" onClick={() => openChatTab(ref.sessionId, { allowArchivedReadOnly: true })}>
                   {appT('ide.chat.openReadOnly')}
-                </button>
+                </Button>
               )}
             </div>
           );
         }
-        return renderChatTab(session, pane, focused);
+        // A Host without conversations: the bot's own session is its page.
+        const bot = botBySession.get(session.id);
+        return bot ? renderBotPage(bot, tab, pane, focused) : renderChatTab(session, pane, focused);
       }
       case 'panel': {
         const session = findSession(ref.sessionId);
         if (!session) return <div className="pane-note"><p>{appT('chatPanel.unavailable')}</p></div>;
         return (
           <LinkBehaviorProvider openFileInSheet={(path, permanent, line) => openPathInPreview(null, path, permanent, line)}
-                                openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}
-                                openWebUrl={ref.panel.kind === 'activity' ? openConversationUrl : undefined}>
+                                openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}>
             <FileRefRehypeContext.Provider value={session.id === activeSessionId ? fileRehype : null}>
-              <SessionDirectoryContext.Provider value={ref.panel.kind === 'activity' ? {
-                find: sessionDirectory.find,
-                // From a pinned Activity a Worker opens opposite it.
-                open: (sessionId, at) => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, allowArchivedReadOnly: true, at }),
-                openHere: sessionId => openChatTab(sessionId, { target: { paneId: pane.id }, allowArchivedReadOnly: true }),
-                otherSide: otherPaneSide(wb, pane.id),
-              } : sessionDirectory}>
-              <ActivityActionsContext.Provider value={ref.panel.kind === 'activity'
-                ? activityActionsFor(session.id, pane.id, () => closeTabWithEffects(tab))
-                : null}>
+              <SessionDirectoryContext.Provider value={sessionDirectory}>
               <PanelTab
                 session={session}
                 request={ref.panel as ChatPanelRequest}
@@ -4060,7 +4044,6 @@ function AppContent() {
                 onOpenChat={request => ide.open({ kind: 'panel', sessionId: session.id, panel: request as PanelRequestLike }, { target: { paneId: pane.id } })}
                 onClose={() => closeTabWithEffects(tab)}
               />
-              </ActivityActionsContext.Provider>
               </SessionDirectoryContext.Provider>
             </FileRefRehypeContext.Provider>
           </LinkBehaviorProvider>
@@ -4129,12 +4112,13 @@ function AppContent() {
             bots={bots ?? []}
             agentOf={sessionId => findSession(sessionId)?.proxy_plugin_id ?? null}
             onOpenWorker={sessionId => openChatTab(sessionId)}
-            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
-              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
+            onResolve={resolveDecision}
             onOpenChannel={channelId => ide.open({ kind: 'conversation', channelId })}
-            onOpenInBots={openInBots}
+            onOpenInBot={openInBot}
+            waits={botWaits}
             onSearchEverywhere={searchEverywhere}
             translation={systemConfig?.translation ?? null}
+            workerPane={sessionId => <><WorkerBeside sessionId={sessionId} />{renderWorker(sessionId, pane, focused, 'dm')}</>}
             onMessageBot={botId => {
               const dm = dmChannelForBot(botId, hostConversations.store.getSnapshot().directory);
               if (dm) ide.open({ kind: 'conversation', channelId: dm });
@@ -4147,7 +4131,7 @@ function AppContent() {
       case 'im':
         if (!hostConversations) return conversationNote;
         if (ref.view === 'threads') {
-          return <HostThreadsTab runtime={hostConversations} bots={bots ?? []} onOpen={thread => {
+          return <HostThreadsTab runtime={hostConversations} bots={bots ?? []} onOpenWorker={sessionId => openChatTab(sessionId)} onResolve={resolveDecision} onOpen={thread => {
             hostConversations.requestThread(thread.channelId, thread.root.id);
             ide.open({ kind: 'conversation', channelId: thread.channelId }, { target: { paneId: pane.id } });
           }} />;
@@ -4164,37 +4148,7 @@ function AppContent() {
       case 'bot': {
         const bot = bots?.find(candidate => candidate.id === ref.botId);
         if (!bot) return <div className="pane-note" data-testid="bot-unavailable"><p>{appT('bots8.unavailable')}</p></div>;
-        const botSession = bot.sessionId ? findSession(bot.sessionId) : null;
-        const sessionNote = bot.conversationError
-          ? <div className="pane-note"><p>{appT('bots8.noConversation')}</p></div>
-          : <BotActivitySkeleton />;
-        const openMemory = (path: string, mode?: 'preview' | 'source') => ide.open({
-          kind: 'memory', botId: bot.id, path: path || BOT_MEMORY_CORE, ...(mode ? { mode } : {}),
-        }, { target: 'other', relativeTo: pane.id });
-        return (
-          <BotPageTab
-            bot={bot}
-            workspaceName={displayWorkspaces.find(candidate => candidate.id === bot.workspaceId)?.name ?? null}
-            workspaces={displayWorkspaces}
-            activity={botSession ? renderChatTab(botSession, pane, focused) : sessionNote}
-            renderSession={sessionId => {
-              const worker = findSession(sessionId);
-              return worker ? renderChatTab(worker, pane, focused) : sessionNote;
-            }}
-            actions={{
-              openDm: () => openBotDm(bot.id),
-              openMemory,
-              openSession: sessionId => openChatTab(sessionId, { allowArchivedReadOnly: true }),
-              editInstructions: () => setInstructionsBot(bot),
-              rename: () => setRenameBot(bot),
-              pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
-                .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) })); },
-              delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
-              openAutomationsSettings: () => openSettings('automations'),
-              openConnectorsSettings: () => openSettings('connectors'),
-            }}
-          />
-        );
+        return renderBotPage(bot, tab, pane, focused);
       }
       case 'memory':
         return (
@@ -4209,31 +4163,16 @@ function AppContent() {
       case 'new-chat':
         return (
           <CodingView
-            layout="new-chat-tab"
-            onOpenAgents={() => openSettings('agents')}
             workspaces={displayWorkspaces}
-            sessions={displaySessions}
-            activeSession={null}
-            activeWorkspace={null}
-            activeSessionId={null}
-            itemsBySession={itemsBySession}
-            pendingBySession={pendingBySession}
-            queueBySession={queueBySession}
-            planStateBySession={planStateBySession}
-            historyBySession={historyBySession}
-            onLoadOlder={(sessionId, executor) => loadOlder(sessionId, executor)}
-            onRetryHistory={(sessionId, executor) => retryHistory(sessionId, executor)}
-            onSelectSession={sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' })}
             onNewWorkspace={() => setWsDialog({ kind: 'create' })}
             openNewForWorkspace={newSessionForWs}
             onConsumeOpenNewForWorkspace={() => setNewSessionForWs(null)}
             openNewWithMessage={newSessionPrefill}
             onConsumeOpenNewWithMessage={() => setNewSessionPrefill(null)}
             onCreateSession={(input) => {
-              pendingNewChatRef.current = { tabId: tab.id, since: Date.now() };
-              // First message rides the dormant pendingFirstMessage channel:
-              // the session:created socket handler consumes it and dispatches
-              // the send once the session exists (use-app-socket.ts).
+              pendingNewChatRef.current = { tabId: tab.id };
+              // The first message waits here until the Host names the session
+              // it made for this request (use-app-socket.ts sends it then).
               pendingFirstMessageRef.current = {
                 scope: { kind: 'workspace', id: input.workspaceId },
                 text: input.firstMessage,
@@ -4267,26 +4206,6 @@ function AppContent() {
               setSessions(fresh);
               setSessionCreateRunId(undefined);
             }}
-            onReopenSession={sessionId => { ops.dispatch('task.reopenSubtask', { sessionId }); }}
-            onPinSession={sessionMainHandlers.onPin}
-            onArchiveSession={sessionId => sessionMainHandlers.onArchive(sessionId, true)}
-            onSend={sessionMainHandlers.onSend}
-            onSendSkill={sessionMainHandlers.onSendSkill}
-            onStop={sessionMainHandlers.onStop}
-            onApprove={sessionMainHandlers.onApprove}
-            onQueueAdd={sessionMainHandlers.onQueueAdd}
-            onQueueRemove={sessionMainHandlers.onQueueRemove}
-            onQueueUpdate={sessionMainHandlers.onQueueUpdate}
-            onQueueClear={sessionMainHandlers.onQueueClear}
-            onQueueSendNow={sessionMainHandlers.onQueueSendNow}
-            onSteer={sessionMainHandlers.onSteer}
-            onSetMode={sessionMainHandlers.onSetMode}
-            onSetModel={sessionMainHandlers.onSetModel}
-            onSetEffort={sessionMainHandlers.onSetEffort}
-            onSetServiceTier={sessionMainHandlers.onSetServiceTier}
-            onSetNativeConfig={sessionMainHandlers.onSetNativeConfig}
-            onShowLastTurnChanges={showLastTurnChanges}
-            forkAtTurnControl={null}
             onCloseNewChat={() => closeTabWithEffects(tab)}
           />
         );
@@ -4371,7 +4290,7 @@ function AppContent() {
       <div className="pane-empty" data-testid={`pane-empty-${pane.id}`}>
         <p>{appT(`ide.empty.${viewId}`)}</p>
         {/* Sessions to go on with, when their list is folded away. */}
-        {viewId === 'bots' && recentChats.length > 0 && ide.layout.sidebar.collapsed && (
+        {viewId === 'bots' && recentChats.length > 0 && !ide.sidebarOpen && (
           <div className="recents">
             {recentChats.map(session => (
               <button key={session.id} type="button"
@@ -4393,14 +4312,15 @@ function AppContent() {
   // others are pages, where they were left.
   const selectRail = (item: RailItem) => {
     if (item === 'im' || item === 'bots' || item === 'files') { ide.showView(item); return; }
-    ide.setSidebarCollapsed(false);
-    if (item === 'settings') openSettings();
-    else { cancelNavigationIntent(); ide.showPage(item); }
+    // Its list too: also over the page, where there is no room beside it.
+    if (item === 'settings') openSettings(undefined, () => ide.setSidebarOpen(true));
+    else { cancelNavigationIntent(); ide.showPage(item); ide.setSidebarOpen(true); }
   };
   const messagesList = hostConversations ? (
     <HostConversationsSidebar
       runtime={hostConversations}
       bots={bots ?? []}
+      waits={botWaits}
       activeKey={hostActiveKey}
       actions={{
         openChannel: channelId => ide.open({ kind: 'conversation', channelId }),
@@ -4408,6 +4328,8 @@ function AppContent() {
         openLater: () => ide.open({ kind: 'im', view: 'later' }),
         openDrafts: () => ide.open({ kind: 'im', view: 'drafts' }),
         openBotDm,
+        openInBot,
+        openBotQuestion: botId => openBotDm(botId, undefined, channelId => hostConversations.requestQuestion(channelId)),
       }}
     />
   ) : (
@@ -4431,12 +4353,12 @@ function AppContent() {
       actions={{
         openBot: botId => {
           setBotWorker(botId, null);
-          ide.open({ kind: 'bot', botId });
+          openBot(botId);
         },
         newSession: () => handleKeymapCommand('session.new'),
         renameBot: bot => setRenameBot(bot),
         openWorker: (sessionId, botId) => {
-          ide.open({ kind: 'bot', botId });
+          openBot(botId);
           setBotWorker(botId, sessionId);
         },
         openSession: sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' }),
@@ -4463,22 +4385,17 @@ function AppContent() {
       />
     );
 
-  const previewTitle = (tab: PreviewTab): string => {
-    switch (tab.ref.kind) {
-      case 'file': return tab.ref.path.split('/').at(-1) ?? tab.ref.path;
-      case 'doc': return tab.ref.name;
-      case 'sidechat': {
-        const ref = tab.ref;
-        const records = sideChats
-          .filter(entry => entry.parent_session_id === ref.parentSessionId)
-          .sort((a, b) => a.created_at.localeCompare(b.created_at));
-        const index = records.findIndex(entry => entry.id === ref.sideChatId);
-        return index >= 0
-          ? `${appT('sidechat.tab.title')} · ${sideChatLabel(appT, records[index]!, index)}`
-          : appT('sidechat.tab.title');
+  /** A tab of Preview looks like the same thing in the window's tabs. */
+  const previewFace = ({ ref }: PreviewTab): TabFace => {
+    switch (ref.kind) {
+      case 'file':
+      case 'sidechat': return describe(ref);
+      case 'doc': return { ...describe({ kind: 'doc', docId: ref.docId, name: ref.name, ...(ref.path ? { path: ref.path } : {}) }), title: ref.name };
+      case 'split': {
+        const face = describe(ref.tab);
+        return { ...face, title: appT('tabs.splitTitle').replace('{name}', face.title) };
       }
-      case 'split': return appT('tabs.splitTitle').replace('{name}', describeTab(makeTab(tab.ref.tab)).title);
-      case 'attachment': return tab.ref.name;
+      case 'attachment': return { title: ref.name, icon: <DocIcon kind={ATTACHMENT_ICON[previewKind(ref.name, ref.type ?? '')]} size={16} /> };
     }
   };
   const renderPreviewTab = (tab: PreviewTab): ReactNode => {
@@ -4538,11 +4455,11 @@ function AppContent() {
         // A second, live render of the Panel 1 tab. Its own pane id keeps
         // focus, keyboard and "open beside" in Panel 1's hands.
         const duplicate: Tab = { ...makeTab(ref.tab), id: `split:${ref.key}` };
-        const pane: Pane = { id: 'p2-split', tabs: [duplicate], activeTabId: duplicate.id, recent: [duplicate.id] };
+        const pane: Pane = { id: SPLIT_PANE, tabs: [duplicate], activeTabId: duplicate.id, recent: [duplicate.id] };
         return <div key={tab.id} className="p8-split" data-testid="preview-split">{renderTab(duplicate, pane, false)}</div>;
       }
       case 'attachment':
-        return <AttachmentPreviewView key={tab.id} name={ref.name} url={ref.url} {...(ref.type ? { type: ref.type } : {})} />;
+        return <AttachmentPreviewView key={tab.id} name={ref.name} url={ref.url} {...(ref.type ? { type: ref.type } : {})} {...(ref.size !== undefined && { size: ref.size })} />;
     }
   };
 
@@ -4578,7 +4495,6 @@ function AppContent() {
                 onTitleChange={(name) => sheetActions.setTabName(sheetTab.id, name)}
                 visible={rightView === 'browser'
                   && activeTabByGroup.browser === sheetTab.id
-                  && !paletteOpen
                   && !zoomImage
                   && !hasPendingScheduleConfirmation
                   && feedbackState.confirms.length === 0}
@@ -4587,15 +4503,16 @@ function AppContent() {
           }
           if (sheetTab.kind === 'term') {
             return (
-              <div className="sheet-term">
+              <TerminalTab profile={sheetTab.terminalProfile}>
                 <Suspense fallback={null}>
                   <Terminal
                     instanceKey={`term:${sheetTab.id}`}
                     preferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
                     wire={makeWorkbenchWire(ws, sheetTab.id, sheetTab.terminalProfile ?? {}, ops.dispatch)}
+                    onOpenLink={desktopBridge()?.browser ? openConversationUrl : undefined}
                   />
                 </Suspense>
-              </div>
+              </TerminalTab>
             );
           }
           return null;
@@ -4604,14 +4521,15 @@ function AppContent() {
       {(rightView === 'preview' || previewUnsaved) && (
         <PreviewPanel
           hidden={rightView !== 'preview'}
-          title={previewTitle}
+          face={previewFace}
+          menu={tab => (tab.ref.kind === 'file' ? fileEntries(tab.ref) : [])}
           render={renderPreviewTab}
           onFocus={() => { activeSurfaceRef.current = 'preview'; }}
           onEmptied={() => {
             activeSurfaceRef.current = 'workbench';
             ide.setRightView(null);
           }}
-          onCloseTab={confirmClosePreviewTab}
+          onClose={closablePreviewTabs}
         />
       )}
     </Suspense>
@@ -4641,7 +4559,7 @@ function AppContent() {
     <OperationDispatcherProvider dispatcher={ops}>
     <ImageZoomContext.Provider value={(src, alt) => setZoomImage({ src, alt })}>
     <ScheduleOpenContext.Provider value={openSchedule}>
-    <ContextMenuProvider>
+    <MenuProvider>
     <ConversationMenuHost
       entriesFor={sessionId => {
         const session = findSession(sessionId);
@@ -4685,7 +4603,7 @@ function AppContent() {
       <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />
       {unsavedClose && (
         <UnsavedChangesDialog
-          names={unsavedClose.dirty.map(tab => ('ephemeral' in tab ? previewTitle(tab) : describeTab(tab).title))}
+          names={unsavedClose.dirty.map(tab => ('ephemeral' in tab ? previewFace(tab) : describeTab(tab)).title)}
           onSave={async () => {
             for (const tab of unsavedClose.dirty) {
               if (!(await saveDirtyTab('ephemeral' in tab ? previewPageId(tab) : tab.id))) return false;
@@ -4733,29 +4651,15 @@ function AppContent() {
           }}
         />
       )}
-      {remindPickFor && (
-        <RemindAtDialog
-          initial={findSession(remindPickFor)?.later_remind_at ?? null}
-          onClose={() => setRemindPickFor(null)}
-          onSet={remindAt => chatRowActions.setLater?.(remindPickFor, {
-            later: true,
-            remindAt,
-            since: findSession(remindPickFor)?.later_at ?? null,
-          })}
-        />
-      )}
       <BotDeleteHost />
       {scheduleSession && (
-        <div className="a8-sheet-layer" data-testid="schedule-session-layer"
-             onMouseDown={event => { if (event.target === event.currentTarget) setScheduleSession(null); }}>
-          <NewAutomationSheet
-            bots={bots ?? []}
-            sessions={displaySessions}
-            fixedSession={scheduleSession}
-            onClose={() => setScheduleSession(null)}
-            onCreated={created => toast({ kind: 'success', message: appT('auto8.new.scheduled').replace('{name}', created.name).replace('{session}', scheduleSession.name ?? appT('coding.session.untitled')) })}
-          />
-        </div>
+        <NewAutomationDialog
+          bots={bots ?? []}
+          sessions={displaySessions}
+          fixedSession={scheduleSession}
+          onClose={() => setScheduleSession(null)}
+          onCreated={created => toast({ kind: 'success', message: appT('auto8.new.scheduled').replace('{name}', created.name).replace('{session}', scheduleSession.name ?? appT('coding.session.untitled')) })}
+        />
       )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette
         open={paletteOpen}
@@ -4764,7 +4668,6 @@ function AppContent() {
         workspaces={displayWorkspaces}
         context={{
           hasActiveSession: activeSessionId != null,
-          activeSessionCanToggleLater: activeSessionId != null && canToggleLater(findSession(activeSessionId)),
           workbenchActive: true,
           canGoBack,
           canGoForward,
@@ -4789,15 +4692,17 @@ function AppContent() {
         } : undefined}
       /></Suspense>}
       <PreviewRouteContext.Provider value={previewRoute}>
+      <MessageFilesProvider>
+      <ScreenReports sessions={sessionById} ops={ops} ready={wsState === 'open' && authed} locale={locale} />
       <GroupSlotsProvider runtime={groupRuntime}>
       <IdeShell
         ide={ide}
         rail={(
           <SideRail
             active={railItem}
-            sidebarOpen={!ide.layout.sidebar.collapsed}
+            sidebarOpen={ide.sidebarOpen}
             onSelect={selectRail}
-            onToggleSidebar={() => ide.setSidebarCollapsed(!ide.layoutRef.current.sidebar.collapsed)}
+            onToggleSidebar={() => ide.setSidebarOpen(!ide.sidebarOpen)}
             imUnread={imUnread}
             botsBadge={botsNeedsYouCount(bots ?? [], displaySessions)}
             foot={chips}
@@ -4837,19 +4742,14 @@ function AppContent() {
         rightPanel={rightPanel}
       />
       </GroupSlotsProvider>
+      </MessageFilesProvider>
       </PreviewRouteContext.Provider>
-      {forkingSession && (
-        <div className="fork-toast" role="status" aria-live="polite">
-          <span className="spinner" />
-          <span>{appT('coding.forking')}</span>
-        </div>
-      )}
       <ScheduleConfirmationHost />
       <Toaster />
     </div>
     </ChatRowActionsContext.Provider>
     </ConversationMenuHost>
-    </ContextMenuProvider>
+    </MenuProvider>
     </ScheduleOpenContext.Provider>
     </ImageZoomContext.Provider>
     </OperationDispatcherProvider>

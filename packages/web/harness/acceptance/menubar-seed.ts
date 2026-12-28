@@ -23,6 +23,8 @@
  *                 with no quota data (sign-in required, not supported)
  *   near-limit    (WS-3b) windows at 82%, 96% and 100% for the warning
  *                 palette, stale data, an error with and without data
+ *   resets        (0.8.5) everything that can stand beside a bar: a time of
+ *                 every length, none, "Resetting", and a limit without a number
  *
  * Times derive from the page clock (the harness fixes it), so labels are
  * stable. Bucket tokens are total tokens, as in the contract.
@@ -42,7 +44,7 @@ import type {
 import { getSkinEntry, type MenubarAppearance, type MenubarTheme, type SkinId } from '@gian/shared';
 import type { ActiveGroup, MenubarBridgeV2, MenubarSnapshotV2, UsageSummaryV2 } from '../../src/menubar/v2-types.js';
 
-export const MENUBAR_SEEDS = ['normal', 'mixed', 'quota-states', 'refresh', 'v1', 'empty', 'live', 'near-limit'] as const;
+export const MENUBAR_SEEDS = ['normal', 'mixed', 'quota-states', 'refresh', 'v1', 'empty', 'live', 'near-limit', 'resets'] as const;
 export type MenubarSeedName = (typeof MENUBAR_SEEDS)[number];
 
 const MIN = 60_000;
@@ -242,6 +244,18 @@ const codexWeekly = (now: number, extra: Partial<OfficialQuotaAccount> = {}) => 
   ...extra,
 });
 
+/** Limits with everything that can stand beside their bars; the Usage tab of an Agent shows the same (`&quota=1`). */
+export const everyReset = (now: number): OfficialQuotaAccount => claude(now, { windows: [
+  { id: '5h', label: '5h', usedRatio: 0.96, resetAt: now + 23 * HOUR + 58 * MIN, windowDurationMinutes: 300 },
+  { id: '5h-opus', label: 'Opus 5h', usedRatio: 0.07, resetAt: now + 20_000, windowDurationMinutes: 300 },
+  { id: 'daily', label: 'Daily', usedRatio: 0.7, resetAt: now - 1_000, windowDurationMinutes: 1_440 },
+  { id: 'weekly', label: 'Weekly', usedRatio: 1, resetAt: now + 3 * DAY + 6 * HOUR, windowDurationMinutes: 10_080 },
+  { id: 'weekly-both', label: 'Claude and GPT Models Weekly', usedRatio: 0, resetAt: null, windowDurationMinutes: 10_080 },
+  { id: 'monthly', label: 'Monthly', usedRatio: 0.82, resetAt: now + 10 * DAY, windowDurationMinutes: 43_200 },
+  { id: 'monthly-code', label: 'Monthly Code', usedRatio: 0.36, resetAt: now + 340 * DAY, windowDurationMinutes: 43_200 },
+  { id: 'monthly-other', label: 'Monthly Other', usedRatio: null, resetAt: now + 8 * DAY, windowDurationMinutes: 43_200 },
+] });
+
 const signInRequired = (now: number) => account(now, {
   accountKey: 'acct-claude-team', agentIds: ['ag-claude-team'], pluginId: 'claude', label: 'Claude Team',
   eligibility: 'auth_required', status: 'auth_required', freshness: 'none', fetchedAt: null,
@@ -364,6 +378,18 @@ const SEEDS: Record<MenubarSeedName, Seed> = {
       signInRequired(now),
     ],
   },
+  resets: {
+    selection: { mode: 'rolling', period: 'month' },
+    v2: true,
+    today: NORMAL_AGENTS,
+    // One that has nearly everything, one of a few percent, one that rounds to none.
+    range: [{ ...NORMAL_AGENTS[0]!, total: 980_000_000 }, NORMAL_AGENTS[1]!, { ...NORMAL_AGENTS[2]!, total: 61_000_000 }, MIXED_WEEK[6]!],
+    quota: now => [
+      everyReset(now),
+      codexWeekly(now, { windows: [{ id: 'weekly', label: 'Weekly', usedRatio: 0.5, resetAt: null, windowDurationMinutes: 10_080 }] }),
+      kimiCode(now, { status: 'stale', freshness: 'stale', error: 'timeout', fetchedAt: now - 3 * HOUR }),
+    ],
+  },
 };
 
 /** Fictional pending rows for the v1 snapshot only (the "before" Todo). */
@@ -394,21 +420,48 @@ export interface SeedAppearanceOptions {
   glass?: boolean;
   /** Report a Slack theme or the custom theme (0.8.5). */
   theme?: MenubarTheme;
+  /** What the Host does (0.8.5); an answer when left out. */
+  state?: MenubarSeedState;
 }
+
+/** loading: it never answers. offline: it doesn't from the start. lost: it
+ *  answers once, then no more. quota-failed: the quota can't be read again.
+ *  partial, started: what the numbers lack. models: with a list by model. */
+export const MENUBAR_STATES = ['loading', 'offline', 'lost', 'quota-failed', 'partial', 'started', 'models'] as const;
+export type MenubarSeedState = (typeof MENUBAR_STATES)[number];
 
 /** A fake bridge for one seed. `skin` follows the harness theme unless the
  * options name one. */
 export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', options: SeedAppearanceOptions = {}): GianMenubarBridge & { emit(change: MenubarChange): void } {
   const listeners = new Set<(change: MenubarChange) => void>();
   const seed = SEEDS[name];
+  const { state } = options;
+  let gone = state === 'offline';
+  let leaving: ReturnType<typeof setTimeout> | undefined;
+  const emit = (change: MenubarChange) => { for (const listener of listeners) listener(change); };
+  const answer = async <T>(value: () => T): Promise<T> => {
+    if (state === 'loading') return new Promise<T>(() => undefined);
+    if (gone) throw new Error('Host unavailable');
+    if (state === 'lost') leaving ??= setTimeout(() => { gone = true; emit({ type: 'local' }); }, 300);
+    return value();
+  };
+  const told = (made: UsageSummaryV2): UsageSummaryV2 => ({
+    ...made,
+    ...(state === 'partial' && { coverage: 'partial' as const }),
+    ...(state === 'started' && { trackingStartedAt: made.from + HOUR }),
+    ...(state === 'models' && { byModel: made.byAgent.flatMap((agent, index) => [0.7, 0.3].map((part, at) => ({
+      ...agent, id: `model-${index}-${at}`, label: `${agent.label} ${['large', 'small'][at]}`,
+      totalTokens: Math.round(agent.totalTokens * part), activeTokens: Math.round(agent.activeTokens * part),
+    }))) }),
+  });
   const snapshotV2 = (selection: UsageSelection): MenubarSnapshotV2 => {
     const now = Date.now();
     const isSeedRange = selection.mode === seed.selection.mode && selection.period === seed.selection.period;
     const todaySelection: UsageSelection = { mode: 'calendar', period: 'day' };
     return {
       asOf: now,
-      today: summary(todaySelection, seed.today, now),
-      selectedRange: summary(selection, isSeedRange ? seed.range : seed.today, now),
+      today: told(summary(todaySelection, seed.today, now)),
+      selectedRange: told(summary(selection, isSeedRange ? seed.range : seed.today, now)),
       officialQuota: { asOf: now, accounts: seed.quota(now) },
     };
   };
@@ -418,7 +471,7 @@ export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', 
   };
   let preferences: MenubarPreferences = { showTokens: true, showTodoCount: true, selection: seed.selection };
   const bridge: GianMenubarBridge & Partial<Pick<MenubarBridgeV2, 'getSnapshotV2'>> = {
-    getSnapshot: async selection => {
+    getSnapshot: selection => answer(() => {
       const next = snapshotV2(selection);
       const v1: MenubarSnapshot = {
         asOf: next.asOf,
@@ -428,9 +481,9 @@ export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', 
         pending: PENDING,
       };
       return v1;
-    },
+    }),
     getPending: async () => ({ pendingTotal: 5, pending: PENDING }),
-    getQuota: async () => quota(),
+    getQuota: () => (state === 'quota-failed' ? new Promise((_, fail) => { setTimeout(() => fail(new Error('Quota unavailable')), 200); }) : answer(quota)),
     refreshQuota: () => (seed.hangRefresh ? new Promise<OfficialQuotaSnapshot>(() => undefined) : Promise.resolve(quota())),
     getPreferences: async () => preferences,
     setPreferences: async next => { preferences = next; return next; },
@@ -440,6 +493,6 @@ export function createSeedBridge(name: MenubarSeedName, theme: 'warm' | 'dark', 
     hide: async () => undefined,
     onChanged: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
-  if (seed.v2) bridge.getSnapshotV2 = async selection => snapshotV2(selection);
-  return Object.assign(bridge, { emit: (change: MenubarChange) => { for (const listener of listeners) listener(change); } });
+  if (seed.v2) bridge.getSnapshotV2 = selection => answer(() => snapshotV2(selection));
+  return Object.assign(bridge, { emit });
 }

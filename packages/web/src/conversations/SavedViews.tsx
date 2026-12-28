@@ -13,8 +13,8 @@
  */
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowUpRight, Bookmark, BookmarkX, Check, ChevronDown, ChevronRight, CornerDownRight, FilePenLine, Hash, MessagesSquare, Pencil, Trash2 } from 'lucide-react';
-import { formatTime } from '@gian/chat-ui';
-import { projectSearchText } from '@gian/shared';
+import { formatDayTime, MESSAGE_FACE } from '@gian/chat-ui';
+import { plainExcerpt } from '../utils/excerpt.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { AuthorAvatar, botLookFor, type BotLook } from './ConversationMessages.js';
@@ -25,6 +25,7 @@ import type { LaterItem } from './local-im-extras.js';
 import { discardDraft, draftsVersion, listDrafts, subscribeDrafts, type DraftEntry } from './scope-memory.js';
 import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
 import { OPENS } from '../workbench/open-gesture.js';
+import { Button, ContentHead, EmptyLine, IconButton, tipIfCut } from '../ui/index.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -33,11 +34,6 @@ const fill = (template: string, values: Record<string, string | number>) =>
 export const LATER_COLLAPSE_HEIGHT = 260;
 
 const EMPTY_BOTS: ReadonlyMap<string, BotLook> = new Map();
-
-const plainExcerpt = (text: string, max = 48): string => {
-  const clean = projectSearchText(text).replace(/\s+/g, ' ').trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
-};
 
 const sameMember = (member: ConversationDirectoryEntry['members'][number], author: ConversationActor): boolean =>
   member.id === author.id
@@ -92,7 +88,7 @@ function Where({ entry, channelId, rootId, rootText, bots }: {
     const excerpt = rootText ? plainExcerpt(rootText) : '';
     const label = excerpt ? fill(t('im.saved.threadQuoted'), { where: place, root: excerpt }) : fill(t('im.home.inThread'), { where: place });
     return (
-      <span className="cv-li-src" title={label}><MessagesSquare aria-hidden /><span className="cv-li-src-text">{label}</span></span>
+      <span className="cv-li-src" {...tipIfCut()}><MessagesSquare aria-hidden /><span className="cv-li-src-text">{label}</span></span>
     );
   }
   if (entry?.kind === 'group') return <span className="cv-li-src"><Hash aria-hidden /><span className="cv-li-src-text">{title}</span></span>;
@@ -137,21 +133,21 @@ function LaterCard({ item, entry, directory, bots, rootExcerpt, onOpenAt, onSetD
       <div className="cv-later-top">
         <Where entry={entry} channelId={item.channelId} rootId={item.rootId} rootText={rootExcerpt} bots={bots} />
         <div className="cv-li-a">
-          <button type="button" className="cv-li-btn" data-testid={`later-open-${item.id}`}
-                  {...OPENS} onClick={() => onOpenAt(item.channelId, { rootId: item.rootId, entryId: item.entryId })}><ArrowUpRight aria-hidden />{t('im.home.open')}</button>
-          <button type="button" className="cv-li-btn" data-testid={`later-done-${item.id}`} onClick={() => onSetDone(!item.done)}>
-            <Check aria-hidden />{t(item.done ? 'im.saved.undone' : 'im.home.done')}
-          </button>
-          <button type="button" className="cv-tr-btn" data-testid={`later-remove-${item.id}`} aria-label={t('im.saved.remove')} title={t('im.saved.remove')}
-                  onClick={onRemove}><BookmarkX aria-hidden /></button>
+          <Button size="sm" icon={<ArrowUpRight />}
+            data-testid={`later-open-${item.id}`}
+            {...OPENS}
+            onClick={() => onOpenAt(item.channelId, { rootId: item.rootId, entryId: item.entryId })}>{t('im.home.open')}</Button>
+          <Button size="sm" icon={<Check />} data-testid={`later-done-${item.id}`} onClick={() => onSetDone(!item.done)}>{t(item.done ? 'im.saved.undone' : 'im.home.done')}
+          </Button>
+          <IconButton size="sm" icon={<BookmarkX />} label={t('im.saved.remove')} data-testid={`later-remove-${item.id}`} onClick={onRemove} />
         </div>
       </div>
       <div className="cv-later-msg">
-        <AuthorAvatar author={{ ...item.author, name: authorName }} bots={bots} size={32} />
+        <AuthorAvatar author={{ ...item.author, name: authorName }} bots={bots} size={MESSAGE_FACE} />
         <div className="cv-li-b">
           <div className="cv-li-hd">
             <b>{authorName}</b>
-            {Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatTime(item.at)}</time>}
+            {Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatDayTime(item.at)}</time>}
           </div>
           <div ref={bodyRef} id={bodyId} className="cv-later-body cv-bd msg-text md" data-testid={`later-body-${item.id}`}
                data-collapsed={collapsed ? 'true' : undefined}>
@@ -180,7 +176,8 @@ export function LaterView({ later, directory, bots, onOpenAt, rootText }: {
   const t = useT();
   const [completedOpen, setCompletedOpen] = useState(false);
   const entries = useMemo(() => new Map(directory.map(entry => [entry.channelId, entry])), [directory]);
-  const open = later.items.filter(item => !item.done);
+  // The last one saved on top.
+  const open = later.items.filter(item => !item.done).sort((a, b) => b.savedAt - a.savedAt);
   const done = later.items.filter(item => item.done);
   const row = (item: LaterItem) => (
     <LaterCard key={item.id} item={item} entry={entries.get(item.channelId) ?? null} directory={directory} bots={bots}
@@ -189,16 +186,14 @@ export function LaterView({ later, directory, bots, onOpenAt, rootText }: {
   );
   return (
     <section className="cv-list-view" data-testid="im-later" aria-labelledby="im-later-title">
-      <header className="cv-head cv-list-head">
-        <Bookmark className="cv-head-hash" aria-hidden />
-        <h2 id="im-later-title">{t('im.saved.later')}</h2>
-        <span className="cv-head-sub">{fill(t(open.length === 1 ? 'im.saved.countOne' : 'im.saved.countMany'), { n: open.length })}</span>
-      </header>
+      <ContentHead mark={<Bookmark />} title={t('im.saved.later')} titleId="im-later-title">
+        <span className="cv-list-sub">{open.length > 0 && fill(t(open.length === 1 ? 'im.saved.countOne' : 'im.saved.countMany'), { n: open.length })}</span>
+      </ContentHead>
       <div className="cv-scroll cv-list-scroll">
         <div className="cv-list-content cv-later-list">
-        {!later.served && <p className="cv-list-empty" data-testid="im-later-gated">{t('im.saved.gated')}</p>}
-        {later.served && later.error && <p className="cv-list-empty" role="alert">{later.error}</p>}
-        {later.served && later.loaded && !later.error && open.length === 0 && <p className="cv-list-empty" data-testid="im-later-empty">{t('im.saved.empty')}</p>}
+        {!later.served && <EmptyLine data-testid="im-later-gated">{t('im.saved.gated')}</EmptyLine>}
+        {later.served && later.error && <EmptyLine role="alert">{later.error}</EmptyLine>}
+        {later.served && later.loaded && !later.error && open.length === 0 && <EmptyLine data-testid="im-later-empty">{t('im.saved.empty')}</EmptyLine>}
         {open.map(row)}
         {done.length > 0 && (
           <div className="cv-done-group">
@@ -218,7 +213,7 @@ const ago = (at: number, t: (key: string) => string): string => {
   const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
   if (minutes < 1) return t('im.drafts.justNow');
   if (minutes < 60) return fill(t('im.drafts.minutes'), { n: minutes });
-  return formatTime(at);
+  return formatDayTime(at);
 };
 
 export function DraftsView({ directory, bots, onOpenAt, rootText }: {
@@ -239,28 +234,29 @@ export function DraftsView({ directory, bots, onOpenAt, rootText }: {
         <div className="cv-li-b">
           <Where entry={entries.get(draft.channelId) ?? null} channelId={draft.channelId} rootId={draft.rootId}
                  rootText={draft.rootId ? rootText(draft.channelId, draft.rootId) : null} bots={bots} />
-          <div className="cv-li-txt">{draft.text || fill(t('im.drafts.attachments'), { n: draft.attachments })}</div>
+          <div className="cv-li-txt">{draft.text.trim() || fill(t(draft.attachments === 1 ? 'im.drafts.attachment' : 'im.drafts.attachments'), { n: draft.attachments })}</div>
           <div className="cv-li-tm">{fill(t('im.drafts.edited'), { when: ago(draft.editedAt, t) })}</div>
         </div>
         <div className="cv-li-a">
-          <button type="button" className="cv-li-btn primary" data-testid={`draft-resume-${key}`}
-                  {...OPENS} onClick={() => onOpenAt(draft.channelId, { rootId: draft.rootId, entryId: null })}><CornerDownRight aria-hidden />{t('im.drafts.resume')}</button>
-          <button type="button" className="cv-tr-btn" data-testid={`draft-discard-${key}`} aria-label={t('im.drafts.discard')} title={t('im.drafts.discard')}
-                  onClick={() => discardDraft(draft.channelId, draft.rootId)}><Trash2 aria-hidden /></button>
+          <Button size="sm" variant="primary" icon={<CornerDownRight />}
+            data-testid={`draft-resume-${key}`}
+            {...OPENS}
+            onClick={() => onOpenAt(draft.channelId, { rootId: draft.rootId, entryId: null })}>{t('im.drafts.resume')}</Button>
+          <IconButton size="sm" icon={<Trash2 />} label={t('im.drafts.discard')}
+            data-testid={`draft-discard-${key}`}
+            onClick={() => discardDraft(draft.channelId, draft.rootId)} />
         </div>
       </article>
     );
   };
   return (
     <section className="cv-list-view" data-testid="im-drafts" aria-labelledby="im-drafts-title">
-      <header className="cv-head cv-list-head">
-        <FilePenLine className="cv-head-hash" aria-hidden />
-        <h2 id="im-drafts-title">{t('im.drafts.title')}</h2>
-        <span className="cv-head-sub">{t('im.drafts.sub')}</span>
-      </header>
+      <ContentHead mark={<FilePenLine />} title={t('im.drafts.title')} titleId="im-drafts-title">
+        <span className="cv-list-sub">{t('im.drafts.sub')}</span>
+      </ContentHead>
       <div className="cv-scroll cv-list-scroll">
         <div className="cv-list-content">
-        {drafts.length === 0 && <p className="cv-list-empty" data-testid="im-drafts-empty">{t('im.drafts.empty')}</p>}
+        {drafts.length === 0 && <EmptyLine data-testid="im-drafts-empty">{t('im.drafts.empty')}</EmptyLine>}
         {drafts.map(row)}
         </div>
       </div>

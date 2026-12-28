@@ -4356,6 +4356,9 @@ func (s *Store) ToggleReaction(ctx context.Context, conversationID, messageID, m
 }
 
 func (s *Store) ToggleReactionWithOutbox(ctx context.Context, conversationID, messageID, memberID, emoji string, on bool, outbox *OutboxItem) ([]Reaction, error) {
+	if !ValidReactionEmoji(emoji) {
+		return nil, NewHostError(HostErrInvalidArgument, nil)
+	}
 	var updated []Reaction
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		var raw string
@@ -6197,8 +6200,9 @@ func (s *Store) ListDrafts(ctx context.Context, ownerMemberIDs []string) ([]Draf
 		args[i] = id
 	}
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT DISTINCT d.conversation_id, d.root_id, d.body, d.updated_at
+		SELECT DISTINCT d.conversation_id, d.root_id, d.body, d.updated_at, COALESCE(v.revision,1)
 		FROM im_drafts d
+		LEFT JOIN im_draft_revisions v USING(conversation_id,root_id)
 		JOIN im_conversation_members cm ON cm.conversation_id = d.conversation_id AND cm.member_id IN (`+strings.Join(ph, ",")+`)
 		ORDER BY d.updated_at DESC
 	`, args...)
@@ -6211,7 +6215,7 @@ func (s *Store) ListDrafts(ctx context.Context, ownerMemberIDs []string) ([]Draf
 	for rows.Next() {
 		var d Draft
 		var rootID string
-		if err := rows.Scan(&d.ConversationID, &rootID, &d.Body, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ConversationID, &rootID, &d.Body, &d.UpdatedAt, &d.Revision); err != nil {
 			return nil, err
 		}
 		if rootID != "" {
@@ -6224,6 +6228,11 @@ func (s *Store) ListDrafts(ctx context.Context, ownerMemberIDs []string) ([]Draf
 }
 
 func (s *Store) SaveDraft(ctx context.Context, conversationID string, rootID *string, body string) error {
+	var revision int64
+	return s.saveDraft(ctx, conversationID, rootID, body, DraftCondition{}, &revision)
+}
+
+func (s *Store) saveDraft(ctx context.Context, conversationID string, rootID *string, body string, condition DraftCondition, revision *int64) error {
 	now := FormatTimestamp(time.Now())
 	rootKey := ""
 	if rootID != nil {
@@ -6248,13 +6257,34 @@ func (s *Store) SaveDraft(ctx context.Context, conversationID string, rootID *st
 			}
 			rootKey = resolvedID
 		}
+		var current *Draft
+		d := Draft{ConversationID: conversationID}
+		if rootKey != "" {
+			d.RootID = &rootKey
+		}
+		err := tx.QueryRowContext(ctx, `SELECT body,updated_at,COALESCE(v.revision,1) FROM im_drafts d
+		 LEFT JOIN im_draft_revisions v USING(conversation_id,root_id)
+		 WHERE d.conversation_id=? AND d.root_id=?`, conversationID, rootKey).Scan(&d.Body, &d.UpdatedAt, &d.Revision)
+		if err == nil {
+			current = &d
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := CheckDraft(condition, current); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO im_draft_revisions (conversation_id,root_id,revision) VALUES (?,?,?)
+		  ON CONFLICT(conversation_id,root_id) DO UPDATE SET revision=revision+1 RETURNING revision`,
+			conversationID, rootKey, d.Revision+1).Scan(revision); err != nil {
+			return err
+		}
 		if strings.TrimSpace(body) == "" {
 			_, err := tx.ExecContext(ctx, `
 				DELETE FROM im_drafts WHERE conversation_id = ? AND root_id = ?
 			`, conversationID, rootKey)
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO im_drafts (conversation_id, root_id, body, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(conversation_id, root_id) DO UPDATE SET

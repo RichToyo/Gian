@@ -2,7 +2,7 @@
  * v0.8.4 WS-B2: @mention pills everywhere a message's words show, with #92's
  * mention module (MentionText / mentions.ts): Followed threads (the summary
  * card and the loaded replies), Saved, forwarded quotes and the "replied to
- * a thread" excerpt, and Home (round 2). A mention inside code stays code. Also: a remote or
+ * a thread" excerpt. A mention inside code stays code. Also: a remote or
  * bridged author's `avatarUrl` in the timeline, else the letter.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
@@ -19,7 +19,6 @@ import { mentionTargets } from '../src/conversations/mentions.js';
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
 import { conversationScene } from '@gian/shared/bot-channel-fixtures';
 import { createMockLocalImExtras, fixtureMentions } from '../src/conversations/local-im-extras-mock.js';
-import { createRuntime, HostHomeTab } from '../src/conversations/HostConversations.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import { laterState } from '../src/conversations/later-model.js';
@@ -151,29 +150,5 @@ describe('remote authors’ avatars', () => {
     expect(screen.getByTestId('plain-person')).toHaveTextContent('L');
     expect(screen.getByTestId('local-bot').querySelector('img')).toBeNull();
     expect(container).toBeTruthy();
-  });
-});
-
-describe('Home', () => {
-  it('draws pills in a Home row (a mention of you and of a bot); code stays code', async () => {
-    const [mention] = fixtureMentions(Date.now());
-    const extras = createMockLocalImExtras({ mentions: [{ ...mention!, text: '@You the runner is back. @Review has the notes; `@Inbox` stays code.' }] });
-    const store = new ConversationStore(fixtureConversations());
-    await act(async () => { await store.loadDirectory(); });
-    const runtime = createRuntime(store, null, { answer: async () => undefined });
-    const bot = (id: string, name: string) => ({ id, name, icon: null, color: null, sessionId: `${id}-session`, pausedAt: null, deletedAt: null,
-      activity: 'idle', activeWorkers: 0, openAsks: 0, instructions: '' }) as unknown as BotView;
-    render(
-      <LocaleProvider>
-        <LocalImExtrasContext.Provider value={extras}>
-          <HostHomeTab runtime={runtime} bots={[bot('inbox', 'Inbox'), bot('review', 'Review')]} onOpenAt={vi.fn()} onOpenWorker={vi.fn()} />
-        </LocalImExtrasContext.Provider>
-      </LocaleProvider>,
-    );
-    const row = await screen.findByTestId('im-home-item-mention:mention-build');
-    const words = row.querySelector('.cv-li-txt')!;
-    await waitFor(() => expect(pills(words)).toEqual(['@You', '@Review']));
-    expect(words.querySelector('code')).toHaveTextContent('@Inbox');
-    expect(words.querySelector('code [data-testid="mention-pill"]')).toBeNull();
   });
 });

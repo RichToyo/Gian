@@ -38,7 +38,7 @@ describe("a bot's opt-in to other Gians' channels", () => {
   it('is off by default and turning it on is an explicit write', async () => {
     const calls = stubHost(({ method, path, body }) => (method === 'PUT' && path === '/api/pa/bots/inbox/external-channels' ? body : undefined));
     open(false);
-    const box = within(screen.getByTestId('bot-external-channels')).getByRole('checkbox', { name: "Allow in other Gians' channels" });
+    const box = screen.getByRole('switch', { name: "Allow in other Gians' channels" });
     expect(box).not.toBeChecked();
     await userEvent.setup().click(box);
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -49,7 +49,7 @@ describe("a bot's opt-in to other Gians' channels", () => {
   it('rolls back when the Host refuses', async () => {
     stubHost(() => undefined);
     open(false);
-    const box = within(screen.getByTestId('bot-external-channels')).getByRole('checkbox');
+    const box = screen.getByRole('switch');
     await userEvent.setup().click(box);
     await screen.findByRole('alert');
     expect(box).not.toBeChecked();

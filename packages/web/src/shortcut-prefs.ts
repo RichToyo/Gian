@@ -3,11 +3,11 @@ import type {
   KeymapCommand,
   KeymapPreferences,
   ShortcutAction,
-  ShortcutMap,
 } from '@gian/shared';
 import {
   DEFAULT_KEYMAP_BINDINGS,
   DEFAULT_SHORTCUTS,
+  KEYMAP_COMMANDS,
   resolveKeymap,
   resolveShortcuts,
 } from '@gian/shared';
@@ -18,49 +18,68 @@ import {
  *  tree) must not depend on prop drilling from App. App syncs the rendered
  *  config into here via `setShortcutOverrides`. */
 
+/** A command Gian had until 0.8.5: Later is for messages. The Hosts still know its name, and
+ *  somebody may have a key stored for it. That stays as it is, goes back with the others when
+ *  one of them is saved, and here it does nothing: its keys are free. */
+type FormerCommand = 'session.later';
+export type AppCommand = Exclude<KeymapCommand, FormerCommand>;
+export const APP_COMMANDS: readonly AppCommand[] = KEYMAP_COMMANDS.filter((command): command is AppCommand => command !== 'session.later');
+type Keymap = Partial<Record<AppCommand, string>>;
+const keymapOf = (preferences: KeymapPreferences | undefined): Keymap => {
+  const { 'session.later': _, ...keys } = resolveKeymap(preferences);
+  return keys;
+};
+
+/** Keys that cannot be changed: the Host stores only the commands it knows
+ *  (AppCommand). With the keymap this is the one list of shortcuts; menus,
+ *  tooltips, Settings and the key handlers all read it. */
+export const FIXED_KEYS = {
+  'scope.im': 'mod+alt+1',
+  'scope.bots': 'mod+alt+2',
+  'tab.new': 'mod+t',
+  'tab.reopen': 'mod+shift+t',
+  'tab.split': 'mod+\\',
+  'folder.goto': 'mod+shift+g',
+  'folder.open': 'mod+o',
+  'format.bold': 'mod+b',
+  'format.italic': 'mod+i',
+  'format.strikethrough': 'mod+shift+x',
+  'format.inlineCode': 'mod+e',
+  'im.unreads': 'mod+shift+a',
+  'im.reply': 'r',
+  'im.edit': 'e',
+  'im.search': 'mod+f',
+  'layer.close': 'escape',
+} as const;
+export type KeyId = AppCommand | keyof typeof FIXED_KEYS;
+
+export const comboOf = (id: KeyId): string | undefined =>
+  (id in FIXED_KEYS ? FIXED_KEYS[id as keyof typeof FIXED_KEYS] : currentKeymap[id as AppCommand]);
+
+/** The keys as they are written in menus and tooltips ("⌘⇧T"); empty when the
+ *  command has none. */
+export const keyText = (id: KeyId): string => {
+  const combo = comboOf(id);
+  return combo === 'escape' ? 'Esc' : comboDisplayParts(combo ?? '').join('');
+};
+
 let current: Record<ShortcutAction, string> = resolveShortcuts(undefined);
 const listeners = new Set<() => void>();
-let currentKeymap: Partial<Record<KeymapCommand, string>> = resolveKeymap(undefined);
-
-export function setShortcutOverrides(overrides: ShortcutMap | undefined): void {
-  const next = resolveShortcuts(overrides);
-  const same = (Object.keys(next) as ShortcutAction[])
-    .every(action => next[action] === current[action]);
-  if (same) return;
-  current = next;
-  for (const listener of listeners) listener();
-}
+let currentKeymap: Keymap = keymapOf(undefined);
 
 export function setKeymapPreferences(preferences: KeymapPreferences | undefined): void {
-  const next = resolveKeymap(preferences);
-  const keys = new Set<KeymapCommand>([
-    ...Object.keys(next) as KeymapCommand[],
-    ...Object.keys(currentKeymap) as KeymapCommand[],
-  ]);
+  const next = keymapOf(preferences);
+  const keys = new Set([...Object.keys(next), ...Object.keys(currentKeymap)] as AppCommand[]);
   if ([...keys].every(command => next[command] === currentKeymap[command])) return;
   currentKeymap = next;
   for (const listener of listeners) listener();
 }
 
-export function getShortcuts(): Record<ShortcutAction, string> {
-  return current;
-}
-
-export function useShortcuts(): Record<ShortcutAction, string> {
-  return useSyncExternalStore(
-    listener => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    getShortcuts,
-  );
-}
-
-export function getKeymap(): Partial<Record<KeymapCommand, string>> {
+export function getKeymap(): Keymap {
   return currentKeymap;
 }
 
-export function useKeymap(): Partial<Record<KeymapCommand, string>> {
+export function useKeymap(): Keymap {
   return useSyncExternalStore(
     listener => {
       listeners.add(listener);
@@ -111,7 +130,8 @@ export function comboMatches(event: KeyboardEvent, combo: string | undefined): b
   if (!combo) return false;
   const parts = combo.split('+');
   const key = parts.at(-1);
-  if (!key || normalizedEventKey(event) !== key) return false;
+  // The backslash is not among the keys somebody can choose (FIXED_KEYS has it).
+  if (!key || (key === '\\' ? event.key : normalizedEventKey(event)) !== key) return false;
   const modifiers = new Set(parts.slice(0, -1));
   const modDown = event.metaKey || event.ctrlKey;
   if (modifiers.has('mod')) {
@@ -226,17 +246,17 @@ export function isShortcutCustomized(
 
 export function keymapConflict(
   binding: string,
-  self: KeymapCommand,
-  map: Partial<Record<KeymapCommand, string>> = currentKeymap,
-): KeymapCommand | null {
-  for (const command of Object.keys(map) as KeymapCommand[]) {
+  self: AppCommand,
+  map: Keymap = currentKeymap,
+): AppCommand | null {
+  for (const command of Object.keys(map) as AppCommand[]) {
     if (command !== self && map[command] === binding) return command;
   }
   return null;
 }
 
 export function isKeymapCustomized(
-  command: KeymapCommand,
+  command: AppCommand,
   preferences: KeymapPreferences | undefined,
 ): boolean {
   return Object.hasOwn(preferences?.bindings ?? {}, command)

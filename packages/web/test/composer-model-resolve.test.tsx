@@ -174,13 +174,13 @@ async function thinkingChip(): Promise<HTMLElement> {
 
 async function openEffortMenu(): Promise<HTMLElement> {
   await userEvent.setup().click(screen.getByTestId('composer-thinking-chip'));
-  return await screen.findByText('Reasoning effort', { selector: '.think-pop .mp-section-title' })
-    .then(() => document.querySelector('.think-pop')!);
+  return await screen.findByText('Reasoning effort', { selector: '.ui-menu-head' })
+    .then(() => screen.getByRole('menu'));
 }
 
 async function openModelMenuAndPick(user: ReturnType<typeof userEvent.setup>, label: string) {
   await user.click(screen.getByTestId('composer-model-chip'));
-  const row = await screen.findByText(label, { selector: '.model-pop .mp-row-title' });
+  const row = await screen.findByText(label, { selector: '.ui-menu-label' });
   await user.click(row.closest('button')!);
 }
 

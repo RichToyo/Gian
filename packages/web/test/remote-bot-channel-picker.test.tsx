@@ -21,6 +21,7 @@ import type { BotView } from '../src/bots/bots-client.js';
 import { invalidateImDirectory } from '../src/conversations/im-directory.js';
 import { notifyImLiveRefresh } from '../src/conversations/im-live-refresh.js';
 import { __resetBotLooksForTest, storeBotLook } from '../src/identity/looks.js';
+import { typeInlineComposer } from './inline-composer-test-utils.js';
 
 type Call = { method: string; path: string; body: unknown };
 type Handler = (call: Call) => unknown;
@@ -309,13 +310,13 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
     expect(screen.getByTestId('remote-author-msg-remote-author')).toHaveTextContent('Mac Studio B');
 
     const form = screen.getByTestId('main-composer');
-    await user.click(within(form).getByTestId('mention-open'));
+    await user.click(within(form).getByTestId('main-composer-at'));
     const option = screen.getByTestId('mention-option-mem_remote_scout');
-    expect(within(option).getByText('@Scout B')).toBeInTheDocument();
+    expect(within(option).getByText('Scout B')).toBeInTheDocument();
     expect(within(option).getByText('Mac Studio B')).toBeInTheDocument();
 
     await user.click(option);
-    await user.type(within(form).getByRole('textbox'), 'check device B');
+    typeInlineComposer(within(form).getByRole('textbox'), 'check device B');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));

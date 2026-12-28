@@ -1,5 +1,6 @@
 import type { HTMLAttributes, ReactNode } from 'react';
 import { cx } from './cx.js';
+import { Spinner } from './Status.js';
 
 /** empty: nothing yet · cleared: all caught up · no-results: a filter hides
  *  everything · unavailable: the feature is off or the Host is offline. */
@@ -15,7 +16,7 @@ export interface EmptyStateProps extends Omit<HTMLAttributes<HTMLDivElement>, 't
   action?: ReactNode;
 }
 
-/** The one empty state (visual-language.md §8), centred in its container. */
+/** A page or a pane with nothing in it: why, and what to do about it. */
 export function EmptyState({ kind = 'empty', icon, title, description, action, className, ...rest }: EmptyStateProps) {
   return (
     <div className={cx('ui-empty', className)} data-kind={kind} {...rest}>
@@ -27,4 +28,14 @@ export function EmptyState({ kind = 'empty', icon, title, description, action, c
       </div>
     </div>
   );
+}
+
+/** A list with nothing in it, or not yet: one quiet line where its rows would
+ *  be. `middle` when the pane has nothing else. */
+export function EmptyLine({ busy = false, middle = false, className, children, ...rest }: HTMLAttributes<HTMLDivElement> & {
+  /** It is still being read. */
+  busy?: boolean;
+  middle?: boolean;
+}) {
+  return <div className={cx('ui-empty-line', middle && 'is-middle', className)} {...rest}>{busy && <Spinner />}{children}</div>;
 }

@@ -836,6 +836,10 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 func (m *Manager) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (BridgeStatus, error) {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	return m.updateConfigLocked(ctx, req)
+}
+
+func (m *Manager) updateConfigLocked(ctx context.Context, req ConfigUpdateRequest) (BridgeStatus, error) {
 	if req.UserToken != nil {
 		if req.PrimaryUserToken != nil {
 			return BridgeStatus{}, &ValidationError{Message: "send only userToken"}
@@ -1060,6 +1064,10 @@ func (m *Manager) protectedDMMappings(ctx context.Context) (map[string]bool, map
 func (m *Manager) UpsertBot(ctx context.Context, botID string, req BotUpsertRequest) (BotStatus, *BotTestResult, error) {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	return m.upsertBotLocked(ctx, botID, req, nil)
+}
+
+func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpsertRequest, preflight func(BotTestResult) error) (BotStatus, *BotTestResult, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
 		return BotStatus{}, nil, &ValidationError{Message: "botId is required"}
@@ -1136,6 +1144,11 @@ func (m *Manager) UpsertBot(ctx context.Context, botID string, req BotUpsertRequ
 		verifyRes = &res
 		if !res.OK {
 			return BotStatus{}, verifyRes, &VerificationError{Result: res}
+		}
+		if preflight != nil {
+			if err := preflight(res); err != nil {
+				return BotStatus{}, nil, err
+			}
 		}
 		if res.SlackBotUserID != "" {
 			slackBotUserID = res.SlackBotUserID

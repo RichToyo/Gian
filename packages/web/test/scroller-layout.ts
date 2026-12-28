@@ -19,17 +19,18 @@ export function sized(element: HTMLElement, box: Box, dock?: HTMLElement | null)
 }
 
 /** Stands in for the browser's ResizeObserver; `paint(element)` is the moment after layout and before paint. */
-export function fakeResizeObserver(): { paint: (element: Element) => void } {
+export function fakeResizeObserver(): { paint: (element: Element) => void; /** Is told of a border that grows too. */ byBorder: (element: Element) => boolean } {
   const observers = new Set<{ boxes: Set<Element>; run: () => void }>();
+  const borders = new Set<Element>();
   vi.stubGlobal('ResizeObserver', class {
     #own: { boxes: Set<Element>; run: () => void };
     constructor(callback: (entries: unknown[], observer: unknown) => void) {
       this.#own = { boxes: new Set(), run: () => callback([], this) };
       observers.add(this.#own);
     }
-    observe(element: Element) { this.#own.boxes.add(element); }
+    observe(element: Element, options?: ResizeObserverOptions) { this.#own.boxes.add(element); if (options?.box === 'border-box') borders.add(element); }
     unobserve(element: Element) { this.#own.boxes.delete(element); }
     disconnect() { observers.delete(this.#own); }
   });
-  return { paint: element => act(() => { for (const observer of [...observers]) if (observer.boxes.has(element)) observer.run(); }) };
+  return { byBorder: element => borders.has(element), paint: element => act(() => { for (const observer of [...observers]) if (observer.boxes.has(element)) observer.run(); }) };
 }

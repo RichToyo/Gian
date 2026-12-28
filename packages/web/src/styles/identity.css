@@ -2,7 +2,7 @@
 .id8 {
   --id-s: 28px;
   position: relative; flex: none; display: inline-grid; place-items: center; overflow: hidden;
-  width: var(--id-s); height: var(--id-s); border-radius: calc(var(--id-s) * 0.28);
+  width: var(--id-s); height: var(--id-s); border-radius: calc(var(--id-s) * 2 / 9);
   font-family: var(--font-sans); font-weight: 700; line-height: 1; user-select: none;
 }
 .id8.round { border-radius: 50%; }
@@ -17,14 +17,12 @@
 }
 .id8.pic { background: var(--surface-2); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 .id8 img { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-/* ---------- Crop modal (I2; design-v1 `.modal.crop`) ---------- */
-.ws-dialog.crop8 { width: 640px; max-width: calc(100vw - 48px); }
-.crop8-h { display: flex; align-items: baseline; gap: 10px; }
-.crop8-file { color: var(--text-3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crop8-b { display: flex; gap: 18px; padding: 4px 0 8px; }
+.crop8-file { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crop8-b { display: flex; flex-wrap: wrap; gap: 20px; }
 .crop8-stage {
   position: relative; width: 340px; height: 340px; flex: none; border-radius: var(--r-3, 12px); overflow: hidden;
+  /* The crop counts in its pixels: in a narrow window it goes into the dialog's own margins, the same on both sides. */
+  margin-inline: min(0px, (100% - 340px) / 2);
   background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface-3, var(--surface)) 0 50%) 0 0 / 16px 16px;
   cursor: grab; touch-action: none; outline: none;
 }
@@ -33,20 +31,36 @@
 .crop8-stage img { position: absolute; max-width: none; user-select: none; pointer-events: none; }
 .crop8-box {
   position: absolute; left: 40px; top: 40px; width: 260px; height: 260px; border-radius: 4px; pointer-events: none;
-  box-shadow: 0 0 0 999px oklch(0 0 0 / 0.45), inset 0 0 0 2px white;
+  box-shadow: 0 0 0 999px var(--pic-dim), inset 0 0 0 2px var(--pic-ink);
 }
-.crop8-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.crop8-side { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .crop8-k { font: 700 11.5px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
-.crop8-prev { display: flex; align-items: flex-end; gap: 14px; }
+.crop8-prev { display: flex; align-items: flex-end; gap: 8px; }
 .crop8-prev span { position: relative; overflow: hidden; flex: none; background-repeat: no-repeat; box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
-.crop8-lab { display: flex; gap: 14px; white-space: nowrap; font-size: 10.5px; color: var(--text-3); }
+.crop8-lab { display: flex; gap: 8px; white-space: nowrap; font-size: 10.5px; color: var(--text-3); }
+.crop8-lab span { flex: none; }
 .crop8-zoom { display: flex; align-items: center; gap: 8px; color: var(--text-3); }
 .crop8-zoom input { flex: 1; accent-color: var(--accent); }
 .crop8-zoom svg { width: 14px; height: 14px; }
 .crop8-note { margin-top: 6px; font-size: 12px; color: var(--text-3); line-height: 1.5; }
-.crop8-f { display: flex; align-items: center; gap: 8px; padding-top: 8px; }
-.crop8-f .fill { flex: 1; }
-.av8-saved { font-size: 12px; color: var(--text-3); }
+
+/* ---------- The picker (settings/AvatarPicker.tsx) ---------- */
+.av-pick, .av-pick-upload, .av-pick-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.av-pick { gap: 12px; padding-top: 4px; }
+.av-pick-color { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
+.av-pick-color[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text-2); }
+.av-pick-color:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.av-pick-color:disabled { cursor: default; }
+.av-pick-note { color: var(--text-2); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); }
 
 /* The owner's message avatar wraps the face: the wrapper paints nothing. */
 .bc-uav[data-look] { background: none; border-radius: 0; }
+
+/* A tile with a letter: whoever has no picture and no icon (bots/channel/avatars.tsx). */
+.bc-uav {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  border-radius: 9px; background: var(--surface-3); color: var(--text-2);
+  font: 700 var(--fz-12) var(--font-sans);
+}
+.bc-uav[data-size="sm"] { border-radius: 7px; font-size: var(--fz-10); }
+.bc-uav[data-size="xs"] { border-radius: var(--r-1); font-size: 8px; }

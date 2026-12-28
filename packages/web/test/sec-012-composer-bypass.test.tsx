@@ -84,10 +84,10 @@ function renderComposer(opts: {
 }
 
 async function toggleBypass(user: ReturnType<typeof userEvent.setup>) {
-  const trigger = document.querySelector('.cmp-approval-btn') as HTMLButtonElement;
+  const trigger = screen.getByTestId('composer-mode-chip');
   expect(trigger).toBeTruthy();
   await user.click(trigger);
-  const label = await screen.findByText('Bypass', { selector: '.mp-row-title' });
+  const label = await screen.findByText('Bypass', { selector: '.ui-menu-label' });
   await user.click(label.closest('button')!);
 }
 
@@ -107,7 +107,7 @@ describe('SEC-012: Composer one-shot bypass UI', () => {
 
     await toggleBypass(user);
 
-    expect(document.querySelector('.cmp-approval-btn')?.textContent).toMatch(/Bypass/i);
+    expect(screen.getByTestId('composer-mode-chip').textContent).toMatch(/Bypass/i);
     const status = await screen.findByRole('status');
     expect(status.textContent).toMatch(/auto-approved/i);
   });
@@ -166,7 +166,7 @@ describe('SEC-012: Composer one-shot bypass UI', () => {
     expect(onSend).toHaveBeenNthCalledWith(2, 'turn 2 normal', undefined);
 
     // Warning gone, and the mode trigger returns to the stored session mode.
-    expect(document.querySelector('.cmp-approval-btn')?.textContent).toMatch(/Ask/i);
+    expect(screen.getByTestId('composer-mode-chip').textContent).toMatch(/Ask/i);
     expect(screen.queryByRole('status')).toBeNull();
   });
 
@@ -238,7 +238,7 @@ describe('SEC-012: Composer one-shot bypass UI', () => {
 
     const { rerender, unmount } = renderWith(sessionA);
     await toggleBypass(user);
-    expect(document.querySelector('.cmp-approval-btn')?.textContent).toMatch(/Bypass/i);
+    expect(screen.getByTestId('composer-mode-chip').textContent).toMatch(/Bypass/i);
 
     // Swap session in-place. Composer is a single component; render with
     // the new session and verify state reset.
@@ -265,7 +265,7 @@ describe('SEC-012: Composer one-shot bypass UI', () => {
     // session-keyed). Document this contract: bypass is component-scoped.
     // Anchor the assertion to whatever the production behavior is so a
     // future per-session refactor is loud.
-    const stillArmed = document.querySelector('.cmp-approval-btn')?.textContent ?? '';
+    const stillArmed = screen.getByTestId('composer-mode-chip').textContent ?? '';
     expect(/Bypass|Ask/.test(stillArmed)).toBe(true);
     // If the implementation later switches to per-session bypass, this
     // assertion can be tightened to 'false'.

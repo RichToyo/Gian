@@ -1,39 +1,26 @@
 /**
- * Small pieces of Settings › Slack Bridge: the status chip, notes, check
- * lists, the write-only token field and the Connect stepper. Styled by
- * styles/slack-bridge.css on top of the WS-2 primitives.
+ * Small pieces of Settings › Slack Bridge: a bot's state, notes, check lists,
+ * the write-only token field, what is said about saved tokens and the steps of
+ * Connect. What only they need is in styles/slack-bridge.css.
  */
 import { forwardRef, useId, type ReactNode } from 'react';
-import { AlertTriangle, Check, Circle, Info, Lock, X } from 'lucide-react';
+import { Check, Circle, CircleCheck, Lock, ShieldCheck, X } from 'lucide-react';
 import type { SlackBridgePrimaryTestResult, SlackBridgeStepResult, SlackBridgeVerification } from '../../api.js';
-import { Chip, IconButton, cx } from '../../ui/index.js';
+import { Alert, Field, IconButton, Input, Row, Spinner, Status, StepMark, Switch, cx } from '../../ui/index.js';
 import { fmt, type Translate } from './copy.js';
 import { stepErrorLeadKey, type SlackCheckStep } from './error-copy.js';
-import { chipFor } from './status-model.js';
+import { chipFor, secretNoteKey } from './status-model.js';
 
-export function Spinner({ inverse = false }: { inverse?: boolean }) {
-  return <span className={cx('slb-spin', inverse && 'slb-spin-inv')} aria-hidden />;
+export function BotState({ state, t }: { state: string; t: Translate }) {
+  const look = chipFor(state);
+  return <Status state={look.look} data-bridge={state}>{t(look.labelKey)}</Status>;
 }
 
-export function StatusChip({ state, t }: { state: string; t: Translate }) {
-  const chip = chipFor(state);
-  return (
-    <Chip
-      tone={chip.tone}
-      dot={chip.dot}
-      icon={chip.spinner ? <Spinner /> : undefined}
-      className={cx('slb-chip', chip.outline && 'slb-chip-outline')}
-      data-state={state}
-    >
-      {t(chip.labelKey)}
-    </Chip>
-  );
-}
+export type NoteTone = 'ok' | 'err' | 'warn';
+const TONE = { ok: 'neutral', err: 'danger', warn: 'warning' } as const;
 
-export type NoteTone = 'ok' | 'err' | 'warn' | 'info';
-
-/** A soft note under a row or inside a dialog. */
-export function Note({ tone, title, children, action, onDismiss, dismissLabel, alert = false, className, testId }: {
+/** What came of something, under a row or in a dialog. */
+export function Note({ tone, title, children, action, onDismiss, dismissLabel, alert = false, testId }: {
   tone: NoteTone;
   title: ReactNode;
   children?: ReactNode;
@@ -42,22 +29,38 @@ export function Note({ tone, title, children, action, onDismiss, dismissLabel, a
   dismissLabel?: string;
   /** `role="alert"` (verification failure), else a polite status. */
   alert?: boolean;
-  className?: string;
   testId?: string;
 }) {
-  const Icon = tone === 'ok' ? Check : tone === 'info' ? Info : AlertTriangle;
   return (
-    <div className={cx('slb-note', `slb-note-${tone}`, className)} role={alert ? 'alert' : 'status'} data-testid={testId}>
-      <Icon className="slb-note-icon" aria-hidden />
-      <div className="slb-note-text">
-        <strong>{title}</strong>
-        {children}
-      </div>
-      {action}
-      {onDismiss && dismissLabel && (
-        <IconButton size="sm" className="slb-note-dismiss" label={dismissLabel} icon={<X />} onClick={onDismiss} />
+    <Alert
+      small
+      tone={TONE[tone]}
+      {...(tone === 'ok' ? { icon: <CircleCheck /> } : {})}
+      role={alert ? 'alert' : 'status'}
+      title={title}
+      className="slb-note"
+      data-testid={testId}
+      action={(action || (onDismiss && dismissLabel)) && (
+        <>
+          {action}
+          {onDismiss && dismissLabel && <IconButton size="sm" label={dismissLabel} icon={<X />} onClick={onDismiss} />}
+        </>
       )}
-    </div>
+    >
+      {children}
+    </Alert>
+  );
+}
+
+/** Where the tokens are kept, under the fields that take them. */
+export const SecretNote = ({ t, backend }: { t: Translate; backend: string }) => <p className="slb-secret"><ShieldCheck aria-hidden />{t(secretNoteKey(backend))}</p>;
+
+/** "Check with Slack before saving". */
+export function VerifyRow({ t, checked, onChange, testId }: { t: Translate; checked: boolean; onChange: (next: boolean) => void; testId?: string }) {
+  const id = useId();
+  return (
+    <Row label={t('slackBridge.verify.label')} labelId={id} help={t('slackBridge.verify.hint')} helpId={`${id}-help`}
+         control={<Switch checked={checked} onCheckedChange={onChange} aria-labelledby={id} aria-describedby={`${id}-help`} data-testid={testId} />} />
   );
 }
 
@@ -91,7 +94,7 @@ const STEP_LABEL: Record<SlackCheckStep, string> = {
 
 function failed(t: Translate, step: SlackCheckStep, result: SlackBridgeStepResult): ReactNode {
   const detail = result.error?.trim() || result.errorCode || t('slackBridge.error.step');
-  return <>{t(STEP_LABEL[step])}: <span className="slb-mono">{detail}</span></>;
+  return <>{t(STEP_LABEL[step])}: <span className="mono">{detail}</span></>;
 }
 
 function stepItem(t: Translate, step: SlackCheckStep, result: SlackBridgeStepResult | undefined, ok: string, skipped: string | null, pending: string): CheckItem {
@@ -139,7 +142,7 @@ export function failureCauses(t: Translate, steps: Partial<Record<SlackCheckStep
 export const TokenField = forwardRef<HTMLInputElement, {
   label: ReactNode;
   hint?: ReactNode;
-  /** An error under the field (replaces the hint). */
+  /** An error under the field. */
   error?: string | null;
   /** Marks the field without a message (a failed check names it). */
   invalid?: boolean;
@@ -150,45 +153,37 @@ export const TokenField = forwardRef<HTMLInputElement, {
   onBlur?: () => void;
   autoFocus?: boolean;
 }>(function TokenField({ label, hint, error, invalid = false, placeholder, disabled, testId, onInput, onBlur, autoFocus }, ref) {
-  const id = useId();
-  const hintId = `${id}-hint`;
   return (
-    <div className="slb-field">
-      <label className="slb-field-label" htmlFor={id}>{label}</label>
-      <span className={cx('slb-input-wrap', (error || invalid) && 'is-invalid')}>
-        <input
-          ref={ref}
-          id={id}
-          className="slb-input slb-mono"
-          type="password"
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          data-1p-ignore=""
-          data-lpignore="true"
-          placeholder={placeholder}
-          disabled={disabled}
-          aria-invalid={error || invalid ? true : undefined}
-          aria-describedby={hint || error ? hintId : undefined}
-          data-testid={testId}
-          data-autofocus={autoFocus ? '' : undefined}
-          onInput={onInput}
-          onBlur={onBlur}
-          onPaste={event => {
-            // Pasted text is trimmed (a copied token often ends in a newline).
-            const text = event.clipboardData?.getData('text');
-            if (text == null || text === text.trim()) return;
-            event.preventDefault();
-            const input = event.currentTarget;
-            input.value = text.trim();
-            onInput();
-          }}
-        />
-        <Lock className="slb-input-lock" aria-hidden />
-      </span>
-      {(error || hint) && <span id={hintId} className={cx('slb-field-hint', error && 'is-error')}>{error || hint}</span>}
-    </div>
+    <Field label={label} help={hint} error={error}>
+      <Input
+        ref={ref}
+        code
+        end={<Lock aria-hidden />}
+        type="password"
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        data-1p-ignore=""
+        data-lpignore="true"
+        placeholder={placeholder}
+        disabled={disabled}
+        aria-invalid={invalid || undefined}
+        data-testid={testId}
+        data-autofocus={autoFocus ? '' : undefined}
+        onInput={onInput}
+        onBlur={onBlur}
+        onPaste={event => {
+          // Pasted text is trimmed (a copied token often ends in a newline).
+          const text = event.clipboardData?.getData('text');
+          if (text == null || text === text.trim()) return;
+          event.preventDefault();
+          const input = event.currentTarget;
+          input.value = text.trim();
+          onInput();
+        }}
+      />
+    </Field>
   );
 });
 
@@ -198,10 +193,9 @@ export function Stepper({ t, step, done }: { t: Translate; step: 1 | 2 | 3; done
     <ol className="slb-stepper" aria-label={t('slackBridge.connect.steps')}>
       {labels.map((key, index) => {
         const n = (index + 1) as 1 | 2 | 3;
-        const isDone = n <= done && n !== step;
         return (
-          <li key={key} className={cx(n === step && 'on', isDone && 'done')} aria-current={n === step ? 'step' : undefined}>
-            <b aria-hidden>{isDone ? <Check /> : n}</b>{t(key)}
+          <li key={key} className={cx(n === step && 'on')} aria-current={n === step ? 'step' : undefined}>
+            <StepMark n={n} on={n === step} done={n <= done && n !== step} />{t(key)}
           </li>
         );
       })}

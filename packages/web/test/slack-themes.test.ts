@@ -6,13 +6,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { SKIN_IDS } from '@gian/shared';
-import { contrast, type Rgb } from '../src/theme-engine/color.js';
+import { contrast, paint, type Rgb } from '../src/theme-engine/color.js';
 import { TOKEN_CSS_VARS, TOKEN_KEYS } from '../src/theme-engine/gate.js';
 import { createRng } from '../src/theme-engine/surprise.js';
+import { windowThemePaint } from '../src/theme-engine/window-theme.js';
 import { SLACK_FAMILIES, SLACK_PALETTE, SLACK_STEPS, type SlackColor, type SlackPaletteMode } from '../src/theme-engine/slack-palette.js';
 import {
   isVisionAssistive, presetSkinId, readableOn, readSlackTheme, SLACK_GROUPS, SLACK_NAVIGATION_STEPS, SLACK_PRESETS, slackContentTokens, slackCss,
-  slackGradientCss, slackOver, slackStatusWord, slackSurprise, slackThemeVars, slackWindow, surpriseSkinId, type SlackRecipe, type SlackScope, type SlackTheme,
+  slackGradientCss, slackOver, slackSurprise, slackThemeVars, slackWindow, surpriseSkinId, type SlackRecipe, type SlackScope, type SlackTheme,
 } from '../src/theme-engine/slack-themes.js';
 
 type Cells = (string | null)[];
@@ -242,6 +243,13 @@ function windowPairs(slack: SlackTheme, mode: SlackPaletteMode): [string, number
 }
 
 /** Text pairs on the content surface, the same for every theme. */
+/** A status word on the pane (theme-engine/status-ink.ts), Slack's own where that reads. */
+function word(mode: SlackPaletteMode, tone: 'ok' | 'warn' | 'danger', under: SlackColor): number {
+  const { vars } = windowThemePaint(readSlackTheme('slack-aubergine')!, mode, { gradientOn: true, forcedSolid: false, pick: null });
+  const moved = new Map(vars).get(`--st-pane-${tone}-word`);
+  const own = slackContentTokens(mode)[tone === 'ok' ? 'success.fg' : tone === 'warn' ? 'warning.fg' : 'danger.fg']!;
+  return contrast(moved ? paint(moved).rgb : rgb(own), rgb(under));
+}
 function contentPairs(mode: SlackPaletteMode): [string, number, number][] {
   const c = slackContentTokens(mode);
   const at = (key: keyof typeof c) => c[key]!;
@@ -255,9 +263,9 @@ function contentPairs(mode: SlackPaletteMode): [string, number, number][] {
     ['accent button', ratio(at('accent.fg'), at('accent.base')), 4.5],
     ['mention', ratio(at('mention.pillFg'), slackOver(at('mention.pillBg'), base)), 4.5],
     ['mention on row hover', ratio(at('mention.pillFg'), slackOver(at('mention.pillBg'), slackOver(at('message.hover'), base))), 4.5],
-    ['success chip', ratio(slackStatusWord(mode, 'success.fg', 'success.soft'), slackOver(at('success.soft'), base)), 4.5],
-    ['warning chip', ratio(at('warning.fg'), slackOver(at('warning.soft'), base)), 4.5],
-    ['danger chip', ratio(slackStatusWord(mode, 'danger.fg', 'danger.soft'), slackOver(at('danger.soft'), base)), 4.5],
+    ['success chip', word(mode, 'ok', slackOver(at('success.soft'), base)), 4.5],
+    ['warning chip', word(mode, 'warn', slackOver(at('warning.soft'), base)), 4.5],
+    ['danger chip', word(mode, 'danger', slackOver(at('danger.soft'), base)), 4.5],
     ['danger button', ratio(at('danger.onFill'), at('danger.fg')), 4.5],
     ['badge', ratio(at('badge.fg'), at('badge.bg')), 4.5],
     ['focus ring', ratio(at('focus.ring'), base), 3],

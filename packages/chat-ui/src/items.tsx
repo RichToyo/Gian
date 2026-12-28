@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { FileIcon, Timer } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
 import { ICON_SIZE_SMALL } from './icons.js';
@@ -8,15 +8,17 @@ import {
   ImageZoomContext,
   MessageAttachmentOpenContext,
   MessageAttachmentPreviewContext,
+  MessageFileContext,
   ScheduleOpenContext,
   TranslationTextRetryContext,
   ScrollerSelectorContext,
 } from './contexts.js';
 import type { AgentSpawnItem, AutoNoticeItem, CommandItem, CompactionItem, DiffItem, FileReadItem, FileSearchItem, MsgItem, ReasoningItem, ToolItem, WebSearchItem } from './types.js';
 import type { MessageAttachment } from '@gian/shared';
-import { formatElapsed, formatTime, formatBytes, isNativeImageMime } from './utils.js';
+import { formatElapsed, formatBytes, isNativeImageMime } from './utils.js';
 import { MarkdownText, FileLink } from './markdown.js';
-import { CopyButton } from './copy-button.js';
+import { AuthorRow } from './authors.js';
+import { buttonClass } from './button-class.js';
 import { Caret } from './approval-cards.js';
 import { ContextCards } from './context-cards.js';
 import { InlineReferenceDocument } from './inline-reference-document.js';
@@ -117,16 +119,18 @@ export function TRow({
   rowRef?: React.Ref<HTMLDivElement>;
   dataAttrs?: Record<string, string>;
 }) {
+  const act = expandable ? onToggle : onRowClick;
   return (
     <div
       ref={rowRef}
       className={`trow${expandable ? ' expandable' : ''}${!expandable && onRowClick ? ' clickable' : ''}${open ? ' open' : ''}`}
-      onClick={expandable ? onToggle : onRowClick}
-      {...(onRowClick && !expandable ? {
+      onClick={act}
+      {...(act ? {
         role: 'button',
         tabIndex: 0,
-        onKeyDown: (e: React.KeyboardEvent) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRowClick(); }
+        ...(expandable ? { 'aria-expanded': open } : {}),
+        onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); }
         },
       } : {})}
       {...dataAttrs}
@@ -389,15 +393,41 @@ function ImageAttachmentPreview({
   );
 }
 
-// V2 Msg (design/gian-design-v2/js/components.jsx::Msg) renders just
-// `.msg > .msg-body > .msg-text + .msg-time` — no avatar, no author label.
-// User messages flow `row-reverse` so the bubble + time align right.
-export function UserMessage({
+/** A file's sign, its name and its size, or what is to be said instead. */
+export function MessageFileFace({ attachment, note }: { attachment: MessageAttachment; note?: string }) {
+  return (
+    <>
+      <FileIcon aria-hidden />
+      <span className="msg-file-meta">
+        <span className="msg-file-name">{attachment.name}</span>
+        {note ? <span className="msg-file-size">{note}</span>
+          : attachment.size !== undefined && <span className="msg-file-size">{formatBytes(attachment.size)}</span>}
+      </span>
+    </>
+  );
+}
+
+/** What every message of a transcript gets from the list it stands in. */
+export interface MessagePlace {
+  /** It goes on from the row above (transcript-rows.ts). */
+  continued?: boolean | undefined;
+  /** One muted line above the name: where the message came from. */
+  via?: ReactNode;
+  /** Its translation for the reader, under the words. */
+  translation?: ReactNode;
+}
+
+/** The owner's message, a row like every other (message-row.tsx). Memoized:
+ *  its Markdown is not read again while another message is being written. */
+export const UserMessage = memo(function UserMessage({
   item,
   sendUnknown = false,
   onRetrySend,
   sendStatus,
-}: {
+  continued = false,
+  via,
+  translation,
+}: MessagePlace & {
   item: MsgItem;
   /** A still-pending echo whose send outcome is unknown (the app's send
    *  tracking timed out or disconnected) — the "may not have been sent"
@@ -405,8 +435,8 @@ export function UserMessage({
   sendUnknown?: boolean;
   /** Retry affordance for a failed echo; the host app re-dispatches the SAME
    *  send. Absent: no retry button. */
-  onRetrySend?: () => void;
-  /** Host-app slot under the bubble (and its attachments) for pre-dispatch
+  onRetrySend?: (() => void) | undefined;
+  /** Host-app slot under the words (and the attachments) for pre-dispatch
    *  send state — Gian Web renders the translated send's inline
    *  Translating / Retry / Send-original row here. */
   sendStatus?: ReactNode;
@@ -415,231 +445,195 @@ export function UserMessage({
   const zoom = useContext(ImageZoomContext);
   const openAttachment = useContext(MessageAttachmentOpenContext);
   const previewAttachment = useContext(MessageAttachmentPreviewContext);
+  const files = useContext(MessageFileContext);
   const openSchedule = useContext(ScheduleOpenContext);
   const retryTranslationText = useContext(TranslationTextRetryContext);
   // Echo lifecycle: `pending` until the server emits its `user_message`;
   // `failed` marks a rejected send IN PLACE with a retry affordance.
-  const stateCls = item.pending ? ' pending' : item.failed ? ' failed' : '';
   const hasText = item.text.length > 0;
   const attachments = item.attachments ?? [];
   const inlineDocument = item.composerDocument;
+  const identity = transcriptItemIdentity(item);
   return (
-    <div
-      className={`msg user${stateCls}`}
-      data-msg-id={transcriptItemIdentity(item)}
-      {...(item.scheduledTask ? { 'data-schedule-run': item.scheduledTask.run_id } : {})}
-    >
-      <div className="msg-body">
-        {!inlineDocument && <ContextCards items={item.contextItems ?? []} className="message-context-cards" />}
-        {/* Reading order: original bubble → attachment thumbnails →
-            translation block. */}
-        {(hasText || inlineDocument) && (
-          <div
-            className="msg-text user-text md user-md"
-            data-transcript-selectable="true"
-            data-transcript-source-id={transcriptItemIdentity(item)}
-            data-transcript-source-kind="user"
-            data-transcript-turn={item.turn}
+    <AuthorRow
+      author="user"
+      rowId={identity}
+      at={item.ts}
+      continued={continued}
+      via={via}
+      data-msg-id={identity}
+      data-state={item.pending ? 'pending' : item.failed ? 'failed' : undefined}
+      data-schedule-run={item.scheduledTask?.run_id}
+      notes={item.scheduledTask && (
+        openSchedule ? (
+          <button
+            type="button"
+            className="msg-schedule-tag"
+            data-testid={`schedule-tag-${item.scheduledTask.run_id}`}
+            title={t('schedule.sentBySchedule')}
+            aria-label={`${t('schedule.sentBySchedule')}: ${item.scheduledTask.schedule_name}`}
+            onClick={event => {
+              event.stopPropagation();
+              openSchedule(item.scheduledTask!.schedule_id);
+            }}
           >
-            {inlineDocument ? (
-              <InlineReferenceDocument
-                document={inlineDocument}
-                attachments={attachments}
-                contextItems={item.contextItems}
-                onAttachmentActivate={attachment => {
-                  if (!zoom || !isNativeImageMime(attachment.mime ?? '') || !attachment.url) return false;
-                  zoom(attachment.url, attachment.name);
-                  return true;
-                }}
-              />
-            ) : (
-              // The composer is a markdown editor: user text is the same
-              // literal markdown the transcript shows for assistants.
-              <MarkdownText>{item.text}</MarkdownText>
-            )}
-          </div>
-        )}
-        {!inlineDocument && attachments.length > 0 && (
-          <div className="msg-attachments user-attachments">
-            {attachments.map((a, i) => {
-              const previewSrc = openAttachment && previewAttachment && isNativeImageMime(a.mime)
-                ? previewAttachment(a) : null;
-              return openAttachment && previewSrc ? (
-                <button
-                  key={`${a.url}-${i}`}
-                  type="button"
-                  className="msg-att zoomable"
-                  title={a.name}
-                  onClick={() => openAttachment(a)}
-                >
-                  <img src={previewSrc} alt={a.name} />
-                  <span className="msg-att-num" aria-hidden="true">{i + 1}</span>
-                </button>
-              ) : openAttachment ? (
-                <button
-                  key={`${a.url}-${i}`}
-                  type="button"
-                  className="msg-file-att"
-                  title={a.name}
-                  onClick={() => openAttachment(a)}
-                >
-                  <FileIcon aria-hidden />
-                  <span className="msg-file-meta">
-                    <span className="msg-file-name">{a.name}</span>
-                    {a.size !== undefined && <span className="msg-file-size">{formatBytes(a.size)}</span>}
-                  </span>
-                </button>
-              ) : isNativeImageMime(a.mime) ? (
-                <ImageAttachmentPreview
-                  key={`${a.url}-${i}`}
-                  attachment={a}
-                  number={i + 1}
-                  zoom={zoom}
-                />
-              ) : (
-                <a
-                  key={`${a.url}-${i}`}
-                  className="msg-file-att"
-                  href={a.url}
-                  download={a.name}
-                  title={a.name}
-                >
-                  <FileIcon aria-hidden />
-                  <span className="msg-file-meta">
-                    <span className="msg-file-name">{a.name}</span>
-                    {a.size !== undefined && (
-                      <span className="msg-file-size">{formatBytes(a.size)}</span>
-                    )}
-                  </span>
-                </a>
-              );
-            })}
-          </div>
-        )}
-        {sendStatus}
-        {item.translation?.text !== undefined && <div className="translation-block translation-sent">
-          <div className="translation-label">{t('translation.sentLabel')}</div>
-          <div className="translation-bubble md"><MarkdownText>{item.translation.text}</MarkdownText></div>
-        </div>}
-        {/* A descriptor-only sent translation whose full-text paging failed
-            gets an actionable in-place retry — never an invisible endless
-            pending. No retry context: the block stays hidden until text. */}
-        {item.translation?.text === undefined && item.translation?.fetchError === true
-          && retryTranslationText && item.translation.id && (
-          <div className="translation-block translation-sent">
-            <div className="translation-label">{t('translation.sentLabel')}</div>
-            <div className="translation-error" role="alert">{t('translation.loadFailed')}
-              <button type="button" className="btn xs secondary"
-                onClick={() => retryTranslationText(item.translation!.id!)}>
-                {t('translation.retry')}
-              </button>
-            </div>
-          </div>
-        )}
-        {/* Composer-document messages render attachments as inline chips
-            inside the text; the classic .msg-attachments block above is
-            suppressed for them, so image attachments get their previews back
-            in a gallery below the text. Non-image attachments stay chips.
-            Skipped when the app serves attachments through a secure opener
-            (remote-web rewrites url to an opaque handle that <img> cannot
-            load) — the inline chips remain the only surface there. */}
-        {inlineDocument && !openAttachment && attachments.some(a => isNativeImageMime(a.mime)) && (
-          <div className="msg-attachments user-attachments">
-            {attachments.map((a, i) =>
-              isNativeImageMime(a.mime) ? (
-                <ImageAttachmentPreview
-                  key={`${a.url}-${i}`}
-                  attachment={a}
-                  number={i + 1}
-                  zoom={zoom}
-                />
-              ) : null,
-            )}
-          </div>
-        )}
-        <div className="msg-foot user">
-          {item.scheduledTask && (
-            openSchedule ? (
-              <button
-                type="button"
-                className="msg-schedule-tag"
-                data-testid={`schedule-tag-${item.scheduledTask.run_id}`}
-                title={t('schedule.sentBySchedule')}
-                aria-label={`${t('schedule.sentBySchedule')}: ${item.scheduledTask.schedule_name}`}
-                onClick={event => {
-                  event.stopPropagation();
-                  openSchedule(item.scheduledTask!.schedule_id);
-                }}
-              >
-                <Timer size={ICON_SIZE_SMALL} aria-hidden />
-                <span className="msg-schedule-tag-name">{item.scheduledTask.schedule_name}</span>
-              </button>
-            ) : (
-              <span className="msg-schedule-tag" title={t('schedule.sentBySchedule')}>
-                <span className="msg-schedule-tag-name">{item.scheduledTask.schedule_name}</span>
-              </span>
-            )
-          )}
-          {item.failed && <span className="msg-state-failed">{t('transcript.failedToSend')}</span>}
-          {item.failed && onRetrySend && (
-            <button
-              type="button"
-              className="msg-retry"
-              onClick={onRetrySend}
-            >
-              {t('transcript.retrySend')}
-            </button>
-          )}
-          {sendUnknown && <span className="msg-state-unknown">{t('transcript.sendUnknown')}</span>}
-          <span className="msg-time user">{formatTime(item.ts)}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function AssistantMessage({
-  item,
-  hideAvatar,
-  showFooter,
-  copyable = false,
-  footerActions,
-  translation,
-}: {
-  item: MsgItem;
-  hideAvatar?: boolean;
-  showFooter?: boolean;
-  copyable?: boolean;
-  footerActions?: ReactNode;
-  translation?: ReactNode;
-}) {
-  // V2 design: no author label, time sits below the message body. Timestamps
-  // stay on the tail of each same-sender run, while message-level Copy and
-  // per-turn actions belong only to the successful Terminal Turn result.
-  return (
-    <div className={`msg${hideAvatar ? ' continuation' : ''}`}>
-      <div className="msg-body">
+            <Timer size={ICON_SIZE_SMALL} aria-hidden />
+            <span className="msg-schedule-tag-name">{item.scheduledTask.schedule_name}</span>
+          </button>
+        ) : (
+          <span className="msg-schedule-tag" title={t('schedule.sentBySchedule')}>
+            <span className="msg-schedule-tag-name">{item.scheduledTask.schedule_name}</span>
+          </span>
+        )
+      )}
+    >
+      {!inlineDocument && <ContextCards items={item.contextItems ?? []} className="message-context-cards" />}
+      {/* Reading order: the words, the attachments, the translation. */}
+      {(hasText || inlineDocument) && (
         <div
-          className="msg-text md"
+          className="msg-text user-text md"
           data-transcript-selectable="true"
-          data-transcript-source-id={transcriptItemIdentity(item)}
-          data-transcript-source-kind="assistant"
+          data-transcript-source-id={identity}
+          data-transcript-source-kind="user"
           data-transcript-turn={item.turn}
         >
-          <MarkdownText>{item.text}</MarkdownText>
+          {inlineDocument ? (
+            <InlineReferenceDocument
+              document={inlineDocument}
+              attachments={attachments}
+              contextItems={item.contextItems}
+              onAttachmentActivate={attachment => {
+                if (!zoom || !isNativeImageMime(attachment.mime ?? '') || !attachment.url) return false;
+                zoom(attachment.url, attachment.name);
+                return true;
+              }}
+              onFileOpen={files?.open}
+            />
+          ) : (
+            // The composer is a markdown editor: user text is the same
+            // literal markdown the transcript shows for assistants.
+            <MarkdownText>{item.text}</MarkdownText>
+          )}
         </div>
-        {(showFooter || copyable || footerActions) && (
-          <div className="msg-foot">
-            {showFooter && <span className="msg-time">{formatTime(item.ts)}</span>}
-            {copyable && <CopyButton text={item.text} />}
-            {footerActions}
+      )}
+      {!inlineDocument && attachments.length > 0 && (
+        <div className="msg-attachments user-attachments">
+          {attachments.map((a, i) => {
+            const previewSrc = openAttachment && previewAttachment && isNativeImageMime(a.mime)
+              ? previewAttachment(a) : null;
+            return openAttachment && previewSrc ? (
+              <button
+                key={`${a.url}-${i}`}
+                type="button"
+                className="msg-att zoomable"
+                title={a.name}
+                onClick={() => openAttachment(a)}
+              >
+                <img src={previewSrc} alt={a.name} />
+                <span className="msg-att-num" aria-hidden="true">{i + 1}</span>
+              </button>
+            ) : openAttachment ? (
+              <button
+                key={`${a.url}-${i}`}
+                type="button"
+                className="msg-file-att"
+                title={a.name}
+                onClick={() => openAttachment(a)}
+              >
+                <MessageFileFace attachment={a} />
+              </button>
+            ) : isNativeImageMime(a.mime) ? (
+              <ImageAttachmentPreview
+                key={`${a.url}-${i}`}
+                attachment={a}
+                number={i + 1}
+                zoom={zoom}
+              />
+            ) : files ? <files.Card key={`${a.url}-${i}`} attachment={a} /> : (
+              <a
+                key={`${a.url}-${i}`}
+                className="msg-file-att"
+                href={a.url}
+                download={a.name}
+                title={a.name}
+              >
+                <MessageFileFace attachment={a} />
+              </a>
+            );
+          })}
+        </div>
+      )}
+      {sendStatus}
+      {item.translation?.text !== undefined && <div className="translation-block translation-sent">
+        <div className="translation-label">{t('translation.sentLabel')}</div>
+        <div className="translation-bubble md"><MarkdownText>{item.translation.text}</MarkdownText></div>
+      </div>}
+      {/* A descriptor-only sent translation whose full-text paging failed
+          gets an actionable in-place retry — never an invisible endless
+          pending. No retry context: the block stays hidden until text. */}
+      {item.translation?.text === undefined && item.translation?.fetchError === true
+        && retryTranslationText && item.translation.id && (
+        <div className="translation-block translation-sent">
+          <div className="translation-label">{t('translation.sentLabel')}</div>
+          <div className="translation-error" role="alert">{t('translation.loadFailed')}
+            <button type="button" className={buttonClass('secondary', 'sm')}
+              onClick={() => retryTranslationText(item.translation!.id!)}>
+              {t('translation.retry')}
+            </button>
           </div>
-        )}
-        {translation}
-      </div>
-    </div>
+        </div>
+      )}
+      {/* Composer-document messages render attachments as inline chips
+          inside the text; the classic .msg-attachments block above is
+          suppressed for them, so image attachments get their previews back
+          in a gallery below the text. Non-image attachments stay chips.
+          Skipped when the app serves attachments through a secure opener
+          (remote-web rewrites url to an opaque handle that <img> cannot
+          load) — the inline chips remain the only surface there. */}
+      {inlineDocument && !openAttachment && attachments.some(a => isNativeImageMime(a.mime)) && (
+        <div className="msg-attachments user-attachments">
+          {attachments.map((a, i) =>
+            isNativeImageMime(a.mime) ? (
+              <ImageAttachmentPreview
+                key={`${a.url}-${i}`}
+                attachment={a}
+                number={i + 1}
+                zoom={zoom}
+              />
+            ) : null,
+          )}
+        </div>
+      )}
+      {translation}
+      {item.failed && (
+        <p className="cv-say" data-tone="failed" role="alert">
+          {t('transcript.failedToSend')}
+          {onRetrySend && <button type="button" className="cv-retry" onClick={onRetrySend}>{t('transcript.retrySend')}</button>}
+        </p>
+      )}
+      {sendUnknown && <p className="cv-say" role="status">{t('transcript.sendUnknown')}</p>}
+    </AuthorRow>
   );
-}
+});
+
+/** What the agent says. Memoized as the owner's. */
+export const AssistantMessage = memo(function AssistantMessage({ item, continued = false, via, translation }: MessagePlace & { item: MsgItem }) {
+  const identity = transcriptItemIdentity(item);
+  return (
+    <AuthorRow author="agent" rowId={identity} at={item.ts} continued={continued} via={via}>
+      <div
+        className="msg-text md"
+        data-transcript-selectable="true"
+        data-transcript-source-id={identity}
+        data-transcript-source-kind="assistant"
+        data-transcript-turn={item.turn}
+      >
+        <MarkdownText>{item.text}</MarkdownText>
+      </div>
+      {translation}
+    </AuthorRow>
+  );
+});
 
 /**
  * Reasoning content from the provider (full trace or summary).
@@ -862,15 +856,14 @@ export function WebSearchRow({ item }: { item: WebSearchItem }) {
 }
 
 /**
- * Minimal error card (P2, 2026-08-08): the neutral `.approval` shell with a
- * small danger label + error text — no icon / title / pill / timestamp.
- * Shared by the Turn-failed card and the auto-mode circuit-breaker.
+ * What went wrong: the frame of a question with a red bar and nothing to
+ * answer. Shared by the failed turn and the auto-mode circuit-breaker.
  */
 export function MinimalErrorCard({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="approval">
-      <div className="error-label">{label}</div>
-      <div className="error-text">{children}</div>
+    <div className="cv-decision" data-tone="danger" data-state="error" role="alert">
+      <p className="cv-decision-k">{label}</p>
+      <div className="cv-ask-why">{children}</div>
     </div>
   );
 }

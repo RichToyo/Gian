@@ -75,28 +75,28 @@ const fillComposer = async (page, testId, { screenshot = true } = {}) => {
 };
 
 // A thread opens in its conversation's right sidebar (R-UI1, 0.7.6): the
-// conversation stays in the main area, the sidebar header names it. Status
-// shares the same sidebar; widths recorded.
+// conversation stays in the main area. The list of threads shares the same
+// pane (v0.8.5); widths recorded.
 const paneBox = page => page.evaluate(() => {
-  const pane = document.querySelector('.cv-view [data-testid="thread-pane"], .cv-view [data-testid="status-pane"]');
+  const pane = document.querySelector('.cv-view [data-testid="thread-pane"], .cv-view [data-testid="threads-pane"]');
   const col = document.querySelector('.cv-view .cv-col');
   return {
-    pane: pane ? { id: pane.dataset.testid, width: Math.round(pane.getBoundingClientRect().width), mode: pane.dataset.mode } : null,
+    pane: pane ? { id: pane.dataset.testid, width: Math.round(pane.getBoundingClientRect().width), form: pane.dataset.form } : null,
     column: col ? Math.round(col.getBoundingClientRect().width) : null,
     parent: document.querySelector('[data-testid="thread-parent"]')?.textContent ?? null,
   };
 });
 const threadSidebarScene = (name, open, link) => ({ name, host: 'channels', viewport: { width: 1600, height: 1000 }, noFinalShot: true, steps: async (page, snap, record) => {
   await open(page);
-  await page.click('[data-testid="status-toggle"]');
-  await page.waitForSelector('[data-testid="status-pane"]');
-  const status = await paneBox(page);
-  await snap(`${name}-1-status`);
+  await page.click('[data-testid="head-threads"]');
+  await page.waitForSelector('[data-testid="threads-pane"]');
+  const threads = await paneBox(page);
+  await snap(`${name}-1-threads`);
   await page.click(`[data-testid="${link}"]`);
   await page.waitForSelector('.cv-view [data-testid="thread-pane"] [data-testid="thread-composer"]');
   const thread = await paneBox(page);
   await snap(`${name}-2-thread-sidebar`);
-  record({ scene: name, status, thread, tabs: await page.evaluate(() => [...document.querySelectorAll('[role="tab"][data-tab-id]')].map(tab => tab.dataset.tabId)) });
+  record({ scene: name, threads, thread, tabs: await page.evaluate(() => [...document.querySelectorAll('[role="tab"][data-tab-id]')].map(tab => tab.dataset.tabId)) });
 } });
 // A thread with 40 replies (or the fixture's 2–3), scrolled to the top and
 // to the bottom, its composer always in view.
@@ -176,18 +176,18 @@ const SCENES = [
   } },
   { name: 'activity', host: 'channels', query: '&activity=paged', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="status-toggle"]');
+    await page.click('[data-testid="workers-link-question"]');
     await page.waitForSelector('[data-testid="task-activity-more-task"]');
   } },
   { name: 'activitymore', host: 'channels', query: '&activity=paged', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="status-toggle"]');
+    await page.click('[data-testid="workers-link-question"]');
     await page.click('[data-testid="task-activity-more-task"]');
     await page.waitForSelector('[data-testid="task-activity-task"] li:nth-child(3)');
   } },
   { name: 'activityfail', host: 'channels', query: '&activity=fail', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="status-toggle"]');
+    await page.click('[data-testid="workers-link-question"]');
     await page.click('[data-testid="task-activity-more-task"]');
     await page.waitForSelector('[data-testid="status-tasks"] [role="alert"]');
   } },
@@ -266,14 +266,14 @@ const SCENES = [
     await page.waitForFunction(() => document.querySelector('[data-testid="bot-settings-model"]')?.querySelectorAll('option').length > 1);
   } },
   { name: 'pane', host: 'channels', noFinalShot: true, steps: async (page, snap) => {
-    const openStatus = async () => {
+    const openTasks = async () => {
       await page.click('[data-testid="channel:build"]');
-      await page.click('[data-testid="status-toggle"]');
-      await page.waitForSelector('[data-testid="pane-resize-conversation-status"]');
+      await page.click('[data-testid="workers-link-question"]');
+      await page.waitForSelector('[data-testid="pane-resize-conversation-thread"]');
     };
-    await openStatus();
+    await openTasks();
     await snap('pane-min');
-    const handle = await page.locator('[data-testid="pane-resize-conversation-status"]').boundingBox();
+    const handle = await page.locator('[data-testid="pane-resize-conversation-thread"]').boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
     await page.mouse.down();
     await page.mouse.move(handle.x - 220, handle.y + handle.height / 2, { steps: 8 });
@@ -281,7 +281,7 @@ const SCENES = [
     await snap('pane-wide');
     await page.reload();
     await page.waitForSelector('[data-testid="host-conversations-sidebar"]', { timeout: 20000 });
-    await openStatus();
+    await openTasks();
     await snap('pane-reload');
   } },
   { name: 'botmenu', host: 'channels', steps: async page => {

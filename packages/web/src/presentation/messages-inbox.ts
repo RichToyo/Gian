@@ -1,11 +1,10 @@
 /**
  * The Messages list as an IM inbox (owner 2026-12-05). All lists every
  * conversation: Bots, then the chats grouped by repo (owner 2026-12-07: the
- * Tasks view is gone; a Task's chats are under their repo); three filters
+ * Tasks view is gone; a Task's chats are under their repo); filters
  * list the same conversations flat:
  *
  * - Unread: Done conversations not yet read.
- * - Later: Done conversations the owner set aside (Host `later_at`).
  * - Needs you: conversations waiting on an approval or an answer
  *   (`pending`), plus a bot with an open question. Failed stays in All.
  *
@@ -13,7 +12,6 @@
  * tests share one reading.
  */
 import {
-  isInLater,
   isListed,
   isQuietSession,
   isUnreadDone,
@@ -22,10 +20,9 @@ import {
 } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
 
-export type MessagesFilter = 'all' | 'unread' | 'later' | 'needs' | 'active';
-/** 0.7.4 (SPEC §A): All, Unread, Needs you, Active; Later stays from 0.7.3. */
-/** 0.7.3's order with Active added last; Later is always offered. */
-export const MESSAGES_FILTERS: readonly MessagesFilter[] = ['all', 'unread', 'later', 'needs', 'active'];
+export type MessagesFilter = 'all' | 'unread' | 'needs' | 'active';
+/** 0.7.4 (SPEC §A). */
+export const MESSAGES_FILTERS: readonly MessagesFilter[] = ['all', 'unread', 'needs', 'active'];
 
 /** The last filter chosen, kept on this device. */
 export const MESSAGES_FILTER_KEY = 'gian.messages.filter';
@@ -46,7 +43,6 @@ export function saveMessagesFilter(filter: MessagesFilter): void {
 // One reading with the Host's Dock badge: see @gian/shared messages-badge.
 export {
   botAsks,
-  isInLater,
   isListed,
   isNeedsYou,
   isQuietSession,
@@ -292,25 +288,6 @@ export function locateInAll(
   return null;
 }
 
-/** A folded group's word (a repo's): the most pressing of its chats' own
- *  states — Needs you, Running, Failed, then Done while one is unread.
- *  Never "Idle": null when none applies. */
-export type GroupTone = 'need' | 'work' | 'fail' | 'done';
-
-export function groupTone(chats: readonly Session[], activeId: string | null): GroupTone | null {
-  if (chats.some(chat => chat.status === 'pending' && !isQuietSession(chat))) return 'need';
-  if (chats.some(chat => chat.status === 'running' || (chat.status === 'pending' && isQuietSession(chat)))) return 'work';
-  if (chats.some(chat => chat.status === 'error')) return 'fail';
-  if (chats.some(chat => chat.status === 'done' && chat.unread === 1 && !isQuietSession(chat) && chat.id !== activeId)) return 'done';
-  return null;
-}
-
-/** Some chat in the group is unread (the one open now, and quiet ones, do
- *  not count). */
-export function groupUnread(chats: readonly Session[], activeId: string | null): boolean {
-  return chats.some(chat => chat.unread === 1 && !isQuietSession(chat) && chat.id !== activeId);
-}
-
 /** A bot is busy while it replies or a Worker of it works (SPEC B2): its
  *  queued work or an idle approval wait alone is not. */
 export function isBotBusy(bot: Pick<BotView, 'activity' | 'activeWorkers' | 'pausedAt'>): boolean {
@@ -344,10 +321,6 @@ export function filterRows(
   bots: readonly BotView[] = [],
   keep: ReadonlySet<string> = new Set(),
 ): Session[] {
-  if (filter === 'later') {
-    return sessions.filter(isInLater)
-      .sort((a, b) => (b.later_at ?? '').localeCompare(a.later_at ?? '') || a.id.localeCompare(b.id));
-  }
   if (filter === 'active') return activeRows(sessions, bots);
   if (filter === 'needs') {
     const ids = needsYouIds(sessions, bots);
@@ -366,46 +339,4 @@ export function sessionPlace(
   const bot = input.botOf?.get(session.id);
   if (bot && bot.sessionId !== session.id) return bot.name;
   return session.workspace_id != null ? input.workspaceName?.(session.workspace_id) ?? null : null;
-}
-
-// ── Later reminders ──────────────────────────────────────────────────────
-
-export type RemindPreset = 'hour' | 'evening' | 'tomorrow';
-
-/** "Remind me" choices (owner 2026-12-05): in 1 hour; this evening at
- *  18:00 (once that has passed, tomorrow at 09:00); tomorrow at 09:00. Two
- *  choices that land on the same time show once. */
-export function remindPresets(now: Date): Array<{ id: RemindPreset; at: Date }> {
-  const hour = new Date(now.getTime() + 60 * 60 * 1000);
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
-  const tonight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18, 0, 0, 0);
-  const evening = tonight.getTime() > now.getTime() ? tonight : tomorrow;
-  const presets: Array<{ id: RemindPreset; at: Date }> = [{ id: 'hour', at: hour }];
-  if (evening.getTime() !== tomorrow.getTime()) presets.push({ id: 'evening', at: evening });
-  presets.push({ id: 'tomorrow', at: tomorrow });
-  return presets;
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-/** "09:00": the local wall-clock time. */
-export function clockTime(date: Date): string {
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/** "18:00", "Tomorrow 09:00", "Wed 09:00" or "Dec 12, 09:00". */
-export function formatRemindAt(iso: string, now: Date, t: (key: string) => string): string {
-  const at = new Date(iso);
-  if (!Number.isFinite(at.getTime())) return '';
-  const time = clockTime(at);
-  const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((startOf(at) - startOf(now)) / (24 * 60 * 60 * 1000));
-  if (days === 0) return time;
-  if (days === 1) return t('messages.later.tomorrowAt').replace('{time}', time);
-  if (days > 1 && days < 7) {
-    return `${at.toLocaleDateString('en-US', { weekday: 'short' })} ${time}`;
-  }
-  return `${at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`;
 }

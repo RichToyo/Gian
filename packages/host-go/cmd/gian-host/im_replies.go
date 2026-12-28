@@ -96,18 +96,16 @@ func (p *imReplies) turnFinished(ev bus.Event) {
 	if closing && turn.status != "completed" {
 		return // it ended because Gian ends; the next start says so
 	}
-	bots, err := p.pa.ListBots(context.Background())
+	bot, err := p.pa.BotForFinishedSession(context.Background(), ev.SessionID)
+	if errors.Is(err, pa.ErrNotFound) {
+		return
+	}
 	if err != nil {
 		p.logger.Warn("im reply: assistants not read", "error", err)
 		return
 	}
-	for _, b := range bots {
-		if ev.SessionID != "" && b.SessionID == ev.SessionID {
-			turn.bot = b
-			p.file(turn)
-			return
-		}
-	}
+	turn.bot = bot
+	p.file(turn)
 }
 
 func (p *imReplies) file(turn finishedTurn) {

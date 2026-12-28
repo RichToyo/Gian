@@ -24,6 +24,15 @@ export function automationTarget(schedule: Schedule, bots: readonly BotView[], s
   };
 }
 
+/** The name of the bot or session that made it, where the Host says it and it
+ *  is still there. The Go Host says it in `created_by`: the ID of a bot or of
+ *  a session, or a word ("owner"). */
+export function automationCreator(schedule: Schedule & { created_by?: string }, bots: readonly BotView[], sessions: readonly Session[]): string | null {
+  const id = (schedule.creator_actor_id ?? schedule.created_by)?.replace(/^(bot|internal):/, '');
+  if (!id) return null;
+  return bots.find(bot => bot.id === id || bot.sessionId === id)?.name ?? sessions.find(session => session.id === id)?.name ?? null;
+}
+
 /** A bot's automations: the ones bound to its conversation. */
 export function botAutomations(schedules: readonly Schedule[], bot: BotView): Schedule[] {
   return bot.sessionId ? schedules.filter(schedule => schedule.control_session_id === bot.sessionId) : [];

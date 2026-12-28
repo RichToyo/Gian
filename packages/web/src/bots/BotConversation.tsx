@@ -1,22 +1,23 @@
-import { useState, type ReactNode } from 'react';
-import { CheckCheck, CircleAlert } from 'lucide-react';
-import { MarkdownText, formatTime, type TranscriptExtra } from '@gian/chat-ui';
+import type { ReactNode } from 'react';
+import { CheckCheck } from 'lucide-react';
+import { AuthorRow, EventNote, MarkdownText, NoteRow, formatDayTime, type TranscriptExtra } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
-import { toast } from '../feedback.js';
 import {
   BOT_QUIET_EVENT_KINDS,
   BOT_TASK_START_KINDS,
+  askOf,
   botEventLine,
   type BotTaskStart,
   type WorkerLookup,
 } from '../presentation/assistant-transcript.js';
 import { UserMessage } from '../transcript/items.js';
-import type { MsgItem, StatusItem } from '../types.js';
-import { answerBotAsk, type BotAsk, type BotDetail, type BotEvent, type BotView } from './bots-client.js';
-import { refreshBot } from './bots-store.js';
+import type { MsgItem } from '../types.js';
+import { hostTime } from '../utils/host-time.js';
+import type { BotAsk, BotDetail, BotEvent, BotView } from './bots-client.js';
+import { OwnerQuestion, useAskAnswer } from './OwnerQuestion.js';
+import { heldMessages } from '../botsv8/agent-now.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { Button, Card, Chip } from '../ui/index.js';
-import { HoldTab } from '../workbench/dirty-tabs.js';
+import { Alert, Status } from '../ui/index.js';
 
 /** A message the owner sent that the bot has not received yet. */
 export interface PendingBotMessage {
@@ -26,30 +27,31 @@ export interface PendingBotMessage {
   fields?: import('../im-composer/model.js').ComposerSendFields;
   at: number;
   /** Local while the request is in flight; failed when it was refused. */
-  state: 'sending' | 'sent' | 'failed' | 'cancelled';
+  state: 'sending' | 'sent' | 'failed' | 'cancelled' | 'held';
   error?: string;
 }
 
-function eventTime(value: unknown): number {
-  const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
-  return Number.isFinite(time) ? time : 0;
-}
-
 /** The owner's messages not yet in the transcript: Gian has them (sent),
- *  or delivering them failed. Ones still in flight from this window first. */
+ *  delivering them failed, or it keeps them until the bot's agent has changed.
+ *  Ones still in flight from this window first. */
 export function pendingBotMessages(detail: BotDetail | null, local: PendingBotMessage[]): PendingBotMessage[] {
+  const waiting = heldMessages(detail);
+  const waits = new Set(waiting.map(message => message.id));
   const fromHost = (detail?.events ?? [])
-    .filter(event => event.source === 'user' && event.kind === 'message' && event.delivery !== 'seen')
+    .filter(event => event.source === 'user' && event.kind === 'message' && event.delivery !== 'seen' && !waits.has(event.id))
     .map<PendingBotMessage>(event => ({
       key: typeof event.key === 'string' && event.key.length > 0 ? event.key : event.id,
       text: typeof event.payload?.text === 'string' ? event.payload.text : '',
-      at: eventTime(event.createdAt),
+      at: hostTime(event.createdAt),
       state: event.delivery === 'failed' ? 'failed' : event.delivery === 'cancelled' ? 'cancelled' : 'sent',
       ...(event.error ? { error: event.error } : {}),
     }));
-  const known = new Set((detail?.events ?? []).filter(event => typeof event.key === 'string' && event.key.length > 0).map(event => event.key));
+  // The ones that came through a conversation wait there.
+  const held = waiting.filter(message => !message.messageId)
+    .map<PendingBotMessage>(message => ({ key: message.key ?? message.id, text: message.text, at: hostTime(message.at), state: 'held' }));
+  const known = new Set([...(detail?.events ?? []).filter(event => typeof event.key === 'string' && event.key.length > 0).map(event => event.key), ...held.map(message => message.key)]);
   const inFlight = local.filter(message => !known.has(message.key) && ![...known].some(key => key.endsWith(message.key)));
-  return [...fromHost, ...inFlight].sort((a, b) => a.at - b.at);
+  return [...fromHost, ...held, ...inFlight].sort((a, b) => a.at - b.at);
 }
 
 /** When the bot last picked up one of the owner's messages. */
@@ -62,37 +64,24 @@ export function lastSeenAt(detail: BotDetail | null): number | null {
   return seen;
 }
 
+/** What the bot asked the owner, as far as its conversation is loaded: one
+ *  that waits always, an answered one where it was asked. */
+export function shownBotAsks(detail: BotDetail | null, from: number | null): BotAsk[] {
+  return (detail?.asks ?? []).filter(ask => ask.status === 'open' || from === null || ask.createdAt >= from);
+}
+
 /** Recorded bot events the transcript does not carry: approvals the bot
- *  gave, questions it opened or closed, tasks it started, its memory edits,
+ *  gave, tasks it started, its memory edits, questions (`askIds` stand there themselves),
  *  and events still waiting to be delivered (a Worker result, a connector
  *  delivery). A Worker's progress is not among them: it belongs in the
  *  Activity. */
-export function recordedBotEvents(detail: BotDetail | null, shownEventIds: ReadonlySet<string>): BotEvent[] {
+export function recordedBotEvents(detail: BotDetail | null, shownEventIds: ReadonlySet<string>, askIds?: ReadonlySet<string>): BotEvent[] {
   return (detail?.events ?? []).filter(event => {
-    if (!event.source || !event.delivery || shownEventIds.has(event.id)) return false;
+    if (!event.source || !event.delivery || shownEventIds.has(event.id) || askOf(event.kind, event.payload ?? {}, askIds)) return false;
     if (event.source === 'user') return false;
     if (BOT_QUIET_EVENT_KINDS.has(event.kind)) return false;
     return event.source === 'bot' || event.delivery !== 'seen';
-  }).map(event => ({ ...event, payload: event.payload ?? {}, createdAt: eventTime(event.createdAt) }));
-}
-
-function EventLine({ item }: { item: StatusItem & { targetSessionId?: string } }) {
-  return (
-    <div
-      className={`event-line${item.targetSessionId ? ' has-target' : ''}`}
-      data-testid="bot-event-line"
-      {...(item.targetSessionId ? { 'data-target-session': item.targetSessionId, role: 'button', tabIndex: 0 } : {})}
-    >
-      {item.tag && <span className="event-tag">{item.tag}</span>}
-      {item.icon && (
-        <span className="event-icon" aria-hidden="true">
-          <img className="event-icon-light" src={item.icon.light} alt="" />
-          <img className="event-icon-dark" src={item.icon.dark} alt="" />
-        </span>
-      )}
-      <span className="event-text"><MarkdownText linksOnly>{item.text}</MarkdownText></span>
-    </div>
-  );
+  }).map(event => ({ ...event, payload: event.payload ?? {}, createdAt: hostTime(event.createdAt) }));
 }
 
 /** The bot conversation's additions to its transcript: the owner's messages
@@ -108,18 +97,25 @@ export function botTranscriptExtras(input: {
   taskCard?: (start: BotTaskStart) => ReactNode;
   workerName: WorkerLookup;
   sentLabel: string;
+  /** Under one that waits for the bot. */
+  heldLabel: string;
   failedLabel: string;
   cancelledLabel: string;
   onRetry: (message: PendingBotMessage) => void;
   retryLabel: string;
+  /** What the bot asked the owner (`shownBotAsks`). */
+  asks?: { items: BotAsk[]; node: (ask: BotAsk, continued: boolean) => ReactNode };
 }): TranscriptExtra[] {
   const extras: TranscriptExtra[] = [];
+  for (const ask of input.asks?.items ?? []) {
+    extras.push({ id: `bot-ask:${ask.id}`, afterTs: ask.createdAt, author: 'agent', node: ({ continued }) => input.asks!.node(ask, continued ?? false) });
+  }
   const cards = new Set<string>();
   const card = (start: BotTaskStart): boolean => {
     if (!input.taskCard) return false;
     if (start.taskId && cards.has(start.taskId)) return true;
     if (start.taskId) cards.add(start.taskId);
-    extras.push({ id: `bot-task:${start.id}`, afterTs: start.ts, node: input.taskCard(start) });
+    extras.push({ id: `bot-task:${start.id}`, afterTs: start.ts, node: <NoteRow>{input.taskCard(start)}</NoteRow> });
     return true;
   };
   for (const start of input.taskStarts ?? []) {
@@ -127,7 +123,7 @@ export function botTranscriptExtras(input: {
       extras.push({
         id: `bot-task:${start.id}`,
         afterTs: start.ts,
-        node: <EventLine item={botEventLine(`bot-task:${start.id}`, 'bot', 'work.opened', { title: start.title },
+        node: <EventNote testId="bot-event-line" item={botEventLine(`bot-task:${start.id}`, 'bot', 'work.opened', { title: start.title },
           { ts: start.ts, turn: 0 }, input.workerName)} />,
       });
     }
@@ -142,7 +138,7 @@ export function botTranscriptExtras(input: {
     extras.push({
       id: `bot-event:${event.id}`,
       afterTs: event.createdAt,
-      node: <EventLine item={botEventLine(`bot-event:${event.id}`, event.source, event.kind, event.payload,
+      node: <EventNote testId="bot-event-line" item={botEventLine(`bot-event:${event.id}`, event.source, event.kind, event.payload,
         { ts: event.createdAt, turn: 0 }, input.workerName)} />,
     });
   }
@@ -157,17 +153,18 @@ export function botTranscriptExtras(input: {
       ...(message.state === 'sending' ? { pending: true } : {}),
     };
     const status: ReactNode = message.state === 'failed' ? (
-      <div className="me-st failed" data-testid="bot-message-failed">
-        <CircleAlert size={14} aria-hidden />
+      <p className="cv-say" data-tone="failed" role="alert" data-testid="bot-message-failed">
         <span>{input.failedLabel}{message.error ? ` · ${message.error}` : ''}</span>
-        <button type="button" className="me-st-retry" onClick={() => input.onRetry(message)}>{input.retryLabel}</button>
-      </div>
+        <button type="button" className="cv-retry" onClick={() => input.onRetry(message)}>{input.retryLabel}</button>
+      </p>
     ) : message.state === 'cancelled' ? (
-      <div className="me-st" data-testid="bot-message-cancelled">{input.cancelledLabel}</div>
+      <p className="cv-say" data-testid="bot-message-cancelled">{input.cancelledLabel}</p>
+    ) : message.state === 'held' ? (
+      <p className="cv-say" data-testid="bot-message-held"><Status state="waiting" as="dot" beside small />{input.heldLabel}</p>
     ) : (
-      <div className="me-st sent" data-testid="bot-message-sent">{input.sentLabel}</div>
+      <p className="cv-say" data-testid="bot-message-sent">{input.sentLabel}</p>
     );
-    extras.push({ id: item.id, afterTs: message.at, node: <UserMessage item={item} sendStatus={status} /> });
+    extras.push({ id: item.id, afterTs: message.at, author: 'user', node: place => <UserMessage item={item} sendStatus={status} {...place} /> });
   }
   return extras;
 }
@@ -177,104 +174,54 @@ export function BotMessageStatus({ working, seenAt }: { working: boolean; seenAt
   const t = useT();
   if (working) {
     return (
-      <div className="me-st work" data-testid="bot-message-status">
-        <i aria-hidden />
+      <p className="cv-say" data-testid="bot-message-status">
+        <Status state="running" as="dot" beside small />
         {t('bot.workingOnIt')}
-      </div>
+      </p>
     );
   }
   if (seenAt === null) return null;
   return (
-    <div className="me-st seen" data-testid="bot-message-status">
+    <p className="cv-say" data-testid="bot-message-status">
       <CheckCheck size={14} aria-hidden />
-      {t('bot.seen').replace('{time}', formatTime(seenAt))}
-    </div>
+      {t('bot.seen').replace('{time}', formatDayTime(seenAt))}
+    </p>
   );
 }
 
-/** Above a bot's composer: its open questions to the owner (Needs you). */
-export function BotNeedsYou({ botId, bot, asks, workerName, onOpenWorker }: {
+/** What a bot asks the owner, as a message of its own where it asked (v0.8.5):
+ *  the bar at its left and the buttons of any request, and a field, for it can
+ *  be answered in words. The pill over the composer leads back to it. Its words
+ *  stay after the answer, with the answer under them. */
+export function BotQuestion({ botId, ask, continued, locked = false, workerName, onOpenWorker }: {
   botId: string;
-  /** The bot asking (its avatar on each card). */
-  bot?: { id: string; name: string; icon?: string; color?: string } | null;
-  asks: BotAsk[];
-  workerName: (sessionId: string) => string | undefined;
-  onOpenWorker?: (sessionId: string) => void;
-}) {
-  const open = asks.filter(ask => ask.status === 'open');
-  if (open.length === 0) return null;
-  return (
-    <div className="bot-asks" data-testid="bot-needs-you">
-      {open.map(ask => (
-        <AskCard key={ask.id} botId={botId} bot={bot ?? null} ask={ask} workerName={workerName} onOpenWorker={onOpenWorker} />
-      ))}
-    </div>
-  );
-}
-
-function AskCard({ botId, bot, ask, workerName, onOpenWorker }: {
-  botId: string;
-  bot: { id: string; name: string; icon?: string; color?: string } | null;
   ask: BotAsk;
+  continued: boolean;
+  /** A conversation that can only be read takes no answer. */
+  locked?: boolean;
   workerName: (sessionId: string) => string | undefined;
-  onOpenWorker?: (sessionId: string) => void;
+  onOpenWorker?: ((sessionId: string) => void) | undefined;
 }) {
   const t = useT();
-  const [answer, setAnswer] = useState('');
-  const [busy, setBusy] = useState(false);
-  const submit = async (value: string) => {
-    const text = value.trim();
-    if (!text || busy) return;
-    setBusy(true);
-    try {
-      await answerBotAsk(botId, ask.id, text);
-      setAnswer('');
-      void refreshBot(botId);
-    } catch (error) {
-      toast({ kind: 'error', message: error instanceof Error ? error.message : t('bot.ask.failed') });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const answer = useAskAnswer(botId, ask);
+  const open = ask.status === 'open' && !answer.sent?.done;
   const worker = ask.sessionId ? workerName(ask.sessionId) : undefined;
-  // WS-7: the WS-2 card, chip and buttons; sentence case, no eyebrow.
+  const words = <div className="bot-ask-words"><MarkdownText linksOnly>{ask.question}</MarkdownText></div>;
+  const given = ask.answer ?? answer.sent?.text;
   return (
-    <Card variant="padded" className="bot-ask" data-testid={`bot-ask-${ask.id}`} role="group" aria-label={t('bot.ask.head')}>
-      <div className="bot-ask-head">
-        {bot && <BotAvatar bot={bot} size={16} />}
-        <Chip tone="warning" dot>{t('bot.ask.head')}</Chip>
-        {worker && <span className="bot-ask-worker">{`${t('assistant.needsYou.worker')} “${worker}”`}</span>}
-      </div>
-      <div className="bot-ask-question"><MarkdownText linksOnly>{ask.question}</MarkdownText></div>
-      {ask.options.length > 0 && (
-        <div className="bot-ask-options">
-          {ask.options.map(option => (
-            <Button key={option} size="sm" disabled={busy}
-                    data-testid={`bot-ask-option-${option}`} onClick={() => void submit(option)}>
-              {option}
-            </Button>
-          ))}
+    <AuthorRow author="agent" at={ask.createdAt} continued={continued}>
+      {!open ? (
+        <div className="cv-decision" data-testid={`bot-ask-${ask.id}`} data-state="answered">
+          {words}
+          <p className="cv-decision-note" role="status">{given ? t('bot.ask.answered').replace('{answer}', given) : t('bot.ask.closed')}</p>
         </div>
+      ) : (
+        <OwnerQuestion id={ask.id} testId={`bot-ask-${ask.id}`} about={[worker && `${t('assistant.needsYou.worker')} “${worker}”`]} options={ask.options}
+                       answer={answer} locked={locked} open={ask.sessionId && onOpenWorker ? { label: t('assistant.needsYou.open'), go: () => onOpenWorker(ask.sessionId!) } : undefined}>
+          {words}
+        </OwnerQuestion>
       )}
-      <form className="bot-ask-answer" onSubmit={event => { event.preventDefault(); void submit(answer); }}>
-        {answer.trim() && <HoldTab />}
-        <input
-          className="bot-ask-input"
-          value={answer}
-          placeholder={t('bot.ask.placeholder')}
-          aria-label={t('bot.ask.placeholder')}
-          onChange={event => setAnswer(event.target.value)}
-        />
-        {ask.sessionId && onOpenWorker && (
-          <Button variant="ghost" size="sm" onClick={() => onOpenWorker(ask.sessionId!)}>
-            {t('assistant.needsYou.open')}
-          </Button>
-        )}
-        <Button type="submit" variant="primary" size="sm" disabled={busy || !answer.trim()} data-testid="bot-ask-send">
-          {t('bot.ask.answer')}
-        </Button>
-      </form>
-    </Card>
+    </AuthorRow>
   );
 }
 
@@ -284,10 +231,7 @@ export function BotAgentNotice({ bot }: { bot: Pick<BotView, 'agentCanRunBots'> 
   const t = useT();
   if (bot.agentCanRunBots !== 'no') return null;
   return (
-    <div className="bot-agent-notice" role="status" data-testid="bot-agent-no-tools">
-      <CircleAlert size={14} aria-hidden />
-      <span>{t('bot.agentNoTools')}</span>
-    </div>
+    <Alert small tone="warning" className="bot-agent-notice" data-testid="bot-agent-no-tools">{t('bot.agentNoTools')}</Alert>
   );
 }
 
@@ -298,12 +242,11 @@ export function WorkerOrigin({ bot, onOpenBot }: {
 }) {
   const t = useT();
   return (
-    <div className="worker-origin" data-testid="worker-origin">
-      <BotAvatar bot={bot} size={16} />
-      <span>{t('bot.workerOf')} <b>{bot.name}</b></span>
-      {onOpenBot && (
-        <button type="button" className="worker-origin-open" onClick={onOpenBot}>{t('bot.openBot')}</button>
-      )}
-    </div>
+    <NoteRow data-testid="worker-origin" sign={<BotAvatar bot={bot} size={20} />}>
+      <p className="cv-say">
+        <span>{t('bot.workerOf')} <b>{bot.name}</b></span>
+        {onOpenBot && <button type="button" className="cv-retry" onClick={onOpenBot}>{t('im.openInBot')}</button>}
+      </p>
+    </NoteRow>
   );
 }

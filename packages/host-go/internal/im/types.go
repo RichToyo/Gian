@@ -1034,6 +1034,7 @@ type LaterItem struct {
 
 // Draft matches PR #26 ImDraft.
 type Draft struct {
+	Revision       int64   `json:"revision"`
 	ConversationID string  `json:"conversation_id"`
 	RootID         *string `json:"root_id"`
 	Body           string  `json:"body"`
@@ -1087,6 +1088,7 @@ type BotWakeRequest struct {
 	TruncatedCount int
 	DeliveredAt    time.Time
 	PromptEnvelope string
+	DisplayText    string // Original message before local prompt-only notes.
 	Items          []map[string]any
 	BotMember      Member
 	LocalBotID     string

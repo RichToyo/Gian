@@ -11,7 +11,7 @@ const PAGES = ['screenshot.html', 'starting.html', 'unavailable.html'];
 
 describe('the font of the desktop pages', () => {
   it('is the web app\'s own file, with its licence', () => {
-    assert.deepEqual(readdirSync(new URL('fonts/', renderer)).sort(), ['LatoLatin-Bold.woff2', 'LatoLatin-Regular.woff2', 'OFL.txt']);
+    assert.deepEqual(readdirSync(new URL('fonts/', renderer)).sort(), ['LatoLatin-Black.woff2', 'LatoLatin-Bold.woff2', 'LatoLatin-Regular.woff2', 'OFL.txt']);
     for (const name of readdirSync(new URL('fonts/', renderer))) {
       assert.ok(readFileSync(new URL(`fonts/${name}`, renderer)).equals(readFileSync(new URL(`public/fonts/lato/${name}`, web))), name);
     }
@@ -20,7 +20,7 @@ describe('the font of the desktop pages', () => {
   it('has the web app\'s ranges and fallback fonts', () => {
     const css = read('lato.css');
     const faces = [...css.matchAll(/@font-face \{([^}]*)\}/g)].map(match => match[1]!);
-    assert.deepEqual(faces.map(face => /font-weight: (\d+)/.exec(face)![1]), ['400', '700']);
+    assert.deepEqual(faces.map(face => /font-weight: (\d+)/.exec(face)![1]), ['400', '700', '900']);
     const range = /LatoLatin-Regular\.woff2"\) format\("woff2"\);\s*unicode-range: ([^;]+);/.exec(read('src/styles/tokens.css', web))![1];
     for (const face of faces) assert.equal(/unicode-range: ([^;]+);/.exec(face)![1], range);
     const stack = /--font-sans: ([^;]+);/.exec(read('src/styles/sizes.css', web))![1];

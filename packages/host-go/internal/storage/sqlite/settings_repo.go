@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -80,6 +81,7 @@ var (
 	shortcutKeyRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 
 	validKeymapCommands = map[string]bool{
+		"channel.create":        true,
 		"app.quickSwitcher":     true,
 		"app.settings":          true,
 		"session.new":           true,
@@ -1104,6 +1106,36 @@ func AvailableTerminalShells() []string {
 		add(fallback)
 	}
 	return out
+}
+
+// chatFontDefaultAdoptedKey marks that the change of the default was made
+// (v0.8.5). The TypeScript Host uses the same key.
+const chatFontDefaultAdoptedKey = "chat_font_default_15_adopted"
+
+// AdoptChatFontDefault moves the chat text size that was the default up to
+// 0.8.4 to today's, once. Installs have it written out, so it cannot be told
+// apart from a choice; a size chosen afterwards is never touched again. The
+// Host calls it at every start.
+func AdoptChatFontDefault(ctx context.Context, db *DB) error {
+	return db.withWriteTx(ctx, func(tx *sql.Tx) error {
+		var done int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM config WHERE key = ?`, chatFontDefaultAdoptedKey).Scan(&done); err != nil || done > 0 {
+			return err
+		}
+		var stored string
+		err := tx.QueryRowContext(ctx, `SELECT value FROM config WHERE key = 'chat_font_size'`).Scan(&stored)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if size, bad := strconv.ParseFloat(stored, 64); bad == nil && size == storage.PreviousDefaultChatFontSize {
+			if _, err := tx.ExecContext(ctx, `UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = 'chat_font_size'`,
+				strconv.Itoa(storage.DefaultChatFontSize)); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO config (key, value, updated_at) VALUES (?, '1', datetime('now'))`, chatFontDefaultAdoptedKey)
+		return err
+	})
 }
 
 func isValidChatFontSize(f float64) bool {

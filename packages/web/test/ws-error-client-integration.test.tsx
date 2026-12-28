@@ -164,8 +164,19 @@ function snapshot(): Snapshot {
   return JSON.parse(screen.getByTestId('snapshot').textContent ?? '{}') as Snapshot;
 }
 
+type Socket = ReturnType<typeof getMockWebSockets>[number];
+
+/** What the Host sends a window that asked for a session: the news every window gets, then its own answer. */
+function answerCreate(socket: Socket, session: Session, origin?: 'interactive-create' | 'task-create'): void {
+  act(() => socket.fakeMessage({ type: 'session:created', session, ...(origin ? { origin } : {}) }));
+  act(() => socket.fakeMessage({
+    type: 'operation:result', request_id: 'create', request_type: 'session:create', ok: true,
+    result: { session_id: session.id, origin: origin ?? 'interactive-create' },
+  }));
+}
+
 describe('WS-003: Host dispatch failure through the real Web client chain', () => {
-  it('selects a created subtask as an ordinary conversation (no Task selection any more)', async () => {
+  it('selects the session this window asked for', async () => {
     const ws = new GianWs('ws://test.invalid/ws', () => 'token');
     const store = createOperationStore();
     const ops = createOperationDispatcher({ store, transport: ws });
@@ -173,9 +184,42 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     try {
       const socket = getMockWebSockets()[0]!;
       await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
-      const session = sessionContractFixture({ id: 'subtask-b', type: 'subtask', task_id: 'task-b' });
-      act(() => socket.fakeMessage({ type: 'session:created', origin: 'task-create', session }));
+      answerCreate(socket, sessionContractFixture({ id: 'subtask-b', type: 'subtask', task_id: 'task-b' }), 'task-create');
       expect(snapshot()).toMatchObject({ activeSessionId: 'subtask-b' });
+    } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
+  });
+
+  it('stays where it is when another window or an automation starts a session', async () => {
+    const ws = new GianWs('ws://test.invalid/ws', () => 'token');
+    const store = createOperationStore();
+    const ops = createOperationDispatcher({ store, transport: ws });
+    const view = render(<ClientReducerHarness ws={ws} store={store} ops={ops} />);
+    try {
+      const socket = getMockWebSockets()[0]!;
+      await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
+      const session = sessionContractFixture({ id: 'from-elsewhere' });
+      act(() => socket.fakeMessage({ type: 'session:created', origin: 'interactive-create', session }));
+      expect(snapshot().activeSessionId).toBe('session-wire');
+      // It is known, so a click on it opens it.
+      expect(snapshot().itemsBySession[session.id]).toEqual([]);
+    } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
+  });
+
+  it('gives its first message to its own session when two windows start one at the same time', async () => {
+    const ws = new GianWs('ws://test.invalid/ws', () => 'token');
+    const store = createOperationStore();
+    const ops = createOperationDispatcher({ store, transport: ws });
+    const view = render(<ClientReducerHarness ws={ws} store={store} ops={ops} pendingFirstMessage="mine" />);
+    try {
+      const socket = getMockWebSockets()[0]!;
+      await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
+      act(() => socket.fakeMessage({ type: 'auth_ok', user: 'dev' }));
+      act(() => socket.fakeMessage(stateSyncFixture()));
+      act(() => socket.fakeMessage({ type: 'session:created', origin: 'interactive-create', session: sessionContractFixture({ id: 'theirs' }) }));
+      answerCreate(socket, sessionContractFixture({ id: 'ours' }));
+      expect(snapshot()).toMatchObject({ activeSessionId: 'ours', pendingFirstMessage: null });
+      await waitFor(() => expect(socket.parsedSent<ClientToServerMessage>().filter(frame => frame.type === 'message:send'))
+        .toEqual([expect.objectContaining({ session_id: 'ours', text: 'mine' })]));
     } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
   });
 
@@ -717,7 +761,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       // An ordinary create stays backward compatible when origin is absent,
       // and must consume its pending first message even though state_sync has
       // already made the session known.
-      act(() => socket.fakeMessage({ type: 'session:created', session: nextCreated }));
+      answerCreate(socket, nextCreated);
       expect(snapshot()).toMatchObject({
         activeSessionId: nextCreated.id,
         pendingFirstMessage: null,
@@ -793,11 +837,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       });
       act(() => socket.fakeMessage({ type: 'auth_ok', user: 'dev' }));
       act(() => socket.fakeMessage(stateSyncFixture()));
-      act(() => socket.fakeMessage({
-        type: 'session:created',
-        session: created,
-        origin: 'interactive-create',
-      }));
+      answerCreate(socket, created);
 
       await waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith(
         created.id,
@@ -858,7 +898,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
       act(() => socket.fakeMessage({ type: 'auth_ok', user: 'dev' }));
       act(() => socket.fakeMessage(stateSyncFixture()));
-      act(() => socket.fakeMessage({ type: 'session:created', session: created, origin: 'interactive-create' }));
+      answerCreate(socket, created);
 
       await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
         `/api/sessions/${created.id}/translation/state`,
@@ -933,7 +973,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
       act(() => socket.fakeMessage({ type: 'auth_ok', user: 'dev' }));
       act(() => socket.fakeMessage(stateSyncFixture()));
-      act(() => socket.fakeMessage({ type: 'session:created', session: created, origin: 'interactive-create' }));
+      answerCreate(socket, created);
       await waitFor(() => expect(feedbackSnapshot().toasts).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: 'error', message: expect.stringContaining('The first message was not sent.') }),
       ])));

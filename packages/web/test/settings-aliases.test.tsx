@@ -37,9 +37,10 @@ const ALIAS_TABLE: ReadonlyArray<[old: string, item: SettingsItemKey, section: s
   ['chat', 'chat', 'chat'],
   ['translation', 'translation', 'translation'],
   ['files', 'files', 'files'],
-  ['diffs', 'files', 'diffs'],
-  ['history', 'files', 'history'],
-  ['sidechat', 'files', 'sidechat'],
+  // v0.8.5: sections that set nothing are gone; their links open the page.
+  ['diffs', 'files', null],
+  ['history', 'files', null],
+  ['sidechat', 'files', null],
   ['browser', 'browser', 'browser'],
   ['terminal', 'terminal', 'terminal'],
   ['openwith', 'openwith', 'openwith'],
@@ -104,7 +105,7 @@ describe('Settings registry', () => {
     ]);
     for (const item of SETTINGS_ITEMS) {
       expect(item.page, item.key).toBeTypeOf('function');
-      expect(['form', 'list-detail'], item.key).toContain(item.header);
+      expect(['form', 'own'], item.key).toContain(item.header);
     }
     // Only Slack Bridge needs a Host feature (0.8.3: features.slackBridge).
     expect(SETTINGS_ITEMS.filter(item => item.capability).map(item => [item.key, item.capability])).toEqual([['slack-bridge', 'slackBridge']]);

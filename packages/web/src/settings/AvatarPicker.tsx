@@ -4,6 +4,7 @@ import { useT } from '../i18n/index.js';
 import { AVATAR_COLORS, AVATAR_UPLOAD, type OwnerProfile } from './prefs-adapter.js';
 import { IdentityFace } from '../identity/IdentityFace.js';
 import { AvatarCropDialog } from '../identity/AvatarCropDialog.js';
+import { named, tip, Button, Segmented } from '../ui/index.js';
 
 export type AvatarValue = OwnerProfile['avatar'];
 
@@ -64,37 +65,28 @@ export function AvatarPicker({ name, value, onChange, shape = 'tile', note, disa
   };
 
   return (
-    <div className="av8-picker" data-testid="avatar-picker">
+    <div className="av-pick" data-testid="avatar-picker">
       <AvatarFace name={name || '?'} avatar={value} size={44} shape={shape} />
-      <div className="seg8" role="radiogroup" aria-label={t('settings8.avatar.label')}>
-        {(['upload', 'letter'] as const).map(option => (
-          <button
-            key={option}
-            type="button"
-            role="radio"
-            aria-checked={mode === option}
-            className={mode === option ? 'on' : ''}
-            data-testid={`avatar-mode-${option}`}
-            disabled={disabled}
-            onClick={() => {
-              setMode(option);
-              setError(null);
-              if (option === 'letter' && value.kind === 'image') onChange({ ...value, kind: 'letter' });
-              if (option === 'upload' && value.kind === 'letter' && value.dataUrl) {
-                onChange({ kind: 'image', dataUrl: value.dataUrl, color: value.color });
-              }
-            }}
-          >
-            {t(option === 'upload' ? 'settings8.avatar.upload' : 'settings8.avatar.letter')}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        label={t('settings8.avatar.label')}
+        value={mode}
+        testIdPrefix="avatar-mode"
+        options={(['upload', 'letter'] as const).map(option => ({ value: option, label: t(`settings8.avatar.${option}`), disabled }))}
+        onValueChange={option => {
+          setMode(option);
+          setError(null);
+          if (option === 'letter' && value.kind === 'image') onChange({ ...value, kind: 'letter' });
+          if (option === 'upload' && value.kind === 'letter' && value.dataUrl) {
+            onChange({ kind: 'image', dataUrl: value.dataUrl, color: value.color });
+          }
+        }}
+      />
       {mode === 'upload' ? (
-        <div className="av8-upload">
-          <button type="button" className="btn8" title={limits} data-testid="avatar-choose" disabled={disabled} onClick={() => fileRef.current?.click()}>
+        <div className="av-pick-upload">
+          <Button size="sm" {...tip(limits)} data-testid="avatar-choose" disabled={disabled} onClick={() => fileRef.current?.click()}>
             {t(value.kind === 'image' ? 'settings8.avatar.replace' : 'settings8.avatar.choose')}
-          </button>
-          <span className="hint8" role={error ? 'alert' : undefined}>{error ?? limits}</span>
+          </Button>
+          <span className="av-pick-note" role={error ? 'alert' : undefined}>{error ?? limits}</span>
           <input
             ref={fileRef}
             type="file"
@@ -105,16 +97,15 @@ export function AvatarPicker({ name, value, onChange, shape = 'tile', note, disa
           />
         </div>
       ) : (
-        <div className="av8-swatches" role="radiogroup" aria-label={t('settings8.avatar.color')}>
+        <div className="av-pick-colors" role="radiogroup" aria-label={t('settings8.avatar.color')}>
           {AVATAR_COLORS.map(color => (
             <button
               key={color.key}
               type="button"
               role="radio"
               aria-checked={value.kind === 'letter' && value.color === color.key}
-              aria-label={color.name}
-              title={color.name}
-              className={`sw8${value.kind === 'letter' && value.color === color.key ? ' on' : ''}`}
+              {...named(color.name)}
+              className="av-pick-color"
               style={{ background: color.css }}
               data-testid={`avatar-color-${color.key}`}
               disabled={disabled}
@@ -123,7 +114,7 @@ export function AvatarPicker({ name, value, onChange, shape = 'tile', note, disa
           ))}
         </div>
       )}
-      {note && <span className="av8-saved" data-testid="avatar-saved-note">{note}</span>}
+      {note && <span className="av-pick-note" data-testid="avatar-saved-note">{note}</span>}
       {cropping && (
         <AvatarCropDialog
           src={cropping.src}

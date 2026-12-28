@@ -10,8 +10,8 @@ import { Switch } from '../ui/index.js';
  * config for the "Run bots" switch, which moved here from Settings › Chat
  * (owner decision Q6). App.tsx still renders AgentsView through
  * `useSettingsHost().renderAgents()`, so the registry page passes this down
- * by context. Outside the shell (tests, a standalone render) it is null and
- * the page draws its own title-row actions.
+ * by context, as App.tsx does for the page of the rail. In a test it can be
+ * null: then there is no switch.
  */
 export interface AgentsPageChrome {
   config: SystemConfig | null;
@@ -51,17 +51,17 @@ export function RunBotsSwitch({ config }: { config: SystemConfig | null }) {
   }
 
   return (
-    <span className="agp-runbots" id="settings-control-agents.bots">
-      <span className="agp-runbots-label" id="agp-runbots-label">{t('agents.page.runBots')}</span>
+    <div className="page-list-switch" id="settings-control-agents.bots">
+      <span id="agents-run-bots">{t('agents.page.runBots')}</span>
       <Switch
         checked={checked}
-        aria-labelledby="agp-runbots-label"
-        aria-describedby="agp-runbots-hint"
+        aria-labelledby="agents-run-bots"
+        aria-describedby="agents-run-bots-hint"
         data-testid="settings-bots-enabled"
         disabled={!config}
         onCheckedChange={setBotsEnabled}
       />
-      <span id="agp-runbots-hint" hidden>{t('settings.chat.bots.hint')}</span>
-    </span>
+      <span id="agents-run-bots-hint" hidden>{t('settings.chat.bots.hint')}</span>
+    </div>
   );
 }

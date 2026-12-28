@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-const FILES = ['ide-shell.css', 'settings.css', 'skins/frame.css', 'skins/backdrop.css', 'skins/slack.css', 'skins/rail-scrim.css', 'skins/skins.css', 'skins/backdrop-skins.css', 'panels-v08.css', 'settings-v08.css'];
+const FILES = ['ide-shell.css', 'settings.css', 'skins/frame.css', 'skins/backdrop.css', 'skins/slack.css', 'skins/rail-scrim.css', 'skins/skins.css', 'skins/backdrop-skins.css', 'panels-v08.css'];
 /** The selectors of a list; a comma inside :is() or :not() does not split. */
 function split(list: string): string[] {
   let depth = 0;

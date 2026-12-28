@@ -10,7 +10,7 @@ import type { ModeScrims, RailScrim } from '../../theme-engine/rail-scrim.js';
 import { parseImport, type ImportError } from '../../theme-engine/share.js';
 import { readSlackTheme, type SlackTheme } from '../../theme-engine/slack-themes.js';
 import { randomSeed, surpriseRoll } from '../../theme-engine/surprise.js';
-import { Button, Card, Dialog, Row, Switch } from '../../ui/index.js';
+import { Button, Dialog, Field, FieldError, Input, Row, Switch } from '../../ui/index.js';
 import type { T } from '../theme-names.js';
 
 /** What paints a preview of `theme` in `mode`: its inline custom properties
@@ -108,25 +108,21 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
         : 'settings.customTheme.darker.help';
 
   return (
-    <Card className="apr-ct" data-testid="theme-editor">
+    <div className="apr-ct" data-testid="theme-editor">
       <h4 className="apr-ct-title">{t(edit.id ? 'settings.themes.editor.edit' : 'settings.themes.editor.new')}</h4>
       {edit.copyOf && <p className="thm-help" data-testid="theme-editor-copy">{t('settings.themes.editor.copy').replace('{theme}', edit.copyOf)}</p>}
-      <div className="apr-ct-name">
-        <label htmlFor={`${ids}-name`}>{t('settings.themes.name')}</label>
-        <input
+      <Field label={t('settings.themes.name')} className="apr-ct-name">
+        <Input
           ref={name}
-          id={`${ids}-name`}
-          type="text"
-          className="apr-ct-field"
           autoComplete="off"
           maxLength={THEME_NAME_MAX}
           placeholder={suggested}
           value={edit.name ?? ''}
           data-testid="theme-editor-name"
           onChange={event => onChange({ name: event.target.value })}
-          onKeyDown={event => { if (event.key === 'Enter') onSave(); }}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSave(); }}
         />
-      </div>
+      </Field>
       <div className="apr-ct-top">
         <CustomPreview {...preview} gradient={gradientOn} label={t('settings.customTheme.preview').replace('{mode}', modeName)} />
         <div className="apr-ct-slots" role="group" aria-label={t('settings.customTheme.colours')}>
@@ -149,10 +145,10 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
                     data-testid={`custom-theme-picker-${slot}`}
                     onChange={event => { setTyped(null); setSlot(index, event.target.value.toUpperCase()); }}
                   />
-                  <input
+                  <Input
                     id={`${ids}-${slot}-hex`}
-                    type="text"
-                    className="apr-ct-field apr-ct-hex"
+                    code
+                    className="apr-ct-hex"
                     spellCheck={false}
                     autoComplete="off"
                     maxLength={7}
@@ -168,7 +164,7 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
                     }}
                   />
                 </span>
-                {field?.wrong && <span className="apr-ct-error" id={errorId} role="alert">{t('settings.customTheme.hexError')}</span>}
+                {field?.wrong && <FieldError id={errorId}>{t('settings.customTheme.hexError')}</FieldError>}
               </div>
             );
           })}
@@ -177,17 +173,17 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
       <div className="apr-ct-note" role="status" aria-live="polite" data-testid="custom-theme-adjusted">
         {adjusted.length > 0 && t('settings.customTheme.adjusted').replace('{mode}', modeName).replace('{slots}', slotList(t, adjusted))}
       </div>
-      <div className="apr-ct-actions">
-        <Button size="sm" icon={<Dices size={14} />} data-testid="custom-theme-random" onClick={() => { setTyped(null); onChange({ theme: { ...theme, colors: surpriseRoll(mode, randomSeed()).colors }, scrims: {} }); }}>
+      <div className="ui-section-acts apr-acts">
+        <Button size="sm" icon={<Dices />} data-testid="custom-theme-random" onClick={() => { setTyped(null); onChange({ theme: { ...theme, colors: surpriseRoll(mode, randomSeed()).colors }, scrims: {} }); }}>
           {t('settings.customTheme.random')}
         </Button>
-        <Button size="sm" icon={<Upload size={14} />} data-testid="custom-theme-import" onClick={onImport}>{t('settings.customTheme.import')}</Button>
-        <Button size="sm" icon={<Copy size={14} />} data-testid="custom-theme-share" onClick={onShare}>{t('settings.customTheme.share')}</Button>
+        <Button size="sm" icon={<Upload />} data-testid="custom-theme-import" onClick={onImport}>{t('settings.customTheme.import')}</Button>
+        <Button size="sm" icon={<Copy />} data-testid="custom-theme-share" onClick={onShare}>{t('settings.customTheme.share')}</Button>
       </div>
       {controls}
       <Row
         id="settings-control-appearance.darkerSidebar"
-        className={darkerUsable ? undefined : 'apr-row-disabled'}
+        off={!darkerUsable}
         label={t('settings.customTheme.darker')}
         help={t(darkerHelp)}
         control={(
@@ -206,7 +202,7 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
         <Button onClick={onCancel} data-testid="theme-editor-cancel">{t('common.cancel')}</Button>
         <Button variant="primary" onClick={onSave} data-testid="theme-editor-save">{t('settings.themes.save')}</Button>
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -255,50 +251,42 @@ function FieldDialog({ open, title, label, initial = '', help, placeholder, maxL
   const t = useT();
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
-  const id = useId();
   useEffect(() => {
     if (!open) return;
     setText(initial);
     setError(null);
   }, [open]);
-  const send = () => setError(onSubmit(text));
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      size="md"
+      onSubmit={() => setError(onSubmit(text))}
+      unsaved={text !== initial}
       title={title}
       data-testid={`${testId}-dialog`}
       footer={(
         <>
           <Button onClick={onClose} data-testid={`${testId}-cancel`}>{t('common.cancel')}</Button>
-          <Button variant="primary" onClick={send} data-testid={`${testId}-apply`}>{submit}</Button>
+          <Button variant="primary" type="submit" data-testid={`${testId}-apply`}>{submit}</Button>
         </>
       )}
     >
-      <label className="apr-ct-import-label" htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        type="text"
-        className="apr-ct-field apr-ct-import-field"
-        spellCheck={false}
-        autoComplete="off"
-        placeholder={placeholder}
-        maxLength={maxLength}
-        value={text}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={[error && `${id}-error`, help && `${id}-help`].filter(Boolean).join(' ') || undefined}
-        data-testid={`${testId}-field`}
-        onChange={event => {
-          setText(event.target.value);
-          setError(null);
-        }}
-        onFocus={event => event.target.select()}
-        onKeyDown={event => { if (event.key === 'Enter') send(); }}
-        autoFocus
-      />
-      {error && <p className="apr-ct-error" id={`${id}-error`} role="alert" data-testid={`${testId}-error`}>{error}</p>}
-      {help && <p className="apr-ct-import-help" id={`${id}-help`}>{help}</p>}
+      <Field label={label} help={help} error={error} errorTestId={`${testId}-error`}>
+        <Input
+          autoFocus
+          spellCheck={false}
+          autoComplete="off"
+          placeholder={placeholder}
+          maxLength={maxLength}
+          value={text}
+          data-testid={`${testId}-field`}
+          onChange={event => {
+            setText(event.target.value);
+            setError(null);
+          }}
+          onFocus={event => event.target.select()}
+        />
+      </Field>
     </Dialog>
   );
 }

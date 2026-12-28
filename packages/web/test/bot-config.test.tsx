@@ -1,15 +1,16 @@
 /**
  * S10 · Bot configuration and memory navigation (PRD §5.5; M5.7–9, M5.11).
- * History by day, a structured Memory browser whose journal and notes files
+ * A structured Memory browser whose journal and notes files
  * open as themselves (not MEMORY.md), the Gear sheet as the one place for a
- * bot's run settings, and the Primary Agent switch: a next-turn preview,
- * applied only through a Host that can (M5.H2, mocked here).
+ * bot's run settings, and what a switch of its agent would do on a Host that
+ * can't (`bot-agent-switch.test.tsx` has one that can).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { PaTaskSummary } from '@gian/shared';
 import type { BotView } from '../src/bots/bots-client.js';
+import { choose, optionsOf } from './select.js';
 
 vi.mock('../src/bots/bots-store.js', () => ({
   useBotActivity: () => null,
@@ -27,17 +28,16 @@ vi.mock('../src/bots/bots-store.js', () => ({
 }));
 
 const { LocaleProvider } = await import('../src/i18n/index.js');
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
-const { BotPaneHistory, BotPaneMemory } = await import('../src/botsv8/BotPaneMemory.js');
-const { historyDays, memoryTree } = await import('../src/botsv8/bot-history.js');
+const { MenuProvider } = await import('../src/ui/index.js');
+const { BotPaneMemory } = await import('../src/botsv8/BotPaneMemory.js');
+const { memoryTree } = await import('../src/botsv8/bot-memory.js');
 const { AgentSwitch } = await import('../src/botsv8/GearRuntime.js');
 const { GearSheet } = await import('../src/botsv8/GearSheet.js');
 const { EditBotInstructionsDialog } = await import('../src/assistants/AssistantDialogs.js');
-const { __resetBotConfigForTest, configureBotConfigApi, createMockBotConfigApi } = await import('../src/botsv8/bot-config-api.js');
 const { mockFetch } = await import('./setup.js');
 const { __resetFeedback, getSnapshot } = await import('../src/feedback.js');
 
-const inApp = (node: ReactNode) => <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+const inApp = (node: ReactNode) => <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 
 const NOW = new Date(2026, 11, 10, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -54,34 +54,8 @@ const bot = {
   activity: 'idle', unseenMessages: 0, activeWorkers: 0, openAsks: 0, openWorkItems: 0,
 } as unknown as BotView;
 
-beforeEach(() => { __resetBotConfigForTest(); __resetFeedback(); });
+beforeEach(() => { __resetFeedback(); });
 afterEach(() => { vi.useRealTimers(); });
-
-describe('History by day (M5.7)', () => {
-  it('groups finished work under Today, Yesterday and the date, newest first', () => {
-    const days = historyDays([
-      task('old', NOW - 3 * 24 * HOUR), task('a', NOW - 2 * HOUR), task('y', NOW - 20 * HOUR), task('b', NOW - HOUR),
-    ], NOW);
-    expect(days.map(day => day.label.kind)).toEqual(['today', 'yesterday', 'date']);
-    expect(days[0]!.tasks.map(item => item.id)).toEqual(['b', 'a']);
-  });
-
-  it('says where each came from, how it ended and opens a past job chat', () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    const onOpenSession = vi.fn();
-    render(inApp(<BotPaneHistory onOpenSession={onOpenSession} done={[
-      task('t1', NOW - HOUR, { title: 'Bump Playwright', workers: { active: 0, total: 1 }, historySessionId: 'old-chat' }),
-      task('t2', NOW - 22 * HOUR, { title: 'Upgrade Node', state: 'failed', startedBy: 'automation' }),
-    ]} />));
-    expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Yesterday' })).toBeInTheDocument();
-    expect(screen.getByTestId('history-task-t1')).toHaveTextContent('From you · 1 Worker');
-    expect(screen.getByTestId('history-task-t2')).toHaveTextContent('Failed · Automation');
-    fireEvent.click(screen.getByTestId('history-task-t1'));
-    expect(onOpenSession).toHaveBeenCalledWith('old-chat');
-  });
-});
 
 describe('Memory browser (M5.7)', () => {
   it('sorts the folder into MEMORY.md, journal days newest first, and notes', () => {
@@ -112,16 +86,31 @@ describe('Memory browser (M5.7)', () => {
     fireEvent.click(within(journal).getAllByRole('button')[0]!);
     expect(screen.queryByTestId('memory-file:journal/2026-12-10.md')).toBeNull();
   });
+
+  it('keeps the list when a file can’t be read now, and shows no address of the Host', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (url === '/api/pa/bots/b1/memory'
+      ? Response.json({ files: [{ path: 'MEMORY.md' }, { path: 'notes/webkit.md' }] })
+      : Response.json({ error: 'pa: permission denied: session "x" status "pending"' }, { status: 403 }))));
+    render(inApp(<BotPaneMemory botId="b1" updatedAt={1} onOpen={vi.fn()} />));
+    expect(await screen.findByRole('alert')).toHaveTextContent('It can’t be read right now.');
+    expect(screen.getByTestId('memory-file:notes/webkit.md')).toBeInTheDocument();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({}, { status: 503 })));
+    render(inApp(<BotPaneMemory botId="b2" updatedAt={1} onOpen={vi.fn()} />));
+    expect(await screen.findByText('Request failed (503)')).toBeInTheDocument();
+  });
 });
 
-describe('Primary Agent switch (M5.9, Q22)', () => {
-  it('previews a next-turn switch and keeps Apply off on a Host that cannot switch (M5.H2)', () => {
+describe('Another agent, on a Host that can’t switch', () => {
+  it('previews a next-turn switch and keeps Apply off', () => {
     render(inApp(<AgentSwitch bot={bot} />));
-    fireEvent.click(screen.getByTestId('gear-agent-toggle'));
-    expect(screen.getByTestId('gear-agent-claude')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('gear-agent-claude')).toHaveTextContent('Current');
-    expect(screen.getByTestId('gear-agent-plain')).toBeDisabled();
-    fireEvent.click(screen.getByTestId('gear-agent-codex'));
+    const select = screen.getByTestId('gear-agent-select') as HTMLButtonElement;
+    fireEvent.click(select);
+    expect(screen.getByTestId('option-claude')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('option-claude')).toHaveTextContent('Current');
+    expect(screen.getByTestId('option-plain')).toBeDisabled();
+    expect(screen.getByTestId('option-plain')).toHaveTextContent('Can’t run bots');
+    expect(screen.queryByTestId('gear-agent-note')).toBeNull();
+    fireEvent.click(screen.getByTestId('option-codex'));
     expect(screen.getByTestId('gear-agent-note')).toHaveTextContent(
       'Starts a new Codex session on Dev Bot’s next turn, after the current one. Memory, conversation history and automations stay; Claude Code’s native context doesn’t carry over.',
     );
@@ -129,26 +118,12 @@ describe('Primary Agent switch (M5.9, Q22)', () => {
     expect(screen.getByTestId('gear-agent-apply')).toBeDisabled();
   });
 
-  it('applies through a Host that can, and shows the switch as pending for the next turn', async () => {
-    const api = createMockBotConfigApi();
-    configureBotConfigApi(api);
-    render(inApp(<AgentSwitch bot={bot} />));
-    fireEvent.click(screen.getByTestId('gear-agent-toggle'));
-    fireEvent.click(screen.getByTestId('gear-agent-codex'));
-    expect(screen.queryByTestId('gear-agent-gated')).toBeNull();
-    fireEvent.click(screen.getByTestId('gear-agent-apply'));
-    await waitFor(() => expect(screen.getByTestId('gear-agent-pending')).toHaveTextContent('Next turn: Codex'));
-    expect(api.switched).toEqual([{ botId: 'b1', agentId: 'codex' }]);
-  });
-
-  it('reports a refused switch and changes nothing', async () => {
-    configureBotConfigApi(createMockBotConfigApi({ fail: true }));
-    render(inApp(<AgentSwitch bot={bot} />));
-    fireEvent.click(screen.getByTestId('gear-agent-toggle'));
-    fireEvent.click(screen.getByTestId('gear-agent-codex'));
-    fireEvent.click(screen.getByTestId('gear-agent-apply'));
-    await waitFor(() => expect(getSnapshot().toasts.at(-1)).toMatchObject({ kind: 'error', message: 'The Host refused the switch.' }));
-    expect(screen.queryByTestId('gear-agent-pending')).toBeNull();
+  it('names an agent that is gone, and its place is taken by another', () => {
+    render(inApp(<AgentSwitch bot={{ ...bot, agentId: 'gone' }} />));
+    const select = screen.getByTestId('gear-agent-select') as HTMLButtonElement;
+    expect(select).toHaveTextContent('gone');
+    expect(select).not.toHaveClass('is-unset');
+    expect(optionsOf(select).map(option => option.value)).toEqual(['gone', 'claude', 'codex', 'plain']);
   });
 });
 
@@ -200,16 +175,16 @@ describe('Gear is the one place for run settings (M5.8)', () => {
         onDelete={vi.fn()}
       />,
     ));
-    const select = screen.getByTestId('gear-workspace-select') as HTMLSelectElement;
+    const select = screen.getByTestId('gear-workspace-select') as HTMLButtonElement;
     expect(select.value).toBe('');
-    expect(Array.from(select.options).map(o => o.textContent)).toEqual(['Bot home', 'acme-web', 'api-core']);
-    fireEvent.change(select, { target: { value: 'ws-2' } });
+    expect(optionsOf(select).map(o => o.label)).toEqual(['Bot home', 'acme-web', 'api-core']);
+    choose(select, 'ws-2');
     await waitFor(() => expect(patches).toEqual([{ url: '/api/pa/bots/b1', method: 'PATCH', body: { workspaceId: 'ws-2' } }]));
     await waitFor(() => expect(getSnapshot().toasts.at(-1)).toMatchObject({ kind: 'success' }));
     expect(select.value).toBe('ws-2');
 
     // Clearing back to Bot home sends workspaceId: null
-    fireEvent.change(select, { target: { value: '' } });
+    choose(select, '');
     await waitFor(() => expect(patches).toHaveLength(2));
     expect(patches[1]).toEqual({ url: '/api/pa/bots/b1', method: 'PATCH', body: { workspaceId: null } });
   });

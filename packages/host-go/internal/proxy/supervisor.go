@@ -27,7 +27,7 @@ const (
 	defaultKillGrace       = 2 * time.Second
 	defaultWriteTimeout    = 5 * time.Second
 	defaultHostName        = "gian-host"
-	defaultHostVersion     = "0.8.4"
+	defaultHostVersion     = "0.8.5"
 )
 
 // StderrRingBuffer is a thread-safe bounded circular buffer for proxy stderr diagnostics.
@@ -141,17 +141,21 @@ type SpawnSpec struct {
 	CallLimit       time.Duration // replaces the limit of every call; for tests
 	OnNotification  NotificationHandler
 	OnSessionFault  SessionFaultHandler
-	OnExit          ExitHandler
+	// Hold new streams until their owner calls ActivateStream after live publication.
+	DeferStreamNotifications bool
+	OnExit                   ExitHandler
 }
 
 type pendingRPC struct {
-	method string
-	ch     chan rpcResponseResult
+	method     string
+	turnStream string
+	ch         chan rpcResponseResult
 }
 
 type rpcResponseResult struct {
-	result json.RawMessage
-	err    error
+	result      json.RawMessage
+	err         error
+	streamFault bool
 }
 
 type outboundWrite struct {
@@ -164,6 +168,7 @@ type outboundWrite struct {
 
 type streamSeqState struct {
 	sessionID     string
+	opening       *streamBuffer
 	lastSequence  int
 	seenEventIDs  map[string]string // eventId -> canonical fingerprint for idempotent duplicate handling (P1-10)
 	terminalTurns map[string]bool
@@ -198,6 +203,8 @@ type Client struct {
 	expiredIDs      map[string]struct{} // timed-out/cancelled req IDs distinguished from unsolicited unknown IDs (P1-02)
 	timedOutCreates map[string]string   // reqID -> sessionID for late session.create cleanup (P1-04, P1-05)
 	streams         map[string]*streamSeqState
+	opening         map[string]*streamBuffer // session ID, before the RPC returns a stream ID
+	retired         map[string]struct{}      // stream IDs are never reusable on this connection
 	closed          bool
 	shuttingDown    bool
 	exitErr         error
@@ -331,6 +338,8 @@ func Spawn(ctx context.Context, spec SpawnSpec) (*Client, error) {
 		expiredIDs:      make(map[string]struct{}),
 		timedOutCreates: make(map[string]string),
 		streams:         make(map[string]*streamSeqState),
+		opening:         make(map[string]*streamBuffer),
+		retired:         make(map[string]struct{}),
 		leaderDone:      make(chan struct{}),
 		waitDone:        make(chan struct{}),
 		readDone:        make(chan struct{}),
@@ -419,7 +428,7 @@ func (c *Client) closeStdin() {
 	})
 }
 
-func (c *Client) writeFrameCtx(ctx context.Context, v any) (bool, error) {
+func (c *Client) writeFrameCtx(ctx context.Context, v any, cleanup bool) (bool, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -466,6 +475,11 @@ func (c *Client) writeFrameCtx(ctx context.Context, v any) (bool, error) {
 		started := msg.started
 		msg.mu.Unlock()
 		if started {
+			if cleanup {
+				// The writer still owns this frame and its transport deadline.
+				// A shorter cleanup budget must not kill a shared proxy.
+				return true, writeCtx.Err()
+			}
 			// Bytes may have partially entered the pipe; abort wedged transport so framing stays safe.
 			c.closeStdin()
 			go func() { _ = c.killProcessGroup() }()
@@ -567,66 +581,63 @@ func (c *Client) readLoop(r io.ReadCloser) {
 		}
 		notif, parseErr := ParseNotificationWithMode(env.Method, env.Params, env.Extensions, true)
 		if parseErr != nil {
-			// P0-01 + P1-01: Isolate session-local faults carrying full client+stream identity!
-			sessID, streamID := extractSessionStreamHint(env.Params)
-			if sessID != "" && streamID != "" && c.isSharedProcess() {
-				if c.spec.OnSessionFault != nil {
-					c.spec.OnSessionFault(SessionFault{
-						Client:    c,
-						SessionID: sessID,
-						StreamID:  streamID,
-						Err:       parseErr,
-					})
-				}
-				continue
-			}
-			c.failAllPending(parseErr)
-			go func() { _ = c.killProcessGroup() }()
-			return
+			sessionID, streamID := extractSessionStreamHint(env.Params)
+			notif = &Notification{SessionID: sessionID, StreamID: streamID}
 		}
 		notif.Client = c
-
-		// P1-02: Enforce negotiated event capabilities, stream ownership, sequencing, dedup, and terminal turn fencing.
-		if err := c.validateNotificationCapability(notif); err != nil {
-			if notif.SessionID != "" && notif.StreamID != "" && c.isSharedProcess() {
-				if c.spec.OnSessionFault != nil {
-					c.spec.OnSessionFault(SessionFault{
-						Client:    c,
-						SessionID: notif.SessionID,
-						StreamID:  notif.StreamID,
-						Err:       err,
-					})
-				}
-				continue
-			}
+		if c.bufferOpeningFrame(notif, parseErr, len(line)) {
+			continue
+		}
+		if err := c.deliverNotification(notif, parseErr); err != nil {
 			c.failAllPending(err)
 			go func() { _ = c.killProcessGroup() }()
 			return
-		}
-		if err := c.validateNotificationOrdering(notif); err != nil {
-			if errors.Is(err, errCanonicalDuplicate) {
-				continue // idempotent canonical redelivery safely ignored (P1-10)
-			}
-			if notif.SessionID != "" && notif.StreamID != "" && c.isSharedProcess() {
-				if c.spec.OnSessionFault != nil {
-					c.spec.OnSessionFault(SessionFault{
-						Client:    c,
-						SessionID: notif.SessionID,
-						StreamID:  notif.StreamID,
-						Err:       err,
-					})
-				}
-				continue
-			}
-			c.failAllPending(err)
-			go func() { _ = c.killProcessGroup() }()
-			return
-		}
-
-		if c.spec.OnNotification != nil {
-			c.spec.OnNotification(notif)
 		}
 	}
+}
+
+// Only framing/process failures reach the connection-fatal path. Retire an
+// exact owner before invoking any callbacks, never a spoofed sibling.
+func (c *Client) deliverNotification(n *Notification, err error) error {
+	if err == nil {
+		err = c.validateNotificationCapability(n)
+	}
+	if err == nil {
+		err = c.validateNotificationOrdering(n)
+	}
+	if errors.Is(err, errCanonicalDuplicate) {
+		return nil
+	}
+	if err != nil {
+		if n.SessionID == "" || n.StreamID == "" {
+			return err
+		}
+		owned := c.retireStream(n.SessionID, n.StreamID)
+		if !owned && !c.isSharedProcess() {
+			return err
+		}
+		if c.spec.OnSessionFault != nil {
+			c.spec.OnSessionFault(SessionFault{Client: c, SessionID: n.SessionID, StreamID: n.StreamID, Err: err})
+		}
+		if owned {
+			// A fault may precede the turn acknowledgement. Do not let that
+			// request time out as a silent process and retire idle siblings.
+			c.mu.Lock()
+			for id, p := range c.pending {
+				if p.turnStream == n.StreamID {
+					delete(c.pending, id)
+					c.recordExpiredIDLocked(id, "")
+					p.ch <- rpcResponseResult{err: err, streamFault: true}
+				}
+			}
+			c.mu.Unlock()
+		}
+		return nil
+	}
+	if c.spec.OnNotification != nil {
+		c.spec.OnNotification(n)
+	}
+	return nil
 }
 
 func (c *Client) isSharedProcess() bool {
@@ -751,7 +762,7 @@ func (c *Client) validateNotificationOrdering(n *Notification) error {
 		return nil
 	}
 
-	// P1-10: Stream MUST be pre-registered by session.create / session.attach / session.fork / sidechat.*;
+	// P1-10: Stream MUST be pre-registered by session.create / session.fork / sidechat.*;
 	// never silently accept unknown streams or gaps!
 	st := c.streams[n.StreamID]
 	if st == nil {
@@ -782,24 +793,6 @@ func (c *Client) validateNotificationOrdering(n *Notification) error {
 		st.terminalTurns[n.TurnID] = true
 	}
 	return nil
-}
-
-func (c *Client) registerStreamOwner(streamID, sessionID string) {
-	if streamID == "" || sessionID == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	st := c.streams[streamID]
-	if st == nil {
-		c.streams[streamID] = &streamSeqState{
-			sessionID:     sessionID,
-			seenEventIDs:  make(map[string]string),
-			terminalTurns: make(map[string]bool),
-		}
-	} else if st.sessionID == "" {
-		st.sessionID = sessionID
-	}
 }
 
 // waitLoop reaps the leader immediately without blocking on inherited descendant pipes (P1-04).
@@ -946,6 +939,22 @@ func (c *Client) callInternal(ctx context.Context, method string, params any, ou
 		c.mu.Unlock()
 		return fmt.Errorf("%w: %w: client closed", ErrPreDispatch, ErrProcessExited)
 	}
+	var cleanup bool
+	switch v := params.(type) {
+	case TurnStartParams:
+		p.turnStream = v.StreamID
+	case TurnSteerParams:
+		p.turnStream = v.StreamID
+	case TurnInterruptParams:
+		_, cleanup = c.retired[v.StreamID]
+	case SessionCloseParams:
+		_, cleanup = c.retired[v.StreamID]
+	}
+	st := c.streams[p.turnStream]
+	if _, retired := c.retired[p.turnStream]; retired || (st != nil && st.opening != nil) {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: stream %q is not ready", ErrPreDispatch, p.turnStream)
+	}
 	c.pending[id] = p
 	c.mu.Unlock()
 
@@ -955,7 +964,7 @@ func (c *Client) callInternal(ctx context.Context, method string, params any, ou
 		Method:  method,
 		Params:  params,
 	}
-	started, err := c.writeFrameCtx(ctx, req)
+	started, err := c.writeFrameCtx(ctx, req, cleanup)
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
@@ -984,7 +993,7 @@ func (c *Client) callInternal(ctx context.Context, method string, params any, ou
 		res = <-p.ch
 	}
 	if res.err != nil {
-		if ClassifyFault(res.err) == FaultConnection {
+		if !cleanup && !res.streamFault && ClassifyFault(res.err) == FaultConnection {
 			go func() { _ = c.killProcessGroup() }()
 		}
 		return res.err
@@ -1158,6 +1167,11 @@ func (c *Client) SessionCreate(ctx context.Context, params SessionCreateParams) 
 	if params.Config == nil {
 		params.Config = ConfigMap{}
 	}
+	discard, err := c.beginStream(params.SessionID)
+	if err != nil {
+		return SessionResult{}, err
+	}
+	defer discard()
 	var res SessionResult
 	if err := c.callInternal(ctx, "session.create", params, &res, params.SessionID); err != nil {
 		return SessionResult{}, err
@@ -1168,7 +1182,9 @@ func (c *Client) SessionCreate(ctx context.Context, params SessionCreateParams) 
 	if res.Session.ID != params.SessionID {
 		return SessionResult{}, fmt.Errorf("%w: session.create returned sessionId %q, expected %q", ErrProtocolViolation, res.Session.ID, params.SessionID)
 	}
-	c.registerStreamOwner(res.Session.StreamID, res.Session.ID)
+	if err := c.registerStreamOwner(res.Session.StreamID, res.Session.ID); err != nil {
+		return SessionResult{}, err
+	}
 	return res, nil
 }
 
@@ -1224,6 +1240,7 @@ func (c *Client) TurnInterrupt(ctx context.Context, params TurnInterruptParams) 
 }
 
 func (c *Client) SessionClose(ctx context.Context, sessionID, streamID string) (OKResult, error) {
+	c.retireStream(sessionID, streamID)
 	if err := c.requireInitialized(); err != nil {
 		return OKResult{}, err
 	}
@@ -1307,6 +1324,11 @@ func (c *Client) SessionFork(ctx context.Context, params SessionForkParams) (Ses
 			return SessionForkResult{}, err
 		}
 	}
+	discard, err := c.beginStream(params.SessionID)
+	if err != nil {
+		return SessionForkResult{}, err
+	}
+	defer discard()
 	var res SessionForkResult
 	if err := c.Call(ctx, "session.fork", params, &res); err != nil {
 		return SessionForkResult{}, err
@@ -1320,7 +1342,9 @@ func (c *Client) SessionFork(ctx context.Context, params SessionForkParams) (Ses
 	if res.Session.NativeSession == nil || res.Session.NativeSession.ID == "" {
 		return SessionForkResult{}, fmt.Errorf("%w: session.fork result missing nativeSession.id", ErrProtocolViolation)
 	}
-	c.registerStreamOwner(res.Session.StreamID, res.Session.ID)
+	if err := c.registerStreamOwner(res.Session.StreamID, res.Session.ID); err != nil {
+		return SessionForkResult{}, err
+	}
 	return res, nil
 }
 
@@ -1328,6 +1352,11 @@ func (c *Client) SidechatCreate(ctx context.Context, params SidechatCreateParams
 	if err := c.requireCapability(CapSidechat); err != nil {
 		return SidechatResult{}, err
 	}
+	discard, err := c.beginStream(params.SidechatID)
+	if err != nil {
+		return SidechatResult{}, err
+	}
+	defer discard()
 	var res SidechatResult
 	if err := c.Call(ctx, "sidechat.create", params, &res); err != nil {
 		return SidechatResult{}, err
@@ -1335,7 +1364,9 @@ func (c *Client) SidechatCreate(ctx context.Context, params SidechatCreateParams
 	if res.Sidechat.ID != params.SidechatID || res.Sidechat.ParentSessionID != params.ParentSessionID {
 		return SidechatResult{}, fmt.Errorf("%w: sidechat.create mismatched identity", ErrProtocolViolation)
 	}
-	c.registerStreamOwner(res.Sidechat.StreamID, res.Sidechat.ID)
+	if err := c.registerStreamOwner(res.Sidechat.StreamID, res.Sidechat.ID); err != nil {
+		return SidechatResult{}, err
+	}
 	return res, nil
 }
 
@@ -1343,18 +1374,29 @@ func (c *Client) SidechatResume(ctx context.Context, params SidechatResumeParams
 	if err := c.requireCapability(CapSidechat); err != nil {
 		return SidechatResult{}, err
 	}
+	discard, err := c.beginStream(params.SidechatID)
+	if err != nil {
+		return SidechatResult{}, err
+	}
+	defer discard()
 	var res SidechatResult
 	if err := c.Call(ctx, "sidechat.resume", params, &res); err != nil {
 		return SidechatResult{}, err
 	}
-	if res.Sidechat.ID != params.SidechatID {
-		return SidechatResult{}, fmt.Errorf("%w: sidechat.resume mismatched id", ErrProtocolViolation)
+	// Older proxies may omit the private resume reference in the reply.
+	// Keep using the persisted reference, but reject a conflicting echo.
+	if res.Sidechat.ID != params.SidechatID || res.Sidechat.ParentSessionID != params.ParentSessionID ||
+		(res.Sidechat.ResumeRef.ID != "" && res.Sidechat.ResumeRef.ID != params.ResumeRef.ID) {
+		return SidechatResult{}, fmt.Errorf("%w: sidechat.resume mismatched identity", ErrProtocolViolation)
 	}
-	c.registerStreamOwner(res.Sidechat.StreamID, res.Sidechat.ID)
+	if err := c.registerStreamOwner(res.Sidechat.StreamID, res.Sidechat.ID); err != nil {
+		return SidechatResult{}, err
+	}
 	return res, nil
 }
 
 func (c *Client) SidechatClose(ctx context.Context, params SidechatCloseParams) (SidechatCloseResult, error) {
+	c.retireStream(params.SidechatID, params.StreamID)
 	if err := c.requireCapability(CapSidechat); err != nil {
 		return SidechatCloseResult{}, err
 	}

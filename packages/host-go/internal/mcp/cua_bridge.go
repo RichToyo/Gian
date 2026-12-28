@@ -63,6 +63,7 @@ type cuaTool struct {
 
 type cuaBridge struct {
 	mu          sync.Mutex
+	generation  uint64
 	desktopBusy sync.Mutex // Global single-desktop execution lock across all sessions
 	sessions    map[string]*cuaClient
 }
@@ -110,6 +111,7 @@ func (d *Dispatcher) StopComputerUse() {
 	b := &d.cua
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.generation++
 	for id, c := range b.sessions {
 		c.stop()
 		delete(b.sessions, id)
@@ -274,7 +276,7 @@ func (c *cuaClient) initialize() ([]cuaTool, error) {
 	}
 	if c.rpc("initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.4"},
+		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.5"},
 	}, &init) != nil || init.ProtocolVersion == "" || c.rpc("notifications/initialized", struct{}{}, nil) != nil {
 		return nil, errCUA
 	}
@@ -343,11 +345,14 @@ func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args 
 	if name == "cua_check_permissions" && (len(args) > 1 || len(args) == 1 && args["session"] == nil) {
 		return auditDeny("invalid_argument", errCUABadArgs)
 	}
+	b := &d.cua
+	b.mu.Lock()
+	generation := b.generation
+	b.mu.Unlock()
 	l, denyReason, accessErr := d.cuaAccessCheck(ctx, a, isCall)
 	if accessErr != nil {
 		return auditDeny(denyReason, accessErr)
 	}
-	b := &d.cua
 	if isCall {
 		if !b.desktopBusy.TryLock() {
 			return auditDeny("desktop_busy", errCUABusy)
@@ -355,6 +360,11 @@ func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args 
 		defer b.desktopBusy.Unlock()
 	}
 	b.mu.Lock()
+	// A stop during the broker round trip must not spawn a stale driver.
+	if generation != b.generation {
+		b.mu.Unlock()
+		return auditDeny("lease_changed", errCUA)
+	}
 	c, err := d.openCUA(a.SessionID, l)
 	if err == nil && !isCall && len(c.tools) > 0 {
 		b.mu.Unlock()

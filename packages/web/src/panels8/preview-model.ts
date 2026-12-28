@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { TabRef } from '../workbench/model.js';
+import { isPersistable, persistedRef, readTabRef, tabKey, type TabRef } from '../workbench/model.js';
 
 /**
  * Panel 2 › Preview (0.8 M9 as superseded by Rev 3–5, mock 8): its own tab
@@ -18,7 +18,7 @@ export type PreviewRef =
    *  R5-D3): `tab` is the Panel 1 tab's ref, rendered live a second time. */
   | { kind: 'split'; key: string; name: string; tab: TabRef }
   /** A picture or a file sent in a conversation (Q20, M1.12): its attachment URL. */
-  | { kind: 'attachment'; key: string; name: string; url: string; type?: string };
+  | { kind: 'attachment'; key: string; name: string; url: string; type?: string; size?: number };
 
 export interface PreviewTab {
   id: string;
@@ -83,6 +83,15 @@ export function activatePreview(state: PreviewState, id: string): PreviewState {
   return state.tabs.some(tab => tab.id === id) ? { ...state, activeId: id } : state;
 }
 
+/** Put a tab at `index` among the others. */
+export function movePreview(state: PreviewState, id: string, index: number): PreviewState {
+  const moved = state.tabs.find(tab => tab.id === id);
+  if (!moved || state.tabs.indexOf(moved) === index) return state;
+  const tabs = state.tabs.filter(tab => tab !== moved);
+  tabs.splice(Math.max(0, Math.min(index, tabs.length)), 0, moved);
+  return { ...state, tabs };
+}
+
 /** Close a tab; the neighbour to its right (else left) becomes active. */
 export function closePreview(state: PreviewState, id: string): PreviewState {
   const index = state.tabs.findIndex(tab => tab.id === id);
@@ -105,23 +114,28 @@ const STORAGE_KEY = 'gian.v08.preview';
 const listeners = new Set<() => void>();
 let current: PreviewState | null = null;
 
-function isRef(value: unknown): value is PreviewRef {
-  if (!value || typeof value !== 'object') return false;
+/** What comes back after a restart, or null. A document lives in memory only. */
+function storedRef(ref: PreviewRef): PreviewRef | null {
+  if (ref.kind === 'file' || ref.kind === 'sidechat') return ref;
+  return ref.kind === 'split' && isPersistable(ref.tab) ? { ...ref, tab: persistedRef(ref.tab) } : null;
+}
+function readRef(value: unknown): PreviewRef | null {
+  if (!value || typeof value !== 'object') return null;
   const ref = value as Record<string, unknown>;
-  if (ref.kind === 'file') return typeof ref.workingTreeId === 'string' && typeof ref.path === 'string';
-  if (ref.kind === 'sidechat') return typeof ref.sideChatId === 'string' && typeof ref.parentSessionId === 'string';
-  // Docs live in an in-memory store and split tabs mirror Panel 1: neither
-  // survives a reload.
-  return false;
+  if (ref.kind === 'file') return typeof ref.workingTreeId === 'string' && typeof ref.path === 'string' ? value as PreviewRef : null;
+  if (ref.kind === 'sidechat') return typeof ref.sideChatId === 'string' && typeof ref.parentSessionId === 'string' ? value as PreviewRef : null;
+  const tab = ref.kind === 'split' ? readTabRef(ref.tab) : null;
+  return tab && { kind: 'split', key: tabKey(tab), name: '', tab };
 }
 
 function load(): PreviewState {
   if (current) return current;
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { tabs?: unknown[]; activeId?: unknown } | null;
-    const tabs = (raw?.tabs ?? [])
-      .filter((tab): tab is PreviewTab => !!tab && typeof tab === 'object' && isRef((tab as PreviewTab).ref))
-      .map(tab => ({ id: previewKey(tab.ref), ref: tab.ref, ephemeral: tab.ephemeral === true }));
+    const tabs = (raw?.tabs ?? []).flatMap((stored): PreviewTab[] => {
+      const tab = stored as Partial<PreviewTab> | null, ref = readRef(tab?.ref);
+      return ref ? [{ id: previewKey(ref), ref, ephemeral: tab?.ephemeral === true }] : [];
+    });
     const activeId = typeof raw?.activeId === 'string' && tabs.some(tab => tab.id === raw.activeId) ? raw.activeId : tabs.at(-1)?.id ?? null;
     current = { tabs, activeId };
   } catch {
@@ -139,7 +153,7 @@ export function updatePreview(update: (state: PreviewState) => PreviewState): vo
   if (next === current) return;
   current = next;
   try {
-    const persisted = { tabs: next.tabs.filter(tab => isRef(tab.ref)), activeId: next.activeId };
+    const persisted = { tabs: next.tabs.flatMap(tab => { const ref = storedRef(tab.ref); return ref ? [{ ...tab, ref }] : []; }), activeId: next.activeId };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
   } catch { /* private mode */ }
   for (const listener of listeners) listener();

@@ -17,8 +17,8 @@ import {
   SquarePen,
   Trash2,
 } from 'lucide-react';
-import type { SessionMenuActions } from '../components/PathBreadcrumb.js';
-import type { ContextMenuEntry } from '../components/ContextMenu.js';
+import type { SessionMenuActions } from '../presentation/chat-chrome.js';
+import { type MenuEntry } from '../ui/index.js';
 
 /** Actions of the conversation menu beyond the session menu's own. */
 export interface ConversationMenuExtras {
@@ -30,7 +30,7 @@ export interface ConversationMenuExtras {
   /** The conversation's side chats, to reopen ("Side chats (N) ›"). */
   sideChats?: Array<{ id: string; label: string; onOpen: () => void }>;
   /** "Pin Summary beside" (a Summary tab in the other pane); a bot's
-   *  conversation pins its Activity instead. */
+   *  conversation has none. */
   onPinSummary?: (() => void) | null;
   onExport?: (() => void) | null;
   onCopyLink?: (() => void) | null;
@@ -55,24 +55,24 @@ export interface ConversationMenuExtras {
  * Fork, side chat, Pin Summary beside, Export as Markdown,
  * Copy link, Archive (plus Mark as unread and Force recover, kept from the
  * session menu). A bot's: Rename, Edit instructions, Open memory, side
- * chat, Pin Activity beside, Copy link, Pause bot, Archive.
+ * chat, Copy link, Pause bot, Archive.
  */
 export function conversationMenuEntries(
   menu: SessionMenuActions | null,
   extras: ConversationMenuExtras,
   t: (key: string) => string,
-): ContextMenuEntry[] {
-  const entries: ContextMenuEntry[] = [];
+): MenuEntry[] {
+  const entries: MenuEntry[] = [];
   const bot = extras.bot ?? null;
   if (menu) {
-    entries.push({ id: 'rename', label: t('path.menu.rename'), icon: Pencil, shortcut: 'F2', onSelect: menu.onRename });
+    entries.push({ id: 'rename', label: t('path.menu.rename'), icon: Pencil, shortcut: 'session.rename', onSelect: menu.onRename });
     if (menu.forkHead && !bot) {
       entries.push({
         id: 'fork',
         label: t('fork.title'),
         icon: GitFork,
         disabled: menu.forkHead.disabled,
-        ...(menu.forkHead.title ? { title: menu.forkHead.title } : {}),
+        ...(menu.forkHead.title ? { tip: menu.forkHead.title } : {}),
         onSelect: menu.forkHead.onFork,
       });
     }
@@ -89,7 +89,7 @@ export function conversationMenuEntries(
       label: t('convMenu.openSideChat'),
       icon: MessagesSquare,
       disabled: extras.sideChat.disabled,
-      ...(extras.sideChat.title ? { title: extras.sideChat.title } : {}),
+      ...(extras.sideChat.title ? { tip: extras.sideChat.title } : {}),
       onSelect: extras.sideChat.onOpen,
     });
   }
@@ -108,16 +108,14 @@ export function conversationMenuEntries(
       label: t('convMenu.schedule'),
       icon: CalendarClock,
       disabled: extras.schedule.disabled,
-      ...(extras.schedule.title ? { title: extras.schedule.title, hint: t('auto8.unavailable.short') } : {}),
+      ...(extras.schedule.title ? { tip: extras.schedule.title, hint: t('auto8.unavailable.short') } : {}),
       onSelect: extras.schedule.onOpen,
     });
   }
-  if (extras.onPinSummary) {
-    // A bot pins its Activity; a chat its Summary.
-    const what = bot ? 'Activity' : 'Summary';
+  if (extras.onPinSummary && !bot) {
     entries.push({
       id: 'pin-summary',
-      label: t(extras.otherSide === 'left' ? `convMenu.pin${what}Left` : `convMenu.pin${what}Right`),
+      label: t(extras.otherSide === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
       icon: Pin,
       onSelect: extras.onPinSummary,
     });

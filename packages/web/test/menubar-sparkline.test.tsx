@@ -23,7 +23,7 @@ describe('Sparkline', () => {
     const buckets = hourBuckets(DEMO_NOW, 17);
     const { container } = render(<Sparkline buckets={buckets} asOf={DEMO_NOW} selection={{ mode: 'calendar', period: 'day' }} />);
     const first = container.querySelector('rect')!;
-    expect(first.getAttribute('aria-label')).toBe('12:00 AM – 1:00 AM · 1,000 total tokens (1K)');
+    expect(first.getAttribute('aria-label')).toBe('00:00 – 01:00 · 1,000 total tokens (1K)');
     const labels = [...container.querySelectorAll('rect')].map(r => r.getAttribute('aria-label'));
     expect(labels.some(l => l?.endsWith('– Now · 18,000 total tokens (18K)'))).toBe(true);
   });

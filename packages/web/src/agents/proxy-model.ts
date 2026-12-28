@@ -1,7 +1,7 @@
 import { productExecutorForPluginId, type ProxyCatalogEntry, type UserAgentStatus } from '@gian/shared';
 import { canonicalAgentPluginId } from '../components/agent-logos.js';
 import type { ProxyCatalogSource, ProxyItem, ProxyPluginEntry, ProxyStage, ProxyStatusEvent } from '../api.js';
-import type { Tone } from '../ui/index.js';
+import type { StatusState } from '../ui/index.js';
 
 /**
  * Proxies on demand (v0.8.2 WS-4a): pure mapping from the download-mode
@@ -98,9 +98,6 @@ export function restoredOperation(item: ProxyItem): LiveProxyOp | null {
   };
 }
 
-/** Q-PD2: no cancel for a running install or update in 0.8.2. */
-export const PROXY_CANCEL_SUPPORTED = false;
-
 /** Q-PD3: after a failed update the old version stays active (`status: error`
  *  with `installedVersion` still set), so the Agent keeps running. */
 export function failedUpdateKeepsOldVersion(item: ProxyItem): boolean {
@@ -121,11 +118,6 @@ export function rollbackOffered(item: ProxyItem, unavailable: ReadonlySet<string
   if (!item.installation.installedVersion || item.installation.bundled || isLocalBuild(item) || unavailable.has(item.pluginId)) return false;
   return item.installation.previousVersion === undefined || previousVersionOf(item) !== null;
 }
-
-/** Q-PD5: uninstall keeps the Agents (only the Proxy and its managed runtime
- *  go). Running session counts come from the Host (`runningSessionCount` and
- *  `/api/agents/{id}/impact`), not from the web's session list. */
-export const UNINSTALL_KEEPS_AGENTS = true;
 
 /** Q-PD6: any `compatibility.state` other than `compatible` is incompatible;
  *  `reason` is shown as the Host wrote it. */
@@ -382,36 +374,34 @@ export type AgentStatusKind =
 
 export interface AgentStatus {
   kind: AgentStatusKind;
-  tone: Tone;
+  look: StatusState;
   /** i18n key of the one status word in the list. */
   listKey: string;
   /** i18n key of the detail header pill. */
   pillKey: string;
   /** Install percentage for "Installing 42%". */
   percent: number | null;
-  /** Spinner instead of a dot (installing, removing, checking). */
-  busy: boolean;
   /** V16–V18 hold: the CLI checks (V1–V7) are not evaluated. */
   proxyBlocks: boolean;
 }
 
 const STATUS: Record<AgentStatusKind, Omit<AgentStatus, 'kind' | 'percent'>> = {
-  off: { tone: 'neutral', listKey: 'agents.status.off', pillKey: 'agents.status.off', busy: false, proxyBlocks: false },
-  'proxy-incompatible': { tone: 'danger', listKey: 'agents.proxy.agent.incompatible', pillKey: 'agents.proxy.agent.incompatible', busy: false, proxyBlocks: true },
-  'proxy-failed': { tone: 'danger', listKey: 'agents.proxy.agent.failed', pillKey: 'agents.proxy.agent.failed', busy: false, proxyBlocks: true },
-  'proxy-installing': { tone: 'accent', listKey: 'agents.proxy.agent.installing', pillKey: 'agents.proxy.agent.installingPill', busy: true, proxyBlocks: true },
-  'proxy-missing': { tone: 'warning', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', busy: false, proxyBlocks: true },
-  'proxy-removing': { tone: 'neutral', listKey: 'agents.proxy.agent.removing', pillKey: 'agents.proxy.agent.removing', busy: true, proxyBlocks: true },
-  'runtime-incompatible': { tone: 'danger', listKey: 'agents.status.runtimeIncompatible', pillKey: 'agents.status.needsSetup', busy: false, proxyBlocks: false },
-  'runtime-missing': { tone: 'danger', listKey: 'agents.status.runtimeMissing', pillKey: 'agents.status.needsSetup', busy: false, proxyBlocks: false },
-  'runtime-not-executable': { tone: 'danger', listKey: 'agents.status.runtimeNotExecutable', pillKey: 'agents.status.needsSetup', busy: false, proxyBlocks: false },
-  'runtime-checking': { tone: 'neutral', listKey: 'agents.status.checking', pillKey: 'agents.status.checking', busy: true, proxyBlocks: false },
-  'runtime-check-failed': { tone: 'warning', listKey: 'agents.status.checkFailed', pillKey: 'agents.status.checkFailed', busy: false, proxyBlocks: false },
-  'needs-setup': { tone: 'warning', listKey: 'agents.status.needsSetup', pillKey: 'agents.status.needsSetup', busy: false, proxyBlocks: false },
-  'runtime-unverified': { tone: 'warning', listKey: 'agents.status.unverified', pillKey: 'agents.status.unverified', busy: false, proxyBlocks: false },
-  'proxy-updating': { tone: 'accent', listKey: 'agents.proxy.agent.updating', pillKey: 'agents.status.ready', busy: false, proxyBlocks: false },
-  'update-available': { tone: 'accent', listKey: 'agents.proxy.agent.update', pillKey: 'agents.status.ready', busy: false, proxyBlocks: false },
-  ready: { tone: 'success', listKey: 'agents.status.ready', pillKey: 'agents.status.ready', busy: false, proxyBlocks: false },
+  off: { look: 'off', listKey: 'agents.status.off', pillKey: 'agents.status.off', proxyBlocks: false },
+  'proxy-incompatible': { look: 'failed', listKey: 'agents.proxy.agent.incompatible', pillKey: 'agents.proxy.agent.incompatible', proxyBlocks: true },
+  'proxy-failed': { look: 'failed', listKey: 'agents.proxy.agent.failed', pillKey: 'agents.proxy.agent.failed', proxyBlocks: true },
+  'proxy-installing': { look: 'busy', listKey: 'agents.proxy.agent.installing', pillKey: 'agents.proxy.agent.installingPill', proxyBlocks: true },
+  'proxy-missing': { look: 'setup', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', proxyBlocks: true },
+  'proxy-removing': { look: 'busy', listKey: 'agents.proxy.agent.removing', pillKey: 'agents.proxy.agent.removing', proxyBlocks: true },
+  'runtime-incompatible': { look: 'failed', listKey: 'agents.status.runtimeIncompatible', pillKey: 'agents.status.needsSetup', proxyBlocks: false },
+  'runtime-missing': { look: 'failed', listKey: 'agents.status.runtimeMissing', pillKey: 'agents.status.needsSetup', proxyBlocks: false },
+  'runtime-not-executable': { look: 'failed', listKey: 'agents.status.runtimeNotExecutable', pillKey: 'agents.status.needsSetup', proxyBlocks: false },
+  'runtime-checking': { look: 'busy', listKey: 'agents.status.checking', pillKey: 'agents.status.checking', proxyBlocks: false },
+  'runtime-check-failed': { look: 'setup', listKey: 'agents.status.checkFailed', pillKey: 'agents.status.checkFailed', proxyBlocks: false },
+  'needs-setup': { look: 'setup', listKey: 'agents.status.needsSetup', pillKey: 'agents.status.needsSetup', proxyBlocks: false },
+  'runtime-unverified': { look: 'setup', listKey: 'agents.status.unverified', pillKey: 'agents.status.unverified', proxyBlocks: false },
+  'proxy-updating': { look: 'update', listKey: 'agents.proxy.agent.updating', pillKey: 'agents.status.ready', proxyBlocks: false },
+  'update-available': { look: 'update', listKey: 'agents.proxy.agent.update', pillKey: 'agents.status.ready', proxyBlocks: false },
+  ready: { look: 'ready', listKey: 'agents.status.ready', pillKey: 'agents.status.ready', proxyBlocks: false },
 };
 
 function status(kind: AgentStatusKind, percent: number | null = null): AgentStatus {

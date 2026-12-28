@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { Transcript } from '../src/transcript/Transcript.js';
+import { MenuProvider } from '../src/ui/index.js';
 import type { TranscriptSelectionActionsConfig } from '../src/transcript/TranscriptSelectionActions.js';
 import {
   createSelectedTextContextItem,
@@ -14,6 +16,7 @@ import {
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import type { OperationRun } from '../src/operations/types.js';
 import type { TranscriptItem } from '../src/types.js';
+import type { TranslationController } from '../src/translation/use-translation.js';
 
 const ITEMS: TranscriptItem[] = [
   {
@@ -99,6 +102,39 @@ it('selected-text translation opens a reading-only overlay and cancels on close'
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(add).not.toHaveBeenCalled();
   expect(ask).not.toHaveBeenCalled();
+});
+
+it('a message’s own menu translates the picked words alone, and the whole message without any', async () => {
+  const { actions } = enabledActions();
+  const translate = vi.fn((_selection: { text: string }) => ({ promise: new Promise<import('@gian/shared').TranslationRecord>(() => {}), cancel: vi.fn() }));
+  actions.translate = { enabled: true, label: 'Translate to Chinese', run: translate };
+  const toggleRead = vi.fn();
+  const translation = {
+    state: { enabled: false, results: [], automatic: {}, preferences: { ...DEFAULT_TRANSLATION_PREFERENCES } },
+    ready: true, sending: null, result: () => ({ pending: false }), isReadExpanded: () => false, toggleRead, select: vi.fn(),
+  } as unknown as TranslationController;
+  const { container } = render(
+    <LocaleProvider locale="en">
+      <MenuProvider>
+        <Transcript items={[...ITEMS, { kind: 'turn-end', id: 'end', text: '', ts: 3, turn: 1, outcome: 'worked' }]} pending={false} onApprove={() => {}} selectionActions={actions} translation={translation} />
+      </MenuProvider>
+    </LocaleProvider>,
+  );
+  const words = container.querySelector<HTMLElement>('[data-transcript-source-kind="assistant"]')!;
+  const translateEntry = async () => {
+    fireEvent.contextMenu(words);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Translate/ }));
+  };
+  selectBetween(words, 0, words, 9);
+  await translateEntry();
+  expect(translate.mock.calls.map(([selection]) => selection.text)).toEqual(['Assistant']);
+  expect(screen.getByRole('dialog', { name: 'Translate to Chinese' })).toBeTruthy();
+  expect(toggleRead).not.toHaveBeenCalled();
+
+  act(() => window.getSelection()!.removeAllRanges());
+  await translateEntry();
+  expect(translate).toHaveBeenCalledTimes(1);
+  expect(toggleRead).toHaveBeenCalledWith('Assistant selectable response.', 'turn:1');
 });
 
 beforeEach(() => {
@@ -199,7 +235,7 @@ describe('Transcript selected-text actions', () => {
     expect(screen.getByRole('button', { name: 'Add to chat' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Ask in side chat' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Ask in side chat' }))
-      .toHaveAttribute('title', 'Side Chat is unavailable while history is recovering.');
+      .toHaveAttribute('data-tip', 'Side Chat is unavailable while history is recovering.');
   });
 
   it('dismisses on collapsed selection, Escape, outside interaction, and source removal', async () => {
@@ -246,7 +282,7 @@ describe('Transcript selected-text actions', () => {
     const askButton = screen.getByRole('button', { name: 'Ask in side chat' });
     expect(addButton).toBeDisabled();
     expect(askButton).toBeDisabled();
-    expect(addButton).toHaveAttribute('title', 'The selection exceeds the 64 KB context limit');
+    expect(addButton).toHaveAttribute('data-tip', 'The selection exceeds the 64 KB context limit');
     fireEvent.click(addButton);
     fireEvent.click(askButton);
     expect(add).not.toHaveBeenCalled();

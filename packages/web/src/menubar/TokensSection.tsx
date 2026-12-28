@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { UsageSelection } from '@gian/shared';
 import { formatExact, formatTokens, PERIOD_LABELS, RANGE_SUBTITLES, sparkAxisLabels } from './format.js';
 import { AgentMark } from './identity.js';
-import { ICON, SvgIcon } from './icons.js';
+import { CoverageNote, Figure } from './parts.js';
 import { Sparkline } from './Sparkline.js';
 import { cacheReadPartial, groupKey, type ActiveGroup, type MenubarBridgeVersion, type UsageSummaryV2 } from './v2-types.js';
+import { Button, EmptyLine, IconButton, Row, Section, Segmented, tip, tipIfCut } from '../ui/index.js';
 
 const MODES: readonly UsageSelection['mode'][] = ['calendar', 'rolling'];
 const PERIODS: readonly UsageSelection['period'][] = ['day', 'week', 'month'];
@@ -30,28 +32,18 @@ const EMPTY_RANGE: Record<UsageSelection['mode'], Record<UsageSelection['period'
   rolling: { day: 'in the last 24 hours', week: 'in the last 7 days', month: 'in the last 30 days' },
 };
 
-function BigNumber({ value }: { value: number }) {
-  const text = formatTokens(value);
-  const match = text.match(/^([\d.]+)([KMB]?)$/);
-  return (
-    <span className="mb-tnum" title={`${formatExact(value)} active tokens`}>
-      {match ? match[1] : text}
-      {match?.[2] && <span className="mb-tnum-unit">{match[2]}</span>}
-    </span>
-  );
-}
+const activeTip = (tokens: number) => tip(`${formatExact(tokens)} active tokens`);
 
-/** Tokens: a section title on the frame (mode toggle, details) and one card
- * holding the period control, the Active tokens / Cache reads summary row
- * (active first, cache reads secondary), today's total when another range is
- * selected, and the per-agent list. An empty range is one compact line in
- * the same card. A summary whose selection no longer matches is stale, so
- * the card shows its loading skeleton until the matching one arrives. */
+/** Tokens, the first part of the list: the range, the active tokens with the
+ * cache reads beside them, today's when another range is chosen, and each
+ * agent's. A summary whose selection no longer matches is another range's, so
+ * a placeholder stands there until the matching one arrives. */
 export function TokensSection({
   summary,
   today,
   selection,
   source,
+  unreachable = false,
   onSelectSelection,
   onOpenDetail,
 }: {
@@ -59,6 +51,8 @@ export function TokensSection({
   today: UsageSummaryV2 | null;
   selection: UsageSelection;
   source: MenubarBridgeVersion;
+  /** The Host doesn't answer: nothing is on its way. */
+  unreachable?: boolean;
   onSelectSelection: (selection: UsageSelection) => void;
   onOpenDetail: () => void;
 }) {
@@ -71,120 +65,83 @@ export function TokensSection({
   const partial = current != null && current.coverage === 'partial';
   const empty = current != null && current.totalTokens === 0 && current.activeTokens === 0 && current.byAgent.length === 0;
   const axis = current ? sparkAxisLabels(selection, current.buckets) : null;
-  // Cache reads column: hidden on a v1 bridge without the detail.
+  // Cache reads: hidden on a v1 bridge without the detail.
   const showCache = current != null && (current.cacheReadTokens !== null || source === 'v2');
   const showToday = !isToday(selection) && today != null;
   const todayCache = today ? cacheReadText(today.cacheReadTokens, source) : null;
-  // The selected period is on the control; the caption only adds what it
-  // does not say (a rolling range's span). "Just started" is its own note.
-  const caption = selection.mode === 'rolling' ? RANGE_SUBTITLES.rolling[selection.period] : null;
+  const titles = RANGE_SUBTITLES[selection.mode];
 
   return (
-    <section className="mb-sec" aria-label="Tokens">
-      <div className="mb-sec-head">
-        <span className="mb-sec-label">Tokens</span>
-        <span className="mb-spacer" />
-        <div className="mb-segm mini" role="group" aria-label="Range mode">
-          {MODES.map(mode => (
-            <button
-              key={mode}
-              type="button"
-              className={`mb-segm-item${selection.mode === mode ? ' active' : ''}`}
-              aria-pressed={selection.mode === mode}
-              onClick={() => onSelectSelection({ mode, period: selection.period })}
-            >
-              {mode === 'calendar' ? 'Calendar' : 'Rolling'}
-            </button>
-          ))}
+    <Section
+      title="Tokens"
+      data-testid="mb-tokens"
+      aside={(
+        <>
+          <Segmented size="sm" label="Range mode" value={selection.mode}
+                     options={MODES.map(mode => ({ value: mode, label: mode === 'calendar' ? 'Calendar' : 'Rolling' }))}
+                     onValueChange={mode => onSelectSelection({ mode, period: selection.period })} />
+          <IconButton size="sm" icon={<ChevronRight />} label="Token details" onClick={onOpenDetail} />
+        </>
+      )}
+    >
+      <div className="mb-range">
+        <Segmented size="sm" label="Range period" value={selection.period}
+                   options={PERIODS.map(period => {
+                     const label = PERIOD_LABELS[selection.mode][period];
+                     return { value: period, label, ...(titles[period] !== label && { hint: titles[period] }) };
+                   })}
+                   onValueChange={period => onSelectSelection({ mode: selection.mode, period })} />
+        {/* A rolling range says how long it is; "This Week" says it itself. */}
+        {selection.mode === 'rolling' && <span className="mb-quiet" {...tipIfCut()}>{titles[selection.period]}</span>}
+      </div>
+
+      {empty ? (
+        <div className="mb-empty" data-testid="mb-tokens-empty">
+          <span>No token usage {EMPTY_RANGE[selection.mode][selection.period]}</span>
+          <span className="mb-quiet">Active tokens appear here as your agents work.</span>
         </div>
-        <button type="button" className="mb-iconbtn sm" title="Token details" aria-label="Token details" onClick={onOpenDetail}>
-          <SvgIcon d={ICON.caretRight} size={13} />
+      ) : !current && unreachable ? (
+        <EmptyLine data-testid="mb-tokens-unknown">No numbers for this range yet</EmptyLine>
+      ) : (
+        <button type="button" className="mb-numbers" {...tip('Token details')} onClick={onOpenDetail} data-testid="mb-range-total">
+          <Figure first label="Active tokens">
+            {current ? <span {...activeTip(current.activeTokens)}>{formatTokens(current.activeTokens)}</span> : <span className="mb-wait" aria-label="Loading token total" />}
+          </Figure>
+          {showCache && current && (
+            <Figure label="Cache reads" data-testid="mb-range-cache">
+              {current.cacheReadTokens === null ? <span className="mb-quiet">Not reported</span> : formatTokens(current.cacheReadTokens)}
+              {cacheReadPartial(current) && <span className="mb-quiet" {...tip(PARTIAL_TITLE)}> · partial</span>}
+            </Figure>
+          )}
+          <span className="mb-trend">
+            {current && <Sparkline buckets={current.buckets} asOf={current.asOf} selection={current.selection} width={120} height={22} />}
+            <span className="mb-trend-ends">
+              {axis?.[0] !== axis?.[1] && <span>{axis?.[0] ?? ''}</span>}
+              <span>{axis?.[1] ?? ''}</span>
+            </span>
+          </span>
         </button>
-      </div>
+      )}
 
-      <div className="mb-card mb-tok-card">
-        <div className="mb-tok-top">
-          <div className="mb-segm period" role="group" aria-label="Range period">
-            {PERIODS.map(period => (
-              <button
-                key={period}
-                type="button"
-                className={`mb-segm-item${selection.period === period ? ' active' : ''}`}
-                aria-pressed={selection.period === period}
-                title={RANGE_SUBTITLES[selection.mode][period]}
-                onClick={() => onSelectSelection({ mode: selection.mode, period })}
-              >
-                {PERIOD_LABELS[selection.mode][period]}
-              </button>
-            ))}
-          </div>
-          {caption && <span className="mb-tnum-sub" title={caption}>{caption}</span>}
-        </div>
+      {showToday && today && (
+        <Row inline label="Today" data-testid="mb-today-total" control={(
+          <>
+            {todayCache && <span className="mb-quiet">{todayCache}</span>}
+            <span className="mb-value" {...activeTip(today.activeTokens)}>{formatTokens(today.activeTokens)} active</span>
+          </>
+        )} />
+      )}
 
-        {empty ? (
-          <div className="mb-tok-empty" data-testid="mb-tokens-empty">
-            <span className="mb-tok-empty-text">No token usage {EMPTY_RANGE[selection.mode][selection.period]}</span>
-            <span className="mb-tok-empty-sub">Active tokens appear here as your agents work.</span>
-          </div>
-        ) : (
-          <button type="button" className="mb-hero" title="Token details" onClick={onOpenDetail} data-testid="mb-range-total">
-            <span className="mb-stat">
-              <span className="mb-stat-lbl">Active tokens</span>
-              {current ? <BigNumber value={current.activeTokens} /> : <span className="mb-tnum-skel" aria-label="Loading token total" />}
-            </span>
-            {showCache && current && (
-              <span className="mb-stat sec" data-testid="mb-range-cache">
-                <span className="mb-stat-lbl">Cache reads</span>
-                <span className={`mb-stat-val${current.cacheReadTokens === null ? ' dim' : ''}`}>
-                  {current.cacheReadTokens === null ? 'Not reported' : formatTokens(current.cacheReadTokens)}
-                  {cacheReadPartial(current) && <span className="mb-partial" title={PARTIAL_TITLE}> · partial</span>}
-                </span>
-              </span>
-            )}
-            <span className="mb-spark-wrap">
-              {current
-                ? <Sparkline buckets={current.buckets} asOf={current.asOf} selection={current.selection} width={116} height={28} />
-                : <span className="mb-spark-skel" aria-hidden="true" />}
-              <span className="mb-spark-axis">
-                {axis?.[0] !== axis?.[1] && <span>{axis?.[0] ?? ''}</span>}
-                <span>{axis?.[1] ?? ''}</span>
-              </span>
-            </span>
-          </button>
-        )}
+      <CoverageNote partial={partial} justStarted={justStarted && !empty} />
 
-        {showToday && today && (
-          <div className="mb-today" data-testid="mb-today-total">
-            <span className="mb-today-lbl">Today</span>
-            <span className="mb-today-val" title={`${formatExact(today.activeTokens)} active tokens`}>
-              {formatTokens(today.activeTokens)} active
-            </span>
-            {todayCache && <span className="mb-today-sec">{todayCache}</span>}
-          </div>
-        )}
-
-        {partial && (
-          <div className="mb-state-note">
-            <SvgIcon d={ICON.info} size={13} />
-            <span>Some sources aren’t reporting; actual usage may be higher</span>
-          </div>
-        )}
-        {!partial && justStarted && !empty && (
-          <div className="mb-state-note calm">
-            <SvgIcon d={ICON.info} size={13} />
-            <span>Just started — data still incomplete</span>
-          </div>
-        )}
-
-        {current && !empty && <AgentTokensList groups={current.byAgent} source={source} />}
-      </div>
-    </section>
+      {current && !empty && <AgentTokensList groups={current.byAgent} source={source} />}
+    </Section>
   );
 }
 
-/** Per-agent active tokens, largest first, with cache reads as the secondary
- * line. Rows group by pluginId as well as id; a null id is an unknown or
- * removed Agent, never the selected one. */
+/** Per-agent active tokens, largest first, with the cache reads in a column
+ * before them. Rows group by pluginId as well as id; a null id is an unknown
+ * or removed Agent, never the selected one. */
 export function AgentTokensList({
   groups,
   source,
@@ -195,37 +152,42 @@ export function AgentTokensList({
   const [expanded, setExpanded] = useState(false);
   const sorted = [...groups].sort((a, b) => b.activeTokens - a.activeTokens);
   const visible = expanded ? sorted : sorted.slice(0, AGENT_ROWS_COLLAPSED);
+  // An older Host reports them for few agents or none: no column of nothing.
+  const showCache = source === 'v2' || groups.some(group => group.cacheReadTokens !== null);
+  if (sorted.length === 0) return <EmptyLine>No usage in this range</EmptyLine>;
   return (
-    <div className="mb-agents" data-testid="mb-agent-tokens">
-      <div className="mb-sub-head">
-        <span className="mb-sub-label">By agent</span>
-        {sorted.length > AGENT_ROWS_COLLAPSED && (
-          <button type="button" className="mb-ghost-link" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-            {expanded ? 'Show less' : `Show all ${sorted.length}`}
-          </button>
-        )}
+    <div data-testid="mb-agent-tokens">
+      <div className="mb-subhead">
+        <h4>By agent</h4>
+        {showCache && <span className="mb-col">Cache reads</span>}
+        <span className="mb-col is-last">Active</span>
       </div>
-      {sorted.length === 0 ? (
-        <div className="mb-agents-empty">No usage in this range</div>
-      ) : (
-        visible.map(group => {
-          const cache = cacheReadText(group.cacheReadTokens, source);
-          return (
-            <div className="mb-agent-row" key={groupKey(group)} data-agent-row={group.id ?? ''}>
-              <AgentMark pluginId={group.pluginId} label={group.label} size={18} className="mb-agent-ico" />
-              <span className="mb-agent-text">
-                <span className="mb-agent-name" title={group.label}>{group.label}</span>
-                {cache && (
-                  <span className={`mb-agent-cache${group.cacheReadTokens === null ? ' is-unreported' : ''}`}>{cache}</span>
-                )}
-              </span>
-              <span className="mb-agent-val" title={`${formatExact(group.activeTokens)} active tokens`}>
-                {formatTokens(group.activeTokens)}
-              </span>
-            </div>
-          );
-        })
+      {visible.map(group => (
+        <Row
+          key={groupKey(group)}
+          className="is-line"
+          inline
+          data-agent-row={group.id ?? ''}
+          leading={<AgentMark pluginId={group.pluginId} label={group.label} size={20} />}
+          label={<span {...tipIfCut()}>{group.label}</span>}
+          control={(
+            <>
+              {showCache && <CacheCell value={group.cacheReadTokens} source={source} />}
+              <span className="mb-col is-last mb-value" {...activeTip(group.activeTokens)}>{formatTokens(group.activeTokens)}</span>
+            </>
+          )}
+        />
+      ))}
+      {sorted.length > AGENT_ROWS_COLLAPSED && (
+        <Button className="mb-more" variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? 'Show less' : `Show all ${sorted.length}`}
+        </Button>
       )}
     </div>
   );
+}
+
+function CacheCell({ value, source }: { value: number | null; source: MenubarBridgeVersion }) {
+  if (value !== null) return <span className="mb-col mb-quiet" {...tip(`${formatExact(value)} cache reads`)}>{formatTokens(value)}</span>;
+  return <span className="mb-col mb-quiet" {...(source === 'v2' && tip('Cache reads not reported'))}>{source === 'v2' ? 'Not reported' : ''}</span>;
 }

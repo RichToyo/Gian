@@ -1,7 +1,7 @@
 /**
- * v0.8.2 WS-6b, audit B-03: the session Composer's option controls are
- * bordered chips with a caret, and a read-only Composer (a Bot Worker's
- * transcript) shows them inert, without carets.
+ * The session Composer's options are quiet buttons with a caret (v0.8.5), and
+ * a read-only Composer (a Bot Worker's transcript) shows them inert, without
+ * carets (audit B-03).
  */
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ function renderComposer(readOnly: boolean) {
   return { onSetModel };
 }
 
-describe('Composer option chips (WS-6b, B-03)', () => {
+describe('Composer options', () => {
   beforeEach(() => {
     localStorage.clear();
     clearComposerCapabilityCaches();
@@ -66,33 +66,26 @@ describe('Composer option chips (WS-6b, B-03)', () => {
     loadProxyCapabilitiesMock.mockResolvedValue(CAPABILITIES);
   });
 
-  it('draws model and thinking as bordered chips with an icon and a caret that open a menu', async () => {
+  it('draws model, effort and mode as buttons with a caret that open a menu', async () => {
     renderComposer(false);
     const model = await screen.findByTestId('composer-model-chip');
-    const thinking = screen.getByTestId('composer-thinking-chip');
-    for (const chip of [model, thinking]) {
-      expect(chip).toHaveClass('cmp-chip');
-      expect(chip).toBeEnabled();
-      expect(chip).toHaveAttribute('aria-haspopup');
-      expect(chip).toHaveAttribute('aria-expanded', 'false');
-      expect(chip.querySelector('.cmp-chip-caret')).not.toBeNull();
+    for (const button of [model, screen.getByTestId('composer-thinking-chip'), screen.getByTestId('composer-mode-chip')]) {
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-haspopup', 'menu');
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+      expect(button.querySelector('.composer-option-caret')).not.toBeNull();
     }
   });
 
-  it('keeps a read-only Composer read-only: the chips are disabled and lose their carets', async () => {
+  it('keeps a read-only Composer read-only: nothing in its row can be pressed, and the carets are gone', async () => {
     renderComposer(true);
     const model = await screen.findByTestId('composer-model-chip');
     expect(model.closest('.composer-wrap')).toHaveClass('is-readonly');
-    for (const chip of document.querySelectorAll<HTMLButtonElement>('.composer-bar .cmp-chip')) {
-      expect(chip).toBeDisabled();
-    }
-    const css = readFileSync('src/components/composer/option-chips.css', 'utf8');
-    expect(css).toMatch(/\.composer-wrap\.is-readonly[^{]*\.cmp-chip-caret[^{]*\{[^}]*display:\s*none/);
-  });
-
-  it('styles the chips with tokens only: a rounded inset ring, no ad-hoc colors', () => {
-    const css = readFileSync('src/components/composer/option-chips.css', 'utf8');
-    expect(css).toMatch(/border-radius:\s*var\(--r-md\)/);
-    expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.composer-bar button')];
+    expect(buttons.length).toBeGreaterThan(4);
+    for (const button of buttons) expect(button).toBeDisabled();
+    expect(screen.getByRole('textbox')).toHaveAttribute('contenteditable', 'false');
+    const css = readFileSync('src/components/composer/composer.css', 'utf8');
+    expect(css).toMatch(/\.composer-wrap\.is-readonly \.composer-option-caret[^{]*\{[^}]*display:\s*none/);
   });
 });

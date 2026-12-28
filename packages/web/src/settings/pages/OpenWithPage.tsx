@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 import type { ExternalEditor, OpenFileCategory, SystemConfig } from '@gian/shared';
 import { AppIcon } from '../../components/AppIcon.js';
 import { DEFAULT_OPEN_TARGET } from '../../components/sheet-model.js';
 import { useT } from '../../i18n/index.js';
-import { Card, IconButton, Row, Section, Select } from '../../ui/index.js';
+import { EmptyLine, IconButton, Row, Section, Select } from '../../ui/index.js';
 import { useSettingsAppData } from '../host.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SettingsPageBody } from './page-kit.js';
@@ -23,22 +22,9 @@ function newEditorId(): string {
   return (globalThis.crypto?.randomUUID?.() ?? `ed-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 }
 
-function editorsEqual(a: ExternalEditor[], b: ExternalEditor[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!, y = b[i]!;
-    if (x.id !== y.id || x.name !== y.name || x.command !== y.command) return false;
-    if (x.args.length !== y.args.length) return false;
-    for (let j = 0; j < x.args.length; j++) {
-      if (x.args[j] !== y.args[j]) return false;
-    }
-  }
-  return true;
-}
-
 /**
  * Settings › Open With (v0.8.2 WS-3b): the apps Gian can hand a file to
- * (`external_editors`, saved 500 ms after the last change) and the default
+ * (`external_editors`) and the default
  * opener per kind of file (`open_apps`). Was General › More › Open with.
  */
 export function OpenWithPage({ config, patch }: SettingsPageProps) {
@@ -52,25 +38,8 @@ export function OpenWithPage({ config, patch }: SettingsPageProps) {
 function OpenWithBody({ config, patch }: { config: SystemConfig; patch: SettingsPageProps['patch'] }) {
   const t = useT();
   const { apps } = useSettingsAppData();
-  const saved = config.external_editors ?? NO_EDITORS;
-  const [editors, setEditors] = useState<ExternalEditor[]>(saved);
-  // The App hands a new `patch` on every render; the debounce must not
-  // restart for that, only for a new list.
-  const patchRef = useRef(patch);
-  patchRef.current = patch;
-
-  // Follow a config replaced from outside (first load, a settings.save
-  // rollback restoring the canonical list).
-  useEffect(() => { setEditors(saved); }, [saved]);
-
-  // Debounced save: the final list goes out 500 ms after the last change.
-  // Nothing is sent while the local list equals the config (first render,
-  // and right after the dispatch, when the optimistic overlay matches).
-  useEffect(() => {
-    if (editorsEqual(editors, saved)) return;
-    const handle = setTimeout(() => patchRef.current({ external_editors: editors }), 500);
-    return () => clearTimeout(handle);
-  }, [editors, saved]);
+  const editors = config.external_editors ?? NO_EDITORS;
+  const setEditors = (next: ExternalEditor[]) => patch({ external_editors: next });
 
   // "Default app" picks from the curated list above plus Gian Browser and
   // the fixed system targets, never from the whole scanned app catalog.
@@ -83,91 +52,76 @@ function OpenWithBody({ config, patch }: { config: SystemConfig; patch: Settings
         title={t('settings.openwith.applications')}
         id="settings-section-openwith"
         data-settings-section="openwith"
+        foot={t('settings.openwith.help')}
       >
-        <Card className="set-openwith-apps">
-          {editors.length === 0 && <Row className="set-empty-row" label={t('settings.editors.empty')} />}
-          {editors.map(editor => (
-            <Row
-              key={editor.id}
-              className="ee-app-row"
-              leading={<AppIcon name={editor.name} />}
-              label={<span className="ee-app-name">{editor.name || editor.id}</span>}
-              control={(
-                <IconButton
-                  size="sm"
-                  className="ee-remove"
-                  label={t('settings.editors.remove')}
-                  icon={<X size={14} />}
-                  onClick={() => setEditors(editors.filter(item => item.id !== editor.id))}
-                />
-              )}
-            />
-          ))}
-          {apps.length > 0 && (
-            <Row
-              className="ee-add-app"
-              label={t('settings.editors.addApp')}
-              control={(
-                <Select
-                  size="sm"
-                  aria-label={t('settings.editors.addApp')}
-                  value=""
-                  onChange={event => {
-                    const app = event.target.value;
-                    if (!app) return;
-                    // A picked app is stored as an opener that shells out via
-                    // `open -a "<App>" <path>` (the Host substitutes {path}).
-                    setEditors([...editors, { id: newEditorId(), name: app, command: 'open', args: ['-a', app, '{path}'] }]);
-                    event.target.value = '';
-                  }}
-                >
-                  <option value="">{t('settings.editors.addApp.placeholder')}</option>
-                  {addable.map(app => <option key={app} value={app}>{app}</option>)}
-                </Select>
-              )}
-            />
-          )}
-        </Card>
-        <p className="set-foot">{t('settings.openwith.help')}</p>
+        {editors.length === 0 && <EmptyLine>{t(apps.length > 0 ? 'settings.editors.empty' : 'settings.editors.emptyNoList')}</EmptyLine>}
+        {editors.map(editor => (
+          <Row
+            key={editor.id}
+            className="is-line"
+            leading={<AppIcon name={editor.name} />}
+            label={editor.name || editor.id}
+            control={(
+              <IconButton
+                size="sm"
+                label={t('settings.editors.remove')}
+                icon={<X />}
+                onClick={() => setEditors(editors.filter(item => item.id !== editor.id))}
+              />
+            )}
+          />
+        ))}
+        {editors.length > 0 && apps.length === 0 && <EmptyLine>{t('settings.editors.noList')}</EmptyLine>}
+        {apps.length > 0 && (
+          <Row
+            label={t('settings.editors.addApp')}
+            control={(
+              <Select
+                aria-label={t('settings.editors.addApp')}
+                value=""
+                placeholder={t('settings.editors.addApp.placeholder')}
+                options={addable.map(app => ({ value: app, label: app }))}
+                // A picked app is stored as an opener that shells out via
+                // `open -a "<App>" <path>` (the Host substitutes {path}).
+                onValueChange={app => setEditors([...editors, { id: newEditorId(), name: app, command: 'open', args: ['-a', app, '{path}'] }])}
+              />
+            )}
+          />
+        )}
       </Section>
 
       <Section title={t('settings.openwith.defaults')}>
-        <Card>
-          {OPEN_CATEGORIES.map(({ key, labelKey }) => {
-            const current = config.open_apps?.[key] || DEFAULT_OPEN_TARGET[key];
-            // Keep the current value selectable even when it is not in the
-            // curated list (a built-in default such as TextEdit, or an app
-            // since removed from the list).
-            const appOptions = current.startsWith('@') || editorAppNames.includes(current)
-              ? editorAppNames
-              : [current, ...editorAppNames];
-            return (
-              <Row
-                key={key}
-                className="open-cat-row"
-                label={t(labelKey)}
-                control={(
-                  <span className="set-open-pick">
-                    {current === '@browser' || current === '@newtab'
-                      ? <span className="app-icon app-icon-newtab" aria-hidden><ExternalLink size={14} /></span>
-                      : <AppIcon name={current === '@finder' ? 'Finder' : current} />}
-                    <Select
-                      size="sm"
-                      aria-label={t(labelKey)}
-                      value={current}
-                      onChange={event => patch({ open_apps: { ...(config.open_apps ?? {}), [key]: event.target.value } })}
-                    >
-                      <option value="@browser">{t('settings.openapps.browser')}</option>
-                      <option value="@newtab">{t('settings.openapps.newtab')}</option>
-                      <option value="@finder">{t('settings.openapps.finder')}</option>
-                      {appOptions.map(app => <option key={app} value={app}>{app}</option>)}
-                    </Select>
-                  </span>
-                )}
-              />
-            );
-          })}
-        </Card>
+        {OPEN_CATEGORIES.map(({ key, labelKey }) => {
+          const current = config.open_apps?.[key] || DEFAULT_OPEN_TARGET[key];
+          // Keep the current value selectable even when it is not in the
+          // curated list (a built-in default such as TextEdit, or an app
+          // since removed from the list).
+          const appOptions = current.startsWith('@') || editorAppNames.includes(current)
+            ? editorAppNames
+            : [current, ...editorAppNames];
+          return (
+            <Row
+              key={key}
+              leading={current === '@browser' || current === '@newtab'
+                ? <ExternalLink aria-hidden />
+                : <AppIcon name={current === '@finder' ? 'Finder' : current} />}
+              label={t(labelKey)}
+              control={(
+                <Select
+                  aria-label={t(labelKey)}
+                  value={current}
+                  onValueChange={app => patch({ open_apps: { ...(config.open_apps ?? {}), [key]: app } })}
+                  options={[
+                    { value: '@browser', label: t('settings.openapps.browser') },
+                    { value: '@newtab', label: t('settings.openapps.newtab') },
+                    { value: '@finder', label: t('settings.openapps.finder') },
+                    ...appOptions.map(app => ({ value: app, label: app })),
+                  ]}
+                />
+              )}
+            />
+          );
+        })}
       </Section>
     </>
   );

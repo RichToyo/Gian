@@ -2,10 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { FileEditorTab } from '../src/editor/FileEditorTab.js';
-import { PreviewActions, selectQuickOpenApps } from '../src/editor/PreviewActions.js';
+import { selectQuickOpenApps } from '../src/components/open-with-menu.js';
+import { PreviewActions } from '../src/editor/PreviewActions.js';
 import { AttachmentPreviewView } from '../src/panels8/preview-routing.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { mockFetch } from './setup.js';
+import { chosenItem } from './ui.js';
 import { renderWithOperations } from './operation-test-utils.js';
 
 vi.mock('../src/editor/CodeEditor.js', () => ({
@@ -28,7 +30,7 @@ describe('File Preview Open in overhaul', () => {
     expect(picked).toEqual(['Cursor', 'Antigravity', 'TextEdit']);
   });
 
-  it('renders Open-in dropdown via portal into document.body with fixed layering and routes all target kinds', async () => {
+  it('opens the Open-in menu outside the clipping container and routes all target kinds', async () => {
     const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
     mockFetch(async (input, init) => {
       const url = String(input);
@@ -64,12 +66,8 @@ describe('File Preview Open in overhaul', () => {
     const caret = screen.getByRole('button', { name: 'Open with…' });
     fireEvent.click(caret);
 
-    // Dropdown menu is portaled into document.body (NOT inside the overflow:hidden container).
-    const menu = document.body.querySelector('.sheet-act-menu.portal-menu') as HTMLElement | null;
-    expect(menu).not.toBeNull();
-    expect(container.contains(menu)).toBe(false);
-    expect(menu!.style.position).toBe('fixed');
-    expect(Number(menu!.style.zIndex)).toBeGreaterThanOrEqual(1000);
+    // The menu is in document.body, not inside the overflow:hidden container.
+    expect(container.contains(screen.getByRole('menu'))).toBe(false);
 
     // Verify all expected menu entries are present.
     expect(screen.getByRole('menuitem', { name: 'Open in default app' })).toBeInTheDocument();
@@ -126,29 +124,30 @@ describe('File Preview Open in overhaul', () => {
     );
 
     const caret = screen.getByRole('button', { name: 'Open with…' });
-    fireEvent.click(caret);
+    caret.focus();
+    fireEvent.click(caret, { detail: 1 });
 
     const menu = screen.getByRole('menu', { name: 'Open with…' });
     const items = screen.getAllByRole('menuitem');
     expect(items.length).toBeGreaterThanOrEqual(4);
 
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(items[0]);
+    expect(chosenItem()).toBe(items[0]);
 
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(items[1]);
+    expect(chosenItem()).toBe(items[1]);
 
     fireEvent.keyDown(menu, { key: 'End' });
-    expect(document.activeElement).toBe(items[items.length - 1]);
+    expect(chosenItem()).toBe(items[items.length - 1]);
 
     fireEvent.keyDown(menu, { key: 'Home' });
-    expect(document.activeElement).toBe(items[0]);
+    expect(chosenItem()).toBe(items[0]);
 
     fireEvent.keyDown(menu, { key: 'ArrowUp' });
-    expect(document.activeElement).toBe(items[items.length - 1]);
+    expect(chosenItem()).toBe(items[items.length - 1]);
 
     // Escape closes menu and returns focus to trigger button.
-    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(caret);
 
@@ -157,6 +156,16 @@ describe('File Preview Open in overhaul', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('Copy path, refused by the clipboard: the path stays on the page until somebody closes it (v0.8.5)', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) }, configurable: true });
+    render(<LocaleProvider locale="en"><PreviewActions path="/work/app.ts" /></LocaleProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy path' }));
+    await waitFor(() => expect(getSnapshot().toasts).toMatchObject([{ kind: 'error', message: '/work/app.ts' }]));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull();
+    expect(getSnapshot().toasts).toHaveLength(1);
   });
 
   it('surfaces a visible error toast when the open endpoint fails, even with an empty JSON body', async () => {
@@ -203,9 +212,7 @@ describe('File Preview Open in overhaul', () => {
       fireEvent.click(openBrowser);
       expect(openSpy).toHaveBeenCalledWith('/api/sessions/s1/attachments/diagram.png', '_blank', 'noopener,noreferrer');
 
-      const download = screen.getByRole('link', { name: 'Download' });
-      expect(download).toHaveAttribute('href', '/api/sessions/s1/attachments/diagram.png');
-      expect(download).toHaveAttribute('download', 'diagram.png');
+      expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
     } finally {
       openSpy.mockRestore();
     }

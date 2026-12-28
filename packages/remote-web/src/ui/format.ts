@@ -21,8 +21,3 @@ export function workspaceLabel(name: string): string {
   const last = trimmed.split(/[\\/]/).pop();
   return last && last !== '~' ? last : trimmed || name;
 }
-
-export function formatClock(ts: number): string {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}

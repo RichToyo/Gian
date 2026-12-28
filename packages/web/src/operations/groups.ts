@@ -44,7 +44,7 @@ async function call<K extends Op>(op: K, input: Input<K>, signal?: AbortSignal):
     ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const data = await response.json().catch(() => null) as { error?: string } | null;
-  if (!response.ok) throw new ImRequestError(response.status, data?.error || `${path} failed (${response.status})`);
+  if (!response.ok) throw new ImRequestError(response.status, data?.error || `Request failed (${response.status})`);
   return groupOperationResults[op].parse(data) as Result<K>;
 }
 

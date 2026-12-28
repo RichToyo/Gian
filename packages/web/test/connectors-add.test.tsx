@@ -19,14 +19,14 @@ const press = (name: string) => dialog().getByRole('button', { name });
 
 async function start(props: Parameters<typeof openPage>[1] = {}) {
   const page = await openPage(host, props);
-  await page.user.click(screen.getByRole('button', { name: 'Add' }));
+  await page.user.click(screen.getByRole('button', { name: 'Add connector' }));
   return page;
 }
 
 describe('a script that sends events', () => {
   it('goes from the name to a command to paste, with the keyboard alone', async () => {
     const { user, detail } = await openPage(host);
-    screen.getByRole('button', { name: 'Add' }).focus();
+    screen.getByRole('button', { name: 'Add connector' }).focus();
     await user.keyboard('{Enter}');
     expect(screen.getByRole('dialog', { name: 'Add connector' })).toBeVisible();
     expect(step()).toBe('Step 1 of 3: What it is');
@@ -79,7 +79,7 @@ describe('a script that sends events', () => {
     expect(detail()).toHaveAttribute('data-entry', 'inbound:door bell');
     await user.click(press('Done'));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Add connector' })).toHaveFocus();
   });
 
   it('its token is covered, copied whole, and gone with the dialog', async () => {
@@ -146,7 +146,7 @@ describe('a script that sends events', () => {
     await user.click(press('Add'));
     await dialog().findByRole('heading', { name: 'Docs is ready' });
     expect(detail()).toHaveAttribute('data-entry', 'docs');
-    expect(screen.getByTestId('conn8-row-docs')).toHaveTextContent('DocsEventsMCP· 1 bot');
+    expect(screen.getByTestId('conn8-row-docs')).toHaveAccessibleDescription(/Events · MCP · 1 bot/);
   });
 
   it('a bot that couldn’t be added is named, and tried again alone', async () => {
@@ -287,7 +287,7 @@ describe('an MCP server', () => {
     await user.type(box('Command'), '/opt/tools/mcp');
     host.fail.set('POST /api/connectors', { status: 400, body: { error: 'command is too long' } });
     await user.click(press('Add'));
-    await waitFor(() => expect(box('Command')).toHaveAccessibleDescription('command is too long'));
+    await waitFor(() => expect(box('Command')).toHaveAccessibleDescription(expect.stringContaining('command is too long')));
     expect(box('Command')).toHaveValue('/opt/tools/mcp');
   });
 
@@ -307,20 +307,24 @@ describe('an MCP server', () => {
     await user.click(press('Try again'));
     await waitFor(() => expect(press('Copy: Token for Ada')).toBeVisible());
     expect(host.servers).toHaveLength(1);
-    expect(detail()).toHaveTextContent('NotesEventsMCP');
+    expect(detail()).toHaveTextContent(/^Notes.*Events · MCP/);
   });
 });
 
 describe('what was typed', () => {
-  it('isn’t lost to a click beside the dialog, and Esc closes it', async () => {
+  it('isn’t lost to a click beside the dialog, nor to Esc', async () => {
     const { user } = await start();
     await user.click(document.querySelector('.ui-scrim')!);
     expect(screen.queryByRole('dialog')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
     await user.type(box('Name'), 'Builds');
-    await user.click(document.querySelector('.ui-scrim')!);
-    expect(box('Name')).toHaveValue('Builds');
+    for (const leave of [() => user.click(document.querySelector('.ui-scrim')!), () => user.keyboard('{Escape}')]) {
+      await leave();
+      await user.click(screen.getByTestId('dialog-keep'));
+      expect(box('Name')).toHaveValue('Builds');
+    }
     await user.keyboard('{Escape}');
+    await user.click(screen.getByTestId('dialog-discard-ok'));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

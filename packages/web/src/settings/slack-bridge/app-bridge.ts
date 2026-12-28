@@ -14,6 +14,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { SlackBridgeStatusEvent, SlackConnectionState } from '../../api.js';
+import { keepState } from '../../workbench/kept-state.js';
 
 export type SlackBridgeSocketState = 'connecting' | 'open' | 'closed';
 
@@ -59,6 +60,22 @@ export function openBots(bridge: SlackBridgeAppBridge): void {
   if (bridge.openBots) { bridge.openBots(); return; }
   // Not while Bots is open: there the button hides the sidebar.
   document.querySelector<HTMLElement>('[data-testid="topbar-scope-bots"]:not([aria-expanded="true"])')?.click();
+}
+
+/** The parts of the page, one open at a time. */
+export type BridgePart = 'overview' | 'bots' | 'channels';
+export const BRIDGE_PART = 'slack-bridge:part';
+
+const PART_OF: Record<string, BridgePart> = {
+  'settings-control-slackBridge.ownerToken': 'overview',
+  'settings-control-slackBridge.appManagement': 'bots',
+  'settings-control-slackBridge.channels': 'channels',
+};
+
+/** Opens the part a setting stands in, for who comes for it by search. */
+export function showBridgeSetting(anchor: string): void {
+  const part = PART_OF[anchor];
+  if (part) keepState(BRIDGE_PART, part);
 }
 
 const STATES = new Set<SlackConnectionState>(['unconfigured', 'stopped', 'connecting', 'connected', 'error']);

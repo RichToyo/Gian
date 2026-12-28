@@ -308,14 +308,14 @@ func (m *Manager) resolveAgentRuntimeKindAndPath(ctx context.Context, ag storage
 			return "custom", strings.TrimSpace(overrideRT.Path)
 		}
 		if k == "managed" {
-			p, _ := m.resolvePluginRuntimeBin(ctx, ag.PluginID)
+			p, _ := m.pluginRuntimeBin(ctx, ag.PluginID, true)
 			return "managed", p
 		}
 	}
 	if custom := ExtractAgentCustomRuntimePath(ag.RuntimeJSON); custom != "" {
 		return "custom", custom
 	}
-	p, _ := m.resolvePluginRuntimeBin(ctx, ag.PluginID)
+	p, _ := m.pluginRuntimeBin(ctx, ag.PluginID, true)
 	return "managed", p
 }
 

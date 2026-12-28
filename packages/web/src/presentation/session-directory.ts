@@ -17,6 +17,8 @@ export interface SessionDirectory {
   open: (sessionId: string, at?: SessionRequest) => void;
   /** Open it as a tab in this pane instead. */
   openHere?: (sessionId: string) => void;
+  /** "Open in Bot": to a bot's own page. Missing on that page itself. */
+  openBot?: (botId: string) => void;
   /** Where `open` lands ("Open in left pane"). */
   otherSide?: 'left' | 'right';
 }

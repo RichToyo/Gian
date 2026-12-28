@@ -20,6 +20,7 @@ import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { DecisionAnswerEnvelope, DecisionAnswerReceipt, TaskProjection } from '../src/conversations/shared-types.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { mockFetch } from './setup.js';
+import { choose } from './select.js';
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -126,9 +127,17 @@ describe('a rich card in a mounted conversation', () => {
     expect(answers(adapter)).toEqual([{ idempotency_key: expect.any(String), params: { occurrenceId: 'occurrence', target, optionId: 'once', inputs: {} } }]);
     expect(conversationLocalMethods.answerDecision.params.safeParse(answers(adapter)[0]).success).toBe(true);
     expect(onResolve).not.toHaveBeenCalled();
-    for (const chip of within(card).getAllByRole('button')) expect(chip).toBeDisabled();
-    expect(within(card).getByRole('button', { name: 'Allow once' })).toHaveAttribute('aria-pressed', 'true');
+    // Answered (v0.8.5): one line says what was chosen, and nothing is left to press.
+    expect(within(card).queryAllByRole('button')).toEqual([]);
     await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-focused', 'true'));
+  });
+
+  it('the first way to say yes stands out, saying no never does, not even as the first', async () => {
+    const adapter = fixtureConversations();
+    withCard(adapter, { choices: [deny, native, allow], inputs: [] });
+    const { card } = await mount(adapter);
+    const look = within(card).getAllByRole('button').map(button => [button.textContent, button.classList.contains('ui-btn-primary')]);
+    expect(look).toEqual([['Decline', false], ['Allow once', true], ['Allow for this chat', false]]);
   });
 
   it('sends typed inputs keyed by field ID, and asks for a required field first', async () => {
@@ -150,7 +159,7 @@ describe('a rich card in a mounted conversation', () => {
     expect(answers(adapter)).toHaveLength(0);
 
     await user.type(within(card).getByLabelText(/Why\?/), 'Build is green');
-    await user.selectOptions(within(card).getByLabelText('Level'), 'high');
+    choose(within(card).getByLabelText('Level'), 'high');
     await user.click(within(card).getByLabelText('Alpha'));
     await user.click(within(card).getByLabelText('Gamma'));
     await user.click(within(card).getByLabelText('I checked the diff'));
@@ -205,10 +214,10 @@ describe('a rich card in a mounted conversation', () => {
     expect(runtime.takePane('inbox-dm')).toEqual({ kind: 'thread', rootId: 'question', focusEntryId: 'private-thread' });
   });
 
-  it('opens the card from Status › Tasks at its entry', async () => {
+  it('opens the card from Tasks at its entry', async () => {
     const adapter = fixtureConversations();
-    const { pane, user } = await mount(adapter);
-    await user.click(screen.getByTestId('status-toggle'));
+    const { runtime, pane, user } = await mount(adapter);
+    act(() => runtime.requestPane('build', { kind: 'tasks' }));
     await user.click(await screen.findByTestId('task-go-card-task'));
     await waitFor(() => expect(pane.isConnected ? pane : screen.getByTestId('thread-pane')).toBeInTheDocument());
     const thread = screen.getByTestId('thread-pane');

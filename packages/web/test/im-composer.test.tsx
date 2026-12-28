@@ -13,14 +13,14 @@ import { ImageLightbox, type ZoomImage } from '../src/components/ImageLightbox.j
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
-import { clearScopeMemory } from '../src/conversations/scope-memory.js';
+import { clearScopeMemory, scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import type { ConversationOwnerSend } from '../src/conversations/shared-types.js';
-import { BotDmComposer } from '../src/im-composer/BotDmComposer.js';
 import type { ImUploader } from '../src/im-composer/ImComposer.js';
 import {
   buildPayload, classifyPaste, NO_PARTS, ownerSendFields, parentFolder, pastePreview, pastedPaths, pathItem, screenshotName, type ImParts,
 } from '../src/im-composer/model.js';
 import { clearSent } from '../src/im-composer/sent.js';
+import { press, sendInline, typeInlineComposer } from './inline-composer-test-utils.js';
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -137,11 +137,11 @@ const paste = (target: HTMLElement, data: { files?: File[]; text?: string }) => 
 });
 
 describe('the channel composer', () => {
-  it('has only the five inputs: text, an image button, an attach button — no model, thinking or approval', async () => {
+  it('has what you write with and "+": no model, thinking or approval', async () => {
     await setup();
     const form = screen.getByTestId('main-composer');
     expect(within(form).getAllByRole('textbox')).toHaveLength(1);
-    expect(within(form).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Add an image', 'Attach files or folders', 'Send']);
+    expect(within(form).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Add files and more', 'Show formatting', 'Emoji', 'Mention a bot', 'Send']);
     expect(within(form).queryByText(/model|thinking|approval/i)).toBeNull();
   });
 
@@ -191,7 +191,7 @@ describe('the channel composer', () => {
     paste(box, { files: [png('diagram.png')] });
     paste(box, { text: longText });
     paste(box, { text: '/Users/me/acme-web/src/cart.ts\n/Users/me/acme-web/docs/' });
-    await user.type(box, 'Please look');
+    typeInlineComposer(box, 'Please look');
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[0]).toMatch(/^Screenshot \d{4}-\d\d-\d\d at \d\d\.\d\d\.\d\d\.png$/);
     expect(calls[1]).toBe('diagram.png');
@@ -200,7 +200,7 @@ describe('the channel composer', () => {
     expect(within(chips).getByText('line 1: const value0 = compute(0);')).toBeInTheDocument();
     expect(within(chips).getByText('12 lines · 426 B')).toBeInTheDocument();
     const cart = within(chips).getByText('cart.ts').closest('.imc-card')!;
-    expect(cart).toHaveAttribute('title', '/Users/me/acme-web/src/cart.ts');
+    expect(cart).toHaveAttribute('data-tip', '/Users/me/acme-web/src/cart.ts');
     expect(cart).toHaveTextContent('…/acme-web/src');
     await waitFor(() => expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled());
     await user.click(within(form).getByRole('button', { name: 'Send' }));
@@ -242,12 +242,23 @@ describe('the channel composer', () => {
     const { upload, calls } = uploader();
     await setup({ upload });
     const form = screen.getByTestId('main-composer');
-    expect(within(form).getByRole('button', { name: 'Add an image' })).toBeEnabled();
-    fireEvent.change(within(form).getByTestId('main-composer-image-input'), { target: { files: [png('phone-photo.png')] } });
-    fireEvent.drop(form, { dataTransfer: { types: ['Files'], files: [new File(['boom'], 'build.log', { type: 'text/plain' }), png('dropped.png')] } });
-    expect(form.querySelector('.imc-notice')).toHaveTextContent('Files go by their place on disk');
+    expect(within(form).getByRole('button', { name: 'Add files and more' })).toBeEnabled();
+    fireEvent.change(within(form).getByTestId('main-composer-file-input'), { target: { files: [png('phone-photo.png')] } });
+    // Anywhere on the pane, not only on the box.
+    fireEvent.drop(screen.getByTestId('timeline'), { dataTransfer: { types: ['Files'], files: [new File(['boom'], 'build.log', { type: 'text/plain' }), png('dropped.png')] } });
+    expect(within(form).getByText(/^Files go by their place on disk/)).toHaveAttribute('role', 'status');
     await waitFor(() => expect(calls).toEqual(['phone-photo.png', 'dropped.png']));
     expect(within(form).queryByText('build.log')).toBeNull();
+  });
+
+  it('shows a picture of a kept draft from where it was uploaded to, not one that only has a place on disk (v0.8.5)', async () => {
+    const kept = (id: string, source: 'paste' | 'drop') => ({ id, kind: 'image' as const, source, name: `${id}.png`, mime: 'image/png', size: 4, previewUrl: null, state: 'ready' as const, path: `/store/${id}.png`, error: null });
+    writeDraft(scopeKey('build', null), { text: '', also: false, key: null, mentionedBotIds: [], parts: { ...NO_PARTS, uploads: [kept('stored', 'paste'), kept('on-disk', 'drop')] } });
+    const { user } = await setup({ upload: Object.assign(uploader().upload, { urlOf: (path: string) => `/api/sessions/s1/attachments/${path.split('/').pop()}` }) });
+    const form = screen.getByTestId('main-composer');
+    expect([...form.querySelectorAll('.imc-tile img')].map(image => image.getAttribute('src'))).toEqual(['/api/sessions/s1/attachments/stored.png']);
+    await user.click(within(form).getByRole('button', { name: 'Open stored.png' }));
+    expect(screen.getByRole('dialog').querySelector('img')).toHaveAttribute('src', '/api/sessions/s1/attachments/stored.png');
   });
 
   it('holds the send while an upload runs and shows a failed upload on its chip', async () => {
@@ -255,7 +266,7 @@ describe('the channel composer', () => {
     failNext();
     const { user } = await setup({ upload });
     const form = screen.getByTestId('main-composer');
-    await user.type(within(form).getByRole('textbox'), 'with a picture');
+    typeInlineComposer(within(form).getByRole('textbox'), 'with a picture');
     paste(within(form).getByRole('textbox'), { files: [png('broken.png')] });
     await waitFor(() => expect(form.querySelector('.imc-tile')).toHaveAttribute('data-state', 'failed'));
     expect(within(form).getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -302,15 +313,15 @@ describe('the channel composer', () => {
     };
     const form = screen.getByTestId('main-composer');
     const box = within(form).getByRole('textbox');
-    await user.type(box, 'first message');
+    typeInlineComposer(box, 'first message');
     paste(box, { text: longText });
     await user.click(within(form).getByRole('button', { name: 'Send' }));
-    expect(box).toHaveValue('');
+    expect(box.textContent).toBe('');
     expect(within(form).queryByTestId('main-composer-chips')).toBeNull();
-    await user.type(box, 'next draft');
+    typeInlineComposer(box, 'next draft');
     finish();
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
-    expect(box).toHaveValue('next draft');
+    expect(box.textContent).toBe('next draft');
   });
 
   it('restores the exact submitted snapshot when an optimistic send fails', async () => {
@@ -319,14 +330,14 @@ describe('the channel composer', () => {
     adapter.send = () => new Promise((_, reject) => { fail = reject; });
     const form = screen.getByTestId('main-composer');
     const box = within(form).getByRole('textbox');
-    await user.type(box, 'restore me');
+    typeInlineComposer(box, 'restore me');
     paste(box, { text: longText });
     await user.click(within(form).getByRole('button', { name: 'Send' }));
-    expect(box).toHaveValue('');
+    expect(box.textContent).toBe('');
     expect(within(form).queryByTestId('main-composer-chips')).toBeNull();
     fail(new Error('offline'));
     await screen.findByTestId('main-retry');
-    expect(box).toHaveValue('restore me');
+    expect(box.textContent).toBe('restore me');
     expect(within(form).getByText('12 lines · 426 B')).toBeInTheDocument();
   });
 
@@ -358,12 +369,12 @@ describe('the thread composer', () => {
     const { upload, calls } = uploader();
     const { adapter, user } = await setup({ upload, pane: { kind: 'thread', rootId: 'question' } });
     const form = await screen.findByTestId('thread-composer');
-    expect(within(form).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Add an image', 'Attach files or folders', 'Send reply']);
+    expect(within(form).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Add files and more', 'Show formatting', 'Emoji', 'Mention a bot', 'Send reply']);
     const box = within(form).getByRole('textbox');
     paste(box, { files: [png('image.png')] });
     paste(box, { text: longText });
     paste(box, { text: '/Users/me/acme-web/src/cart.ts' });
-    await user.type(box, 'Here');
+    typeInlineComposer(box, 'Here');
     await user.click(within(form).getByTestId('also-send'));
     await waitFor(() => expect(calls).toHaveLength(1));
     await waitFor(() => expect(within(form).getByRole('button', { name: 'Send reply' })).toBeEnabled());
@@ -376,38 +387,36 @@ describe('the thread composer', () => {
   });
 });
 
-describe('the bot conversation composer (0.7.3 route)', () => {
-  it('is the IM composer with every input, and sends the full message with its client key', async () => {
-    const onSend = vi.fn(async () => undefined);
+describe('the composer of a conversation with a bot', () => {
+  it('takes everything a channel takes, and sends it with its client key', async () => {
     const { upload, calls } = uploader();
-    const user = userEvent.setup();
-    render(<LocaleProvider><BotDmComposer botId="inbox" botName="Inbox" onSend={onSend} upload={upload} /></LocaleProvider>);
-    const form = screen.getByTestId('bot-dm-composer');
-    expect(within(form).getByRole('textbox', { name: 'Message Inbox' })).toBeInTheDocument();
+    const { adapter } = await setup({ upload, channelId: 'inbox-dm' });
+    const form = screen.getByTestId('main-composer');
+    const box = within(form).getByRole('textbox', { name: 'Message Inbox' });
     expect(within(form).queryByText(/model|thinking|approval/i)).toBeNull();
-    expect(within(form).getByRole('button', { name: 'Add an image' })).toBeEnabled();
-    paste(within(form).getByRole('textbox'), { files: [png('image.png')] });
-    paste(within(form).getByRole('textbox'), { text: longText });
-    paste(within(form).getByRole('textbox'), { text: '/Users/me/notes.md' });
+    paste(box, { files: [png('image.png')] });
+    paste(box, { text: longText });
+    paste(box, { text: '/Users/me/notes.md' });
     await waitFor(() => expect(calls).toHaveLength(1));
-    await user.type(within(form).getByRole('textbox'), 'Hello');
+    typeInlineComposer(box, 'Hello');
     await waitFor(() => expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled());
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    const [text, key, fields] = onSend.mock.calls[0] as unknown as [string, string, { items?: Array<{ type: string; path: string }>; context_items?: Array<{ type: string }>; composer_document?: { segments: unknown[] } }];
-    expect(text).toBe('Hello');
-    expect(key).toMatch(/^web-/);
-    expect(fields.items?.map(item => [item.type, item.path])).toEqual([['localImage', `/store/${calls[0]}`]]);
-    expect(fields.context_items?.map(item => item.type)).toEqual(['pastedText', 'file']);
-    expect(fields.composer_document?.segments).toHaveLength(4);
+    act(() => press(box, 'Enter'));
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    const sent = sends(adapter)[0]!;
+    expect(sent).toMatchObject({ action: 'post', text: 'Hello', clientKey: expect.stringMatching(/^web-/) });
+    expect(sent.items?.map(item => [item.type, 'path' in item ? item.path : null])).toEqual([['localImage', `/store/${calls[0]}`]]);
+    expect(sent.context_items?.map(item => item.type)).toEqual(['pastedText', 'file']);
+    expect(sent.composer_document?.segments).toHaveLength(4);
   });
 
   it('a text-only message sends no chip fields', async () => {
-    const onSend = vi.fn(async () => undefined);
-    const user = userEvent.setup();
-    render(<LocaleProvider><BotDmComposer botId="inbox" botName="Inbox" onSend={onSend} /></LocaleProvider>);
-    await user.type(within(screen.getByTestId('bot-dm-composer')).getByRole('textbox'), 'Hi{Enter}');
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith('Hi', expect.any(String), {}));
+    const { adapter } = await setup({ channelId: 'inbox-dm' });
+    sendInline(screen.getByTestId('main-composer-input'), 'Hi');
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    expect(sends(adapter)[0]).toMatchObject({ text: 'Hi' });
+    expect(Object.keys(sends(adapter)[0]!)).not.toEqual(expect.arrayContaining(['items']));
+    expect(sends(adapter)[0]!.context_items ?? null).toBeNull();
+    expect(sends(adapter)[0]!.composer_document ?? null).toBeNull();
   });
 });
 
@@ -457,7 +466,7 @@ describe('in the desktop app: by path, never a copy', () => {
     items: entries.map(entry => ({ kind: 'file', type: entry.file.type, getAsFile: () => entry.file, webkitGetAsEntry: () => ({ isDirectory: entry.folder === true }) })),
   });
 
-  it('forwards pictures, files and folders from the image button, a drop and "+" by their absolute paths', async () => {
+  it('forwards pictures, files and folders from the browser’s dialog, a drop and "+" by their absolute paths', async () => {
     desktop(async () => ({ rejected: ['socket'], paths: [
       { kind: 'folder', path: '/Users/me/acme/logs', name: 'logs', mime: null },
       { kind: 'file', path: '/Users/me/acme/notes.md', name: 'notes.md', mime: 'text/markdown' },
@@ -466,19 +475,19 @@ describe('in the desktop app: by path, never a copy', () => {
     const { upload, calls } = uploader();
     const { adapter, user } = await setup({ upload });
     const form = screen.getByTestId('main-composer');
-    fireEvent.change(within(form).getByTestId('main-composer-image-input'), { target: { files: [png('mock.png')] } });
+    fireEvent.change(within(form).getByTestId('main-composer-file-input'), { target: { files: [png('mock.png')] } });
     const big = new File(['x'], 'recording.mov', { type: 'video/quicktime' });
     Object.defineProperty(big, 'size', { value: 900 * 1024 * 1024 });
     fireEvent.drop(form, { dataTransfer: dropItems([{ file: new File(['boom'], 'build.log', { type: 'text/plain' }) }, { file: big },
       { file: new File([''], 'assets', { type: '' }), folder: true }]) });
-    await user.click(within(form).getByRole('button', { name: 'Attach files or folders' }));
+    await user.click(within(form).getByRole('button', { name: 'Add files and more' }));
     await waitFor(() => expect(within(form).getByText('notes.md')).toBeInTheDocument());
     expect(within(form).getByRole('status')).toHaveTextContent('Couldn’t add socket.');
     // Nothing was uploaded: everything is ready at once.
     expect(calls).toEqual([]);
-    expect(within(form).getByText('assets').closest('.imc-card')).toHaveAttribute('title', '/Users/me/Desktop/assets');
-    expect(within(form).getByText('build.log').closest('.imc-card')).toHaveAttribute('title', '/Users/me/Desktop/build.log');
-    await user.type(within(form).getByRole('textbox'), 'All of it');
+    expect(within(form).getByText('assets').closest('.imc-card')).toHaveAttribute('data-tip', '/Users/me/Desktop/assets');
+    expect(within(form).getByText('build.log').closest('.imc-card')).toHaveAttribute('data-tip', '/Users/me/Desktop/build.log');
+    typeInlineComposer(within(form).getByRole('textbox'), 'All of it');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     const sent = sends(adapter)[0]!;
@@ -501,7 +510,7 @@ describe('in the desktop app: by path, never a copy', () => {
     paste(within(form).getByRole('textbox'), { files: [new File(['x'], 'copied.pdf', { type: 'application/pdf' })] });
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toMatch(/^Screenshot /);
-    expect(within(form).getByText('copied.pdf').closest('.imc-card')).toHaveAttribute('title', '/Users/me/Desktop/copied.pdf');
+    expect(within(form).getByText('copied.pdf').closest('.imc-card')).toHaveAttribute('data-tip', '/Users/me/Desktop/copied.pdf');
     // A file made in the page has no place on disk: not uploaded either.
     fireEvent.drop(form, { dataTransfer: dropItems([{ file: new File(['x'], 'made-here.txt', { type: 'text/plain' }) }]) });
     expect(within(form).getByRole('status')).toHaveTextContent('Files go by their place on disk');
@@ -512,9 +521,9 @@ describe('in the desktop app: by path, never a copy', () => {
     desktop();
     const { user } = await setup({ upload: null });
     const form = screen.getByTestId('main-composer');
-    expect(within(form).getByRole('button', { name: 'Add an image' })).toBeEnabled();
-    fireEvent.change(within(form).getByTestId('main-composer-image-input'), { target: { files: [png('mock.png')] } });
-    await user.type(within(form).getByRole('textbox'), 'see');
+    expect(within(form).getByRole('button', { name: 'Add files and more' })).toBeEnabled();
+    fireEvent.change(within(form).getByTestId('main-composer-file-input'), { target: { files: [png('mock.png')] } });
+    typeInlineComposer(within(form).getByRole('textbox'), 'see');
     expect(form.querySelector('.imc-tile')).toHaveAttribute('data-state', 'ready');
     expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled();
   });
@@ -578,7 +587,7 @@ describe('large pastes are text (never a file)', () => {
       const form = screen.getByTestId('main-composer');
       paste(within(form).getByRole('textbox'), { text: BIG });
       await waitFor(() => expect(posted).toEqual(['/api/pa/channels/build/attachments']));
-      expect(form.querySelector('.imc-notice')).toBeNull();
+      expect(within(form).queryByText(/can’t|Couldn’t|place on disk/)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -597,19 +606,15 @@ describe('large pastes are text (never a file)', () => {
     expect(sends(adapter)[0]!.items?.map(item => [item.type, 'path' in item ? item.path : null])).toEqual([['localFile', `/store/${calls[0]}`]]);
   });
 
-  it('stores a 200 KB paste in the 0.7.3 bot conversation composer', async () => {
-    const onSend = vi.fn(async () => undefined);
+  it('stores a 200 KB paste in a conversation with a bot too', async () => {
     const { upload, calls } = uploader();
-    const user = userEvent.setup();
-    render(<LocaleProvider><BotDmComposer botId="inbox" botName="Inbox" onSend={onSend} upload={upload} /></LocaleProvider>);
-    const form = screen.getByTestId('bot-dm-composer');
+    const { adapter, user } = await setup({ upload, channelId: 'inbox-dm' });
+    const form = screen.getByTestId('main-composer');
     paste(within(form).getByRole('textbox'), { text: BIG });
-    await waitFor(() => expect(calls).toHaveLength(1));
     await waitFor(() => expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled());
     await user.click(within(form).getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    const fields = (onSend.mock.calls[0] as unknown as [string, string, { items?: Array<{ type: string; path: string }> }])[2];
-    expect(fields.items?.map(item => [item.type, item.path])).toEqual([['localFile', `/store/${calls[0]}`]]);
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    expect(sends(adapter)[0]!.items?.map(item => [item.type, 'path' in item ? item.path : null])).toEqual([['localFile', `/store/${calls[0]}`]]);
   });
 
   it('a message must fit the 2 MB route limit', async () => {

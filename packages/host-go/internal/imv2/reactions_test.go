@@ -218,4 +218,21 @@ func TestThumbsDownReactionNormalizationAndPABridgeProjection(t *testing.T) {
 	if len(remProjected) != 1 || remProjected[0]["emoji"] != "👎" || remProjected[0]["actorId"] != "helper" {
 		t.Fatalf("expected only helper 👎 remaining, got %+v", remProjected)
 	}
+	for _, raw := range []string{"hello", "👍👍", "<script>", " 👎", "thumbsup::junk", "\n"} {
+		record := doIMJSON(t, mux, http.MethodPost, "/api/im/conversations/"+convID+"/messages/"+msgID+"/reactions", map[string]any{"emoji": raw, "on": true})
+		if record.Code != http.StatusBadRequest {
+			t.Errorf("invalid reaction %q: %d", raw, record.Code)
+		}
+	}
+	const emoji = "🧑🏽‍💻"
+	result, err := bridge.SetReaction(ctx, convID, msgID, emoji, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range result["reactions"].([]map[string]any) {
+		if row["emoji"] == emoji && row["actorId"] != nil {
+			return
+		}
+	}
+	t.Fatalf("missing projected ZWJ reaction: %v", result)
 }

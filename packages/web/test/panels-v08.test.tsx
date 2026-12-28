@@ -1,12 +1,13 @@
 /**
  * 0.8 Panels (M9 as superseded by Rev 3–5, mock 8): Panel 2 › Preview tabs,
- * a Session's own File · Git sidebar, and Panel 2 Fullscreen / Collapse.
+ * and Panel 2 Fullscreen / Collapse. What stands beside a session is in
+ * side-views.test.tsx.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { PreviewPanel } from '../src/panels8/PreviewPanel.js';
@@ -22,19 +23,12 @@ import {
   type PreviewState,
   type PreviewTab,
 } from '../src/panels8/preview-model.js';
-import {
-  __resetSessionSidesForTests,
-  SessionFrame,
-  SessionHeadToolsContext,
-  SessionSideTabs,
-  sessionSide,
-  useSessionHeadTools,
-} from '../src/panels8/SessionSide.js';
 import { IdeShell } from '../src/workbench/IdeShell.js';
+import { tabKey, type TabRef } from '../src/workbench/model.js';
 import { useIdeLayout } from '../src/workbench/use-ide-layout.js';
 
 function inApp(node: ReactNode) {
-  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+  return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 }
 
 const empty: PreviewState = { tabs: [], activeId: null };
@@ -46,11 +40,9 @@ const side: PreviewRef = { kind: 'sidechat', sideChatId: 'sc1', parentSessionId:
 beforeEach(() => {
   localStorage.clear();
   __resetPreviewForTests();
-  __resetSessionSidesForTests();
 });
 afterEach(() => {
   __resetPreviewForTests();
-  __resetSessionSidesForTests();
 });
 
 describe('Preview model', () => {
@@ -90,6 +82,18 @@ describe('Preview model', () => {
     expect(getPreview().tabs.map(tab => tab.id)).toEqual(['file:wt:src/a.ts', 'sidechat:sc1']);
   });
 
+  it('restores a split tab with what the window can bring back itself: a session, a bot; a document by its path', () => {
+    const split = (tab: TabRef) => ({ kind: 'split' as const, key: tabKey(tab), name: '', tab });
+    const all: TabRef[] = [{ kind: 'chat', sessionId: 's1' }, { kind: 'bot', botId: 'b1' }, { kind: 'doc', docId: 'd2', path: '/tmp/notes.md' }, { kind: 'doc', docId: 'd3' }];
+    updatePreview(state => all.reduce((next, tab) => openPreview(next, split(tab)), state));
+    updatePreview(state => ({ ...state, activeId: 'split:bot:b1' }));
+    __resetPreviewForTests({ keepStorage: true });
+    expect(getPreview().tabs.map(tab => [tab.id, (tab.ref as { tab: TabRef }).tab, tab.ephemeral])).toEqual([
+      ['split:chat:s1', all[0], false], ['split:bot:b1', all[1], false], ['split:file::/tmp/notes.md', { kind: 'file', workingTreeId: null, path: '/tmp/notes.md' }, false],
+    ]);
+    expect(getPreview().activeId).toBe('split:bot:b1');
+  });
+
   it('drops a stored tab that shows Settings, Automations or Connectors', () => {
     const page = (kind: string) => ({ id: `split:${kind}:`, ref: { kind: 'split', key: `${kind}:`, name: kind, tab: { kind } }, ephemeral: false });
     localStorage.setItem('gian.v08.preview', JSON.stringify({
@@ -102,109 +106,34 @@ describe('Preview model', () => {
 });
 
 describe('PreviewPanel', () => {
-  const title = (tab: PreviewTab) => (tab.ref.kind === 'file' ? tab.ref.path.split('/').at(-1)! : tab.ref.kind);
+  const face = (tab: PreviewTab) => ({ title: tab.ref.kind === 'file' ? tab.ref.path.split('/').at(-1)! : tab.ref.kind, icon: null });
 
   it('shows the empty state, then its own tab row with italics for the ephemeral tab', async () => {
-    render(inApp(<PreviewPanel title={title} render={tab => <p>body {tab.id}</p>} />));
+    render(inApp(<PreviewPanel face={face} render={tab => <p>body {tab.id}</p>} />));
     expect(screen.getByTestId('panel2-preview-empty')).toBeInTheDocument();
     act(() => { updatePreview(state => openPreview(state, fileA, { pin: true })); });
     act(() => { updatePreview(state => openPreview(state, fileB)); });
     const ephemeral = screen.getByTestId('preview-tab-file:wt:src/b.ts');
-    expect(ephemeral).toHaveClass('ephemeral');
+    expect(ephemeral).toHaveClass('passing');
     expect(screen.getByTestId('preview-body')).toHaveTextContent('body file:wt:src/b.ts');
-    fireEvent.doubleClick(ephemeral.querySelector('[role="tab"]')!);
-    expect(screen.getByTestId('preview-tab-file:wt:src/b.ts')).not.toHaveClass('ephemeral');
-    await userEvent.setup().click(screen.getByTestId('preview-tab-file:wt:src/a.ts').querySelector('[role="tab"]')!);
+    fireEvent.doubleClick(ephemeral);
+    expect(screen.getByTestId('preview-tab-file:wt:src/b.ts')).not.toHaveClass('passing');
+    await userEvent.setup().click(screen.getByTestId('preview-tab-file:wt:src/a.ts'));
     expect(screen.getByTestId('preview-body')).toHaveTextContent('body file:wt:src/a.ts');
   });
 
   it('asks before closing a tab and keeps it when declined', async () => {
     const user = userEvent.setup();
-    const onCloseTab = vi.fn<(tab: PreviewTab) => Promise<boolean>>()
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+    const onClose = vi.fn<(tabs: PreviewTab[]) => Promise<PreviewTab[]>>()
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(async tabs => tabs);
     updatePreview(state => openPreview(state, side));
-    render(inApp(<PreviewPanel title={title} render={() => null} onCloseTab={onCloseTab} />));
+    render(inApp(<PreviewPanel face={face} render={() => null} onClose={onClose} />));
     await user.click(screen.getByTestId('preview-close-sidechat:sc1'));
     expect(screen.getByTestId('preview-tab-sidechat:sc1')).toBeInTheDocument();
     await user.click(screen.getByTestId('preview-close-sidechat:sc1'));
     await waitFor(() => expect(screen.getByTestId('panel2-preview-empty')).toBeInTheDocument());
-    expect(onCloseTab).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('Session File · Git sidebar', () => {
-  function Head({ sessionId }: { sessionId: string }) {
-    return <div data-testid="head">{useSessionHeadTools(sessionId)}</div>;
-  }
-  function Session({ git }: { git: boolean }) {
-    return (
-      <SessionHeadToolsContext.Provider value={id => (id === 's1' ? <SessionSideTabs sessionId="s1" gitAvailable={git} /> : null)}>
-        <SessionFrame
-          sessionId="s1"
-          root="/Users/owner/Code/gian"
-          branchLine="feat/panels"
-          gitAvailable={git}
-          renderFiles={() => <p>tree</p>}
-          renderGit={() => <p>changes</p>}
-        >
-          <Head sessionId="s1" />
-          <Head sessionId="other" />
-        </SessionFrame>
-      </SessionHeadToolsContext.Provider>
-    );
-  }
-
-  it('opens from the head Status | Files | Git tabs and never duplicates them inside the sidebar', async () => {
-    const user = userEvent.setup();
-    render(inApp(<Session git />));
-    // The chat head carries the sidebar tabs (top right); no standalone
-    // sidebar toggle icon is left.
-    expect(screen.getAllByTestId('session-side-tabs')).toHaveLength(1);
-    expect(screen.queryByTestId('session-side-toggle')).toBeNull();
-    const tabs = screen.getByTestId('session-side-tabs');
-    expect(within(screen.getAllByTestId('head')[0]!).getByTestId('session-side-tabs')).toBe(tabs);
-    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('aria-label'))).toEqual(['Status', 'Files', 'Git']);
-    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('data-tooltip'))).toEqual(['Status', 'Files', 'Git']);
-    expect(screen.getByTestId('session-side-tab-file')).toHaveAttribute('aria-pressed', 'false');
-
-    await user.click(screen.getByTestId('session-side-tab-file'));
-    expect(screen.getByTestId('session-side-tab-file')).toHaveAttribute('aria-pressed', 'true');
-    const filePanel = screen.getByTestId('session-side-file-panel');
-    expect(filePanel).toHaveTextContent('tree');
-    // Docked: the card's own head names the panel and closes it; the tab
-    // strip is never repeated inside the card.
-    expect(within(filePanel).getByTestId('session-side-title')).toHaveTextContent('Files');
-    expect(within(filePanel).queryByTestId('session-side-tabs')).toBeNull();
-    expect(within(filePanel).queryAllByRole('button', { name: 'Status' })).toHaveLength(0);
-    expect(screen.getByTestId('session-side-root')).toHaveTextContent('~/Code/gian');
-    expect(filePanel).toHaveTextContent('feat/panels');
-
-    await user.click(screen.getByTestId('session-side-tab-git'));
-    expect(screen.queryByTestId('session-side-file-panel')).toBeNull();
-    expect(screen.getByTestId('session-side-git-panel')).toHaveTextContent('changes');
-    expect(screen.getByTestId('session-side-title')).toHaveTextContent('Git');
-
-    // Clicking the active tab closes the sidebar.
-    await user.click(screen.getByTestId('session-side-tab-git'));
-    expect(sessionSide('s1')).toBeNull();
-    expect(screen.getByTestId('session-frame')).not.toHaveClass('has-side');
-
-    // The card's close button closes it too.
-    await user.click(screen.getByTestId('session-side-tab-status'));
-    expect(screen.getByTestId('session-side-title')).toHaveTextContent('Status');
-    await user.click(screen.getByTestId('session-side-close'));
-    expect(sessionSide('s1')).toBeNull();
-    expect(screen.getByTestId('session-side-tab-status')).toHaveAttribute('aria-pressed', 'false');
-  });
-
-  it('disables Git for a folder that is not a repository', async () => {
-    const user = userEvent.setup();
-    render(inApp(<Session git={false} />));
-    expect(screen.getByTestId('session-side-tab-git')).toBeDisabled();
-    expect(screen.getByTestId('session-side-tab-git')).toHaveAttribute('title', 'Not a Git repository');
-    await user.click(screen.getByTestId('session-side-tab-status'));
-    expect(screen.getByTestId('session-side-status-panel')).toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });
 

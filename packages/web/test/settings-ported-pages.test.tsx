@@ -8,6 +8,7 @@ import type { SystemConfig } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/api.js';
 import { renderSettingsPage } from './settings-page-harness.js';
+import { choose, optionsOf } from './select.js';
 
 vi.mock('../src/api.js', async () => {
   const actual = await vi.importActual<typeof import('../src/api.js')>('../src/api.js');
@@ -67,7 +68,7 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
 
   it('uses command-based Keymap entries without Provider or approval commands', () => {
     renderSettingsPage('shortcuts', config());
-    expect(screen.getByText('Later')).toBeTruthy();
+    expect(screen.queryByText('Later')).toBeNull(); // it is for messages (v0.8.5)
     expect(screen.queryByText('New Claude session')).toBeNull();
     expect(screen.queryByText('New Codex session')).toBeNull();
     expect(screen.queryByText(/allow once/i)).toBeNull();
@@ -102,8 +103,8 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
     const section = screen.getByTestId('settings8-shortcuts-navigation');
     const card = screen.getByTestId('settings8-shortcuts-links');
     expect(section.contains(card)).toBe(true);
-    const rows = () => [...screen.getByTestId('settings8-shortcuts-links').querySelectorAll('.set-shortcut')].map(row => [...row.querySelectorAll('kbd')].reduce((text, kbd) => text.replace(kbd.textContent!, ''), row.textContent!).trim());
-    expect(rows()).toEqual(['Show IM', 'Show Bots', 'New tab', 'Reopen closed tab', 'Open in a tab behind the one you see', 'Open a link in your default browser']);
+    const rows = () => [...screen.getByTestId('settings8-shortcuts-links').querySelectorAll('.set-shortcut .ui-row-label')].map(label => label.textContent);
+    expect(rows()).toEqual(['Show IM', 'Show Bots', 'New tab', 'Reopen closed tab', 'Split right', 'Open in a tab behind the one you see', 'Open a link in your default browser']);
     expect([...card.querySelectorAll('.set-shortcut:last-child kbd')].map(kbd => kbd.textContent)).toEqual(['⌥', 'Click']);
     expect(card.querySelector('button')).toBeNull();
     const search = screen.getByTestId('settings8-shortcuts-search');
@@ -121,17 +122,21 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
     expect(screen.queryByTestId('settings8-shortcuts-links')).toBeNull();
   });
 
-  it('gives Diffs a functional settings page backed by tools preferences', async () => {
-    renderSettingsPage('files', config());
-    fireEvent.change(screen.getByRole('combobox', { name: 'Default layout' }), {
-      target: { value: 'stacked' },
-    });
-    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({
-      tools: {
-        ...DEFAULT_TOOL_PREFERENCES,
-        diffs: { ...DEFAULT_TOOL_PREFERENCES.diffs, layout: 'stacked' },
-      },
-    }));
+  // v0.8.5: thirteen settings nothing looked at went from the pages. The Host still keeps what was saved in them.
+  it('has no rows for what nothing looks at, and keeps what is saved there', async () => {
+    const tools = structuredClone(DEFAULT_TOOL_PREFERENCES);
+    const saved = { ...tools, diffs: { ...tools.diffs, layout: 'stacked' as const }, history: { ...tools.history, show_graph: false }, side_chat: { ...tools.side_chat, open_after_create: false }, terminal: { ...tools.terminal, bell: true } };
+    const { unmount } = renderSettingsPage('files', { ...config(), tools: saved });
+    expect(screen.getAllByRole('region').map(section => section.querySelector('h3')?.textContent)).toEqual(['Repos', 'Files']);
+    expect([...screen.getAllByRole('switch'), ...screen.getAllByRole('combobox')].map(control => control.closest('.ui-row')!.querySelector('.ui-row-label')!.textContent)).toEqual([
+      'Show hidden files', 'Search in build and cache folders', 'Reveal the active file', 'Open files on',
+    ]);
+    fireEvent.click(screen.getAllByRole('switch')[0]!);
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({ tools: { ...saved, files: { ...saved.files, show_hidden_files: !saved.files.show_hidden_files } } }));
+    unmount();
+    renderSettingsPage('terminal', { ...config(), tools: saved });
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    expect(screen.queryByText('Behavior')).toBeNull();
   });
 });
 
@@ -140,8 +145,8 @@ describe('Settings › app data for the ported pages', () => {
   // from the hosted SettingsBody element (renderLegacy) went with it.
   it('reads apps from the host appData App passes', () => {
     renderSettingsPage('openwith', config(), { apps: ['Cursor'] });
-    const add = screen.getByRole('combobox', { name: 'Add application' }) as HTMLSelectElement;
-    expect([...add.options].map(option => option.value)).toContain('Cursor');
+    const add = screen.getByRole('combobox', { name: 'Add application' }) as HTMLButtonElement;
+    expect(optionsOf(add).map(option => option.value)).toContain('Cursor');
     expect(document.getElementById('settings-section-appearance')).toBeNull();
   });
 

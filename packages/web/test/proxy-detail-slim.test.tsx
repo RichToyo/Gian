@@ -235,7 +235,7 @@ describe('ProxyDetail on the slim catalog (0.8.3 WS-2)', () => {
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     expect(link.textContent).toBe('anthropic.com');
-    expect(link.getAttribute('title')).toBe('Open the Claude Code website in your browser');
+    expect(link.getAttribute('data-tip')).toBe('Open the Claude Code website in your browser');
 
     // Codex: its plugins[] entry has no homepageUrl, so the legacy officialInstallUrl shows.
     panel = await openProxy('codex');

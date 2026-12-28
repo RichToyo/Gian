@@ -28,11 +28,13 @@ describe('BackToBottom', () => {
   it('shows while scrolled up, says when new messages arrive, and hides at the bottom', async () => {
     const { rerender } = render(<Harness contentKey="1" />);
     const button = screen.getByTestId('back-to-bottom');
-    await waitFor(() => expect(button).toHaveClass('shown'));
+    // As in IM: a round arrow, and a pill with words once something came.
+    expect(button).toHaveClass('cv-pill-down');
     expect(button).toHaveAccessibleName('Back to the latest message');
+    expect(button.textContent).toBe('');
 
     rerender(<Harness contentKey="2" />);
-    await waitFor(() => expect(button).toHaveClass('fresh'));
+    await waitFor(() => expect(button).toHaveClass('cv-pill-new'));
     expect(button).toHaveTextContent('New messages');
 
     const scroller = screen.getByTestId('scroller');
@@ -45,8 +47,13 @@ describe('BackToBottom', () => {
       scroller.scrollTop = 1450;
       fireEvent.scroll(scroller);
     });
-    await waitFor(() => expect(button).not.toHaveClass('shown'));
-    expect(button).not.toHaveClass('fresh');
-    expect(button).toHaveAttribute('tabindex', '-1');
+    await waitFor(() => expect(screen.queryByTestId('back-to-bottom')).toBeNull());
+
+    // Read to the end: the next time it is the plain arrow again.
+    act(() => {
+      scroller.scrollTop = 200;
+      fireEvent.scroll(scroller);
+    });
+    expect(await screen.findByTestId('back-to-bottom')).toHaveClass('cv-pill-down');
   });
 });

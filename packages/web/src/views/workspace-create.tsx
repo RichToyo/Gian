@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CloneWorkspaceRepoResult, PickFolderResult } from '../api.js';
-import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
+import { Button, Field, FieldError, Input, tip } from '../ui/index.js';
 
 export interface NewWorkspaceFormState {
   name: string;
@@ -108,59 +108,40 @@ export function useNewWorkspace(onChange: () => void, startPath = '') {
   return { open, setOpen, form, setForm, saving, cloning, error, submit, clone, reset };
 }
 
-export function NewWorkspaceForm({
+/** What the New Repo dialog asks for; its buttons are the dialog's. */
+export function NewWorkspaceFields({
   form,
   saving,
   cloning,
-  error,
   onChange,
-  onSubmit,
   onClone,
-  onCancel,
 }: {
   form: NewWorkspaceFormState;
   saving: boolean;
   cloning: boolean;
-  error: string | null;
   onChange: (patch: Partial<NewWorkspaceFormState>) => void;
-  onSubmit: () => void;
   onClone: () => void;
-  onCancel: () => void;
 }) {
-  const t = useT();
-
   function changePath(value: string) {
     const patch: Partial<NewWorkspaceFormState> = { path: value };
     if (!form.nameTouched) patch.name = nameFor(value);
     onChange(patch);
   }
 
-  const submitDisabled = saving || cloning || !form.name || !form.path.trim();
   return (
-    <div className="wsn-form">
-      <div className="field">
-        <div className="field-lbl">
-          <span>Name</span>
-          <span className="field-hint">a-z A-Z 0-9 . _ -</span>
-        </div>
-        <input
-          className="input"
+    <>
+      <Field label="Name" aside="a-z A-Z 0-9 . _ -">
+        <Input
           aria-label="Repo name"
           placeholder="my-project"
           value={form.name}
           onChange={event => onChange({ name: event.target.value, nameTouched: true })}
-          autoFocus
         />
-      </div>
-
-      <div className="field">
-        <div className="field-lbl">
-          <span>Directory</span>
-          <span className="field-hint">absolute path</span>
-        </div>
+      </Field>
+      <Field label="Directory" aside="absolute path">
         <div className="wsn-row">
-          <input
-            className="input"
+          <Input
+            code
             aria-label="Repo path"
             placeholder="/Users/you/Code/some-project"
             value={form.path}
@@ -172,48 +153,28 @@ export function NewWorkspaceForm({
             onPicked={changePath}
           />
         </div>
-      </div>
-
-      <div className="field">
-        <div className="field-lbl">
-          <span>Git URL</span>
-          <span className="field-hint">clone fills the directory above</span>
-        </div>
+      </Field>
+      <Field label="Git URL" aside="clone fills the directory above">
         <div className="wsn-row">
-          <input
-            className="input"
+          <Input
+            code
             aria-label="Git URL"
             placeholder="git@github.com:you/repo.git"
             value={form.gitUrl}
             onChange={event => onChange({ gitUrl: event.target.value })}
             spellCheck={false}
           />
-          <button
-            type="button"
-            className="btn sm ghost wsn-clone"
-            data-testid="ws-clone"
-            onClick={onClone}
-            disabled={cloning || saving || !form.gitUrl.trim()}
-          >
-            {cloning ? (
-              <span className="ns-busy"><span className="ns-spinner" aria-hidden="true" />Cloning…</span>
-            ) : 'Clone'}
-          </button>
+          <Button className="wsn-clone" data-testid="ws-clone" busy={cloning} onClick={onClone} disabled={saving || !form.gitUrl.trim()}>
+            {cloning ? 'Cloning…' : 'Clone'}
+          </Button>
         </div>
-      </div>
-
-      {error && <p className="spaces-error">{error}</p>}
-      <div className="wsn-actions">
-        <button className="btn sm ghost" onClick={onCancel} disabled={saving}>
-          {t('spaces.form.cancel')}
-        </button>
-        <button className="btn sm primary" data-testid="ws-create" onClick={onSubmit} disabled={submitDisabled}>
-          {saving ? t('spaces.form.creating') : t('spaces.form.create')}
-        </button>
-      </div>
-    </div>
+      </Field>
+    </>
   );
 }
+
+/** Whether there is enough to create it. */
+export const canCreateWorkspace = (form: NewWorkspaceFormState): boolean => Boolean(form.name && form.path.trim());
 
 function BrowseFolderButton({
   disabled,
@@ -252,16 +213,10 @@ function BrowseFolderButton({
 
   return (
     <>
-      <button
-        type="button"
-        className="btn sm ghost spaces-browse-btn"
-        onClick={() => void pick()}
-        disabled={disabled || busy}
-        title="Open native folder picker"
-      >
+      <Button onClick={() => void pick()} disabled={disabled || busy} {...tip('Open native folder picker')}>
         {busy ? 'Picking…' : 'Browse…'}
-      </button>
-      {error && <p className="spaces-error">{error}</p>}
+      </Button>
+      {error && <FieldError>{error}</FieldError>}
     </>
   );
 }

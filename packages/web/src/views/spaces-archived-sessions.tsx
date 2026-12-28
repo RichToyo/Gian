@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Session, Workspace } from '@gian/shared';
+import { Trash2 } from 'lucide-react';
+import { formatDayTime, type Session, type Workspace } from '@gian/shared';
 import { loadArchivedSessions } from '../api.js';
 import { confirm } from '../feedback.js';
+import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
 import type { OperationName } from '../operations/types.js';
+import { hostTime } from '../utils/host-time.js';
+import { Alert, Button, EmptyLine, IconButton, Row, Section } from '../ui/index.js';
 
-// Archived-conversations pane (Spaces view → Archived tab): lists this
+// Archived sessions (a workspace's page → Archived): lists this
 // workspace's archived Gian sessions and offers Restore (unarchive → back to
 // the session sidebar) and Delete (permanent) per row.
 //
@@ -26,6 +30,7 @@ export function ArchivedSessionsPane({
   workspace: Workspace;
   onChange: () => void;
 }) {
+  const t = useT();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -54,44 +59,23 @@ export function ArchivedSessionsPane({
   }, [workspace.id]);
 
   return (
-    <>
-      <div style={{ font: 'var(--fz-12)/1.5 var(--font-sans)', color: 'var(--text-2)', marginTop: -4, marginBottom: 14 }}>
-        Conversations archived from the session sidebar. <b>Restore</b> moves a conversation back to the sidebar; <b>Delete</b> removes it permanently.
-      </div>
-
-      {error && (
-        <div className="spaces-error" role="alert">
-          <span>{error}</span>{' '}
-          <button className="btn xs" onClick={() => void refresh()}>Retry</button>
-        </div>
-      )}
-
-      <div className="card">
-        <div className="card-body compact">
-          {loading && (
-            <div style={{ padding: '12px 12px', color: 'var(--text-3)' }}>Loading…</div>
-          )}
-          {!loading && sessions.length === 0 && (
-            <div style={{ padding: '12px 12px', color: 'var(--text-3)' }}>
-              No archived conversations in this workspace.
-            </div>
-          )}
-          {sessions.map(s => (
-            <ArchivedRow
-              key={s.id}
-              session={s}
-              onSettled={failure => {
-                setError(failure);
-                if (!failure) {
-                  void refresh();
-                  onChange();
-                }
-              }}
-            />
-          ))}
-        </div>
-      </div>
-    </>
+    <Section about={t('spaces.archived.about')}>
+      {error && <Alert small tone="danger" action={<Button size="sm" onClick={() => void refresh()}>{t('sheet.retry')}</Button>}>{error}</Alert>}
+      {(loading || sessions.length === 0) && <EmptyLine busy={loading}>{t(loading ? 'common.loading' : 'spaces.archived.none')}</EmptyLine>}
+      {sessions.map(s => (
+        <ArchivedRow
+          key={s.id}
+          session={s}
+          onSettled={failure => {
+            setError(failure);
+            if (!failure) {
+              void refresh();
+              onChange();
+            }
+          }}
+        />
+      ))}
+    </Section>
   );
 }
 
@@ -105,6 +89,7 @@ function ArchivedRow({
   session: Session;
   onSettled: (error: string | null) => void;
 }) {
+  const t = useT();
   const dispatch = useOperationDispatch();
   const [run, setRun] = useState<{ runId: string; name: OperationName } | null>(null);
   const opRun = useOperationRun(run?.runId);
@@ -140,34 +125,17 @@ function ArchivedRow({
   }
 
   return (
-    <div
-      className="wt-row"
+    <Row
+      className="is-line"
       data-testid={`archived-session-${s.id}`}
-      style={{ gridTemplateColumns: '1fr auto auto', alignItems: 'center' }}
-    >
-      <div style={{ minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ font: '500 var(--fz-13)/1.3 var(--font-sans)', color: 'var(--text)' }}>
-            {s.name ?? <span style={{ color: 'var(--text-3)', fontStyle: 'italic' }}>unnamed session</span>}
-          </span>
-          <span className="mono" style={{ color: 'var(--text-3)', fontSize: 'var(--fz-11)' }}>
-            {s.executor}{s.branch ? ` · ${s.branch}` : ''} · {relTime(s.updated_at)}
-          </span>
-        </div>
-      </div>
-      <button data-testid={`archived-restore-${s.id}`} className="btn sm" disabled={busy} onClick={() => void handleRestore()}>Restore</button>
-      <button data-testid={`archived-delete-${s.id}`} className="btn sm danger" disabled={busy} onClick={() => void handleDelete()}>Delete</button>
-    </div>
+      label={s.name ?? t('coding.session.untitled')}
+      help={[s.agent_name || s.executor, s.branch, hostTime(s.updated_at) ? formatDayTime(hostTime(s.updated_at)) : null].filter(Boolean).join(' · ')}
+      control={(
+        <>
+          <IconButton size="sm" icon={<Trash2 />} label={t('common.delete')} data-testid={`archived-delete-${s.id}`} disabled={busy} onClick={() => void handleDelete()} />
+          <Button size="sm" data-testid={`archived-restore-${s.id}`} disabled={busy} onClick={() => void handleRestore()}>{t('spaces.archived.restore')}</Button>
+        </>
+      )}
+    />
   );
-}
-
-function relTime(iso: string): string {
-  const ms = Date.now() - Date.parse(iso);
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return 'now';
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.floor(h / 24);
-  return `${d}d ago`;
 }

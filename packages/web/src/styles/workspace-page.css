@@ -1,0 +1,6 @@
+/* The page of a workspace (views/WorkspacePage.tsx): src/ui draws it but for
+   the text of CLAUDE.md, which fills the pane. */
+.ws-git > .ui-alert { margin-bottom: 16px; }
+.claude-md { display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; height: 100%; padding: 4px 16px 16px; }
+.claude-md > textarea { flex: 1; min-height: 0; resize: none; }
+.claude-md > footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

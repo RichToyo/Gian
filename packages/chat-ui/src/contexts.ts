@@ -5,7 +5,7 @@
  * touches a router, store, file index, or OS-level opener.
  */
 
-import { createContext } from 'react';
+import { createContext, type ComponentType } from 'react';
 import type { MessageAttachment } from '@gian/shared';
 import type { DiffItem } from './types.js';
 
@@ -63,6 +63,15 @@ export const MessageAttachmentOpenContext = createContext<
 export const MessageAttachmentPreviewContext = createContext<
   ((attachment: MessageAttachment) => string | null) | null
 >(null);
+
+/** A message's file in an app that shows it itself (v0.8.5: Gian Web, in
+ *  Preview): `open` for a click on it inside the words, `Card` under them
+ *  (its face: MessageFileFace). Null: a link that saves it, as before. */
+export const MessageFileContext = createContext<{
+  /** `pin`: in a tab that stays. */
+  open: (attachment: MessageAttachment, pin: boolean) => void;
+  Card: ComponentType<{ attachment: MessageAttachment }>;
+} | null>(null);
 
 /** Pushes a DiffItem into the host app's detail surface when the diff is too
  *  large for inline expansion. Null: the row stays inert. */

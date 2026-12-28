@@ -290,3 +290,44 @@ describe('mergeSideChatEchoes', () => {
     expect(merged[1]).toMatchObject({ failed: true });
   });
 });
+
+// The Go Host, which the app runs, prepares a side chat's events itself and
+// writes its database's times: UTC without saying so, and in whole seconds.
+describe('a Side Chat of the Go Host', () => {
+  let id = 0;
+  const event = (type: string, data: Record<string, unknown>, turnId: string, callId: string, second: number): unknown =>
+    ({ id: ++id, session_id: 'sc-1', turn_id: turnId, call_id: callId, ts: Date.UTC(2026, 11, 26, 9, 30, second), type, data });
+  const input = (text: string, turnId: string, second: number) =>
+    ({ turn_id: turnId, input: [{ type: 'text', text }], created_at: `2026-12-26 09:30:${String(second).padStart(2, '0')}` });
+  const talk = snapshot({
+    user_inputs: [input('Which file is it?', 't-1', 5), input('And the test?', 't-2', 6)],
+    events: [
+      event('state.turn-started', { turnId: 't-1' }, 't-1', 't-1', 5),
+      event('activity.command', { command: 'ls src', itemId: 'c', status: 'success', stdout: 'store.ts' }, 't-1', 'c', 5),
+      event('message', { delta: true, itemId: 'm', text: 'It is ' }, 't-1', 'm', 6),
+      event('message', { delta: true, itemId: 'm', text: 'store.ts.' }, 't-1', 'm', 6),
+      event('state.turn-completed', { turnId: 't-1' }, 't-1', 't-1', 6),
+      event('state.turn-started', { turnId: 't-2' }, 't-2', 't-2', 6),
+      event('message', { delta: false, itemId: 'm', text: 'store.test.ts.' }, 't-2', 'm', 7),
+      event('state.turn-completed', { turnId: 't-2' }, 't-2', 't-2', 7),
+    ],
+  });
+
+  it('shows what the agent did and answered, each turn after its own message', () => {
+    const items = projectSideChatSnapshot(talk, 'claude', OPTIONS);
+    expect(items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => [item.kind, item.turn, 'text' in item && item.text]))
+      .toEqual([['user', 1, 'Which file is it?'], ['assistant', 1, 'It is store.ts.'], ['user', 2, 'And the test?'], ['assistant', 2, 'store.test.ts.']]);
+    expect(items.some(item => item.turn === 1 && 'command' in item && item.command === 'ls src')).toBe(true);
+    expect(items[0]!.ts).toBe(Date.UTC(2026, 11, 26, 9, 30, 5));
+  });
+
+  it('takes the message on its way back once the Host has it, and marks one it never got', () => {
+    const echo = (text: string, at: number): MsgItem => ({ kind: 'user', id: `optimistic:sc-1:${at}`, text, exec: 'claude', ts: Date.UTC(2026, 11, 26, 9, 30, 0, at), turn: 0, pending: true });
+    const items = projectSideChatSnapshot(talk, 'claude', OPTIONS);
+    // Sent at 5.4 s; the Host wrote 5.
+    expect(mergeSideChatEchoes(items, [echo('Which file is it?', 5400)], talk)).toEqual(items);
+    // The same words a second later are another message.
+    expect(mergeSideChatEchoes(items, [echo('Which file is it?', 6400)], talk)).toHaveLength(items.length + 1);
+    expect(mergeSideChatEchoes(items, [echo('Never came', 6400)], talk).at(-1)).toMatchObject({ text: 'Never came', pending: false, failed: true });
+  });
+});

@@ -15,60 +15,47 @@
  * behavior.
  */
 import type { ApprovalItem, MsgItem } from '../types.js';
-import type { OnApprove } from '@gian/chat-ui';
+import type { MessagePlace, OnApprove } from '@gian/chat-ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   ApprovalCard as ChatApprovalCard,
   UserMessage as ChatUserMessage,
 } from '@gian/chat-ui';
+import { useWatchedQuestion } from '../conversations/questions.js';
 import { dispatchMessageSend } from '../operations/message.js';
 import { useOperationDispatchOptional, useOperationPending, useOperationRun } from '../operations/use-operations.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 
 export {
   AgentSpawnRow,
-  AssistantMessage,
-  AutoNoticeCard,
-  Caret,
   CommandCard,
-  CompactionRow,
-  CopyButton,
   DiffCard,
   FileReadCard,
   FileSearchCard,
-  FileLink,
-  INLINE_OUTPUT_LINES,
   MarkdownText,
-  MinimalErrorCard,
   ReasoningCard,
-  RunningMeta,
   ToolEvent,
-  WebSearchRow,
-  ApprovalLine,
   formatElapsed,
-  measureToolDetail,
-  useStableExpand,
-  TRow,
 } from '@gian/chat-ui';
 
 // Behavior-injection contexts — provided once at the App root; the actual
 // context objects live in @gian/chat-ui so local and remote consumers share
 // one identity.
 export {
-  ChatPanelOpenContext,
   DiffOpenContext,
   FileRefRehypeContext,
   ImageZoomContext,
   LinkBehaviorContext,
-  LinkPolicyContext,
   PlanOpenContext,
   ScheduleOpenContext,
-  useLinkBehavior,
 } from '@gian/chat-ui';
-export type { LinkBehavior, PlanOpenPayload } from '@gian/chat-ui';
+export type {
+  LinkBehavior,
+  PlanOpenPayload,
+} from '@gian/chat-ui';
 
-/** User bubble with the web send-echo lifecycle wired in. */
-export function UserMessage({ item, sendStatus }: { item: MsgItem; sendStatus?: ReactNode }) {
+/** The owner's message, with how its sending goes. */
+export function UserMessage({ item, sendStatus, ...place }: { item: MsgItem; sendStatus?: ReactNode } & MessagePlace) {
   const dispatch = useOperationDispatchOptional();
   const sendRun = useOperationRun(item.sendRunId);
   // Echo lifecycle (proposal §9): `pending` until the server emits its
@@ -79,6 +66,7 @@ export function UserMessage({ item, sendStatus }: { item: MsgItem; sendStatus?: 
   const sendUnknown = Boolean(item.pending && item.sendRunId && sendRun?.phase === 'timed-out');
   return (
     <ChatUserMessage
+      {...place}
       item={item}
       sendUnknown={sendUnknown}
       sendStatus={sendStatus}
@@ -107,6 +95,7 @@ export function ApprovalCard({
   // An answer somebody has begun lives in the card alone.
   const [begun, setBegun] = useState(false);
   const pending = item.status === 'pending';
+  const buttons = useWatchedQuestion(item.approvalId, pending && lockedReason === undefined);
   useEffect(() => {
     if (!pending) return;
     const onInput = ({ target }: Event) => {
@@ -117,7 +106,7 @@ export function ApprovalCard({
   }, [item.approvalId, pending]);
   return (
     <>
-      <ChatApprovalCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} />
+      <ChatApprovalCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} actionsRef={buttons} />
       {pending && begun && <HoldTab />}
     </>
   );

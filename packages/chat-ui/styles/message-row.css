@@ -1,0 +1,156 @@
+/* ============================================================
+   message-row.css: a message as a row, everywhere in Gian (v0.8.5): a channel,
+   a DM, a thread, a session, a bot's page, a side chat. Drawn by
+   src/message-row.tsx, which nobody else copies.
+
+   One grid at every width: the face at 16, the words at 60, the row as wide as
+   its pane. `--msg` is the text size of Settings › Appearance (15px at first);
+   what is written in a row goes along with it, and faces, buttons and bars keep
+   their size. What a message says is Markdown and has its rules in
+   chat-ui.css: a row only sets the names those rules read.
+   ============================================================ */
+
+.cv-view, .cv-threads, .cv-list-view, .transcript {
+  --msg: calc(14px * var(--chat-zone-scale, 1));
+  --msg-small: calc(var(--msg) * 13 / 15);
+  --msg-meta: calc(var(--msg) * .8);
+  --msg-row-line: calc(var(--msg) * var(--lh-text));
+  --msg-face: 36px;
+  --msg-gap: 8px;
+  --msg-edge: 16px;
+}
+:is(.cv-view, .cv-threads, .cv-list-view, .transcript) :is(.cv-msg, .cv-li) {
+  --msg-line: var(--lh-text);
+  --msg-code-size: var(--msg-meta);
+  --msg-code-pad: 2px 3px 1px;
+  --msg-code-radius: 3px;
+  --msg-code-edge: inset 0 0 0 1px var(--hairline);
+  --msg-pre-line: 1.5;
+  --msg-pre-pad: 8px;
+  --msg-pre-radius: var(--radius-control);
+  --msg-list-pad: 28px;
+  --msg-list-gap: 0;
+  --msg-quote-bar: 4px;
+  --msg-quote-pad: 12px;
+}
+/* An app that shows no faces (Remote Web): the words stand at the edge. */
+.transcript[data-faces="none"] { --msg-face: 0px; --msg-gap: 0px; }
+.transcript[data-faces="none"] .cv-gut { display: none; }
+
+/* ---------- The list ---------- */
+.cv-rows { display: flex; flex-direction: column; }
+.cv-daybox { position: relative; display: flex; flex-direction: column; }
+
+/* A day: its date in a pill on a line across the pane. The pill stays at the
+   top while its day is on screen, and never takes a click from a row. */
+.cv-day-line { position: absolute; top: 20px; right: 0; left: 0; height: 1px; background: var(--hairline); }
+.cv-day { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; justify-content: center; flex: none; height: 40px; pointer-events: none; }
+.cv-day > span { box-sizing: border-box; height: 28px; padding: 0 16px; border-radius: 24px; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--hairline), var(--shade-box);
+  font: var(--fw-bold) var(--fs-small) var(--font-sans); line-height: 28px; white-space: nowrap; }
+
+/* ---------- A row ---------- */
+.cv-msg { position: relative; display: flex; gap: var(--msg-gap); padding: 4px var(--msg-edge); }
+.cv-msg:hover, .cv-msg:has(> .cv-acts[data-open="true"]) { background: var(--msg-hover); }
+.cv-msg:focus { outline: none; }
+.cv-msg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cv-gut { flex: none; width: var(--msg-face); }
+.cv-gut > :not(.cv-gut-time) { display: flex; margin-top: 4px; }
+/* A message that goes on has its time in the margin, under the pointer. */
+.cv-gut-time { display: flex; justify-content: flex-end; color: var(--text-3); font-size: var(--msg-meta); line-height: var(--msg-row-line); white-space: nowrap; visibility: hidden; }
+.cv-msg:hover .cv-gut-time, .cv-msg:focus-visible .cv-gut-time, .cv-msg:has(:focus-visible) .cv-gut-time { visibility: visible; }
+.cv-main { flex: 1; min-width: 0; font-size: var(--msg); }
+.cv-hd { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; line-height: var(--msg-row-line); }
+.cv-hd > * { line-height: 1; }
+.cv-hd > :first-child { line-height: inherit; }
+.cv-hd b { font-size: var(--msg); font-weight: var(--fw-black); }
+.cv-hd time { color: var(--text-3); font-size: var(--msg-meta); }
+.cv-tag { align-self: center; padding: 1px 3px; border-radius: 2px; background: var(--surface-2); color: var(--text-2); font-size: calc(var(--msg) * 10 / 15); font-weight: var(--fw-bold); line-height: 1.25; }
+/* For a screen reader alone. */
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- The bar under a message ---------- */
+/* Its thread, or the Workers it started. Under the pointer it says what it
+   opens, in the place of the time: both words have the same place, so nothing
+   moves. */
+.cv-tl { display: flex; max-width: 600px; margin: 4px 0 0 -5px; }
+.cv-threadlink, .cv-reply { position: relative; display: flex; align-items: center; gap: 6px; box-sizing: border-box; min-width: 0; height: 34px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px;
+  background: none; color: var(--text-3); font: var(--fw-regular) var(--msg-small)/var(--lh-text) var(--font-sans); text-align: left; white-space: nowrap; cursor: pointer; }
+.cv-threadlink { flex: 1; }
+.cv-threadlink:hover, .cv-threadlink:focus-visible, .cv-reply:hover { border-color: var(--hairline); background: var(--surface); }
+.cv-tl[data-active="true"] .cv-threadlink { background: var(--accent-soft); }
+.cv-threadlink:focus-visible, .cv-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.cv-threadlink b { min-width: 0; overflow: hidden; color: var(--accent-text); font-weight: var(--fw-bold); text-overflow: ellipsis; }
+.cv-tl-avs { display: inline-flex; flex: none; gap: 4px; }
+.cv-tl-tool { display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); }
+.cv-tl-tool svg { width: 14px; height: 14px; }
+.cv-tl-say { display: grid; flex: 1; min-width: 0; }
+.cv-tl-say > * { grid-area: 1 / 1; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; }
+.cv-tl-go, .cv-tl-chev { opacity: 0; }
+.cv-tl-chev { flex: 0 99 16px; min-width: 0; height: 16px; color: var(--text-2); }
+:is(.cv-threadlink:hover, .cv-threadlink:focus-visible) :is(.cv-tl-go, .cv-tl-chev) { opacity: 1; }
+:is(.cv-threadlink:hover, .cv-threadlink:focus-visible) .cv-tl-sub { opacity: 0; }
+/* The steps of a turn: how it went, and while it runs, what happens now. That
+   is not covered by what a click does: the arrow alone comes, and stays while
+   they are open. */
+.cv-tl[data-state] { max-width: 640px; }
+.cv-tl-state { color: var(--text-2); }
+.cv-tl[data-state="failed"] .cv-tl-state { color: var(--danger); }
+/* Stopped before it did anything: there is nothing to open. */
+.cv-work-end { margin: 4px 0 0; color: var(--text-2); font-size: var(--msg-small); line-height: var(--msg-row-line); }
+.cv-tl-now::before { content: "\00b7"; margin: 0 6px; }
+.cv-tl-sub { font-variant-numeric: tabular-nums; }
+.cv-tl[data-state="working"] .cv-tl-go { display: none; }
+.cv-tl[data-state="working"] :is(.cv-threadlink:hover, .cv-threadlink:focus-visible) .cv-tl-sub { opacity: 1; }
+.cv-threadlink[aria-expanded="true"] .cv-tl-chev { opacity: 1; transform: rotate(90deg); }
+.cv-reply { color: var(--text-2); }
+.cv-reply svg { width: 16px; height: 16px; }
+
+/* The steps are a row of their own, which never leaves its place, and part of
+   the message over them: the pointer lights both. */
+.cv-work { padding-bottom: 6px; }
+.cv-work[data-continued="true"] { padding-top: 0; }
+.cv-work .cv-gut-time { display: none; }
+.cv-msg:hover + .cv-work[data-continued="true"], .cv-msg:has(+ .cv-work[data-continued="true"]:hover) { background: var(--msg-hover); }
+/* One small line under a message: it failed, or nobody knows. */
+.cv-say { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; margin: 0; color: var(--text-3); font-size: var(--msg-small); line-height: var(--msg-row-line); }
+.cv-say[data-tone="failed"] { color: var(--danger); }
+/* Nobody's line between the messages: no face, and nothing to do with it. */
+.cv-note:hover { background: none; }
+.cv-note .cv-gut { justify-content: flex-end; align-items: center; height: var(--msg-row-line); }
+.cv-note .cv-gut > :not(.cv-gut-time) { margin: 0; }
+.cv-note b { color: var(--text); font-weight: var(--fw-bold); }
+/* Under the last answer: what can be done with it, always there. While a turn
+   runs, the sign of work has the same place, so its end moves nothing. */
+.cv-foot { display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 36px; padding: 0 var(--msg-edge) 0 calc(var(--msg-edge) + var(--msg-face) + var(--msg-gap)); }
+.cv-foot > .ui-ibtn:first-child { margin-left: -5px; }
+
+/* ---------- The toolbar over a row ---------- */
+/* Over its top edge, so it never covers the first line and never changes the
+   row. Tab into the row shows it too; a click in it, or a jump to it, leaves it
+   to the pointer. */
+.cv-acts { position: absolute; top: -16px; right: 17px; z-index: 20; opacity: 0; pointer-events: none; }
+.cv-msg:hover > .cv-acts, .cv-msg:focus-visible > .cv-acts, .cv-msg:has(:focus-visible) > .cv-acts, .cv-msg:has(+ .cv-work[data-continued="true"]:hover) > .cv-acts, .cv-acts[data-open="true"] { opacity: 1; pointer-events: auto; }
+
+/* ---------- A question that waits for you ---------- */
+/* A bar on its left says it before a word is read; once answered, one quiet
+   line is left. */
+.cv-decision { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; max-width: 600px; margin: 4px 0; padding: 8px 0 8px 16px; }
+.cv-decision::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 4px; border-radius: 8px; background: var(--st-warn); }
+/* Dangerous, or failed; and one that cannot be answered here. */
+.cv-decision[data-tone="danger"]::before { background: var(--danger); }
+.cv-decision[data-tone="danger"] .cv-decision-k { color: var(--danger); }
+.cv-decision[data-state="locked"]::before { background: var(--text-3); }
+.cv-decision[data-state="locked"] .cv-decision-k { color: var(--text-2); }
+.cv-decision-k { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; color: var(--st-warn-word); font-size: var(--msg); font-weight: var(--fw-bold); line-height: var(--msg-row-line); }
+.cv-decision-w { color: var(--text-2); font-size: var(--msg-small); font-weight: 400; }
+.cv-decision-w[data-risk="high"] { color: var(--danger); }
+.cv-decision-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.cv-decision-read { display: inline-flex; align-items: center; height: var(--button-h); color: var(--text-2); font-size: var(--msg-small); }
+.cv-decision-inputs { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.cv-decision-note { margin: 0; color: var(--text-2); font-size: var(--msg-small); }
+.cv-decision-note[data-tone="failed"] { color: var(--danger); }
+.cv-decision[data-state="answered"] { padding: 0; }
+.cv-decision[data-state="answered"]::before { content: none; }
+.cv-decision[data-state="answered"] .cv-decision-note { color: var(--text-3); line-height: var(--msg-row-line); }
+.cv-retry { padding: 0 4px; border: 0; border-radius: var(--radius-control); background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+.cv-retry:hover { background: var(--accent-soft); }

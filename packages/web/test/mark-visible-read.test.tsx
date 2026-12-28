@@ -4,10 +4,11 @@
 // once, the socket dropped it, the rollback re-ran the effect, and the loop
 // ran until React gave up ("Maximum update depth exceeded", a blank window on
 // every launch until the conversation was read elsewhere).
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Session, Workspace } from '@gian/shared';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
+import { setSessionSide } from '../src/panels8/SessionSide.js';
 import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
@@ -159,5 +160,46 @@ describe('marking the conversation on screen read', () => {
     // Marked unread elsewhere without other activity (same updated_at).
     act(() => socket.fakeMessage({ type: 'session:updated', session: { id: unreadChat.id, unread: 1 } }));
     await waitFor(() => expect(setUnreadFrames()).toHaveLength(2));
+  });
+
+  it('v0.8.5: an answer that comes while another page shows stays unread until they are back', async () => {
+    const read = { ...unreadChat, unread: 0 };
+    serve([read]);
+    render(<App />);
+    await waitFor(() => expect(getMockWebSockets()).toHaveLength(1));
+    connect([read]);
+    await screen.findByTestId(`tab-chat:${unreadChat.id}`);
+    fireEvent.click(screen.getByTestId('topbar-scope-settings'));
+    await screen.findByTestId('settings8-nav');
+    act(() => getMockWebSockets()[0]!.fakeMessage({ type: 'session:updated', session: { ...unreadChat, updated_at: '2026-08-09T11:00:00.000Z' } }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(setUnreadFrames()).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('topbar-scope-bots'));
+    await waitFor(() => expect(setUnreadFrames()).toHaveLength(1));
+    expect(setUnreadFrames()[0]).toMatchObject({ session_id: unreadChat.id, unread: false });
+  });
+
+  it('v0.8.5: not while its side pane covers it on a narrow page; as soon as both fit', async () => {
+    let page = 600;
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) { return this.classList.contains('right-pane-host') ? page : 0; });
+    setSessionSide(unreadChat.id, 'status');
+    try {
+      serve([unreadChat]);
+      render(<App />);
+      await waitFor(() => expect(getMockWebSockets()).toHaveLength(1));
+      connect([unreadChat]);
+      const side = await screen.findByTestId('session-side-status-panel');
+      expect(side).toHaveAttribute('data-form', 'over');
+      const tab = await screen.findByTestId(`tab-chat:${unreadChat.id}`);
+      await waitFor(() => expect(tab.querySelector('.tab-dot')).not.toBeNull());
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+      expect(setUnreadFrames()).toEqual([]);
+
+      page = 1000;
+      act(() => { window.dispatchEvent(new Event('resize')); });
+      await waitFor(() => expect(setUnreadFrames()).toHaveLength(1));
+      expect(tab.querySelector('.tab-dot')).toBeNull();
+    } finally { setSessionSide(unreadChat.id, null); }
   });
 });

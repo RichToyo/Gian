@@ -401,7 +401,9 @@ export function attentionMatchesVisibleSurface(
     return surfaces.some(surface => (
       surface.kind === 'conversation'
       && surface.channelId === target.channel_id
-      && (target.root_id === null || surface.threadRootId === target.root_id)
+      // v0.8.5: one surface for its messages (null) and one for an open thread.
+      // A conversation under its thread on a narrow page isn't on the screen.
+      && surface.threadRootId === target.root_id
     ));
   }
   if (surfaces !== undefined) {

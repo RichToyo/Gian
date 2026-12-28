@@ -503,15 +503,28 @@ func TestUnifiedLocalIMHTTPAndFeatures(t *testing.T) {
 		"root_id":         rootMsgID,
 		"body":            "Draft thread reply",
 	}, http.StatusOK)
-	if len(draftSaved["drafts"].([]any)) != 1 {
+	if len(draftSaved["drafts"].([]any)) != 1 || draftSaved["revision"] != float64(1) {
 		t.Fatalf("expected 1 draft, got %v", draftSaved)
+	}
+	update := map[string]any{"conversation_id": convID, "root_id": rootMsgID, "body": "second", "expected_revision": 1}
+	if saved := doJSON(http.MethodPut, "/api/im/drafts", update, http.StatusOK); saved["revision"] != float64(2) {
+		t.Fatalf("second revision: %v", saved)
+	}
+	update["body"] = "stale"
+	conflict := doJSON(http.MethodPut, "/api/im/drafts", update, http.StatusConflict)
+	if conflict["revision"] != float64(2) || conflict["draft"].(map[string]any)["body"] != "second" {
+		t.Fatalf("wrong conflict: %v", conflict)
+	}
+	listed := doJSON(http.MethodGet, "/api/im/drafts", nil, http.StatusOK)["drafts"].([]any)
+	if listed[0].(map[string]any)["revision"] != float64(2) {
+		t.Fatalf("list lost revision: %v", listed)
 	}
 	draftCleared := doJSON(http.MethodPut, "/api/im/drafts", map[string]any{
 		"conversation_id": convID,
 		"root_id":         rootMsgID,
 		"body":            "   ",
 	}, http.StatusOK)
-	if len(draftCleared["drafts"].([]any)) != 0 {
+	if len(draftCleared["drafts"].([]any)) != 0 || draftCleared["revision"] != float64(3) {
 		t.Fatalf("expected empty draft body to discard draft, got %v", draftCleared)
 	}
 

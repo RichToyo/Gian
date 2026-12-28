@@ -1,9 +1,9 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Bot, CalendarClock, Cpu, Files, MessageCircle, Plug, Settings, type LucideIcon } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
-import { SCOPE_SHORTCUTS } from '../../controllers/use-app-shortcuts.js';
-import { comboDisplayParts, useKeymap } from '../../shortcut-prefs.js';
+import type { KeyId } from '../../shortcut-prefs.js';
 import type { ListPage } from '../../workbench/views.js';
+import { Count, Status, tip } from '../../ui/index.js';
 
 /** What the rail opens in the sidebar. Agents, Automations and Connectors are
  *  the pages of the same name in Settings, with their list in the sidebar. */
@@ -12,8 +12,7 @@ export type RailItem = 'im' | 'bots' | 'files' | ListPage | 'settings';
 /** The sidebar's id: every item of the rail opens and hides it. */
 export const SIDEBAR_ID = 'ide-sidebar';
 
-const keys = (combo: string | undefined) => (combo ? `  ${comboDisplayParts(combo).join('')}` : '');
-const scopeCombo = (scope: 'im' | 'bots') => SCOPE_SHORTCUTS.find(item => item.scope === scope)?.combo;
+const KEYS: Partial<Record<RailItem, KeyId>> = { im: 'scope.im', bots: 'scope.bots', files: 'tool.files', settings: 'app.settings' };
 
 const ITEMS: ReadonlyArray<{ id: RailItem; Icon: LucideIcon; label: string; title: string; name?: string }> = [
   { id: 'im', Icon: MessageCircle, label: 'shell.scope.im', title: 'shell.scope.imTitle' },
@@ -22,7 +21,7 @@ const ITEMS: ReadonlyArray<{ id: RailItem; Icon: LucideIcon; label: string; titl
   // The whole word doesn't fit under a tile: the tooltip and the name have it.
   { id: 'automations', Icon: CalendarClock, label: 'shell.rail.automate', title: 'ide.view.automations', name: 'ide.view.automations' },
   { id: 'connectors', Icon: Plug, label: 'shell.rail.connect', title: 'ide.view.connectors', name: 'ide.view.connectors' },
-  { id: 'files', Icon: Files, label: 'ide.view.files', title: 'shell.rail.filesTitle' },
+  { id: 'files', Icon: Files, label: 'ide.view.files', title: 'ide.view.files' },
   { id: 'settings', Icon: Settings, label: 'shell.rail.settings', title: 'shell.rail.settings' },
 ];
 
@@ -59,14 +58,10 @@ export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnr
   avatar?: ReactNode;
 }) {
   const t = useT();
-  const keymap = useKeymap();
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     listRef.current?.querySelector('[aria-current]')?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
-  const combos: Partial<Record<RailItem, string>> = {
-    im: scopeCombo('im'), bots: scopeCombo('bots'), files: keymap['tool.files'], settings: keymap['app.settings'],
-  };
   const button = ({ id, Icon, label, title, name }: (typeof ITEMS)[number]) => {
     const on = active === id;
     const shown = on && sidebarOpen;
@@ -81,16 +76,14 @@ export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnr
         aria-current={on ? 'page' : undefined}
         aria-expanded={shown}
         aria-controls={sidebarOpen ? SIDEBAR_ID : undefined}
-        title={on ? `${name ? `${t(name)}: ${toggles}` : toggles}${keys(keymap['layout.toggleSidebar'])}` : `${t(title)}${keys(combos[id])}`}
+        {...(on ? tip(name ? `${t(name)}: ${toggles}` : toggles, 'layout.toggleSidebar') : tip(t(title), KEYS[id]))}
         onClick={() => (on ? onToggleSidebar() : onSelect(id))}
       >
         <span className="rail-ic">
           <Icon aria-hidden />
-          {id === 'im' && imUnread && <span className="rail-dot" role="img" data-testid="rail-im-unread" aria-label={t('shell.imUnread')} />}
+          {id === 'im' && imUnread && <Status state="unread" as="dot" small className="rail-dot" data-testid="rail-im-unread">{t('shell.imUnread')}</Status>}
           {id === 'bots' && botsBadge > 0 && (
-            <span className="tb-badge" role="img" data-testid="topbar-bots-badge" aria-label={t('shell.needsYou').replace('{n}', String(botsBadge))}>
-              {botsBadge > 99 ? '99+' : botsBadge}
-            </span>
+            <Count n={botsBadge} className="rail-count" data-testid="topbar-bots-badge" label={t('shell.needsYou').replace('{n}', String(botsBadge))} />
           )}
         </span>
         <span className="rail-label">{t(label)}</span>
@@ -98,7 +91,7 @@ export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnr
     );
   };
   return (
-    <nav className="ide-rail" aria-label={t('shell.scope.label')} data-testid="topbar-scope">
+    <nav className="ide-rail" aria-label={t('shell.scope.label')} data-testid="topbar-scope" data-tip-side="right">
       <div className="rail-view"><div ref={listRef} className="rail-items">{ITEMS.map(button)}</div></div>
       {foot}
       {avatar}

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 function fileElement(root: HTMLElement, path: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`.cs-file[data-path="${CSS.escape(path)}"]`);
 }
 
-/** Last file whose header has reached the bottom edge of the pinned header. */
+/** Last file whose row has reached the top of what scrolls. */
 export function reviewFileIndexAtAnchor(fileTops: readonly number[], anchorTop: number): number {
   if (fileTops.length === 0) return -1;
   let active = 0;
@@ -15,15 +15,17 @@ export function reviewFileIndexAtAnchor(fileTops: readonly number[], anchorTop: 
   return active;
 }
 
+/** Which file of a page of diffs is at its top, and the way to the next one. */
 export function useReviewFileNavigation(
-  rootRef: RefObject<HTMLDivElement | null>,
+  /** What scrolls, with the files in it. */
+  scrollRef: RefObject<HTMLDivElement | null>,
   paths: readonly string[],
-  /** Invoked with the target path before scrolling so a collapsed file block
-   *  expands first (the `.cs-file` wrapper stays mounted, so the synchronous
-   *  scroll below still lands on its header). */
+  /** A folded file opens before the page goes to it. */
   expandFile?: (path: string) => void,
 ) {
   const [activeIndex, setActiveIndex] = useState(0);
+  const shown = useRef(activeIndex);
+  shown.current = activeIndex;
   const pathKey = paths.join('\u0000');
 
   useEffect(() => {
@@ -31,16 +33,18 @@ export function useReviewFileNavigation(
   }, [pathKey, paths.length]);
 
   useEffect(() => {
-    const root = rootRef.current;
-    const scroller = root?.closest<HTMLElement>('.sheet-content');
-    if (!root || !scroller || paths.length === 0) return;
+    const scroller = scrollRef.current;
+    if (!scroller || paths.length === 0) return;
     const update = () => {
-      const pinned = root.querySelector<HTMLElement>('.cs-pinned-head');
-      const anchorTop = pinned?.getBoundingClientRect().bottom
-        ?? scroller.getBoundingClientRect().top;
-      const tops = paths.map(path => fileElement(root, path)?.getBoundingClientRect().top ?? Infinity);
-      const next = reviewFileIndexAtAnchor(tops, anchorTop);
-      if (next >= 0) setActiveIndex(next);
+      // Behind another tab it has no size, and no place either.
+      if (scroller.clientHeight === 0) return;
+      const top = scroller.getBoundingClientRect().top;
+      const next = reviewFileIndexAtAnchor(paths.map(path => fileElement(scroller, path)?.getBoundingClientRect().top ?? Infinity), top + 1);
+      // At the end, a file chosen by its button may stand below the top.
+      const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+      const file = atEnd && shown.current > next ? shown.current : next;
+      // Asked at every step of the wheel: the page is drawn again only for another file.
+      if (next >= 0 && file !== shown.current) setActiveIndex(file);
     };
     update();
     scroller.addEventListener('scroll', update, { passive: true });
@@ -49,10 +53,10 @@ export function useReviewFileNavigation(
       scroller.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
     };
-  }, [pathKey, paths, rootRef]);
+  }, [pathKey, paths, scrollRef]);
 
   const go = useCallback((delta: -1 | 1) => {
-    const root = rootRef.current;
+    const root = scrollRef.current;
     if (!root || paths.length === 0) return;
     const next = Math.max(0, Math.min(activeIndex + delta, paths.length - 1));
     const target = fileElement(root, paths[next]!);
@@ -60,7 +64,7 @@ export function useReviewFileNavigation(
     expandFile?.(paths[next]!);
     target.scrollIntoView({ block: 'start' });
     setActiveIndex(next);
-  }, [activeIndex, paths, rootRef, expandFile]);
+  }, [activeIndex, paths, scrollRef, expandFile]);
 
   return {
     activeIndex,

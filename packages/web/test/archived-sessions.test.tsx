@@ -77,7 +77,7 @@ describe('SES-002: archived Session query recovery', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
     await waitFor(() => {
-      expect(screen.getByText('No archived conversations in this workspace.')).toBeVisible();
+      expect(screen.getByText('No archived sessions in this workspace.')).toBeVisible();
     });
     expect(loadArchivedSessions).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

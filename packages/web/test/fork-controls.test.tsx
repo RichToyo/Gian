@@ -2,17 +2,18 @@
  * Session Fork UI (gian.proxy/2.0 proposal §10.6) — component-level contract
  * over the REAL operation dispatcher + store:
  *
- * - head fork entry in the session dropdown menu (PathBreadcrumb via
+ * - head fork entry in the session dropdown menu (conversationMenuEntries via
  *   use-topbar-model): always visible, greyed with the Proxy/dynamic reason
  *   or the generic fallback (catalog §9.4 + dynamic snapshot §10.3),
  *   in-flight fork greys it ("forking"), click dispatches the exact head
  *   anchor through the shared `dispatchHeadFork` helper, settled failures
  *   surface via the operation layer's normal error path;
- * - per-turn control: only Terminal Turn boundaries render it; `atTurn`
- *   unsupported greys ONLY the per-turn control (head stays enabled); the
+ * - "Fork from here", among a message's actions: only Terminal Turn
+ *   boundaries have it; `atTurn` unsupported takes away ONLY this one (head
+ *   stays enabled); the
  *   dispatched anchor carries the item's exact turn_id + source_turn_id
- *   verbatim (no derivation, no head fallback); missing Host-flowed identity
- *   greys the control with the generic reason;
+ *   verbatim (no derivation, no head fallback); without the Host's two ids
+ *   the bar leaves it out and the menu greys it with the reason;
  * - forked sessions do not render an origin banner; remaining fork copy
  *   never uses rewind/git/worktree/rollback vocabulary (asserted against
  *   the i18n values themselves, §10.6/§23);
@@ -32,10 +33,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   dispatchHeadFork,
-  ForkFromTurnControl,
   useForkRunSettledToast,
 } from '../src/components/ForkControls.js';
-import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { actionControlState } from '../src/components/action-gating.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
 import { EN } from '../src/i18n/en.js';
@@ -58,7 +57,9 @@ import {
 import type { OperationRun } from '../src/operations/types.js';
 import { Transcript } from '../src/transcript/Transcript.js';
 import { applyEnvelope } from '../src/transcript/apply.js';
+import { Menu } from '../src/ui/index.js';
 import { SessionMain } from '../src/views/SessionMain.js';
+import { conversationMenuEntries } from '../src/workbench/conversation-menu.js';
 import type { TranscriptItem } from '../src/types.js';
 // Side effects: register the product operation definitions under test.
 import '../src/operations/session.js';
@@ -196,7 +197,7 @@ describe('head fork (session dropdown menu)', () => {
     completed_at: null,
   } as unknown as Session;
 
-  /** Renders the REAL topbar model + breadcrumb; the forkHead input mirrors
+  /** Renders the REAL topbar model + session menu; the forkHead input mirrors
    *  the App root's wiring (control/forking/onFork via dispatchHeadFork). */
   function renderTopbarMenu(
     harness: Harness,
@@ -223,22 +224,20 @@ describe('head fork (session dropdown menu)', () => {
         ops: harness.dispatcher,
         t,
       });
-      return <PathBreadcrumb segments={model.pathSegments} sessionMenu={model.sessionMenu} />;
+      return <Menu anchor={document.body} entries={conversationMenuEntries(model.sessionMenu, { otherSide: 'right' }, t)} onClose={() => {}} />;
     }
     render(
       <LocaleProvider locale="en">
         <TopbarMenu />
       </LocaleProvider>,
     );
-    // Open the session dropdown (click the menu-anchor segment).
-    fireEvent.click(screen.getByText('Parent session'));
-    return screen.getByTestId('menu-fork');
+    return screen.getByTestId('ctx-fork');
   }
 
   it('catalog missing → the menu item is present but greyed with the generic fallback reason', () => {
     const item = renderTopbarMenu(makeHarness(), headState(undefined, undefined));
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', EN['fork.unavailable']);
+    expect(item).toHaveAttribute('data-tip', EN['fork.unavailable']);
   });
 
   it('catalog supported:false → greyed with the PROXY reason', () => {
@@ -247,7 +246,7 @@ describe('head fork (session dropdown menu)', () => {
       { 'session.fork': { enabled: true } },
     ));
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', 'Runtime has no persistent fork.');
+    expect(item).toHaveAttribute('data-tip', 'Runtime has no persistent fork.');
   });
 
   it('catalog supported but session snapshot disabled → greyed with the DYNAMIC reason', () => {
@@ -256,7 +255,7 @@ describe('head fork (session dropdown menu)', () => {
       { 'session.fork': { enabled: false, reason: 'No Terminal Turn to fork from.' } },
     ));
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', 'No Terminal Turn to fork from.');
+    expect(item).toHaveAttribute('data-tip', 'No Terminal Turn to fork from.');
   });
 
   it('enabled → click dispatches the exact head anchor through dispatchHeadFork', () => {
@@ -284,7 +283,7 @@ describe('head fork (session dropdown menu)', () => {
       { 'session.fork': { enabled: true } },
     ), true);
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', EN['fork.forking']);
+    expect(item).toHaveAttribute('data-tip', EN['fork.forking']);
 
     fireEvent.click(item);
     expect(harness.transport.sentOfType('session:fork')).toHaveLength(0);
@@ -327,7 +326,7 @@ describe('head fork (session dropdown menu)', () => {
 
 // ─── Per-turn fork control on Terminal Turn boundaries ─────────────────────
 
-describe('ForkFromTurnControl (transcript boundaries)', () => {
+describe('Fork from here (transcript boundaries)', () => {
   /** Turn 1 terminal WITH Host-flowed identity, turn 2 terminal WITHOUT it,
    *  turn 3 still in flight (no turn-end). */
   function boundaryItems(): TranscriptItem[] {
@@ -362,6 +361,12 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
     );
   }
 
+  /** The bar of the row that says this. */
+  const barOf = (text: string) => {
+    fireEvent.pointerOver(screen.getByText(text));
+    return screen.queryByRole('toolbar');
+  };
+
   it('a canonical terminal envelope preserves both identities and enables exact-turn Fork', () => {
     const harness = makeHarness();
     const terminal: EventEnvelope = {
@@ -379,7 +384,7 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
     renderTranscript(
       harness,
       atTurnState(FORK_SUPPORTED, FORK_ENABLED),
-      applyEnvelope([], terminal, 'codex'),
+      applyEnvelope(boundaryItems().slice(0, 2), terminal, 'codex'),
     );
 
     const button = screen.getByTestId('fork-turn-1');
@@ -390,16 +395,16 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
     });
   });
 
-  it('only usable Terminal Turn boundaries render the control; missing ids or in-flight turns have none', () => {
+  it('only usable Terminal Turn boundaries have it; missing ids or in-flight turns have none', () => {
     const harness = makeHarness();
     renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED));
-    expect(screen.getByTestId('fork-turn-1')).toBeInTheDocument();
-    // fork-turn-2 is a terminal boundary but lacks source_turn_id → hidden.
-    expect(screen.queryByTestId('fork-turn-2')).toBeNull();
-    expect(screen.queryByTestId('fork-turn-3')).toBeNull();
+    expect(within(barOf('first answer')!).getByTestId('fork-turn-1')).toBeEnabled();
+    // Turn 2 is over but lacks source_turn_id; turn 3 still runs.
+    expect(within(barOf('second answer')!).queryByTestId('fork-turn-2')).toBeNull();
+    expect(within(barOf('third question')!).queryByTestId('fork-turn-3')).toBeNull();
   });
 
-  it('places Fork beside copy only on the terminal turn result, never on process or user text', () => {
+  it('is there without the pointer only under the last answer, beside Copy', () => {
     const harness = makeHarness();
     renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED), [
       { kind: 'user', id: 'u1', text: 'question', exec: 'codex', ts: 1, turn: 1 },
@@ -412,34 +417,24 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
       },
     ]);
 
-    const copies = screen.getAllByRole('button', { name: EN['transcript.copyMessage'] });
-    expect(copies).toHaveLength(1);
-    const resultMessage = screen.getByText('Final result').closest('.msg');
-    const processMessage = screen.getByText('Checking the repository.').closest('.msg');
-    const userMessage = screen.getByText('question').closest('.msg');
-    expect(resultMessage).not.toBeNull();
-    expect(processMessage).not.toBeNull();
-    expect(userMessage).not.toBeNull();
-    expect(within(resultMessage as HTMLElement).getByRole('button', {
-      name: EN['transcript.copyMessage'],
-    })).toBe(copies[0]);
-    expect(within(processMessage as HTMLElement).queryByRole('button', {
-      name: EN['transcript.copyMessage'],
-    })).toBeNull();
-    expect(within(userMessage as HTMLElement).queryByRole('button', {
-      name: EN['transcript.copyMessage'],
-    })).toBeNull();
-
-    const fork = screen.getByTestId('fork-turn-1');
-    const footer = resultMessage?.querySelector('.msg-foot');
-    expect(footer).not.toBeNull();
-    expect(footer).toContainElement(copies[0]);
-    expect(footer).toContainElement(fork);
-    expect(Array.from(footer!.querySelectorAll('button'))).toEqual([copies[0], fork]);
-    expect(document.querySelector('.turn-fork')).toBeNull();
+    const foot = screen.getByTestId('answer-acts');
+    expect(within(foot).getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual([EN['messageMenu.copy'], EN['messageMenu.fork']]);
+    expect(within(foot).getByTestId('fork-turn-1')).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: EN['messageMenu.copy'] })).toHaveLength(1);
+    expect(screen.getByText('Final result').compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('keeps an exact-turn Fork footer when a terminal turn has no copyable result', () => {
+  it('every message of the turn forks at the same end of it (question 72)', () => {
+    const harness = makeHarness();
+    renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED));
+    fireEvent.click(within(barOf('first question')!).getByTestId('fork-turn-1'));
+    expect(harness.transport.sentOfType('session:fork')[0]).toMatchObject({
+      anchor: { type: 'turn', turn_id: 't_1', source_turn_id: 'provider-turn-1' },
+    });
+  });
+
+  it('keeps an exact-turn Fork under a terminal turn that said nothing', () => {
     const harness = makeHarness();
     renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED), [
       { kind: 'user', id: 'u1', text: 'question', exec: 'codex', ts: 1, turn: 1 },
@@ -449,15 +444,16 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
       },
     ]);
 
-    expect(screen.queryByRole('button', { name: EN['transcript.copyMessage'] })).toBeNull();
-    expect(screen.getByTestId('fork-turn-1').closest('.turn-result-fallback')).not.toBeNull();
+    const foot = screen.getByTestId('answer-acts');
+    expect(within(foot).queryByRole('button', { name: EN['messageMenu.copy'] })).toBeNull();
+    expect(within(foot).getByTestId('fork-turn-1')).toBeEnabled();
   });
 
   it('no forkAtTurn prop (e.g. a Side Chat panel — never a fork source, §10.6) renders no controls', () => {
     const harness = makeHarness();
     renderTranscript(harness, null);
+    expect(barOf('first answer')).not.toBeNull();
     expect(screen.queryByTestId('fork-turn-1')).toBeNull();
-    expect(document.querySelectorAll('.turn-fork')).toHaveLength(0);
   });
 
   it('atTurn unsupported HIDES the per-turn control — the head menu entry stays enabled', () => {
@@ -483,15 +479,14 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
         />
       </Providers>,
     );
-    expect(screen.queryByTestId('fork-turn-1')).toBeNull();
-    expect(screen.queryByTestId('fork-turn-2')).toBeNull();
+    expect(within(barOf('first answer')!).queryByTestId('fork-turn-1')).toBeNull();
   });
 
   it('enabled with Host-flowed identity → dispatch carries the EXACT turn_id + source_turn_id verbatim', () => {
     const harness = makeHarness();
     renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED));
 
-    fireEvent.click(screen.getByTestId('fork-turn-1'));
+    fireEvent.click(within(barOf('first answer')!).getByTestId('fork-turn-1'));
     const forks = harness.transport.sentOfType('session:fork');
     expect(forks).toHaveLength(1);
     expect(forks[0]).toMatchObject({
@@ -503,14 +498,6 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
     expect(JSON.stringify(forks[0])).not.toContain('"head"');
   });
 
-  it('missing source_turn_id on the item → control hidden (boundary never fabricated)', () => {
-    const harness = makeHarness();
-    renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED));
-    expect(screen.queryByTestId('fork-turn-2')).toBeNull();
-    // The boundary that DOES carry both ids still renders, enabled.
-    expect(screen.getByTestId('fork-turn-1')).toBeEnabled();
-  });
-
   it('session snapshot disables atTurn → control hidden', () => {
     const harness = makeHarness();
     renderTranscript(harness, atTurnState(
@@ -520,29 +507,22 @@ describe('ForkFromTurnControl (transcript boundaries)', () => {
         'session.fork.atTurn': { enabled: false, reason: 'History was rewritten after this Turn.' },
       },
     ));
-    expect(screen.queryByTestId('fork-turn-1')).toBeNull();
+    expect(within(barOf('first answer')!).queryByTestId('fork-turn-1')).toBeNull();
   });
 
-  it('ForkFromTurnControl failure surfaces via the same error path', () => {
+  it('a failed fork says so by the same error path, and can be tried again', () => {
     const harness = makeHarness();
-    render(
-      <Providers harness={harness}>
-        <ForkFromTurnControl
-          sourceSessionId="s-parent"
-          turn={1}
-          turnId="t_1"
-          sourceTurnId="provider-turn-1"
-          state={atTurnState(FORK_SUPPORTED, FORK_ENABLED)}
-        />
-      </Providers>,
-    );
-    fireEvent.click(screen.getByTestId('fork-turn-1'));
+    renderTranscript(harness, atTurnState(FORK_SUPPORTED, FORK_ENABLED));
+    fireEvent.click(within(barOf('first answer')!).getByTestId('fork-turn-1'));
+    // One at a time: a second press while it runs sends nothing.
+    expect(screen.getByTestId('fork-turn-1')).toBeDisabled();
     act(() => harness.transport.settle(false, {
       code: 'FORK_BOUNDARY_UNAVAILABLE',
       message: 'Boundary no longer exists.',
     }));
     const errorToasts = getSnapshot().toasts.filter(toast => toast.kind === 'error');
     expect(errorToasts.map(toast => toast.message)).toContain('Boundary no longer exists.');
+    expect(screen.getByTestId('fork-turn-1')).toBeEnabled();
   });
 });
 

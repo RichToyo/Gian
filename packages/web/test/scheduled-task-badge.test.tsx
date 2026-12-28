@@ -8,6 +8,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { EventEnvelope } from '@gian/shared';
+import { Transcript } from '@gian/chat-ui';
 import { applyEnvelope } from '../src/transcript/apply.js';
 import { ScheduleOpenContext, UserMessage } from '../src/transcript/items.js';
 import type { MsgItem, TranscriptItem } from '../src/types.js';
@@ -71,6 +72,16 @@ describe('UserMessage schedule provenance tag', () => {
     expect(tag).toHaveTextContent('Nightly digest');
     await userEvent.click(tag);
     expect(openSchedule).toHaveBeenCalledWith('sch-1');
+  });
+
+  it('an automation opens its conversation at the message this run sent, once', () => {
+    const seen: Array<string | null> = [];
+    HTMLElement.prototype.scrollIntoView = function scrolled(this: Element) { seen.push(this.getAttribute('data-schedule-run')); };
+    const done = vi.fn();
+    render(<Transcript items={[item, { ...item, id: 'call-2', turn: 2, scheduledTask: { ...item.scheduledTask!, run_id: 'run-2' } }]} hydrated pending={false}
+                       onApprove={() => {}} scheduleFocus={{ runId: 'run-1' }} onConsumeScheduleFocus={done} />);
+    expect(seen).toEqual(['run-1']);
+    expect(done).toHaveBeenCalledTimes(1);
   });
 
   it('renders the tag inert without a provider and omits it on plain messages', () => {

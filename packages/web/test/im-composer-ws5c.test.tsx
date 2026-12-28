@@ -8,19 +8,31 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { useRef } from 'react';
 import { $createParagraphNode, $createTextNode, $getRoot, $selectAll, type LexicalEditor } from 'lexical';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
 import { LocalImExtrasContext, type LocalImExtras } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
-import { clearScopeMemory, readDraft, scopeKey } from '../src/conversations/scope-memory.js';
+import { clearScopeMemory, discardDraft, readDraft, scopeKey } from '../src/conversations/scope-memory.js';
 import { clearOutbox } from '../src/im-composer/outbox.js';
 import { __resetFeedback } from '../src/feedback.js';
 import { IM_SHORTCUTS, moveInImSidebar, useImShortcuts } from '../src/controllers/use-app-shortcuts.js';
 import { loadImSidebarView, saveImSidebarView } from '../src/conversations/section-collapse.js';
+import { typeInlineComposer } from './inline-composer-test-utils.js';
 import { ImUnavailable } from '../src/conversations/ImUnavailable.js';
+
+/** How often the messages, or the replies, were drawn. */
+const drawn = vi.hoisted(() => ({ rows: 0 }));
+vi.mock('../src/conversations/ConversationMessages.js', async original => {
+  const real = await original<typeof import('../src/conversations/ConversationMessages.js')>();
+  return {
+    ...real,
+    TimelineRows: (props: Parameters<typeof real.TimelineRows>[0]) => { drawn.rows += 1; return real.TimelineRows(props); },
+    ThreadRows: (props: Parameters<typeof real.ThreadRows>[0]) => { drawn.rows += 1; return real.ThreadRows(props); },
+  };
+});
 
 beforeAll(() => { Element.prototype.scrollIntoView ??= function scrollIntoView() {}; });
 afterEach(() => { clearScopeMemory(); clearOutbox(); __resetFeedback(); saveImSidebarView('all'); });
@@ -60,17 +72,45 @@ const sends = (adapter: FixtureConversations) => adapter.writes.filter(write => 
 /** The newest of your rows in the timeline (what ↑ edits). */
 const lastOwnRow = (root: HTMLElement) => [...within(root).getByTestId('timeline').querySelectorAll<HTMLElement>('article.cv-msg[data-author="owner"]')].at(-1)!;
 
+// jsdom has no layout: the chosen words stand somewhere in the window.
+const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
+beforeAll(() => { Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect(100, 300, 80, 20) }); });
+afterAll(() => {
+  if (rangeRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', rangeRect);
+  else Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+});
+
+describe('the draft lives in the box (v0.8.5)', () => {
+  it('a letter draws the box, not the messages around it', async () => {
+    const { root } = await mount({ pane: { kind: 'thread', rootId: 'question' } });
+    const thread = await within(root).findByTestId('thread-composer-input');
+    await waitFor(() => expect(drawn.rows).toBeGreaterThan(1));
+    drawn.rows = 0;
+    typeInlineComposer(within(root).getByTestId('main-composer-input'), 'a message');
+    typeInlineComposer(thread, 'a reply');
+    expect([readDraft(scopeKey('build', null)).text, readDraft(scopeKey('build', 'question')).text]).toEqual(['a message', 'a reply']);
+    expect(within(root).getByTestId('main-composer').querySelector('[type="submit"]')).toBeEnabled();
+    expect(drawn.rows).toBe(0);
+  });
+
+  it('shows what is written to its draft from elsewhere: thrown away in the list of drafts', async () => {
+    const { root } = await mount();
+    const box = within(root).getByTestId('main-composer-input');
+    typeInlineComposer(box, 'not so sure');
+    act(() => discardDraft('build', null));
+    expect(box).toHaveTextContent('');
+    expect(within(root).getByTestId('main-composer').querySelector('[type="submit"]')).toBeDisabled();
+  });
+});
+
 describe('one composer (im.md §9, D-09)', () => {
-  it('lays out + · emoji · @ · Aa on the left and translate · Send on the right; Send is accent only with something to send', async () => {
+  it('lays out + · formatting · emoji · @ · translate on the left and Send on the right; Send is accent only with something to send', async () => {
     const { root } = await mount();
     const form = within(root).getByTestId('main-composer');
     expect(form).toHaveAttribute('data-mode', 'compose');
-    const row = form.querySelector('.imc-row')!;
-    const ids = [...row.querySelectorAll<HTMLElement>('[data-testid]')].map(node => node.dataset.testid);
-    const order = ['main-composer-attach', 'main-composer-emoji', 'main-composer-format', 'main-composer-translate'];
-    const at = order.map(id => ids.indexOf(id));
-    expect(at.every(index => index >= 0)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    const row = form.querySelector('.composer-bar')!;
+    expect([...row.querySelectorAll<HTMLElement>('button')].map(node => node.dataset.testid ?? node.getAttribute('aria-label')))
+      .toEqual(['main-composer-attach', 'main-composer-format', 'main-composer-emoji', 'main-composer-at', 'main-composer-translate', 'Send']);
     const send = within(form).getByRole('button', { name: 'Send' });
     expect(send).toBeDisabled();
     expect(send).not.toHaveAttribute('data-ready');
@@ -84,9 +124,10 @@ describe('one composer (im.md §9, D-09)', () => {
     const form = within(root).getByTestId('main-composer');
     const input = within(form).getByTestId('main-composer-input');
     typeInto(input, 'release notes');
-    expect(within(form).queryByTestId('main-composer-toolbar')).toBeNull();
+    expect(screen.queryByRole('toolbar', { name: 'Format' })).toBeNull();
+    input.focus();
     act(() => { editorOf(input).update(() => { $selectAll(); }, { discrete: true }); });
-    expect(await within(form).findByTestId('main-composer-toolbar')).toBeInTheDocument();
+    expect(await screen.findByRole('toolbar', { name: 'Format' })).toHaveClass('is-float');
     // Aa stays off: the bar is there for the selection only.
     expect(within(form).getByTestId('main-composer-format')).toHaveAttribute('aria-pressed', 'false');
   });
@@ -101,7 +142,7 @@ describe('one composer (im.md §9, D-09)', () => {
   it('edits in place with the same composer (mode edit): Enter is a new line, ⌘↵ saves, Esc cancels', async () => {
     const { root, extras, user } = await mount();
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-edit-question'));
+    await user.click(screen.getByTestId('act-edit-question'));
     const box = await within(root).findByTestId('edit-box-question');
     expect(box).toHaveAttribute('data-mode', 'edit');
     expect(within(box).getByTestId('edit-box-question-hint')).toHaveTextContent('Esc to cancel · ⌘↵ to save');
@@ -117,12 +158,39 @@ describe('one composer (im.md §9, D-09)', () => {
     expect(within(root).queryByTestId('edit-box-question')).toBeNull();
     // Esc cancels another edit without saving.
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-edit-question'));
+    await user.click(screen.getByTestId('act-edit-question'));
     const again = await within(root).findByTestId('edit-box-question-input');
     typeInto(again, 'Never mind');
     fireEvent.keyDown(again, { key: 'Escape' });
     await waitFor(() => expect(within(root).queryByTestId('edit-box-question')).toBeNull());
     expect(within(root).getByTestId('post-question')).not.toHaveTextContent('Never mind');
+  });
+
+  it('has the caret in an edit from the start, and closed the focus is back where it was: the menu’s button, the row’s, the message box', async () => {
+    const { root, user } = await mount();
+    const editor = () => within(root).findByTestId('edit-box-question-input');
+    const closed = () => waitFor(() => expect(within(root).queryByTestId('edit-box-question')).toBeNull());
+    await user.click(within(root).getByTestId('act-more-question'));
+    await user.click(screen.getByTestId('act-edit-question'));
+    await waitFor(async () => expect(await editor()).toHaveFocus());
+    fireEvent.keyDown(await editor(), { key: 'Escape' });
+    await closed();
+    await waitFor(() => expect(within(root).getByTestId('act-more-question')).toHaveFocus());
+
+    const reply = within(root).getByTestId('act-reply-question');
+    act(() => reply.focus());
+    fireEvent.keyDown(reply, { key: 'e' });
+    await waitFor(async () => expect(await editor()).toHaveFocus());
+    fireEvent.keyDown(await editor(), { key: 'Escape' });
+    await closed();
+    await waitFor(() => expect(reply).toHaveFocus());
+
+    const box = within(root).getByTestId('main-composer-input');
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    await waitFor(() => expect(document.activeElement?.closest('[data-mode="edit"]')).not.toBeNull());
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(box).toHaveFocus());
   });
 });
 
@@ -171,15 +239,15 @@ describe('keyboard (im.md §11)', () => {
     await screen.findByTestId('thread-composer');
     const timeline = within(within(root).getByTestId('timeline'));
     await user.click(timeline.getByTestId('act-more-question'));
-    await user.click(timeline.getByTestId('act-edit-question'));
+    await user.click(screen.getByTestId('act-edit-question'));
     const input = await timeline.findByTestId('edit-box-question-input');
     fireEvent.keyDown(input, { key: 'Escape' });
     await waitFor(() => expect(timeline.queryByTestId('edit-box-question')).toBeNull());
     expect(onPane).not.toHaveBeenCalledWith(null);
     await user.click(timeline.getByTestId('act-more-question'));
-    const menu = timeline.getByTestId('more-menu-question');
+    const menu = screen.getByTestId('more-menu-question');
     fireEvent.keyDown(menu.querySelector<HTMLElement>('[role^="menuitem"]')!, { key: 'Escape' });
-    expect(timeline.queryByTestId('more-menu-question')).toBeNull();
+    expect(screen.queryByTestId('more-menu-question')).toBeNull();
     expect(onPane).not.toHaveBeenCalledWith(null);
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(onPane).toHaveBeenCalledWith(null);
@@ -197,10 +265,10 @@ function Sidebar({ onOpen }: { onOpen: (id: string) => void }) {
   const rows = [['build', false, true], ['release', true, false], ['design', false, false], ['inbox', true, false]] as const;
   return (
     <nav ref={ref}>
-      <button type="button" className="ims-row ims-util">Threads</button>
-      <section className="ims-sec">
+      <button type="button" className="side-row" data-opens="tab">Threads</button>
+      <section className="side-sec">
         {rows.map(([id, unread, active]) => (
-          <button key={id} type="button" className="ims-row" data-testid={id} aria-current={active ? 'page' : undefined}
+          <button key={id} type="button" className="side-row" data-opens="tab" data-testid={id} aria-current={active ? 'page' : undefined}
                   data-unread={unread ? 'true' : undefined} onClick={() => onOpen(id)}>{id}</button>
         ))}
       </section>
@@ -272,7 +340,7 @@ describe('sending and failed feedback (im.md §10)', () => {
     const row = failed.closest<HTMLElement>('article')!;
     expect(row).toHaveAttribute('data-outbox', 'failed');
     expect(row).toHaveTextContent('Ship it');
-    expect(within(row).getByRole('alert')).toHaveAttribute('title', 'Host unavailable');
+    expect(within(row).getByRole('alert')).toHaveAttribute('data-tip', 'Host unavailable');
     expect(input).toHaveTextContent('');
     expect(readDraft(scopeKey('build', null)).text).toBe('');
     expect(within(root).queryByTestId('im-toast')).toBeNull();
@@ -299,6 +367,8 @@ describe('sending and failed feedback (im.md §10)', () => {
     let id = row.dataset.testid!.replace('outbox-', '');
     await user.click(within(row).getByTestId(`outbox-edit-${id}`));
     expect(within(root).queryByTestId('outbox')).toBeNull();
+    // The caret goes with the words.
+    expect(within(root).getByTestId('main-composer-input')).toHaveFocus();
     await waitFor(() => expect(input).toHaveTextContent('First'));
     fireEvent.keyDown(input, { key: 'Enter' });
     await within(root).findByText('Not sent');
@@ -335,7 +405,7 @@ describe('toasts (change #11)', () => {
   it('Save for later shows "Saved for later" with Undo', async () => {
     const { root, user } = await mount();
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-save-question'));
+    await user.click(screen.getByTestId('act-save-question'));
     const toast = await within(root).findByTestId('im-toast');
     expect(toast).toHaveTextContent('Saved for later');
     await waitFor(() => expect(within(root).getByTestId('post-question')).toHaveAttribute('data-saved', 'true'));

@@ -9,6 +9,7 @@ import { useBotLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
 import { BotMcpSummary } from '../connectors8/ConnectorsPage.js';
 import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSelect, ExternalChannelsToggle } from './GearRuntime.js';
+import { Button, Input, PageBody, Row, Section } from '../ui/index.js';
 
 /**
  * The bot's settings (I2, mock 4 `--gear`), rendered as a panel of the bot
@@ -89,88 +90,68 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
   };
 
   return (
-    <div className="gear8" role="region" aria-label={t('bots8.gear.title').replace('{bot}', bot.name)} data-testid="gear-sheet">
-      <div className="gear8-body">
-        <section className="card8">
-          <h4 className="cap8">{t('bots8.gear.avatar')}</h4>
-          <div className="row8">
+    <PageBody side label={t('bots8.gear.title').replace('{bot}', bot.name)} testId="gear-sheet">
+        <Section>
+          <Row label={t('bots8.gear.avatar')}>
             <AvatarPicker name={bot.name} value={look} onChange={next => { void saveBotAvatar(bot.id, next); }} note={lookNote} />
-          </div>
-          <div className="row8 inset8">
-            <div className="row8-text"><strong>{t('bots8.gear.name')}</strong></div>
-            <div className="row8-ctl">
-              <input
-                type="text"
-                className="input8"
-                data-testid="gear-name-input"
-                aria-label={t('bots8.gear.name')}
-                maxLength={120}
-                disabled={savingName}
-                value={nameDraft}
-                onChange={event => setNameDraft(event.target.value)}
-                onBlur={() => { void commitName(); }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    const input = event.currentTarget;
-                    void commitName().finally(() => {
-                      input.blur();
-                    });
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelNameRef.current = true;
-                    setNameDraft(bot.name);
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-            </div>
-          </div>
-        </section>
-        <section className="card8">
-          <h4 className="cap8">{t('bots8.gear.instructions')}</h4>
-          <div className="row8">
-            <p className="gear8-quote" data-testid="gear-instructions">{bot.instructions || t('bots8.gear.noInstructions')}</p>
-            <div className="row8-ctl"><button type="button" className="btn8" onClick={onEditInstructions}>{t('bots8.gear.edit')}</button></div>
-          </div>
-        </section>
-        <section className="card8" data-testid="gear-runs">
-          <h4 className="cap8">{t('bots8.gear.howItRuns')}</h4>
+          </Row>
+          <Row label={t('bots8.gear.name')} control={(
+            <Input
+              data-testid="gear-name-input"
+              aria-label={t('bots8.gear.name')}
+              maxLength={120}
+              disabled={savingName}
+              value={nameDraft}
+              onChange={event => setNameDraft(event.target.value)}
+              onBlur={() => { void commitName(); }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  const input = event.currentTarget;
+                  void commitName().finally(() => {
+                    input.blur();
+                  });
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelNameRef.current = true;
+                  setNameDraft(bot.name);
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+          )} />
+        </Section>
+        <Section title={t('bots8.gear.instructions')}
+                 aside={<Button size="sm" data-testid="gear-edit-instructions" onClick={onEditInstructions}>{t('bots8.gear.edit')}</Button>}>
+          <p className="gear8-quote" data-testid="gear-instructions">{bot.instructions || t('bots8.gear.noInstructions')}</p>
+        </Section>
+        <Section title={t('bots8.gear.howItRuns')} data-testid="gear-runs">
           <AgentSwitch bot={bot} />
-          <BotRuntimeSettings sessionId={bot.sessionId ?? null} />
+          <BotRuntimeSettings sessionId={bot.sessionId ?? null} first={{ model: bot.modelId, thinking: bot.effort }} />
           <BotWorkspaceSelect bot={bot} workspaceName={workspaceName} workspaces={workspaces} />
           <BotDmVisibilityControl botId={bot.id} />
           {typeof bot.allowExternalChannels === 'boolean' && <ExternalChannelsToggle botId={bot.id} initial={bot.allowExternalChannels} />}
-        </section>
-        <section className="card8" data-testid="gear-connectors">
-          <h4 className="cap8">{t('bots8.gear.connectors')}</h4>
+        </Section>
+        <Section title={t('bots8.gear.connectors')} data-testid="gear-connectors">
           <BotMcpSummary bot={bot} />
-          <div className="row8 inset8">
-            <div className="row8-text">
-              <strong>{t('bots8.gear.inbound')}</strong>
-              <span>{inbound.length === 0
-                ? t('bots8.gear.noInbound')
-                : inbound.map(item => `${item.title} · ${item.detail}`).join(' · ')}</span>
-            </div>
-            <div className="row8-ctl">
-              <button type="button" className="btn8" data-testid="gear-open-connectors" onClick={onOpenConnectors}>
-                {t('bots8.gear.openConnectors')}<ArrowUpRight aria-hidden />
-              </button>
-            </div>
+          <Row label={t('bots8.gear.inbound')}
+               help={inbound.length === 0
+                 ? t('bots8.gear.noInbound')
+                 : inbound.map(item => `${item.title} · ${item.detail}`).join(' · ')}
+               control={(
+                 <Button size="sm" data-testid="gear-open-connectors" onClick={onOpenConnectors}>
+                   {t('bots8.gear.openConnectors')}<ArrowUpRight aria-hidden />
+                 </Button>
+               )} />
+        </Section>
+        <Section title={t('bots8.gear.lifecycle')}>
+          <div className="ui-section-acts">
+            <Button size="sm" disabled={pausing} data-testid="gear-pause" onClick={() => void togglePause()}>
+              {t(paused ? 'bots8.gear.resume' : 'bots8.gear.pause')}
+            </Button>
+            <Button size="sm" variant="danger-soft" data-testid="gear-delete" onClick={onDelete}>{t('bots8.gear.delete')}</Button>
           </div>
-        </section>
-        <section className="card8">
-          <h4 className="cap8">{t('bots8.gear.lifecycle')}</h4>
-          <div className="row8">
-            <div className="row8-ctl">
-              <button type="button" className="btn8" disabled={pausing} data-testid="gear-pause" onClick={() => void togglePause()}>
-                {t(paused ? 'bots8.gear.resume' : 'bots8.gear.pause')}
-              </button>
-              <button type="button" className="btn8 danger8" data-testid="gear-delete" onClick={onDelete}>{t('bots8.gear.delete')}</button>
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
+        </Section>
+    </PageBody>
   );
 }

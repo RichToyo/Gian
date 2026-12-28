@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
-import { Sheet } from '../src/components/Sheet.js';
+import { SheetDocument } from '../src/components/Sheet.js';
 import type { SheetTab } from '../src/components/Sheet.js';
 
 // The Sheet md preview mounts chat-ui's MarkdownText (the transcript's
@@ -47,9 +47,7 @@ const actions = {
 };
 
 function renderSheet(tab: SheetTab) {
-  return render(
-    <Sheet tabs={[tab]} activeByGroup={{ files: tab.id }} activeGroup="files" actions={actions} />,
-  );
+  return render(<SheetDocument tab={tab} actions={actions} />);
 }
 
 beforeEach(() => {

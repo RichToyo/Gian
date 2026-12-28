@@ -338,6 +338,32 @@ func TestArchiveOSRootConfinementAndSignedCatalogRuntimeInstall(t *testing.T) {
 
 	// 3. P0-02 & P1-12: InstallManagedRuntimeFromCatalog uses ONLY Ed25519-signed catalog coordinates,
 	//    verifies SHA-256, fingerprints, and detects tampering on ActiveRuntime()!
+	mgr, state := installedRuntime(t)
+	rtActive, err := mgr.ActiveRuntime("codex")
+	if err != nil {
+		t.Fatalf("ActiveRuntime failed on clean install: %v", err)
+	}
+	origFP := rtActive.Fingerprint
+
+	// P1-12: Tamper installed file -> ActiveRuntime & ActiveRuntimeForPlugin MUST detect fingerprint mismatch!
+	_ = os.WriteFile(state.EntryPath, []byte("#!/bin/sh\necho tampered\n"), 0o700)
+	if _, err := mgr.ActiveRuntime("codex"); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ActiveRuntime to catch tampered binary via fingerprint, got %v", err)
+	}
+	if _, err := mgr.ActiveRuntimeForPlugin("codex"); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ActiveRuntimeForPlugin to catch tampered binary via fingerprint, got %v", err)
+	}
+	// Re-installing over tampered content-addressed dir MUST detect & repair it!
+	if _, err := mgr.InstallManagedRuntimeFromCatalog(context.Background(), "codex", PlatformDarwinArm64); err != nil {
+		t.Fatalf("re-install over tampered dir failed: %v", err)
+	}
+	if repairedRT, err := mgr.ActiveRuntime("codex"); err != nil || repairedRT.Fingerprint != origFP {
+		t.Fatalf("expected repaired active runtime valid, got err=%v", err)
+	}
+}
+
+func installedRuntime(t *testing.T) (*Manager, *RuntimeGenerationRuntimeRef) {
+	t.Helper()
 	goodArchive := buildTarGz(t, []tarEntrySpec{
 		{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "bin/codex", Body: []byte("#!/bin/sh\necho ok\n"), Mode: 0o755},
@@ -442,27 +468,7 @@ func TestArchiveOSRootConfinementAndSignedCatalogRuntimeInstall(t *testing.T) {
 	if state == nil || state.ArtifactSHA256 != goodSHA || gen.State != "active" || gen.Platform != PlatformDarwinArm64 {
 		t.Fatalf("unexpected runtime generation: %+v", gen)
 	}
-	rtActive, err := mgr.ActiveRuntime("codex")
-	if err != nil {
-		t.Fatalf("ActiveRuntime failed on clean install: %v", err)
-	}
-	origFP := rtActive.Fingerprint
-
-	// P1-12: Tamper installed file -> ActiveRuntime & ActiveRuntimeForPlugin MUST detect fingerprint mismatch!
-	_ = os.WriteFile(state.EntryPath, []byte("#!/bin/sh\necho tampered\n"), 0o700)
-	if _, err := mgr.ActiveRuntime("codex"); !errors.Is(err, ErrChecksumMismatch) {
-		t.Fatalf("expected ActiveRuntime to catch tampered binary via fingerprint, got %v", err)
-	}
-	if _, err := mgr.ActiveRuntimeForPlugin("codex"); !errors.Is(err, ErrChecksumMismatch) {
-		t.Fatalf("expected ActiveRuntimeForPlugin to catch tampered binary via fingerprint, got %v", err)
-	}
-	// Re-installing over tampered content-addressed dir MUST detect & repair it!
-	if _, err := mgr.InstallManagedRuntimeFromCatalog(context.Background(), "codex", PlatformDarwinArm64); err != nil {
-		t.Fatalf("re-install over tampered dir failed: %v", err)
-	}
-	if repairedRT, err := mgr.ActiveRuntime("codex"); err != nil || repairedRT.Fingerprint != origFP {
-		t.Fatalf("expected repaired active runtime valid, got err=%v", err)
-	}
+	return mgr, state
 }
 
 func TestCatalogRuntimeHelperProcess(t *testing.T) {

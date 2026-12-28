@@ -1,6 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { ArrowDown, ArrowUp, Columns2, Rows2, WrapText } from 'lucide-react';
 import { useT } from '../i18n/index.js';
+import { IconButton } from '../ui/index.js';
+import { LineCounts } from './DocParts.js';
 
 const WRAP_KEY = 'gian.sheet.wordwrap';
 const SPLIT_KEY = 'gian.sheet.diffsplit';
@@ -54,62 +56,48 @@ export function useDiffViewPreferences() {
   return { wrap, split, toggleWrap, toggleSplit };
 }
 
-export function FileNavigationControls({
-  canPrevious,
-  canNext,
-  onPrevious,
-  onNext,
-}: {
-  canPrevious: boolean;
-  canNext: boolean;
-  onPrevious: () => void;
-  onNext: () => void;
-}) {
+/** How many files, and how many lines came in and went out. */
+export function DiffStats({ files }: { files: ReadonlyArray<{ added: number; removed: number }> }) {
   const t = useT();
+  const sum = (key: 'added' | 'removed') => files.reduce((total, file) => total + file[key], 0);
   return (
-    <span className="diff-file-navigation">
-      <button className="sheet-tabs-act" type="button" disabled={!canPrevious}
-              aria-label={t('sheet.diff.previousFile')} title={t('sheet.diff.previousFile')}
-              onClick={onPrevious}>
-        <ArrowUp aria-hidden />
-      </button>
-      <button className="sheet-tabs-act" type="button" disabled={!canNext}
-              aria-label={t('sheet.diff.nextFile')} title={t('sheet.diff.nextFile')}
-              onClick={onNext}>
-        <ArrowDown aria-hidden />
-      </button>
+    <span className="tool-title">
+      <span className="tool-count">{files.length} {t(files.length === 1 ? 'changes.file' : 'changes.files')}</span>
+      <LineCounts added={sum('added')} removed={sum('removed')} />
     </span>
   );
 }
 
-export function DiffViewControls({
-  split,
-  wrap,
-  onToggleSplit,
-  onToggleWrap,
-}: {
+export function FileNavigationControls({ canPrevious, canNext, previous, next }: {
+  canPrevious: boolean;
+  canNext: boolean;
+  previous: () => void;
+  next: () => void;
+}) {
+  const t = useT();
+  return (
+    <>
+      <IconButton size="composer" icon={<ArrowUp />} label={t('sheet.diff.previousFile')} disabled={!canPrevious} onClick={previous} />
+      <IconButton size="composer" icon={<ArrowDown />} label={t('sheet.diff.nextFile')} disabled={!canNext} onClick={next} />
+    </>
+  );
+}
+
+export function DiffViewControls({ split, wrap, onToggleSplit, onToggleWrap }: {
   split: boolean;
   wrap: boolean;
   onToggleSplit: () => void;
   onToggleWrap: () => void;
 }) {
   const t = useT();
-  const layoutLabel = split ? t('sheet.diffview.toStacked') : t('sheet.diffview.toSplit');
-  const wrapLabel = wrap ? t('sheet.wordwrap.disable') : t('sheet.wordwrap.enable');
-
   return (
     <>
-      <button className="sheet-tabs-act diff-layout-toggle" type="button"
-              aria-label={layoutLabel} title={layoutLabel} aria-pressed={split}
-              data-layout={split ? 'side-by-side' : 'stacked'} onClick={onToggleSplit}>
-        {split
-          ? <Columns2 data-icon="side-by-side" aria-hidden />
-          : <Rows2 data-icon="stacked" aria-hidden />}
-      </button>
-      <button className={`sheet-tabs-act diff-wrap-toggle${wrap ? ' active' : ''}`} type="button"
-              aria-label={wrapLabel} title={wrapLabel} aria-pressed={wrap} onClick={onToggleWrap}>
-        <WrapText aria-hidden />
-      </button>
+      <IconButton size="composer" icon={split ? <Columns2 data-icon="side-by-side" /> : <Rows2 data-icon="stacked" />}
+        label={t(split ? 'sheet.diffview.toStacked' : 'sheet.diffview.toSplit')}
+        aria-pressed={split}
+        data-layout={split ? 'side-by-side' : 'stacked'}
+        onClick={onToggleSplit} />
+      <IconButton size="composer" icon={<WrapText />} label={t(wrap ? 'sheet.wordwrap.disable' : 'sheet.wordwrap.enable')} aria-pressed={wrap} onClick={onToggleWrap} />
     </>
   );
 }

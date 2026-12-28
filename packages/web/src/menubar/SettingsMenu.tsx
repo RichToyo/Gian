@@ -1,38 +1,5 @@
-import type { MenubarPreferences } from '@gian/shared';
 
-/** Settings overlay: the menu-bar token toggle and the destructive clear
- * action. The retired Todo count badge has no toggle; showTodoCount passes
- * through unchanged as an ignored preference. Panel appearance follows the
- * main App; there is no panel-local theme setting. Quit lives in the native
- * tray menu owned by Desktop Main, not here. */
-export function SettingsMenu({
-  preferences,
-  onPreferencesChange,
-  onRequestClear,
-}: {
-  preferences: MenubarPreferences;
-  onPreferencesChange: (preferences: MenubarPreferences) => void;
-  onRequestClear: () => void;
-}) {
-  return (
-    <div className="mb-menu" role="menu" aria-label="Menu bar settings">
-      <label className="mb-menu-toggle">
-        Show today’s active tokens in menu bar
-        <span className="mb-switch">
-          <input
-            type="checkbox"
-            checked={preferences.showTokens}
-            onChange={event => onPreferencesChange({ ...preferences, showTokens: event.target.checked })}
-          />
-        </span>
-      </label>
-      <div className="mb-menu-rule" />
-      <button type="button" className="mb-menu-item danger" onClick={onRequestClear}>
-        Clear Token Stats…
-      </button>
-    </div>
-  );
-}
+import { Button, Dialog } from '../ui/index.js';
 
 /** Confirmation for the irreversible clear action. */
 export function ConfirmClearDialog({
@@ -43,19 +10,18 @@ export function ConfirmClearDialog({
   onConfirm: () => void;
 }) {
   return (
-    <div className="mb-confirm-overlay" onPointerDown={event => {
-      if (event.target === event.currentTarget) onCancel();
-    }}>
-      <div className="mb-confirm-modal" role="alertdialog" aria-modal="true" aria-label="Clear token stats">
-        <div className="mb-confirm-title">Clear token stats?</div>
-        <div className="mb-confirm-msg">
-          This deletes all local token usage summaries. Conversations are not affected. This cannot be undone.
-        </div>
-        <div className="mb-confirm-actions">
-          <button type="button" className="mb-btn ghosty" onClick={onCancel}>Cancel</button>
-          <button type="button" className="mb-btn danger" onClick={onConfirm}>Clear</button>
-        </div>
-      </div>
-    </div>
+    <Dialog
+      size="sm"
+      role="alertdialog"
+      title="Clear token stats?"
+      description="This deletes all local token usage summaries. Conversations are not affected. This cannot be undone."
+      onClose={onCancel}
+      footer={(
+        <>
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant="danger" onClick={onConfirm}>Clear</Button>
+        </>
+      )}
+    />
   );
 }

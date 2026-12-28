@@ -111,9 +111,17 @@ func (m *Manager) resolvePluginInstallState(pluginID string) (installed bool, en
 }
 
 func (m *Manager) resolvePluginRuntimeBin(ctx context.Context, pluginID string) (path string, source string) {
+	return m.pluginRuntimeBin(ctx, pluginID, false)
+}
+
+func (m *Manager) pluginRuntimeBin(ctx context.Context, pluginID string, deep bool) (path string, source string) {
 	canon := proxy.CanonicalProviderID(pluginID)
 	if m.catalogMgr != nil {
-		if gen, err := m.catalogMgr.ActiveRuntimeForPlugin(canon); err == nil && gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
+		resolve := m.catalogMgr.ActiveRuntimeForPlugin
+		if deep {
+			resolve = m.catalogMgr.VerifyActiveRuntimeForPlugin
+		}
+		if gen, err := resolve(canon); err == nil && gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
 			return gen.Runtime.EntryPath, "managed"
 		}
 	}

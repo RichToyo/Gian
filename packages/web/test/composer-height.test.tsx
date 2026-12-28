@@ -1,13 +1,13 @@
-// 0.7.6 (owner, R-UI3 corrected to MAX HEIGHT): in 0.7.5 the IM composer
-// kept its textarea at `rows` — 1 line in a bot DM or channel, 2 in a
-// thread — so with more lines typed only the last one showed (reproduced on
-// 98b18a1: 12 and 40 typed lines left a 22px box). Now the box grows with
-// the text up to the larger of 8 lines and 40% of its pane (capped at 70%),
-// then scrolls inside with the caret's line in view. The rendered check
-// (DM, channel, sidebar thread; 3/12/40 lines; 1440×900 and 1024×640) is in
-// the Wave A report.
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+// The box grows with the text up to half of its pane, then the text scrolls
+// inside with the caret's line in view (0.7.6, one line only: the last one
+// typed was all that showed). v0.8.5: every place has the one box, and half of
+// the pane is the most in all of them (it was 40% in IM and a fixed 40% of the
+// window in a session). jsdom lays nothing out: the box, the thread and the
+// session with 1, 12 and 40 lines are measured in the browser (the PR's check).
+import { readFileSync } from 'node:fs';
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ComposerBox } from '../src/components/composer/ComposerBox.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationThreadPane } from '../src/conversations/ConversationThreadPane.js';
@@ -15,101 +15,73 @@ import { fixtureConversations } from '../src/conversations/fixture-conversations
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { ConversationThread } from '../src/conversations/shared-types.js';
-import { composerBoxHeight, GROW_MIN_LINES } from '../src/im-composer/auto-grow.js';
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 });
-afterEach(() => clearScopeMemory());
-
-describe('the composer box height', () => {
-  const lineHeight = 20;
-  it('is one line empty, and as tall as the text while it fits', () => {
-    expect(composerBoxHeight({ content: 20, lineHeight, minLines: 1, pane: 800 })).toEqual({ height: 20, scrolls: false });
-    expect(composerBoxHeight({ content: 0, lineHeight, minLines: 1, pane: 800 })).toEqual({ height: 20, scrolls: false });
-    expect(composerBoxHeight({ content: 240, lineHeight, minLines: 1, pane: 800 })).toEqual({ height: 240, scrolls: false });
-  });
-
-  it('stops at 40% of the pane, then scrolls inside', () => {
-    expect(composerBoxHeight({ content: 2000, lineHeight, minLines: 1, pane: 1000 })).toEqual({ height: 400, scrolls: true });
-  });
-
-  it('allows at least 8 lines in a short pane, but never past 70% of it', () => {
-    expect(composerBoxHeight({ content: 2000, lineHeight, minLines: 1, pane: 300 })).toEqual({ height: GROW_MIN_LINES * lineHeight, scrolls: true });
-    expect(composerBoxHeight({ content: 2000, lineHeight, minLines: 1, pane: 200 })).toEqual({ height: 140, scrolls: true });
-    expect(composerBoxHeight({ content: 2000, lineHeight, minLines: 1, pane: null })).toEqual({ height: GROW_MIN_LINES * lineHeight, scrolls: true });
+let height = 1000;
+const resized = new Set<() => void>();
+beforeEach(() => {
+  height = 1000;
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.matches('.right-pane, .cv-col, [data-composer-pane]') ? height : 0; });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly run: () => void) {}
+    observe(target: Element) { if (target.matches('.right-pane, .cv-col, [data-composer-pane]')) resized.add(this.run); }
+    unobserve() { /* noop */ }
+    disconnect() { resized.delete(this.run); }
   });
 });
+afterEach(() => { clearScopeMemory(); resized.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const most = (box: HTMLElement) => box.style.getPropertyValue('--composer-most');
 
-/** jsdom lays nothing out: give the textarea a content height per line of text. */
-function layOut(lineHeight = 20, paneHeight = 1000) {
-  Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
-    configurable: true, get(this: HTMLTextAreaElement) { return Math.max(1, this.value.split('\n').length) * lineHeight; },
-  });
-  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-    configurable: true, get(this: HTMLElement) { return this.matches('.cv-pane, .cv-col') ? paneHeight : 0; },
-  });
-  const style = window.getComputedStyle;
-  window.getComputedStyle = ((element: Element) => {
-    const computed = style(element);
-    return element instanceof HTMLTextAreaElement ? Object.assign(Object.create(computed), { lineHeight: `${lineHeight}px` }) : computed;
-  }) as typeof window.getComputedStyle;
-  return () => {
-    delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
-    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
-    window.getComputedStyle = style;
-  };
-}
-const lines = (n: number) => Array.from({ length: n }, (_, i) => `Line ${i + 1}`).join('\n');
-
-describe('the shared composer grows with its text (bot DM, channel, thread)', () => {
-  it.each([['channel', 'build'], ['bot DM', 'inbox-dm']])('the %s composer: 1 line, 12 lines, then capped and scrolling at the end', async (_name, channelId) => {
-    const restore = layOut();
-    try {
-      const store = new ConversationStore(fixtureConversations());
-      store.start();
-      await act(async () => { await store.loadDirectory(); });
-      render(
-        <LocaleProvider>
-          <HostConversationTab runtime={createRuntime(store, null)} channelId={channelId} bots={[]} agentOf={() => null} onOpenWorker={() => {}} />
-        </LocaleProvider>,
-      );
-      const box = (await screen.findByTestId('main-composer')).querySelector('textarea')!;
-      expect(box.style.height).toBe('20px');
-      fireEvent.change(box, { target: { value: lines(12) } });
-      expect(box.style.height).toBe('240px');
-      expect(box.style.overflowY).toBe('hidden');
-      fireEvent.change(box, { target: { value: lines(40) } });
-      box.setSelectionRange(box.value.length, box.value.length);
-      fireEvent.change(box, { target: { value: `${lines(40)}\nmore` } });
-      expect(box.style.height).toBe('400px');
-      expect(box.style.overflowY).toBe('auto');
-      // The caret's line (the end) is in view.
-      expect(box.scrollTop).toBe(box.scrollHeight);
-    } finally { restore(); }
+describe('the box takes at most half of its pane', () => {
+  it('and follows the pane when its height changes', () => {
+    render(<LocaleProvider><main data-composer-pane><ComposerBox testId="box" onSubmit={() => {}}>words</ComposerBox></main></LocaleProvider>);
+    const box = screen.getByTestId('box');
+    expect(most(box)).toBe('500px');
+    height = 601;
+    act(() => { for (const run of [...resized]) run(); });
+    expect(most(box)).toBe('300px');
   });
 
-  it('the thread composer, the same (from one line)', async () => {
-    const restore = layOut(20, 600);
-    try {
-      const store = new ConversationStore(fixtureConversations());
-      await act(async () => { await store.loadDirectory(); });
-      const thread = await act(async () => store.loadThread('build', 'question')) as ConversationThread;
-      render(
-        <LocaleProvider>
-          <div className="cv-pane">
-            <ConversationThreadPane thread={thread} kind="group" bots={new Map()} onClose={() => {}} onSend={async () => undefined} />
-          </div>
-        </LocaleProvider>,
-      );
-      const box = screen.getByTestId('thread-composer').querySelector('textarea')!;
-      expect(box).toHaveAttribute('rows', '1');
-      expect(box.style.height).toBe('20px');
-      fireEvent.change(box, { target: { value: lines(5) } });
-      expect(box.style.height).toBe('100px');
-      fireEvent.change(box, { target: { value: lines(40) } });
-      expect(box.style.height).toBe('240px'); // 40% of a 600px sidebar
-      expect(box.style.overflowY).toBe('auto');
-    } finally { restore(); }
+  it('half of the window where it stands in no pane', () => {
+    render(<LocaleProvider><ComposerBox testId="box" onSubmit={() => {}}>words</ComposerBox></LocaleProvider>);
+    expect(most(screen.getByTestId('box'))).toBe(`${Math.floor(window.innerHeight / 2)}px`);
+  });
+
+  it.each([['channel', 'build'], ['bot DM', 'inbox-dm']])('in a %s', async (_name, channelId) => {
+    const store = new ConversationStore(fixtureConversations());
+    store.start();
+    await act(async () => { await store.loadDirectory(); });
+    render(
+      <LocaleProvider>
+        <HostConversationTab runtime={createRuntime(store, null)} channelId={channelId} bots={[]} agentOf={() => null} onOpenWorker={() => {}} />
+      </LocaleProvider>,
+    );
+    expect(most(await screen.findByTestId('main-composer'))).toBe('500px');
+  });
+
+  it('in a thread', async () => {
+    height = 640;
+    const store = new ConversationStore(fixtureConversations());
+    await act(async () => { await store.loadDirectory(); });
+    const thread = await act(async () => store.loadThread('build', 'question')) as ConversationThread;
+    render(
+      <LocaleProvider>
+        <aside className="right-pane">
+          <ConversationThreadPane thread={thread} kind="group" bots={new Map()} onSend={async () => undefined} />
+        </aside>
+      </LocaleProvider>,
+    );
+    expect(most(screen.getByTestId('thread-composer'))).toBe('320px');
+  });
+
+  it('only the words give way: the tools, the files and an error keep their height', () => {
+    const css = readFileSync('src/components/composer/composer.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const body = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, one]) => one!.split(',').some(part => part.trim() === selector)).map(([, , rules]) => rules).join(' ');
+    expect(body('.composer')).toContain('max-height: max(var(--composer-most, 50vh), 120px)');
+    expect(body('.composer > *')).toContain('flex: none');
+    expect(body('.composer-text')).toContain('flex: 0 1 auto; min-height: 0');
+    expect(body('.composer-rich-editor')).toContain('overflow-y: auto');
   });
 });

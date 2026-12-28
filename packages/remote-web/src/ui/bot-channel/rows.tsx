@@ -19,7 +19,7 @@ import { mutationsEnabled } from '../../controller/types.js';
 import { useT } from '../../i18n/index.js';
 import { useRemoteActions, useRemoteState } from '../controller-context.js';
 import { BotAvatar } from '../bots.js';
-import { formatClock } from '../format.js';
+import { formatTime } from '@gian/shared';
 
 export interface OpenThread { rootId: string; focusEntryId?: string; returnFocus?: HTMLElement | null }
 
@@ -73,7 +73,7 @@ function Header({ row }: { row: RemoteAnyRow }) {
     <div className="rw-ch-hd">
       <b>{owner ? t('channel.you') : env.bot.name}</b>
       {!owner && <span className="rw-ch-tag">{t('channel.botTag')}</span>}
-      <time dateTime={new Date(row.created_at).toISOString()}>{formatClock(row.created_at)}</time>
+      <time dateTime={new Date(row.created_at).toISOString()}>{formatTime(row.created_at)}</time>
     </div>
   );
 }
@@ -274,7 +274,7 @@ function TimelineLine({ row }: { row: Extract<RemoteThreadRow, { kind: 'timeline
     <div className="rw-ch-sys" data-entry-id={row.id} data-testid={`row-${row.id}`}>
       <span className="rw-ch-sys-dot" aria-hidden />
       <span className="x"><MarkdownText linksOnly>{row.text}</MarkdownText></span>
-      <time dateTime={new Date(row.created_at).toISOString()}>{formatClock(row.created_at)}</time>
+      <time dateTime={new Date(row.created_at).toISOString()}>{formatTime(row.created_at)}</time>
     </div>
   );
 }
@@ -294,7 +294,7 @@ export function ChannelRowView({ row, continued, inThread = false, flash = false
     <div className={className} data-entry-id={row.id} data-kind={row.kind} data-testid={`row-${row.id}`}>
       <div className="rw-ch-gut">
         {continued
-          ? <time className="rw-ch-ctm" dateTime={new Date(row.created_at).toISOString()}>{formatClock(row.created_at)}</time>
+          ? <time className="rw-ch-ctm" dateTime={new Date(row.created_at).toISOString()}>{formatTime(row.created_at)}</time>
           : <Avatar row={row} size={inThread ? 26 : 32} />}
       </div>
       <div className="rw-ch-main">

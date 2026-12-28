@@ -1,28 +1,10 @@
 package imv2
 
-import "strings"
+import (
+	"strings"
 
-var reactionShortcodeToEmoji = map[string]string{
-	"+1":                  "👍",
-	"thumbsup":            "👍",
-	"thumbs_up":           "👍",
-	"-1":                  "👎",
-	"thumbsdown":          "👎",
-	"thumbs_down":         "👎",
-	"white_check_mark":    "✅",
-	"heavy_check_mark":    "✅",
-	"x":                   "❌",
-	"eyes":                "👀",
-	"pray":                "🙏",
-	"tada":                "🎉",
-	"heart":               "❤️",
-	"joy":                 "😂",
-	"rocket":              "🚀",
-	"double_vertical_bar": "⏸️",
-	"repeat":              "🔁",
-	"question":            "❓",
-	"fire":                "🔥",
-}
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+)
 
 var reactionVariationStrippedToCanonical = map[string]string{
 	"❤": "❤️",
@@ -40,7 +22,7 @@ func NormalizeReactionEmoji(raw string) string {
 	if idx := strings.Index(uncolon, "::"); idx > 0 {
 		uncolon = uncolon[:idx]
 	}
-	if canonical, ok := reactionShortcodeToEmoji[strings.ToLower(uncolon)]; ok {
+	if canonical := im.ReactionInput(uncolon); canonical != "" && canonical != uncolon {
 		return canonical
 	}
 	stripped := strings.ReplaceAll(trimmed, "\ufe0f", "")

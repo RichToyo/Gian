@@ -16,8 +16,6 @@ export type ChatPanelRequest =
   | { kind: 'plan'; id: string }
   /** The chat's Summary, pinned beside the chat (Workers, plan, changes). */
   | { kind: 'summary' }
-  /** A bot's Activity (by task), pinned beside its conversation. */
-  | { kind: 'activity' }
   | {
       /** A Side Chat of the conversation (gian.proxy/2.0 proposal §10.5),
        *  opened as its own tab opposite the conversation. */

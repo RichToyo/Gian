@@ -4,9 +4,9 @@
  * - `MembersPill`: the conversation head's only Members control, on the
  *   right with Search and Threads: up to three faces in a soft stack and the
  *   member count.
- * - `ImSidePanel`: the right drawer the Members and Search panels share
- *   (PanelSideDrawer), with their keyboard: Esc closes, Tab stays in the
- *   card, focus goes back to the opener (panel-keys.ts).
+ * - `PanelKeys`: around what the Members and Search panes show, their
+ *   keyboard: Esc closes, Tab stays in the pane, focus goes back to the opener
+ *   (panel-keys.ts).
  * - `MembersPanel`: a quick find box over everyone, the members with their
  *   role (Owner, Bot, Person) and, for a member from another Gian or a bridge
  *   such as Slack, its label and avatar; Remove on a member. "Add member",
@@ -20,15 +20,15 @@
  * no dividers, skin tokens only (im-panels.css).
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowLeft, Search, UserMinus, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, UserMinus, UserPlus } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
-import { PanelSideDrawer } from '../components/PanelSideDrawer.js';
 import type { IdentityLook } from '../identity/looks.js';
 import { Button, IconButton } from '../ui/Button.js';
 import { CandidateMain, PickerRows, type AddMembers } from './MemberPicker.js';
 import { moveInList, usePanelKeys } from './panel-keys.js';
+import { Alert, Checkbox, EmptyLine, SearchInput, Status, tip } from '../ui/index.js';
 import './im-panels.css';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -75,36 +75,18 @@ export function MembersPill({ members, summary = null, pressed, onClick, buttonR
     ...members.filter(member => member.kind === 'owner')].slice(0, 3), [members]);
   const label = fill(t('im.members.pill'), { n: members.length });
   return (
-    <button ref={buttonRef} type="button" className="cv-head-btn cv-members-pill" aria-pressed={pressed} aria-label={label}
-            title={summary ?? fill(t('im.members.pillTitle'), { n: members.length })} data-testid="members-toggle" onClick={onClick}>
+    <Button ref={buttonRef} size="head" variant="ghost" className="cv-members-pill" aria-pressed={pressed} aria-label={label}
+            {...tip(summary ?? fill(t('im.members.pillTitle'), { n: members.length }))} data-testid="members-toggle" onClick={onClick}>
       <span className="cv-members-stack" aria-hidden>
-        {faces.map(member => <span key={member.id} className="cv-members-face"><MemberFace member={member} size={18} /></span>)}
+        {faces.map(member => <span key={member.id} className="cv-members-face"><MemberFace member={member} size={20} /></span>)}
       </span>
       <span className="cv-members-count">{members.length}</span>
-    </button>
+    </Button>
   );
 }
 
-/** The Members / Search drawer with its keyboard (Esc, focus trap and restore). */
-export function ImSidePanel({ hostRef, panel, title, onClose, returnTo, children }: {
-  hostRef: RefObject<HTMLDivElement | null>;
-  panel: 'members' | 'search';
-  title: string;
-  onClose: () => void;
-  returnTo?: RefObject<HTMLElement | null>;
-  children: ReactNode;
-}) {
-  const t = useT();
-  return (
-    <PanelSideDrawer hostRef={hostRef} storageId={`conversation-${panel}`} scope={`conversation-${panel}`} defaultWidth={340} minWidth={300}
-                     ariaLabel={title} testId={`conversation-${panel}-pane`} className="cv-info-drawer cv-panel-drawer" title={title}
-                     closeLabel={t('common.close')} onClose={onClose}>
-      <PanelKeys onClose={onClose} {...(returnTo ? { returnTo } : {})}>{children}</PanelKeys>
-    </PanelSideDrawer>
-  );
-}
-
-function PanelKeys({ onClose, returnTo, children }: { onClose: () => void; returnTo?: RefObject<HTMLElement | null>; children: ReactNode }) {
+/** The keyboard of the Members and Search panes, around what they show. */
+export function PanelKeys({ onClose, returnTo, children }: { onClose: () => void; returnTo?: RefObject<HTMLElement | null>; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   usePanelKeys(ref, onClose, returnTo);
   return <div ref={ref} className="cv-panel">{children}</div>;
@@ -207,47 +189,40 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
          onKeyDown={event => { moveInList(event, listRef.current, searchRef.current); }}>
       {open && (
         <div className="cv-mp-top">
-          <IconButton size="sm" label={t('im.members.back')} icon={<ArrowLeft size={16} />} onClick={() => show(false)} />
+          <IconButton label={t('im.members.back')} icon={<ArrowLeft size={16} />} onClick={() => show(false)} />
           <h4>{t('im.members.addTitle')}</h4>
         </div>
       )}
       {!nobodyLeft && (
-        <label key={open ? 'pick' : 'find'} className="cv-panel-search">
-          <Search aria-hidden />
-          <input ref={searchRef} type="search" autoFocus value={query} aria-label={searchLabel} placeholder={searchLabel}
-                 aria-describedby={!adding && readOnlyNote ? noteId : undefined}
-                 data-testid={open ? 'members-pick-search' : 'members-search'} onChange={event => setQuery(event.target.value)}
-                 onKeyDown={event => {
-                   if (!open || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                   event.preventDefault();
-                   // Enter ticks who was looked for, and Enter again adds.
-                   if (q && found[0] && !found.some(who => ticked.has(who.key))) tick(found[0].key, true);
-                   else void submit();
-                 }} />
-          {query && (
-            <button type="button" className="cv-panel-clear" aria-label={t('common.clear')} title={t('common.clear')}
-                    onClick={() => { setQuery(''); searchRef.current?.focus(); }}><X aria-hidden /></button>
-          )}
-        </label>
+        <SearchInput key={open ? 'pick' : 'find'} ref={searchRef} className="cv-panel-search" autoFocus value={query} placeholder={searchLabel}
+                     aria-describedby={!adding && readOnlyNote ? noteId : undefined}
+                     data-testid={open ? 'members-pick-search' : 'members-search'} onValueChange={setQuery}
+                     onKeyDown={event => {
+                       if (!open || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                       event.preventDefault();
+                       // Enter ticks who was looked for, and Enter again adds.
+                       if (q && found[0] && !found.some(who => ticked.has(who.key))) tick(found[0].key, true);
+                       else void submit();
+                     }} />
       )}
       {!open && adding && (
         <Button ref={addRef} className="cv-mp-add" icon={<UserPlus size={16} />} disabled={busy} data-testid="members-add"
                 onClick={() => { setSaid(''); show(true); }}>{t('im.members.add')}</Button>
       )}
-      {!open && !adding && readOnlyNote && <p id={noteId} className="cv-panel-quiet cv-mp-note" data-testid="members-read-only">{readOnlyNote}</p>}
+      {!open && !adding && readOnlyNote && <EmptyLine id={noteId} className="cv-mp-note" data-testid="members-read-only">{readOnlyNote}</EmptyLine>}
       <p className="cv-mp-said" role="status" data-testid="members-status">{said}</p>
-      {errors.length > 0 && <div className="cv-panel-error" role="alert" data-testid="members-error">{errors.map(text => <p key={text}>{text}</p>)}</div>}
+      {errors.length > 0 && <Alert small tone="danger" className="cv-panel-error" data-testid="members-error">{errors.map(text => <p key={text}>{text}</p>)}</Alert>}
       {open ? (
         <div className="cv-mp-scroll" ref={listRef} data-testid="members-picker">
           <PickerRows shown={found} ticked={ticked} busy={busy} onTick={tick} />
-          {noMatch && <p className="cv-panel-quiet">{fill(t('im.members.noMatch'), { q: query.trim() })}</p>}
-          {adding.loading ? <p className="cv-panel-quiet">{t('common.loading')}</p> : nobodyLeft && (
+          {noMatch && <EmptyLine>{fill(t('im.members.noMatch'), { q: query.trim() })}</EmptyLine>}
+          {adding.loading ? <EmptyLine>{t('common.loading')}</EmptyLine> : nobodyLeft && (
             <div className="cv-mp-nobody">
-              <p className="cv-panel-quiet">{t('im.members.nobodyLeft')}</p>
+              <EmptyLine>{t('im.members.nobodyLeft')}</EmptyLine>
               {adding.newBot && <Button autoFocus onClick={adding.newBot}>{t('im.members.newBot')}</Button>}
             </div>
           )}
-          {adding.notes?.map(text => <p key={text} className="cv-panel-quiet">{text}</p>)}
+          {adding.notes?.map(text => <EmptyLine key={text}>{text}</EmptyLine>)}
         </div>
       ) : (
         <div className="cv-mp-scroll" ref={listRef}>
@@ -275,11 +250,8 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
                         </span>
                       </span>
                       {removable && (
-                        <button type="button" className="cv-mp-act" data-tone="remove" aria-disabled={busy || undefined}
-                                aria-label={fill(t('im.members.removeOne'), { name: member.name })} title={fill(t('im.members.removeOne'), { name: member.name })}
-                                data-testid={`member-remove-${member.id}`} onClick={() => void remove(member)}>
-                          <UserMinus aria-hidden />
-                        </button>
+                        <IconButton size="sm" danger icon={<UserMinus />} label={fill(t('im.members.removeOne'), { name: member.name })} aria-disabled={busy || undefined}
+                                    className="cv-mp-act" data-testid={`member-remove-${member.id}`} onClick={() => void remove(member)} />
                       )}
                     </li>
                   );
@@ -287,7 +259,7 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
               </ul>
             </section>
           )}
-          {!q && members.length <= 1 && <p className="cv-panel-quiet">{t('im.members.none')}</p>}
+          {!q && members.length <= 1 && <EmptyLine>{t('im.members.none')}</EmptyLine>}
           {offers.length > 0 && (
             <ul className="cv-mp-list">
               {offers.map(who => {
@@ -305,19 +277,18 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
               })}
             </ul>
           )}
-          {noMatch && <p className="cv-panel-quiet" data-testid="members-no-match">{fill(t('im.members.noMatch'), { q: query.trim() })}</p>}
+          {noMatch && <EmptyLine data-testid="members-no-match">{fill(t('im.members.noMatch'), { q: query.trim() })}</EmptyLine>}
           {devices.length > 0 && onVisibility && !q && (
             <section className="cv-mp-section">
               <h4 className="cv-panel-label">{t('im.members.devices')}</h4>
-              <p className="cv-panel-quiet">{t('im.members.devicesNote')}</p>
+              <EmptyLine>{t('im.members.devicesNote')}</EmptyLine>
               <ul className="cv-mp-list">
                 {devices.map(device => (
                   <li key={device.id} className="cv-mp-row cv-mp-device">
-                    <label className="cv-mp-check">
-                      <input type="checkbox" checked={device.visible === true} disabled={busy || device.visible === null}
-                             data-testid={`device-visible-${device.id}`} onChange={event => onVisibility(device.id, event.target.checked)} />
-                      <span className="cv-mp-name">{device.name}</span>
-                    </label>
+                    <Checkbox rowClass="cv-mp-check" checked={device.visible === true} disabled={busy || device.visible === null}
+                              data-testid={`device-visible-${device.id}`} onCheckedChange={on => onVisibility(device.id, on)}>
+                      {device.name}
+                    </Checkbox>
                   </li>
                 ))}
               </ul>
@@ -341,8 +312,8 @@ export function OriginLabel({ origin }: { origin: MemberOrigin }) {
   const t = useT();
   return (
     <span className="cv-mp-origin" data-offline={origin.connected ? undefined : 'true'}
-          title={origin.connected ? origin.environmentName : `${origin.environmentName} · ${t('im.members.offline')}`}>
-      <i aria-hidden />{origin.environmentName}{!origin.connected && <span className="cv-mp-off"> · {t('im.members.offline')}</span>}
+          {...tip(origin.connected ? origin.environmentName : `${origin.environmentName} · ${t('im.members.offline')}`)}>
+      <Status state={origin.connected ? 'ready' : 'offline'} as="dot" beside small />{origin.environmentName}{!origin.connected && <span className="cv-mp-off"> · {t('im.members.offline')}</span>}
     </span>
   );
 }

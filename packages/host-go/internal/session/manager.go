@@ -89,6 +89,8 @@ type ManagerOptions struct {
 }
 
 type liveSession struct {
+	sidechatParent     string
+	sidechatRequests   map[string]Interaction
 	client             *proxy.Client
 	supervisorKey      string
 	sessionScoped      bool
@@ -98,6 +100,7 @@ type liveSession struct {
 	agentFingerprint   string
 	executor           string
 	streamID           string
+	streamFaultDone    chan struct{} // non-nil permanently fences this binding
 	activeTurnID       string
 	finishingTurnID    string
 	activeTurnNumber   int
@@ -998,8 +1001,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	if m.supervisor != nil {
 		supErr = m.supervisor.ShutdownAll(ctx)
 	}
-	m.bgWG.Wait()
-	return supErr
+	return errors.Join(supErr, m.waitForBackground(ctx))
 }
 
 // ---- Broadcast & Attention Helpers ----
@@ -1360,6 +1362,7 @@ func (m *Manager) sessionToWire(ctx context.Context, s storage.Session) storage.
 // ---- Session Lifecycle ----
 
 type CreateSessionInput struct {
+	RequestID          string         `json:"request_id,omitempty"`
 	ID                 string         `json:"id,omitempty"`
 	WorkspaceID        *string        `json:"workspace_id,omitempty"`
 	TaskID             *string        `json:"task_id,omitempty"`
@@ -1486,11 +1489,15 @@ func (m *Manager) CreateSession(ctx context.Context, in CreateSessionInput) (sto
 	if origin == "" {
 		origin = "interactive-create"
 	}
-	m.emit("session:created", created.ID, map[string]any{
+	frame := map[string]any{
 		"type":    "session:created",
 		"session": m.sessionToWire(ctx, created),
 		"origin":  origin,
-	})
+	}
+	if in.RequestID != "" {
+		frame["request_id"] = in.RequestID
+	}
+	m.emit("session:created", created.ID, frame)
 	return created, nil
 }
 
@@ -1549,7 +1556,19 @@ func derefStrPtr(p *string) string {
 func (m *Manager) attachLiveProxySession(ctx context.Context, sess *storage.Session, workspacePath string, sessionCfg map[string]any, forkBoundaries []proxy.ForkBoundary, callerIsCreate bool) error {
 	unlockAttach := m.lockSessionAttach(sess.ID)
 	defer unlockAttach()
-	return m.attachLiveProxySessionLocked(ctx, sess, workspacePath, sessionCfg, forkBoundaries, callerIsCreate)
+	if err := m.attachLiveProxySessionLocked(ctx, sess, workspacePath, sessionCfg, forkBoundaries, callerIsCreate); err != nil {
+		return err
+	}
+	m.activateLiveStream(sess.ID)
+	return nil
+}
+
+// The attach lock prevents a second open while buffered updates are drained.
+func (m *Manager) activateLiveStream(sessionID string) {
+	if ls := m.getLiveSession(sessionID); ls != nil && ls.client != nil {
+		ls.client.ActivateStream(sessionID, ls.streamID)
+		m.queueHasNews(sessionID, true)
+	}
 }
 
 // attachLiveProxySessionLocked performs proxy spawn/adopt, SessionCreate, checked native_session_id
@@ -1601,12 +1620,9 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	if err != nil {
 		return err
 	}
-	spec.OnNotification = func(n *proxy.Notification) {
-		m.handleProxyNotification(n)
-	}
-	spec.OnSessionFault = func(fault proxy.SessionFault) {
-		m.handleSessionFault(fault)
-	}
+	spec.DeferStreamNotifications = true
+	spec.OnNotification = m.handleProxyNotification
+	spec.OnSessionFault = m.handleSessionFault
 	origExit := spec.OnExit
 	spec.OnExit = func(info proxy.ExitInfo) {
 		m.reconcileProxyExit(info)
@@ -2069,7 +2085,6 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	unlockSessPub()
 
 	_ = m.usage.BindSource(ctx, srcKey, isNewSource)
-	m.queueHasNews(sess.ID, true)
 	return nil
 }
 
@@ -2218,6 +2233,7 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 				}
 			}
 			m.liveMu.Unlock()
+			m.emitCancelledApprovals(reconcileCtx, sid, cancelledInterIDs)
 		}
 		if updated, gErr := m.GetSession(reconcileCtx, sid); gErr == nil {
 			m.emitSessionUpdated(reconcileCtx, updated)
@@ -2977,7 +2993,7 @@ func (m *Manager) updateSessionFlag(ctx context.Context, id string, patch Sessio
 }
 
 func (m *Manager) updateSessionFlagChanged(ctx context.Context, id string, patch SessionPatch) (storage.Session, bool, error) {
-	query := `UPDATE sessions SET unread = ?1, revision = revision + 1, updated_at = datetime('now')
+	query := `UPDATE sessions SET unread = ?1, revision = revision + 1
 		WHERE id = ?2 AND unread <> ?1`
 	var value any
 	if patch.Status != nil {
@@ -3385,6 +3401,13 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 	// recoveries cannot spawn colliding session-scoped clients or stop each other's replacements!
 	unlockAttach := m.lockSessionAttach(sessionID)
 	defer unlockAttach()
+	if done := m.streamFaultDone(sessionID); done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return storage.Session{}, ctx.Err()
+		}
+	}
 	if m.isSessionCreating(sessionID) {
 		return storage.Session{}, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
@@ -3414,7 +3437,8 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 	// an active turn, running/pending status, or active DB turn/interaction!
 	m.liveMu.RLock()
 	curLive := m.live[sessionID]
-	liveHealthy := curLive != nil && curLive.client != nil && !curLive.client.IsClosed() && curLive.agentID == origAgentID
+	liveHealthy := curLive != nil && curLive.streamFaultDone == nil && curLive.client != nil &&
+		curLive.client.StreamReady(sessionID, curLive.streamID) && curLive.agentID == origAgentID
 	liveBusy := curLive != nil && curLive.activeTurnID != ""
 	staleLive := curLive != nil && !liveHealthy
 	m.liveMu.RUnlock()
@@ -3469,7 +3493,7 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 
 	if staleLive {
 		if oldLS := m.takeLiveSession(sessionID); oldLS != nil {
-			if oldLS.client != nil && !oldLS.client.IsClosed() {
+			if oldLS.streamFaultDone == nil && oldLS.client != nil && !oldLS.client.IsClosed() {
 				closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 				_, _ = oldLS.client.SessionClose(closeCtx, sessionID, oldLS.streamID)
 				closeCancel()
@@ -3483,6 +3507,25 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 			return storage.Session{}, err
 		}
 	}
+	alreadyDone := liveHealthy && sess.Status == "done"
+	recovered, err := m.finishRecovery(ctx, sessionID, origRev, alreadyDone)
+	if !liveHealthy && m.proxySpawner != nil {
+		// An early session.updated can bump revision. Deliver it after the
+		// recovery CAS, even when replay fails, before announcing readiness.
+		m.activateLiveStream(sessionID)
+	}
+	if err == nil && !alreadyDone {
+		m.hostServicesMu.RLock()
+		onRecovered := m.onSessionRecovered
+		m.hostServicesMu.RUnlock()
+		if onRecovered != nil {
+			onRecovered(ctx, sessionID)
+		}
+	}
+	return recovered, err
+}
+
+func (m *Manager) finishRecovery(ctx context.Context, sessionID string, origRev int, alreadyDone bool) (storage.Session, error) {
 	if ls := m.getLiveSession(sessionID); ls != nil && ls.client != nil && ls.client.HasCapability(proxy.CapSessionReplay) {
 		var savedCursor sql.NullString
 		_ = m.db.Reader().QueryRowContext(ctx, `
@@ -3516,21 +3559,12 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 	if m.hasActiveTurn(sessionID) {
 		return storage.Session{}, fmt.Errorf("%w: session %q became busy during recovery", ErrSessionBusy, sessionID)
 	}
-	if liveHealthy && sess.Status == "done" {
+	if alreadyDone {
 		return m.GetSession(ctx, sessionID)
 	}
 	// P1-01 (Round 8): Revalidate ownership & revision via CAS so recovery never succeeds over a concurrent rebind!
 	st := "done"
-	recovered, err := m.PatchSession(ctx, sessionID, SessionPatch{Status: &st, ExpectedRevision: &origRev})
-	if err == nil {
-		m.hostServicesMu.RLock()
-		onRecovered := m.onSessionRecovered
-		m.hostServicesMu.RUnlock()
-		if onRecovered != nil {
-			onRecovered(ctx, sessionID)
-		}
-	}
-	return recovered, err
+	return m.PatchSession(ctx, sessionID, SessionPatch{Status: &st, ExpectedRevision: &origRev})
 }
 
 func (m *Manager) ReorderSessions(ctx context.Context, ids []string) error {
@@ -3953,6 +3987,7 @@ func (m *Manager) ForkSession(ctx context.Context, in ForkSessionInput) (storage
 	delete(m.creatingSessions, newID)
 	m.liveMu.Unlock()
 	unlockDst()
+	parentClient.ActivateStream(created.ID, res.Session.StreamID)
 
 	if forkHostLease != nil && forkHostLease.Activate != nil {
 		if actErr := forkHostLease.Activate(ctx); actErr != nil {
@@ -4291,6 +4326,7 @@ func (m *Manager) ReplaySession(ctx context.Context, sessionID string, cursor *s
 // ---- Turn Execution, Atomic Reservation, Queue & Steer (P0-06, P1-15) ----
 
 type SendMessageInput struct {
+	SendID           string            `json:"send_id,omitempty"`
 	SessionID        string            `json:"session_id"`
 	Text             string            `json:"text"`
 	Busy             string            `json:"busy,omitempty"` // "queue" | "fail" | "steer"
@@ -4324,6 +4360,13 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	}
 	if busyPolicy != "queue" && busyPolicy != "fail" && busyPolicy != "steer" {
 		return DeliveryReceipt{}, fmt.Errorf("%w: invalid busy policy %q", ErrInvalidArgument, busyPolicy)
+	}
+
+	// Recovery takes the attach lock before the session operation lock.
+	if m.streamFaultDone(in.SessionID) != nil {
+		if _, err := m.RecoverSession(ctx, in.SessionID); err != nil {
+			return DeliveryReceipt{}, err
+		}
 	}
 
 	// P1-01 (Round 6): Serialize Send/Steer/Turn reservation under the SAME per-session lock as
@@ -4417,7 +4460,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 
 	m.liveMu.Lock()
 	ls := m.live[in.SessionID]
-	if ls == nil || ls.client == nil || ls.client.IsClosed() {
+	if ls == nil || ls.streamFaultDone != nil || ls.client == nil || ls.client.IsClosed() {
 		m.liveMu.Unlock()
 		return DeliveryReceipt{}, ErrProxyNotReady
 	}
@@ -4558,6 +4601,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			steerData := map[string]any{
 				"text": in.Text, "input": items, "context_items": in.ContextItems, "composer_document": in.ComposerDocument,
 			}
+			addMessageMetadata(steerData, in.SessionID, in.SendID, items, imFilesFor(ctx, steerDeliveryID))
 			if steerDeliveryID != "" {
 				steerData["delivery_id"] = steerDeliveryID
 			}
@@ -4580,7 +4624,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			if deliveryID == "" {
 				deliveryID = uuid.NewString()
 			}
-			entry, _, _, err := m.addQueueLocked(ctx, in.SessionID, in.Text, items, in.ContextItems, in.ComposerDocument, in.TranslationID, deliveryID)
+			entry, _, _, err := m.addQueueLocked(ctx, in.SessionID, in.Text, items, in.ContextItems, in.ComposerDocument, in.TranslationID, deliveryID, in.SendID)
 			if err != nil {
 				return DeliveryReceipt{}, err
 			}
@@ -4651,7 +4695,7 @@ func (m *Manager) queueMissedSteer(
 			deliveryID = uuid.NewString()
 		}
 	}
-	entry, _, _, err := m.addQueueLocked(ctx, in.SessionID, in.Text, items, in.ContextItems, in.ComposerDocument, in.TranslationID, deliveryID)
+	entry, _, _, err := m.addQueueLocked(ctx, in.SessionID, in.Text, items, in.ContextItems, in.ComposerDocument, in.TranslationID, deliveryID, in.SendID)
 	if err != nil {
 		return DeliveryReceipt{}, err
 	}
@@ -4901,6 +4945,12 @@ func (m *Manager) dispatchReservedTurn(
 	// Only the host dispatch may set this bit; never trust provider options.
 	delete(storedCfg, "quiet_completion")
 	d := dispatchContext(ctx, sess.ID)
+	// DM scope also covers schedules and connectors. Bind owner authority to
+	// this exact turn, never to provider options or a copied turn snapshot.
+	delete(storedCfg, "owner_dm_turn_id")
+	if d.OwnerIM && d.TriggerKind == "dm" && d.Origin != nil && d.InternalEventKind == "" {
+		storedCfg["owner_dm_turn_id"] = turnID
+	}
 	if d.QuietCompletion {
 		storedCfg["quiet_completion"] = true
 	}
@@ -5024,6 +5074,7 @@ func (m *Manager) dispatchReservedTurn(
 	if deliveryID != "" {
 		userMsgData["delivery_id"] = deliveryID
 	}
+	addMessageMetadata(userMsgData, sess.ID, in.SendID, items, imFilesFor(ctx, deliveryID))
 	if originMeta := m.resolveUserMessageOrigin(ctx, sess, in); originMeta != nil {
 		userMsgData["origin"] = originMeta
 	}
@@ -5093,6 +5144,12 @@ func (m *Manager) recordToolDeliveryErr(ctx context.Context, id, sessionID, turn
 
 // StopSession checks revision, propagates TurnInterrupt errors (P1-14), and finalizes transactionally.
 func (m *Manager) StopSession(ctx context.Context, sessionID string, expectedRev *int) (bool, error) {
+	if ls := m.getLiveSession(sessionID); ls != nil && ls.sidechatParent != "" {
+		if expectedRev != nil {
+			return false, ErrRevisionMismatch
+		}
+		return m.stopSidechat(ctx, sessionID, ls)
+	}
 	if m.isSessionCreating(sessionID) {
 		return false, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
@@ -5247,10 +5304,10 @@ func (m *Manager) AddQueue(ctx context.Context, sessionID, text string, items []
 	}
 	unlock := m.lockSessionOp(sessionID)
 	defer unlock()
-	return m.addQueueLocked(ctx, sessionID, text, items, ctxItems, composerDoc, translationID, "")
+	return m.addQueueLocked(ctx, sessionID, text, items, ctxItems, composerDoc, translationID, "", "")
 }
 
-func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, items []proxy.InputItem, ctxItems []any, composerDoc map[string]any, translationID, deliveryID string) (QueueEntry, []QueueEntry, int, error) {
+func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, items []proxy.InputItem, ctxItems []any, composerDoc map[string]any, translationID, deliveryID, sendID string) (QueueEntry, []QueueEntry, int, error) {
 	if m.isSessionCreating(sessionID) {
 		return QueueEntry{}, nil, 0, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
@@ -5305,6 +5362,8 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 				d.Origin = composerOrigin
 			}
 			raw, err := json.Marshal(queueSnapshot{
+				SendID:       sendID,
+				IMFiles:      imFilesFor(ctx, deliveryID),
 				Quiet:        d.QuietCompletion,
 				Owner:        d.OwnerIM,
 				Kind:         d.InternalEventKind,
@@ -5312,6 +5371,7 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 				TriggerMsgID: d.TriggerMsgID,
 				Origin:       d.Origin,
 				Display:      d.DisplayOrigin,
+				DisplayText:  d.DisplayText,
 			})
 			if err != nil {
 				_ = tx.Rollback()
@@ -5661,6 +5721,10 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 			return "", entries, claimedRev, errQueueNoOrigin
 		}
 	}
+	if snapshot.IMFiles != nil {
+		// The queue claim has its own delivery ID.
+		ctx = context.WithValue(ctx, imAttachmentsKey(deliveryID), snapshot.IMFiles)
+	}
 	ctx = WithPADispatch(ctx, PADispatch{
 		SessionID:         sessionID,
 		QuietCompletion:   snapshot.Quiet,
@@ -5669,9 +5733,11 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 		InternalEventKind: snapshot.Kind,
 		TriggerKind:       snapshot.TriggerKind,
 		TriggerMsgID:      snapshot.TriggerMsgID,
+		DisplayText:       snapshot.DisplayText,
 		DisplayOrigin:     snapshot.Display,
 	})
 	receipt, err := m.SendMessage(ctx, SendMessageInput{
+		SendID:           snapshot.SendID,
 		SessionID:        sessionID,
 		Text:             head.Text,
 		Items:            head.Items,
@@ -5759,14 +5825,16 @@ func (m *Manager) drainNextQueuedTurn(sessionID string) { m.startQueue(sessionID
 // ---- Interaction / Approval Engine (P0-04, P1-16) ----
 
 type RespondInteractionInput struct {
-	SessionID                   string                `json:"session_id"`
-	InteractionID               string                `json:"interaction_id"`
-	Decision                    string                `json:"decision,omitempty"`
-	Answers                     map[string]any        `json:"answers,omitempty"`
-	NativeOptionID              string                `json:"native_option_id,omitempty"`
-	ExpectedInteractionRevision *int                  `json:"expected_interaction_revision,omitempty"`
-	ExpectedInbox               *ws.AttentionInboxRef `json:"expected_inbox,omitempty"`
-	ResolvedBy                  string                `json:"resolved_by,omitempty"`
+	// Reserve binds a local owner's receipt to the durable provider response before dispatch.
+	Reserve                     func(*sql.Tx, string) error `json:"-"`
+	SessionID                   string                      `json:"session_id"`
+	InteractionID               string                      `json:"interaction_id"`
+	Decision                    string                      `json:"decision,omitempty"`
+	Answers                     map[string]any              `json:"answers,omitempty"`
+	NativeOptionID              string                      `json:"native_option_id,omitempty"`
+	ExpectedInteractionRevision *int                        `json:"expected_interaction_revision,omitempty"`
+	ExpectedInbox               *ws.AttentionInboxRef       `json:"expected_inbox,omitempty"`
+	ResolvedBy                  string                      `json:"resolved_by,omitempty"`
 }
 
 var validDecisions = map[string]bool{
@@ -6008,6 +6076,9 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 	if in.Decision == "" && in.NativeOptionID == "" && len(in.Answers) == 0 {
 		return Interaction{}, fmt.Errorf("%w: decision, native_option_id, or answers is required", ErrInvalidArgument)
 	}
+	if ls := m.getLiveSession(in.SessionID); ls != nil && ls.sidechatParent != "" {
+		return m.respondSidechat(ctx, in, ls)
+	}
 
 	cur, err := m.GetInteraction(ctx, in.InteractionID)
 	if err != nil {
@@ -6109,6 +6180,10 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 			FROM proxy_interaction_responses WHERE interaction_id = ?
 		`, in.InteractionID).Scan(&existingRespID, &existingAction, &existingDec, &existingAnswers, &existingOcc)
 		if rowErr == nil {
+			if in.Reserve != nil {
+				_ = tx.Rollback()
+				return ErrAlreadyResolved
+			}
 			if existingAction != actionID || existingDec != decision || existingAnswers != canonAnswersJSON ||
 				(existingOcc != "" && existingOcc != occurrenceKey) {
 				_ = tx.Rollback()
@@ -6142,6 +6217,12 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 		`, in.InteractionID, respID, actionID, decision, canonAnswersJSON, occurrenceKey); err != nil {
 			_ = tx.Rollback()
 			return err
+		}
+		if in.Reserve != nil {
+			if err := in.Reserve(tx, respID); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 		}
 		return tx.Commit()
 	}()
@@ -6634,7 +6715,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 		clientMatches := n.Client == nil || ls.client == n.Client
 		streamMatches := n.StreamID == "" || ls.streamID == n.StreamID
 		turnMatches := n.Scope != proxy.ScopeTurn || (n.TurnID != "" && ls.activeTurnID == n.TurnID)
-		validOwnership = clientMatches && streamMatches && turnMatches
+		validOwnership = ls.streamFaultDone == nil && clientMatches && streamMatches && turnMatches
 		activeTurnID = ls.activeTurnID
 		activeTurnStarted = ls.activeTurnStarted
 		workspacePath = ls.workspacePath
@@ -6657,7 +6738,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 				m.recordProxyUsage(ctx, parent, n, usage, source, activeTurnStarted)
 			}
 		}
-		m.handleSidechatNotification(ctx, sc, n)
+		m.handleSidechatNotification(ctx, sc, ls, n)
 		return
 	}
 
@@ -6756,6 +6837,10 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 			INSERT OR IGNORE INTO turns (id, session_id, turn_number, source_turn_id, status, input_json, config_json)
 			VALUES (?, ?, (SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?), ?, 'failed', '{}', '{}')
 		`, turnID, sessID, sessID, turnID)
+		m.writeMu.Unlock()
+		// The unread transition needs the incoming event's persistent ID.
+		rec, err := m.events.AppendEvent(ctx, sessID, turnID, callID, evType, payload)
+		m.writeMu.Lock()
 		_, _ = m.db.Writer().ExecContext(ctx, `
 			UPDATE sessions SET status = 'error', unread = CASE WHEN quiet_for_owner != 0 OR archived != 0 THEN 0
 				WHEN (SELECT `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = sessions.id) THEN unread ELSE 1 END,
@@ -6763,7 +6848,6 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 			WHERE id = ?
 		`, activeTurnID, sessID)
 		m.writeMu.Unlock()
-		rec, err := m.events.AppendEvent(ctx, sessID, turnID, callID, evType, payload)
 		if err == nil {
 			m.emitEventRecord(rec, sess.Executor)
 		}
@@ -6889,21 +6973,12 @@ func approvalWrite(result sql.Result, err error) error {
 }
 
 // handleInteractionRequested returns false, nil only for an existing interaction.
-func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.Session, n *proxy.Notification, d proxy.InteractionRequestedData, kindReg *InteractionKindRegistry) (bool, error) {
-	category := "other"
-	if d.Presentation.Kind == "question" || len(d.Inputs) > 0 {
-		category = "question"
-	} else if d.Presentation.Kind == "command" || d.Presentation.Kind == "approval" {
-		category = "command"
-	} else if d.Presentation.Kind == "exit_plan_mode" || d.Presentation.Kind == "plan" {
-		category = "exit_plan_mode"
-	}
-
+func interactionOptions(d proxy.InteractionRequestedData) ([]NativeInteractionOption, map[string]string) {
 	optKinds := map[string]string{}
 	if d.Context != nil {
 		if rawMap, ok := d.Context["permissionOptionKinds"].(map[string]any); ok {
 			for k, v := range rawMap {
-				if s, ok := v.(string); ok {
+				if s, ok := v.(string); ok && acpPermissionKinds[s] {
 					optKinds[k] = s
 				}
 			}
@@ -6927,6 +7002,14 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 			Kind:     k,
 		})
 	}
+	return nativeOpts, optKinds
+}
+
+func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.Session, n *proxy.Notification, d proxy.InteractionRequestedData, kindReg *InteractionKindRegistry) (bool, error) {
+	category, preview, _ := approvalPreview(d)
+	d.Title = proxy.RedactApprovalText(d.Title)
+	d.Description = proxy.RedactApprovalText(d.Description)
+	nativeOpts, optKinds := interactionOptions(d)
 	var turnNum int
 	m.liveMu.RLock()
 	if ls := m.live[sess.ID]; ls != nil {
@@ -6941,9 +7024,13 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 	if desc == "" {
 		desc = d.Title
 	}
+	d.Context = approvalContext(d, preview)
 	subj := map[string]any{"title": d.Title, "command": desc}
 	for k, v := range d.Context {
 		subj[k] = v
+	}
+	if len(d.Inputs) != 0 {
+		subj["inputs"] = d.Inputs
 	}
 	optsBytes, _ := json.Marshal(nativeOpts)
 	subjBytes, _ := json.Marshal(subj)
@@ -7016,10 +7103,12 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_interactions WHERE id = ?)`, d.InteractionID).Scan(&exists); err != nil || exists {
 			return false, err
 		}
+		// Keep milliseconds so an approval cannot predate an earlier PA ask
+		// by being rounded down to the start of the same second.
 		if err := approvalWrite(tx.ExecContext(ctx, `
 			INSERT INTO proxy_interactions
-				(id, session_id, turn_id, turn_number, category, description, subject_json, native_options_json, status, revision)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1)
+				(id, session_id, turn_id, turn_number, category, description, subject_json, native_options_json, status, revision, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, strftime('%Y-%m-%d %H:%M:%f', 'now'))
 		`, d.InteractionID, sess.ID, nullStr(n.TurnID), turnNum, category, desc, string(subjBytes), string(optsBytes))); err != nil {
 			return false, fmt.Errorf("insert approval: %w", err)
 		}
@@ -7130,6 +7219,9 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 				return
 			}
 			if ownerCanSee && m.addWhilePending(routeCtx, d.InteractionID, showToOwner) {
+				if m.bus != nil {
+					m.bus.Publish(bus.Event{Topic: "approval:handoff", SessionID: sess.ID, Payload: d.InteractionID})
+				}
 				emitOwnerAttention(routeCtx)
 				if updated, err := m.GetSession(routeCtx, sess.ID); err == nil {
 					m.emitSessionUpdated(routeCtx, updated)
@@ -7219,6 +7311,14 @@ func (m *Manager) CloseSettledRequests(ctx context.Context) {
 			m.emitAttentionControl([]ws.AttentionControlItem{{ID: inboxID, Generation: 1, Revision: inter.Revision, Read: true, Terminal: true}})
 		}
 		m.emitAttentionBadge(ctx)
+	}
+}
+
+func (m *Manager) emitCancelledApprovals(ctx context.Context, sessionID string, ids []string) {
+	for _, id := range ids {
+		if item, err := m.GetInteraction(ctx, id); err == nil {
+			m.emit("approval:updated", sessionID, map[string]any{"type": "approval:updated", "approval": item.ToApprovalWire()})
+		}
 	}
 }
 
@@ -7514,7 +7614,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		res, err = tx.ExecContext(txCtx, `
 			UPDATE sessions SET status = ?, unread = CASE WHEN quiet_for_owner != 0 OR archived != 0 THEN 0 WHEN ? THEN unread ELSE 1 END, revision = revision + 1, updated_at = ?
 			WHERE id = ? AND status IN ('new', 'running', 'pending')
-		`, sessStatus, quietCompletion, nowStr, sessionID)
+		`, sessStatus, quietCompletion || turnStatus == "stopped", nowStr, sessionID)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -7585,6 +7685,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 	m.liveMu.Unlock()
 
 	if len(cancelledIDs) > 0 {
+		m.emitCancelledApprovals(txCtx, sessionID, cancelledIDs)
 		ctrl := make([]ws.AttentionControlItem, 0, len(cancelledIDs))
 		for _, cid := range cancelledIDs {
 			ctrl = append(ctrl, ws.AttentionControlItem{
@@ -7667,12 +7768,9 @@ func (m *Manager) EnsureExecutorProxy(ctx context.Context, executor string) (*pr
 	if err != nil {
 		return nil, err
 	}
-	spec.OnNotification = func(n *proxy.Notification) {
-		m.handleProxyNotification(n)
-	}
-	spec.OnSessionFault = func(fault proxy.SessionFault) {
-		m.handleSessionFault(fault)
-	}
+	spec.DeferStreamNotifications = true
+	spec.OnNotification = m.handleProxyNotification
+	spec.OnSessionFault = m.handleSessionFault
 	origExit := spec.OnExit
 	spec.OnExit = func(info proxy.ExitInfo) {
 		m.reconcileProxyExit(info)
@@ -7736,12 +7834,9 @@ func (m *Manager) EnsureBootstrapProxy(ctx context.Context, pluginID string) (*p
 	spec.EnvOptions.RuntimeBootstrap = true
 	spec.EnvOptions.RuntimeBin = ""
 	spec.EnvOptions.ProtocolVersions = []string{"2.3", "2.2"}
-	spec.OnNotification = func(n *proxy.Notification) {
-		m.handleProxyNotification(n)
-	}
-	spec.OnSessionFault = func(fault proxy.SessionFault) {
-		m.handleSessionFault(fault)
-	}
+	spec.DeferStreamNotifications = true
+	spec.OnNotification = m.handleProxyNotification
+	spec.OnSessionFault = m.handleSessionFault
 	origExit := spec.OnExit
 	spec.OnExit = func(info proxy.ExitInfo) {
 		m.reconcileProxyExit(info)
@@ -7827,12 +7922,9 @@ func (m *Manager) EnsureAgentProxy(ctx context.Context, ag storage.Agent) (*prox
 	if err != nil {
 		return nil, err
 	}
-	spec.OnNotification = func(n *proxy.Notification) {
-		m.handleProxyNotification(n)
-	}
-	spec.OnSessionFault = func(fault proxy.SessionFault) {
-		m.handleSessionFault(fault)
-	}
+	spec.DeferStreamNotifications = true
+	spec.OnNotification = m.handleProxyNotification
+	spec.OnSessionFault = m.handleSessionFault
 	origExit := spec.OnExit
 	spec.OnExit = func(info proxy.ExitInfo) {
 		m.reconcileProxyExit(info)
@@ -7934,27 +8026,57 @@ func (m *Manager) reconcileProxyExit(info proxy.ExitInfo) {
 	}
 }
 
-// handleSessionFault validates originating client AND stream generation BEFORE mutating any
-// session state so spoofed or stale-stream fault callbacks can never corrupt an active session (P0-01).
+func (m *Manager) streamFaultDone(sessionID string) <-chan struct{} {
+	m.liveMu.RLock()
+	defer m.liveMu.RUnlock()
+	if ls := m.live[sessionID]; ls != nil {
+		return ls.streamFaultDone
+	}
+	return nil
+}
+
+// Fence the exact generation before returning to the reader. Only the reader
+// can resolve interrupt/close replies, so it must never wait for those RPCs.
 func (m *Manager) handleSessionFault(fault proxy.SessionFault) {
 	if fault.Client == nil || fault.SessionID == "" || fault.StreamID == "" {
 		return
 	}
-	m.liveMu.RLock()
+	m.liveMu.Lock()
+	defer m.liveMu.Unlock()
 	ls := m.live[fault.SessionID]
-	activeTurnID := ""
-	if ls != nil && ls.client == fault.Client && ls.streamID == fault.StreamID {
-		activeTurnID = ls.activeTurnID
+	if m.closed || ls == nil || ls.client != fault.Client || ls.streamID != fault.StreamID || ls.streamFaultDone != nil {
+		return
 	}
-	m.liveMu.RUnlock()
-	if activeTurnID != "" {
+	ls.streamFaultDone = make(chan struct{})
+	turnID, lease := ls.activeTurnID, ls.hostLease
+	m.bgWG.Go(func() {
+		defer close(ls.streamFaultDone)
+		if turnID != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = fault.Client.TurnInterrupt(ctx, proxy.TurnInterruptParams{
+				SessionID: fault.SessionID, StreamID: fault.StreamID, TurnID: turnID,
+			})
+			cancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = fault.Client.SessionClose(ctx, fault.SessionID, fault.StreamID)
+		cancel()
+		if lease != nil && lease.Revoke != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = lease.Revoke(ctx)
+			cancel()
+		}
+		if turnID == "" {
+			return
+		}
 		errMsg := "session protocol fault"
 		if fault.Err != nil {
 			errMsg = proxy.RedactDiagnosticText(fault.Err.Error())
 		}
-		m.queueStartFailed(fault.SessionID, activeTurnID, errMsg)
-		m.finishTurnTransaction(m.bgCtx, fault.SessionID, activeTurnID, "failed", "other", errMsg)
-	}
+		m.queueStartFailed(fault.SessionID, turnID, errMsg)
+		err := m.finishTurnTransaction(m.bgCtx, fault.SessionID, turnID, "failed", "other", errMsg)
+		m.notifyStopWaiter(fault.SessionID, turnID, err)
+	})
 }
 
 // ---- Sidechats (P0-05: private resume_ref_id, parent verification; P1-18: fail closed + public DTO) ----
@@ -8176,6 +8298,7 @@ func (m *Manager) CreateSidechat(ctx context.Context, parentSessionID, sidechatI
 		return SideChatPublicSnapshot{}, fmt.Errorf("%w: live routing collision for %q", ErrConflict, sidechatID)
 	}
 	m.live[sidechatID] = &liveSession{
+		sidechatParent:   parentSessionID,
 		client:           parentClient,
 		supervisorKey:    parentSupKey,
 		sessionScoped:    parentSessionScoped,
@@ -8192,6 +8315,7 @@ func (m *Manager) CreateSidechat(ctx context.Context, parentSessionID, sidechatI
 	unlockAgent()
 	unlockParent()
 
+	parentClient.ActivateStream(sidechatID, res.Sidechat.StreamID)
 	rec, err := m.getSidechatInternal(ctx, sidechatID)
 	if err != nil {
 		return SideChatPublicSnapshot{}, err
@@ -8205,6 +8329,8 @@ func (m *Manager) CreateSidechat(ctx context.Context, parentSessionID, sidechatI
 }
 
 func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionID string) (SideChatPublicSnapshot, error) {
+	unlock := m.lockSessionOp(sidechatID)
+	defer unlock()
 	if m.isSessionCreating(parentSessionID) {
 		return SideChatPublicSnapshot{}, fmt.Errorf("%w: parent session %q creation is still in progress", ErrConflict, parentSessionID)
 	}
@@ -8215,6 +8341,10 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 	// P0-05: Strictly verify persisted parent session ownership!
 	if rec.ParentSessionID != parentSessionID {
 		return SideChatPublicSnapshot{}, fmt.Errorf("%w: sidechat does not belong to parent session", ErrConflict)
+	}
+	// Opening another Web tab must not replace the current turn's stream.
+	if m.hasActiveTurn(sidechatID) {
+		return rec.ToPublicSnapshot(), nil
 	}
 	parentSess, err := m.GetSession(ctx, parentSessionID)
 	if err != nil {
@@ -8270,11 +8400,28 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 	// P1-02 (Round 8): Serialize SideChat resume commit & live publication with parent rebind and agent mutations!
 	unlockParent := m.lockSessionOp(parentSessionID)
 	unlockAgent := m.lockAgentOp(startParentAgentID)
+	m.liveMu.RLock()
+	child := m.live[sidechatID]
+	sameStream := child != nil && child.client == parentClient && child.streamID == res.Sidechat.StreamID
+	faulted := sameStream && child.streamFaultDone != nil
+	m.liveMu.RUnlock()
 	if vErr := m.validateParentForSidechatLocked(ctx, parentSessionID, startParentAgentID, ls, parentClient, parentStreamID, parentAgentFP, parentAgentGen); vErr != nil {
 		unlockAgent()
 		unlockParent()
-		cleanupOrphanedResume()
+		if !sameStream {
+			cleanupOrphanedResume()
+		}
 		return SideChatPublicSnapshot{}, vErr
+	}
+	if sameStream {
+		// The existing route continued receiving events during the RPC.
+		// Do not replace its active turn or overwrite newer state with the reply.
+		unlockAgent()
+		unlockParent()
+		if faulted || !parentClient.StreamReady(sidechatID, res.Sidechat.StreamID) {
+			return SideChatPublicSnapshot{}, ErrProxyNotReady
+		}
+		return m.resumedSidechatSnapshot(ctx, sidechatID, parentSessionID)
 	}
 
 	m.writeMu.Lock()
@@ -8291,6 +8438,7 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 
 	m.liveMu.Lock()
 	m.live[sidechatID] = &liveSession{
+		sidechatParent:   parentSessionID,
 		client:           parentClient,
 		supervisorKey:    parentSupKey,
 		sessionScoped:    parentSessionScoped,
@@ -8307,6 +8455,11 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 	unlockAgent()
 	unlockParent()
 
+	parentClient.ActivateStream(sidechatID, res.Sidechat.StreamID)
+	return m.resumedSidechatSnapshot(ctx, sidechatID, parentSessionID)
+}
+
+func (m *Manager) resumedSidechatSnapshot(ctx context.Context, sidechatID, parentSessionID string) (SideChatPublicSnapshot, error) {
 	updated, err := m.getSidechatInternal(ctx, sidechatID)
 	if err != nil {
 		return SideChatPublicSnapshot{}, err
@@ -8320,6 +8473,8 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 }
 
 func (m *Manager) CloseSidechat(ctx context.Context, sidechatID string) (string, bool, error) {
+	unlock := m.lockSessionOp(sidechatID)
+	defer unlock()
 	rec, err := m.getSidechatInternal(ctx, sidechatID)
 	if err != nil {
 		return "", false, err
@@ -8352,6 +8507,7 @@ func (m *Manager) CloseSidechat(ctx context.Context, sidechatID string) (string,
 	if err != nil {
 		return "", false, err
 	}
+	m.notifyStopWaiter(sidechatID, "", ErrNotFound)
 	m.takeLiveSession(sidechatID)
 	m.emit("sidechat:closed", rec.ParentSessionID, map[string]any{
 		"type":                  "sidechat:closed",
@@ -8401,6 +8557,7 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 	if ls == nil || ls.client == nil || ls.client.IsClosed() {
 		if parentLS != nil && parentLS.client != nil && !parentLS.client.IsClosed() && sc.StreamID != nil && *sc.StreamID != "" {
 			ls = &liveSession{
+				sidechatParent:   sc.ParentSessionID,
 				client:           parentLS.client,
 				supervisorKey:    parentLS.supervisorKey,
 				agentID:          parentLS.agentID,
@@ -8511,40 +8668,65 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 	}, nil
 }
 
-func (m *Manager) handleSidechatNotification(ctx context.Context, sc sidechatRecord, n *proxy.Notification) {
-	evType, callID, payload, traceOnly := ProjectProxyNotification(n, nil)
-	if !traceOnly && evType != "" {
-		dataJSON, _ := json.Marshal(payload)
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(ctx, `
-			INSERT INTO sidechat_events (sidechat_id, turn_id, event_type, call_id, data_json)
-			VALUES (?, ?, ?, ?, ?)
-		`, sc.ID, n.TurnID, evType, callID, string(dataJSON))
-		m.writeMu.Unlock()
+func (m *Manager) handleSidechatNotification(ctx context.Context, sc sidechatRecord, ls *liveSession, n *proxy.Notification) {
+	if sc.StreamID == nil || *sc.StreamID != ls.streamID || sc.State == "closed" || sc.State == "closing" {
+		return
 	}
-	switch n.Data.(type) {
-	case proxy.TurnCompletedData, proxy.TurnFailedData:
-		nextState := "idle"
-		if _, isFail := n.Data.(proxy.TurnFailedData); isFail {
-			nextState = "error"
+	if d, ok := n.Data.(proxy.InteractionRequestedData); ok {
+		m.liveMu.RLock()
+		_, replay := ls.sidechatRequests[d.InteractionID]
+		m.liveMu.RUnlock()
+		if replay {
+			return
 		}
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
-			UPDATE sidechat_transients SET state = ?, updated_at = datetime('now') WHERE id = ?
-		`, nextState, sc.ID)
-		m.writeMu.Unlock()
+	}
+	evType, callID, payload, traceOnly := ProjectProxyNotification(n, ls.kindReg)
+	if traceOnly || evType == "" {
+		return
+	}
+	nextState := ""
+	switch n.Data.(type) {
+	case proxy.TurnCompletedData:
+		nextState = "idle"
+	case proxy.TurnFailedData:
+		nextState = "error"
+	}
+	if err := m.recordSidechatEvent(ctx, ls, sc.ID, n.TurnID, evType, callID, payload, nextState); err != nil {
+		m.notifyStopWaiter(sc.ID, n.TurnID, err)
+		return
+	}
+	switch d := n.Data.(type) {
+	case proxy.InteractionRequestedData:
+		m.registerSidechatRequest(sc, ls, n.TurnID, d, payload)
+	case proxy.InteractionResolvedData:
 		m.liveMu.Lock()
-		if ls := m.live[sc.ID]; ls != nil && ls.activeTurnID == n.TurnID {
+		// Retain a tombstone until turn end so replay cannot re-arm a decision.
+		if _, ok := ls.sidechatRequests[d.InteractionID]; ok {
+			ls.sidechatRequests[d.InteractionID] = Interaction{}
+		}
+		ls.kindReg.Delete(d.InteractionID)
+		m.liveMu.Unlock()
+	case proxy.TurnCompletedData, proxy.TurnFailedData:
+		m.liveMu.Lock()
+		if m.live[sc.ID] == ls && ls.activeTurnID == n.TurnID {
 			ls.activeTurnID = ""
 			ls.activeTurnStarted = 0
+			for id := range ls.sidechatRequests {
+				ls.kindReg.Delete(id)
+			}
+			ls.sidechatRequests = nil
 		}
 		m.liveMu.Unlock()
 	}
-	if updated, err := m.getSidechatInternal(ctx, sc.ID); err == nil {
+	updated, err := m.getSidechatInternal(ctx, sc.ID)
+	if err == nil {
 		m.emit("sidechat:updated", sc.ParentSessionID, map[string]any{
 			"type":     "sidechat:updated",
 			"sidechat": updated.ToPublicSnapshot(),
 		})
+	}
+	if nextState != "" {
+		m.notifyStopWaiter(sc.ID, n.TurnID, err)
 	}
 }
 
@@ -9087,6 +9269,7 @@ func queueUpdated(sessionID string, rev int, queue []QueueEntry) map[string]any 
 
 func (m *Manager) emitEventRecord(rec EventRecord, provider string) {
 	frame := map[string]any{
+		"id":         rec.ID,
 		"type":       "event",
 		"session_id": rec.SessionID,
 		"turn":       rec.TurnNumber,

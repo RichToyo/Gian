@@ -1,54 +1,45 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-// Static guards for the composer popover frames (coding.css): the `+` add
-// menu, the `@` file popover, the slash popover, and the session-reference
-// picker are one visual family and must share the `.popover` base frame
-// tokens — surface / r-3 / shadow-2. The picker originally overrode these
-// with the tinted --surface-2 / --r-2 / hairline-shadow frame, which read as
-// a lavender sheet next to the clean `+` menu.
-describe('composer popover frames (coding.css)', () => {
-  const css = readFileSync('src/styles/coding.css', 'utf8');
-  const frame = (selector: string) =>
-    css.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+// The composer's menus are one family: "+", an option's choices, "…", the
+// ways to send, the picker for another conversation, and the one that opens
+// while you type. Since v0.8.5 they are the shared menu (controls.css), so
+// their surface, corners and shadow are said once. The picker once had a
+// tinted sheet of its own beside a clean "+" menu.
+const read = (path: string) => readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const composer = read('src/components/composer/composer.css');
+const rules = (css: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector!.trim().replace(/\s+/g, ' '), body: body! }));
 
-  for (const selector of ['\\.cmp-session-pop', '\\.cmp-file-pop', '\\.cmp-slash-pop']) {
-    describe(selector, () => {
-      it('uses the standard popover surface, radius, and shadow tokens', () => {
-        const body = frame(selector);
-        expect(body).toMatch(/background:\s*var\(--surface\)/);
-        expect(body).toMatch(/border-radius:\s*var\(--r-3\)/);
-        expect(body).toMatch(/box-shadow:\s*var\(--shadow-2\)/);
-        expect(body).not.toContain('var(--surface-2)');
-        expect(body).not.toContain('var(--r-2)');
-      });
-    });
-  }
+describe('the composer’s menus', () => {
+  it('have no surface, corners or shadow of their own', () => {
+    const own = rules(composer).filter(rule => /menu|suggest|-pop/.test(rule.selector) && /(?:background|border-radius|box-shadow|z-index):/.test(rule.body));
+    expect(own).toEqual([]);
+  });
 
-  it('fixed-positions the session picker like the other portaled popovers', () => {
-    const body = frame('\\.cmp-session-pop');
-    expect(body).toMatch(/position:\s*fixed/);
-    expect(body).toMatch(/z-index:\s*100/);
+  it.each([
+    ['"+" and the ways to send', 'src/components/composer/write-tools.tsx', /useMenuButton\(/],
+    ['the options and "…"', 'src/components/composer/composer-options.tsx', /useMenuButton\(/],
+    ['the picker for another conversation', 'src/components/composer/session-reference-picker.tsx', /<Menu\b/],
+    ['the menu while typing', 'src/components/composer/suggest.tsx', /className="ui-menu suggest"/],
+  ])('%s: the shared menu', (_name, path, part) => {
+    expect(readFileSync(path, 'utf8')).toMatch(part);
   });
 });
 
-// Composer controls (model, effort, approval) use the UI font like the
-// mockup — monospace is for code only (owner 2026-12-03). They sit apart by
-// spacing only; the "|" separators are gone (owner 2026-12-05).
-describe('composer control font (coding.css)', () => {
-  const css = readFileSync('src/styles/coding.css', 'utf8');
-  const rule = (selector: string) =>
-    css.match(new RegExp(`(?:^|\\n)${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
-
-  it('has no separator rule left', () => {
-    expect(css).not.toContain('.cmp-control-sep');
+// The composer's options (model, effort, approval) use the UI font:
+// monospace is for code only (owner 2026-12-03). They sit apart by spacing
+// only; the "|" separators are gone (owner 2026-12-05).
+describe('the composer’s options', () => {
+  it('are in the UI font', () => {
+    const body = rules(composer).find(rule => rule.selector === '.composer-option')!.body;
+    expect(body).toMatch(/font:[^;]*var\(--font-sans\)/);
+    expect(body).not.toContain('var(--font-mono)');
   });
 
-  for (const selector of ['\\.composer-opt', '\\.cmp-model']) {
-    it(`${selector.replace(/\\/g, '')} uses the sans UI font`, () => {
-      const body = rule(selector);
-      expect(body).toMatch(/var\(--font-sans\)/);
-      expect(body).not.toContain('var(--font-mono)');
-    });
-  }
+  it('stand apart by space, without a line between them', () => {
+    const row = rules(composer).find(rule => rule.selector === '.composer-options')!.body;
+    expect(row).toMatch(/gap:\s*4px/);
+    expect(composer).not.toMatch(/\.composer-option[\w-]*(?:::before|::after|\s*\+)/);
+    expect(readFileSync('src/components/composer/composer-options.tsx', 'utf8')).not.toContain('composer-divider');
+  });
 });

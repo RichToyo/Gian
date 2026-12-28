@@ -166,8 +166,9 @@ describe('ConversationView DM uploader fallback', () => {
   it('falls back to channel attachment upload in a DM when no session uploader is provided', async () => {
     const posted: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (!(init?.body instanceof FormData)) return new Response('{}', { status: 404 });
       posted.push(url);
-      const file = (init.body as FormData).get('file') as File;
+      const file = init.body.get('file') as File;
       return new Response(JSON.stringify({
         id: 'dm-up-1.png',
         ref: 'dm-up-1.png',

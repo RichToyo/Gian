@@ -1,34 +1,11 @@
 /**
- * Git History — panel 2 commit change-set review (Sheet 'commit' tab body).
- * Visual + interaction baseline: design/git-history/index.html §3.
- *
- * - History is a SINGLETON sheet group: one commit tab, clicking another
- *   commit replaces it — so the tab strip is hidden and this body carries the
- *   whole header (subject / git meta / divider / stats + actions toolbar).
- * - The commit detail loads once per commit and survives rail switches (the
- *   group stays mounted in its slot).
- * - File patches load LAZILY per file — on expand or when the placeholder
- *   scrolls near the viewport (IntersectionObserver); never a prefetched N+1
- *   (git-history proposal §5).
- * - merge commits review against the first parent, root commits against the
- *   empty tree — both fixed by the host contract (`detail.base`), the base
- *   strip is display-only.
- * - stacked⇄side-by-side and word-wrap share their persisted preference with
- *   the Diffs panel-2 body.
- * - subject/meta/actions remain pinned and expose previous/next file review.
+ * One commit (Preview): a row of tools, its words, and every file with its lines
+ * (DiffFile), each asked for when it comes near, never all at once. A merge is
+ * compared with its first parent and a first commit with nothing, as the Host
+ * says (`detail.base`). What is loaded stays while the tab is open.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Copy,
-  EllipsisVertical,
-  FileIcon,
-  GitCompare,
-  TriangleAlert,
-} from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { ChevronsDownUp, ChevronsUpDown, Copy, EllipsisVertical, GitCompare } from 'lucide-react';
 import {
   loadGitHistoryCommit,
   loadGitHistoryFileDiff,
@@ -43,163 +20,22 @@ import {
   setHistoryCommitFileState,
   useHistoryCommitState,
 } from '../controllers/use-history-commit.js';
+import { formatDayTime } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import { relTime } from '../views/session-list-status.js';
 import { useReviewFileNavigation } from '../controllers/use-review-file-navigation.js';
-import {
-  DiffViewControls,
-  FileNavigationControls,
-  useDiffViewPreferences,
-} from './DiffViewControls.js';
-import { DiffBody } from './Sheet.js';
+import { DiffFile, type FilePatch } from './DiffBody.js';
+import { DiffStats, DiffViewControls, FileNavigationControls, useDiffViewPreferences } from './DiffViewControls.js';
+import { ToolRow, type FileMarkKind } from './DocParts.js';
 import type { SheetTab } from './sheet-model.js';
+import { Banner, Button, EmptyState, IconButton, tip, useMenuButton } from '../ui/index.js';
 
-/** Status badge for one changed file — letter + color double-code the kind
- *  (never color alone). */
-function statusBadge(file: GitHistoryChangedFile): { cls: string; txt: string } {
-  if (file.binary) return { cls: 'bin', txt: 'B' };
-  switch (file.status) {
-    case 'added': return { cls: 'add', txt: 'A' };
-    case 'deleted': return { cls: 'del', txt: 'D' };
-    case 'renamed': return { cls: 'ren', txt: 'R' };
-    case 'copied': return { cls: 'ren', txt: 'C' };
-    case 'type-changed': return { cls: 'sub', txt: 'T' };
-    case 'modified': return { cls: 'mod', txt: 'M' };
-    default: return { cls: 'sub', txt: '?' };
-  }
-}
-
-function FileDiffBlock({
-  ownerKey,
-  workingTreeId,
-  sha,
-  file,
-  split,
-  wrap,
-  collapsed,
-  onToggle,
-}: {
-  ownerKey: string;
-  workingTreeId: string;
-  sha: string;
-  file: GitHistoryChangedFile;
-  split: boolean;
-  wrap: boolean;
-  collapsed: boolean;
-  onToggle: () => void;
-}) {
-  const t = useT();
-  const viewState = useHistoryCommitState(ownerKey);
-  const state = viewState.files[file.path] ?? { status: 'idle', diff: null };
-  const anchorRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef(state.status);
-  const requestSeq = useRef(0);
-
-  useEffect(() => { statusRef.current = state.status; }, [state.status]);
-
-  const startLoad = useCallback(() => {
-    if (statusRef.current === 'loading' || statusRef.current === 'loaded') return;
-    statusRef.current = 'loading';
-    const seq = ++requestSeq.current;
-    setHistoryCommitFileState(ownerKey, file.path, { status: 'loading', diff: null });
-    loadGitHistoryFileDiff(workingTreeId, sha, file.path)
-      .then(diff => {
-        if (requestSeq.current !== seq) return;
-        statusRef.current = 'loaded';
-        setHistoryCommitFileState(ownerKey, file.path, { status: 'loaded', diff });
-      })
-      .catch(() => {
-        if (requestSeq.current !== seq) return;
-        statusRef.current = 'error';
-        setHistoryCommitFileState(ownerKey, file.path, { status: 'error', diff: null });
-      });
-  }, [ownerKey, workingTreeId, sha, file.path]);
-
-  /* Viewport trigger: load when the placeholder scrolls near the visible
-   *  area. Binary files never fetch — there is no textual diff to show. */
-  useEffect(() => {
-    if (collapsed || file.binary || state.status !== 'idle') return;
-    const el = anchorRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      startLoad();
-      return;
-    }
-    const io = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting)) {
-        io.disconnect();
-        startLoad();
-      }
-    }, { rootMargin: '240px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [collapsed, file.binary, state.status, startLoad]);
-
-  const badge = statusBadge(file);
-  const body: React.ReactNode = collapsed ? null : file.binary ? (
-    <div className="cs-file-body">
-      <div className="cs-file-note">
-        <FileIcon size={ICON_SIZE_SMALL} aria-hidden />
-        <span>{t('history.file.binary')}</span>
-      </div>
-    </div>
-  ) : state.status === 'loading' || state.status === 'idle' ? (
-    <div className="cs-file-body" ref={anchorRef}>
-      <div className="sk" aria-label={t('history.file.loading')}>
-        <span className="sk-line hunk" />
-        <span className="sk-line" style={{ width: '88%' }} />
-        <span className="sk-line" style={{ width: '72%' }} />
-        <span className="sk-line" style={{ width: '81%' }} />
-      </div>
-    </div>
-  ) : state.status === 'error' ? (
-    <div className="cs-file-body">
-      <div className="cs-file-note err" role="alert">
-        <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-        <span style={{ flex: 1, minWidth: 0 }}>{t('history.file.failed')}</span>
-        <button className="btn secondary sm" onClick={e => { e.stopPropagation(); startLoad(); }}>
-          {t('common.retry')}
-        </button>
-      </div>
-    </div>
-  ) : (
-    <div className="cs-file-body">
-      {state.diff?.truncated && (
-        <div className="cs-file-note warn" role="status">
-          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-          <span>{t('history.file.truncated')}</span>
-        </div>
-      )}
-      {state.diff && <DiffBody diffText={state.diff.diff} path={file.path} split={split} wrap={wrap} />}
-    </div>
-  );
-
-  return (
-    <div className={`cs-file${collapsed ? ' collapsed' : ''}`} data-path={file.path}>
-      <div className="cs-file-head" role="button" tabIndex={0} aria-expanded={!collapsed}
-           title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-           onClick={onToggle}
-           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}>
-        <span className="caret"><ChevronDown size={ICON_SIZE_SMALL} aria-hidden /></span>
-        <span className={`cs-badge ${badge.cls}`}>{badge.txt}</span>
-        <span className="cs-file-path">
-          {file.oldPath
-            ? <><span className="old">{file.oldPath}</span><span className="arrow">→</span>{file.path}</>
-            : file.path}
-        </span>
-        {file.binary
-          ? <span className="tag-note">{t('history.file.binaryTag')}</span>
-          : (
-            <span className="stat">
-              {file.added > 0 && <span className="add">+{file.added}</span>}
-              {file.removed > 0 && <span className="del">−{file.removed}</span>}
-            </span>
-          )}
-      </div>
-      {body}
-    </div>
-  );
-}
+/** What happened to a file, as the Host says it. */
+const MARK: Partial<Record<GitHistoryChangedFile['status'], FileMarkKind>> = {
+  added: 'added', deleted: 'deleted', renamed: 'renamed', copied: 'copied', 'type-changed': 'type', modified: 'modified',
+};
+const IDLE: FilePatch = { status: 'idle', diff: null };
 
 export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
   const t = useT();
@@ -209,14 +45,13 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
     ?? JSON.stringify([null, tab.id, workingTreeId, sha]);
   const viewState = useHistoryCommitState(ownerKey);
   const { detail, loadError, loading, collapsed } = viewState;
-  const [menuOpen, setMenuOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const { wrap, split, toggleWrap, toggleSplit } = useDiffViewPreferences();
   const filePaths = useMemo(() => detail?.files.map(file => file.path) ?? [], [detail]);
   const expandFile = useCallback((path: string) => {
     if (collapsed[path]) setHistoryCommitCollapsed(ownerKey, path, false);
   }, [ownerKey, collapsed]);
-  const fileNavigation = useReviewFileNavigation(rootRef, filePaths, expandFile);
+  const fileNavigation = useReviewFileNavigation(scrollRef, filePaths, expandFile);
 
   const load = useCallback(() => {
     if (!workingTreeId || !sha) {
@@ -249,25 +84,30 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
     if (!getHistoryCommitState(ownerKey).requested) load();
   }, [ownerKey, load]);
 
+  const ready = detail !== null;
   useEffect(() => {
-    const scroller = rootRef.current?.closest<HTMLElement>('.sheet-content');
-    if (scroller) scroller.scrollTop = viewState.scrollTop;
-    if (!scroller) return;
-    const onScroll = () => saveHistoryCommitScroll(ownerKey, scroller.scrollTop);
-    scroller.addEventListener('scroll', onScroll);
-    return () => scroller.removeEventListener('scroll', onScroll);
-  }, [ownerKey]);
+    if (ready && scrollRef.current) scrollRef.current.scrollTop = getHistoryCommitState(ownerKey).scrollTop;
+  }, [ownerKey, ready]);
+
+  const loadFile = (path: string) => {
+    if (!workingTreeId || ['loading', 'loaded'].includes(getHistoryCommitState(ownerKey).files[path]?.status ?? 'idle')) return;
+    setHistoryCommitFileState(ownerKey, path, { status: 'loading', diff: null });
+    loadGitHistoryFileDiff(workingTreeId, sha, path)
+      .then(diff => setHistoryCommitFileState(ownerKey, path, { status: 'loaded', diff }))
+      .catch(() => setHistoryCommitFileState(ownerKey, path, { status: 'error', diff: null }));
+  };
 
   function copy(text: string, key: string): void {
     try { void navigator.clipboard?.writeText(text).catch(() => undefined); } catch { /* clipboard blocked */ }
     toast({ kind: 'success', message: t(key) });
-    setMenuOpen(false);
   }
 
+  const more = useMenuButton(() => [
+    { id: 'copy-sha', label: t('history.copySha'), icon: Copy, onSelect: () => copy(sha, 'history.copied.sha') },
+    { id: 'copy-subject', label: t('history.copySubject'), icon: Copy, onSelect: () => copy(detail?.subject ?? '', 'history.copied.subject') },
+  ], { label: t('sheet.more'), align: 'end' });
+
   const short = sha.slice(0, 7);
-  const totals = detail
-    ? detail.files.reduce((acc, f) => ({ add: acc.add + f.added, del: acc.del + f.removed }), { add: 0, del: 0 })
-    : { add: 0, del: 0 };
   const allCollapsed = !!detail && detail.files.length > 0
     && detail.files.every(file => collapsed[file.path] === true);
 
@@ -283,120 +123,70 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
   }
 
   return (
-    <div className={`cs-root${wrap ? '' : ' cs-nowrap'}`} ref={rootRef}>
+    <>
       {tab.orphaned && (
-        <div className="cs-banner" role="alert">
-          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-          <span><b>{t('history.orphaned.title')}</b> {t('history.orphaned.sub')}</span>
-        </div>
+        <Banner tone="warning" role="alert"><b>{t('history.orphaned.title')}</b> {t('history.orphaned.sub')}</Banner>
       )}
-
       {loading ? (
-        <div className="cs-head-skeleton">
-          <span className="sk-line" style={{ width: '46%', height: 16 }} />
-          <span className="sk-line" style={{ width: '64%' }} />
-          <span className="sk-line" style={{ width: '38%' }} />
+        <div className="sk" role="status" aria-label={t('common.loading')}>
+          {[46, 64, 38].map(width => <span key={width} className="sk-line" style={{ width: `${width}%` }} />)}
         </div>
       ) : loadError ? (
-        <div className="sheet-empty">
-          {loadError}
-          <button className="btn sm secondary" type="button" onClick={load}>{t('sheet.retry')}</button>
-        </div>
+        <EmptyState kind="unavailable" role="alert" title={loadError} action={<Button size="sm" onClick={load}>{t('sheet.retry')}</Button>} />
       ) : detail ? (
         <>
-          <div className="cs-pinned-head">
-            <div className="cs-head">
-              <div className="cs-subject">{detail.subject}</div>
+          <ToolRow>
+            <DiffStats files={detail.files} />
+            <span className="tool-gap" />
+            <span className="tool-actions">
+              <FileNavigationControls {...fileNavigation} />
+              <IconButton size="composer" icon={allCollapsed ? <ChevronsUpDown /> : <ChevronsDownUp />} label={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
+                onClick={toggleAllFiles} />
+              <DiffViewControls split={split} wrap={wrap} onToggleSplit={toggleSplit} onToggleWrap={toggleWrap} />
+              <IconButton size="composer" icon={<EllipsisVertical />} label={t('sheet.more')} {...more.button} />
+              {more.menu}
+            </span>
+          </ToolRow>
+          <div className="doc-body cs-files" ref={scrollRef} onScroll={event => saveHistoryCommitScroll(ownerKey, event.currentTarget.scrollTop)}>
+            <header className="cs-head">
+              <h2 className="cs-subject">{detail.subject}</h2>
               <div className="cs-meta">
-                <button className="cs-sha-btn" title={t('history.copySha')} onClick={() => copy(sha, 'history.copied.sha')}>
-                  {short}<Copy size={ICON_SIZE_SMALL} aria-hidden />
+                <button type="button" className="cs-sha-btn" {...tip(t('history.copySha'))} onClick={() => copy(sha, 'history.copied.sha')}>
+                  {short}<Copy aria-hidden />
                 </button>
-                <span className="cs-author">
-                  <span className="cs-avatar">{(detail.author.name || '?').slice(0, 1)}</span>
-                  {detail.author.name}
-                </span>
-                <span className="cs-date" title={detail.committedAt}>
-                  {t('history.committed')} {new Date(detail.committedAt).toLocaleString('en')} · {relTime(detail.committedAt)}
-                </span>
-                {detail.isMerge && (
-                  <span className="cs-base" title={t('history.base.mergeTitle')}>
-                    <GitCompare size={ICON_SIZE_SMALL} aria-hidden />
-                    {t('history.base.merge')} <b>&nbsp;{detail.base.slice(0, 7)}</b>
-                  </span>
-                )}
-                {detail.isRoot && (
-                  <span className="cs-base" title={t('history.base.rootTitle')}>
-                    <GitCompare size={ICON_SIZE_SMALL} aria-hidden />
-                    {t('history.base.root')}
+                <span className="cs-author">{detail.author.name}</span>
+                <span {...tip(detail.committedAt)}>{t('history.committed')} {formatDayTime(Date.parse(detail.committedAt))} · {relTime(detail.committedAt)}</span>
+                {(detail.isMerge || detail.isRoot) && (
+                  <span className="cs-base" {...tip(t(detail.isMerge ? 'history.base.mergeTitle' : 'history.base.rootTitle'))}>
+                    <GitCompare aria-hidden />
+                    {detail.isMerge ? <>{t('history.base.merge')} <b>{detail.base.slice(0, 7)}</b></> : t('history.base.root')}
                   </span>
                 )}
               </div>
-            </div>
-            <div className="cs-toolbar">
-              <span className="cs-stats">
-                <span className="files">{detail.files.length} {t('changes.files')}</span>
-                <span className="add">+{totals.add}</span>
-                <span className="del">−{totals.del}</span>
-              </span>
-              <span className="cs-actions">
-                <FileNavigationControls
-                  canPrevious={fileNavigation.canPrevious}
-                  canNext={fileNavigation.canNext}
-                  onPrevious={fileNavigation.previous}
-                  onNext={fileNavigation.next}
+            </header>
+            {detail.files.map(file => {
+              const state = viewState.files[file.path];
+              return (
+                <DiffFile
+                  key={`${ownerKey}:${file.oldPath ?? ''}->${file.path}`}
+                  path={file.path}
+                  from={file.oldPath}
+                  kind={file.binary ? 'binary' : MARK[file.status] ?? 'unknown'}
+                  added={file.added}
+                  removed={file.removed}
+                  binary={file.binary}
+                  patch={state ? { status: state.status, diff: state.diff?.diff ?? null, truncated: state.diff?.truncated } : IDLE}
+                  collapsed={collapsed[file.path] ?? false}
+                  split={split}
+                  wrap={wrap}
+                  onToggle={() => setHistoryCommitCollapsed(ownerKey, file.path, !(collapsed[file.path] ?? false))}
+                  onLoad={() => loadFile(file.path)}
                 />
-                <button className="sheet-tabs-act"
-                        title={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
-                        aria-label={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
-                        onClick={toggleAllFiles}>
-                  {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
-                </button>
-                <DiffViewControls split={split} wrap={wrap}
-                                  onToggleSplit={toggleSplit} onToggleWrap={toggleWrap} />
-                <span className="h-menu-anchor">
-                  <button className={`sheet-tabs-act${menuOpen ? ' active' : ''}`} title={t('sheet.more')}
-                          aria-label={t('sheet.more')} aria-haspopup="menu" aria-expanded={menuOpen}
-                          onClick={() => setMenuOpen(o => !o)}>
-                    <EllipsisVertical aria-hidden />
-                  </button>
-                  {menuOpen && (
-                    <>
-                      <div className="h-menu-backdrop" onClick={() => setMenuOpen(false)} />
-                      <div className="h-menu cs-menu" role="menu">
-                        <button role="menuitem" onClick={() => copy(sha, 'history.copied.sha')}>
-                          <Copy size={ICON_SIZE_SMALL} aria-hidden /> {t('history.copySha')}
-                        </button>
-                        <button role="menuitem" onClick={() => copy(detail.subject, 'history.copied.subject')}>
-                          <Copy size={ICON_SIZE_SMALL} aria-hidden /> {t('history.copySubject')}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </span>
-              </span>
-            </div>
-          </div>
-          <div className="cs-files">
-            {detail.files.map(f => (
-              <FileDiffBlock
-                key={`${ownerKey}:${f.oldPath ?? ''}->${f.path}`}
-                ownerKey={ownerKey}
-                workingTreeId={workingTreeId!}
-                sha={sha}
-                file={f}
-                split={split}
-                wrap={wrap}
-                collapsed={collapsed[f.path] ?? false}
-                onToggle={() => setHistoryCommitCollapsed(
-                  ownerKey,
-                  f.path,
-                  !(collapsed[f.path] ?? false),
-                )}
-              />
-            ))}
+              );
+            })}
           </div>
         </>
       ) : null}
-    </div>
+    </>
   );
 }

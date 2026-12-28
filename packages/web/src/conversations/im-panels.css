@@ -1,36 +1,24 @@
-/* v0.8.4 WS-B2: the Members pill, the Members and Search panels, and the jump
-   flash. Soft and rounded, quiet states, no full-row dividers; every colour
-   is a skin token. The text pairs pass AA on all 32 skins
+/* v0.8.4 WS-B2: the Members pill, and the Members and Search panels. Soft and
+   rounded, quiet states, no full-row dividers; every colour is a skin token. The text pairs pass AA on all 32 skins
    (test/mention-contrast.test.ts, "IM panels"). */
 
 /* ── The head's Members pill ─────────────────────────────────────────── */
 /* It never shrinks: when the head is narrow, the title gives way. */
-.cv-head-btn.cv-members-pill { flex-shrink: 0; gap: 6px; width: auto; height: 28px; padding: 0 9px 0 4px; border-radius: var(--r-pill); }
+.cv-members-pill { gap: 4px; padding: 0 8px 0 3px; }
 .cv-members-stack { display: inline-flex; flex: none; align-items: center; }
-.cv-members-face { display: inline-flex; border-radius: 7px; box-shadow: 0 0 0 2px var(--surface); }
-.cv-members-face + .cv-members-face { margin-left: -6px; }
-.cv-members-count { color: var(--text-2); font-size: var(--fz-12); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cv-members-face { display: inline-flex; border-radius: 4.44px; box-shadow: 0 0 0 2px var(--surface); }
+.cv-members-face + .cv-members-face { margin-left: -4px; }
+.cv-members-count { color: var(--text-2); font-size: var(--fs-small); font-weight: 700; font-variant-numeric: tabular-nums; }
 .cv-members-pill:hover .cv-members-count, .cv-members-pill[aria-pressed="true"] .cv-members-count { color: var(--text); }
 
 /* ── Shared panel parts ──────────────────────────────────────────────── */
-.cv-panel-drawer .cv-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.cv-mp, .cv-sp { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.cv-panel-search { display: flex; align-items: center; gap: 8px; flex: none; height: 34px; margin: 10px 12px 8px; padding: 0 6px 0 10px;
-  border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-3); }
-.cv-panel-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus-ring), 0 0 0 3px var(--accent-ring); }
-.cv-panel-search > svg { flex: none; width: 15px; height: 15px; }
-.cv-panel-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--text);
-  font: inherit; font-size: var(--fz-13); }
-.cv-panel-search input::placeholder { color: var(--text-3); }
-.cv-panel-search input::-webkit-search-cancel-button { display: none; }
-.cv-panel-clear { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-pill);
-  background: transparent; color: var(--text-3); cursor: pointer; }
-.cv-panel-clear:hover { background: var(--row-hover); color: var(--text); }
-.cv-panel-clear:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.cv-panel-clear svg { width: 13px; height: 13px; }
+
+.cv-panel, .cv-mp, .cv-sp { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.cv-panel-search { flex: none; width: auto; margin: 10px 12px 8px; }
+.cv-panel-error { flex: none; margin: 0 12px 8px; }
+.cv-panel-error p { margin: 0; }
+.cv-mp .ui-empty-line { padding-inline: 8px; }
 .cv-panel-label { margin: 0; padding: 0 8px; color: var(--text-2); font-size: var(--fz-11); font-weight: 700; letter-spacing: .01em; }
-.cv-panel-quiet { margin: 0; padding: 4px 8px; color: var(--text-2); font-size: var(--fz-12); line-height: 1.45; }
-.cv-panel-error { margin: 0 12px 8px; padding: 8px 10px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: var(--fz-12); }
 
 /* ── Members ─────────────────────────────────────────────────────────── */
 .cv-mp-scroll { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; padding: 2px 8px 14px; overflow: auto; }
@@ -47,41 +35,29 @@
   font-size: var(--fz-11); font-weight: 400; line-height: 18px; }
 .cv-mp-badge[data-role="owner"] { background: var(--accent-soft); color: var(--accent-text); }
 .cv-mp-origin { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-mp-origin > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
-.cv-mp-origin[data-offline="true"] > i { background: var(--text-3); }
-.cv-mp-act { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; height: 28px; border: 0; border-radius: var(--r-pill);
-  font: inherit; font-size: var(--fz-12); font-weight: 700; cursor: pointer; }
-.cv-mp-act svg { width: 15px; height: 15px; }
-.cv-mp-act:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.cv-mp-act[aria-disabled] { cursor: default; }
-.cv-mp-act[data-tone="remove"] { width: 28px; padding: 0; background: transparent; color: var(--text-2); opacity: 0; }
-.cv-mp-row:hover .cv-mp-act[data-tone="remove"], .cv-mp-row:focus-within .cv-mp-act[data-tone="remove"] { opacity: 1; }
-.cv-mp-act[data-tone="remove"]:hover { background: var(--danger-soft); color: var(--danger); }
+.cv-mp-act { opacity: 0; }
+.cv-mp-row:hover .cv-mp-act, .cv-mp-row:focus-within .cv-mp-act { opacity: 1; }
 /* "Add member" and its picker (MemberPicker.tsx), in the list's place. */
 .cv-mp-add { flex: none; margin: 0 12px 10px; }
 .cv-mp-note { padding: 0 16px 10px; }
 .cv-mp-said { margin: 0 16px 8px; color: var(--text-2); font-size: var(--fz-12); line-height: 1.45; }
 .cv-mp-said:empty { margin: 0; }
-.cv-panel-error > p { margin: 0; }
-.cv-panel-error > p + p { margin-top: 4px; }
 .cv-mp-top { display: flex; align-items: center; gap: 6px; flex: none; margin: 8px 12px 0 8px; }
 .cv-mp-top h4 { margin: 0; color: var(--text); font-size: var(--fz-13); font-weight: 700; }
 .cv-mp-face { display: inline-flex; flex: none; }
 .cv-mp-pick { cursor: pointer; }
 .cv-mp-pick:has(:focus-visible) { background: var(--row-hover); box-shadow: inset 0 0 0 1.5px var(--focus-ring); }
-.cv-mp-pick input { flex: none; margin: 0; outline: none; accent-color: var(--accent); }
+.cv-mp-pick .ui-check { outline: none; }
 :is(.cv-mp-pick, .cv-mp-offer) .cv-mp-meta { flex-wrap: wrap; row-gap: 2px; }
 .cv-mp-slack { flex: 1 0 100%; }
 .cv-mp-offer { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cv-mp-offer:disabled { opacity: .5; cursor: default; }
+.cv-mp-offer:disabled { color: var(--text-disabled); cursor: default; }
 .cv-mp-offer > svg { flex: none; width: 15px; height: 15px; color: var(--text-2); }
 .cv-mp-nobody { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 8px; }
 .cv-mp-nobody .ui-btn { margin-left: 8px; }
 .cv-mp-foot { flex: none; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
 .cv-mp-foot .ui-btn { width: 100%; }
-.cv-mp-check { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; cursor: pointer; }
-.cv-mp-check input { accent-color: var(--accent); }
-@media (hover: none) { .cv-mp-act[data-tone="remove"] { opacity: 1; } }
+@media (hover: none) { .cv-mp-act { opacity: 1; } }
 
 /* ── Search in one conversation (SearchPanel.tsx, HistoryRows.tsx) ────── */
 .cv-sp { container-type: inline-size; }
@@ -102,13 +78,11 @@
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; }
 .cv-sp-from > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-sp-from svg { flex: none; width: 13px; height: 13px; }
-.cv-sp-from:hover, .cv-sp-from.ctx-on { background: var(--row-hover); color: var(--text); }
+.cv-sp-from:hover, .cv-sp-from[aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
 .cv-sp-from[data-chosen="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .cv-sp-from:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -1px; }
 .cv-sp-note { flex: none; margin: 0 12px 6px; color: var(--text-2); font-size: var(--fz-11); line-height: 1.45; }
 .cv-sp-link { padding: 0; border: 0; border-radius: var(--r-1); background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
-.cv-sp-more .cv-sp-link, .cv-panel-error .cv-sp-link { margin-left: 8px; }
-.cv-panel-error .cv-sp-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .cv-sp-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .cv-sp-more { margin: 0; padding: 8px 10px; color: var(--text-2); font-size: var(--fz-12); text-align: center; }
 .cv-sp-results { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; padding: 0 8px 14px; overflow: auto; outline: none; }
@@ -155,7 +129,7 @@ mark.cv-hit { padding: 0 1px; border-radius: 3px; background: var(--mention-bg);
 .cv-sh-month > h4 { margin: 0; padding: 10px 10px 5px; color: var(--text-2); font-size: var(--fz-12); font-weight: 700; }
 .cv-sh-month:first-child > h4 { padding-top: 2px; }
 .cv-sh-row { position: relative; display: flex; border-radius: var(--radius-button); }
-.cv-sh-row:hover, .cv-sh-row:focus-within, .cv-sh-row:has(.ctx-on) { background: var(--row-hover); }
+.cv-sh-row:hover, .cv-sh-row:focus-within, .cv-sh-row:has(.ctx-on, [aria-expanded="true"]) { background: var(--row-hover); }
 .cv-sh-open { display: flex; flex: 1; align-items: flex-start; gap: 10px; min-width: 0; padding: 8px 34px 8px 10px; border: 0; border-radius: inherit; background: none;
   color: var(--text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; outline: none; }
 .cv-sh-open:focus-visible { box-shadow: inset 0 0 0 1.5px var(--focus-ring); }
@@ -170,11 +144,8 @@ mark.cv-hit { padding: 0 1px; border-radius: 3px; background: var(--mention-bg);
 .cv-sh-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; color: var(--text-2); font-size: var(--fz-12); font-variant-numeric: tabular-nums; }
 .cv-sh-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-sh-row[data-gone="true"] .cv-sh-name { color: var(--text-2); text-decoration: line-through; }
-.cv-sh-more { position: absolute; top: 9px; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-control);
-  background: none; color: var(--text-2); cursor: pointer; opacity: 0; }
-.cv-sh-row:hover .cv-sh-more, .cv-sh-row:focus-within .cv-sh-more, .cv-sh-more.ctx-on { opacity: 1; }
-.cv-sh-more:hover, .cv-sh-more.ctx-on { background: var(--surface); color: var(--text); }
-.cv-sh-more svg { width: 15px; height: 15px; }
+.cv-sh-more { position: absolute; top: 10px; right: 7px; opacity: 0; }
+.cv-sh-row:hover .cv-sh-more, .cv-sh-row:focus-within .cv-sh-more, .cv-sh-more[aria-expanded="true"] { opacity: 1; }
 @media (hover: none) { .cv-sh-more { opacity: 1; } }
 /* Cells of one size, the whole picture in each: its proportions are real and
    nothing jumps when it arrives (the Host doesn't say how large it is). */
@@ -192,20 +163,5 @@ mark.cv-hit { padding: 0 1px; border-radius: 3px; background: var(--mention-bg);
 .cv-later-row { padding: 8px 0 4px; }
 .cv-older-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; flex: none; padding: 6px 16px; color: var(--text-2);
   font-size: var(--fz-12); }
-.cv-older-note .cv-earlier { background: var(--accent-soft); color: var(--accent-text); font-weight: 700; }
-.cv-older-note .cv-earlier:focus-visible, .cv-later-row .cv-earlier:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-
-/* ── The jump flash (jump-flash.ts) ──────────────────────────────────── */
-/* Fades to the row's own background (no end colour), then the marks clear. */
-.cv-msg[data-flash="true"] { animation: cv-jump-flash 1.6s ease-out; }
-@keyframes cv-jump-flash {
-  0%, 30% { background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-  100% { box-shadow: inset 3px 0 0 transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .cv-msg[data-flash="true"] { animation: none; background-color: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-}
-/* A row a pointer jump focused (no keyboard focus ring) keeps its action bar
-   hidden until hovered, so the bar never covers the message you came to see.
-   Keyboard jumps (:focus-visible) still show it. */
-.cv-msg:focus:not(:focus-visible):not(:hover) > .cv-acts:not(:focus-within):not([data-open="true"]) { opacity: 0; pointer-events: none; }
+.cv-sp-more .cv-sp-link { margin-left: 8px; }
+.cv-mp-check { flex: 1; padding: 4px 0; }

@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import '../styles/back-to-bottom.css';
+import { tip } from '../ui/index.js';
+import '../styles/message-row.css';
 
 /** How far above the bottom the reader must be before the button shows. */
 const AWAY_PX = 120;
 
 /**
- * Back to the latest message (0.7.0, owner 2026-12-03): nothing sits above
- * the composer; while the reader is scrolled up, a round button floats over
- * the bottom of the conversation and slides away again at the bottom. When
- * new messages arrive meanwhile it says so.
+ * Back to the latest message (0.7.0, owner 2026-12-03), as in IM: a pill over
+ * the end of the conversation, only while the reader is away from it. When
+ * something new came meanwhile it says so.
  */
 export function BackToBottom({
   scrollRef,
@@ -54,24 +54,22 @@ export function BackToBottom({
     if (away) setFresh(true);
   }, [contentKey, away]);
 
+  if (!away) return null;
   const label = fresh ? t('transcript.backToBottom.new') : t('transcript.backToBottom');
   return (
-    <div className="back-to-bottom-anchor" aria-hidden={!away}>
-      <button
-        type="button"
-        className={`back-to-bottom${away ? ' shown' : ''}${fresh ? ' fresh' : ''}`}
-        data-testid="back-to-bottom"
-        tabIndex={away ? 0 : -1}
-        title={label}
-        aria-label={label}
-        onClick={() => {
-          const element = scrollRef.current;
-          element?.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
-        }}
-      >
-        {fresh && <span className="back-to-bottom-label">{t('transcript.backToBottom.new')}</span>}
-        <ArrowDown aria-hidden />
-      </button>
-    </div>
+    <button
+      type="button"
+      className={fresh ? 'cv-pill cv-pill-new' : 'cv-pill cv-pill-down'}
+      data-testid="back-to-bottom"
+      {...(fresh ? {} : tip(label))}
+      aria-label={label}
+      onClick={() => {
+        const element = scrollRef.current;
+        element?.scrollTo({ top: element.scrollHeight });
+      }}
+    >
+      {fresh && label}
+      <ArrowDown aria-hidden />
+    </button>
   );
 }

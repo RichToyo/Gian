@@ -4,18 +4,19 @@
  * and Force recover, and a terminal opens. (The cases for sessions mirrored
  * from another Gian left with Remote & Devices in 0.8.2.)
  */
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, render, renderHook, screen } from '@testing-library/react';
 import type { Session, Workspace } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
 
 import { sessionActionControlState } from '../src/components/action-gating.js';
 import type { CatalogActionDescriptor } from '../src/components/composer/capabilities.js';
-import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
 import { useWorkbench } from '../src/controllers/use-workbench.js';
 import { EN } from '../src/i18n/en.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
+import { Menu } from '../src/ui/index.js';
+import { conversationMenuEntries } from '../src/workbench/conversation-menu.js';
 
 vi.mock('../src/api.js', async () => {
   const actual = await vi.importActual<typeof import('../src/api.js')>('../src/api.js');
@@ -51,7 +52,7 @@ describe('session actions', () => {
   });
 
   function openSessionMenu(session: Session) {
-    function Menu() {
+    function SessionMenu() {
       const model = useTopbarModel({
         mode: 'sessions', activeTaskId: null, activeSubtaskId: null, activeSession: session,
         activeWorkspace: session.workspace_id ? workspace : null, activeWorktreeName: null, workingTrees: [],
@@ -62,16 +63,15 @@ describe('session actions', () => {
         ops: { dispatch: vi.fn() } as unknown as OperationDispatcher,
         t,
       });
-      return <PathBreadcrumb segments={model.pathSegments} sessionMenu={model.sessionMenu} />;
+      return <Menu anchor={document.body} entries={conversationMenuEntries(model.sessionMenu, { otherSide: 'right' }, t)} onClose={() => {}} />;
     }
-    render(<LocaleProvider locale="en"><Menu /></LocaleProvider>);
-    fireEvent.click(screen.getByText(session.name!));
+    render(<LocaleProvider locale="en"><SessionMenu /></LocaleProvider>);
   }
 
   it('offer Fork and Force recover in the session menu', () => {
     openSessionMenu(localSession);
-    expect(screen.getByTestId('menu-fork')).toBeEnabled();
-    expect(screen.getByTestId('menu-recover')).toBeEnabled();
+    expect(screen.getByTestId('ctx-fork')).toBeEnabled();
+    expect(screen.getByTestId('ctx-recover')).toBeEnabled();
   });
 
   it('open a terminal through the rail toggle', async () => {

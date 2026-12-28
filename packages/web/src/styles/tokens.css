@@ -154,7 +154,6 @@
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
-  --r-xl: 20px;
   --r-pill: 999px;
   /* Legacy names (4 / 7 / 10 / 14 before 0.8.2) alias the new scale for one
      release, so the 400+ existing uses pick up the softer shape at once. */
@@ -164,80 +163,29 @@
   --r-4: var(--r-lg);
 
   /* Spacing (IDE-dense baseline) */
-  --sp-1: 2px;
   --sp-2: 4px;
   --sp-3: 6px;
-  --sp-4: 8px;
-  --sp-5: 10px;
-  --sp-6: 12px;
-  --sp-7: 16px;
   --sp-8: 20px;
-  --sp-9: 24px;
 
   /* Management-page spacing (0.8.2): a 4 px grid. --sp-* above stays for
      the dense IDE areas. */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
   --space-6: 24px;
-  --space-7: 32px;
-  --space-8: 40px;
-  /* Page column (Settings, Agents, Connectors, Bots overview). */
-  --page-max-form: 760px;
-  --page-max-list: 860px;
-  --page-pad-x: 28px;
-  --page-head-pad-t: 22px;
-  --section-gap: 18px;
-  /* Controls: one height pair for buttons, inputs, selects and segments. */
-  --ctl-h: 32px;
-  --ctl-h-sm: 26px;
   /* Type roles: weights and line heights (sizes are per zone, below). */
-  --lh-display: 1.2;   --fw-display: 700;
-  --lh-title: 1.3;     --fw-title: 700;
-  --lh-heading: 1.35;  --fw-heading: 700;
-  --lh-body: 1.5;      --fw-body: 400;
   --lh-small: 1.45;    --fw-small: 400;
-  --lh-caption: 1.35;  --fw-caption: 400;
-  --lh-micro: 1.3;     --fw-micro: 700;
-  --lh-mono: 1.55;
+  --lh-caption: 1.35;
 
   --gutter: 3px;
 
   /* Chrome dimensions */
-  --rail-w: 272px;
   /* Unified panel header height (main head / sheet tab strip / inspector
    * head / sidebar top row) — density variants below. */
   --panel-header-h: 36px;
-  /* Management pages (Agents / Custom / Timer): the panel-1 page head and
-   * the panel-2 detail head share this taller row so both columns' bodies
-   * start at the same height. */
-  --mgmt-header-h: calc(var(--panel-header-h) + 8px);
-  /* 0.8 Panel 1 conversation head (IM `.cv-head`, Bot `.bot8-head`, a
-   * Session's `.chat-head`): one height and one horizontal inset, so
-   * switching IM / Bot / Session tabs never jitters. The head of the pane
-   * beside it (`.psd-head`) is as high. */
-  --pane-head-h: 48px;
-  --pane-head-pad-l: 20px;
-  --pane-head-pad-r: 14px;
-
-  /* Motion */
-  --ease: cubic-bezier(.2,.7,.2,1);
-  /* Soft UI motion (phase 6): panels, dock, tabs, popovers, sidebar. */
-  --ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --dur-fast: 140ms;
-  --dur-med: 240ms;
 
   /* Executor brand (same across themes) */
   --codex-h: 270;
   --codex: oklch(0.62 0.14 var(--codex-h));
-  --codex-soft: oklch(0.62 0.14 var(--codex-h) / 0.12);
   --claude-h: 36;
   --claude: oklch(0.70 0.15 var(--claude-h));
-  --claude-soft: oklch(0.70 0.15 var(--claude-h) / 0.14);
-  --kimi: #0c0c0c;
-  --kimi-soft: rgb(12 12 12 / 0.12);
 
   /* Text on filled status colours. --warn is a light amber in every theme,
      so white on it never reaches AA (1.9–3.4:1); a dark ink does (≥4.9:1).
@@ -245,11 +193,26 @@
      light/warm accents and near-black on the lighter dark-theme accent. */
   --on-warn:   oklch(0.24 0.03 75);
 
-  /* Platform */
-  --discord:      oklch(0.58 0.16 280);
-  --discord-soft: oklch(0.58 0.16 280 / 0.14);
-  --slack:        oklch(0.62 0.14 105);
-  --slack-soft:   oklch(0.62 0.14 105 / 0.14);
+  /* On and around a picture, whatever is on it: white on dark. A badge or a
+     button on it, that button under the pointer, the picture while it is
+     sent or cut, and the page behind one that is looked at. */
+  --pic-ink:       #fff;
+  --pic-mark:      rgb(0 0 0 / 0.6);
+  --pic-mark-over: rgb(0 0 0 / 0.8);
+  --pic-dim:       rgb(0 0 0 / 0.45);
+  --pic-behind:    rgb(0 0 0 / 0.72);
+
+  /* The shade under what lies over the page: a box, a small button, what
+     belongs to a box, a menu, a menu's menu. */
+  --shade-box:  0 1px 3px rgb(0 0 0 / 0.08);
+  --shade-pill: 0 1px 3px rgb(0 0 0 / 0.2);
+  --shade-pop:  0 4px 12px rgb(0 0 0 / 0.12);
+  --shade-menu: 0 4px 6px -4px rgb(0 0 0 / 0.1), 0 10px 15px -3px rgb(0 0 0 / 0.1);
+  --shade-sub:  0 18px 48px rgb(0 0 0 / 0.12);
+  --shade-frame: rgb(0 0 0 / 0.09);
+  /* A tooltip on a dark page has an edge of light besides. */
+  --shade-tip: drop-shadow(var(--shade-pill));
+  --shade-tip-dark: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.5)) drop-shadow(0 1px 3px rgb(0 0 0 / 0.5));
 }
 
 /* ---------- Accent presets ----------
@@ -266,15 +229,7 @@ body[data-accent="azure"]   { --accent-h: 230; --accent-c: 0.13; }
 body[data-accent="ink"]     { --accent-h: 270; --accent-c: 0.13; }
 body[data-accent="plum"]    { --accent-h: 320; --accent-c: 0.14; }
 
-/* ---------- Status-icon gradient (spec 2026-06-28 §H) ----------
-   Three analogous oklch stops swept around the accent hue, plus a glow color.
-   Computed from --accent-h / --accent-c and the per-theme --gL1/2/3 above, so
-   the status icons re-tint for every accent + theme automatically. */
 body {
-  --g1:    oklch(var(--gL1) calc(var(--accent-c) + 0.04) calc(var(--accent-h) - 46));
-  --g2:    oklch(var(--gL2) calc(var(--accent-c) + 0.06) calc(var(--accent-h) + 8));
-  --g3:    oklch(var(--gL3) calc(var(--accent-c) + 0.04) calc(var(--accent-h) + 60));
-  --gGlow: oklch(var(--gL2) var(--accent-c) calc(var(--accent-h) + 8) / 0.6);
   /* Text on a filled --accent (see --on-warn in :root). */
   --on-accent: var(--text-inv);
   --on-danger: var(--text-inv);
@@ -308,9 +263,7 @@ body {
   --sb-badge-fg: var(--badge-fg);
   /* Used but never defined before 0.8.2 (visual-language.md §12 item 15). */
   --surface-1: var(--surface-raised);
-  --warning: var(--warn-text);
   --muted: var(--text-3);
-  --azure: var(--info);
 }
 
 /* ---------- Font scale per zone ----------
@@ -324,14 +277,14 @@ body {
 /* 0.7.4 conversations: the channel/DM column, its thread/Status pane and Threads;
    the thread drawers, the Later/Drafts/Home pages and the Forward dialog's note
    (v0.8.4). test/conversation-css.test.ts lists them all: add a new one there. */
-.cv-col, .cv-pane, .cv-threads, .cv-thread-drawer, .cv-list-view, .cv-forward-note,
+.cv-col, .cv-threads, .cv-thread-drawer, .cv-list-view, .cv-forward-note,
 body,
 .sidebar, .topbar, .inspector,
-.bc-col, .status-panel, .transcript, .composer, .composer-wrap, .approval,
+.transcript, .composer, .composer-wrap, .approval,
 /* .translation-popover is portaled to <body> (selection translate), so it
    inherits body's fixed scale — re-declare the chat-zone tokens on it too. */
 .translation-popover,
-.sheet, .gian-terminal, .sheet-file, .md-preview {
+.sheet, .gian-terminal, .doc-view, .md-preview {
   /* Base sizes calibrated 2026-08-03 to match Air's default UI type size
      (pixel-measured on same-resolution screenshots: Gian ran ~6% small).
      Token names keep their old numbers; the px below is the real base. */
@@ -342,21 +295,12 @@ body,
   --fz-14: calc(15px * var(--zone-scale, 1));
   --fz-15: calc(16px * var(--zone-scale, 1));
   --fz-16: calc(17px * var(--zone-scale, 1));
-  /* Used since 0.7 by the account avatar fallback but never defined. */
-  --fz-18: calc(19px * var(--zone-scale, 1));
-  --fz-20: calc(21px * var(--zone-scale, 1));
   --fz-28: calc(29px * var(--zone-scale, 1));
   /* 0.8.2 type roles (visual-language.md §2). Each names its real px and
      aliases the matching --fz-* step, so zone scaling keeps working. */
-  --type-display: calc(24px * var(--zone-scale, 1));
-  --type-title:   var(--fz-16);   /* 17 */
-  --type-heading: var(--fz-14);   /* 15 */
-  --type-body:    var(--fz-13);   /* 14 */
   --type-small:   var(--fz-12);   /* 13 */
   --type-caption: var(--fz-11);   /* 12 */
-  --type-micro:   var(--fz-10);   /* 11 */
   --type-mono:    var(--fz-12);   /* 13, with --font-mono */
-  --type-chat:    var(--fz-13);   /* 14 x the chat zone's scale */
 }
 
 /* Default --zone-scale per element (body + each zone). When the body
@@ -365,14 +309,10 @@ body,
    the per-zone --fz-* recalculation above. */
 body { --zone-scale: 1; }
 
-/* Width of the chat column: transcript, composer and every row aligned to
-   them. Matches Remote Web's reading column. */
+/* The column of the page of a new session: its form and its composer. A
+   conversation has none (v0.8.5): messages and composer go from edge to edge
+   (conversations.css). Remote Web keeps its reading column. */
 :root { --chat-col: 760px; }
-/* R-UI3 (0.7.6): the one max width every composer reads — bot DM, channel,
-   thread (main area or right sidebar) and session. It is the message
-   column's, so a composer lines up with the messages above it. (0.7.5: the
-   DM/channel composer was --chat-col - 16px = 744px, a thread tab's 804px,
-   the sidebar thread's uncapped.) */
 :root { --composer-max-width: var(--chat-col); }
 
 .sidebar, .topbar, .inspector                                    { --zone-scale: 1; }
@@ -389,35 +329,33 @@ body[data-scale-chrome="xl"] .inspector                          { --zone-scale:
 /* Chat zone is driven by concrete settings: --chat-zone-scale (px size /
    14px base; 1.25 by default, set inline on body) replaces the old data-scale-chat steps,
    and --chat-font-family swaps the transcript/composer typeface. */
-.bc-col, .status-panel, .transcript, .composer, .composer-wrap, .approval,
+.transcript, .composer, .composer-wrap, .approval,
 .translation-popover                                                     { --zone-scale: var(--chat-zone-scale, 1); }
 .transcript, .composer, .composer-wrap {
   font-family: var(--chat-font-family, var(--font-sans));
 }
 /* 0.7.4 conversations follow the chat font size like the transcript. */
-.cv-col, .cv-pane, .cv-threads, .cv-thread-drawer, .cv-list-view,
+.cv-col, .cv-threads, .cv-thread-drawer, .cv-list-view,
 .cv-forward-note                                                       { --zone-scale: var(--chat-zone-scale, 1); }
 
-.sheet, .gian-terminal, .sheet-file, .md-preview                   { --zone-scale: 1; }
+.sheet, .gian-terminal, .doc-view, .md-preview                     { --zone-scale: 1; }
 body[data-scale-code="sm"] .sheet,
 body[data-scale-code="sm"] .gian-terminal,
-body[data-scale-code="sm"] .sheet-file,
+body[data-scale-code="sm"] .doc-view,
 body[data-scale-code="sm"] .md-preview                             { --zone-scale: 0.875; }
 body[data-scale-code="lg"] .sheet,
 body[data-scale-code="lg"] .gian-terminal,
-body[data-scale-code="lg"] .sheet-file,
+body[data-scale-code="lg"] .doc-view,
 body[data-scale-code="lg"] .md-preview                             { --zone-scale: 1.125; }
 body[data-scale-code="xl"] .sheet,
 body[data-scale-code="xl"] .gian-terminal,
-body[data-scale-code="xl"] .sheet-file,
+body[data-scale-code="xl"] .doc-view,
 body[data-scale-code="xl"] .md-preview                             { --zone-scale: 1.25;  }
 
 /* ============================================================
    THEME — LIGHT (cool cream, high softness, low contrast chrome)
    ============================================================ */
 body[data-theme="light"] {
-  --dsh: oklch(0.62 0.12 195);
-
   --bg:            oklch(0.955 0.004 280);
   /* Row hover/selected wash on the frame: a relative lightening overlay (not
      an opaque --surface slab) so it blends with the glass frame when
@@ -446,8 +384,6 @@ body[data-theme="light"] {
   --accent-text:   oklch(0.42 var(--accent-c) var(--accent-h));
   --accent-soft:   oklch(0.53 var(--accent-c) var(--accent-h) / 0.12);
   --accent-ring:   oklch(0.53 var(--accent-c) var(--accent-h) / 0.30);
-  /* Status-icon gradient lightness band (spec 2026-06-28 §H1). */
-  --gL1: 0.66; --gL2: 0.74; --gL3: 0.58;
 
   --ok:    oklch(0.58 0.13 150);
   --ok-soft: oklch(0.58 0.13 150 / 0.13);
@@ -506,8 +442,6 @@ body[data-theme="light"] {
    THEME — WARM (cream paper, toasted walnut text)
    ============================================================ */
 body[data-theme="warm"] {
-  --dsh: oklch(0.62 0.12 195);
-
   --bg:            oklch(0.955 0.020 80);
   --row-hover:      oklch(1.000 0.010 90 / 0.40);
   --row-active:     oklch(1.000 0.010 90 / 0.65);
@@ -529,7 +463,6 @@ body[data-theme="warm"] {
   --accent-text:   oklch(0.40 var(--accent-c) var(--accent-h));
   --accent-soft:   oklch(0.52 var(--accent-c) var(--accent-h) / 0.14);
   --accent-ring:   oklch(0.52 var(--accent-c) var(--accent-h) / 0.32);
-  --gL1: 0.64; --gL2: 0.73; --gL3: 0.56;
 
   --ok:    oklch(0.55 0.13 150);
   --ok-soft: oklch(0.55 0.13 150 / 0.14);
@@ -591,8 +524,6 @@ body[data-theme="warm"] {
    border = 13% white.)
    ============================================================ */
 body[data-theme="dark"] {
-  --dsh: oklch(0.62 0.12 195);
-
   --bg:            oklch(0.140 0.004 265); /* the frame; each skin has its own */
   --row-hover:      oklch(0.97913 0 none / 0.0588);
   --row-active:     oklch(1.000 0.000 0 / 0.11);
@@ -613,7 +544,6 @@ body[data-theme="dark"] {
   --accent-text:   oklch(0.80 var(--accent-c) var(--accent-h));
   --accent-soft:   oklch(0.72 var(--accent-c) var(--accent-h) / 0.18);
   --accent-ring:   oklch(0.72 var(--accent-c) var(--accent-h) / 0.40);
-  --gL1: 0.70; --gL2: 0.80; --gL3: 0.62;
 
   --ok:    oklch(0.75 0.14 150);
   --ok-soft: oklch(0.75 0.14 150 / 0.16);
@@ -672,15 +602,15 @@ body[data-theme="dark"] {
   --msg-code: var(--code-bg);
   --msg-code-edge: inset 0 0 0 1px var(--hairline);
   --composer: var(--surface-raised);
-  --composer-edge: inset 0 0 0 1px #565856;
+  --composer-line: #565856;
 
   color-scheme: dark;
 }
 
 /* ---------- Density ---------- */
-body[data-density="compact"] { --rail-w: 250px; --panel-header-h: 32px; }
-body[data-density="cozy"]    { --rail-w: 272px; --panel-header-h: 36px; }
-body[data-density="roomy"]   { --rail-w: 300px; --panel-header-h: 40px; }
+body[data-density="compact"] { --panel-header-h: 32px; }
+body[data-density="cozy"]    { --panel-header-h: 36px; }
+body[data-density="roomy"]   { --panel-header-h: 40px; }
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -704,16 +634,3 @@ button { font: inherit; background: none; border: none; color: inherit; cursor: 
 input, textarea, select { font: inherit; color: inherit; }
 /* Selection keeps the text colour; only the wash comes from the token. */
 ::selection { background: var(--selection-bg); }
-
-/* Keycap */
-kbd.kc {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 16px; height: 16px; padding: 0 4px;
-  font-family: var(--font-mono); font-size: 10px; font-weight: 500;
-  color: var(--text-3);
-  background: var(--surface-2);
-  border-radius: var(--r-1);
-  box-shadow: inset 0 -1px 0 var(--hairline), 0 0 0 1px var(--hairline);
-}
-
-/* Hairline separator using gradient — soft fade instead of hard line */

@@ -1,5 +1,5 @@
 .chat-context-panel {
-  width: var(--sheet-w, 600px);
+  width: 600px;
   max-width: calc(100vw - 56px);
   min-width: 0;
   flex: none;
@@ -39,25 +39,6 @@
   margin: 0;
   color: var(--text);
   font: 700 var(--fz-14)/1.2 var(--font-sans);
-}
-
-.chat-context-close {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-  background: transparent;
-  cursor: pointer;
-}
-
-.chat-context-close:hover {
-  color: var(--text);
-  background: var(--surface-2);
 }
 
 .chat-context-scroll {
@@ -123,8 +104,7 @@
   margin-bottom: 8px;
 }
 
-.chat-agent-provider,
-.chat-agent-state {
+.chat-agent-provider {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -146,16 +126,6 @@
   background: var(--surface-1);
   box-shadow: inset 0 0 0 1px var(--text);
 }
-
-.chat-agent-state {
-  padding-left: 8px;
-  font-weight: 400;
-}
-
-.chat-agent-state--running { color: var(--accent-text); }
-.chat-agent-state--error { color: var(--danger); }
-.chat-agent-state--interrupted { color: var(--warn-text); }
-.chat-agent-state--done { color: var(--ok); }
 
 .chat-agent-summary h3 {
   margin: 0;
@@ -226,18 +196,10 @@
 .chat-agent-markdown > :last-child,
 .chat-context-plan > :last-child { margin-bottom: 0; }
 
-.chat-agent-waiting,
-.chat-context-empty {
+.chat-agent-waiting {
   margin: 0;
   color: var(--text-3);
   font: var(--fz-13)/1.55 var(--font-sans);
-}
-
-.chat-context-empty {
-  display: grid;
-  min-height: 180px;
-  place-items: center;
-  text-align: center;
 }
 
 @media (max-width: 780px) {

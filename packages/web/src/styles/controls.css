@@ -1,0 +1,235 @@
+/* ============================================================
+   controls.css: buttons, menus and tooltips (v0.8.5), one look for the whole
+   app and the menu bar panel. packages/web/src/ui draws them; sizes come from
+   sizes.css, colours from the theme. A page never restyles one: it picks a
+   variant and a size.
+   ============================================================ */
+
+/* Where the keyboard is: a ring in the skin's color around whatever has no look
+   of its own for it. Only the keyboard shows it. */
+:where(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Everything that lies over the page comes in this way, and goes at once. */
+@keyframes ui-fade { from { opacity: 0; } }
+
+/* ---------- Buttons ---------- */
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--button-h);
+  /* The words sit a pixel high, as bold capitals want. */
+  padding: 0 var(--button-pad) 1px;
+  border: 0; border-radius: var(--radius-button);
+  font: var(--fw-bold) var(--fs-text)/1 var(--font-sans);
+  text-decoration: none; white-space: nowrap;
+  cursor: pointer;
+}
+.ui-btn-sm { height: var(--button-sm-h); gap: 6px; border-radius: var(--radius-control); font-size: var(--fs-small); }
+.ui-btn-head { height: var(--icon-button); padding: 0 8px; gap: 6px; font-size: var(--fs-small); }
+.ui-btn-lg { height: var(--button-lg-h); padding: 0 var(--button-lg-pad) 3px; border-radius: var(--radius-float); font-size: var(--fs-head); }
+.ui-btn-icon { display: inline-flex; }
+.ui-btn-icon svg { width: 18px; height: 18px; }
+.ui-btn-sm .ui-btn-icon svg { width: 16px; height: 16px; }
+.ui-btn-head .ui-btn-icon svg { width: var(--icon-size); height: var(--icon-size); }
+.ui-btn-icon svg.lucide { stroke-width: var(--icon-line-18); }
+.ui-btn-sm .ui-btn-icon svg.lucide { stroke-width: var(--icon-line-16); }
+.ui-btn-head .ui-btn-icon svg.lucide { stroke-width: var(--icon-line-20); }
+
+:is(.ui-btn, .ui-ibtn) {
+  transition: var(--time-control) var(--ease-control);
+  transition-property: color, background-color, border-color;
+}
+.ui-btn-primary { background: var(--accent); color: var(--on-accent); }
+.ui-btn-primary:hover { background: var(--accent-hover); }
+.ui-btn-primary:active { background: color-mix(in oklab, var(--accent-hover), var(--accent-text) 30%); }
+/* Its edge is inside, so it is as wide as the others. */
+.ui-btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border, var(--hairline)); }
+.ui-btn-secondary:hover { background: color-mix(in oklab, var(--surface), var(--text) 4%); }
+.ui-btn-secondary:active { background: color-mix(in oklab, var(--surface), var(--text) 9%); }
+.ui-btn-ghost { background: transparent; color: var(--text-2); }
+.ui-btn-ghost:hover { background: var(--row-hover); color: var(--text); }
+.ui-btn-ghost:active { background: color-mix(in oklab, transparent, var(--text) 12%); color: var(--text); }
+.ui-btn-danger { background: var(--danger); color: var(--on-danger); }
+.ui-btn-danger:hover { background: color-mix(in oklab, var(--danger), var(--text) 12%); }
+.ui-btn-danger:active { background: color-mix(in oklab, var(--danger), var(--text) 22%); }
+/* Dangerous, and not what the dialog is for: the secondary one in red. */
+.ui-btn-danger-soft { background: var(--surface); color: var(--st-danger-word); border: 1px solid color-mix(in oklab, var(--danger), transparent 45%); }
+.ui-btn-danger-soft:hover { background: color-mix(in oklab, var(--surface), var(--danger) 7%); }
+.ui-btn-danger-soft:active { background: color-mix(in oklab, var(--surface), var(--danger) 13%); }
+/* Two in one: what it does, and ⌄ for another way. */
+.ui-btn-split { display: inline-flex; align-items: center; }
+.ui-btn[aria-pressed="true"], .ui-btn-ghost[aria-expanded="true"] { background: var(--row-active); color: var(--text); }
+
+.ui-ibtn {
+  display: inline-grid; place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--icon-button); height: var(--icon-button);
+  padding: 0;
+  border: 0; border-radius: var(--radius-button);
+  background: transparent; color: var(--text-2);
+  cursor: pointer;
+}
+.ui-ibtn svg { width: var(--icon-size); height: var(--icon-size); flex: none; }
+.ui-ibtn svg.lucide { stroke-width: var(--icon-line-20); }
+/* Stop is a full square. */
+.ui-ibtn .ui-stop { width: 12px; height: 12px; }
+.ui-ibtn-bar { width: var(--bar-button); height: var(--bar-button); border-radius: var(--radius-control); }
+.ui-ibtn-bar svg { width: var(--bar-icon); height: var(--bar-icon); }
+/* In a composer. */
+.ui-ibtn-composer { width: var(--comp-button); height: var(--comp-button); border-radius: var(--radius-control); }
+.ui-ibtn-composer svg { width: var(--comp-icon); height: var(--comp-icon); }
+.ui-ibtn-composer svg.lucide { stroke-width: var(--icon-line-18); }
+.ui-ibtn-tool { width: var(--tool-button); height: var(--tool-button); }
+.ui-ibtn-tool svg { width: var(--tool-icon); height: var(--tool-icon); }
+.ui-ibtn-tool svg.lucide { stroke-width: var(--icon-line-18); }
+/* Inside a row, a chip or a field. */
+.ui-ibtn-sm { width: 24px; height: 24px; border-radius: var(--radius-control); }
+.ui-ibtn-sm svg { width: 16px; height: 16px; }
+.ui-ibtn-sm svg.lucide { stroke-width: var(--icon-line-16); }
+/* At the head of a section in the sidebar. */
+.ui-ibtn-row { width: var(--row-button); height: var(--row-button); border-radius: var(--radius-control); }
+.ui-ibtn-row svg { width: 16px; height: 16px; }
+.ui-ibtn-row svg.lucide { stroke-width: var(--icon-line-16); }
+.ui-ibtn:hover { background: var(--row-hover); color: var(--text); }
+.ui-ibtn:active { background: color-mix(in oklab, transparent, var(--text) 12%); }
+.ui-ibtn:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--row-active); color: var(--text); }
+/* In the sidebar that fill is the open row's, so it has that row's text. */
+.ide-sidebar :is(.ui-ibtn, .ui-btn-ghost):is([aria-pressed="true"], [aria-expanded="true"]) { color: var(--sb-active-fg); }
+.ui-ibtn-danger:hover { color: var(--st-danger-word); }
+.ui-ibtn-fill-primary, .ui-ibtn-fill-primary:is(:hover, :active) { background: var(--accent); color: var(--on-accent); }
+.ui-ibtn-fill-primary:hover { background: var(--accent-hover); }
+.ui-ibtn-fill-danger, .ui-ibtn-fill-danger:is(:hover, :active) { background: var(--danger); color: var(--on-danger); }
+
+:is(.ui-btn, .ui-ibtn):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:is(.ui-btn, .ui-ibtn):disabled { cursor: default; }
+/* Busy is no reason to grey its words: "Saving…" is the news. */
+:is(.ui-btn, .ui-ibtn):disabled:not([aria-busy="true"]) { background: transparent; color: var(--text-disabled); }
+:is(.ui-btn-primary, .ui-btn-danger, .ui-ibtn-fill-primary, .ui-ibtn-fill-danger):disabled:not([aria-busy="true"]) { background: var(--surface-2); color: var(--text-3); }
+:is(.ui-btn-secondary, .ui-btn-danger-soft):disabled:not([aria-busy="true"]) { background: var(--surface); border-color: var(--hairline); }
+.ui-btn[aria-busy="true"] { cursor: progress; }
+
+/* What a message can do, over its corner: icon buttons of the size "tool". */
+.ui-toolbar {
+  display: flex; align-items: center;
+  box-sizing: border-box; height: 40px; padding: 4px;
+  border-radius: var(--radius-float);
+  background: var(--surface-overlay, var(--surface));
+  box-shadow: 0 0 0 1px var(--border, var(--hairline)), var(--shade-box);
+}
+.ui-toolbar-sep { flex: none; width: 1px; height: 18px; margin: 0 3px; background: var(--border, var(--hairline)); }
+
+/* ---------- Menus ---------- */
+.ui-menu {
+  position: fixed; z-index: var(--layer-over);
+  display: flex; flex-direction: column;
+  box-sizing: border-box;
+  width: min(var(--menu-w), calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  padding: var(--menu-pad) 0;
+  border-radius: var(--radius-menu);
+  background: var(--surface-overlay, var(--surface)); color: var(--text);
+  box-shadow: 0 0 0 1px var(--border, var(--hairline)), var(--shade-menu);
+  font: var(--fw-regular) var(--fs-text)/var(--menu-item-h) var(--font-sans);
+  text-align: left; cursor: default;
+  outline: none; user-select: none;
+  animation: ui-fade var(--time-layer) linear;
+}
+.ui-menu.is-wide { width: min(var(--menu-wide-w), calc(100vw - 16px)); }
+.ui-menu.is-sub { width: var(--menu-sub-w); box-shadow: 0 0 0 1px var(--border, var(--hairline)), var(--shade-sub); }
+body[data-theme="dark"] .ui-menu { box-shadow: var(--shadow-3); }
+.ui-menu-list { position: relative; flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.ui-menu-foot { flex: none; }
+.ui-menu-item {
+  display: flex; align-items: center;
+  box-sizing: border-box;
+  width: 100%; height: var(--menu-item-h);
+  padding: 0 var(--menu-edge);
+  border: 0; border-radius: 0; background: none; color: inherit;
+  font: inherit; text-align: left; white-space: nowrap;
+  cursor: pointer;
+}
+.ui-menu-item.is-two { height: var(--menu-two-h); }
+.ui-menu-picture { display: grid; place-items: center; flex: none; width: var(--menu-icon); height: var(--menu-icon); margin-right: var(--menu-icon-gap); color: var(--text-2); }
+.ui-menu-picture svg { width: var(--menu-icon); height: var(--menu-icon); }
+.ui-menu-picture > * { max-width: var(--menu-icon); max-height: var(--menu-icon); }
+/* A person beside two lines: larger, and the words stay where they are. */
+.ui-menu-picture.is-face { width: 28px; height: 28px; margin: 0 6px 0 -6px; }
+.ui-menu-picture.is-face > * { max-width: 28px; max-height: 28px; }
+.ui-menu-words { flex: 1; min-width: 0; }
+.ui-menu-label, .ui-menu-detail { display: block; overflow: hidden; text-overflow: ellipsis; }
+.is-two .ui-menu-label { line-height: 22px; }
+.ui-menu-detail { color: var(--text-2); font-size: var(--fs-small); line-height: 18px; }
+/* A choice explained in up to two lines (a model, a permission mode). */
+.ui-menu-item.is-two.is-long { height: auto; min-height: var(--menu-two-h); padding-block: 6px; white-space: normal; }
+.is-long .ui-menu-detail { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ui-menu-hint { flex: none; max-width: 50%; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: none; color: var(--text-2); font: var(--fw-regular) var(--fs-small)/var(--menu-item-h) var(--font-sans); }
+.ui-menu-check { flex: none; margin-left: 8px; color: var(--accent-text); }
+.ui-menu-more { flex: none; margin: 0 -4px 0 8px; color: var(--text-2); }
+.ui-menu-item.is-danger, .ui-menu-item.is-danger .ui-menu-picture { color: var(--st-danger-word); }
+.ui-menu-item:disabled { color: var(--text-disabled); cursor: default; }
+.ui-menu-item:disabled :is(.ui-menu-picture, .ui-menu-detail, .ui-menu-hint) { color: inherit; }
+.ui-menu-item.is-now:not(:disabled), .ui-menu-item[aria-expanded="true"] { background: var(--accent); color: var(--on-accent); }
+.ui-menu-item.is-danger.is-now:not(:disabled) { background: var(--danger); color: var(--on-danger); }
+.ui-menu-item:is(.is-now, [aria-expanded="true"]):not(:disabled) :is(.ui-menu-picture, .ui-menu-detail, .ui-menu-hint, .ui-menu-check, .ui-menu-more) { color: inherit; }
+.ui-menu-sep { height: 1px; margin: var(--menu-sep) 0; background: var(--border, var(--hairline)); }
+.ui-menu-head { padding: 0 var(--menu-edge); overflow: hidden; color: var(--text-2); font-size: var(--fs-small); text-overflow: ellipsis; white-space: nowrap; }
+.ui-menu-note { padding: 3px var(--menu-edge); color: var(--text-2); font-size: var(--fs-small); line-height: 1.5; overflow-wrap: anywhere; }
+.ui-menu-note.is-danger { color: var(--st-danger-word); }
+/* A value to type or slide, among the entries. */
+.ui-menu-field { display: block; padding: 0 var(--menu-edge) 6px; }
+.ui-menu-field .ui-menu-head { display: block; padding: 0; }
+.ui-menu-field input:not([type="range"]) { box-sizing: border-box; width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--line-control, var(--border)); border-radius: var(--radius-control); outline: 0; background: none; color: var(--text); font: var(--fw-regular) var(--fs-text)/1.4 var(--font-sans); }
+.ui-menu-field input:not([type="range"]):focus { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
+.ui-menu-field input[type="range"] { width: 100%; accent-color: var(--accent); }
+.ui-menu-filter { display: flex; align-items: center; gap: 8px; margin: 0 12px var(--menu-sep); padding: 0 11px; border: 1px solid var(--line-control, var(--border)); border-radius: var(--radius-control); }
+.ui-menu-filter:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
+.ui-menu-filter svg { flex: none; width: 16px; height: 16px; color: var(--text-2); }
+.ui-menu-filter input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: var(--fw-regular) var(--fs-text)/1.4 var(--font-sans); }
+.ui-menu-filter input::placeholder { color: var(--text-3); }
+/* The one that opens while you type (components/composer/suggest.tsx): as wide as the box, lower rows. */
+.ui-menu.suggest { padding: 0; border-radius: var(--row-radius); line-height: var(--suggest-item-h); }
+.suggest .ui-menu-list { padding: 8px 0; }
+.suggest .ui-menu-head { height: var(--suggest-head-h); padding: 0 var(--suggest-edge); font-size: var(--fs-meta); font-weight: var(--fw-bold); line-height: var(--suggest-head-h); }
+.suggest .ui-menu-note { padding: 0 var(--suggest-edge); line-height: var(--suggest-item-h); }
+.suggest .ui-menu-item { height: var(--suggest-item-h); padding: 0 var(--suggest-edge); }
+.suggest .ui-menu-item > .ui-menu-hint { margin-left: auto; padding-left: 8px; }
+.ui-menu-item.is-off { color: var(--text-disabled); cursor: default; }
+.ui-menu-item.is-off.is-now { background: var(--row-hover); color: var(--text-2); }
+
+/* ---------- Tooltips ---------- */
+/* Dark on light and on dark: the theme's darkest, with its lightest on it. */
+.ui-tip {
+  --tip-bg: color-mix(in oklab, var(--text), black 25%);
+  position: fixed; z-index: var(--layer-tip);
+  box-sizing: border-box;
+  /* Not as wide as there is room beside its last place. */
+  width: max-content; max-width: min(320px, calc(100vw - 8px));
+  padding: var(--tip-pad-y) var(--tip-pad-x);
+  border-radius: var(--radius-button);
+  background: var(--tip-bg); color: var(--text-inv);
+  filter: var(--shade-tip);
+  font: var(--fw-bold) var(--fs-small)/var(--lh-small-text) var(--font-sans);
+  overflow-wrap: anywhere; white-space: pre-line; text-align: center;
+  pointer-events: none;
+  animation: ui-fade var(--time-layer) linear;
+}
+body[data-theme="dark"] .ui-tip { --tip-bg: color-mix(in oklab, var(--text-inv), black 45%); color: var(--text); filter: var(--shade-tip-dark); }
+.ui-tip kbd { margin-left: 8px; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; opacity: 0.75; }
+.ui-tip::after {
+  content: ""; position: absolute;
+  width: var(--tip-arrow); height: var(--tip-arrow);
+  background: inherit;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.ui-tip[data-side="above"]::after { left: var(--tip-at); top: 100%; }
+.ui-tip[data-side="below"]::after { left: var(--tip-at); top: 0; }
+.ui-tip[data-side="right"]::after { left: 0; top: var(--tip-at); }
+.ui-tip[data-side="left"]::after { left: 100%; top: var(--tip-at); }
+
+/* In a narrow header a button with a sign is the sign alone: the name beside it needs the room. */
+@container content-head (max-width: 360px) { .page-entry .content-head-actions > .ui-btn:has(> [aria-hidden]) { width: var(--button-sm-h); gap: 0; padding: 0; font-size: 0; } }
+
+/* In the narrowest page, or list of threads, a button is never wider than it: its words break. */
+@container ui-page (max-width: 240px) { .ui-btn { flex-shrink: 1; min-width: 0; height: auto; min-height: var(--button-sm-h); white-space: normal; } }
+@container cv-threads (max-width: 240px) { .ui-btn { flex-shrink: 1; min-width: 0; height: auto; min-height: var(--button-sm-h); white-space: normal; } }

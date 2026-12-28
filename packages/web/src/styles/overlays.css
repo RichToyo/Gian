@@ -1,0 +1,185 @@
+/* ============================================================
+   overlays.css: dialogs, toasts, banners, alerts and empty states (v0.8.5),
+   drawn by src/ui (Dialog, Toast, Notice, EmptyState). Sizes and layers come
+   from sizes.css, colours from the skin. No page draws a frame of its own
+   (test/ui-one-dialog.test.ts).
+   ============================================================ */
+
+/* ---------- Dialogs ---------- */
+.ui-scrim {
+  position: fixed; inset: 0; z-index: var(--layer-over);
+  /* The window may be narrower or lower than the dialog: neither the column
+     nor the row grows with it. */
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+  padding: var(--dialog-edge);
+  background: var(--scrim);
+  animation: ui-fade var(--time-layer) linear;
+}
+.ui-dialog-frame {
+  display: flex; flex-direction: column;
+  max-width: 100%; max-height: 100%;
+  border-radius: var(--radius-button);
+  outline: none;
+}
+.ui-dialog {
+  display: flex; flex-direction: column;
+  box-sizing: border-box;
+  width: var(--dialog-w); max-width: 100%; min-height: 0;
+  border-radius: var(--radius-button);
+  background: var(--surface-overlay, var(--surface)); color: var(--text);
+  box-shadow: var(--shadow-3);
+  font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
+  text-align: left;
+}
+.ui-dialog.is-ask { width: var(--dialog-ask-w); }
+.ui-dialog-head { position: relative; flex: none; padding: var(--dialog-top) var(--dialog-side) 12px; }
+.ui-dialog-head.has-close { min-height: calc(var(--dialog-close) + var(--dialog-top)); box-sizing: border-box; padding-right: calc(var(--dialog-close) + 2 * var(--dialog-close-side)); }
+.ui-dialog-title { margin: 0; font: var(--fw-black) var(--fs-dialog)/var(--lh-dialog) var(--font-sans); letter-spacing: 0; overflow-wrap: anywhere; }
+.ui-ibtn.ui-dialog-close { position: absolute; top: var(--dialog-top); right: var(--dialog-close-side); width: var(--dialog-close); height: var(--dialog-close); border-radius: var(--radius-button); }
+/* What is longer than the window scrolls; a line shows where it is cut. */
+.ui-dialog-scroll {
+  flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain;
+  padding: 3px var(--dialog-side);
+  border: solid transparent; border-width: 1px 0;
+}
+.ui-dialog-scroll[data-cut~="above"] { border-top-color: var(--border, var(--hairline)); }
+.ui-dialog-scroll[data-cut~="below"] { border-bottom-color: var(--border, var(--hairline)); }
+.ui-dialog-description { margin: 0; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-line; }
+.is-ask .ui-dialog-description { color: var(--text); }
+.ui-dialog-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.ui-dialog-description + .ui-dialog-body { margin-top: 16px; }
+/* While it saves, everything in it is locked. */
+.ui-dialog-lock { display: contents; }
+.ui-dialog-lock > .ui-alert { flex: none; margin: 12px var(--dialog-side) 0; }
+.ui-dialog-footer { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; padding: 20px var(--dialog-side) 28px; }
+/* What stands apart at its left: "Back", or a word about what is missing. */
+.ui-dialog-footer > .is-apart { margin-right: auto; }
+.ui-dialog-footer > span.is-apart { flex: 1; min-width: 0; color: var(--text-2); font-size: var(--fs-small); line-height: 1.4; }
+.ui-dialog-lock > :last-child:not(.ui-dialog-footer) { margin-bottom: 24px; }
+@media (max-width: 520px) {
+  .ui-scrim { --dialog-edge: 12px; --dialog-side: 20px; }
+  /* A line of its own, so that Cancel and the main button stay together. */
+  .ui-dialog-footer > .is-apart { flex: 1 0 100%; }
+}
+
+/* ---------- Things to pick one of ---------- */
+.ui-pick { display: flex; flex-direction: column; min-width: 0; margin: 0 calc(-1 * var(--pick-pad)); padding: 0; list-style: none; }
+.ui-pick-row {
+  box-sizing: border-box;
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; min-height: var(--search-item-h); padding: 6px var(--pick-pad);
+  border: 0; border-radius: var(--radius-button); outline: 0;
+  background: none; color: var(--text);
+  font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); text-align: left;
+  cursor: pointer;
+}
+.ui-pick-row:hover:not(:disabled) { background: var(--row-hover); }
+.ui-pick-row:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.ui-pick-row.is-picked { background: var(--row-active); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.ui-pick-row.is-picked:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.ui-pick-row:disabled { color: var(--text-disabled); cursor: default; }
+.ui-pick-icon { flex: none; display: inline-grid; place-items: center; min-width: 20px; color: var(--text-2); }
+.ui-pick-icon > svg { width: 20px; height: 20px; }
+.ui-pick-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ui-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-bold); }
+.ui-pick-handle { color: var(--text-2); font-weight: var(--fw-regular); }
+.ui-pick-sub { color: var(--text-2); font-size: var(--fs-small); line-height: 1.4; overflow-wrap: anywhere; }
+.ui-pick-end { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: var(--fs-small); }
+.ui-pick-row:disabled :is(.ui-pick-sub, .ui-pick-end, .ui-pick-handle, .ui-pick-icon) { color: inherit; }
+/* On the tint of the row that is on, the quiet words are read like the others. */
+.ui-pick-row:is(.is-now, .is-picked) :is(.ui-pick-sub, .ui-pick-end, .ui-pick-handle) { color: var(--text); }
+/* Under a list used with the keys while you type (the search, the composer's). */
+.ui-key-help { display: flex; flex: none; align-items: center; gap: 16px; box-sizing: border-box; height: var(--suggest-help-h); padding: 0 20px; border-top: 1px solid var(--hairline); color: var(--text-2); font-size: var(--fs-meta); line-height: 1; white-space: nowrap; overflow: hidden; }
+
+/* ---------- Toasts ---------- */
+/* Without a pane to stand in, or in one too narrow for a sentence
+   (components/ToastHost.tsx): at the window's bottom, --toast-bottom over its
+   composers; while a dialog is open, over it at the top, --toast-right beside
+   its close button. */
+.ui-toast-region {
+  position: fixed; z-index: var(--layer-toast);
+  left: 16px; right: var(--toast-right, 16px); bottom: var(--toast-bottom, 24px);
+  display: flex; justify-content: center;
+  pointer-events: none;
+}
+.ui-toast-region.is-notice { z-index: var(--layer-notice); top: 8px; bottom: auto; }
+/* In a pane: centred on it, with at least 12px to each side, so a toast never
+   crosses the split to the next pane; --toast-bottom is over its composers. */
+.ui-toast-host { position: absolute; inset: 0; z-index: var(--layer-toast); container: toast-host / inline-size; pointer-events: none; }
+.ui-toast-host > .ui-toast { position: absolute; left: 0; right: 0; bottom: var(--toast-bottom, 24px); margin-inline: auto; }
+.ui-toast {
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex; align-items: center; gap: var(--toast-gap);
+  width: max-content; max-width: min(480px, calc(100% - 24px));
+  padding: var(--toast-pad-y) var(--toast-pad-x);
+  border-radius: var(--radius-button);
+  background: var(--text); color: var(--text-inv);
+  box-shadow: var(--shadow-2);
+  font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
+  animation: ui-fade var(--time-layer) linear;
+}
+.ui-toast-icon { flex: none; display: inline-flex; }
+.ui-toast-icon svg { width: 18px; height: 18px; }
+.ui-toast-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-toast-title { font-weight: var(--fw-bold); }
+.ui-toast-message { white-space: pre-line; }
+/* The toast is as high as its words, not as its buttons. */
+.ui-toast > :is(.ui-btn, .ui-ibtn) { flex: none; margin-block: -3px; }
+.ui-toast > .ui-ibtn { margin-right: -6px; }
+/* Buttons on the inverse surface. */
+.ui-toast .ui-btn { border-color: transparent; background: color-mix(in oklab, var(--text-inv) 16%, transparent); color: var(--text-inv); }
+.ui-toast .ui-btn:hover:not(:disabled) { background: color-mix(in oklab, var(--text-inv) 24%, transparent); }
+.ui-toast .ui-ibtn { color: color-mix(in oklab, var(--text-inv) 72%, transparent); }
+.ui-toast .ui-ibtn:hover { color: var(--text-inv); background: color-mix(in oklab, var(--text-inv) 14%, transparent); }
+.ui-toast :focus-visible { outline-color: var(--text-inv); }
+/* A pane too narrow for text and buttons side by side: the buttons go below. */
+@container toast-host (max-width: 360px) {
+  .ui-toast.has-action { flex-wrap: wrap; justify-content: flex-end; }
+  .ui-toast.has-action .ui-toast-body { flex: 1 0 calc(100% - 26px); }
+}
+
+/* ---------- Banners and alerts ---------- */
+/* A banner is one line over the whole width of what it is about; an alert is a
+   box among the rest, with as many words as it needs. */
+.ui-banner, .ui-alert { box-sizing: border-box; display: flex; color: var(--text); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); text-align: left; }
+.ui-banner { flex: none; flex-wrap: wrap; align-items: center; gap: 8px; min-height: var(--banner-h); padding: 8px 16px; font-weight: var(--fw-bold); }
+.ui-alert { flex-wrap: wrap; align-items: flex-start; gap: 12px; margin: 0; padding: 12px 16px; border: 1px solid; border-radius: var(--radius-button); }
+.ui-notice-info { background: var(--st-info-fill); border-color: color-mix(in oklab, var(--st-info) 40%, transparent); }
+.ui-notice-success { background: var(--st-ok-fill); border-color: color-mix(in oklab, var(--st-ok) 40%, transparent); }
+.ui-notice-warning { background: var(--st-warn-fill); border-color: color-mix(in oklab, var(--st-warn) 40%, transparent); }
+.ui-notice-danger { background: var(--st-danger-fill); border-color: color-mix(in oklab, var(--st-danger) 40%, transparent); }
+.ui-notice-neutral { background: var(--surface-2); border-color: var(--border, var(--hairline)); }
+.ui-notice-icon { flex: none; display: inline-flex; margin-top: 1px; }
+.ui-banner .ui-notice-icon { margin-top: 0; }
+.ui-notice-icon svg { width: 20px; height: 20px; }
+.ui-notice-info .ui-notice-icon { color: var(--st-info-word); }
+.ui-notice-success .ui-notice-icon { color: var(--st-ok-word); }
+.ui-notice-warning .ui-notice-icon { color: var(--st-warn-word); }
+.ui-notice-danger .ui-notice-icon { color: var(--st-danger-word); }
+.ui-notice-neutral .ui-notice-icon { color: var(--text-2); }
+/* Where words and buttons don't fit side by side, the buttons go below. */
+.ui-notice-text { flex: 1 1 min(200px, calc(100% - 32px)); min-width: 0; overflow-wrap: anywhere; }
+.ui-notice-title { display: block; font-weight: var(--fw-bold); }
+.ui-notice-actions { flex: 0 1 auto; justify-content: flex-end; margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ui-alert > .ui-notice-actions { margin-block: -3px; }
+/* In a row, a card or a small pane: the same with smaller type. */
+.ui-alert.is-small { gap: 8px; padding: 8px 12px; font-size: var(--fs-small); }
+.ui-alert.is-small .ui-notice-icon svg { width: 16px; height: 16px; }
+.ui-alert.is-small > .ui-notice-actions { margin-block: -4px; }
+
+/* ---------- Empty states ---------- */
+.ui-empty { flex: 1; display: grid; place-items: center; padding: var(--space-6); text-align: center; }
+.ui-empty-inner { max-width: 360px; min-width: 0; }
+.ui-empty-art { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 auto 16px; border-radius: var(--radius-button); background: var(--accent-soft); color: var(--accent-text); }
+.ui-empty-art svg { width: 28px; height: 28px; }
+.ui-empty[data-kind="unavailable"] .ui-empty-art { background: var(--surface-2); color: var(--text-2); }
+.ui-empty-title { margin: 0; color: var(--text); font: var(--fw-black) var(--fs-head)/var(--lh-head) var(--font-sans); overflow-wrap: anywhere; }
+.ui-empty-description { margin: 4px auto 0; color: var(--text-2); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); overflow-wrap: anywhere; }
+.ui-empty-action { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 16px; }
+/* Nothing in a list, or not yet: one quiet line where its rows would be. */
+.ui-empty-line { display: flex; align-items: center; gap: 8px; box-sizing: border-box; margin: 0; padding: 8px 16px; color: var(--text-2); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); text-align: left; overflow-wrap: anywhere; }
+/* The same in the middle of a pane that has nothing else. */
+.ui-empty-line.is-middle { flex: 1; align-self: stretch; justify-content: center; min-height: 96px; padding: 24px; text-align: center; }
+/* In a dialog it stands where the fields stand. */
+.ui-dialog .ui-empty-line { padding-inline: 0; }

@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron') as typeof import('electron');
 import type {
+  GianClockBridge,
   GianBrowserBounds,
   GianBrowserCreateTabInput,
   GianBrowserElementCapture,
@@ -27,9 +28,24 @@ const appVariant = process.argv.includes('--gian-desktop-variant=development')
   ? 'development'
   : 'production';
 const signedRelease = process.argv.includes('--gian-desktop-signed-release=true');
+/** Where a dropped, pasted or picked `File` is on disk; '' when it is nowhere. */
+const pathForFile = (file: File): string => {
+  try { return webUtils.getPathForFile(file); } catch { return ''; }
+};
 const versionArgument = process.argv.find(argument =>
   argument.startsWith('--gian-desktop-version='));
 const appVersion = versionArgument?.slice('--gian-desktop-version='.length) || undefined;
+
+// 12 or 24 hours, as the Mac is set. The same in menubar-preload.cts and preload.cts:
+// a sandboxed preload can't share a file.
+contextBridge.exposeInMainWorld('gianClock', Object.freeze({
+  hours: () => ipcRenderer.sendSync('desktop:clock'),
+  onChanged: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, hours: Parameters<typeof listener>[0]) => listener(hours);
+    ipcRenderer.on('desktop:clock-changed', handler);
+    return () => ipcRenderer.removeListener('desktop:clock-changed', handler);
+  },
+} satisfies GianClockBridge));
 
 contextBridge.exposeInMainWorld(
   'gianDesktop',
@@ -72,13 +88,15 @@ contextBridge.exposeInMainWorld(
     // picked File's absolute path ('' when it has none), and a native dialog
     // for files and folders that answers with paths only.
     files: Object.freeze({
-      pathForFile: (file: File) => {
-        try { return webUtils.getPathForFile(file); } catch { return ''; }
-      },
+      pathForFile,
+      /** Whether each is a file or a folder: the main process looks, by the path only this side knows. */
+      kinds: (files: File[]) => ipcRenderer.invoke('desktop:files:kinds', files.map(pathForFile)) as Promise<Array<'file' | 'folder' | 'none' | null> | null>,
       pick: () => ipcRenderer.invoke('desktop:files:pick') as Promise<{
         paths: Array<{ kind: 'file' | 'folder'; path: string; name: string; mime: string | null }>;
         rejected: string[];
       } | null>,
+      pickProgram: (options?: { defaultPath?: string; title?: string }) =>
+        ipcRenderer.invoke('desktop:files:pick-program', options) as Promise<string | null>,
       openPrivacySettings: () => ipcRenderer.invoke('desktop:files:open-privacy-settings') as Promise<boolean>,
     }),
     screenshot: Object.freeze({

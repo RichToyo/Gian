@@ -7,6 +7,7 @@ import {
 } from '@gian/shared';
 import { renderSettingsPage } from './settings-page-harness.js';
 import * as api from '../src/api.js';
+import { choose } from './select.js';
 
 vi.mock('../src/api.js', async () => {
   const actual = await vi.importActual<typeof import('../src/api.js')>('../src/api.js');
@@ -47,14 +48,15 @@ describe('Settings › Terminal page', () => {
 
   it('renders the complete default terminal preference surface', () => {
     renderSettingsPage('terminal', baseConfig(), { terminalOptions: options });
-    expect(screen.getByDisplayValue('JetBrains Mono')).toBeTruthy();
+    const chosen = (name: string) => screen.getByRole('combobox', { name });
+    expect(chosen('Font')).toHaveTextContent('JetBrains Mono');
     expect(within(screen.getByRole('group', { name: 'Font size' })).getByText('13px')).toBeTruthy();
     expect(within(screen.getByRole('group', { name: 'Line height' })).getByText('1.2')).toBeTruthy();
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.getByRole('radio', { name: 'Block' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('switch', { name: /Keep the cursor blinking/ })).toBeChecked();
-    expect(screen.getByDisplayValue('5,000')).toBeTruthy();
-    expect(screen.getByDisplayValue('System default · /bin/zsh')).toBeTruthy();
+    expect(chosen('Scrollback')).toHaveTextContent('5,000');
+    expect(chosen('Default shell')).toHaveTextContent('System default · /bin/zsh');
     expect(screen.getByRole('radio', { name: 'Current context' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('button', { name: 'Reset defaults' })).toBeDisabled();
   });
@@ -78,7 +80,7 @@ describe('Settings › Terminal page', () => {
 
   it('saves the selected shell and startup directory for future terminals', async () => {
     renderSettingsPage('terminal', baseConfig(), { terminalOptions: options });
-    fireEvent.change(screen.getByLabelText('Default shell'), { target: { value: '/bin/bash' } });
+    choose(screen.getByLabelText('Default shell'), '/bin/bash');
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({
         terminal: { ...DEFAULT_TERMINAL_PREFERENCES, shell: '/bin/bash' },

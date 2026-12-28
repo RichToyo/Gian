@@ -1,4 +1,5 @@
-import type { ComposerDocument, DisplayEventType, EventEnvelope, Executor, MessageContextItem } from '@gian/shared';
+import type { ComposerDocument, DisplayEventType, EventEnvelope, Executor, MessageAttachment, MessageContextItem } from '@gian/shared';
+import { servedAttachmentUrl } from '../attachments.js';
 import { normalizeComposerDocument, stripManagerSystemPrefix, stripGianRolePrefix, stripGianActionBlocks, GIAN_ACTION_CLOSE } from '@gian/shared';
 
 /** Strip complete gian:action blocks from accumulating assistant text — only
@@ -76,6 +77,7 @@ const CANONICAL_DISPLAY_TYPES: ReadonlySet<DisplayEventType> = new Set<DisplayEv
   'activity.tool',
   'agent',
   'interaction.approval',
+  'interaction.question',
   'interaction.resolved',
   'activity.classifier-denied',
   'activity.circuit-breaker',
@@ -247,7 +249,7 @@ export function applyEnvelope(
   }
 
   // ── plan_update (unified) — codex plan-mode output. We don't fold this
-  // into the transcript; PlanChip subscribes separately and renders the
+  // into the transcript; the status panel subscribes separately and renders the
   // current plan markdown in a popover. Drop from transcript here.
   if (ev === 'plan') return items;
 
@@ -615,11 +617,14 @@ export function applyEnvelope(
 
   // ── session_error (unified) / turn.failed (legacy) ──
   if (ev === 'state.error') {
+    // Whether it ended its turn only shows by what follows (chat-ui's
+    // `withTurnEnds`): the Host sends the same for trouble a turn survives.
     return [
       ...items,
       {
         kind: 'error', id: env.call_id,
         text: String(data.message ?? data.error ?? 'error'),
+        ...(typeof data.code === 'string' && data.code ? { code: data.code } : {}),
         ts: env.ts, turn: env.turn,
       },
     ];
@@ -628,9 +633,10 @@ export function applyEnvelope(
   // ── turn_completed (unified) / turn.started / turn.completed (legacy) ──
   if (ev === 'state.turn-completed') {
     const terminalState = String(data.status ?? data.stopReason ?? data.stop_reason ?? '').toLowerCase();
-    const outcome = /interrupt|cancel|stopp/.test(terminalState)
-      ? 'stopped' as const
-      : /fail|error/.test(terminalState) ? 'failed' as const : 'worked' as const;
+    // An older record without a word about the end: the transcript reads its errors.
+    const outcome = /interrupt|cancel|stopp/.test(terminalState) ? 'stopped' as const
+      : /fail|error/.test(terminalState) ? 'failed' as const
+      : terminalState ? 'worked' as const : undefined;
     return ensureTurnEnd(
       items,
       env.turn,
@@ -695,6 +701,7 @@ export function applyEnvelope(
         url: a.url,
         ...(a.size !== undefined ? { size: a.size } : {}),
       }));
+    if (attachments.length === 0) attachments = inputAttachments(data.input);
     // No structured attachments (older JSONL echo) → recover inline
     // `[Attached image: …]` references into thumbnails, Chat-style.
     if (attachments.length === 0) {
@@ -835,6 +842,25 @@ export function applyEnvelope(
   }
 
   return items;
+}
+
+/** The files of a message as the Go Host sends them: input items that name a file in a session's store. */
+function inputAttachments(input: unknown): MessageAttachment[] {
+  if (!Array.isArray(input)) return [];
+  return (input as Array<Record<string, unknown> | null>).flatMap(part => {
+    if ((part?.type !== 'localFile' && part?.type !== 'localImage') || typeof part.path !== 'string') return [];
+    const stored = /[\\/]attachments[\\/]([^\\/]+)[\\/]([^\\/]+)$/.exec(part.path);
+    if (!stored) return [];
+    const [, sessionId, file] = stored as unknown as [string, string, string];
+    const name = typeof part.name === 'string' && part.name ? part.name : file;
+    return [{
+      // The store puts eight signs of its own before a file's name.
+      name: name === file ? file.replace(/^[0-9a-f]{8}-(?=.)/, '') : name,
+      mime: typeof part.mime === 'string' ? part.mime : '',
+      url: servedAttachmentUrl(sessionId, file),
+      ...(typeof part.size === 'number' ? { size: part.size } : {}),
+    }];
+  });
 }
 
 /** Add one terminal boundary per turn, regardless of which terminal signal won
@@ -1002,7 +1028,7 @@ export function nextPendingFromEnvelope(env: EventEnvelope): boolean | null {
 
 /**
  * Apply a `plan_update` envelope to the per-session plan accumulator
- * that PlanChip / PlanSheet subscribe to. `data.delta === true` means an
+ * that the status panel subscribes to. `data.delta === true` means an
  * append; anything else replaces.
  *
  * Pure over its inputs so EVT-007 can be exercised without mounting the
@@ -1238,7 +1264,7 @@ export function parseApprovalRequested(env: EventEnvelope): ApprovalItem | null 
       cancelInputOptionalActions: data.cancelInputOptionalActions
         .filter((id): id is string => typeof id === 'string' && Boolean(actions?.some(action => action.id === id))),
     } : {}),
-    ...(typeof data.subject === 'string' && data.subject ? { hasSubject: true } : {}),
+    ...([data.subject, payload.command, payload.cmd, payload.path, rawInput.command].some(it => typeof it === 'string' && it) ? { hasSubject: true } : {}),
     ...(interactionKind ? { interactionKind } : {}),
     ...(tone ? { tone } : {}),
     ...(externalUrl ? { externalUrl } : {}),

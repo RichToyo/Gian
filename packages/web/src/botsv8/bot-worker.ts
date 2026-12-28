@@ -1,10 +1,12 @@
 /**
- * Which Worker a bot page shows in its main pane (M5.10, mock 4 `--worker`).
+ * Which Worker a bot's page shows beside its conversation (M5.10; in the right
+ * pane since v0.8.5).
  * One slot per bot, shared by the bot page (pane clicks, ← Back) and the
  * Bots sidebar (a Worker row opens through its parent bot), so the sidebar
  * can mark the Worker row as the open one.
  */
-import { useSyncExternalStore } from 'react';
+import { useContext, useLayoutEffect, useSyncExternalStore } from 'react';
+import { TabInFrontContext } from '../workbench/dirty-tabs.js';
 
 const open = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -13,8 +15,13 @@ let version = 0;
 function emit() { version += 1; for (const listener of listeners) listener(); }
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 
-/** Show a Worker in the bot's page (null: back to the bot's Activity). */
-export function setBotWorker(botId: string, sessionId: string | null): void {
+/** The names of the opened ones, where the row that opened one said it. */
+const titles = new Map<string, string>();
+export const botWorkerTitle = (sessionId: string): string | null => titles.get(sessionId) ?? null;
+
+/** Shows a Worker on the bot's page (null: what was there before it). */
+export function setBotWorker(botId: string, sessionId: string | null, title?: string): void {
+  if (sessionId && title) titles.set(sessionId, title);
   if ((open.get(botId) ?? null) === sessionId) return;
   if (sessionId) open.set(botId, sessionId); else open.delete(botId);
   emit();
@@ -22,15 +29,6 @@ export function setBotWorker(botId: string, sessionId: string | null): void {
 
 export function botWorker(botId: string): string | null {
   return open.get(botId) ?? null;
-}
-
-/** The session currently shown inside a bot tab: its open Worker if any,
- *  otherwise the bot's own conversation session. */
-export function visibleBotTabSessionId(
-  botId: string,
-  botSessionId: string | null | undefined,
-): string | null {
-  return botWorker(botId) ?? botSessionId ?? null;
 }
 
 export function useBotWorker(botId: string | null): string | null {
@@ -43,5 +41,24 @@ export function useBotWorkersVersion(): number {
   return useSyncExternalStore(subscribe, () => version, () => version);
 }
 
+const beside = new Map<symbol, string>();
+
+/** Says that a Worker is shown beside a conversation, while it is: the app
+ *  then reads its messages and follows them, as beside a bot's page. */
+export function WorkerBeside({ sessionId }: { sessionId: string }): null {
+  const inFront = useContext(TabInFrontContext);
+  useLayoutEffect(() => {
+    if (!inFront) return;
+    const key = Symbol(sessionId);
+    beside.set(key, sessionId);
+    emit();
+    return () => { beside.delete(key); emit(); };
+  }, [sessionId, inFront]);
+  return null;
+}
+
+/** The Workers shown beside a conversation now. */
+export const workersBeside = (): string[] => [...new Set(beside.values())];
+
 /** Test helper. */
-export function __resetBotWorkersForTest(): void { open.clear(); emit(); }
+export function __resetBotWorkersForTest(): void { open.clear(); titles.clear(); beside.clear(); emit(); }

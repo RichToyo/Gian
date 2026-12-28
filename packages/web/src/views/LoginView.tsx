@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AUTH_INVALID_CREDENTIALS } from '../operations/auth.js';
 import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
 import { useT } from '../i18n/index.js';
+import { Alert, Button, Field, Input } from '../ui/index.js';
 
 /**
  * Password login for a browser on a password-protected Host. The desktop
@@ -45,11 +46,9 @@ function PasswordLoginView() {
       <div className="login-card">
         <h1 className="login-brand">Gian</h1>
         <form className="login-form" onSubmit={handleSubmit}>
-          <div className="login-field">
-            <label className="login-label" htmlFor="username">{t('login.username.label')}</label>
-            <input
+          <Field label={t('login.username.label')}>
+            <Input
               id="username"
-              className="login-input"
               type="text"
               autoComplete="username"
               autoFocus
@@ -58,12 +57,10 @@ function PasswordLoginView() {
               disabled={loading}
               required
             />
-          </div>
-          <div className="login-field">
-            <label className="login-label" htmlFor="password">{t('login.password.label')}</label>
-            <input
+          </Field>
+          <Field label={t('login.password.label')}>
+            <Input
               id="password"
-              className="login-input"
               type="password"
               autoComplete="current-password"
               value={password}
@@ -71,11 +68,11 @@ function PasswordLoginView() {
               disabled={loading}
               required
             />
-          </div>
-          {error && <p className="login-error">{error}</p>}
-          <button className="login-submit" type="submit" disabled={loading}>
+          </Field>
+          {error && <Alert tone="danger">{error}</Alert>}
+          <Button variant="primary" className="login-submit" type="submit" busy={loading}>
             {loading ? t('login.submitting') : t('login.submit')}
-          </button>
+          </Button>
         </form>
       </div>
     </div>

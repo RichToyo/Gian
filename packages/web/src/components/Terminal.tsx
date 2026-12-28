@@ -5,6 +5,8 @@ import type { TerminalPreferences } from '@gian/shared';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
+import { handleUrlClick } from '../links/external-link-click.js';
+import { hex, onInkChange, readInk } from '../theme-engine/ink.js';
 import type { TerminalWire } from './terminal-wire.js';
 import {
   applyTerminalPreferences,
@@ -16,15 +18,19 @@ export interface TerminalProps {
   /** Stable key so React unmounts xterm when the terminal id changes. */
   instanceKey: string;
   preferences: TerminalPreferences;
+  /** Opens a web link as a conversation's; `alternate` with Cmd. Without it, a new window. */
+  onOpenLink?: ((url: string, alternate: boolean) => void) | undefined;
 }
 
 /**
  * xterm.js panel — channel-agnostic. The owner picks the wire.
  */
-export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
+export function Terminal({ wire, instanceKey, preferences, onOpenLink }: TerminalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Xterm | null>(null);
   const refitRef = useRef<(() => void) | null>(null);
+  const openLink = useRef(onOpenLink);
+  openLink.current = onOpenLink;
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -33,31 +39,24 @@ export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
     const term = new Xterm({
       ...terminalOptionsFromPreferences(preferences),
       letterSpacing: 0,
-      theme: readThemeFromCss(container),
+      theme: terminalTheme(container),
+      minimumContrastRatio: 4.5,
       allowProposedApi: true,
     });
     const fit = new FitAddon();
-    const links = new WebLinksAddon();
+    // The add-on's own way asks for an empty window first, which the Mac app refuses (v0.8.5).
+    const links = new WebLinksAddon((event, url) => {
+      if (handleUrlClick(event, url)) return;
+      if (openLink.current) openLink.current(url, event.metaKey);
+      else window.open(url, '_blank', 'noopener,noreferrer');
+    });
     term.loadAddon(fit);
     term.loadAddon(links);
     term.open(container);
     terminalRef.current = term;
     try { fit.fit(); } catch { /* before layout settles */ }
 
-    // Re-paint when the theme or the mode changes (a custom theme has its
-    // colours in the style). Cheap — xterm exposes `options.theme` as a settable
-    // hook; we hand it the freshly-resolved RGB values from the host
-    // element each time.
-    const repaintTheme = () => {
-      if (!containerRef.current) return;
-      term.options.theme = readThemeFromCss(containerRef.current);
-    };
-
-    const themeObserver = new MutationObserver(() => repaintTheme());
-    themeObserver.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-accent', 'data-skin', 'style'],
-    });
+    const stopTheme = onInkChange(() => { term.options.theme = terminalTheme(container); });
 
     const encoder = new TextEncoder();
     const sendInput = (data: string) => {
@@ -134,7 +133,7 @@ export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
       dataDisp.dispose();
       resizeObserver.disconnect();
       window.removeEventListener('resize', pushResize);
-      themeObserver.disconnect();
+      stopTheme();
       off();
       // In xterm 5.5.0, open() queues a timer and reset() queues a frame.
       // Both look up viewport.syncScrollArea when they run, after dispose()
@@ -174,50 +173,17 @@ function writeExitStatus(term: Xterm, exitCode: number | null, signal: string | 
   term.write(`\r\n[terminal ${detail}]\r\n`);
 }
 
-// ---------------------------------------------------------------------------
-// Theme bridge
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve an xterm theme from the active CSS theme tokens.
- *
- * xterm needs concrete RGB / hex; our token palette is `oklch(...)`.
- * We can't just hand xterm the var name, but `getComputedStyle()` on
- * a real element resolves to an rgb string we can pass through.
- *
- * Re-runs on every theme/accent flip via the MutationObserver above.
- */
-function readThemeFromCss(host: HTMLElement): ITheme {
-  const probe = document.createElement('span');
-  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;';
-  host.appendChild(probe);
-  const get = (cssVar: string) => {
-    probe.style.color = `var(${cssVar})`;
-    return getComputedStyle(probe).color;
-  };
-
-  const fg = get('--text');
-  const bg = get('--surface');
-  const cursor = get('--accent');
-  const muted = get('--text-3');
-  // Selection alpha — xterm wants an rgb(a) string here. Pull --accent
-  // and lower opacity so highlighted regions don't drown the cell.
-  const accentRgb = cursor.startsWith('rgb(') ? cursor.replace('rgb(', 'rgba(').replace(')', ', 0.30)') : cursor;
-
-  host.removeChild(probe);
-
-  // For ANSI colors we lean on xterm's defaults; they're already well
-  // tuned and overriding them theme-by-theme is a rabbit hole. The
-  // foreground/background/cursor swap is what actually makes the panel
-  // feel like part of the app.
+/** The app's colours. The sixteen of the programs stay xterm's own:
+ *  `minimumContrastRatio` makes them readable on this ground. */
+function terminalTheme(host: HTMLElement): ITheme {
+  const { ground, text, quiet, accent } = readInk(host);
   return {
-    background: bg,
-    foreground: fg,
-    cursor,
-    cursorAccent: bg,
-    selectionBackground: accentRgb,
-    // Dim variants used by xterm's "faint" attribute. Falling back to
-    // --text-3 keeps low-priority output legible against the surface.
-    brightBlack: muted,
+    background: hex(ground),
+    foreground: hex(text),
+    cursor: hex(accent),
+    cursorAccent: hex(ground),
+    selectionBackground: hex(accent, 0.3),
+    // Quiet lines ("faint", hints of a shell) as quiet as elsewhere.
+    brightBlack: hex(quiet),
   };
 }

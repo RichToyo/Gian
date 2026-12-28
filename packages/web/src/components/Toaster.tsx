@@ -1,137 +1,83 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  dismissToast,
-  getSnapshot,
-  resolveConfirm,
-  subscribe,
-  type ConfirmRecord,
-  type ToastKind,
-  type ToastRecord,
-} from '../feedback.js';
-import { CircleCheck, CircleX, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { dismissToast, getSnapshot, holdToast, resolveConfirm, subscribe, type ConfirmRecord } from '../feedback.js';
 import { useT } from '../i18n/index.js';
-import { Button, ToastCard, ToastRegion } from '../ui/index.js';
-import { isToastHost, useToastHost } from './ToastHost.js';
+import { Alert, Button, Dialog, Spinner, ToastCard, useDialogOpen } from '../ui/index.js';
+import { isToastHost, useClearOfClose, useClearOfComposers, useToastHost } from './ToastHost.js';
 
-const KIND_ICON: Record<ToastKind, LucideIcon> = {
-  info: Info,
-  success: CircleCheck,
-  warning: TriangleAlert,
-  error: CircleX,
-};
-
-/** Runs every toast's auto-dismiss timer, shown or not, so a toast queued
- *  behind a newer one still expires on time. Each timer starts once, when
- *  its toast first appears. */
-function useToastTimers(toasts: readonly ToastRecord[]) {
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  useEffect(() => {
-    const live = new Set(toasts.map(toast => toast.id));
-    for (const [id, handle] of timers.current) {
-      if (!live.has(id)) { clearTimeout(handle); timers.current.delete(id); }
-    }
-    for (const toast of toasts) {
-      if (toast.duration <= 0 || timers.current.has(toast.id)) continue;
-      timers.current.set(toast.id, setTimeout(() => {
-        timers.current.delete(toast.id);
-        dismissToast(toast.id);
-      }, toast.duration));
-    }
-  }, [toasts]);
-  useEffect(() => {
-    const map = timers.current;
-    return () => { map.forEach(clearTimeout); map.clear(); };
-  }, []);
-}
-
-function ToastView({ toast }: { toast: ToastRecord }) {
+/** A question asked with `confirm()`. */
+function ConfirmDialog({ record }: { record: ConfirmRecord }) {
   const t = useT();
-  const Glyph = KIND_ICON[toast.kind];
-  const { action } = toast;
+  const no = () => resolveConfirm(record.id, false);
   return (
-    <ToastCard
-      tone={toast.kind}
-      icon={<Glyph />}
-      title={toast.title}
-      message={toast.message}
-      action={action && <Button size="sm" onClick={() => { dismissToast(toast.id); action.run(); }}>{action.label}</Button>}
-      dismissLabel={t('ui.toast.dismiss')}
-      onDismiss={() => { dismissToast(toast.id); toast.onClose?.(); }}
-    />
-  );
-}
-
-function ConfirmModal({ record }: { record: ConfirmRecord }) {
-  const t = useT();
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') { e.preventDefault(); resolveConfirm(record.id, false); }
-      else if (e.key === 'Enter') { e.preventDefault(); resolveConfirm(record.id, true); }
-    }
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [record.id]);
-
-  return (
-    <div
-      className="confirm-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label={record.title ?? record.message}
-      onPointerDown={e => { if (e.target === e.currentTarget) resolveConfirm(record.id, false); }}
-    >
-      <div className="confirm-modal" role="alertdialog" aria-modal="true"
-           aria-label={record.title ?? record.message}>
-        {record.title && <div className="confirm-title">{record.title}</div>}
-        <div className="confirm-msg">{record.message}</div>
-        {record.dangerMessage && (
-          <div className="confirm-danger" role="alert">{record.dangerMessage}</div>
-        )}
-        <div className="confirm-actions">
-          <button type="button" className="btn ghost sm" onClick={() => resolveConfirm(record.id, false)}>
-            {record.cancelLabel ?? t('common.cancel')}
-          </button>
-          <button
-            type="button"
-            className={`btn sm ${record.danger ? 'danger' : 'primary'}`}
-            autoFocus
-            onClick={() => resolveConfirm(record.id, true)}
-          >
+    <Dialog
+      role="alertdialog"
+      size="sm"
+      title={record.title ?? record.message}
+      description={record.title ? record.message : undefined}
+      data-testid="confirm-dialog"
+      onClose={no}
+      footer={(
+        <>
+          <Button data-testid="confirm-cancel" {...(record.losesText && { 'data-autofocus': true })} onClick={no}>{record.cancelLabel ?? t('common.cancel')}</Button>
+          <Button variant={record.danger ? 'danger' : 'primary'} data-testid="confirm-ok" onClick={() => resolveConfirm(record.id, true)}>
             {record.confirmLabel ?? t('common.confirm')}
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </>
+      )}
+    >
+      {record.dangerMessage && <Alert tone="danger">{record.dangerMessage}</Alert>}
+    </Dialog>
   );
 }
 
-/** Single mount point for app-wide toasts + confirm dialogs. Place once near
- *  the app root; everything else drives it via `toast()` / `confirm()`.
- *  Toasts (0.8.2, G-08): bottom-centre, one at a time (the newest shows;
- *  older ones keep their timers and reappear only if still due). A toast
- *  shows inside the pane that is active when it appears (ToastHost.tsx) and
- *  stays there, also when another pane takes the focus. */
+/** The one place for app-wide toasts and questions, near the app's root;
+ *  everything else drives it with `toast()` and `confirm()`. One toast at a
+ *  time: the newest; an older one comes back only if its time isn't up. It
+ *  shows in the pane that is active when it appears (ToastHost.tsx) and stays
+ *  there, also when another pane takes the focus. While a dialog is open it
+ *  shows over it, at the top of the window. */
 export function Toaster() {
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  useToastTimers(snap.toasts);
   const visible = snap.toasts[snap.toasts.length - 1] ?? null;
   const active = useToastHost();
-  const placed = useRef<{ id: string; host: HTMLElement } | null>(null);
-  const kept = visible && placed.current?.id === visible.id && isToastHost(placed.current.host) ? placed.current.host : null;
-  const host = kept ?? active;
-  placed.current = visible && host ? { id: visible.id, host } : null;
-  const region = visible && (
-    <ToastRegion>
-      <ToastView key={visible.id} toast={visible} />
-    </ToastRegion>
+  const dialog = useDialogOpen();
+  // `null` is the window. What was read out once isn't moved, or it is again.
+  const placed = useRef<{ id: string; host: HTMLElement | null; notice: boolean } | null>(null);
+  const kept = visible && placed.current?.id === visible.id && (!placed.current.host || isToastHost(placed.current.host)) ? placed.current : null;
+  // Most dialogs close as they say that something is done: the place is chosen
+  // once it is clear whether this one stays.
+  const [waited, setWaited] = useState<string | null>(null);
+  const waits = visible && !kept && dialog && waited !== visible.id ? visible.id : null;
+  useEffect(() => {
+    if (!waits) return;
+    const timer = setTimeout(() => setWaited(waits), 50);
+    return () => clearTimeout(timer);
+  }, [waits]);
+  placed.current = !visible || waits ? null : kept && (kept.host || !active || kept.notice) ? kept : { id: visible.id, host: dialog ? null : active, notice: dialog };
+  const { host = null, notice = false } = placed.current ?? {};
+  const region = useRef<HTMLDivElement>(null);
+  useClearOfComposers(host ?? (notice ? null : region.current), visible);
+  useClearOfClose(notice ? region.current : null, visible);
+  const card = visible && !waits && (
+    <ToastCard
+      key={visible.id}
+      tone={visible.kind}
+      icon={visible.busy ? <Spinner inButton /> : undefined}
+      title={visible.title}
+      message={visible.message}
+      action={visible.action && { label: visible.action.label, run: () => { dismissToast(visible.id); visible.action!.run(); } }}
+      onHold={held => holdToast(visible.id, held)}
+      {...(!visible.busy && { onDismiss: () => { dismissToast(visible.id); visible.onClose?.(); } })}
+    />
   );
-  // One confirm at a time — show the oldest pending request.
-  const activeConfirm = snap.confirms[0] ?? null;
+  // One question at a time: the oldest.
+  const question = snap.confirms[0] ?? null;
   return (
     <>
-      {region && (host ? createPortal(region, host) : region)}
-      {activeConfirm && <ConfirmModal record={activeConfirm} />}
+      {createPortal(<div ref={region} className={notice ? 'ui-toast-region is-notice' : 'ui-toast-region'} aria-live="polite">{!host && card}</div>, document.body)}
+      {host && card && createPortal(card, host)}
+      {question && <ConfirmDialog key={question.id} record={question} />}
     </>
   );
 }

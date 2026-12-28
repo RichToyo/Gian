@@ -338,7 +338,7 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 		limit = maxPageSize
 	}
 
-	tasks, _, err := e.ListTaskProjections(ctx, botID, "", maxPageSize)
+	tasks, err := e.activityTasks(ctx, botID)
 	if err != nil {
 		return BotActivityView{}, err
 	}
@@ -346,7 +346,7 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 	if err != nil {
 		return BotActivityView{}, err
 	}
-	asks, err := e.listAsks(ctx, botID, "")
+	pending, err := e.pendingDecisions(ctx, botID)
 	if err != nil {
 		return BotActivityView{}, err
 	}
@@ -360,80 +360,12 @@ func (e *Engine) GetBotActivityView(ctx context.Context, botID, cursor string, l
 		jobTitleByID[tp.Job.ID] = tp.Job.Title
 	}
 
-	// 1. NeedsYou: pending pa.ask items + pending approvals on the bot's own session, and those
-	// of its Workers that the bot could not take and the owner was given instead.
-	needsYou := []BotNeedsYouItem{}
-	linkedInteractions := map[string]bool{}
-	for _, a := range asks {
-		if a.Status != "pending" && a.Status != "open" {
-			continue
+	needsYou := make([]BotNeedsYouItem, 0, len(pending))
+	for _, p := range pending {
+		if p.Kind == "ask" {
+			p.Detail = jobTitleByID[p.jobID]
 		}
-		opts := a.Options
-		if opts == nil {
-			opts = []string{}
-		}
-		detail := ""
-		if a.JobID != "" {
-			detail = jobTitleByID[a.JobID]
-		}
-		if a.InteractionID != "" {
-			linkedInteractions[a.InteractionID] = true
-		}
-		needsYou = append(needsYou, BotNeedsYouItem{
-			Kind:          "ask",
-			ID:            a.ID,
-			Title:         a.Question,
-			Detail:        detail,
-			Options:       opts,
-			At:            parseTimestampMs(a.CreatedAt),
-			TaskID:        optStrValue(a.JobID),
-			SessionID:     optStrValue(a.SessionID),
-			InteractionID: optStrValue(a.InteractionID),
-		})
-	}
-
-	if bot.SessionID != "" {
-		if rows, qErr := e.db.Reader().QueryContext(ctx, `
-			SELECT i.id, i.session_id, i.category, i.description, i.created_at, COALESCE((
-				SELECT title FROM pa_assignments WHERE session_id = i.session_id AND bot_id = ?2 ORDER BY rowid DESC LIMIT 1
-			), '')
-			FROM proxy_interactions i
-			WHERE i.status = 'pending' AND (i.session_id = ?1 OR (
-				i.session_id IN (SELECT session_id FROM pa_assignments WHERE bot_id = ?2)
-				AND EXISTS (SELECT 1 FROM inbox_items WHERE id = 'approval:' || i.id AND status = 'pending')
-			))
-			ORDER BY i.created_at ASC
-		`, bot.SessionID, bot.ID); qErr == nil {
-			for rows.Next() {
-				var iid, sessID, cat, desc, createdAt, workerTitle string
-				if rows.Scan(&iid, &sessID, &cat, &desc, &createdAt, &workerTitle) != nil {
-					continue
-				}
-				if sessID != bot.SessionID {
-					cat = "Worker: " + workerTitle
-				}
-				if linkedInteractions[iid] {
-					continue
-				}
-				title := strings.TrimSpace(desc)
-				if title == "" {
-					title = "Approval required"
-				}
-				interID := iid
-				needsYou = append(needsYou, BotNeedsYouItem{
-					Kind:          "approval",
-					ID:            iid,
-					Title:         title,
-					Detail:        cat,
-					Options:       []string{},
-					At:            parseTimestampMs(createdAt),
-					TaskID:        nil,
-					SessionID:     &sessID,
-					InteractionID: &interID,
-				})
-			}
-			_ = rows.Close()
-		}
+		needsYou = append(needsYou, p.BotNeedsYouItem)
 	}
 
 	// 2. Working & Done task summaries from pa_jobs projections.

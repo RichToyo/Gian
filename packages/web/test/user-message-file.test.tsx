@@ -72,7 +72,7 @@ it('renders user message text through the shared markdown pipeline', () => {
   );
 
   const text = document.querySelector('.user-text')!;
-  expect(text.classList.contains('user-md')).toBe(true);
+  expect(text.classList.contains('md')).toBe(true);
   expect(text.querySelector('strong')).toHaveTextContent('it');
 });
 

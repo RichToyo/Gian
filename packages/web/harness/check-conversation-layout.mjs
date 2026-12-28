@@ -12,8 +12,8 @@
 //    size and in several font families, message text and the composer in the
 //    thread drawer compute to the size and family of the main column's. In the
 //    real App (harness/app-conversations.html) the same holds for the rich
-//    composers, Later, Drafts, Threads, the edit box, the outbox and the
-//    Forward note; and at its minimum width the drawer still fits its parts.
+//    composers, Later, Drafts, Threads, the edit box and the outbox; and at its
+//    minimum width the drawer still fits its parts.
 //
 //   node packages/web/harness/check-conversation-layout.mjs [out-dir]
 import { createServer } from 'vite';
@@ -35,7 +35,8 @@ const SCENES = [
   // The DM with no pane open, so the timeline is hoverable when narrow too.
   { scene: 'dm', text: ['.cv-col .cv-bd', '.cv-col .cv-tl'],
     hover: [{ rows: '.cv-col .cv-msg', target: '.cv-col .cv-tl' }, { rows: '.cv-col .cv-msg', target: '.cv-col .cv-threadlink' }] },
-  { scene: 'tasks', text: ['.cv-pane-hd', '.cv-pane-body'], hover: [{ rows: '.cv-pane-body > *', target: '.cv-pane-body button' }] },
+  // v0.8.5: rows as on any page, at the interface's text size as in a bot's Tasks.
+  { scene: 'tasks', text: [], hover: [{ rows: '[data-testid="status-tasks"] > *', target: '[data-testid="status-tasks"] .ui-open' }] },
   { scene: 'threads', text: ['.cv-followed .cv-bd', '.cv-followed-ctx', '.cv-followed-where'],
     hover: [{ rows: '.cv-followed', target: '.cv-followed' }] },
 ];
@@ -81,13 +82,13 @@ async function checkType() {
   await Promise.all(CHAT_SIZES.flatMap(px => FAMILIES.map(async family => {
     const page = await open('thread', px, 1570, 'wide', family);
     const main = await typeOf(page, '.cv-col .cv-bd.msg-text');
-    const input = await typeOf(page, '.cv-col .cv-composer textarea');
+    const input = await typeOf(page, '.cv-col .cv-composer .composer-rich-editor');
     const at = `${px}px ${family}`;
     assert.deepEqual(main, { size: `${px}px`, family }, `${at}: main column text`);
     assert.equal(input?.family, family, `${at}: main composer family`);
     assert.equal(await page.locator('.cv-thread-drawer').count(), 1, `${at}: no thread drawer`);
     assert.deepEqual(await typeOf(page, '.cv-thread-drawer .cv-bd.msg-text'), main, `${at}: thread drawer text`);
-    assert.deepEqual(await typeOf(page, '.cv-thread-drawer .cv-composer textarea'), input, `${at}: thread drawer composer`);
+    assert.deepEqual(await typeOf(page, '.cv-thread-drawer .cv-composer .composer-rich-editor'), input, `${at}: thread drawer composer`);
     seen[at] = { text: main, composer: input };
     await page.close();
   })));
@@ -102,10 +103,9 @@ async function checkApp() {
   const more = async page => { await page.hover(id('post-question')); await page.click(id('act-more-question')); };
   // Each place: how to get there, its message text, its composer.
   const places = [
-    { name: 'thread', channel: true, query: '&richthread=1', go: thread, text: ['.cv-thread-drawer .cv-bd.msg-text'], input: ['.cv-thread-drawer .imc-input'] },
-    { name: 'edit box', channel: true, go: async page => { await more(page); await page.click(id('act-edit-question')); }, input: ['.imc-edit-box .imc-input'] },
-    { name: 'outbox', channel: true, query: '&fail=1', go: async page => { await page.click('.cv-col .imc-input'); await page.keyboard.type('Ship it'); await page.keyboard.press('Enter'); }, text: ['.imc-out-body'] },
-    { name: 'forward note', channel: true, go: async page => { await more(page); await page.click(id('act-forward-question')); }, text: [id('forward-note')] },
+    { name: 'thread', channel: true, query: '&richthread=1', go: thread, text: ['.cv-thread-drawer .cv-bd.msg-text'], input: ['.cv-thread-drawer .composer-rich-editor'] },
+    { name: 'edit box', channel: true, go: async page => { await more(page); await page.click(id('act-edit-question')); }, input: ['.imc-edit-box .composer-rich-editor'] },
+    { name: 'outbox', channel: true, query: '&fail=1', go: async page => { await page.click('.cv-col .composer-rich-editor'); await page.keyboard.type('Ship it'); await page.keyboard.press('Enter'); }, text: ['.imc-out-body'] },
     { name: 'Later', go: page => page.click(id('im-later-entry')), text: ['.cv-later-body'] },
     { name: 'Drafts', draft: true, go: page => page.click(id('im-drafts-entry')), text: ['.cv-li-txt'] },
     { name: 'Threads', go: page => page.click(id('threads-entry')), text: ['.cv-followed-root .cv-bd', '.cv-followed-replies .cv-bd.msg-text'], input: ['.cv-followed-reply-stub'] },
@@ -118,8 +118,8 @@ async function checkApp() {
       const at = `${place.name} at ${px}px ${family}`;
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId: 'UTC', locale: 'en-US' });
       page.on('pageerror', error => errors.push(`${at}: ${error}`));
-      // The drawer opens at its minimum width.
-      await page.addInitScript(() => localStorage.setItem('gian.pane.width.conversation-thread', '320'));
+      // The pane opens at its minimum width.
+      await page.addInitScript(() => localStorage.setItem('gian.pane.width.conversation-thread', '300'));
       await page.goto(`${base}/harness/app-conversations.html?host=channels&theme=warm&im=rich&reactions=1&receipts=full&grouped=1&mentions=1&groups=1${place.draft ? '' : '&draft=0'}${place.query ?? ''}`);
       await page.waitForSelector(id('threads-entry'));
       if (place.channel) { await page.click(id('channel:build')); await page.waitForSelector('.cv-col .cv-bd.msg-text'); }
@@ -128,7 +128,7 @@ async function checkApp() {
         document.body.style.setProperty('--chat-font-family', stack);
       }, [px / 14, family]);
       await place.go(page);
-      for (const [kind, list, size] of [['text', place.text ?? [], px], ['composer', place.input ?? [], px / 14 * 15]]) {
+      for (const [kind, list, size] of [['text', place.text ?? [], px], ['composer', place.input ?? [], px]]) {
         for (const selector of list) {
           await page.waitForSelector(selector);
           const found = await typeOf(page, selector);
@@ -141,17 +141,14 @@ async function checkApp() {
       if (place.name === 'thread') {
         const fit = await page.locator('.cv-thread-drawer').evaluate(drawer => {
           const box = node => node.getBoundingClientRect();
-          const head = [...drawer.querySelector('.psd-head').children].map(box);
-          const inside = [...drawer.querySelectorAll('.cv-composer, .cv-composer button, .cv-msg, .cv-rc, .psd-head > *, .cv-bd > *')].map(box);
-          const title = node => { const { fontSize, fontWeight } = getComputedStyle(node); return `${fontSize} ${fontWeight}`; };
+          const head = [...drawer.querySelector('.right-pane-head').children].map(box);
+          const inside = [...drawer.querySelectorAll('.cv-composer, .cv-composer button, .cv-msg, .cv-rc, .right-pane-head > *, .cv-bd > *')].map(box);
           const d = box(drawer);
           return { width: d.width, wide: drawer.scrollWidth - drawer.clientWidth,
-            apart: head.every((b, i) => i === 0 || b.left >= head[i - 1].right - 0.5), whole: inside.every(b => b.left >= d.left - 0.5 && b.right <= d.right + 0.5),
-            title: title(drawer.querySelector('.psd-title')), mainTitle: title(document.querySelector('.cv-col .cv-head h2')) };
+            apart: head.every((b, i) => i === 0 || b.left >= head[i - 1].right - 0.5), whole: inside.every(b => b.left >= d.left - 0.5 && b.right <= d.right + 0.5) };
         });
-        assert.equal(fit.width, 312, `${at}: the drawer is ${fit.width}px, not its 320px minimum less the 8px inset`);
+        assert.equal(fit.width, 300, `${at}: the pane is ${fit.width}px, not its 300px minimum`);
         assert.ok(fit.wide <= 0 && fit.apart && fit.whole, `${at}: the drawer's parts do not fit: ${JSON.stringify(fit)}`);
-        assert.equal(fit.title, fit.mainTitle, `${at}: the drawer's title does not match the main title`);
       }
       if (out) await page.screenshot({ path: join(out, `app-${place.name.replace(/ /g, '-')}-${px}.png`) });
       await page.close();
@@ -188,6 +185,7 @@ try {
       const targets = await page.locator(target).count();
       assert.ok(targets > 0, `${scene}: nothing to hover at ${target}`);
       for (let i = 0; i < Math.min(targets, 4); i += 1) {
+        await page.locator(target).nth(i).scrollIntoViewIfNeeded(); // a list that scrolls to it is not a shift
         await page.mouse.move(1, 1);
         const before = await boxes();
         await page.locator(target).nth(i).hover();
@@ -202,7 +200,8 @@ try {
     await page.close();
     }
     for (const [selector, at] of Object.entries(sizes)) {
-      assert.equal(at[17.5], at[14] * 1.25, `${scene}: ${selector} is ${at[14]}px → ${at[17.5]}px, not ×1.25`);
+      // The browser says sizes with four digits.
+      assert.ok(Math.abs(at[17.5] - at[14] * 1.25) < 0.001, `${scene}: ${selector} is ${at[14]}px → ${at[17.5]}px, not ×1.25`);
     }
     report[scene] = { sizes, hover: moved };
     console.log('ok', scene, JSON.stringify(sizes));

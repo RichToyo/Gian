@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, Search, X } from 'lucide-react';
-import type { GianScreenshotPreferences, GianScreenshotState, KeymapCommand, SystemConfig } from '@gian/shared';
-import { KEYMAP_COMMANDS } from '@gian/shared';
-import { IM_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT, SCOPE_SHORTCUTS } from '../../controllers/use-app-shortcuts.js';
+import { RotateCcw, X } from 'lucide-react';
+import type { GianScreenshotPreferences, GianScreenshotState, SystemConfig } from '@gian/shared';
+import { IM_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT, SCOPE_SHORTCUTS, SPLIT_TAB_SHORTCUT } from '../../controllers/use-app-shortcuts.js';
 import { desktopBridge } from '../../desktop-bridge.js';
 import { useT } from '../../i18n/index.js';
 import {
   acceleratorDisplayParts,
   acceleratorFromEvent,
+  APP_COMMANDS,
+  type AppCommand,
   comboDisplayParts,
   comboFromEvent,
+  FIXED_KEYS,
   isKeymapCustomized,
   keymapConflict,
   useKeymap,
 } from '../../shortcut-prefs.js';
-import { Card, IconButton, Row, Section, cx } from '../../ui/index.js';
+import { cx, EmptyLine, IconButton, Row, SearchInput, Section, Status } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SettingsHeaderActions } from '../SettingsView.js';
 import { SettingsPageBody, ToggleRow } from './page-kit.js';
@@ -22,7 +24,7 @@ import { SettingsPageBody, ToggleRow } from './page-kit.js';
 type T = ReturnType<typeof useT>;
 
 /** The command groups, in page order (ia-removal-map.md §2.2, Shortcuts). */
-const GROUPS: ReadonlyArray<{ key: string; labelKey: string; commands: readonly KeymapCommand[] }> = [
+const GROUPS: ReadonlyArray<{ key: string; labelKey: string; commands: readonly AppCommand[] }> = [
   {
     key: 'navigation',
     labelKey: 'settings8.shortcuts.group.navigation',
@@ -37,16 +39,16 @@ const GROUPS: ReadonlyArray<{ key: string; labelKey: string; commands: readonly 
   {
     key: 'sessions',
     labelKey: 'settings8.shortcuts.group.sessions',
-    commands: ['session.new', 'session.sendOrSteer', 'session.previous', 'session.next', 'session.rename', 'session.later', 'session.archive'],
+    commands: ['session.new', 'session.sendOrSteer', 'session.previous', 'session.next', 'session.rename', 'session.archive'],
   },
 ];
 
 // A command missing from the groups above still gets a row (in Sessions'
 // place at the end), so a new keymap command is never unreachable.
 const GROUPED = new Set(GROUPS.flatMap(group => group.commands));
-const UNGROUPED = KEYMAP_COMMANDS.filter(command => !GROUPED.has(command));
+const UNGROUPED = APP_COMMANDS.filter(command => !GROUPED.has(command));
 
-function keymapLabel(command: KeymapCommand, t: T): string {
+function keymapLabel(command: AppCommand, t: T): string {
   return t(`settings.keymap.command.${command}`);
 }
 
@@ -89,7 +91,7 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
   // Conversations (WS-7).
   const imKeys = IM_SHORTCUTS.filter(key => matches(t(key.label), query));
   const clicks = CLICKS.filter(click => matches(t(click.label), query) || matches(click.terms, query));
-  const scopeKeys = [...SCOPE_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT].filter(key => matches(t(key.label), query));
+  const scopeKeys = [...SCOPE_SHORTCUTS, NEW_TAB_SHORTCUT, REOPEN_TAB_SHORTCUT, SPLIT_TAB_SHORTCUT].filter(key => matches(t(key.label), query));
   const groups = GROUPS.map((group, index) => ({
     ...group,
     commands: [...group.commands, ...(index === GROUPS.length - 1 ? UNGROUPED : [])]
@@ -103,37 +105,26 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
   return (
     <>
       <SettingsHeaderActions>
-        <label className="set-search">
-          <Search aria-hidden />
-          <input
-            type="search"
-            value={query}
-            placeholder={t('settings8.shortcuts.search')}
-            aria-label={t('settings8.shortcuts.search')}
-            data-testid="settings8-shortcuts-search"
-            onChange={event => setQuery(event.target.value)}
-          />
-        </label>
+        <SearchInput value={query} placeholder={t('settings8.shortcuts.search')}
+                     data-testid="settings8-shortcuts-search" onValueChange={setQuery} />
       </SettingsHeaderActions>
-      <div id="settings-section-keymap" data-settings-section="keymap" className="set-shortcuts">
+      <div id="settings-section-keymap" data-settings-section="keymap">
         {showScreenshot && <ScreenshotSection />}
         {groups.map(group => (
-          <Section key={group.key} title={t(group.labelKey)} data-testid={`settings8-shortcuts-${group.key}`}>
-            {group.commands.length > 0 && (
-              <Card>
-                {group.commands.map(command => (
-                  <KeymapRow key={command} command={command} preferences={config.keymap} onPatch={patch} />
-                ))}
-              </Card>
-            )}
+          <Section key={group.key} title={t(group.labelKey)} about={group.key === 'panels' ? t('settings8.shortcuts.whileWriting') : undefined} data-testid={`settings8-shortcuts-${group.key}`}>
+            {group.commands.map(command => (
+              <KeymapRow key={command} command={command} preferences={config.keymap} onPatch={patch} />
+            ))}
             {group.key === 'navigation' && (clicks.length > 0 || scopeKeys.length > 0) && (
-              <Card className="set-shortcuts-links" data-testid="settings8-shortcuts-links">
+              <div data-testid="settings8-shortcuts-links">
                 {scopeKeys.map(key => (
-                  <Row key={key.combo} className="set-shortcut" label={t(key.label)} control={<KeycapCombo combo={key.combo} />} />
+                  <Row key={key.combo} inline className="set-shortcut" label={t(key.label)}
+                       help={key === SPLIT_TAB_SHORTCUT ? t('settings8.shortcuts.whileWriting.one') : undefined} control={<KeycapCombo combo={key.combo} />} />
                 ))}
                 {clicks.map(click => (
                   <Row
                     key={click.key}
+                    inline
                     className="set-shortcut"
                     label={t(click.label)}
                     control={(
@@ -144,19 +135,19 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
                     )}
                   />
                 ))}
-              </Card>
+              </div>
             )}
             {group.key === 'conversations' && imKeys.length > 0 && (
-              <Card className="set-shortcuts-im" data-testid="settings8-shortcuts-im">
+              <div data-testid="settings8-shortcuts-im">
                 {imKeys.map(key => (
-                  <Row key={key.id} className="set-shortcut" label={t(key.label)} control={<KeycapCombo combo={key.combo} />} />
+                  <Row key={key.id} inline className="set-shortcut" label={t(key.label)} control={<KeycapCombo combo={key.combo} />} />
                 ))}
-              </Card>
+              </div>
             )}
           </Section>
         ))}
         {groups.length === 0 && !showScreenshot && (
-          <p className="set-foot" role="status">{t('settings8.shortcuts.noMatch').replace('{query}', query.trim())}</p>
+          <EmptyLine role="status">{t('settings8.shortcuts.noMatch').replace('{query}', query.trim())}</EmptyLine>
         )}
       </div>
     </>
@@ -180,9 +171,9 @@ function KeycapAccelerator({ accelerator }: { accelerator: string }) {
 }
 
 /** One keymap command. Provider-specific and approval-card actions are
- *  intentionally absent from KEYMAP_COMMANDS. */
+ *  intentionally absent from APP_COMMANDS. */
 function KeymapRow({ command, preferences, onPatch }: {
-  command: KeymapCommand;
+  command: AppCommand;
   preferences: SystemConfig['keymap'];
   onPatch: (partial: Partial<SystemConfig>) => void;
 }) {
@@ -190,7 +181,7 @@ function KeymapRow({ command, preferences, onPatch }: {
   const resolved = useKeymap();
   const combo = resolved[command];
   const [capturing, setCapturing] = useState(false);
-  const [conflict, setConflict] = useState<KeymapCommand | null>(null);
+  const [conflict, setConflict] = useState<AppCommand | null>(null);
   const label = keymapLabel(command, t);
 
   function save(binding: string | null) {
@@ -229,14 +220,14 @@ function KeymapRow({ command, preferences, onPatch }: {
 
   return (
     <Row
+      inline
       className={cx('set-shortcut', capturing && 'is-recording', conflict && 'has-conflict')}
       label={label}
+      help={command === 'layout.toggleSidebar' && combo === FIXED_KEYS['format.bold'] ? t('settings8.shortcuts.boldInBox') : undefined}
       control={(
         <>
           {conflict && (
-            <span className="set-shortcut-conflict" role="alert">
-              {t('settings.shortcuts.conflict').replace('{action}', keymapLabel(conflict, t))}
-            </span>
+            <Status state="setup" role="alert">{t('settings.shortcuts.conflict').replace('{action}', keymapLabel(conflict, t))}</Status>
           )}
           <button
             type="button"
@@ -253,7 +244,7 @@ function KeymapRow({ command, preferences, onPatch }: {
               size="sm"
               className="shortcut-clear"
               label={t('settings.keymap.unassign')}
-              icon={<X size={14} />}
+              icon={<X />}
               onClick={() => save(null)}
             />
           )}
@@ -262,7 +253,7 @@ function KeymapRow({ command, preferences, onPatch }: {
               size="sm"
               className="shortcut-reset"
               label={t('settings.shortcuts.reset')}
-              icon={<RotateCcw size={14} />}
+              icon={<RotateCcw />}
               onClick={() => {
                 setConflict(null);
                 const next = { ...(preferences?.bindings ?? {}) };
@@ -296,34 +287,33 @@ function ScreenshotSection() {
 
   return (
     <Section title={t('settings8.shortcuts.group.screenshot')} data-testid="settings8-shortcuts-screenshot">
-      <Card>
-        <Row
-          className="set-shortcut"
-          label={t('settings.shortcuts.screenshot')}
-          help={state && !state.shortcutRegistered ? <span className="set-warn">{t('screenshot.shortcutUnavailable')}</span> : undefined}
-          control={(
-            <ScreenshotShortcutEditor
-              state={state}
-              preferences={preferences}
-              onState={setState}
-              onPreferences={setPreferences}
-            />
-          )}
-        />
-        <ToggleRow
-          label={t('settings.screenshot.hideWindow')}
-          help={t('settings.screenshot.hideWindowHint')}
-          checked={preferences?.hideMainWindowDuringCapture ?? false}
-          onChange={checked => {
-            const next: GianScreenshotPreferences = {
-              shortcut: preferences?.shortcut ?? null,
-              hideMainWindowDuringCapture: checked,
-            };
-            setPreferences(next);
-            void desktopBridge()?.screenshot?.setPreferences(next);
-          }}
-        />
-      </Card>
+      <Row
+        inline
+        className="set-shortcut"
+        label={t('settings.shortcuts.screenshot')}
+        help={state && !state.shortcutRegistered ? <span className="set-warn">{t('screenshot.shortcutUnavailable')}</span> : undefined}
+        control={(
+          <ScreenshotShortcutEditor
+            state={state}
+            preferences={preferences}
+            onState={setState}
+            onPreferences={setPreferences}
+          />
+        )}
+      />
+      <ToggleRow
+        label={t('settings.screenshot.hideWindow')}
+        help={t('settings.screenshot.hideWindowHint')}
+        checked={preferences?.hideMainWindowDuringCapture ?? false}
+        onChange={checked => {
+          const next: GianScreenshotPreferences = {
+            shortcut: preferences?.shortcut ?? null,
+            hideMainWindowDuringCapture: checked,
+          };
+          setPreferences(next);
+          void desktopBridge()?.screenshot?.setPreferences(next);
+        }}
+      />
     </Section>
   );
 }
@@ -387,7 +377,7 @@ function ScreenshotShortcutEditor({ state, preferences, onState, onPreferences }
           size="sm"
           className="shortcut-reset"
           label={t('settings.shortcuts.reset')}
-          icon={<RotateCcw size={14} />}
+          icon={<RotateCcw />}
           onClick={() => { void applyShortcut(null); }}
         />
       )}

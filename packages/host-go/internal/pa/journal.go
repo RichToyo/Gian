@@ -171,8 +171,13 @@ func (e *Engine) SyncJournal(ctx context.Context, botID string) error {
 	if _, err := e.db.Writer().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pa_journal_receipts(event_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, created_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
+	// A fresh agent's primer must not include the current switch delivery
+	// or later messages still waiting for their own turn.
 	rows, err := e.db.Reader().QueryContext(ctx, `SELECT id, kind, payload_json, created_at FROM pa_events
-		WHERE bot_id=? AND id NOT IN (SELECT event_id FROM pa_journal_receipts WHERE bot_id=?) ORDER BY created_at, rowid LIMIT 200`, botID, botID)
+		WHERE bot_id=? AND id NOT IN (SELECT event_id FROM pa_journal_receipts WHERE bot_id=?)
+		AND NOT (kind='bot.message' AND COALESCE(json_extract(CASE WHEN json_valid(payload_json) THEN payload_json END, '$.wait_for_idle'),0)=1
+			AND `+eventStateSQL+` IN (?, ?))
+		ORDER BY created_at, rowid LIMIT 200`, botID, botID, deliveryHeldRetry, deliverySending)
 	if err != nil {
 		return err
 	}

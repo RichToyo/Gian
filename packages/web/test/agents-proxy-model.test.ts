@@ -197,7 +197,7 @@ describe('Error codes (§11.1)', () => {
     expect(view.state).toBe('failed');
     expect(view.errorCode).toBe(code);
     expect(proxyErrorSlug(code)).toBe(slugs[code] ?? 'other');
-    expect(agentStatus(agent(), view)).toMatchObject({ kind: 'proxy-failed', tone: 'danger', listKey: 'agents.proxy.agent.failed' });
+    expect(agentStatus(agent(), view)).toMatchObject({ kind: 'proxy-failed', look: 'failed', listKey: 'agents.proxy.agent.failed' });
   });
 });
 

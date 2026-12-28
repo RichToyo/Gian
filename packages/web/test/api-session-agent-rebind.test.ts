@@ -20,6 +20,14 @@ describe('deleted Session Agent API', () => {
     });
   });
 
+  it('reads the Go Host, which answers with the session itself, and nothing that is none', async () => {
+    const session = sessionContractFixture({ agent_id: 'agent-current' });
+    const answers = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(session));
+    await expect(rebindDeletedSessionAgent('session-1', 'agent-current')).resolves.toEqual(session);
+    answers.mockResolvedValueOnce(Response.json({ ok: true }));
+    await expect(rebindDeletedSessionAgent('session-1', 'agent-current')).rejects.toThrow('Session Agent repair failed (200)');
+  });
+
   it('surfaces the Host rejection message', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
       JSON.stringify({ error: 'Choose an Agent that uses the same Proxy (codex).' }),

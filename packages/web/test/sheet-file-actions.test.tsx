@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { Sheet } from '../src/components/Sheet.js';
+import { SheetDocument } from '../src/components/Sheet.js';
 import type { SheetTab, SheetOpenWith } from '../src/components/Sheet.js';
+import { TerminalTab } from '../src/components/TerminalTab.js';
 
 const fileTab: SheetTab = {
   id: 't1', group: 'files', name: 'foo.ts', kind: 'file', icoKind: 'ts', ico: 'TS',
@@ -13,13 +15,11 @@ const actions = {
   activateTab: vi.fn(), closeTab: vi.fn(), pinTab: vi.fn(), setTabViewMode: vi.fn(),
 };
 
-function renderSheet(props: Partial<React.ComponentProps<typeof Sheet>> = {}) {
-  return render(
-    <Sheet tabs={[fileTab]} activeByGroup={{ files: 't1' }} activeGroup="files" actions={actions} {...props} />,
-  );
+function renderSheet(props: Partial<React.ComponentProps<typeof SheetDocument>> = {}) {
+  return render(<SheetDocument tab={fileTab} actions={actions} {...props} />);
 }
 
-describe('Sheet file actions', () => {
+describe('The row over a file in Preview', () => {
   let writeText: ReturnType<typeof vi.fn>;
   beforeEach(() => {
     vi.clearAllMocks();
@@ -28,10 +28,10 @@ describe('Sheet file actions', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   });
 
-  it('"More actions" menu offers copy path, copy contents and word-wrap toggle', () => {
+  it('"More actions" menu offers copy contents and word-wrap toggle; the path has a button of its own', () => {
     renderSheet();
+    expect(screen.getByRole('button', { name: 'Copy path' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    expect(screen.getByText('Copy path')).toBeTruthy();
     expect(screen.getByText('Copy file contents')).toBeTruthy();
     // Wrap is the default, so the toggle offers to disable it.
     expect(screen.getByText('Disable word wrap')).toBeTruthy();
@@ -39,9 +39,20 @@ describe('Sheet file actions', () => {
 
   it('Copy path writes the absolute fullPath to the clipboard', () => {
     renderSheet();
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByText('Copy path'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy path' }));
     expect(writeText).toHaveBeenCalledWith('/tmp/demo/src/foo.ts');
+  });
+
+  it('a terminal’s row has its folder and copies it; a folder has nothing for Quick Look (v0.8.5)', () => {
+    Object.assign(window, { gianDesktop: { platform: 'darwin', quickLook: vi.fn() } });
+    try {
+      render(<TerminalTab profile={{ cwd: '/work/demo/' }}><p>output</p></TerminalTab>);
+      expect(screen.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Copy path']);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy path' }));
+      expect(writeText).toHaveBeenCalledWith('/work/demo');
+    } finally {
+      Reflect.deleteProperty(window, 'gianDesktop');
+    }
   });
 
   it('Copy file contents writes the joined line text', () => {
@@ -51,9 +62,9 @@ describe('Sheet file actions', () => {
     expect(writeText).toHaveBeenCalledWith('const a = 1\nconst b = 2');
   });
 
-  it('toggling word wrap flips the .sheet-content nowrap class and persists', () => {
+  it('toggling word wrap lets the code scroll sideways, and is kept', () => {
     const { container } = renderSheet();
-    const content = () => container.querySelector('.sheet-content')!;
+    const content = () => container.querySelector('.doc-body')!;
     expect(content().className).not.toContain('nowrap');
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     fireEvent.click(screen.getByText('Disable word wrap'));
@@ -61,56 +72,13 @@ describe('Sheet file actions', () => {
     expect(localStorage.getItem('gian.sheet.wordwrap')).toBe('off');
   });
 
-  it('shows the full path split into dir + filename in the path row', () => {
+  it('shows the path in the row of tools, the folder apart from the name', () => {
     const { container } = renderSheet();
-    expect(container.querySelector('.sheet-path-row')).toBeTruthy();
-    expect(container.querySelector('.sheet-path-dir')?.textContent).toBe('/tmp/demo/src/');
-    expect(container.querySelector('.sheet-path-file')?.textContent).toBe('foo.ts');
+    expect(container.querySelector('.tool-row .file-dir')?.textContent).toBe('/tmp/demo/src/');
+    expect(container.querySelector('.tool-row .file-name')?.textContent).toBe('foo.ts');
   });
 
-  it('uses the main panes\' folder tab: icon, title, and a × that closes it', () => {
-    const { container } = renderSheet();
-    const tab = container.querySelector('.strip .tab.on')!;
-    expect(tab.querySelector('.tl .ext-ico')).toBeTruthy();
-    expect(tab.querySelector('.tt')?.textContent).toBe('foo.ts');
-    fireEvent.click(tab.querySelector('.tab-x')!);
-    expect(actions.closeTab).toHaveBeenCalledWith('t1');
-    expect(container.querySelector('.sheet-tab, .sheet-tabs, .tab-lead')).toBeNull();
-  });
-
-  it('keeps a long title whole (it fades when cut instead of being middle-truncated)', () => {
-    const longTab: SheetTab = { ...fileTab, id: 't2', name: 'apr-001-approval-card.test.tsx' };
-    const { container } = render(
-      <Sheet tabs={[longTab]} activeByGroup={{ files: 't2' }} activeGroup="files" actions={actions} />,
-    );
-    expect(container.querySelector('.tab .tt')?.textContent).toBe('apr-001-approval-card.test.tsx');
-  });
-
-  it('shows a browser page title as is', () => {
-    const browserTab: SheetTab = {
-      ...fileTab,
-      id: 't3',
-      group: 'browser',
-      kind: 'browser',
-      icoKind: 'browser',
-      name: 'Invocation · Service Design',
-    };
-    const { container } = render(
-      <Sheet tabs={[browserTab]} activeByGroup={{ browser: 't3' }} activeGroup="browser" actions={actions} />,
-    );
-    expect(container.querySelector('.tab .tt')?.textContent).toBe('Invocation · Service Design');
-  });
-
-  it('preview tab has no pin element — italic name is the only indicator', () => {
-    const previewTab: SheetTab = { ...fileTab, id: 't3', preview: true };
-    const { container } = render(
-      <Sheet tabs={[previewTab]} activeByGroup={{ files: 't3' }} activeGroup="files" actions={actions} />,
-    );
-    expect(container.querySelector('.tab-pin-inline')).toBeNull();
-    expect(container.querySelector('.tab.preview')).toBeTruthy();
-  });
-
-  it('"Open with…" menu lists Finder/Terminal + configured apps (no default/browser); routes correctly', () => {
+  it('"Open with…" menu lists the default app, Finder, Terminal and configured apps; routes correctly', () => {
     const onOpenWith = vi.fn<(tab: SheetTab, target: SheetOpenWith) => void>();
     renderSheet({
       onOpenWith,
@@ -121,9 +89,8 @@ describe('Sheet file actions', () => {
     // System actions kept in the menu…
     expect(screen.getByText('Reveal in Finder')).toBeTruthy();
     expect(screen.getByText('Open in Terminal')).toBeTruthy();
-    // …default-app + browser are NOT in the menu (they're the smart Open button).
-    expect(screen.queryByText('Open (default app)')).toBeNull();
-    expect(screen.queryByText('Open in browser')).toBeNull();
+    // …with the default app before them, as for a file of a session.
+    expect(screen.getByText('Open in default app')).toBeTruthy();
     // Configured app + the Settings link.
     expect(screen.getByText('VS Code')).toBeTruthy();
     expect(screen.getByText(/configure apps/i)).toBeTruthy();
@@ -145,7 +112,7 @@ describe('Sheet file actions', () => {
     cleanup(); // unmount any previous render so there's a single Open button
     const onOpenWith = vi.fn<(tab: SheetTab, target: SheetOpenWith) => void>();
     const tab: SheetTab = { ...fileTab, id, name, fullPath: `/tmp/demo/${name}` };
-    render(<Sheet tabs={[tab]} activeByGroup={{ files: id }} activeGroup="files" actions={actions} onOpenWith={onOpenWith} onConfigureEditors={() => {}} />);
+    render(<SheetDocument tab={tab} actions={actions} onOpenWith={onOpenWith} onConfigureEditors={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /^Open$/ }));
     return { onOpenWith, tab };
   }
@@ -171,7 +138,7 @@ describe('Sheet file actions', () => {
   it('smart Open: honours a per-category app override (Settings)', () => {
     const onOpenWith = vi.fn<(tab: SheetTab, target: SheetOpenWith) => void>();
     const tab: SheetTab = { ...fileTab, id: 'o1', name: 'util.ts', fullPath: '/tmp/demo/util.ts' };
-    render(<Sheet tabs={[tab]} activeByGroup={{ files: 'o1' }} activeGroup="files" actions={actions} onOpenWith={onOpenWith} openApps={{ code: 'Visual Studio Code' }} onConfigureEditors={() => {}} />);
+    render(<SheetDocument tab={tab} actions={actions} onOpenWith={onOpenWith} openApps={{ code: 'Visual Studio Code' }} onConfigureEditors={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /^Open$/ }));
     expect(onOpenWith).toHaveBeenCalledWith(tab, { kind: 'app', app: 'Visual Studio Code' });
   });
@@ -182,26 +149,48 @@ describe('Sheet file actions', () => {
       previewKind: 'image', rawSrc: '/api/working_trees/ws%3Ademo/raw?path=logo.png',
       fullPath: '/tmp/demo/logo.png',
     };
-    const { container } = render(
-      <Sheet tabs={[imgTab]} activeByGroup={{ files: 'i1' }} activeGroup="files" actions={actions} />,
-    );
-    const img = container.querySelector('.sheet-image img') as HTMLImageElement | null;
+    const { container } = render(<SheetDocument tab={imgTab} actions={actions} />);
+    const img = container.querySelector('.doc-picture img') as HTMLImageElement | null;
     expect(img).toBeTruthy();
     expect(img!.getAttribute('src')).toContain('/raw?path=logo.png');
   });
 
   it('the "Open with…" menu shows app icons for Finder/Terminal + configured apps', () => {
     const onOpenWith = vi.fn<(tab: SheetTab, target: SheetOpenWith) => void>();
-    const { container } = render(
-      <Sheet tabs={[fileTab]} activeByGroup={{ files: 't1' }} activeGroup="files" actions={actions}
-             onOpenWith={onOpenWith} externalEditors={[{ id: 'vsc', name: 'VS Code' }]} onConfigureEditors={() => {}} />,
+    render(
+      <SheetDocument tab={fileTab} actions={actions} onOpenWith={onOpenWith} externalEditors={[{ id: 'vsc', name: 'VS Code' }]} onConfigureEditors={() => {}} />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Open with…' }));
-    const icons = Array.from(document.querySelectorAll('.sheet-act-menu .app-icon')) as HTMLImageElement[];
+    const icons = Array.from(document.querySelectorAll('[role="menu"] .app-icon')) as HTMLImageElement[];
     // Finder, Terminal, VS Code each get an <img> icon (404 → fallback handled at runtime).
     const srcs = icons.map(i => i.getAttribute('src') ?? '');
     expect(srcs.some(s => s.includes('name=Finder'))).toBe(true);
     expect(srcs.some(s => s.includes('name=Terminal'))).toBe(true);
     expect(srcs.some(s => s.includes('name=VS%20Code'))).toBe(true);
+  });
+
+  it('where the Host has no icon of an app there is a sign, never an empty square (v0.8.5)', () => {
+    const editors = { externalEditors: [{ id: 'vsc', name: 'VS Code' }], onOpenWith: () => {}, onConfigureEditors: () => {} };
+    const row = (code: string) => <SheetDocument tab={fileTab} actions={actions} openApps={{ code }} {...editors} />;
+    const { rerender } = render(row('VS Code'));
+    const open = screen.getByRole('button', { name: /^Open$/ });
+    fireEvent.error(open.querySelector('img.app-icon')!);
+    expect(open.querySelector('img')).toBeNull();
+    expect(open.querySelector('.ui-btn-icon svg.app-icon.lucide-external-link')).toBeInTheDocument();
+    // Another app has its own again.
+    rerender(row('Zed'));
+    expect(open.querySelector('img.app-icon')?.getAttribute('src')).toContain('name=Zed');
+
+    // Too narrow for its word: that sign, not the icon, which may be as pale as the page.
+    const css = readFileSync('src/styles/documents.css', 'utf8');
+    const under = (selector: string, width: string) => Number(css.match(new RegExp(`@container tools \\(${width} ([\\d.]+)px\\) \\{ ${selector.replace(/\./g, '\\.')} \\{ display: none; \\} \\}`))?.[1]);
+    expect(open.querySelectorAll('.tool-sign')).toHaveLength(1);
+    expect([under('.tool-label', 'max-width:'), under('.tool-open .app-icon', 'max-width:'), under('.tool-open .tool-sign', 'width >')]).toEqual([360, 360, 360]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open with…' }));
+    const app = screen.getByRole('menuitem', { name: 'VS Code' });
+    fireEvent.error(app.querySelector('img.app-icon')!);
+    expect(app.querySelector('img')).toBeNull();
+    expect(app.querySelector('svg.lucide-external-link')).toBeInTheDocument();
   });
 });

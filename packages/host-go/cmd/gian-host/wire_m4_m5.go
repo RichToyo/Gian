@@ -21,6 +21,7 @@ import (
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
@@ -61,6 +62,7 @@ type m4m5Runtime struct {
 	imWakes     *imWakeTracker
 	imReplies   *imReplies
 	stopOnce    sync.Once
+	computerMu  sync.Mutex
 
 	searchMu     sync.RWMutex
 	searchSvc    *search.Service
@@ -94,10 +96,12 @@ func newM4M5Runtime(
 	}
 
 	var paSessions pa.SessionDriver
+	var approvals pa.ApprovalResponder
 	var agentLister func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
 	var hydrateAgent func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	var catalogOptsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
 	if sessMgr != nil {
+		approvals = sessMgr
 		paSessions = &sessionManagerPADriver{
 			sessMgr:  sessMgr,
 			fallback: pa.NewSQLiteSessionDriver(store),
@@ -111,6 +115,7 @@ func newM4M5Runtime(
 		DataDir:                cfg.DataDir,
 		Bus:                    evBus,
 		Sessions:               paSessions,
+		Approvals:              approvals,
 		AgentLister:            agentLister,
 		CatalogOptionsProvider: catalogOptsProvider,
 	})
@@ -179,11 +184,12 @@ func newM4M5Runtime(
 		}
 	}
 	connSvc, err := connector.NewService(connector.ServiceOptions{
-		DB:         store,
-		DataDir:    cfg.DataDir,
-		SocketPath: sockPath,
-		Bus:        evBus,
-		BotWaker:   &connectorBotWakerAdapter{pa: paEngine},
+		StdioSecrets: agentlaunch.NewKeychainSecretStore(cfg.DataDir),
+		DB:           store,
+		DataDir:      cfg.DataDir,
+		SocketPath:   sockPath,
+		Bus:          evBus,
+		BotWaker:     &connectorBotWakerAdapter{pa: paEngine},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init connector service: %w", err)
@@ -442,6 +448,7 @@ func newM4M5Runtime(
 			return nil, fmt.Errorf("init local slack bridge: %w", err)
 		}
 		imv2Rt.SetSlackSoloResolver(slackMgr.SoloTarget)
+		dispatcher.SetSlackBridge(slackMgr)
 	}
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
@@ -643,8 +650,27 @@ func newM4M5Runtime(
 		activity, unsubActivity := evBus.Subscribe("event", 256)
 		queueCh, unsubQueue := evBus.Subscribe("queue:updated", 64)
 		approvalCh, unsubApproval := evBus.Subscribe("approval:updated", 64)
+		createdCh, unsubCreated := evBus.Subscribe("approval:created", 64)
+		handoffCh, unsubHandoff := evBus.Subscribe("approval:handoff", 64)
 		proxyCh, unsubProxy := evBus.Subscribe("proxy:status", 64)
-		rt.unsubTurnFin = func() { unsubTurn(); unsubActivity(); unsubQueue(); unsubApproval(); unsubProxy() }
+		rt.unsubTurnFin = func() {
+			unsubTurn()
+			unsubActivity()
+			unsubQueue()
+			unsubApproval()
+			unsubProxy()
+			unsubCreated()
+			unsubHandoff()
+		}
+		approvalChanged := func(ev bus.Event) {
+			if id, ok := ev.Payload.(string); ok {
+				paEngine.ApprovalChanged(bgCtx, ev.SessionID, id)
+				return
+			}
+			payload, _ := ev.Payload.(map[string]any)
+			approval, _ := payload["approval"].(session.ApprovalWire)
+			paEngine.ApprovalChanged(bgCtx, ev.SessionID, approval.ID)
+		}
 		rt.bgWG.Add(1)
 		go func() {
 			defer rt.bgWG.Done()
@@ -669,10 +695,22 @@ func newM4M5Runtime(
 						return
 					}
 					_ = paEngine.SettleWorkerTurns(bgCtx, ev.SessionID, "") // a queued message was removed
-				case _, ok := <-approvalCh:
+				case ev, ok := <-createdCh:
 					if !ok {
 						return
 					}
+					approvalChanged(ev)
+				case ev, ok := <-handoffCh:
+					if !ok {
+						return
+					}
+					id, _ := ev.Payload.(string)
+					paEngine.ApprovalChanged(bgCtx, ev.SessionID, id)
+				case ev, ok := <-approvalCh:
+					if !ok {
+						return
+					}
+					approvalChanged(ev)
 					if sessMgr != nil {
 						sessMgr.CloseSettledRequests(bgCtx)
 					}
@@ -745,9 +783,6 @@ func newM4M5Runtime(
 								break
 							}
 						}
-					}
-					if turnStatus == "completed" {
-						paEngine.AgentReady(bgCtx, sessID) // an assistant that works again gets what it missed
 					}
 					if sErr := paEngine.SettleWorkerTurns(bgCtx, sessID, turnID); sErr != nil && logger != nil {
 						logger.Warn("worker turn not settled", "session_id", sessID, "turn_id", turnID, "error", sErr)
@@ -899,6 +934,9 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 	r.Connector.RegisterRoutes(mux)
 	mux.HandleFunc("GET /api/connectors/computer-use", r.handleComputerUse)
 	mux.HandleFunc("PUT /api/connectors/computer-use", r.handleComputerUse)
+	mux.HandleFunc("GET /api/computer-use", r.handleComputerUse)
+	mux.HandleFunc("POST /api/computer-use/install", r.handleComputerUse)
+	mux.HandleFunc("DELETE /api/computer-use/install", r.handleComputerUse)
 	r.Schedule.RegisterRoutes(mux)
 	if r.SlackBridge != nil {
 		r.SlackBridge.RegisterRoutes(mux)
@@ -942,6 +980,9 @@ func (r *m4m5Runtime) Stop(ctx context.Context) (err error) {
 
 func (r *m4m5Runtime) stop(ctx context.Context) error {
 	r.imReplies.stopping()
+	if r.Connector != nil {
+		r.Connector.CloseStdio()
+	}
 	if r.Dispatcher != nil {
 		r.Dispatcher.StopComputerUse()
 	}
@@ -1194,6 +1235,7 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 		if a.pa == nil {
 			return "", fmt.Errorf("pa engine unavailable")
 		}
+		ctx = pa.WithBotWakeDisplay(ctx, botID, scheduleDisplayText(sched, trigKind))
 		deliv, err := a.pa.SendBotMessage(ctx, botID, pa.BotMessageRequest{
 			QuietCompletion: true,
 			Text:            sched.Prompt,
@@ -1367,6 +1409,9 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 
 	items := fields.Items
 	if len(req.Items) > 0 {
+		if req.Conversation.ID == req.Message.ConversationID {
+			ctx = session.WithIMAttachments(ctx, deliveryID, req.Conversation.ID, req.Items)
+		}
 		items = append(items, req.Items...)
 	}
 	triggerMsgID := strings.TrimSpace(req.Message.ID)
@@ -1404,6 +1449,7 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		}
 	}
 
+	ctx = pa.WithBotWakeDisplay(ctx, botID, imDisplayText(req))
 	deliv, err := a.pa.SendBotMessage(ctx, botID, msgReq)
 	if err != nil {
 		a.tracker.CancelWake(wakeTok)

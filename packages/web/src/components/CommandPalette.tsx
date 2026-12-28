@@ -4,8 +4,12 @@
  * contract (shared/search.ts); messages of channels and direct messages from
  * its `/api/im/search` (conversations/use-global-search.ts, v0.8.4); settings
  * and commands come from the local static registry (search/registry.ts) keyed
- * by real section anchors and keymap command ids. An empty query shows recent sessions plus common
- * available commands.
+ * by real section anchors and keymap command ids.
+ *
+ * It lies on its field in the top bar (v0.8.5) and moves nothing in the window.
+ * Before a word is typed it shows the last searches, then recent sessions and
+ * common available commands. What was typed is kept as the last search, also
+ * when it closes without a choice.
  *
  * Requests are debounced and cancelled; a stale response can never overwrite
  * a newer query. Partial index coverage is labelled, never presented as
@@ -13,10 +17,12 @@
  * section anchor; commands run through the App's keymap dispatcher with
  * their availability predicates.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Hash, MessageSquare, MessagesSquare, Search } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Bot, CalendarClock, Command, Folder, GitBranch, Hash, History, Inbox, MessageSquare, MessageSquareText, MessagesSquare, Search, Settings, X, type LucideIcon,
+} from 'lucide-react';
 import type {
-  KeymapCommand,
   SearchBusinessKind,
   SearchResult,
   Session,
@@ -24,6 +30,7 @@ import type {
 } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { EN } from '../i18n/en.js';
+import type { AppCommand } from '../shortcut-prefs.js';
 import { SearchApiError, searchGlobal } from '../api.js';
 import type { NavKey } from '../settings/aliases.js';
 import { highlight, highlightRanges, plainWords, searchTerms } from '../conversations/search-words.js';
@@ -41,6 +48,10 @@ import {
   type SearchPaletteContext,
   type SettingSearchEntry,
 } from '../search/registry.js';
+import { forgetSearch, lastSearches, rememberSearch, type LastSearch } from '../search/last-searches.js';
+import { Alert, Button, cx, EmptyLine, IconButton, KeyHelp, Select } from '../ui/index.js';
+import { focusables } from '../ui/dialog-stack.js';
+import { pageZoom } from '../ui/place.js';
 
 /** `im`: messages of channels and direct messages; `message`: what was said in sessions. */
 type KindFilter = 'all' | 'im' | SearchBusinessKind | 'setting' | 'command';
@@ -54,9 +65,13 @@ const KIND_ORDER: readonly SearchBusinessKind[] = [
 ];
 
 /** Common commands offered on the empty query, first available first. */
-const EMPTY_QUERY_COMMANDS: readonly KeymapCommand[] = [
+const EMPTY_QUERY_COMMANDS: readonly AppCommand[] = [
   'session.new', 'app.settings', 'tool.files', 'tool.terminal',
 ];
+
+const KIND_ICON: Record<SearchBusinessKind, LucideIcon> = {
+  session: MessageSquareText, message: MessagesSquare, workspace: Folder, worktree: GitBranch, agent: Bot, schedule: CalendarClock, inbox: Inbox, task: MessageSquareText,
+};
 
 const RECENT_LIMIT = 8;
 const CONVERSATION_LIMIT = 8;
@@ -65,6 +80,7 @@ const MESSAGE_LIMIT = 5;
 const SEARCH_DEBOUNCE_MS = 200;
 
 type PaletteRow =
+  | { kind: 'last'; id: string; search: LastSearch }
   | { kind: 'result'; id: string; result: SearchResult }
   | { kind: 'setting'; id: string; entry: SettingSearchEntry }
   | { kind: 'command'; id: string; entry: CommandSearchEntry }
@@ -115,9 +131,7 @@ function Snippet({ text, ranges }: { text: string; ranges: Array<{ start: number
   }
   if (cursor < text.length) parts.push({ text: text.slice(cursor), hit: false });
   return (
-    <span className="pal-snippet">
-      {parts.map((part, index) => part.hit ? <mark key={index}>{part.text}</mark> : part.text)}
-    </span>
+    <>{parts.map((part, index) => part.hit ? <mark key={index}>{part.text}</mark> : part.text)}</>
   );
 }
 
@@ -134,12 +148,69 @@ function FacetSelect({ label, any, testId, value, options, onChange }: {
   const known = useRef(new Map<string, string>()).current;
   for (const option of options) known.set(option.id, option.name);
   return (
-    <select className="pal-ws-select" aria-label={label} data-testid={testId} value={value ?? ''} onChange={event => onChange(event.target.value || null)}>
-      <option value="">{label}: {any}</option>
-      {value !== null && !options.some(option => option.id === value) && <option value={value}>{known.get(value) ?? value}</option>}
-      {options.map(option => <option key={option.id} value={option.id}>{option.name} ({option.count.toLocaleString('en-US')})</option>)}
-    </select>
+    <Select size="sm" className="pal-select" aria-label={label} data-testid={testId} value={value ?? ''} onValueChange={id => onChange(id || null)} options={[
+      { value: '', label: `${label}: ${any}` },
+      ...(value !== null && !options.some(option => option.id === value) ? [{ value, label: known.get(value) ?? value }] : []),
+      ...options.map(option => ({ value: option.id, label: `${option.name} (${option.count.toLocaleString('en-US')})` })),
+    ]} />
   );
+}
+
+/** One line of the list. The focus stays in the field; the keys move `now`. */
+function PaletteLine({ id, index, now, stale, testId, icon, name, sub, end, className, onNow, onPick }: {
+  id: string;
+  index: number;
+  now: boolean;
+  /** Answers other words than the ones in the field: it can't be chosen. */
+  stale?: boolean;
+  testId?: string;
+  icon: ReactNode;
+  name: ReactNode;
+  sub?: ReactNode;
+  end?: ReactNode;
+  className?: string;
+  onNow: () => void;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button" id={id} role="option" tabIndex={-1} aria-selected={now} aria-disabled={stale || undefined}
+      className={cx('ui-pick-row pal-row', className, now && 'is-now', stale && 'is-stale')}
+      data-idx={index} data-testid={testId}
+      onMouseDown={event => event.preventDefault()}
+      // Moves, not enters: the list changing under a resting pointer chooses nothing.
+      onPointerMove={() => { if (!now) onNow(); }}
+      onClick={onPick}
+    >
+      <span className="ui-pick-icon" aria-hidden>{icon}</span>
+      <span className="ui-pick-text">
+        <span className="ui-pick-name">{name}</span>
+        {sub && <span className="ui-pick-sub pal-snippet">{sub}</span>}
+      </span>
+      {end && <span className="ui-pick-end">{end}</span>}
+    </button>
+  );
+}
+
+/** Where the search field is; styles/search.css lays the panel on it. */
+function useField(open: boolean): CSSProperties | undefined {
+  const [place, setPlace] = useState<{ x: number; w: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const field = document.querySelector('[data-testid="topbar-search"]');
+    if (!field) return;
+    const measure = () => {
+      const box = field.getBoundingClientRect();
+      const next = box.width > 0 ? { x: box.left / pageZoom(), w: box.width / pageZoom() } : null;
+      setPlace(before => (before?.x === next?.x && before?.w === next?.w ? before : next));
+    };
+    measure();
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    sizes?.observe(field);
+    window.addEventListener('resize', measure);
+    return () => { sizes?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [open]);
+  return place ? { '--field-x': `${place.x}px`, '--field-w': `${place.w}px` } as CSSProperties : undefined;
 }
 
 export function CommandPalette({
@@ -165,7 +236,7 @@ export function CommandPalette({
   context: SearchPaletteContext;
   onNavigate: (result: SearchResult) => void;
   onOpenSetting: (navKey: NavKey, anchorId: string | null) => void;
-  onCommand: (command: KeymapCommand) => void;
+  onCommand: (command: AppCommand) => void;
   initialQuery?: string;
   /** `im`: opened to look for messages (Search everywhere). */
   initialKind?: 'all' | 'im';
@@ -189,10 +260,15 @@ export function CommandPalette({
   const [includeArchived, setIncludeArchived] = useState(true);
   const [remote, setRemote] = useState<RemoteState>(IDLE_REMOTE);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [last, setLast] = useState<LastSearch[]>(lastSearches);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const field = useField(open);
+  const listId = useId();
   const requestSeqRef = useRef(0);
   const picked = useRef(false);
+  const keepWords = useRef(() => {});
 
   useEffect(() => {
     if (!open) {
@@ -203,11 +279,15 @@ export function CommandPalette({
     }
     setQuery(initialQuery ?? '');
     setKindFilter(initialKind);
+    setLast(lastSearches());
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     picked.current = false;
     const timer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
       clearTimeout(timer);
+      // However it closes (Escape, a click beside it, ⌘K again, another page):
+      // what was typed is the last search.
+      if (!picked.current) keepWords.current();
       // Closed without a choice: back to where the keyboard was.
       setTimeout(() => { if (!picked.current && before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true }); }, 0);
     };
@@ -317,6 +397,9 @@ export function CommandPalette({
       if (few && (page.hits.length > MESSAGE_LIMIT || page.nextCursor)) rows.push({ kind: 'im-more', id: 'im-more' });
       out.push({ key: 'im', label: t('palette.group.im'), rows });
     };
+    if (!q && kindFilter === 'all' && last.length > 0) {
+      out.push({ key: 'last', label: t('palette.last'), rows: last.map(search => ({ kind: 'last' as const, id: `last:${search.im ? 'im:' : ''}${search.words}`, search })) });
+    }
     if (conversationsFirst) { addConversations(); addMessages(); }
     if (!q) {
       const recents = sessions
@@ -366,7 +449,7 @@ export function CommandPalette({
       if (rows.length > 0) out.push({ key: 'command', label: t('palette.group.command'), rows });
     }
     return out;
-  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge, conversations, conversationsFirst, im.page]);
+  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge, conversations, conversationsFirst, im.page, last]);
 
   const flatRows = useMemo(() => groups.flatMap(group => group.rows), [groups]);
   const idx = Math.max(0, flatRows.findIndex(row => row.id === chosen));
@@ -391,8 +474,20 @@ export function CommandPalette({
     listRef.current.querySelector(`[data-idx="${idx}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [idx]);
 
+  /** Puts the words back into the field, where they can still be changed. */
+  function searchAgain(search: LastSearch) {
+    setQuery(search.words);
+    setKindFilter(search.im && onOpenMessage ? 'im' : 'all');
+    inputRef.current?.focus();
+  }
+  const remember = () => rememberSearch({ words: query, ...(imHere && { im: true }) });
+  keepWords.current = remember;
+
   function pick(row: PaletteRow) {
     switch (row.kind) {
+      case 'last':
+        searchAgain(row.search);
+        return;
       case 'result':
         if (remoteStale) return;
         onNavigate(row.result);
@@ -427,24 +522,35 @@ export function CommandPalette({
         break;
     }
     picked.current = true;
+    // A command is no search.
+    if (row.kind !== 'command') remember();
     onClose();
   }
 
-  function handleKeyDown(event: React.KeyboardEvent) {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      choose(Math.min(idx + 1, flatRows.length - 1));
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      choose(Math.max(idx - 1, 0));
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
+  /** In the field: the arrows and Enter are the list's. */
+  function onFieldKey(event: ReactKeyboardEvent) {
+    // Enter and the arrows of an input method are its own.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'ArrowDown') choose(Math.min(idx + 1, flatRows.length - 1));
+    else if (event.key === 'ArrowUp') choose(Math.max(idx - 1, 0));
+    else if (event.key === 'Enter') {
       const row = flatRows[idx];
-      if (row) pick(row);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      onClose();
-    }
+      if (row && !event.repeat) pick(row);
+    } else return;
+    event.preventDefault();
+  }
+  /** Anywhere in it. */
+  function onPanelKey(event: ReactKeyboardEvent) {
+    // A list that opened from here is in the page, not in the panel.
+    const at = event.target as Node;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !panelRef.current?.contains(at)) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
+    if (event.key !== 'Tab') return;
+    const stops = focusables(panelRef.current);
+    const from = event.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (at !== from) return;
+    event.preventDefault();
+    (event.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
   }
 
   if (!open) return null;
@@ -471,45 +577,107 @@ export function CommandPalette({
     ?? { title: hit.place.title, icon: hit.place.kind === 'channel' ? <Hash aria-hidden /> : <MessageSquare aria-hidden /> };
 
   let flatIndex = -1;
+  const line = (row: PaletteRow) => {
+    flatIndex += 1;
+    const index = flatIndex;
+    const common = { id: `${listId}-${index}`, index, now: index === idx, onNow: () => choose(index), onPick: () => pick(row) };
+    switch (row.kind) {
+      case 'last':
+        return (
+          <div className="pal-last" role="presentation" key={row.id}>
+            <PaletteLine {...common} testId="pal-last" icon={<History />}
+                         name={<><span className="pal-row-label">{row.search.words}</span>{row.search.im && <span className="ui-pick-handle"> {t('palette.last.inMessages')}</span>}</>} />
+            <IconButton size="sm" icon={<X />} label={t('palette.last.remove').replace('{words}', row.search.words)} data-testid="pal-last-remove"
+                        onClick={() => { setLast(forgetSearch(row.search)); inputRef.current?.focus(); }} />
+          </div>
+        );
+      case 'result': {
+        const { result } = row;
+        const Icon = KIND_ICON[result.kind];
+        return (
+          <PaletteLine {...common} key={row.id} stale={remoteStale} icon={<Icon />}
+                       name={<><span className="pal-row-label">{result.title}</span>{result.subtitle && <span className="ui-pick-handle pal-row-sub">{result.subtitle}</span>}</>}
+                       sub={result.snippet && <Snippet text={result.snippet} ranges={result.ranges} />}
+                       end={result.archived && t('palette.archived')} />
+        );
+      }
+      case 'im': {
+        const { hit } = row;
+        const place = placeOf(hit);
+        return (
+          <PaletteLine {...common} key={row.id} stale={imStale} className="pal-row-im" testId={`pal-im-${hit.entryId}`} icon={place.icon}
+                       name={(
+                         <>
+                           <span className="pal-row-label">{place.title}</span>
+                           <span className="ui-pick-handle pal-im-sender">{nameOf(hit.senderId, hit.sender)}</span>
+                           {hit.rootId && <span className="ui-pick-handle pal-im-thread"><MessagesSquare aria-hidden />{t('im.search.inThread')}</span>}
+                         </>
+                       )}
+                       sub={<Said hit={hit} terms={terms} />}
+                       end={<time dateTime={hit.timestamp}>{searchTime(hit.timestamp)}</time>} />
+        );
+      }
+      case 'im-more': {
+        const total = im.page?.total;
+        return (
+          <PaletteLine {...common} key={row.id} stale={imStale} className="pal-row-more" testId="pal-im-all" icon={<Search />}
+                       name={<span className="pal-row-label">{t(total?.complete ? 'palette.im.all' : 'palette.im.allMany').replace('{n}', (total?.count ?? 0).toLocaleString('en-US'))}</span>} />
+        );
+      }
+      case 'conversation':
+        return <PaletteLine {...common} key={row.id} icon={row.conversation.icon} name={<span className="pal-row-label">{row.conversation.title}</span>} />;
+      case 'setting':
+      case 'command':
+        return <PaletteLine {...common} key={row.id} icon={row.kind === 'setting' ? <Settings /> : <Command />} name={<span className="pal-row-label">{t(row.entry.titleKey)}</span>} />;
+      case 'recent': {
+        const where = workspaces.find(workspace => workspace.id === row.session.workspace_id)?.name;
+        return (
+          <PaletteLine {...common} key={row.id} icon={<MessageSquareText />}
+                       name={<><span className="pal-row-label">{row.session.name?.trim() || t('coding.session.untitled')}</span>{where && <span className="ui-pick-handle pal-row-sub">{where}</span>}</>} />
+        );
+      }
+    }
+  };
+  const hint = imHere && (words === '' || imTooLong || !im.available);
+  const chip = (key: string, label: string, on: boolean, onClick: () => void) => (
+    <button key={key} type="button" className="pal-chip" aria-pressed={on} data-testid={`pal-filter-${key}`} onClick={onClick}>{label}</button>
+  );
 
-  return (
-    <div className="pal-overlay" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="pal-modal" role="dialog" aria-modal="true" aria-label={t('palette.dialog')}>
+  // Two layers: a click beside the panel closes it and does nothing else, and
+  // a toast stands between them, so its button can still be pressed.
+  return createPortal(
+    <>
+      <div className="pal-overlay" onMouseDown={event => event.preventDefault()} onClick={onClose} />
+      <div className="pal-modal" ref={panelRef} role="dialog" aria-modal="true" aria-label={t('palette.dialog')} style={field} onKeyDown={onPanelKey}>
         <div className="pal-search-row">
-          <Search className="pal-search-ico" aria-hidden />
+          <Search aria-hidden />
           <input
             ref={inputRef}
             className="pal-input"
             type="text"
+            role="combobox"
+            aria-expanded={!hint && groups.length > 0}
+            aria-controls={listId}
+            aria-activedescendant={!hint && flatRows.length > 0 ? `${listId}-${idx}` : undefined}
+            aria-label={t('palette.dialog')}
             placeholder={t('palette.placeholder')}
             value={query}
             onChange={event => setQuery(event.target.value)}
-            onKeyDown={handleKeyDown}
+            onKeyDown={onFieldKey}
             autoComplete="off"
             spellCheck={false}
           />
-          <kbd className="pal-esc-hint">Esc</kbd>
+          {query && <Button size="sm" variant="ghost" data-testid="pal-clear" onClick={() => { setQuery(''); inputRef.current?.focus(); }}>{t('common.clear')}</Button>}
+          <IconButton icon={<X />} label={t('palette.closeSearch')} data-testid="pal-close" onClick={onClose} />
         </div>
 
-        <div className="pal-filters">
-          {kindFilters.map(filter => (
-            <button
-              key={filter.key}
-              type="button"
-              className={`pal-chip${kindFilter === filter.key ? ' active' : ''}`}
-              data-testid={`pal-filter-${filter.key}`}
-              onClick={() => setKindFilter(filter.key)}
-            >
-              {filter.label}
-            </button>
-          ))}
+        <div className="pal-filters" role="group" aria-label={t('palette.filters')}>
+          {kindFilters.map(filter => chip(filter.key, filter.label, kindFilter === filter.key, () => setKindFilter(filter.key)))}
           {imHere ? (
             <>
-              <select className="pal-ws-select" aria-label={t('palette.im.where')} data-testid="pal-im-kind" value={imFilters.kind ?? ''}
-                      onChange={event => setImFilters({ ...imFilters, kind: (event.target.value || null) as SearchKind | null })}>
-                <option value="">{t('palette.im.anyKind')}</option>
-                {(['channel', 'dm', 'thread'] as const).map(kind => <option key={kind} value={kind}>{t(`im.search.type.${kind}`)}</option>)}
-              </select>
+              <Select size="sm" className="pal-select" aria-label={t('palette.im.where')} data-testid="pal-im-kind" value={imFilters.kind ?? ''}
+                      onValueChange={kind => setImFilters({ ...imFilters, kind: (kind || null) as SearchKind | null })}
+                      options={[{ value: '', label: t('palette.im.anyKind') }, ...(['channel', 'dm', 'thread'] as const).map(kind => ({ value: kind, label: t(`im.search.type.${kind}`) }))]} />
               <FacetSelect label={t('im.search.from')} any={t('im.search.anyone')} testId="pal-im-from" value={imFilters.from}
                            options={(im.page?.senders ?? []).map(sender => ({ id: sender.id, name: nameOf(sender.id, sender.name), count: sender.count }))}
                            onChange={from => setImFilters({ ...imFilters, from })} />
@@ -519,224 +687,64 @@ export function CommandPalette({
             </>
           ) : (
             <>
-            <select
-              className="pal-ws-select"
-              aria-label={t('palette.allWorkspaces')}
-              value={workspaceFilter}
-              onChange={event => setWorkspaceFilter(event.target.value)}
-            >
-              <option value="">{t('palette.allWorkspaces')}</option>
-              {workspaces.map(workspace => (
-                <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className={`pal-chip${includeArchived ? ' active' : ''}`}
-              data-testid="pal-filter-archived"
-              aria-pressed={includeArchived}
-              onClick={() => setIncludeArchived(value => !value)}
-            >
-              {t('palette.includeArchived')}
-            </button>
+              {chip('archived', t('palette.includeArchived'), includeArchived, () => setIncludeArchived(value => !value))}
+              <Select size="sm" className="pal-select" aria-label={t('palette.allWorkspaces')} data-testid="pal-workspace" value={workspaceFilter} onValueChange={setWorkspaceFilter}
+                      options={[{ value: '', label: t('palette.allWorkspaces') }, ...workspaces.map(workspace => ({ value: workspace.id, label: workspace.name }))]} />
             </>
           )}
         </div>
 
         <div ref={listRef} className="pal-list" aria-busy={busy}>
           {showRemoteStatus && remote.status === 'error' && (
-            <div className="pal-error" role="alert">
-              <span>{t('palette.error')}</span>
-              <button type="button" className="pal-retry" onClick={() => setRetryNonce(nonce => nonce + 1)}>
-                {t('palette.retry')}
-              </button>
-            </div>
+            <Alert small tone="danger" action={<Button size="sm" onClick={() => setRetryNonce(nonce => nonce + 1)}>{t('palette.retry')}</Button>}>{t('palette.error')}</Alert>
           )}
-          {showRemoteStatus && remote.page && !remote.page.coverage.complete && (
-            <div className="pal-partial" role="status">{t('palette.partial')}</div>
-          )}
+          {showRemoteStatus && remote.page && !remote.page.coverage.complete && <Alert small tone="warning">{t('palette.partial')}</Alert>}
           {words !== '' && im.state === 'failed' && (
-            <div className="pal-error" role="alert" data-testid="pal-im-error">
-              <span>{t('palette.im.failed')}</span>
-              <button type="button" className="pal-retry" onClick={im.retry}>{t('palette.retry')}</button>
-            </div>
+            <Alert small tone="danger" data-testid="pal-im-error" action={<Button size="sm" onClick={im.retry}>{t('palette.retry')}</Button>}>{t('palette.im.failed')}</Alert>
           )}
           {im.page && !im.page.coverage.complete && (
-            <div className="pal-partial" role="status" data-testid="pal-im-note">{t(im.page.coverage.state === 'error' ? 'im.search.indexError' : 'im.search.building')}</div>
+            <Alert small tone="warning" data-testid="pal-im-note">{t(im.page.coverage.state === 'error' ? 'im.search.indexError' : 'im.search.building')}</Alert>
           )}
-          {imHere && (words === '' || imTooLong || !im.available) ? (
-            <div className="pal-empty" data-testid="pal-im-hint">
+          {hint ? (
+            <EmptyLine data-testid="pal-im-hint">
               {!im.available ? t('palette.im.older') : imTooLong ? t('im.search.tooLong').replace('{n}', String(SEARCH_MAX_QUERY)) : t('palette.im.hint')}
-            </div>
+            </EmptyLine>
           ) : groups.length === 0 && !busy ? (
             im.state === 'failed' ? null : (
-              <div className="pal-empty">
-                {imHere && imFiltered ? t('palette.im.emptyFiltered') : <>{t('palette.noResults')} "{query}"</>}
-                {imHere && imFiltered && <button type="button" className="pal-retry" data-testid="pal-im-clear" onClick={() => setImFilters(NO_FILTERS)}>{t('palette.im.clear')}</button>}
-              </div>
+              <EmptyLine data-testid="pal-empty">
+                {imHere && imFiltered ? t('palette.im.emptyFiltered') : <span>{t('palette.noResults')} "{query}"</span>}
+                {imHere && imFiltered && <Button size="sm" data-testid="pal-im-clear" onClick={() => setImFilters(NO_FILTERS)}>{t('palette.im.clear')}</Button>}
+              </EmptyLine>
             )
-          ) : (
-            groups.map(group => (
-              <div key={group.key}>
-                <div className="pal-section-head">{group.label}</div>
-                {group.rows.map(row => {
-                  flatIndex += 1;
-                  const rowIndex = flatIndex;
-                  const active = rowIndex === idx;
-                  if (row.kind === 'result') {
-                    const { result } = row;
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row${active ? ' active' : ''}${remoteStale ? ' stale' : ''}`}
-                        data-idx={rowIndex}
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-main">
-                          <span className="pal-row-label">{result.title}</span>
-                          {result.snippet && <Snippet text={result.snippet} ranges={result.ranges} />}
-                        </span>
-                        {result.subtitle && <span className="pal-row-sub">{result.subtitle}</span>}
-                        {result.archived && <span className="pal-row-tag">{t('palette.archived')}</span>}
-                        <span className="pal-row-tag">{t(`palette.group.${result.kind}`)}</span>
-                      </button>
-                    );
-                  }
-                  if (row.kind === 'im') {
-                    const { hit } = row;
-                    const place = placeOf(hit);
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row pal-row-im${active ? ' active' : ''}${imStale ? ' stale' : ''}`}
-                        data-idx={rowIndex}
-                        data-testid={`pal-im-${hit.entryId}`}
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-icon" aria-hidden>{place.icon}</span>
-                        <span className="pal-row-main">
-                          <span className="pal-im-head">
-                            <span className="pal-row-label">{place.title}</span>
-                            <span className="pal-im-sender">{nameOf(hit.senderId, hit.sender)}</span>
-                            {hit.rootId && <span className="pal-im-thread"><MessagesSquare aria-hidden />{t('im.search.inThread')}</span>}
-                          </span>
-                          <span className="pal-snippet"><Said hit={hit} terms={terms} /></span>
-                        </span>
-                        <time className="pal-im-time" dateTime={hit.timestamp}>{searchTime(hit.timestamp)}</time>
-                      </button>
-                    );
-                  }
-                  if (row.kind === 'im-more') {
-                    const total = im.page?.total;
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row pal-row-more${active ? ' active' : ''}${imStale ? ' stale' : ''}`}
-                        data-idx={rowIndex}
-                        data-testid="pal-im-all"
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-label">
-                          {t(total?.complete ? 'palette.im.all' : 'palette.im.allMany').replace('{n}', (total?.count ?? 0).toLocaleString('en-US'))}
-                        </span>
-                      </button>
-                    );
-                  }
-                  if (row.kind === 'conversation') {
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row${active ? ' active' : ''}`}
-                        data-idx={rowIndex}
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-icon" aria-hidden>{row.conversation.icon}</span>
-                        <span className="pal-row-label">{row.conversation.title}</span>
-                      </button>
-                    );
-                  }
-                  if (row.kind === 'setting') {
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row${active ? ' active' : ''}`}
-                        data-idx={rowIndex}
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-label">{t(row.entry.titleKey)}</span>
-                        <span className="pal-row-tag cmd">{t('palette.group.setting')}</span>
-                      </button>
-                    );
-                  }
-                  if (row.kind === 'command') {
-                    return (
-                      <button
-                        type="button"
-                        className={`pal-row${active ? ' active' : ''}`}
-                        data-idx={rowIndex}
-                        key={row.id}
-                        onPointerDown={event => { event.preventDefault(); pick(row); }}
-                        onMouseEnter={() => choose(rowIndex)}
-                      >
-                        <span className="pal-row-label">{t(row.entry.titleKey)}</span>
-                        <span className="pal-row-tag cmd">{t('palette.group.command')}</span>
-                      </button>
-                    );
-                  }
-                  return (
-                    <button
-                      type="button"
-                      className={`pal-row${active ? ' active' : ''}`}
-                      data-idx={rowIndex}
-                      key={row.id}
-                      onPointerDown={event => { event.preventDefault(); pick(row); }}
-                      onMouseEnter={() => choose(rowIndex)}
-                    >
-                      <span className="pal-row-label">{row.session.name?.trim() || t('coding.session.untitled')}</span>
-                      <span className="pal-row-sub">
-                        {workspaces.find(workspace => workspace.id === row.session.workspace_id)?.name ?? ''}
-                      </span>
-                      <span className="pal-row-tag">{t('palette.tag.session')}</span>
-                    </button>
-                  );
-                })}
+          ) : null}
+          <div id={listId} role="listbox" aria-label={t('palette.results')} data-stale={remoteStale || imStale || undefined}>
+            {!hint && groups.map(group => (
+              <div key={group.key} role="group" aria-labelledby={`${listId}-${group.key}`} data-group={group.key}>
+                <div className="pal-section-head">
+                  <span id={`${listId}-${group.key}`}>{group.label}</span>
+                  {group.key === 'last' && (
+                    <Button size="sm" variant="ghost" data-testid="pal-last-clear" onClick={() => { setLast(forgetSearch()); inputRef.current?.focus(); }}>{t('palette.last.clear')}</Button>
+                  )}
+                </div>
+                {group.rows.map(line)}
               </div>
-            ))
-          )}
+            ))}
+          </div>
           {imHere && !imStale && im.page?.nextCursor && (
-            <button type="button" className="pal-more" data-testid="pal-im-load-more" disabled={im.more === 'loading'} onClick={im.loadMore}>
+            <Button size="sm" className="pal-more" data-testid="pal-im-load-more" busy={im.more === 'loading'} disabled={im.more === 'loading'} onClick={im.loadMore}>
               {t(im.more === 'loading' ? 'inbox.loading' : im.more === 'failed' ? 'im.search.moreFailed' : 'palette.loadMore')}
-            </button>
+            </Button>
           )}
           {!remoteStale && remote.page?.next_cursor && (
-            <button
-              type="button"
-              className="pal-more"
-              data-testid="pal-load-more"
-              disabled={remote.loadingMore}
-              onClick={loadMoreResults}
-            >
+            <Button size="sm" className="pal-more" data-testid="pal-load-more" busy={remote.loadingMore} disabled={remote.loadingMore} onClick={loadMoreResults}>
               {remote.loadingMore ? t('inbox.loading') : t('palette.loadMore')}
-            </button>
+            </Button>
           )}
         </div>
 
-        <div className="pal-footer">
-          <span><kbd className="kc">↑↓</kbd> {t('palette.navigate')}</span>
-          <span><kbd className="kc">↵</kbd> {t('palette.select')}</span>
-          <span><kbd className="kc">Esc</kbd> {t('palette.close')}</span>
-        </div>
+        <KeyHelp />
       </div>
-    </div>
+    </>,
+    document.body,
   );
 }

@@ -1,13 +1,13 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useState } from 'react';
 import { useT } from '../i18n/index.js';
-import { DialogShell } from '../views/workspace-dialog.js';
 import { loadPaDirectory } from './pa-client.js';
 import { createBot, updateBot, updateBotInstructions, type BotView } from '../bots/bots-client.js';
 import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { botLookOf, type IdentityLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
-import '../styles/assistant-dialogs.css';
+import { Button, Dialog, Field, Input, Select, TextArea } from '../ui/index.js';
+
+const why = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 function useAssistantDirectory() {
   const [directory, setDirectory] = useState<Awaited<ReturnType<typeof loadPaDirectory>> | null>(null);
@@ -16,7 +16,7 @@ function useAssistantDirectory() {
     const controller = new AbortController();
     loadPaDirectory(controller.signal)
       .then(setDirectory)
-      .catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err)); });
+      .catch(err => { if (!controller.signal.aborted) setError(why(err)); });
     return () => controller.abort();
   }, []);
   return { directory, error };
@@ -42,35 +42,10 @@ export function NewAssistantDialog({
   const [name, setName] = useState('');
   const [chosenAgent, setChosenAgent] = useState('');
   const [chosenWorkspace, setChosenWorkspace] = useState(defaultWorkspaceId);
-  const agentField = useId();
-  const workspaceField = useId();
+  const [instructions, setInstructions] = useState('');
   // PRD §8 / R5-D4: Upload image or the initial on a colour (no 0.7.6 icon).
   const [look, setLook] = useState<IdentityLook>({ kind: 'letter', color: 'teal' });
   const lookNote = useSavedLookNote();
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setBusy(true);
-    setError('');
-    try {
-      const workspaceId = String(form.get('workspaceId') ?? '').trim();
-      const { bot } = await createBot({
-        name: String(form.get('name') ?? '').trim(),
-        agentId: String(form.get('agentId') ?? ''),
-        instructions: String(form.get('instructions') ?? ''),
-        ...(workspaceId ? { workspaceId } : {}),
-      });
-      // The look is the owner's pick from the start (identity-api: this device
-      // until the Host stores avatars, M0.H).
-      await saveBotAvatar(bot.id, look);
-      onCreated(bot);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
   const agents = directory?.agents ?? [];
   // An Agent that can't run bots (its Proxy doesn't give it the Gian tools)
   // stays in the list, disabled, so the owner sees why. One not checked yet
@@ -82,68 +57,72 @@ export function NewAssistantDialog({
     : usable.length === 0
       ? t('assistants.agent.noneCanRunBots')
       : usable.length < agents.length ? t('assistants.agent.someCantRunBots') : '';
-  // Rendered into the document body: Panel 1 is its own stacking context,
-  // and a dialog inside it would dim only part of the window.
-  return createPortal(
-    <DialogShell title={t('assistants.new.title')} busy={busy} onClose={onClose}>
-      <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="new-assistant-form">
-        <label className="field">
-          <span className="field-lbl">{t('assistants.field.name')}</span>
-          <input className="input" name="name" required maxLength={120} autoFocus
-                 value={name} onChange={event => setName(event.target.value)} />
-        </label>
-        <div className="field">
-          <span className="field-lbl">{t('settings8.avatar.label')}</span>
-          <AvatarPicker name={name} value={look} onChange={setLook} note={lookNote} />
-        </div>
-        <div className="field">
-          <label className="field-lbl" htmlFor={agentField}>{t('assistants.field.agent')}</label>
-          <select className="select" id={agentField} name="agentId" required disabled={usable.length === 0}
-                  value={agentId} onChange={event => setChosenAgent(event.target.value)}
-                  aria-describedby={agentNote ? `${agentField}-note` : undefined}>
-            {agents.map(agent => agent.canRunBots === 'no' ? (
-              <option key={agent.id} value={agent.id} disabled>
-                {t('assistants.agent.cantRunBots').replace('{agent}', agent.name)}
-              </option>
-            ) : <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-          </select>
-          {agentNote && (
-            <span className="assistant-form-note" id={`${agentField}-note`} data-testid="new-assistant-agent-note">
-              {agentNote}
-            </span>
-          )}
-        </div>
-        <div className="field">
-          <label className="field-lbl" htmlFor={workspaceField}>{t('assistants.field.workspace')}</label>
-          <select
-            className="select"
-            id={workspaceField}
-            name="workspaceId"
-            data-testid="new-assistant-workspace"
-            value={chosenWorkspace}
-            onChange={event => setChosenWorkspace(event.target.value)}
-          >
-            <option value="">{t('assistants.field.workspaceHome')}</option>
-            {workspaces.map(ws => (
-              <option key={ws.id} value={ws.id}>{ws.name}</option>
-            ))}
-          </select>
-        </div>
-        <label className="field">
-          <span className="field-lbl">{t('assistants.field.instructions')}</span>
-          <textarea className="input assistant-form-text" name="instructions" maxLength={8000}
-                    placeholder={t('assistants.field.instructionsHint')} />
-        </label>
-        {(error || loadError) && <p className="assistant-form-error" role="alert">{error || loadError}</p>}
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy || usable.length === 0}>
-            {t('assistants.new.create')}
-          </button>
-        </div>
-      </form>
-    </DialogShell>,
-    document.body,
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const { bot } = await createBot({
+        name: name.trim(),
+        agentId,
+        instructions,
+        ...(chosenWorkspace ? { workspaceId: chosenWorkspace } : {}),
+      });
+      // The look is the owner's pick from the start (identity-api: this device
+      // until the Host stores avatars, M0.H).
+      await saveBotAvatar(bot.id, look);
+      onCreated(bot);
+      onClose();
+    } catch (err) {
+      setError(why(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={t('assistants.new.title')}
+      busy={busy}
+      error={error || loadError}
+      onClose={onClose}
+      onSubmit={() => { void submit(); }}
+      data-testid="new-assistant-form"
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={usable.length === 0 || !name.trim()}>{t('assistants.new.create')}</Button>
+        </>
+      )}
+    >
+      <Field label={t('assistants.field.name')}>
+        <Input name="name" required maxLength={120} value={name} onChange={event => setName(event.target.value)} />
+      </Field>
+      <Field group label={t('settings8.avatar.label')}>
+        <AvatarPicker name={name} value={look} onChange={setLook} note={lookNote} />
+      </Field>
+      <Field label={t('assistants.field.agent')} help={agentNote && <span data-testid="new-assistant-agent-note">{agentNote}</span>}>
+        <Select
+          data-testid="new-assistant-agent"
+          disabled={usable.length === 0}
+          value={agentId}
+          onValueChange={setChosenAgent}
+          options={agents.map(agent => (agent.canRunBots === 'no'
+            ? { value: agent.id, label: t('assistants.agent.cantRunBots').replace('{agent}', agent.name), disabled: true }
+            : { value: agent.id, label: agent.name }))}
+        />
+      </Field>
+      <Field label={t('assistants.field.workspace')}>
+        <Select
+          data-testid="new-assistant-workspace"
+          value={chosenWorkspace}
+          onValueChange={setChosenWorkspace}
+          options={[{ value: '', label: t('assistants.field.workspaceHome') }, ...workspaces.map(ws => ({ value: ws.id, label: ws.name }))]}
+        />
+      </Field>
+      <Field label={t('assistants.field.instructions')}>
+        <TextArea name="instructions" maxLength={8000} value={instructions} onChange={event => setInstructions(event.target.value)}
+                  placeholder={t('assistants.field.instructionsHint')} />
+      </Field>
+    </Dialog>
   );
 }
 
@@ -163,40 +142,41 @@ export function EditBotInstructionsDialog({
   const [text, setText] = useState(bot.instructions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submit = async () => {
     setBusy(true);
     setError('');
     try {
       onSaved(await updateBotInstructions(bot.id, text));
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(why(err));
     } finally {
       setBusy(false);
     }
   };
-  return createPortal(
-    <DialogShell title={t('bot.instructions.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
-      <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-instructions-form">
-        <p className="assistant-form-note" data-testid="bot-instructions-gear-note">{t('bot.instructions.gearNote')}</p>
-        <label className="field">
-          <span className="field-lbl">{t('assistants.field.instructions')}</span>
-          <textarea className="input assistant-form-text bot-instructions-text" name="instructions" maxLength={8000}
-                    value={text} onChange={event => setText(event.target.value)} autoFocus
-                    placeholder={t('assistants.field.instructionsHint')} data-testid="bot-instructions-text" />
-        </label>
-        {error && <p className="assistant-form-error" role="alert">{error}</p>}
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy || text === bot.instructions}
-                  data-testid="bot-instructions-save">
+  return (
+    <Dialog
+      title={t('bot.instructions.title').replace('{name}', bot.name)}
+      description={<span data-testid="bot-instructions-gear-note">{t('bot.instructions.gearNote')}</span>}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onSubmit={() => { void submit(); }}
+      data-testid="bot-instructions-form"
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={text === bot.instructions} data-testid="bot-instructions-save">
             {t('bot.instructions.save')}
-          </button>
-        </div>
-      </form>
-    </DialogShell>,
-    document.body,
+          </Button>
+        </>
+      )}
+    >
+      <Field label={t('assistants.field.instructions')}>
+        <TextArea name="instructions" rows={10} maxLength={8000} value={text} onChange={event => setText(event.target.value)}
+                  placeholder={t('assistants.field.instructionsHint')} data-testid="bot-instructions-text" />
+      </Field>
+    </Dialog>
   );
 }
 
@@ -215,8 +195,7 @@ export function RenameBotDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const trimmed = name.trim();
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submit = async () => {
     if (!trimmed || trimmed === bot.name) return;
     setBusy(true);
     setError('');
@@ -224,38 +203,33 @@ export function RenameBotDialog({
       onSaved(await updateBot(bot.id, { name: trimmed }));
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(why(err));
     } finally {
       setBusy(false);
     }
   };
-  return createPortal(
-    <DialogShell title={t('bot.rename.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
-      <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-rename-form">
-        <label className="field">
-          <span className="field-lbl">{t('assistants.field.name')}</span>
-          <input
-            className="input"
-            name="name"
-            required
-            maxLength={120}
-            autoFocus
-            value={name}
-            onChange={event => setName(event.target.value)}
-            data-testid="bot-rename-input"
-          />
-        </label>
-        {error && <p className="assistant-form-error" role="alert">{error}</p>}
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy || !trimmed || trimmed === bot.name}
-                  data-testid="bot-rename-save">
+  return (
+    <Dialog
+      size="sm"
+      title={t('bot.rename.title').replace('{name}', bot.name)}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onSubmit={() => { void submit(); }}
+      data-testid="bot-rename-form"
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!trimmed || trimmed === bot.name} data-testid="bot-rename-save">
             {t('common.save')}
-          </button>
-        </div>
-      </form>
-    </DialogShell>,
-    document.body,
+          </Button>
+        </>
+      )}
+    >
+      <Field label={t('assistants.field.name')}>
+        <Input name="name" required maxLength={120} value={name} onChange={event => setName(event.target.value)} data-testid="bot-rename-input" />
+      </Field>
+    </Dialog>
   );
 }
 
@@ -269,23 +243,27 @@ export function BotLookDialog({ bot, onClose }: {
   const [look, setLook] = useState<IdentityLook>(() => botLookOf(bot));
   const [busy, setBusy] = useState(false);
   const note = useSavedLookNote();
-  const save = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const save = async () => {
     setBusy(true);
     const saved = await saveBotAvatar(bot.id, look);
     setBusy(false);
     if (saved) onClose();
   };
-  return createPortal(
-    <DialogShell title={t('bot.look.dialog').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
-      <form className="assistant-form" onSubmit={event => { void save(event); }} data-testid="bot-look-form">
-        <AvatarPicker name={bot.name} value={look} onChange={setLook} note={note} />
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy} data-testid="bot-look-save">{t('bot.instructions.save')}</button>
-        </div>
-      </form>
-    </DialogShell>,
-    document.body,
+  return (
+    <Dialog
+      title={t('bot.look.dialog').replace('{name}', bot.name)}
+      busy={busy}
+      onClose={onClose}
+      onSubmit={() => { void save(); }}
+      data-testid="bot-look-form"
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} data-testid="bot-look-save">{t('bot.instructions.save')}</Button>
+        </>
+      )}
+    >
+      <AvatarPicker name={bot.name} value={look} onChange={setLook} note={note} />
+    </Dialog>
   );
 }

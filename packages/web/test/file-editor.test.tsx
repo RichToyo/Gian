@@ -18,7 +18,7 @@ import type { WorkingTree } from '../src/api.js';
 import { mockFetch } from './setup.js';
 import { __resetChangesDiffForTests } from '../src/controllers/use-changes-diff.js';
 import { renderWithOperations } from './operation-test-utils.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { __resetFeedback, getSnapshot, resolveConfirm } from '../src/feedback.js';
 
 // Monaco does not run in jsdom: a textarea stands in for it.
@@ -81,13 +81,13 @@ describe('file tabs', () => {
         <FileEditorTab tabId="preview:test" workingTreeId="ws:1" rootPath="/work" path="Demo.app" />
       </LocaleProvider>,
     );
-    expect(screen.getByText('Demo.app')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Demo.app' })).toBeTruthy();
     expect(screen.getByText('/work/Demo.app')).toBeTruthy();
     expect(screen.getByText(/can't be previewed/)).toBeTruthy();
     expect(calls).toEqual([]);
     fireEvent.click(screen.getByText('Reveal in Finder'));
     await waitFor(() => expect(calls).toEqual([{ path: 'Demo.app', builtin: 'finder' }]));
-    fireEvent.click(screen.getAllByTitle('Open')[0]!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open' }).at(-1)!);
     await waitFor(() => expect(calls[1]).toEqual({ path: 'Demo.app', builtin: 'default' }));
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
@@ -150,7 +150,7 @@ describe('FileEditorTab', () => {
     installFiles({ 'README.md': '# Hello\n' }, []);
     renderEditor('README.md');
     expect(await screen.findByRole('heading', { name: 'Hello' })).toBeInTheDocument();
-    expect(screen.getByTestId('file-mode-preview')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('file-mode-preview')).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(screen.getByTestId('file-mode-source'));
     fireEvent.change(screen.getByTestId('code-editor'), { target: { value: '# Changed\n' } });
     fireEvent.click(screen.getByTestId('file-mode-preview'));
@@ -187,19 +187,21 @@ describe('UnsavedChangesDialog', () => {
     const onDontSave = vi.fn();
     const onCancel = vi.fn();
     render(<LocaleProvider locale="en"><UnsavedChangesDialog names={['guard.ts']} onSave={onSave} onDontSave={onDontSave} onCancel={onCancel} /></LocaleProvider>);
-    expect(screen.getByRole('dialog', { name: 'Save changes to guard.ts?' })).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog', { name: 'Save changes to guard.ts?' })).toBeInTheDocument();
     expect(screen.getByTestId('unsaved-save')).toHaveTextContent('Save');
     fireEvent.keyDown(document, { key: 'd', metaKey: true });
     expect(onDontSave).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: 'Enter' });
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    // Its buttons are locked until the save has ended.
+    await waitFor(() => expect(screen.getByTestId('unsaved-cancel')).toBeEnabled());
     fireEvent.click(screen.getByTestId('unsaved-cancel'));
     expect(onCancel).toHaveBeenCalled();
   });
 
   it('lists several files once, with Save all', () => {
     render(<LocaleProvider locale="en"><UnsavedChangesDialog names={['a.ts', 'b.md']} onSave={async () => true} onDontSave={vi.fn()} onCancel={vi.fn()} /></LocaleProvider>);
-    expect(screen.getByRole('dialog', { name: 'Save changes to 2 files?' })).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog', { name: 'Save changes to 2 files?' })).toBeInTheDocument();
     expect(screen.getByText('a.ts')).toBeInTheDocument();
     expect(screen.getByText('b.md')).toBeInTheDocument();
     expect(screen.getByTestId('unsaved-save')).toHaveTextContent('Save all');
@@ -224,7 +226,7 @@ describe('a file that no working tree has', () => {
     const calls = open('/notes/to do.txt', { '/notes/to do.txt': 'Water the plants\n' });
     const editor = await screen.findByTestId('code-editor');
     expect(editor).toHaveValue('Water the plants\n');
-    expect(screen.getByTestId('file-read-only')).toHaveAttribute('title', 'This file is in no repo of Gian. Open it in another app to edit it.');
+    expect(screen.getByTestId('file-read-only')).toHaveAttribute('data-tip', 'This file is in no repo of Gian. Open it in another app to edit it.');
     fireEvent.keyDown(editor, { key: 's', metaKey: true });
     await act(async () => { await Promise.resolve(); });
     expect(calls.filter(call => !call.startsWith('GET '))).toEqual([]);

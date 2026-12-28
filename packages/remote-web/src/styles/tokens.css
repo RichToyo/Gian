@@ -103,6 +103,46 @@ body {
   --on-danger: var(--text-inv);
 }
 
+/* ---------- What @gian/chat-ui's sheets read ----------
+   Gian Web's own values (its sizes.css, status.css and tokens.css); this page
+   has no scale of its own for them. packages/web/test/names-are-set.test.ts
+   fails when a name is missing here or a time is another than Gian Web's. */
+:root {
+  --time-control: 80ms;
+  --time-flash: 1600ms;
+  --time-work: 1600ms;
+  --time-dots: 1200ms;
+  --ease-control: cubic-bezier(0.36, 0.19, 0.29, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --time-control: 0s; --time-flash: 0s; --time-work: 0s; --time-dots: 0s; }
+}
+body {
+  --fs-small: 13px;
+  --lh-text: 1.5;
+  --fw-regular: 400;
+  --fw-bold: 700;
+  --fw-black: 700;
+  --radius-control: 4px;
+  --radius-button: 8px;
+  --radius-float: 12px;
+  --button-h: 36px;
+  --muted: var(--text-3);
+  --msg-hover: color-mix(in srgb, var(--text) 4%, transparent);
+  --row-hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --st-warn: var(--warn);
+  --st-warn-word: var(--warn-text);
+  --st-danger-word: var(--danger);
+  /* This page's own ring, and its own way to grey a button out: the whole
+     button fades (remote-web.css). */
+  --focus-ring: var(--accent-ring);
+  --text-disabled: var(--text-3);
+  /* On a picture, the same in every theme. */
+  --pic-ink: #fff;
+  --pic-mark: rgb(0 0 0 / 0.6);
+  --shade-box: 0 1px 3px rgb(0 0 0 / 0.08);
+}
+
 /* ---------- Font scale per zone ----------
    Each zone container redeclares --fz-* with its own --zone-scale,
    so each rule re-evaluates the calc() at the matching element. The

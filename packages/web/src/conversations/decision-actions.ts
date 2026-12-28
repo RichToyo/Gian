@@ -58,15 +58,15 @@ export const taskDecisionTarget = (task: TaskProjection): DecisionTarget | null 
 
 export type DecisionPane =
   | { kind: 'thread'; rootId: string; focusEntryId?: string; channelId?: string }
-  | { kind: 'status' };
+  | { kind: 'tasks' };
 
 /** Where Needs you opens a channel: the card of its first waiting decision
  *  (its channel, root and entry), else the thread of the task's origin, else
- *  Status › Tasks (a decision with no originating post). */
+ *  Tasks (a decision with no originating post). */
 export function decisionPane(tasks: readonly TaskProjection[]): DecisionPane | null {
   const waiting = tasks.find(task => task.decision !== null || task.ownerDecision !== undefined);
   if (!waiting) return null;
   const target = taskDecisionTarget(waiting);
   if (target) return { kind: 'thread', rootId: target.rootId, focusEntryId: target.entryId, channelId: target.channelId };
-  return waiting.origin ? { kind: 'thread', rootId: waiting.origin.rootId } : { kind: 'status' };
+  return waiting.origin ? { kind: 'thread', rootId: waiting.origin.rootId } : { kind: 'tasks' };
 }

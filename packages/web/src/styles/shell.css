@@ -12,19 +12,6 @@
   position: relative;
 }
 
-/* Invisible drag handle sitting on the seam between rail and main. Absolute
- * position so it adds zero width to the flex layout — visual gap stays at
- * var(--gutter) as the design intends. The 8px hitbox straddles the gap,
- * extending a few px into each adjacent pane so it's reliably clickable. */
-.view-splitter {
-  position: absolute;
-  top: 0; bottom: 0;
-  left: calc(var(--rail-w, 280px) + var(--gutter) / 2 - 4px);
-  width: 8px;
-  cursor: col-resize;
-  z-index: 10;
-}
-
 /* Main island */
 /* :where(:not(.monaco-editor *)) keeps this card style off Monaco's own
    .main/.input elements without changing the selector's specificity. */

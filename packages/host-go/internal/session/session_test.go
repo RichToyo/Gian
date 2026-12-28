@@ -98,6 +98,19 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		missSteer      bool
 	}
 	activeBySession := map[string]*activeTurn{}
+	generations := map[string]int{}
+	streamLog := os.Getenv("GIAN_TEST_STREAM_LOG")
+	trace := func(method, sessionID, streamID, turnID string) {
+		if streamLog == "" {
+			return
+		}
+		f, err := os.OpenFile(streamLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(f, method, sessionID, streamID, turnID)
+		_ = f.Close()
+	}
 
 	for {
 		line, err := r.ReadLine()
@@ -236,18 +249,45 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			if nativePrefix == "" {
 				nativePrefix = "native-"
 			}
+			generations[p.SessionID]++
+			streamID := "stream-" + p.SessionID
+			if generations[p.SessionID] > 1 {
+				streamID += fmt.Sprintf("-%d", generations[p.SessionID])
+			}
 			respondSessCreate := func() {
+				native := "-"
+				if p.NativeSession != nil {
+					native = p.NativeSession.ID
+				}
+				trace("create", p.SessionID, streamID, native)
+				early := os.Getenv("GIAN_TEST_EARLY_UPDATE")
+				if early == "resume" && p.NativeSession != nil {
+					early = "before"
+				}
+				update := func() {
+					notify("session.updated", map[string]any{
+						"eventId": "early", "sessionId": p.SessionID, "streamId": streamID,
+						"sequence": nextSeq(streamID), "emittedAt": now,
+						"data": map[string]any{"state": "idle", "turnConfigOptions": []any{}, "turnConfigRevision": "early"},
+					})
+				}
+				if early == "before" {
+					update()
+				}
 				reply(reqID, proxy.SessionResult{
 					Session: proxy.WireSession{
 						ID:            p.SessionID,
 						NativeSession: &proxy.NativeSessionRef{ID: nativePrefix + p.SessionID},
-						StreamID:      "stream-" + p.SessionID,
+						StreamID:      streamID,
 						State:         "idle",
 						SessionConfig: proxy.ConfigMap{},
 						CreatedAt:     now,
 						UpdatedAt:     now,
 					},
 				})
+				if early == "after" {
+					update()
+				}
 			}
 			if gate := os.Getenv("GIAN_TEST_SESS_CREATE_GATE"); gate != "" && strings.Contains(p.SessionID, "delay") {
 				if entered := os.Getenv("GIAN_TEST_SESS_CREATE_ENTERED"); entered != "" {
@@ -268,6 +308,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			}
 
 		case "session.close":
+			var p proxy.SessionCloseParams
+			_ = json.Unmarshal(req.Params, &p)
+			trace("close", p.SessionID, p.StreamID, "-")
 			if delayStr := os.Getenv("GIAN_TEST_SESS_CLOSE_DELAY_MS"); delayStr != "" {
 				if ms, pErr := strconv.Atoi(delayStr); pErr == nil && ms > 0 {
 					time.Sleep(time.Duration(ms) * time.Millisecond)
@@ -451,13 +494,17 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "sidechat.resume":
 			var p proxy.SidechatResumeParams
 			_ = json.Unmarshal(req.Params, &p)
+			streamID := "sc-stream-resumed-" + p.SidechatID
+			if os.Getenv("GIAN_TEST_SAME_STREAM_RESUME") == "1" {
+				streamID = "sc-stream-" + p.SidechatID
+			}
 			reqID := req.ID
 			respondResume := func() {
 				reply(reqID, proxy.SidechatResult{
 					Sidechat: proxy.SidechatSnapshot{
 						ID:              p.SidechatID,
 						ParentSessionID: p.ParentSessionID,
-						StreamID:        "sc-stream-resumed-" + p.SidechatID,
+						StreamID:        streamID,
 						ResumeRef:       p.ResumeRef,
 						State:           "idle",
 					},
@@ -500,6 +547,12 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "turn.start":
 			var p proxy.TurnStartParams
 			_ = json.Unmarshal(req.Params, &p)
+			trace("start", p.SessionID, p.StreamID, p.TurnID)
+			if streamLog != "" && activeBySession[p.SessionID] != nil {
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
+					"code": -32000, "message": "SESSION_BUSY", "data": map[string]any{"domainCode": "SESSION_BUSY"}}})
+				continue
+			}
 			if len(p.Input) > 0 && !beforeTurnAccepted(p.Input[0].Text, func(code int, msg string) {
 				writeMu.Lock()
 				defer writeMu.Unlock()
@@ -508,12 +561,18 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			}) {
 				continue
 			}
-			reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
+			preAckGap := len(p.Input) > 0 && p.Input[0].Text == "hold:gap-before-ack"
+			if !preAckGap {
+				reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
+			}
 			activeBySession[p.SessionID] = &activeTurn{sessionID: p.SessionID, streamID: p.StreamID, turnID: p.TurnID}
 
 			text := ""
 			if len(p.Input) > 0 {
 				text = p.Input[0].Text
+			}
+			if preAckGap || text == "hold:sequence-gap" {
+				nextSeq(p.StreamID)
 			}
 			notifyTurn("turn.started", p.SessionID, p.StreamID, p.TurnID, map[string]any{})
 
@@ -531,6 +590,27 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 
 			case strings.HasPrefix(text, "hold:"):
 				// Hold turn open until interrupted, steered, or spoofed.
+
+			case text == "ask-owner":
+				notifyTurn("interaction.requested", p.SessionID, p.StreamID, p.TurnID, map[string]any{
+					"interactionId": "ask-1", "title": "Which file?",
+					"presentation": map[string]any{"kind": "question"},
+					"inputs":       []map[string]any{{"id": "file", "label": "File", "type": "text", "required": true}},
+					"actions":      []map[string]any{{"id": "submit", "label": "Submit", "style": "primary"}},
+				})
+
+			case text == "claude-permission":
+				preview, _ := json.Marshal(map[string]string{"command": testApprovalCommand})
+				notifyTurn("interaction.requested", p.SessionID, p.StreamID, p.TurnID, map[string]any{
+					"interactionId": "bash-1", "title": "Bash requires approval",
+					"presentation": map[string]any{"kind": "permission", "tone": "warning"},
+					"inputs":       []any{},
+					"context":      map[string]any{"subject": map[string]any{"toolName": "Bash", "inputPreview": string(preview)}},
+					"actions": []map[string]any{
+						{"id": "allow_once", "label": "Allow once", "style": "primary"},
+						{"id": "reject_once", "label": "Decline", "style": "danger"},
+					},
+				})
 
 			case strings.HasPrefix(text, "approval:"):
 				interID := "inter-" + strings.TrimPrefix(text, "approval:")
@@ -604,8 +684,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "turn.interrupt":
 			var p proxy.TurnInterruptParams
 			_ = json.Unmarshal(req.Params, &p)
+			trace("interrupt", p.SessionID, p.StreamID, p.TurnID)
 			reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
-			if cur := activeBySession[p.SessionID]; cur != nil {
+			if cur := activeBySession[p.SessionID]; cur != nil && cur.streamID == p.StreamID && cur.turnID == p.TurnID {
 				notifyTurn("turn.completed", cur.sessionID, cur.streamID, cur.turnID, map[string]any{
 					"stopReason": "interrupted",
 				})
@@ -615,6 +696,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "interaction.respond":
 			var p proxy.InteractionRespondParams
 			_ = json.Unmarshal(req.Params, &p)
+			if p.InteractionID == "ask-1" && (p.ActionID != "submit" || p.Values["file"] != "guide.txt") {
+				os.Exit(2)
+			}
 			if rejFile := os.Getenv("GIAN_TEST_REJECT_INTERACTION_FILE"); rejFile != "" {
 				if _, statErr := os.Stat(rejFile); statErr == nil {
 					_ = os.Remove(rejFile)

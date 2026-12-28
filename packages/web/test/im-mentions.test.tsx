@@ -97,8 +97,8 @@ describe('sent messages', () => {
     const pills = screen.getAllByTestId('mention-pill');
     expect(pills.map(pill => pill.textContent)).toEqual(['@Inbox', '@review']);
     expect(pills.every(pill => pill.className === 'cv-mention' && pill.dataset.kind === 'bot' && !pill.dataset.self)).toBe(true);
-    expect(pills[0]!.title).toBe('@Inbox');
-    expect(pills[1]!.title).toBe('@Review');
+    expect(pills[0]!.dataset.tip).toBe('@Inbox');
+    expect(pills[1]!.dataset.tip).toBe('@Review');
     const root = screen.getByTestId('body');
     expect(root.querySelector('strong')?.textContent).toBe('Ship it');
     expect(root.querySelectorAll('li')).toHaveLength(2);
@@ -124,12 +124,12 @@ describe('sent messages', () => {
 
   it('styles the pills from the skin mention tokens', async () => {
     const { readFileSync } = await import('node:fs');
-    const css = readFileSync('src/conversations/im-v2.css', 'utf8');
+    const css = readFileSync('src/styles/message-row.css', 'utf8');
     expect(css).toMatch(/\.cv-mention \{[^}]*background: var\(--mention-pill-bg\);[^}]*color: var\(--mention-pill-fg\)/);
     expect(css).toMatch(/\.cv-mention\[data-self="true"\] \{[^}]*font-weight: 700/);
-    const composer = readFileSync('src/im-composer/im-composer.css', 'utf8');
-    expect(composer).toMatch(/\.imc-mention-mark \{[^}]*background: var\(--mention-pill-bg\)/);
-    expect(composer).toMatch(/::highlight\(im-mention\) \{ color: var\(--mention-pill-fg\); \}/);
+    const composer = readFileSync('src/components/composer/composer.css', 'utf8');
+    expect(composer).toMatch(/\.composer-mention-mark \{[^}]*background: var\(--mention-pill-bg\)/);
+    expect(composer).toMatch(/::highlight\(composer-mention\) \{ color: var\(--mention-pill-fg\); \}/);
   });
 });
 
@@ -154,16 +154,16 @@ describe('the composer highlight', () => {
     const editor = (input as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
     return { ref, onChange, view, input, editor, rerender: (next: readonly string[]) => view.rerender(<RichTextBox ref={ref} value={value} onChange={onChange} mentionNames={next} {...props} />) };
   }
-  const marks = () => [...document.querySelectorAll<HTMLElement>('.imc-mention-mark')];
+  const marks = () => [...document.querySelectorAll<HTMLElement>('.composer-mention-mark')];
 
   it('draws one pill per picked @Name, behind the words, and leaves the text alone', async () => {
     const { input, onChange } = await mount('@Inbox please ask @Review, not `@Inbox`', ['Inbox', 'Review']);
-    const layer = await screen.findByTestId('imc-mention-layer');
+    const layer = await screen.findByTestId('composer-mention-layer');
     await waitFor(() => expect(marks()).toHaveLength(2));
     expect(layer).toHaveAttribute('aria-hidden');
     // The layer sits beside the editable box, never inside it.
     expect(input.contains(layer)).toBe(false);
-    expect(input.querySelector('.imc-mention-mark, .cv-mention')).toBeNull();
+    expect(input.querySelector('.composer-mention-mark, .cv-mention')).toBeNull();
     expect(input.textContent).toBe('@Inbox please ask @Review, not @Inbox');
     expect(marks()[0]!.style.width).toBe('40px');
     expect(onChange).not.toHaveBeenCalled();
@@ -184,7 +184,7 @@ describe('the composer highlight', () => {
     const { rerender } = await mount('@Inbox and @Review', ['Review']);
     await waitFor(() => expect(marks()).toHaveLength(1));
     rerender([]);
-    await waitFor(() => expect(screen.queryByTestId('imc-mention-layer')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('composer-mention-layer')).toBeNull());
   });
 
   it('paints the text colour through the CSS Custom Highlight API when there is one', async () => {
@@ -194,9 +194,9 @@ describe('the composer highlight', () => {
     vi.stubGlobal('Highlight', FakeHighlight);
     try {
       const { view } = await mount('@Inbox and @Review', ['Inbox', 'Review']);
-      await waitFor(() => expect((registry.get('im-mention') as FakeHighlight | undefined)?.ranges).toHaveLength(2));
+      await waitFor(() => expect((registry.get('composer-mention') as FakeHighlight | undefined)?.ranges).toHaveLength(2));
       view.unmount();
-      expect(registry.has('im-mention')).toBe(false);
+      expect(registry.has('composer-mention')).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }

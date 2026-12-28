@@ -12,7 +12,7 @@ import {
 import { useT } from '../i18n/index.js';
 import { agentIdEntityKey } from '../operations/agents.js';
 import { usePendingOperations } from '../operations/use-operations.js';
-import { Card, IconButton, Row, Select } from '../ui/index.js';
+import { Alert, IconButton, Row, Section, Select, Spinner } from '../ui/index.js';
 
 /** Fixed reason tokens. A switch never resolves constructor or __proto__. */
 function capabilityReasonKey(reason: string): string | null {
@@ -165,115 +165,94 @@ export function AgentDefaultsTab({ agent, proxyReady, onSetDefaults, onCustomRun
 
   const disabled = busy || loading;
   return (
-    <div className="agp-tabbody" data-testid="agent-defaults-tab">
-      <div className="agp-tab-intro">
-        <span className="agp-muted agp-small">{t(ready ? 'agents.defaults.intro' : 'agents.defaults.waiting')}</span>
-        {(errorText || loading) && (
-          <IconButton
-            size="sm"
-            label={t('agents.detail.retryDefaults')}
-            icon={<RefreshCw className={loading ? 'agp-spin-ic' : undefined} />}
-            data-testid="agent-defaults-retry"
-            aria-busy={loading}
-            disabled={disabled}
-            onClick={retry}
+    <Section
+      title={t('agents.defaults.title')}
+      about={t(ready ? 'agents.defaults.intro' : 'agents.defaults.waiting')}
+      aside={(errorText || loading) && (
+        <IconButton label={t('agents.detail.retryDefaults')} icon={loading ? <Spinner inButton /> : <RefreshCw />}
+                    data-testid="agent-defaults-retry" aria-busy={loading} disabled={disabled} onClick={retry} />
+      )}
+    >
+      {errorText && <Alert tone="danger" small data-testid="agent-defaults-error">{errorText}</Alert>}
+      <Row
+        label={t('settings.executors.defaultModel')}
+        control={(
+          <Select
+            aria-label={t('settings.executors.defaultModel')}
+            value={defaults.model}
+            disabled={disabled || !models.some(model => model.model !== '')}
+            onValueChange={model => { void onSetDefaults({ model }); }}
+            options={[
+              { value: '', label: t('settings.executors.proxyDefault') },
+              ...(defaults.model && !models.some(model => model.model === defaults.model) ? [{ value: defaults.model, label: defaults.model }] : []),
+              ...models.filter(model => model.model !== '').map(model => ({ value: model.model, label: model.displayName || model.model })),
+            ]}
           />
         )}
-      </div>
-      {errorText && <p className="agp-field-error" role="alert" data-testid="agent-defaults-error">{errorText}</p>}
-      <Card>
-        <Row
-          label={t('settings.executors.defaultModel')}
-          control={(
-            <Select
-              size="sm"
-              aria-label={t('settings.executors.defaultModel')}
-              value={defaults.model}
-              disabled={disabled || !models.some(model => model.model !== '')}
-              onChange={event => { void onSetDefaults({ model: event.target.value }); }}
-            >
-              <option value="">{t('settings.executors.proxyDefault')}</option>
-              {defaults.model && !models.some(model => model.model === defaults.model)
-                && <option value={defaults.model}>{defaults.model}</option>}
-              {models.filter(model => model.model !== '').map(model => (
-                <option key={model.id} value={model.model}>{model.displayName || model.model}</option>
-              ))}
-            </Select>
-          )}
-        />
-        <Row
-          label={t(thinkingLabelKey)}
-          control={(
-            <Select
-              size="sm"
-              aria-label={t(thinkingLabelKey)}
-              value={defaults.thinking}
-              disabled={disabled || thinkingLevels.length === 0}
-              onChange={event => { void onSetDefaults({ thinking: event.target.value }); }}
-            >
-              <option value="">{t('settings.executors.modelDefault')}</option>
-              {defaults.thinking && !thinkingLevels.includes(defaults.thinking)
-                && <option value={defaults.thinking}>{defaults.thinking}</option>}
-              {thinkingLevels.map(level => <option key={level} value={level}>{level}</option>)}
-            </Select>
-          )}
-        />
-        <Row
-          label={t('settings.executors.mode')}
-          control={(
-            <Select
-              size="sm"
-              aria-label={t('settings.executors.mode')}
-              value={defaults.mode}
-              disabled={disabled || modes.length === 0}
-              onChange={event => { void onSetDefaults({ mode: event.target.value }); }}
-            >
-              <option value="">{t('settings.executors.proxyDefault')}</option>
-              {defaults.mode && !modes.some(mode => mode.id === defaults.mode)
-                && <option value={defaults.mode}>{defaults.mode}</option>}
-              {modes.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
-            </Select>
-          )}
-        />
-        {extraOptions.map(option => {
-          if (!optionVisible(option, conditionValues)) return null;
-          const current = defaults.options?.[option.id];
-          // When the Proxy's default is one of the choices, that choice
-          // stands for "nothing stored" instead of a separate entry.
-          const defaultChoice = option.defaultValue !== null && option.defaultValue !== undefined
-            && (option.choices ?? []).some(choice => Object.is(choice.value, option.defaultValue));
-          const unset = defaultChoice ? String(option.defaultValue) : '';
-          return (
-            <Row
-              key={option.id}
-              label={option.displayName}
-              help={option.description || undefined}
-              control={(
-                <Select
-                  size="sm"
-                  aria-label={option.displayName}
-                  data-testid={`agent-default-option-${option.id}`}
-                  value={current === undefined || current === null ? unset : String(current)}
-                  disabled={busy || !optionEnabled(option, conditionValues)}
-                  onChange={event => {
-                    const value = event.target.value;
-                    // The Proxy default deletes the stored key.
-                    void onSetDefaults({ options: { [option.id]: value === '' || value === unset ? null : value } });
-                  }}
-                >
-                  {!defaultChoice && <option value="">{t('settings.executors.proxyDefault')}</option>}
-                  {current !== undefined && current !== null
-                    && !option.choices?.some(choice => Object.is(choice.value, current))
-                    && <option value={String(current)}>{String(current)}</option>}
-                  {(option.choices ?? []).map(choice => (
-                    <option key={String(choice.value)} value={String(choice.value)}>{choice.displayName}</option>
-                  ))}
-                </Select>
-              )}
-            />
-          );
-        })}
-      </Card>
-    </div>
+      />
+      <Row
+        label={t(thinkingLabelKey)}
+        control={(
+          <Select
+            aria-label={t(thinkingLabelKey)}
+            value={defaults.thinking}
+            disabled={disabled || thinkingLevels.length === 0}
+            onValueChange={thinking => { void onSetDefaults({ thinking }); }}
+            options={[
+              { value: '', label: t('settings.executors.modelDefault') },
+              ...(defaults.thinking && !thinkingLevels.includes(defaults.thinking) ? [{ value: defaults.thinking, label: defaults.thinking }] : []),
+              ...thinkingLevels.map(level => ({ value: level, label: level })),
+            ]}
+          />
+        )}
+      />
+      <Row
+        label={t('settings.executors.mode')}
+        control={(
+          <Select
+            aria-label={t('settings.executors.mode')}
+            value={defaults.mode}
+            disabled={disabled || modes.length === 0}
+            onValueChange={mode => { void onSetDefaults({ mode }); }}
+            options={[
+              { value: '', label: t('settings.executors.proxyDefault') },
+              ...(defaults.mode && !modes.some(mode => mode.id === defaults.mode) ? [{ value: defaults.mode, label: defaults.mode }] : []),
+              ...modes.map(mode => ({ value: mode.id, label: mode.label })),
+            ]}
+          />
+        )}
+      />
+      {extraOptions.map(option => {
+        if (!optionVisible(option, conditionValues)) return null;
+        const current = defaults.options?.[option.id];
+        // When the Proxy's default is one of the choices, that choice
+        // stands for "nothing stored" instead of a separate entry.
+        const defaultChoice = option.defaultValue !== null && option.defaultValue !== undefined
+          && (option.choices ?? []).some(choice => Object.is(choice.value, option.defaultValue));
+        const unset = defaultChoice ? String(option.defaultValue) : '';
+        return (
+          <Row
+            key={option.id}
+            label={option.displayName}
+            help={option.description || undefined}
+            control={(
+              <Select
+                aria-label={option.displayName}
+                data-testid={`agent-default-option-${option.id}`}
+                value={current === undefined || current === null ? unset : String(current)}
+                disabled={busy || !optionEnabled(option, conditionValues)}
+                // The Proxy default deletes the stored key.
+                onValueChange={value => { void onSetDefaults({ options: { [option.id]: value === '' || value === unset ? null : value } }); }}
+                options={[
+                  ...(defaultChoice ? [] : [{ value: '', label: t('settings.executors.proxyDefault') }]),
+                  ...(current !== undefined && current !== null && !option.choices?.some(choice => Object.is(choice.value, current)) ? [{ value: String(current), label: String(current) }] : []),
+                  ...(option.choices ?? []).map(choice => ({ value: String(choice.value), label: choice.displayName })),
+                ]}
+              />
+            )}
+          />
+        );
+      })}
+    </Section>
   );
 }

@@ -1,34 +1,36 @@
 (() => {
   const api = window.gianScreenshotPin;
-  const canvas = document.getElementById('pin');
-  const context = canvas.getContext('2d', { alpha: false });
-  let bitmap = null;
+  const pin = document.getElementById('pin');
+  const picture = document.getElementById('picture');
+  const exact = document.getElementById('exact');
   let dragging = false;
 
-  function draw() {
-    if (!bitmap) return;
+  // The browser scales the picture. A canvas has to be drawn anew for each size
+  // of the window, and there was one frame without it every time (v0.8.5).
+  function fit() {
+    const { naturalWidth: width, naturalHeight: height } = picture;
     const scale = devicePixelRatio;
-    const width = canvas.width = Math.max(1, Math.round(innerWidth * scale));
-    const height = canvas.height = Math.max(1, Math.round(innerHeight * scale));
-    const extraX = width - bitmap.width;
-    const extraY = height - bitmap.height;
-    if (extraX >= 0 && extraY >= 0 && extraX <= scale && extraY <= scale) {
-      // Original size: copy pixel for pixel. A window is a whole number of
-      // points, so an odd image can leave a line over. Repeat its edge there.
-      context.imageSmoothingEnabled = false;
-      context.drawImage(bitmap, 0, 0);
-      if (extraX) context.drawImage(bitmap, bitmap.width - 1, 0, 1, bitmap.height, bitmap.width, 0, extraX, bitmap.height);
-      if (extraY) context.drawImage(canvas, 0, bitmap.height - 1, width, 1, 0, bitmap.height, width, extraY);
-    } else {
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(bitmap, 0, 0, width, height);
-    }
+    const extraX = Math.round(innerWidth * scale) - width;
+    const extraY = Math.round(innerHeight * scale) - height;
+    // Original size: pixel for pixel. A window is a whole number of points, so
+    // an odd image can leave a line over, and would be stretched by it. Then a
+    // canvas over the picture, drawn once, repeats the edge there.
+    const odd = extraX >= 0 && extraY >= 0 && extraX <= scale && extraY <= scale && extraX + extraY > 0;
+    exact.hidden = !odd;
+    if (!odd || (exact.width === width + extraX && exact.height === height + extraY)) return;
+    exact.width = width + extraX;
+    exact.height = height + extraY;
+    const context = exact.getContext('2d');
+    context.imageSmoothingEnabled = false;
+    context.drawImage(picture, 0, 0);
+    if (extraX) context.drawImage(picture, width - 1, 0, 1, height, width, 0, extraX, height);
+    if (extraY) context.drawImage(exact, 0, height - 1, exact.width, 1, 0, height, exact.width, extraY);
   }
 
   // A display with another scale changes the pixel ratio but not the size.
   function watchScale() {
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
-      draw();
+      fit();
       watchScale();
     }, { once: true });
   }
@@ -38,36 +40,34 @@
     dragging = false;
   }
 
-  canvas.addEventListener('pointerdown', event => {
+  pin.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
-    canvas.setPointerCapture(event.pointerId);
+    pin.setPointerCapture(event.pointerId);
     dragging = true;
     api.drag('start');
   });
-  canvas.addEventListener('pointermove', event => {
+  pin.addEventListener('pointermove', event => {
     if (dragging && event.isPrimary) api.drag('move');
   });
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-  canvas.addEventListener('dblclick', () => api.close());
+  pin.addEventListener('pointerup', endDrag);
+  pin.addEventListener('pointercancel', endDrag);
+  pin.addEventListener('dblclick', () => api.close());
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape') api.close();
   });
   window.addEventListener('contextmenu', event => event.preventDefault());
-  window.addEventListener('focus', () => canvas.focus());
-  window.addEventListener('resize', draw);
-  window.addEventListener('pagehide', () => {
-    bitmap?.close();
-    bitmap = null;
-  });
+  window.addEventListener('focus', () => pin.focus());
+  window.addEventListener('resize', fit);
+  window.addEventListener('pagehide', () => URL.revokeObjectURL(picture.src));
 
   async function load() {
     try {
       const bytes = await api.getImage();
-      bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-      draw();
+      picture.src = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      await picture.decode();
+      fit();
       watchScale();
-      canvas.focus();
+      pin.focus();
       api.ready();
     } catch {
       api.close();

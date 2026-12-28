@@ -1,16 +1,18 @@
-import { createContext, useContext, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, useSyncExternalStore, type ReactNode } from 'react';
-import { Activity, FolderOpen, GitBranch, House } from 'lucide-react';
-import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH } from '../components/PanelSideDrawer.js';
-import { PanelSideTabs } from '../components/PanelSideTabs.js';
+import { useState, type KeyboardEvent as ReactKeyboardEvent, useSyncExternalStore, type ReactNode } from 'react';
+import { Activity, FolderOpen, GitBranch, House, MessageCircle } from 'lucide-react';
+import { ConversationPage } from '../components/ConversationPage.js';
+import { SessionHead, type HeadOf } from '../components/SessionHead.js';
 import { useT } from '../i18n/index.js';
 import { FolderBar, FolderListing, type FolderNav, type FolderOverlay } from './FolderBar.js';
 import { homeOf, setSessionFolder, useSessionFolder } from './folder-nav.js';
+import { ContentTabs, Segmented, cx, tip } from '../ui/index.js';
 import '../styles/panels-v08.css';
+import { comboMatches, FIXED_KEYS } from '../shortcut-prefs.js';
 
 /**
- * A Session's unified 0.8 Panel inner sidebar: **Status** (Plan, Subagents,
- * Diff / Changed files, overview), **Files** (workspace tree), and **Git**
- * (inner sub-tabs: Diff and History). Strictly ONE sidebar slot per session.
+ * What stands beside a session's conversation, in its one right pane:
+ * **Status** (Plan, Subagents, changed files, overview), **Files** (the tree of
+ * its folder) and **Git** (Diff and History).
  */
 export type SessionSideKind = 'status' | 'file' | 'git';
 export type SessionGitSubtab = 'diff' | 'history';
@@ -80,14 +82,14 @@ export function useSessionGitSubtab(sessionId: string): SessionGitSubtab {
   return sessionGitSubtab(sessionId);
 }
 
-/** Any Session has a sidebar open. */
-export function useAnySessionSide(): boolean {
+/** What each session shows beside its conversation, and again when that changes. */
+export function useSessionSides(): (sessionId: string) => SessionSideKind | null {
   useSyncExternalStore(
     listener => { listeners.add(listener); return () => listeners.delete(listener); },
     () => revision,
     () => revision,
   );
-  return sides.size > 0;
+  return sessionSide;
 }
 
 export function __resetSessionSidesForTests(): void {
@@ -96,219 +98,135 @@ export function __resetSessionSidesForTests(): void {
   revision += 1;
 }
 
-/** True inside `SessionFrame`: tells `SessionMain` to suppress its legacy 0.7
- *  standalone `ChatStatus` drawer trigger and `StatusPanel` overlay so Session
- *  has strictly ONE unified 0.8 sidebar. */
-const SessionSideEmbeddedContext = createContext(false);
-
-export function useSessionSideEmbedded(): boolean {
-  return useContext(SessionSideEmbeddedContext);
-}
-
-/** What a chat header shows on its right for a Session (the Status | Files |
- *  Git sidebar tabs), provided by the App; absent for bots and in tests. */
-export const SessionHeadToolsContext = createContext<((sessionId: string) => ReactNode) | null>(null);
-
-export function useSessionHeadTools(sessionId: string): ReactNode {
-  const render = useContext(SessionHeadToolsContext);
-  return render ? render(sessionId) : null;
-}
+type SessionTab = 'chat' | SessionSideKind;
 
 /**
- * A Session's sidebar tabs (0.8 UI v2): `Status | Files | Git` at the top
- * right of the chat head's row, never covered by the sidebar and never
- * duplicated inside it. Clicking a tab opens the sidebar on it (or switches
- * to it); clicking the active tab closes the sidebar.
- */
-export function SessionSideTabs({
-  sessionId,
-  filesAvailable = true,
-  gitAvailable = true,
-}: {
-  sessionId: string;
-  filesAvailable?: boolean;
-  /** Git needs a repository; a plain folder disables it with a tooltip. */
-  gitAvailable?: boolean;
-}) {
-  const t = useT();
-  const side = useSessionSide(sessionId);
-  return (
-    <PanelSideTabs<SessionSideKind>
-      className="s8-side-tabs"
-      label={t('panels8.sessionSide')}
-      testId="session-side-tabs"
-      active={side}
-      onSelect={next => setSessionSide(sessionId, next)}
-      items={[
-        { key: 'status', label: t('panels8.status'), icon: Activity, testId: 'session-side-tab-status' },
-        {
-          key: 'file', label: t('panels8.file'), icon: FolderOpen, testId: 'session-side-tab-file',
-          disabled: !filesAvailable, ...(filesAvailable ? {} : { title: t('panels8.filesUnavailable') }),
-        },
-        {
-          key: 'git', label: t('panels8.git'), icon: GitBranch, testId: 'session-side-tab-git',
-          disabled: !gitAvailable, ...(gitAvailable ? {} : { title: t('panels8.gitUnavailable') }),
-        },
-      ]}
-    />
-  );
-}
-
-/**
- * The Session conversation and its unified 0.8 Panel inner sidebar
- * (`Status` | `Files` | `Git` with inner `Diff` | `History` sub-tabs).
+ * The page of a session (v0.8.5): its header, the tabs "Chat, Status, Files,
+ * Git" (question 70), and what they show beside the conversation. In the right
+ * pane of another page (`beside`: a Worker of a bot) it has no header of its
+ * own: that pane's says the name.
  */
 export function SessionFrame({
-  sessionId,
+  session,
+  beside = false,
   root,
   branchLine,
+  filesAvailable = true,
+  gitAvailable = true,
   renderStatus,
   renderFiles,
   renderGitDiff,
   renderGitHistory,
-  renderGit,
   folderNav,
   onOpenFile,
   children,
 }: {
-  sessionId: string;
+  session: HeadOf;
+  beside?: boolean;
   /** The tree's path, shown as the breadcrumb under Files. */
   root: string | null;
   branchLine?: string | null;
-  /** Availability of Files / Git for this Session: the head's tabs
-   *  (`SessionSideTabs`) disable what is unavailable; kept on the frame so
-   *  callers describe the Session in one place. */
   filesAvailable?: boolean;
+  /** Git needs a repository; without one its tab is grey and says so. */
   gitAvailable?: boolean;
-  renderStatus?: () => ReactNode;
+  renderStatus: () => ReactNode;
   renderFiles: () => ReactNode;
-  /** Git › Diff sub-tab (working tree changes). */
-  renderGitDiff?: () => ReactNode;
-  /** Git › History sub-tab (commit log). */
-  renderGitHistory?: () => ReactNode;
-  /** Legacy fallback if caller passes a combined `renderGit`. */
-  renderGit?: () => ReactNode;
+  /** Git › Diff (working tree changes). */
+  renderGitDiff: () => ReactNode;
+  /** Git › History (commit log). */
+  renderGitHistory: () => ReactNode;
   folderNav?: FolderNav | null;
   /** A file picked in a folder other than the Session's own. */
   onOpenFile?: (path: string, permanent: boolean) => void;
   children: ReactNode;
 }) {
   const t = useT();
+  const sessionId = session.id;
   const side = useSessionSide(sessionId);
   const gitSubtab = useSessionGitSubtab(sessionId);
   const folder = useSessionFolder(sessionId);
   const [overlay, setOverlay] = useState<FolderOverlay>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
   const nav = folderNav && root ? folderNav : null;
   const current = folder ?? root;
   const away = !!nav && !!folder;
   const home = homeOf(nav?.root ?? root);
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (!nav || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'g') return;
+    if (!nav || event.defaultPrevented || !comboMatches(event.nativeEvent, FIXED_KEYS['folder.goto'])) return;
     event.preventDefault();
     if (side !== 'file') setSessionSide(sessionId, 'file');
     setOverlay('goto');
   };
 
-  const tabLabel = side === 'status'
-    ? t('panels8.status')
-    : side === 'file'
-      ? t('panels8.file')
-      : t('panels8.git');
+  const items = [
+    { key: 'chat' as const, label: t('panels8.chat'), icon: MessageCircle, testId: 'session-side-tab-chat' },
+    { key: 'status' as const, label: t('panels8.status'), icon: Activity, testId: 'session-side-tab-status' },
+    { key: 'file' as const, label: t('panels8.file'), icon: FolderOpen, testId: 'session-side-tab-file', ...(filesAvailable ? {} : { off: t('panels8.filesUnavailable') }) },
+    { key: 'git' as const, label: t('panels8.git'), icon: GitBranch, testId: 'session-side-tab-git', ...(gitAvailable ? {} : { off: t('panels8.gitUnavailable') }) },
+  ];
 
-  const hasSplitGit = Boolean(renderGitDiff || renderGitHistory);
+  const body: Record<SessionSideKind, () => ReactNode> = {
+    status: renderStatus,
+    file: () => (
+      <>
+        {nav && current && (
+          <FolderBar nav={nav} current={current} home={home} overlay={overlay} setOverlay={setOverlay}
+                     onGo={path => setSessionFolder(sessionId, path, nav.root)} testId="session-side-root" />
+        )}
+        {!nav && root && (
+          <div className="s8-crumb" data-testid="session-side-root" {...tip(root)}>
+            <House aria-hidden />
+            <span>{root.replace(/^\/Users\/[^/]+/, '~')}</span>
+          </div>
+        )}
+        <div className={cx('s8-side-body', overlay && 'dimmed')}>
+          {away
+            ? <FolderListing path={folder!} trees={nav!.trees} onOpenFile={onOpenFile ?? (() => undefined)}
+                             onNavigate={path => setSessionFolder(sessionId, path, nav!.root)}
+                             onHome={() => setSessionFolder(sessionId, null)} />
+            : renderFiles()}
+        </div>
+        {branchLine && !away && <footer className="s8-side-foot"><GitBranch aria-hidden />{branchLine}</footer>}
+      </>
+    ),
+    git: () => (
+      <>
+        <div className="s8-subtabs" data-testid="session-git-subtabs">
+          <Segmented role="tablist" size="sm" label={t('panels8.git')} value={gitSubtab} testIdPrefix="session-git-tab"
+                     options={(['diff', 'history'] as const).map(page => ({ value: page, label: t(`panels8.git.${page}`) }))}
+                     onValueChange={page => setSessionGitSubtab(sessionId, page)} />
+        </div>
+        <div className="s8-side-body" data-testid={`session-git-body-${gitSubtab}`}>
+          {gitSubtab === 'diff' ? renderGitDiff() : renderGitHistory()}
+        </div>
+        {branchLine && <footer className="s8-side-foot"><GitBranch aria-hidden />{branchLine}</footer>}
+      </>
+    ),
+  };
 
   return (
-    <SessionSideEmbeddedContext.Provider value={true}>
-      <div
-        className={`s8-frame${side ? ' has-side' : ''}`}
-        ref={frameRef}
-        data-testid="session-frame"
-        onKeyDown={onKeyDown}
-      >
-        <div className="s8-chat">{children}</div>
-        {side && (
-          <PanelSideDrawer
-            hostRef={frameRef}
-            storageId="panel-side-session"
-            scope="session-side"
-            defaultWidth={PANEL_SIDE_DEFAULT_WIDTH}
-            ariaLabel={tabLabel}
-            testId={`session-side-${side}-panel`}
-            className="s8-drawer"
-            title={tabLabel}
-            titleTestId="session-side-title"
-            closeLabel={t('panels8.sessionSide.hide')}
-            closeTestId="session-side-close"
-            onClose={() => setSessionSide(sessionId, null)}
-          >
-            {side === 'status' && (
-              renderStatus ? renderStatus() : <div className="psd-status-body" data-testid="session-status-body" />
-            )}
-
-            {side === 'file' && (
-              <>
-                {nav && current && (
-                  <FolderBar nav={nav} current={current} home={home} overlay={overlay} setOverlay={setOverlay}
-                             onGo={path => setSessionFolder(sessionId, path, nav.root)} testId="session-side-root" />
-                )}
-                {!nav && root && (
-                  <div className="s8-crumb" data-testid="session-side-root" title={root}>
-                    <House aria-hidden />
-                    <span>{root.replace(/^\/Users\/[^/]+/, '~')}</span>
-                  </div>
-                )}
-                <div className={`psd-inspector-body s8-side-body${overlay ? ' dimmed' : ''}`}>
-                  {away
-                    ? <FolderListing path={folder!} trees={nav!.trees} onOpenFile={onOpenFile ?? (() => undefined)}
-                                     onNavigate={path => setSessionFolder(sessionId, path, nav!.root)}
-                                     onHome={() => setSessionFolder(sessionId, null)} />
-                    : renderFiles()}
-                </div>
-                {branchLine && !away && <footer className="s8-side-foot"><GitBranch aria-hidden />{branchLine}</footer>}
-              </>
-            )}
-
-            {side === 'git' && (
-              <>
-                {hasSplitGit && (
-                  <div className="psd-subtabs" data-testid="session-git-subtabs">
-                    <div className="seg8 sm psd-subtabs-seg" role="tablist" aria-label={t('panels8.git')}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={gitSubtab === 'diff'}
-                        className={gitSubtab === 'diff' ? 'on' : ''}
-                        data-testid="session-git-tab-diff"
-                        onClick={() => setSessionGitSubtab(sessionId, 'diff')}
-                      >
-                        {t('panels8.git.diff')}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={gitSubtab === 'history'}
-                        className={gitSubtab === 'history' ? 'on' : ''}
-                        data-testid="session-git-tab-history"
-                        onClick={() => setSessionGitSubtab(sessionId, 'history')}
-                      >
-                        {t('panels8.git.history')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                <div className="psd-inspector-body s8-side-body" data-testid={hasSplitGit ? `session-git-body-${gitSubtab}` : 'session-git-body'}>
-                  {hasSplitGit
-                    ? (gitSubtab === 'diff' ? renderGitDiff?.() : renderGitHistory?.())
-                    : renderGit?.()}
-                </div>
-                {branchLine && <footer className="s8-side-foot"><GitBranch aria-hidden />{branchLine}</footer>}
-              </>
-            )}
-          </PanelSideDrawer>
-        )}
-      </div>
-    </SessionSideEmbeddedContext.Provider>
+    <ConversationPage
+      testId="session-frame"
+      onKeyDown={onKeyDown}
+      {...(beside ? {} : { head: (inert: boolean) => <SessionHead session={session} inert={inert} /> })}
+      tabs={inert => (
+        <ContentTabs<SessionTab> label={t('panels8.sessionSide')} items={items} active={side ?? 'chat'} inert={inert} testId="session-side-tabs"
+          // The open one again closes it, as in an IM conversation.
+          onSelect={key => setSessionSide(sessionId, key === 'chat' || key === side ? null : key)} />
+      )}
+      pane={side && {
+        widthId: 'panel-side-session',
+        title: t(`panels8.${side}`),
+        testId: `session-side-${side}-panel`,
+        titleTestId: 'session-side-title',
+        closeTestId: 'session-side-close',
+        closeCommand: 'layer.close',
+        coverLabel: t('panels8.backToChat'),
+        onClose: () => setSessionSide(sessionId, null),
+        children: body[side](),
+      }}
+    >
+      {children}
+    </ConversationPage>
   );
 }

@@ -42,6 +42,14 @@ export const scope = name => async page => {
   if ((await page.getAttribute(item, 'aria-expanded')) !== 'true') await page.click(item);
 };
 
+/** Brings the sidebar back where the window is too small to keep it beside the
+ *  page (v0.8.5): the item of the rail that is on opens it over the page. */
+export const list = async page => {
+  if (await page.locator(tid('ide-sidebar')).first().isVisible()) return;
+  await page.locator('[data-testid^="topbar-scope-"][aria-current="page"], [data-testid^="topbar-scope-"].on').first().click();
+  await page.waitForSelector(tid('ide-sidebar'));
+};
+
 /** Opens Settings from the rail, then a sidebar item (a registry key,
  *  `profile` for the profile row). */
 export const settings = key => async page => {
@@ -53,6 +61,8 @@ export const settings = key => async page => {
 
 /** Opens an IM channel or DM from the sidebar and waits for its messages. */
 export const channel = id => async page => {
+  await page.waitForSelector(tid('topbar-scope-im'));
+  await list(page);
   await click(`${IM_SIDEBAR} ${tid(`channel:${id}`)}`)(page);
   await page.waitForSelector(`${tid(`conversation-${id}`)} .cv-msg`, { timeout: 10000 });
 };
@@ -72,7 +82,11 @@ export const composer = async page => {
   await page.keyboard.press('End');
 };
 /** IM utility rows above the channels: home, later, drafts; `threads` for Threads. */
-export const imUtility = id => click(id === 'threads' ? 'threads-entry' : `im-${id}-entry`);
+export const imUtility = id => async page => {
+  await page.waitForSelector(tid('topbar-scope-im'));
+  await list(page);
+  await click(id === 'threads' ? 'threads-entry' : `im-${id}-entry`)(page);
+};
 
 /** Bots scope, then the first bot's page. */
 export const botPage = async page => {
@@ -89,12 +103,17 @@ export const botPageClick = async page => {
 export const cartSession = async page => {
   const row = page.locator(tid('bots8-session:cart'));
   if (!(await row.isVisible())) await scope('bots')(page);
-  const repo = page.locator(`${tid('bots8-repo:acme')} > button.b8-repo-row`);
+  const repo = page.locator(`${tid('bots8-repo:acme')} > button[aria-expanded]`);
   if ((await repo.getAttribute('aria-expanded')) !== 'true') await repo.click();
   await row.click();
   await page.waitForSelector(tid('session-frame'), { timeout: 15000 });
 };
 
+/** Pins the open session's Summary as a tab beside it, from its window tab's menu. */
+export const pinSummary = async page => {
+  await page.locator('.wtab.on').first().click({ button: 'right' });
+  await page.locator('[role="menuitem"]').filter({ hasText: 'Pin Summary in' }).first().click();
+};
 /** Types into a field (a bare id is read as a test id), replacing its value. */
 export const fill = (selector, value) => async page => {
   const sel = selector.startsWith('[') || selector.startsWith('.') ? selector : tid(selector);
@@ -106,7 +125,7 @@ export const fill = (selector, value) => async page => {
 export const scrollSettingsTo = id => async page => {
   await page.waitForSelector(tid(id));
   await page.evaluate(target => {
-    const scroller = document.querySelector('.set-scroll');
+    const scroller = document.querySelector('.set-main .ui-page-body');
     const element = document.querySelector(`[data-testid="${target}"]`);
     if (!scroller || !element) return;
     scroller.scrollTop += element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16;

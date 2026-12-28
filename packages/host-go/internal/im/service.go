@@ -756,6 +756,10 @@ func (s *Service) Client() *CompanyClient { return s.client }
 // Revision returns the monotonic IM state change revision.
 func (s *Service) Revision() uint64 { return s.revision.Load() }
 
+func (s *Service) ReserveOwnerRevision() uint64 { return s.revision.Add(1) }
+
+func (s *Service) NotifyOwnerChange(scope, id string) { s.broadcastChanged(scope, id) }
+
 // WakeMaxLookback returns the configured hard lookback cutoff window for bot wakes.
 func (s *Service) WakeMaxLookback() time.Duration { return s.wakeMaxLookback }
 
@@ -4900,7 +4904,8 @@ func (s *Service) GetReactions(ctx context.Context, conversationID, messageID st
 }
 
 func (s *Service) ToggleReaction(ctx context.Context, conversationID, messageID, emoji string, on bool) ([]Reaction, error) {
-	if !ValidateEntityID(conversationID) || !ValidateEntityID(messageID) || strings.TrimSpace(emoji) == "" || len(emoji) > 32 {
+	emoji = ReactionInput(emoji)
+	if !ValidateEntityID(conversationID) || !ValidateEntityID(messageID) || emoji == "" {
 		return nil, NewHostError(HostErrInvalidArgument, nil)
 	}
 	if err := s.requireEnrolledIfStrict(false); err != nil {
@@ -5425,6 +5430,14 @@ func (s *Service) ListDrafts(ctx context.Context) ([]Draft, error) {
 }
 
 func (s *Service) SaveDraft(ctx context.Context, conversationID string, rootID *string, body string) ([]Draft, error) {
+	var revision int64
+	return s.saveDraft(ctx, conversationID, rootID, body, DraftCondition{}, &revision)
+}
+
+func (s *Service) saveDraft(ctx context.Context, conversationID string, rootID *string, body string, condition DraftCondition, revision *int64) ([]Draft, error) {
+	if !condition.Valid() {
+		return nil, NewHostError(HostErrInvalidArgument, nil)
+	}
 	if !ValidateEntityID(conversationID) {
 		return nil, NewHostError(HostErrInvalidArgument, nil)
 	}
@@ -5459,7 +5472,11 @@ func (s *Service) SaveDraft(ctx context.Context, conversationID string, rootID *
 		rid := rootMsg.ID
 		normalizedRoot = &rid
 	}
-	if err := s.store.SaveDraft(guardCtx, conversationID, normalizedRoot, body); err != nil {
+	if err := s.store.saveDraft(guardCtx, conversationID, normalizedRoot, body, condition, revision); err != nil {
+		var conflict *DraftConflict
+		if errors.As(err, &conflict) {
+			return nil, conflict
+		}
 		return nil, preserveHostError(err, HostErrUnavailable)
 	}
 	if enterPostTx != nil {

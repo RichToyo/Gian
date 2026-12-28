@@ -95,14 +95,14 @@ describe('Official Quota section', () => {
     const chatgpt = row(container, 'acct-codex');
     expect(within(chatgpt).getByText('5h')).toBeInTheDocument();
     expect(within(chatgpt).getByText('22% used')).toBeInTheDocument();
-    expect(within(chatgpt).getByText('Resets in 2h 15m')).toHaveAttribute('title', expect.stringMatching(/^Resets /));
+    expect(within(chatgpt).getByText('Resets in 2h 15m')).toHaveAttribute('data-tip', expect.stringMatching(/^Resets /));
     expect(within(chatgpt).getByText('Weekly')).toBeInTheDocument();
     expect(within(chatgpt).getByText('59% used')).toBeInTheDocument();
     expect(within(chatgpt).getByText('Resets Sun 08:00')).toBeInTheDocument();
-    const bars = chatgpt.querySelectorAll<HTMLElement>('.mb-q-win-bar i');
+    const bars = chatgpt.querySelectorAll<HTMLElement>('.ui-meter i');
     expect([...bars].map(bar => bar.style.width)).toEqual(['22%', '59%']);
-    // One palette: no per-provider inline colour on any bar.
-    expect([...bars].map(bar => bar.style.background)).toEqual(['', '']);
+    // One quiet fill for every provider, none with a colour of its own.
+    expect([...bars].map(bar => [bar.style.background, bar.parentElement!.className])).toEqual([['', 'ui-meter ui-tone-neutral'], ['', 'ui-meter ui-tone-neutral']]);
   });
 
   it('keeps long labels that differ only at the end distinguishable, with the full label as tooltip', () => {
@@ -111,8 +111,8 @@ describe('Official Quota section', () => {
       { id: 'gw', label: 'Gemini Models Weekly', usedRatio: 0.44, resetAt: null, windowDurationMinutes: 10_080 },
     ] })] }) });
     const wins = [...row(container, 'acct-agy').querySelectorAll<HTMLElement>('[data-quota-window]')];
-    expect(wins.map(win => win.querySelector('.mb-q-win-tag')?.textContent)).toEqual(['5h', 'Weekly']);
-    expect(wins.map(win => win.querySelector('.mb-q-win-lbl')?.getAttribute('title'))).toEqual(['Gemini Models 5h', 'Gemini Models Weekly']);
+    expect(wins.map(win => win.querySelector('[data-win-part="tag"]')?.textContent)).toEqual(['5h', 'Weekly']);
+    expect(wins.map(win => win.querySelector('[data-win-part="label"]')?.getAttribute('data-tip'))).toEqual(['Gemini Models 5h', 'Gemini Models Weekly']);
     expect(wins.map(win => win.getAttribute('aria-label'))).toEqual(['Gemini Models 5h: 3% used', 'Gemini Models Weekly: 44% used']);
   });
 
@@ -124,6 +124,7 @@ describe('Official Quota section', () => {
     ] })] }) });
     const tones = [...row(container, 'acct-codex').querySelectorAll('[data-quota-window]')].map(win => win.getAttribute('data-quota-tone'));
     expect(tones).toEqual(['normal', 'warn', 'danger']);
+    expect([...row(container, 'acct-codex').querySelectorAll('.ui-meter')].map(bar => bar.className.replace('ui-meter ', ''))).toEqual(['ui-tone-neutral', 'ui-tone-warning', 'ui-tone-danger']);
   });
 
   it('shows a null used ratio as not reported, without a bar', () => {
@@ -131,7 +132,7 @@ describe('Official Quota section', () => {
       windows: [{ id: 'm', label: 'Monthly', usedRatio: null, resetAt: null, windowDurationMinutes: null }],
     })] }) });
     expect(screen.getByText('Not reported')).toBeInTheDocument();
-    expect(container.querySelectorAll('.mb-q-win-bar i')).toHaveLength(0);
+    expect(container.querySelectorAll('.ui-meter')).toHaveLength(0);
   });
 
   it('keeps balances as decimal strings with granted and topped-up detail', () => {
@@ -168,7 +169,7 @@ describe('Official Quota section', () => {
       makeQuotaAccount({ accountKey: 'error', status: 'error', freshness: 'none', error: 'rate_limited', fetchedAt: null, windows: [] }),
     ] }) });
     const badge = (key: string) => row(container, key).getAttribute('data-quota-badge');
-    const pill = (key: string) => row(container, key).querySelector('.mb-q-badge')?.textContent ?? null;
+    const pill = (key: string) => within(row(container, key)).queryByTestId('mb-quota-badge')?.textContent ?? null;
     // Healthy data stays quiet: a muted age, no pill.
     expect(badge('fresh')).toBe('fresh');
     expect(pill('fresh')).toBeNull();
@@ -180,16 +181,16 @@ describe('Official Quota section', () => {
     expect(badge('ready-stale')).toBe('stale');
     expect(pill('ready-stale')).toBe('Stale');
     expect(within(row(container, 'ready-stale')).getByText('20m ago')).toBeInTheDocument();
-    // Nothing to show: one compact footer entry, not a card.
+    // Nothing to show: one line at the end, and why.
     expect(badge('unknown')).toBe('unknown');
     expect(row(container, 'unknown').getAttribute('data-quota-unavailable')).toBe('Not checked yet');
-    expect(row(container, 'unknown').closest('.mb-q-unavail')).not.toBeNull();
+    expect(row(container, 'unknown').closest('[role="list"]')).toHaveAccessibleName('Accounts without quota data');
     expect(badge('error')).toBe('error');
     expect(pill('error')).toBe('Error');
     expect(within(row(container, 'error')).getByText('Rate limited')).toBeInTheDocument();
   });
 
-  it('collapses every account without quota data into one compact footer, keeping Check again', () => {
+  it('lists the accounts without quota data at the end, a line each, keeping Check again', () => {
     const { container, props } = renderSection({ quota: makeQuota({ accounts: [
       makeQuotaAccount(),
       makeQuotaAccount({ accountKey: 'acct-team', agentIds: ['team'], pluginId: 'claude', label: 'Team',
@@ -197,18 +198,17 @@ describe('Official Quota section', () => {
       makeQuotaAccount({ accountKey: 'acct-dsh', agentIds: ['dsh'], pluginId: 'dsh', label: 'Harness',
         eligibility: 'unsupported', status: 'unsupported', freshness: 'none', fetchedAt: null, windows: [] }),
     ] }) });
-    const footers = container.querySelectorAll('.mb-q-unavail');
-    expect(footers).toHaveLength(1);
-    const items = [...footers[0].querySelectorAll('[data-quota-unavailable]')];
+    const list = screen.getByRole('list', { name: 'Accounts without quota data' });
+    const items = within(list).getAllByRole('listitem');
     expect(items.map(item => [item.getAttribute('data-quota-row'), item.getAttribute('data-quota-unavailable')])).toEqual([
       ['acct-team', 'Sign in required'],
       ['acct-dsh', 'Not supported'],
     ]);
-    expect(container.querySelectorAll('.mb-q-row')).toHaveLength(1);
+    expect([...container.querySelectorAll('[data-quota-row]')].map(one => one.getAttribute('data-quota-row'))).toEqual(['acct-codex', 'acct-team', 'acct-dsh']);
     expect(container.textContent).not.toMatch(/No quota data|unlimited/i);
-    const check = within(footers[0] as HTMLElement).getByRole('button', { name: 'Refresh Team' });
-    expect(check).toHaveAttribute('title', 'Check again');
-    expect(within(footers[0] as HTMLElement).queryByRole('button', { name: 'Refresh Harness' })).toBeNull();
+    const check = within(list).getByRole('button', { name: 'Refresh Team' });
+    expect(check).toHaveAttribute('data-tip', 'Check again');
+    expect(within(list).queryByRole('button', { name: 'Refresh Harness' })).toBeNull();
     fireEvent.click(check);
     expect(props.onRefresh).toHaveBeenCalledWith('team');
   });
@@ -219,9 +219,9 @@ describe('Official Quota section', () => {
       makeQuotaAccount({ accountKey: 'unknown', status: 'unverified', eligibility: 'unverified', freshness: 'none', fetchedAt: null, windows: [] }),
     ] }) });
     expect(container.textContent).not.toMatch(/unlimited|no limit/i);
-    // Stale keeps its card and amber pill; unknown says why it has no data.
+    // Stale keeps its sign; unknown says why it has no data.
     expect(within(row(container, 'stale')).getByText('Stale')).toBeInTheDocument();
-    expect(row(container, 'stale').querySelectorAll('.mb-q-win-bar')).toHaveLength(0);
+    expect(row(container, 'stale').querySelectorAll('.ui-meter')).toHaveLength(0);
     expect(within(row(container, 'unknown')).getByText('Not checked yet')).toBeInTheDocument();
   });
 
@@ -240,11 +240,11 @@ describe('Official Quota section', () => {
     const button = screen.getByRole('button', { name: 'Refresh ChatGPT' });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('aria-busy', 'true');
-    expect(button.className).toContain('spinning');
+    expect(button.querySelector('.ui-spin')).not.toBeNull();
     expect(screen.getByText('22% used')).toBeInTheDocument();
     expect(within(row(container, 'acct-codex')).getByText('Refreshing…')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Refresh DeepSeek' })).not.toBeDisabled();
-    expect(row(container, 'acct-codex').className).toContain('refreshing');
+    expect(row(container, 'acct-codex')).toHaveAttribute('aria-busy', 'true');
   });
 
   it('disables Refresh while the Host reports a check in progress', () => {

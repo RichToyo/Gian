@@ -3,7 +3,7 @@
 import type { BotAgentSupport } from '@gian/shared';
 import { loadPaResource } from '../api.js';
 import type { BotAgent } from '../bots/bots-client.js';
-import { runCancelPaJob, runUpdateBotInstructions } from '../operations/bots.js';
+import { runCancelPaJob } from '../operations/bots.js';
 
 export type PaJobStatus = 'open' | 'working' | 'waiting' | 'needs_user' | 'done' | 'cancelled';
 export type PaAssignmentStatus = 'active' | 'pending' | 'completed' | 'failed' | 'stopped' | 'unknown';
@@ -144,10 +144,6 @@ export async function loadPaDirectory(signal?: AbortSignal): Promise<{
     agents: Array.isArray(body.agents) ? body.agents : [],
     enabled: body.enabled !== false,
   };
-}
-
-export async function updatePaBotInstructions(botId: string, instructions: string): Promise<PaBotDetail> {
-  return (await runUpdateBotInstructions({ botId, instructions })).bot;
 }
 
 /** Stops an assistant's work and its Workers. */

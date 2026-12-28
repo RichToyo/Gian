@@ -17,16 +17,13 @@ export const PANEL1_MIN_WIDTH = 300 + FRAME_EDGE;
 /** How wide somebody can drag the sidebar. */
 export const SIDEBAR_WIDTH = { min: 180, max: 560 };
 
-const share = (windowWidth: number, of: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, Math.round((windowWidth - RAIL_WIDTH) * of)));
-
-/** Where Search starts in the top bar, right of the rail. It follows the window
- *  and not the sidebar, so it has a number of its own. */
-export const searchStart = (windowWidth: number): number => share(windowWidth, 0.2395, SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max);
-
-/** The sidebar until somebody drags it: it follows the window. In a small one
- *  it is no wider than up to Search. */
-export const defaultSidebarWidth = (windowWidth: number): number => Math.min(searchStart(windowWidth), share(windowWidth, 0.18, 220, 320));
+/** The sidebar until somebody drags it: 18% of the window without the rail, from
+ *  220 to 320, and in a small window no more than 23.95% of it, from 180. The
+ *  top bar has its places from the same length (styles/ide-shell.css). */
+export const defaultSidebarWidth = (windowWidth: number): number => {
+  const share = (of: number) => Math.round((windowWidth - RAIL_WIDTH) * of);
+  return Math.min(320, Math.max(SIDEBAR_WIDTH.min, Math.min(share(0.2395), Math.max(220, share(0.18)))));
+};
 
 /** The sidebar's width on screen. `width` is the layout's: what somebody
  *  dragged it to, or null for the default. */

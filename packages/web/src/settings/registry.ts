@@ -11,15 +11,13 @@
  *             `workbench`, `data`), or `null` for the profile row.
  * - `labelKey` / `descriptionKey`  i18n keys for the sidebar label, the
  *             page title and the one-line description under it.
- * - `header`  `'form'`: the shell draws the page title and description at
- *             the top of a centred 760 px column and scrolls the page
- *             (settings rows in cards). `'list-detail'`: the shell draws the
- *             same title row across the full width and gives the page the
- *             rest of the area, unscrolled, for its list and detail columns
- *             (use `ListDetail` from `../ui` without its `header`).
+ * - `header`  `'form'`: the shell draws the page's title and description at
+ *             the top of a column that scrolls (ui/Page.tsx). `'own'`: the
+ *             page fills the area itself, a list with one entry
+ *             (ui/ListPage.tsx) or a header with parts (ui/ContentHead.tsx).
  * - `page`    a component that receives `SettingsPageProps` and renders the
- *             body only: never its own title, never a second-level page or
- *             a back link. Header buttons go through
+ *             body only: a form never has its own title or a second-level
+ *             page. Its header buttons go through
  *             `<SettingsHeaderActions>` (SettingsView.tsx), which renders
  *             them on the title row. App data a page needs beyond the props
  *             (identity, sign-out, today's views) comes from
@@ -28,9 +26,6 @@
  *             does not report it, the item is left out of the sidebar and
  *             search, and a deep link to it opens General (0.8.3: Slack
  *             Bridge, gated on `features.slackBridge`).
- * - `ownHeader` (transitional) the page still draws its own title and
- *             layout from before 0.8.2; the shell gives it the whole area.
- *             Drop it when the page is ported (WS-3c, WS-4a).
  *
  * To add or port a page (WS-3b/3c/3d/4a/6a): put the component in its own
  * file under `pages/`, then change that item's `page` here. One line.
@@ -99,7 +94,7 @@ export type SettingsItemKey =
 
 export type SettingsGroupKey = 'app' | 'conversations' | 'agents' | 'workbench' | 'data';
 
-export type SettingsHeaderKind = 'form' | 'list-detail';
+export type SettingsHeaderKind = 'form' | 'own';
 
 /** A Host feature an item needs (`features.<name>` on `/api/capabilities`). */
 export type SettingsCapability = 'slackBridge';
@@ -125,7 +120,6 @@ export interface SettingsItemDef {
   header: SettingsHeaderKind;
   page: ComponentType<SettingsPageProps>;
   capability?: SettingsCapability;
-  ownHeader?: boolean;
 }
 
 export const SETTINGS_GROUPS: ReadonlyArray<{ key: SettingsGroupKey; labelKey: string }> = [
@@ -145,10 +139,10 @@ export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
   { key: 'shortcuts', group: 'app', labelKey: 'settings8.nav.shortcuts', descriptionKey: 'settings8.desc.shortcuts', icon: Keyboard, header: 'form', page: ShortcutsPage },
   { key: 'chat', group: 'conversations', labelKey: 'settings8.nav.chat', descriptionKey: 'settings8.desc.chat', icon: MessagesSquare, header: 'form', page: ChatPage },
   { key: 'translation', group: 'conversations', labelKey: 'settings8.nav.translation', descriptionKey: 'settings8.desc.translation', icon: Languages, header: 'form', page: TranslationPage },
-  { key: 'slack-bridge', group: 'conversations', labelKey: 'settings8.nav.slackBridge', descriptionKey: 'slackBridge.subtitle', icon: Waypoints, header: 'form', page: SlackBridgePage, capability: 'slackBridge' },
-  { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'list-detail', page: AgentsPage },
-  { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'list-detail', page: AutomationsSettingsItem },
-  { key: 'connectors', group: 'agents', labelKey: 'settings8.nav.connectors', descriptionKey: 'settings8.desc.connectors', icon: Plug, header: 'list-detail', page: ConnectorsSettingsItem },
+  { key: 'slack-bridge', group: 'conversations', labelKey: 'settings8.nav.slackBridge', descriptionKey: 'slackBridge.subtitle', icon: Waypoints, header: 'own', page: SlackBridgePage, capability: 'slackBridge' },
+  { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'own', page: AgentsPage },
+  { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'own', page: AutomationsSettingsItem },
+  { key: 'connectors', group: 'agents', labelKey: 'settings8.nav.connectors', descriptionKey: 'settings8.desc.connectors', icon: Plug, header: 'own', page: ConnectorsSettingsItem },
   { key: 'files', group: 'workbench', labelKey: 'settings8.nav.files', descriptionKey: 'settings8.desc.files', icon: GitBranch, header: 'form', page: FilesGitPage },
   { key: 'browser', group: 'workbench', labelKey: 'settings8.nav.browser', descriptionKey: 'settings8.desc.browser', icon: Globe, header: 'form', page: BrowserPage },
   { key: 'terminal', group: 'workbench', labelKey: 'settings8.nav.terminal', descriptionKey: 'settings8.desc.terminal', icon: SquareTerminal, header: 'form', page: TerminalPage },
@@ -156,10 +150,6 @@ export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
   { key: 'archive', group: 'data', labelKey: 'settings8.nav.archive', descriptionKey: 'settings8.desc.archive', icon: Archive, header: 'form', page: ArchivePage },
   { key: 'updates', group: 'data', labelKey: 'settings8.nav.updates', descriptionKey: 'settings8.desc.updates', icon: Download, header: 'form', page: UpdatesPage },
 ];
-
-export function isSettingsItemKey(value: string): value is SettingsItemKey {
-  return SETTINGS_ITEMS.some(item => item.key === value);
-}
 
 export function settingsItem(key: SettingsItemKey): SettingsItemDef {
   return SETTINGS_ITEMS.find(item => item.key === key) ?? SETTINGS_ITEMS[1]!;

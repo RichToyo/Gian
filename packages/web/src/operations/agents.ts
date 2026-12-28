@@ -34,6 +34,7 @@ import {
   type ProxyProgressFrame,
   type UpdateAgentInput,
 } from '../api.js';
+import { desktopBridge } from '../desktop-bridge.js';
 import { proxiesApi } from '../agents/proxy-adapter.js';
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
@@ -100,14 +101,15 @@ const agentPickHome: OperationDefinition<{ agentId?: string }, string | null> = 
   entityKey: input => input.agentId
     ? `${agentIdEntityKey(input.agentId)}:pick-home`
     : 'pending:agent.pick-home',
-  execute: input => pickAgentHome(input.agentId),
+  execute: () => pickAgentHome(),
   timeoutMs: PICK_TIMEOUT_MS,
 };
 
-const agentPickRuntime: OperationDefinition<Record<string, never>, string | null> = {
+/** One program of yours, from where `path` is: the desktop app has the dialog, a browser asks the Host for it. */
+const agentPickRuntime: OperationDefinition<{ path?: string }, string | null> = {
   policy: 'pending',
   entityKey: () => 'pending:agent.pick-runtime',
-  execute: () => pickAgentRuntime(),
+  execute: ({ path }) => desktopBridge()?.files?.pickProgram?.(path ? { defaultPath: path } : {}) ?? pickAgentRuntime(),
   timeoutMs: PICK_TIMEOUT_MS,
 };
 

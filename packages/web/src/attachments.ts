@@ -50,3 +50,9 @@ export function attachmentInputItem(attachment: ComposerAttachmentPayload): Inpu
     ? { type: 'localImage', ...metadata }
     : { type: 'localFile', ...metadata };
 }
+
+/** "PDF", "Folder": what a file is, in a word. */
+export function kindOf(name: string, folder: boolean, t: (key: string) => string): string {
+  const ending = folder ? null : /\.([a-z0-9]{1,5})$/i.exec(name)?.[1];
+  return ending ? ending.toUpperCase() : t(folder ? 'imComposer.kind.folder' : 'imComposer.kind.file');
+}

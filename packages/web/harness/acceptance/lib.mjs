@@ -70,6 +70,9 @@ export async function launchBrowser() {
   return chromium.launch({ channel }).catch(() => chromium.launch());
 }
 
+/** `&appicons=1`: the icon every app has then. Without it the Host has none. */
+const APP_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#3b6fd4"/><path d="M4 11.5 8 4l4 7.5z" fill="#fff"/></svg>';
+
 /**
  * A fresh context at 1440 x 900 (device scale 1) that aborts every request
  * `allow(url)` rejects. Returns the page plus the lists the run reports.
@@ -79,6 +82,7 @@ export async function offlinePage(browser, allow, { colorScheme = 'light', clock
   const blocked = [];
   await context.route('**/*', route => {
     const url = route.request().url();
+    if (url.includes('/api/apps/icon?') && route.request().frame().url().includes('&appicons=1')) return route.fulfill({ contentType: 'image/svg+xml', body: APP_ICON });
     if (url.startsWith('data:') || url.startsWith('blob:') || allow(url)) return route.continue();
     blocked.push(url.slice(0, 200));
     return route.abort('blockedbyclient');

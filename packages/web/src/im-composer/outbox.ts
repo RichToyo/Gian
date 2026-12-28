@@ -20,6 +20,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ScopeSend } from '../conversations/scope-memory.js';
+import { INTERRUPTED, keepUnsent, keptUnsent, restoredParts } from '../conversations/kept-drafts.js';
 
 export type OutboxState = 'sending' | 'failed';
 
@@ -47,12 +48,28 @@ function held(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as Record<symbol, unknown>)[HELD]);
 }
 
-const byScope = new Map<string, readonly OutboxItem[]>();
-const listeners = new Set<() => void>();
 const NONE: readonly OutboxItem[] = [];
 let ids = 0;
 
+/** What had not arrived when the app closed: shown as not sent. Retry is the same send, so one that did arrive is not posted twice. */
+function kept(): Map<string, readonly OutboxItem[]> {
+  const found = new Map<string, readonly OutboxItem[]>();
+  for (const value of keptUnsent()) {
+    const { scope, send, at, error, state } = value as Partial<OutboxItem>;
+    if (typeof scope !== 'string' || typeof send?.text !== 'string' || typeof send.clientKey !== 'string') continue;
+    const item: OutboxItem = {
+      id: `outbox-${(ids += 1)}`, scope, at: Number(at) || 0, state: 'failed', error: state === 'failed' ? error ?? null : INTERRUPTED,
+      send: { text: send.text, also: send.also === true, clientKey: send.clientKey, mentionedBotIds: send.mentionedBotIds ?? [], parts: restoredParts(send.parts) },
+    };
+    found.set(scope, [...(found.get(scope) ?? NONE), item]);
+  }
+  return found;
+}
+const byScope = kept();
+const listeners = new Set<() => void>();
+
 function emit(): void {
+  keepUnsent([...byScope.values()].flat());
   for (const listener of [...listeners]) listener();
 }
 

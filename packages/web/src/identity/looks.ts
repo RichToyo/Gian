@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Accent } from '@gian/shared';
 import { AVATAR_COLORS } from '../settings/prefs-adapter.js';
-import { getV08Prefs, useV08Prefs, type OwnerProfile } from '../settings/prefs-adapter.js';
+import { useV08Prefs, type OwnerProfile } from '../settings/prefs-adapter.js';
 
 /**
  * One local resolver for how the owner and every bot look (PRD §8, R5-D4,
@@ -73,11 +73,6 @@ export function botLookOf(bot: { id: string; color?: string | null; look?: Ident
   return bot.look ?? storedBotLookOf(bot.id) ?? defaultBotLook(bot);
 }
 
-/** Whether this device stores a look for the bot. */
-export function hasStoredBotLook(botId: string): boolean {
-  return botId in looks;
-}
-
 /** Store a local bot's look on this device (identity-api decides where else). */
 export function storeBotLook(botId: string, look: IdentityLook): void {
   looks = { ...looks, [botId]: look };
@@ -109,12 +104,6 @@ export function remoteLook(remote: RemoteIdentity): IdentityLook {
   return remote.avatarUrl ? { kind: 'image', dataUrl: remote.avatarUrl, color } : { kind: 'letter', color };
 }
 
-/** The owner as everyone sees them: the profile name (or the fallback) and avatar. */
-export function ownerLook(fallbackName: string): { name: string; avatar: IdentityLook } {
-  const owner = getV08Prefs().owner;
-  return { name: owner.name.trim() || fallbackName, avatar: owner.avatar };
-}
-
 export function useOwnerLook(fallbackName: string): { name: string; avatar: IdentityLook } {
   const owner = useV08Prefs().owner;
   return { name: owner.name.trim() || fallbackName, avatar: owner.avatar };
@@ -129,11 +118,5 @@ export function initialOf(name: string): string {
 export function __resetBotLooksForTest(): void {
   looks = {};
   try { globalThis.localStorage?.removeItem(LOOK_KEY); } catch { /* ignore */ }
-  emit();
-}
-
-/** Tests: read the stored looks again (after seeding localStorage). */
-export function __reloadBotLooksForTest(): void {
-  looks = readLooks();
   emit();
 }

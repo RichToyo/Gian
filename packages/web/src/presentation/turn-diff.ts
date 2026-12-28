@@ -51,7 +51,7 @@ export function projectTurnDiff(items: TranscriptItem[]): TurnDiff | null {
 /**
  * Match a raw transcript diff path (Claude's absolute `file_path`, `a/`-`b/`
  * diff prefixes) against the host-normalized changed-file list, so a
- * TurnDiffChip click anchors the right inspector block even when the turn
+ * click on a file of the last turn anchors the right inspector block even when the turn
  * ran in a different worktree than the one being viewed. Mirrors the host's
  * cleanEventPath + suffix fallback (working-trees.ts lastturn scope).
  */

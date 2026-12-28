@@ -8,17 +8,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@gian/shared';
 import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { SIDEBAR_ID, SideRail, type RailItem } from '../src/components/shell/SideRail.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { useAppShortcuts } from '../src/controllers/use-app-shortcuts.js';
 import { useImUnread, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
+import { useOnScreen } from '../src/workbench/on-screen.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { setKeymapPreferences } from '../src/shortcut-prefs.js';
 import { FRAME_GUTTER, PANEL1_MIN_WIDTH, RAIL_WIDTH } from '../src/workbench/frame.js';
-import { IdeShell, panel2MaxWidth, sidebarMaxWidth } from '../src/workbench/IdeShell.js';
+import { ROOMY, fitWidths } from '../src/workbench/fit.js';
+import { IdeShell } from '../src/workbench/IdeShell.js';
 import { IDE_LAYOUT_STORAGE_KEY, parseIdeLayout, useIdeLayout } from '../src/workbench/use-ide-layout.js';
 import { pageOf } from '../src/workbench/views.js';
+import { tipOf } from './ui.js';
 
-const inApp = (node: ReactNode) => <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+const inApp = (node: ReactNode) => <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 const rail = (props: Partial<ComponentProps<typeof SideRail>> = {}) => inApp(<SideRail active="im" sidebarOpen onSelect={vi.fn()} onToggleSidebar={vi.fn()} {...props} />);
 
 beforeEach(() => localStorage.clear());
@@ -42,7 +45,7 @@ describe('the rail', () => {
 
   it('has the whole word for the two short labels, in the name and the tooltip', () => {
     const { rerender } = render(rail());
-    const said = () => ['automations', 'connectors'].map(id => screen.getByTestId(`topbar-scope-${id}`)).map(item => [item.textContent, item.getAttribute('aria-label'), item.title]);
+    const said = () => ['automations', 'connectors'].map(id => screen.getByTestId(`topbar-scope-${id}`)).map(item => [item.textContent, item.getAttribute('aria-label'), tipOf(item)]);
     expect(said()).toEqual([['Automate', 'Automations', 'Automations'], ['Connect', 'Connectors', 'Connectors']]);
     rerender(rail({ active: 'automations' }));
     expect(said()[0]).toEqual(['Automate', 'Automations', 'Automations: Hide sidebar  ⌘B']);
@@ -68,7 +71,7 @@ describe('the rail', () => {
     expect(state('aria-current')).toEqual(only(0, 'page', null));
     expect(state('aria-expanded')).toEqual(only(0, 'true', 'false'));
     expect(state('aria-controls')).toEqual(Array(7).fill(SIDEBAR_ID));
-    expect([im.title, bots.title, files.title, settings.title]).toEqual(['Hide sidebar  ⌘B', 'Bots & Sessions  ⌘⌥2', 'Files, Changes and History  ⌘1', 'Settings  ⌘,']);
+    expect([im, bots, files, settings].map(tipOf)).toEqual(['Hide sidebar  ⌘B', 'Bots & Sessions  ⌘⌥2', 'Files  ⌘1', 'Settings  ⌘,']);
     bots.focus();
     await user.keyboard('{Enter}');
     expect(onSelect).toHaveBeenLastCalledWith('bots');
@@ -76,13 +79,13 @@ describe('the rail', () => {
     expect(state('aria-current')).toEqual(only(1, 'page', null));
     expect(state('aria-expanded')).toEqual(Array(7).fill('false'));
     expect(state('aria-controls')).toEqual(Array(7).fill(null));
-    expect([im.title, bots.title]).toEqual(['IM: threads, channels and DMs  ⌘⌥1', 'Show sidebar  ⌘B']);
+    expect([im, bots].map(tipOf)).toEqual(['IM: threads, channels and DMs  ⌘⌥1', 'Show sidebar  ⌘B']);
   });
 
   it('shows the keys as they are set', () => {
     setKeymapPreferences({ preset: 'default', bindings: { 'layout.toggleSidebar': 'mod+shift+s' } });
     render(rail());
-    expect(screen.getByRole('button', { name: 'IM' }).title).toBe('Hide sidebar  ⌘⇧S');
+    expect(tipOf(screen.getByRole('button', { name: 'IM' }))).toBe('Hide sidebar  ⌘⇧S');
   });
 
   it('says what waits: a dot for unread IM, the count that needs you on Bots', () => {
@@ -107,9 +110,9 @@ describe('the rail in the window', () => {
         rail={(
           <SideRail
             active={pageOf(ide.layout) ? 'settings' : ide.layout.view}
-            sidebarOpen={!ide.layout.sidebar.collapsed}
+            sidebarOpen={ide.sidebarOpen}
             onSelect={(item: RailItem) => (item === 'settings' ? ide.showPage(item) : ide.showView(item))}
-            onToggleSidebar={() => ide.setSidebarCollapsed(!ide.layout.sidebar.collapsed)}
+            onToggleSidebar={() => ide.setSidebarOpen(!ide.sidebarOpen)}
           />
         )}
         sidebar={<button type="button" data-testid="to-history" onClick={() => ide.showView('files', 'history')} />}
@@ -160,21 +163,26 @@ describe('the rail in the window', () => {
   });
 
   it('takes its width from the room the sidebar and Panel 2 can grow into, not from Panel 1', () => {
-    expect(1300 - RAIL_WIDTH - 380 - FRAME_GUTTER - sidebarMaxWidth(1300, 380)).toBe(PANEL1_MIN_WIDTH);
-    expect(1300 - RAIL_WIDTH - 280 - FRAME_GUTTER - panel2MaxWidth(1300, 280)).toBe(PANEL1_MIN_WIDTH);
+    const { sidebarMax, panel2Max } = fitWidths({ window: 1300, sidebar: 280, panel2: 380, panes: 1, sidePane: false }, ROOMY, true);
+    expect(1300 - RAIL_WIDTH - 380 - FRAME_GUTTER - sidebarMax).toBe(PANEL1_MIN_WIDTH);
+    expect(1300 - RAIL_WIDTH - 280 - FRAME_GUTTER - panel2Max).toBe(PANEL1_MIN_WIDTH);
     // The stylesheet's own width is the same number (test/frame-sizes.test.ts).
     expect(readFileSync('src/styles/side-rail.css', 'utf8')).toContain('width: var(--frame-rail);');
   });
 
-  it('a count sits on the tile\'s corner and leaves the icon free', () => {
+  it('a count sits on the tile\'s corner, over the icon\'s own corner only', () => {
     const css = readFileSync('src/styles/side-rail.css', 'utf8');
-    const badge = /\.tb-badge \{([^}]*)\}/.exec(css)![1]!;
-    const px = (name: string) => Number(new RegExp(`(?:^|[;\\s])${name}:[^;]*?(-?\\d+)px;`).exec(badge)![1]);
-    // One digit is 7px wide: with its padding it still fits the round badge.
-    expect(px('padding') * 2 + 7).toBeLessThanOrEqual(px('min-width'));
-    // The icon is 20px in a tile of 36: its corner is 8px from the tile's.
-    expect(px('top') + px('height') - 8).toBeLessThanOrEqual(4);
-    expect(px('right') + px('min-width') - 8).toBeLessThanOrEqual(2);
+    const place = /\.rail-count \{([^}]*)\}/.exec(css)![1]!;
+    const sizes = readFileSync('src/styles/sizes.css', 'utf8');
+    const px = (from: string, name: string) => Number(new RegExp(`(?:^|[;\\s])${name}:\\s*(-?\\d+)px;`).exec(from)![1]);
+    // As measured: 18 high, 9 to each side, so 25 wide with one digit of 7.
+    const [height, pad] = [px(sizes, '--count-h'), px(sizes, '--count-pad')];
+    expect([height, pad]).toEqual([18, 9]);
+    expect([px(place, 'top'), px(place, 'right')]).toEqual([-4, -6]);
+    // It starts 17 into the tile of 36, whose icon of 20 ends at 28, and covers
+    // no more than the icon's upper right quarter.
+    expect(36 - px(place, 'right') - (2 * pad + 7)).toBe(17);
+    expect(px(place, 'top') + height - 8).toBeLessThanOrEqual(10);
   });
 
   it('has no fill, line or shadow of its own: it is the frame', () => {
@@ -219,17 +227,21 @@ describe('unread in IM', () => {
     if (!cache.has(key)) cache.set(key, { directory: Object.entries(unread).map(([channelId, count]) => ({ channelId, unread: count })) });
     return cache.get(key)!;
   }
-  function Probe({ of, active = null }: { of: HostConversationsRuntime | null; active?: string | null }) {
-    return <output>{String(useImUnread(of, active))}</output>;
+  function Shows({ channelId }: { channelId: string }) {
+    useOnScreen({ kind: 'conversation', channelId, threadRootId: null });
+    return null;
+  }
+  function Probe({ of, shows = null }: { of: HostConversationsRuntime | null; shows?: string | null }) {
+    return <>{shows && <Shows channelId={shows} />}<output>{String(useImUnread(of))}</output></>;
   }
   it.each([
     ['no Host conversations', null, null, 'false'],
     ['all read', runtime({ build: 0 }), null, 'false'],
     ['an unread conversation', runtime({ build: 2 }), null, 'true'],
-    ['only the one on screen', runtime({ build: 2, ops: 0 }), 'channel:build', 'false'],
-    ['an unread thread', runtime({ build: 0 }, 1), 'channel:build', 'true'],
-  ])('%s', (_name, of, active, expected) => {
-    render(<Probe of={of} active={active} />);
+    ['only the one on screen', runtime({ build: 2, ops: 0 }), 'build', 'false'],
+    ['an unread thread', runtime({ build: 0 }, 1), 'build', 'true'],
+  ])('%s', (_name, of, shows, expected) => {
+    render(<Probe of={of} shows={shows} />);
     expect(screen.getByRole('status')).toHaveTextContent(expected);
   });
 });

@@ -1,9 +1,12 @@
 /** Small pure helpers shared by the chat-ui components. */
 
-export function formatTime(ts: number): string {
-  const d = new Date(ts);
-  return d.toTimeString().slice(0, 5);
-}
+import { useSyncExternalStore } from 'react';
+import { clockHours, onClockChange, type ClockHours } from '@gian/shared';
+
+export { formatDayTime, formatShortTime, formatTime } from '@gian/shared';
+
+/** For what shows a time: drawn again when the Mac's clock is set to 12 or 24 hours. */
+export const useClock = (): ClockHours => useSyncExternalStore(onClockChange, clockHours);
 
 /** `8s` under a minute, `1m 03s` past it. Used for Turn durations and the
  *  running-row timer. */

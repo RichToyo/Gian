@@ -3,7 +3,7 @@ import { act, screen, within } from '@testing-library/react';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { patchSettings } from '../harness/acceptance/settings-host.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { Toaster } from '../src/components/Toaster.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
 import { useThemeNote } from '../src/settings/theme-note.js';
@@ -67,10 +67,10 @@ export function renderThemePage(initial: SystemConfig, { windows = 1, systemDark
     );
   }
   const view = renderWithOperations(
-    <ContextMenuProvider>
+    <MenuProvider>
       {Array.from({ length: windows }, (_, index) => <Window key={index} index={index} />)}
       <Toaster />
-    </ContextMenuProvider>,
+    </MenuProvider>,
   );
   /** Something another client saved. */
   const elsewhere = (partial: object) => act(() => { live.config = patchSettings(live.config, partial); show.forEach(update => update()); });

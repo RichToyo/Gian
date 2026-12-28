@@ -1,8 +1,6 @@
-import { useMemo, useState } from 'react';
-import {
-  ChevronRight, CircleQuestionMark, Clock, FileIcon, ListChecks, SquareTerminal, TriangleAlert,
-  type LucideIcon,
-} from 'lucide-react';
+import { useMemo, useState, type ReactNode, type Ref } from 'react';
+import { ChevronRight } from 'lucide-react';
+import { requestCommand } from './request-command.js';
 import { displayToolText } from './tool-names.js';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -12,6 +10,7 @@ import { normalizeGfmTables } from './markdown-tables.js';
 import { LinkAnchor } from './links/LinkAnchor.js';
 import type { ApprovalItem, OnApprove } from './types.js';
 import { ICON_SIZE_SMALL } from './icons.js';
+import { buttonClass } from './button-class.js';
 
 /**
  * Caret used in expand toggles: a right-pointing chevron the parent's `.open`
@@ -22,98 +21,64 @@ export function Caret({ className = 'evt-caret' }: { className?: string }) {
   return <ChevronRight className={className} size={ICON_SIZE_SMALL} aria-hidden />;
 }
 
-/* ────────────────────────────────────────────────────────────────────────────
-   .ap2 card chrome (2026-08-27 redesign, mockup §5′/§6′)
-   Every pending interactive card shares one shell: a head row (type icon +
-   uppercase mono kind label + right meta), a content body, and a right-aligned
-   action row. Risk / v2 tone drive only the 3px left tone bar and the head
-   meta — low / unreported risk renders a fully neutral card.
-   ──────────────────────────────────────────────────────────────────────────── */
+/** The bar at its left: red for what is dangerous, amber for everything else
+ *  that waits. The risk the agent reports and the tone it asks for compete,
+ *  and the more severe one wins. */
+const toneOf = (item: ApprovalItem): 'danger' | 'warning' =>
+  (item.risk === 'high' || item.tone === 'danger' ? 'danger' : 'warning');
 
-type CardIconKind = 'command' | 'file' | 'plan' | 'question' | 'choice' | 'confirmation';
-
-/** Head type icons (Lucide, 0.7.0 icon rule). */
-const CARD_ICONS: Record<CardIconKind, LucideIcon> = {
-  command: SquareTerminal,
-  file: FileIcon,
-  plan: ListChecks,
-  question: CircleQuestionMark,
-  choice: Clock,
-  confirmation: TriangleAlert,
-};
-
-function CardIcon({ kind }: { kind: CardIconKind }) {
-  const Icon = CARD_ICONS[kind];
-  return <Icon size={ICON_SIZE_SMALL} aria-hidden />;
-}
-
-/** Icon for a generic permission subject: commands get the terminal glyph,
- *  file writes and every other subject get the file glyph. */
-function subjectIcon(item: ApprovalItem): CardIconKind {
-  return item.category === 'command' ? 'command' : 'file';
-}
-
-/**
- * Left tone bar driver. Two signals compete and the more severe wins:
- * the v2 presentation `tone` (warning / danger) and the normalized `risk`
- * (medium → warn, high → danger). low / unreported risk and neutral / info
- * tone render no bar at all — a neutral card, by design.
- */
-function ap2ToneClass(item: ApprovalItem): string {
-  const riskTone = item.risk === 'high' ? 'danger' : item.risk === 'medium' ? 'warning' : null;
-  const hintTone = item.tone === 'danger' ? 'danger' : item.tone === 'warning' ? 'warning' : null;
-  const tone = riskTone === 'danger' || hintTone === 'danger' ? 'danger' : (riskTone ?? hintTone);
-  return tone ? ` tone-${tone}` : '';
-}
-
-/**
- * Right head meta for risk: `▲ medium risk` (warn) / `▲ high risk` (danger).
- * low or unreported risk renders NOTHING — safety earns no badge.
- */
-function RiskMeta({ risk }: { risk?: ApprovalItem['risk'] }) {
+/** Medium and high risk in words; a low or unknown one says nothing. */
+function RiskWord({ risk }: { risk?: ApprovalItem['risk'] }) {
   const t = useChatUiT();
-  if (risk === 'medium') {
-    return (
-      <span className="ap2-head-meta">
-        <span className="is-medium">▲</span> {t('transcript.approval.mediumRisk')}
-      </span>
-    );
-  }
-  if (risk === 'high') {
-    return (
-      <span className="ap2-head-meta">
-        <span className="is-high">▲</span> {t('transcript.approval.highRisk')}
-      </span>
-    );
-  }
-  return null;
+  if (risk !== 'medium' && risk !== 'high') return null;
+  return <span className="cv-decision-w" data-risk={risk}>{t(risk === 'high' ? 'transcript.approval.highRisk' : 'transcript.approval.mediumRisk')}</span>;
 }
 
-/** Card head row: type icon + uppercase mono kind label + right meta. */
-function CardHead({
-  kind,
-  icon,
-  meta,
-}: {
+/**
+ * A request in the row of the agent that asks (v0.8.5): the same bar at the
+ * left, the same buttons under the words as a question in IM
+ * (styles/message-row.css). What every kind of request shares is here; the
+ * kinds below only say what stands in it.
+ */
+function Request({ item, kind, step, actions, actionsRef, resolving, lockedReason, children }: {
+  item: ApprovalItem;
   kind: 'approval' | 'question' | 'plan' | 'choice' | 'confirmation';
-  icon: CardIconKind;
-  meta?: React.ReactNode;
+  /** Which of several questions: "1 / 3". */
+  step?: string | undefined;
+  actions: ReactNode;
+  actionsRef?: Ref<HTMLDivElement> | undefined;
+  resolving: boolean;
+  lockedReason?: string | undefined;
+  children: ReactNode;
 }) {
   const t = useChatUiT();
   return (
-    <div className="ap2-head">
-      <span className="ap2-icon"><CardIcon kind={icon} /></span>
-      <span className="ap2-kind">{t(`transcript.cardKind.${kind}`)}</span>
-      {meta}
+    <div className="cv-decision" role="group" aria-label={t(`transcript.cardKind.${kind}`)} data-tone={toneOf(item)}
+         data-state={lockedReason !== undefined ? 'locked' : resolving ? 'sending' : 'open'} data-transcript-interaction-id={item.approvalId}>
+      <p className="cv-decision-k">
+        {t(`transcript.cardKind.${kind}`)}
+        {step && <span className="cv-decision-w">{step}</span>}
+        <RiskWord risk={item.risk} />
+      </p>
+      {children}
+      <div className="cv-decision-opts" ref={actionsRef}>{actions}</div>
+      {(resolving || lockedReason !== undefined) && <p className="cv-decision-note" role="status">{lockedReason ?? t('transcript.approval.resolving')}</p>}
     </div>
   );
 }
 
-/** Resolving indicator — pinned to the far left of the action row
- *  (`margin-right: auto` in CSS), so the buttons stay right-aligned. */
-function ResolvingNote({ text }: { text?: string }) {
-  const t = useChatUiT();
-  return <span className="ap2-resolving">{text ?? t('transcript.approval.resolving')}</span>;
+/** The first way to say yes stands out; saying no never does. */
+const look = (kind: 'yes' | 'other' | 'no') => buttonClass(kind === 'yes' ? 'primary' : kind === 'no' ? 'danger-ghost' : 'secondary');
+
+interface RequestProps {
+  item: ApprovalItem;
+  onApprove: OnApprove;
+  resolving?: boolean;
+  /** Read-only surfaces (archived transcript, 0.6.7): every action disabled
+   *  and the reason under them. */
+  lockedReason?: string | undefined;
+  /** The row of its buttons, for a page that watches whether they are seen. */
+  actionsRef?: Ref<HTMLDivElement> | undefined;
 }
 
 /**
@@ -129,29 +94,13 @@ function isKimiQuestion(item: ApprovalItem): boolean {
 }
 
 /**
- * Approval card — `.ap2` shell (2026-08-27 redesign).
- * Pending: head row (icon + kind label + risk meta) + command body
- * (`.ap2-cmd` / `.ap2-plan`) + a right-aligned button row. Buttons are all
- * secondary / danger-ghost — never primary, never with kbd hints — and the
- * danger action is pinned last. Resolved items compress to `.approval-line`.
+ * A request, and once it is answered the one line that says so.
  *
  * `resolving` is the app's in-flight signal for this card's resolve mutation:
- * while true the card is disabled and labeled resolving; the app re-enables
- * it on failure (the Host's error envelope surfaces the error).
+ * while true the card is disabled and says so; the app re-enables it on
+ * failure (the Host's error envelope surfaces the error).
  */
-export function ApprovalCard({
-  item,
-  onApprove,
-  resolving: resolvingProp = false,
-  lockedReason,
-}: {
-  item: ApprovalItem;
-  onApprove: OnApprove;
-  resolving?: boolean;
-  /** Read-only surfaces (archived transcript, 0.6.7): every action disabled
-   *  and the reason shown where the resolving note would be. */
-  lockedReason?: string;
-}) {
+export function ApprovalCard({ item, onApprove, resolving: resolvingProp = false, lockedReason, actionsRef }: RequestProps) {
   const t = useChatUiT();
   const isQuestion = item.category === 'question' && item.questions && item.questions.length > 0;
   const isPlanExit = item.category === 'exit_plan_mode' && item.planActions && item.planActions.length > 0;
@@ -164,6 +113,7 @@ export function ApprovalCard({
   // every action, with the reason in place of the resolving note.
   const resolving = resolvingProp || lockedReason !== undefined;
   const kimiQuestion = isKimiQuestion(item);
+  const command = requestCommand(item);
   // Plan bodies are model-written markdown — repair spec-invalid tables the
   // same way the transcript renderer does.
   const planMarkdown = useMemo(
@@ -187,23 +137,34 @@ export function ApprovalCard({
   if (isProtocol) {
     const answers = interactionAnswers(item.inputs, inputValues);
     const inputsReady = protocolInputsReady(item.inputs, inputValues);
-    const headKind = item.interactionKind === 'question' ? 'question'
+    // The Go Host files a question by its category alone.
+    const kind = item.interactionKind === 'question' || (item.interactionKind === undefined && item.category === 'question') ? 'question'
       : item.interactionKind === 'choice' ? 'choice'
       : item.interactionKind === 'confirmation' ? 'confirmation'
       : 'approval';
-    const headIcon: CardIconKind = item.interactionKind === 'question' ? 'question'
-      : item.interactionKind === 'choice' ? 'choice'
-      : item.interactionKind === 'confirmation' ? 'confirmation'
-      : subjectIcon(item);
     return (
-      <div className={`ap2${ap2ToneClass(item)}`} data-transcript-interaction-id={item.approvalId}>
-        <CardHead kind={headKind} icon={headIcon} meta={<RiskMeta risk={item.risk} />} />
-        {item.cmd && (
-          item.hasSubject
-            ? <div className="ap2-cmd">{displayToolText(item.cmd)}</div>
-            : <div className="ap2-prose">{displayToolText(item.cmd)}</div>
+      <Request
+        item={item} kind={kind} resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef}
+        actions={(
+          <>
+            {item.externalUrl && !externalUrlOpened && (
+              <a
+                className={buttonClass('secondary')}
+                href={item.externalUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => setExternalUrlOpened(true)}
+              >
+                {t('transcript.approval.openReconnect')}
+              </a>
+            )}
+            <ProtocolActions item={item} disabled={resolving} inputsReady={inputsReady} answers={answers} opened={externalUrlOpened} onApprove={onApprove} />
+          </>
         )}
-        {item.reason && <div className="ap2-desc">{item.reason}</div>}
+      >
+        {command !== null ? <div className="cv-ask-cmd">{displayToolText(command)}</div>
+          : item.cmd && <div className="cv-ask-text">{displayToolText(item.cmd)}</div>}
+        {item.reason && item.reason !== command && <div className="cv-ask-why">{item.reason}</div>}
         {item.inputs && item.inputs.length > 0 && (
           <InteractionInputs
             approvalId={item.approvalId}
@@ -213,52 +174,16 @@ export function ApprovalCard({
             onChange={(id, value) => setInputValues(current => ({ ...current, [id]: value }))}
           />
         )}
-        <div className="ap2-actions">
-          {resolving && <ResolvingNote text={lockedReason} />}
-          {item.externalUrl && !externalUrlOpened && (
-            <a
-              className="btn sm secondary"
-              href={item.externalUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={() => setExternalUrlOpened(true)}
-            >
-              {t('transcript.approval.openReconnect')}
-            </a>
-          )}
-          {dangerLast(protocolActions).map(action => (
-            <button
-              key={action.id}
-              className={actionButtonClass(action.style)}
-              disabled={resolving || (!cancelsWithoutInputs(item, action.id) && !inputsReady) || Boolean(
-                item.externalUrl && action.id === 'accept' && !externalUrlOpened,
-              )}
-              onClick={() => onApprove(
-                item.approvalId,
-                cancelsWithoutInputs(item, action.id) ? 'decline' : actionDecision(action.id),
-                answers,
-                {
-                  category: item.category,
-                  nativeOptionId: action.id,
-                },
-              )}
-            >
-              {item.externalUrl && action.id === 'accept'
-                ? t('transcript.approval.confirmReconnect')
-                : action.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      </Request>
     );
   }
 
   if (isQuestion) {
-    return <QuestionCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} />;
+    return <QuestionCard item={item} onApprove={onApprove} resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef} />;
   }
 
   if (kimiQuestion) {
-    return <KimiQuestionCard item={item} onApprove={onApprove} resolving={resolving} lockedReason={lockedReason} />;
+    return <KimiQuestionCard item={item} onApprove={onApprove} resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef} />;
   }
 
   // Bash gets a `$ ` prompt prefix; everything else just shows the value
@@ -268,136 +193,97 @@ export function ApprovalCard({
   // Only surface "Allow session" when the category supports it (host
   // disables session scope for `other` / `exit_plan_mode` / `question`).
   const allowSession = sessionScopeAllowed;
-  const answers = interactionAnswers(item.inputs, inputValues);
-  const inputsReady = protocolInputsReady(item.inputs, inputValues);
+  const button = (kind: 'yes' | 'other' | 'no', label: string, decision: ApprovalDecision, nativeOptionId?: string) => (
+    <button
+      key={nativeOptionId ?? decision}
+      type="button"
+      className={look(kind)}
+      disabled={resolving}
+      onClick={() => (nativeOptionId === undefined
+        ? onApprove(item.approvalId, decision)
+        : onApprove(item.approvalId, decision, undefined, { category: item.category, nativeOptionId }))}
+    >
+      {label}
+    </button>
+  );
+  const native = isNative ? dangerLastNative(item.nativeOptions!) : [];
+  const firstYes = native.find(option => !option.kind.startsWith('reject'));
+  const actions = isNative ? native.map(option => {
+    const rejected = option.kind.startsWith('reject');
+    return button(rejected ? 'no' : option === firstYes ? 'yes' : 'other', option.label,
+      rejected ? 'decline' : option.kind === 'allow_always' ? 'allow_session' : 'allow_once', option.optionId);
+  }) : isPlanExit ? (
+    <>
+      {button('yes', t('transcript.approval.manualApprove'), 'accept_with_ask')}
+      {button('other', t('transcript.approval.autoAccept'), 'accept_with_auto')}
+      {button('no', t('transcript.approval.keepPlanning'), 'keep_planning')}
+    </>
+  ) : (
+    <>
+      {button('yes', t('transcript.approval.allowOnce'), 'allow_once')}
+      {allowSession && button('other', t('transcript.approval.allowSession'), 'allow_session')}
+      {button('no', t('transcript.approval.decline'), 'decline')}
+    </>
+  );
   return (
-    <div className={`ap2${ap2ToneClass(item)}`} data-transcript-interaction-id={item.approvalId}>
-      <CardHead
-        kind={isPlanExit ? 'plan' : 'approval'}
-        icon={isPlanExit ? 'plan' : subjectIcon(item)}
-        meta={<RiskMeta risk={item.risk} />}
-      />
-      {item.inputs && item.inputs.length > 0 && (
-        <InteractionInputs
-          approvalId={item.approvalId}
-          inputs={item.inputs}
-          values={inputValues}
-          disabled={resolving}
-          onChange={(id, value) => setInputValues(current => ({ ...current, [id]: value }))}
-        />
-      )}
+    <Request item={item} kind={isPlanExit ? 'plan' : 'approval'} resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef} actions={actions}>
       {item.cmd && (
         item.category === 'exit_plan_mode'
           ? (
-            <div className="ap2-plan">
+            <div className="cv-ask-plan">
               <div className="approval-plan-md">
                 <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkAnchor as never }}>{planMarkdown}</ReactMarkdown>
               </div>
             </div>
           )
           : (
-            <div className="ap2-cmd">
+            <div className="cv-ask-cmd">
               {cmdPrefix && <span className="prompt">{cmdPrefix}</span>}
-              {displayToolText(item.cmd)}
+              {displayToolText(command ?? item.cmd)}
             </div>
           )
       )}
-      {hasProtocolActions ? (
-        <div className="ap2-actions">
-          {resolving && <ResolvingNote text={lockedReason} />}
-          {dangerLast(protocolActions).map(action => (
-            <button
-              key={action.id}
-              className={actionButtonClass(action.style)}
-              disabled={resolving || (!cancelsWithoutInputs(item, action.id) && !inputsReady)}
-              onClick={() => onApprove(
-                item.approvalId,
-                cancelsWithoutInputs(item, action.id) ? 'decline' : actionDecision(action.id),
-                answers,
-                {
-                  category: item.category,
-                  nativeOptionId: action.id,
-                },
-              )}
-            >
-              {action.label}
-            </button>
-          ))}
-        </div>
-      ) : isNative ? (
-        <div className="ap2-actions">
-          {resolving && <ResolvingNote text={lockedReason} />}
-          {dangerLastNative(item.nativeOptions!).map(option => {
-            const rejected = option.kind.startsWith('reject');
-            const decision: ApprovalDecision = rejected
-              ? 'decline'
-              : option.kind === 'allow_always'
-                ? 'allow_session'
-                : 'allow_once';
-            return (
-              <button
-                key={option.optionId}
-                className={`btn sm ${rejected ? 'danger-ghost' : 'secondary'}`}
-                disabled={resolving}
-                onClick={() => onApprove(
-                  item.approvalId,
-                  decision,
-                  undefined,
-                  {
-                    category: item.category,
-                    nativeOptionId: option.optionId,
-                  },
-                )}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      ) : isPlanExit ? (
-        <div className="ap2-actions">
-          {resolving && <ResolvingNote text={lockedReason} />}
-          <button
-            className="btn secondary sm"
-            disabled={resolving}
-            onClick={() => onApprove(item.approvalId, 'accept_with_ask')}
-          >
-            {t('transcript.approval.manualApprove')}
-          </button>
-          <button
-            className="btn secondary sm"
-            disabled={resolving}
-            onClick={() => onApprove(item.approvalId, 'accept_with_auto')}
-          >
-            {t('transcript.approval.autoAccept')}
-          </button>
-          <button
-            className="btn danger-ghost sm"
-            disabled={resolving}
-            onClick={() => onApprove(item.approvalId, 'keep_planning')}
-          >
-            {t('transcript.approval.keepPlanning')}
-          </button>
-        </div>
-      ) : (
-        <div className="ap2-actions">
-          {resolving && <ResolvingNote text={lockedReason} />}
-          {allowSession && (
-            <button className="btn secondary sm" disabled={resolving} onClick={() => onApprove(item.approvalId, 'allow_session')}>{t('transcript.approval.allowSession')}</button>
-          )}
-          <button className="btn secondary sm" disabled={resolving} onClick={() => onApprove(item.approvalId, 'allow_once')}>{t('transcript.approval.allowOnce')}</button>
-          <button className="btn danger-ghost sm" disabled={resolving} onClick={() => onApprove(item.approvalId, 'decline')}>{t('transcript.approval.decline')}</button>
-        </div>
-      )}
-    </div>
+    </Request>
   );
 }
 
-/** Buttons never use primary (2026-08-27 decision, kept from v3: approvals
- *  don't nudge) — a protocol `primary` style degrades to secondary. */
-function actionButtonClass(style: 'primary' | 'secondary' | 'danger'): string {
-  if (style === 'danger') return 'btn danger-ghost sm';
-  return 'btn secondary sm';
+/** The buttons an agent sends itself, the refusing ones last. */
+function ProtocolActions({ item, disabled, inputsReady, answers, opened, onApprove }: {
+  item: ApprovalItem;
+  disabled: boolean;
+  inputsReady: boolean;
+  answers: ReturnType<typeof interactionAnswers>;
+  opened: boolean;
+  onApprove: OnApprove;
+}) {
+  const t = useChatUiT();
+  const actions = dangerLast(item.actions ?? []);
+  const yes = actions.find(action => action.style === 'primary')
+    ?? actions.find(action => action.style !== 'danger' && actionDecision(action.id) !== 'decline');
+  return (
+    <>
+      {actions.map(action => {
+        const leaves = cancelsWithoutInputs(item, action.id);
+        const signsIn = Boolean(item.externalUrl) && action.id === 'accept';
+        return (
+          <button
+            key={action.id}
+            type="button"
+            className={look(action.style === 'danger' ? 'no' : action === yes ? 'yes' : 'other')}
+            disabled={disabled || (!leaves && !inputsReady) || (signsIn && !opened)}
+            onClick={() => onApprove(
+              item.approvalId,
+              leaves ? 'decline' : actionDecision(action.id),
+              answers,
+              { category: item.category, nativeOptionId: action.id },
+            )}
+          >
+            {signsIn ? t('transcript.approval.confirmReconnect') : action.label}
+          </button>
+        );
+      })}
+    </>
+  );
 }
 
 /** Danger-styled actions pin to the end of the row (stable partition). */
@@ -477,6 +363,7 @@ function InteractionInputs({
             <label key={input.id} className="approval-input approval-input-bool">
               <input
                 type="checkbox"
+                className="ui-check"
                 disabled={disabled}
                 checked={value === true}
                 onChange={event => onChange(input.id, event.target.checked)}
@@ -493,13 +380,14 @@ function InteractionInputs({
             <div key={input.id} className="approval-input approval-input-select">
               <span>{input.label}</span>
               {description}
-              <ul className="ap2-opts">
+              <ul className="cv-asks">
                 {(input.choices ?? []).map(choice => {
                   const picked = multi ? selected.includes(choice.value) : value === choice.value;
                   return (
-                    <li key={choice.value} className={`ap2-opt${picked ? ' is-picked' : ''}`}>
+                    <li key={choice.value} className="cv-ask" data-picked={picked ? 'true' : undefined}>
                       <label>
                         <input
+                          className="ui-check"
                           type={multi ? 'checkbox' : 'radio'}
                           name={`approval-input-${approvalId}-${input.id}`}
                           disabled={disabled}
@@ -518,7 +406,7 @@ function InteractionInputs({
                           }}
                         />
                         <span>
-                          <span className="ap2-opt-label">{choice.displayName}</span>
+                          <span className="cv-ask-label">{choice.displayName}</span>
                         </span>
                       </label>
                     </li>
@@ -535,7 +423,7 @@ function InteractionInputs({
             {description}
             {multiline ? (
               <textarea
-                className="approval-text-field"
+                className="ui-input"
                 disabled={disabled}
                 placeholder={input.placeholder}
                 value={typeof value === 'string' ? value : ''}
@@ -543,7 +431,7 @@ function InteractionInputs({
               />
             ) : (
               <input
-                className="approval-text-field"
+                className="ui-input"
                 type={input.sensitive ? 'password' : 'text'}
                 disabled={disabled}
                 placeholder={input.placeholder}
@@ -571,6 +459,7 @@ export function ApprovalLine({ item }: { item: ApprovalItem }) {
   // Only canonical approvals count as ok: an unknown/native outcome
   // ('resolved') is neutral — never the ✓ of an allow.
   const ok = item.status === 'approved-once' || item.status === 'approved-session';
+  const command = requestCommand(item);
   let subject: React.ReactNode;
   let note: string;
   if (item.category === 'question') {
@@ -592,7 +481,7 @@ export function ApprovalLine({ item }: { item: ApprovalItem }) {
       subject = (
         <>
           {item.category === 'command' && <span className="prompt">$ </span>}
-          {displayToolText(item.cmd)}
+          {displayToolText(command ?? item.cmd)}
         </>
       );
     }
@@ -602,7 +491,7 @@ export function ApprovalLine({ item }: { item: ApprovalItem }) {
       <span className={`al-mark ${ok ? 'ok' : item.status === 'declined' ? 'no' : 'neutral'}`}>
         {ok ? '✓' : item.status === 'declined' ? '✕' : '·'}
       </span>
-      <span className="al-subject">{subject}</span>
+      <span className="al-subject" data-command={command !== null ? 'true' : undefined}>{subject}</span>
       <span className="al-note">{note}</span>
     </div>
   );
@@ -610,32 +499,13 @@ export function ApprovalLine({ item }: { item: ApprovalItem }) {
 
 /**
  * Pending AskUserQuestion approval from the structured cc-proxy bridge,
- * tagged with `category='question'` plus parsed questions.
- *
- * `.ap2` shell (2026-08-27): options are whole-row clickable card rows —
- * the picked row gets the accent ring + accent-soft fill (`.is-picked`);
- * the CLI-sent `header` stays as a small chip; multiSelect uses checkboxes;
- * "Other" free text is the same row shape with an inline input. Multi-
- * question cards page one question per screen (Back/Next, the `N / M`
- * progress lives in the head meta); answers collect across all pages and
- * submit together on the last one.
- *
- * Submit serializes selections as an `answers` map keyed by question text.
- * The host app sends the structured `approval:resolve` response.
+ * tagged with `category='question'` plus parsed questions. Every option is a
+ * row to click; "Other" is one more row with a field in it. One question at a
+ * time (Back and Next); the answers of all of them go out together, as an
+ * `answers` map keyed by question text.
  */
-function QuestionCard({
-  item,
-  onApprove,
-  resolving = false,
-  lockedReason,
-}: {
-  item: ApprovalItem;
-  onApprove: OnApprove;
-  resolving?: boolean;
-  /** Read-only surfaces (archived transcript, 0.6.7): every action disabled
-   *  and the reason shown where the resolving note would be. */
-  lockedReason?: string;
-}) {
+function QuestionCard({ item, onApprove, resolving: resolvingProp = false, lockedReason, actionsRef }: RequestProps) {
+  const resolving = resolvingProp || lockedReason !== undefined;
   const t = useChatUiT();
   // Per-question selection state. Single-select stores the chosen label;
   // multi-select stores a list. "Other" (free text) lives in a parallel map.
@@ -695,30 +565,46 @@ function QuestionCard({
   const q = cur;
   const sel = q ? selections[q.question] : undefined;
   return (
-    <div className={`ap2${ap2ToneClass(item)}`} data-transcript-interaction-id={item.approvalId}>
-      <CardHead
-        kind="question"
-        icon="question"
-        meta={(
-          <>
-            {total > 1 && <span className="ap2-head-meta">{`${idx + 1} / ${total}`}</span>}
-            <RiskMeta risk={item.risk} />
-          </>
-        )}
-      />
+    <Request
+      item={item} kind="question" step={total > 1 ? `${idx + 1} / ${total}` : undefined}
+      resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef}
+      actions={(
+        <>
+          {!isLast ? (
+            <button type="button" className={buttonClass('primary')} disabled={!curAnswered || resolving} onClick={() => setIdx(i => Math.min(total - 1, i + 1))}>
+              {t('transcript.question.next')}
+            </button>
+          ) : (
+            <button type="button" className={buttonClass('primary')} disabled={!curAnswered || resolving} onClick={submit}>
+              {t('common.submit')}
+            </button>
+          )}
+          {idx > 0 && (
+            <button type="button" className={buttonClass('secondary')} disabled={resolving} onClick={() => setIdx(i => Math.max(0, i - 1))}>
+              {t('transcript.question.back')}
+            </button>
+          )}
+          <button type="button" className={buttonClass('ghost')} disabled={resolving}
+                  onClick={() => onApprove(item.approvalId, 'decline', undefined, { category: item.category })}>
+            {t('common.cancel')}
+          </button>
+        </>
+      )}
+    >
       {q && (
         <>
-          {q.header && <span className="ap2-q-chip">{q.header}</span>}
-          <div className="ap2-q-text">{q.question}</div>
-          <ul className="ap2-opts">
+          {q.header && <div className="cv-ask-why">{q.header}</div>}
+          <div className="cv-ask-text">{q.question}</div>
+          <ul className="cv-asks">
             {q.options.map((opt, oi) => {
               const isPicked = q.multiSelect
                 ? Array.isArray(sel) && sel.includes(opt.label)
                 : sel === opt.label;
               return (
-                <li key={oi} className={`ap2-opt${isPicked ? ' is-picked' : ''}`}>
+                <li key={oi} className="cv-ask" data-picked={isPicked ? 'true' : undefined}>
                   <label>
                     <input
+                      className="ui-check"
                       type={q.multiSelect ? 'checkbox' : 'radio'}
                       name={`q-${item.approvalId}-${idx}`}
                       checked={isPicked}
@@ -727,20 +613,21 @@ function QuestionCard({
                         : pickSingle(q.question, opt.label)}
                     />
                     <span>
-                      <span className="ap2-opt-label">{opt.label}</span>
+                      <span className="cv-ask-label">{opt.label}</span>
                       {opt.description && (
-                        <span className="ap2-opt-desc">{opt.description}</span>
+                        <span className="cv-ask-desc">{opt.description}</span>
                       )}
                     </span>
                   </label>
                 </li>
               );
             })}
-            <li className="ap2-opt ap2-opt-other">
+            <li className="cv-ask cv-ask-other">
               <label>
-                <span className="ap2-opt-label">{t('transcript.question.other')}</span>
+                <span className="cv-ask-label">{t('transcript.question.other')}</span>
                 <input
                   type="text"
+                  className="ui-input"
                   placeholder={t('transcript.question.placeholder')}
                   value={other[q.question] ?? ''}
                   onChange={e => setOther(prev => ({ ...prev, [q.question]: e.target.value }))}
@@ -750,69 +637,19 @@ function QuestionCard({
           </ul>
         </>
       )}
-      <div className="ap2-actions">
-        {resolving && <ResolvingNote text={lockedReason} />}
-        <button
-          className="btn ghost sm"
-          disabled={resolving}
-          onClick={() => onApprove(item.approvalId, 'decline', undefined, { category: item.category })}
-        >
-          {t('common.cancel')}
-        </button>
-        {idx > 0 && (
-          <button
-            className="btn secondary sm"
-            disabled={resolving}
-            onClick={() => setIdx(i => Math.max(0, i - 1))}
-          >
-            {t('transcript.question.back')}
-          </button>
-        )}
-        {!isLast ? (
-          <button
-            className="btn secondary sm"
-            disabled={!curAnswered || resolving}
-            onClick={() => setIdx(i => Math.min(total - 1, i + 1))}
-          >
-            {t('transcript.question.next')}
-          </button>
-        ) : (
-          <button
-            className="btn secondary sm"
-            disabled={!curAnswered || resolving}
-            onClick={submit}
-          >
-            {t('common.submit')}
-          </button>
-        )}
-      </div>
-    </div>
+    </Request>
   );
 }
 
 /**
  * Kimi's AskUserQuestion, which arrives as a nativeOptions approval (see
- * `isKimiQuestion`). Renders the same `.ap2` question card as the
- * structured variant with the limits the transport imposes: no header chip,
- * no option descriptions, no "Other" free text, a single question with
- * single-select. Reject-kind options collapse into the Cancel button (its
- * click resolves with that option id so ACP gets the executor's own reject
- * choice). Submission reuses the approval decision channel with the picked
- * `nativeOptionId` — no answers map.
+ * `isKimiQuestion`): one question, one answer, no words of your own. The
+ * refusing option is the Cancel button (its click resolves with that option
+ * id so ACP gets the executor's own reject choice); Submit sends the picked
+ * `nativeOptionId`, no answers map.
  */
-function KimiQuestionCard({
-  item,
-  onApprove,
-  resolving = false,
-  lockedReason,
-}: {
-  item: ApprovalItem;
-  onApprove: OnApprove;
-  resolving?: boolean;
-  /** Read-only surfaces (archived transcript, 0.6.7): every action disabled
-   *  and the reason shown where the resolving note would be. */
-  lockedReason?: string;
-}) {
+function KimiQuestionCard({ item, onApprove, resolving: resolvingProp = false, lockedReason, actionsRef }: RequestProps) {
+  const resolving = resolvingProp || lockedReason !== undefined;
   const t = useChatUiT();
   const [picked, setPicked] = useState<string | null>(null);
   const options = item.nativeOptions ?? [];
@@ -820,56 +657,50 @@ function KimiQuestionCard({
   const rejectOption = options.find(o => o.kind.startsWith('reject'));
   const questionText = item.reason || item.title;
   return (
-    <div className={`ap2${ap2ToneClass(item)}`} data-transcript-interaction-id={item.approvalId}>
-      <CardHead kind="question" icon="question" meta={<RiskMeta risk={item.risk} />} />
-      <div className="ap2-q-text">{questionText}</div>
-      <ul className="ap2-opts">
+    <Request
+      item={item} kind="question" resolving={resolvingProp} lockedReason={lockedReason} actionsRef={actionsRef}
+      actions={(
+        <>
+          <button
+            type="button"
+            className={buttonClass('primary')}
+            disabled={!picked || resolving}
+            onClick={() => picked && onApprove(item.approvalId, 'allow_once', undefined, { category: item.category, nativeOptionId: picked })}
+          >
+            {t('common.submit')}
+          </button>
+          <button
+            type="button"
+            className={buttonClass('ghost')}
+            disabled={resolving}
+            onClick={() => onApprove(item.approvalId, 'decline', undefined, {
+              category: item.category,
+              ...(rejectOption ? { nativeOptionId: rejectOption.optionId } : {}),
+            })}
+          >
+            {t('common.cancel')}
+          </button>
+        </>
+      )}
+    >
+      <div className="cv-ask-text">{questionText}</div>
+      <ul className="cv-asks">
         {acceptOptions.map(opt => (
-          <li key={opt.optionId} className={`ap2-opt${picked === opt.optionId ? ' is-picked' : ''}`}>
+          <li key={opt.optionId} className="cv-ask" data-picked={picked === opt.optionId ? 'true' : undefined}>
             <label>
               <input
                 type="radio"
+                className="ui-check"
                 name={`kimi-q-${item.approvalId}`}
+                disabled={resolving}
                 checked={picked === opt.optionId}
                 onChange={() => setPicked(opt.optionId)}
               />
-              <span>
-                <span className="ap2-opt-label">{opt.label}</span>
-              </span>
+              <span className="cv-ask-label">{opt.label}</span>
             </label>
           </li>
         ))}
       </ul>
-      <div className="ap2-actions">
-        {resolving && <ResolvingNote text={lockedReason} />}
-        <button
-          className="btn ghost sm"
-          disabled={resolving}
-          onClick={() => onApprove(
-            item.approvalId,
-            'decline',
-            undefined,
-            {
-              category: item.category,
-              ...(rejectOption ? { nativeOptionId: rejectOption.optionId } : {}),
-            },
-          )}
-        >
-          {t('common.cancel')}
-        </button>
-        <button
-          className="btn secondary sm"
-          disabled={!picked || resolving}
-          onClick={() => picked && onApprove(
-            item.approvalId,
-            'allow_once',
-            undefined,
-            { category: item.category, nativeOptionId: picked },
-          )}
-        >
-          {t('common.submit')}
-        </button>
-      </div>
-    </div>
+    </Request>
   );
 }

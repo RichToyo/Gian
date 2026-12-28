@@ -1,14 +1,13 @@
 import { useMemo } from 'react';
 import type { Session } from '@gian/shared';
 import { ChatContextPanel } from '../components/ChatContextPanel.js';
-import { BotActivityTab } from '../bots/BotActivity.js';
 import { ChatPanelOpenContext, type ChatPanelRequest } from '../presentation/chat-panel.js';
 import type { PlanLifecycleState } from '../transcript/apply.js';
 import type { TranscriptItem } from '../types.js';
 
 /**
  * Something that belongs to a conversation, as a tab beside it: its pinned
- * Summary (a bot's Activity), a plan or an Agent's detail (0.7.0 IDE shell — these used to
+ * Summary, a plan or an Agent's detail (0.7.0 IDE shell — these used to
  * open in Panel 3). Side chats are tabs of their own (SideChatTab).
  */
 export function PanelTab({
@@ -33,7 +32,6 @@ export function PanelTab({
   return (
     <ChatPanelOpenContext.Provider value={onOpenChat}>
       <div className="panel-tab" data-testid={`panel-tab-${request.kind}`}>
-        {request.kind === 'activity' ? <BotActivityTab sessionId={session.id} onUnpin={onClose} /> : (
         <ChatContextPanel
           target={target}
           items={items}
@@ -45,7 +43,6 @@ export function PanelTab({
           onClose={onClose}
           closeOnEscape={false}
         />
-        )}
       </div>
     </ChatPanelOpenContext.Provider>
   );

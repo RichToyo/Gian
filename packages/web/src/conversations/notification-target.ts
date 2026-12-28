@@ -171,13 +171,16 @@ async function latestHistory(store: Pick<ConversationStore, 'loadHistory' | 'cha
 /**
  * Where a notification about a bot's own session lands inside its DM (the
  * conversation tab is opened by the caller): an approval or question at the
- * DM's waiting decision (its thread, at the card); anything else (a message,
- * a finished or failed turn) at the newest bot message (`latestBotEntry`).
+ * DM's waiting decision (its thread, at the card, or Tasks when it belongs to
+ * no message), and when no message holds it at its card on the bot's page
+ * (`toCard`), as the DM's own "Needs you" does (v0.8.5); anything else (a message, a finished or failed
+ * turn) at the newest bot message (`latestBotEntry`).
  */
 export async function landBotNotification(
   runtime: Pick<HostConversationsRuntime, 'store' | 'requestPane' | 'requestEntry'>,
   channelId: string,
   kind: 'turn-completed' | 'approval' | 'question' | 'error',
+  toCard: (botId: string) => void,
 ): Promise<void> {
   if (kind === 'approval' || kind === 'question') {
     await runtime.store.loadTasks(channelId).catch(() => null);
@@ -186,6 +189,10 @@ export async function landBotNotification(
       const { channelId: at = channelId, ...thread } = pane;
       if (at === channelId) { runtime.requestPane(channelId, thread); return; }
     }
+    if (pane?.kind === 'tasks') { runtime.requestPane(channelId, pane); return; }
+    const bot = runtime.store.entry(channelId)?.members.find(member => member.kind === 'bot');
+    if (bot) toCard(bot.id);
+    return;
   }
   const history = await latestHistory(runtime.store, channelId);
   const target = history ? latestBotEntry(history) : null;

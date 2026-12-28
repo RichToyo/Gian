@@ -10,11 +10,12 @@
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { frontTab, openTabs } from './front-tab.js';
-import type { UserAgentStatus, Workspace } from '@gian/shared';
+import type { UserAgentStatus, VisibleNotificationSurface, Workspace } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
+import { surfaceShowsAttention } from '../src/notifications.js';
 import { useSlackBridgeApp } from '../src/settings/slack-bridge/app-bridge.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
@@ -85,6 +86,8 @@ interface BootOptions {
   layout?: unknown;
   /** The Inbox bot's Worker waits for the owner: request `approval-9`. */
   workerRequest?: boolean;
+  /** The Inbox bot's own turn waits for approval `approval-2`, and Review, which has no DM, asks something. */
+  botsWait?: boolean;
   /** `worker-old`, a Worker of the Inbox bot, is archived. */
   archivedWorker?: boolean;
   /** Who hears from the desktop app that its new Host answers. */
@@ -95,7 +98,7 @@ let reviewDmMade = false;
 let ownerAsked = true;
 const ensureCalls: string[] = [];
 
-async function boot({ native = false, layout, workerRequest = false, archivedWorker = false, hostReady }: BootOptions = {}) {
+async function boot({ native = false, layout, workerRequest = false, botsWait = false, archivedWorker = false, hostReady }: BootOptions = {}) {
   reviewDmMade = false;
   ownerAsked = true;
   ensureCalls.length = 0;
@@ -110,12 +113,16 @@ async function boot({ native = false, layout, workerRequest = false, archivedWor
   sync.sessions = [
     sessionContractFixture({ id: 'chat-1', name: 'Plain chat', workspace_id: workspace.id, executor: 'claude' }),
     // A bot's own conversation (the Inbox bot has a DM; Review has none).
-    sessionContractFixture({ id: 'inbox-session', name: 'Inbox', workspace_id: workspace.id, executor: 'claude' }),
+    sessionContractFixture({ id: 'inbox-session', name: 'Inbox', workspace_id: workspace.id, executor: 'claude', ...(botsWait ? { status: 'pending' } : {}) }),
     sessionContractFixture({ id: 'review-session', name: 'Review', workspace_id: workspace.id, executor: 'claude' }),
     // A Worker the Inbox bot started.
     sessionContractFixture({ id: 'worker-1', name: 'Check the build output', workspace_id: workspace.id, executor: 'claude', created_by_session_id: 'inbox-session' }),
   ];
-  const bots = [botView('inbox', 'Inbox', 'inbox-session'), botView('review', 'Review', 'review-session')];
+  const bots = [botView('inbox', 'Inbox', 'inbox-session'), { ...botView('review', 'Review', 'review-session'), ...(botsWait ? { openAsks: 1, activity: 'needs_you' } : {}) }];
+  if (botsWait) {
+    sync.approvals = [{ id: 'approval-2', session_id: 'inbox-session', turn_id: 'turn-3', turn_number: 3, category: 'command', title: 'Bash', command: 'git push', reason: null,
+      status: 'pending', resolved_by: null, resolved_at: null, created_at: '2026-09-10T00:00:00.000Z' }];
+  }
   mockFetch(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === '/api/pa/bots') return json({ bots, agents: [], enabled: true });
@@ -131,6 +138,15 @@ async function boot({ native = false, layout, workerRequest = false, archivedWor
         needsYou: !ownerAsked ? [] : [{ kind: 'approval', id: 'approval-9', title: 'Run the release script', detail: 'Worker: Check the build output', options: [],
           at: 1, taskId: null, sessionId: 'worker-1', interactionId: 'approval-9' }],
         memoryUpdatedAt: null, context: null,
+      });
+    }
+    const activityOf = botsWait ? /^\/api\/pa\/bots\/(inbox|review)\/activity$/.exec(url)?.[1] : undefined;
+    if (activityOf) {
+      return json({
+        botId: activityOf, activity: 'needs_you', counts: { working: 0, needsYou: 1, watching: 0 }, working: [], watching: [], done: [], memoryUpdatedAt: null, context: null,
+        needsYou: [activityOf === 'inbox'
+          ? { kind: 'approval', id: 'approval-2', title: 'git push', detail: 'command', options: [], at: 1, taskId: null, sessionId: 'inbox-session', interactionId: 'approval-2' }
+          : { kind: 'ask', id: 'ask-1', title: 'Merge it?', detail: '', options: ['Yes', 'No'], at: 1, taskId: null, sessionId: 'review-session', interactionId: null }],
       });
     }
     if (workerRequest && url.startsWith('/api/sessions/worker-1/events')) {
@@ -195,7 +211,7 @@ describe('clicking a system notification', () => {
     // The newest bot message is Inbox's reply "done" in the thread "update"
     // (the Host does not name the entry yet: no channel_entry).
     const pane = await within(dm).findByTestId('thread-pane');
-    expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in Inbox');
+    expect(within(pane).getByTestId('thread-parent')).toHaveAccessibleName('in Inbox');
     await waitFor(() => expect(pane.querySelector('[data-entry-id="done"]')).toHaveAttribute('data-focused', 'true'));
     expect(openTabs()).not.toContain('chat:inbox-session');
     await waitFor(() => expect(navigation.acks).toHaveLength(1));
@@ -273,7 +289,7 @@ describe('clicking a notification about one conversation entry (R-UI4)', () => {
     await waitFor(() => expect(frontTab()).toBe('conversation:build'));
     const conversation = await screen.findByTestId('conversation-build');
     const pane = await within(conversation).findByTestId('thread-pane');
-    expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in #Build');
+    expect(within(pane).getByTestId('thread-parent')).toHaveAccessibleName('in #Build');
     await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-focused', 'true'));
     // Not the bot's session, and no thread tab.
     expect(openTabs()).not.toContain('chat:inbox-session');
@@ -288,7 +304,7 @@ describe('clicking a notification about one conversation entry (R-UI4)', () => {
     act(() => navigation.push(channelEntry('update', 'publishing', { channelId: 'inbox-dm', epoch: 'dm-epoch' })));
     await waitFor(() => expect(frontTab()).toBe('conversation:inbox-dm'));
     const pane = await within(await screen.findByTestId('conversation-inbox-dm')).findByTestId('thread-pane');
-    expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in Inbox');
+    expect(within(pane).getByTestId('thread-parent')).toHaveAccessibleName('in Inbox');
     await waitFor(() => expect(pane.querySelector('[data-entry-id="publishing"]')).toHaveAttribute('data-focused', 'true'));
   });
 
@@ -323,13 +339,49 @@ describe('clicking a notification about one conversation entry (R-UI4)', () => {
     expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
   });
 
-  it('the bot’s own approval opens its DM (at its decision, else its newest message) — not the bot view', async () => {
+  it('the bot’s own approval opens its DM at its decision; when no message holds it, on to the tab Tasks of its page, where its buttons are (v0.8.5)', async () => {
     const { navigation } = await boot();
     act(() => navigation.push({ type: 'session', sessionId: 'inbox-session', turn: 3, kind: 'approval', event: 'approval_needed',
       target: { type: 'session', session_id: 'inbox-session', turn: 3, interaction_id: 'approval-2' } } as GianDesktopNavigationTarget));
-    await waitFor(() => expect(frontTab()).toBe('conversation:inbox-dm'));
-    expect(await within(await screen.findByTestId('conversation-inbox-dm')).findByTestId('thread-pane')).toBeInTheDocument();
+    await waitFor(() => expect(frontTab()).toBe('bot:inbox'));
+    expect(await screen.findByTestId('bot-side')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-side-tab-task')).toHaveAttribute('aria-pressed', 'true');
     expect(openTabs()).not.toContain('chat:inbox-session');
+    // The DM it came through is open in IM, as it was.
+    await userEvent.click(screen.getByTestId('topbar-scope-im'));
+    expect(frontTab()).toBe('conversation:inbox-dm');
+    expect(document.querySelector('.right-pane')).toBeNull();
+  });
+
+  it('what the bot’s own turn waits for is allowed on its page, at the card, which has the focus and none of its buttons', async () => {
+    const { navigation, sidebar, socket } = await boot({ botsWait: true });
+    expect(within(sidebar).getByTestId('channel:inbox-dm:needs')).toHaveTextContent('1');
+    act(() => navigation.push({ type: 'session', sessionId: 'inbox-session', turn: 3, kind: 'approval', event: 'approval_needed',
+      target: { type: 'session', session_id: 'inbox-session', turn: 3, interaction_id: 'approval-2' } } as GianDesktopNavigationTarget));
+    await waitFor(() => expect(frontTab()).toBe('bot:inbox'));
+    const card = await screen.findByTestId('botpane-ask-approval-2');
+    await waitFor(() => expect(card).toHaveFocus());
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow' }));
+    expect(socket.sent.map(frame => (typeof frame === 'string' ? JSON.parse(frame) : frame)))
+      .toContainEqual(expect.objectContaining({ type: 'approval:resolve', session_id: 'inbox-session', approval_id: 'approval-2', decision: 'allow_once' }));
+  });
+
+  it('a bot that asks and has no DM yet: "Needs you" makes the DM and goes on to the question', async () => {
+    const { sidebar } = await boot({ botsWait: true });
+    const user = userEvent.setup();
+    // Each press goes one on: the channel that waits, Inbox, then Review.
+    await user.click(within(sidebar).getByTestId('side-needs'));
+    await waitFor(() => expect(frontTab()).toBe('conversation:build'));
+    await user.click(within(sidebar).getByTestId('side-needs'));
+    await waitFor(() => expect(frontTab()).toBe('bot:inbox'));
+    await user.click(screen.getByTestId('topbar-scope-im'));
+    expect(frontTab()).toBe('conversation:inbox-dm');
+    await user.click(await screen.findByTestId('side-needs'));
+    await waitFor(() => expect(frontTab()).toBe('bot:review'));
+    expect(ensureCalls).toEqual(['review']);
+    expect(await screen.findByTestId('botpane-ask-ask-1')).toHaveTextContent('Merge it?');
+    await user.click(screen.getByTestId('topbar-scope-im'));
+    expect(frontTab()).toBe('conversation:review-dm');
   });
 
   it('a Worker’s approval keeps opening the Worker’s session', async () => {
@@ -423,10 +475,37 @@ describe('what the app reports as on screen, for notification suppression (R-UI4
     const conversation = await screen.findByTestId('conversation-build');
     await user.click(await within(conversation).findByTestId('thread-link-question'));
     await waitFor(() => expect(last()).toMatchObject({ visibleSessionId: null,
-      visibleSurfaces: [{ kind: 'conversation', channelId: 'build', threadRootId: 'question' }] }));
+      visibleSurfaces: [{ kind: 'conversation', channelId: 'build', threadRootId: 'question' }, { kind: 'conversation', channelId: 'build', threadRootId: null }] }));
 
-    await user.click(within(await within(conversation).findByTestId('thread-pane')).getByRole('button', { name: 'Close thread (Esc)' }));
+    await user.click(within(await within(conversation).findByTestId('thread-pane')).getByRole('button', { name: 'Close thread' }));
     await waitFor(() => expect(last()).toMatchObject({ visibleSurfaces: [{ kind: 'conversation', channelId: 'build', threadRootId: null }] }));
+  });
+
+  it('v0.8.5: a conversation under its thread isn’t — its messages come with a notification until both fit', async () => {
+    let page = 600;
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) { return this.classList.contains('right-pane-host') ? page : 0; });
+    const { notifications } = await boot({ native: true });
+    const user = userEvent.setup();
+    const quiet = (rootId: string | null) => surfaceShowsAttention((notifications.contexts.at(-1)?.visibleSurfaces ?? []) as VisibleNotificationSurface[],
+      { session_id: 'inbox-session', target: { type: 'channel_entry', channel_id: 'build', epoch: 'build-epoch', root_id: rootId, entry_id: 'later' } });
+    await user.click(await screen.findByTestId('channel:build'));
+    const conversation = await screen.findByTestId('conversation-build');
+    await waitFor(() => expect(quiet(null)).toBe(true));
+    await user.click(await within(conversation).findByTestId('thread-link-question'));
+    await within(conversation).findByTestId('right-pane-back');
+    await waitFor(() => expect(quiet('question')).toBe(true));
+    expect(quiet(null)).toBe(false);
+
+    page = 1000;
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    await waitFor(() => expect(quiet(null)).toBe(true));
+    expect(quiet('question')).toBe(true);
+    page = 600;
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    await waitFor(() => expect(quiet(null)).toBe(false));
+    await user.click(within(conversation).getByTestId('right-pane-back'));
+    await waitFor(() => expect(quiet(null)).toBe(true));
+    expect(quiet('question')).toBe(false);
   });
 });
 
@@ -459,17 +538,17 @@ describe('the old bot view is never opened', () => {
     expect(ensureCalls).toEqual([]);
   });
 
-  it('a Worker’s “From <bot>” link opens the bot’s DM', async () => {
+  it('a Worker’s “Open in Bot” opens the bot’s page, not its DM', async () => {
     const { navigation } = await boot();
     const user = userEvent.setup();
     act(() => navigation.push(turnCompleted('worker-1')));
     await waitFor(() => expect(frontTab()).toBe('chat:worker-1'));
     const origin = await screen.findByTestId('worker-origin');
-    await user.click(within(origin).getByRole('button'));
-    await waitFor(() => expect(frontTab()).toBe('conversation:inbox-dm'));
-    expect(openTabs()).toEqual(['conversation:inbox-dm']);
+    await user.click(within(origin).getByRole('button', { name: 'Open in Bot' }));
+    await waitFor(() => expect(frontTab()).toBe('bot:inbox'));
+    expect(openTabs()).not.toContain('conversation:inbox-dm');
     await user.keyboard('{Meta>}[BracketLeft]{/Meta}');
-    await waitFor(() => expect(openTabs()).toEqual(['chat:worker-1']));
+    await waitFor(() => expect(frontTab()).toBe('chat:worker-1'));
   });
 });
 

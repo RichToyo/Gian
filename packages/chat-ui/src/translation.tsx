@@ -11,6 +11,7 @@ import { Globe, Languages } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
 import { ICON_SIZE_SMALL } from './icons.js';
 import { MarkdownText } from './markdown.js';
+import { buttonClass } from './button-class.js';
 
 export function languageName(code: string): string {
   return TRANSLATION_LANGUAGES.find(([id]) => id === code)?.[1] ?? code;
@@ -86,7 +87,7 @@ export function TranslationResultBlock({ value, expanded, onRetry }: {
     )}
     {value.pending && <TranslatingIndicator />}
     {value.error && <div className="translation-error" role="alert">{value.error}
-      <button type="button" className="btn xs secondary" onClick={onRetry}>{t('translation.retry')}</button>
+      <button type="button" className={buttonClass('secondary', 'sm')} onClick={onRetry}>{t('translation.retry')}</button>
     </div>}
     {value.text && <div className="translation-bubble md"><MarkdownText>{value.text}</MarkdownText></div>}
   </div>;

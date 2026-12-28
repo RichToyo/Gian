@@ -62,7 +62,7 @@ describe('conversation Markdown uses the session transcript classes', () => {
         expect(body.classList.contains('md')).toBe(true);
         // The Markdown renders as elements those rules style.
         for (const tag of ['h1', 'strong', 'code', 'ul ul', 'blockquote', 'pre', 'table']) expect(body.querySelector(tag)).not.toBeNull();
-        expect(body.querySelector(':scope > .md-table-scroll.md-table-wrap > table')).not.toBeNull();
+        expect(body.querySelector(':scope > .md-table-scroll > table')).not.toBeNull();
       }
     });
   }
@@ -75,17 +75,23 @@ const rules = (css: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
 
 describe('conversation Markdown CSS guard', () => {
   it('limits Markdown layout overrides to compact Threads previews', () => {
+    // A row sets names (--msg-*) that the Markdown rules read, and no rule of
+    // its own on what a message says.
+    for (const sheet of ['src/styles/message-row.css', '../chat-ui/styles/message-row.css']) {
+      expect(rules(read(sheet)).filter(rule => /\.cv-bd\b/.test(rule.selector)), sheet).toEqual([]);
+    }
     const cv = rules(read('src/styles/conversations.css')).filter(rule => /\.cv-bd\b/.test(rule.selector));
     const preview = '.cv-followed[data-compact] .cv-bd';
     expect(cv.map(rule => rule.selector)).toEqual([
-      '.cv-bd', preview, preview + '[data-overflow]', preview + '.md :is(ol, ul)',
+      preview, preview + ':has(~ .cv-decision)', preview + '[data-overflow]', preview + '.md :is(ol, ul)',
       preview + '.md :is(p, ol, ul, li)', preview + '.md > * + *', preview + '.md :not(pre) > code',
     ]);
-    expect(cv[1]!.body).not.toContain('line-clamp');
+    expect(cv[0]!.body).not.toContain('line-clamp');
+    // A question that waits is there in full, over its buttons.
+    expect(cv[1]!.body.trim()).toBe('max-height: none;');
     expect(cv[2]!.body).toContain('mask-image');
     expect(cv[3]!.body).toContain('padding-inline-start: 2.2em');
     for (const rule of cv) {
-      if (rule.selector === '.cv-bd') expect(rule.body).not.toContain('line-height');
       expect(rule.body).not.toMatch(/(^|;|\s)(font[\w-]*|letter-spacing|word-spacing|color)\s*:/);
     }
   });
@@ -106,8 +112,7 @@ describe('conversation Markdown CSS guard', () => {
 describe('message text follows the Chat font family setting', () => {
   it('gian-v2.css .msg-text takes its family from --chat-font-family (sans fallback)', () => {
     const msg = rules(read('src/styles/gian-v2.css')).find(rule => rule.selector === '.msg-text')!;
-    expect(msg.body).toMatch(/font:[^;]*var\(--chat-font-family,\s*var\(--font-sans\)\)/);
-    expect(msg.body).not.toMatch(/font:[^;]*\s(var\(--font-sans\)|var\(--font-mono\))\s*;/);
+    expect(msg.body.trim()).toBe('font-family: var(--chat-font-family, var(--font-sans));');
   });
 
   it('code stays monospace: chat-ui gives inline code and fenced blocks --font-mono', () => {

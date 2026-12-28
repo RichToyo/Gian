@@ -17,7 +17,7 @@ import { getPreview, previewKey, type PreviewRef } from '../panels8/preview-mode
 import { SETTINGS_ITEMS, type SettingsItemKey } from '../settings/registry.js';
 import { tabKey, type PageRef, type TabRef } from '../workbench/model.js';
 import type { ViewId } from '../workbench/views.js';
-import type { NavLocation, NavPlace, OtherRef } from './nav-model.js';
+import type { NavLocation, NavOrigin, NavPlace, OtherRef } from './nav-model.js';
 import type { RecentTarget } from './recent-places.js';
 
 /** What Panel 2 › Preview shows, while it is the open mode. */
@@ -127,11 +127,13 @@ export function openLocation(app: PlaceActions, { place, file }: { place: NavPla
   switch (place.kind) {
     case 'empty': app.showView(place.view); break;
     case 'im': show({ kind: 'im', view: place.view }); break;
-    case 'conversation':
-      if (place.rootId) app.conversations?.requestPane(place.channelId, { kind: 'thread', rootId: place.rootId });
-      else if (readPane(place.channelId)?.kind === 'thread') app.conversations?.requestPane(place.channelId, null);
+    case 'conversation': {
+      // Its pane is as it was left; only another thread, or one too many, is not.
+      const pane = readPane(place.channelId);
+      if (place.rootId !== (pane?.kind === 'thread' ? pane.rootId : null)) app.conversations?.requestPane(place.channelId, place.rootId ? { kind: 'thread', rootId: place.rootId } : null);
       show({ kind: 'conversation', channelId: place.channelId });
       break;
+    }
     case 'bot':
       setBotWorker(place.botId, place.workerId);
       show({ kind: 'bot', botId: place.botId });
@@ -165,6 +167,14 @@ export interface PlaceWords {
   describe: (ref: TabRef | PageRef) => TabDescription;
   t: (key: string) => string;
 }
+/** What the way back to it says: "#design", "Scout", "Threads". Null while it is not loaded. */
+export function originName({ conversations, describe }: PlaceWords, place: NavOrigin): string | null {
+  if (place.kind === 'im') return describe({ kind: 'im', view: place.view }).title;
+  const entry = conversations?.store.entry(place.channelId);
+  const name = entry && describe({ kind: 'conversation', channelId: place.channelId }).title;
+  return name ? (entry.kind === 'group' ? `#${name}` : name) : null;
+}
+
 export interface PlaceDescription { name: string; context: string; icon: ReactNode }
 
 /** Name, context and icon of a place as it is now; null while it is not loaded. */

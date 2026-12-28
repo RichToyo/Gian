@@ -42,64 +42,25 @@ body[data-skin] :is(.ide-topbar, .ide-sidebar) {
   color: var(--text);
 }
 
-/* The content's dark canvas is neutral (theme-engine/dark-canvas.ts). What a
-   dark sidebar takes from the content stays in the sidebar's own hue: a
-   selected chat's card, and the edge of a selected row. */
-body[data-theme="dark"]:not([data-skin^="slack-"]) .ide-sidebar .session-row { --surface: oklch(from var(--sb-fg) 0.195 0.012 h); }
-body[data-theme="dark"]:not([data-skin^="slack-"], [data-skin="custom"]) .ide-sidebar { --shadow-1: 0 0 0 1px color-mix(in srgb, var(--sb-fg) 8%, transparent); }
-
 /* The selected segment of a switch in the frame (the sidebar's All |
    Unreads) is the frame's active state, like an active
    row, not a content-white pill under frame-coloured text. */
-body[data-skin] :is(.ide-topbar, .ide-sidebar) :is(.ui-seg-item.is-selected, .seg8 button.on) {
+body[data-skin] :is(.ide-topbar, .ide-sidebar) .ui-seg-item.is-selected {
   background: var(--sb-active);
   color: var(--sb-active-fg);
 }
-
-/* The Bots & Sessions sidebar draws its selected row and folder tiles as
-   content-white cards (--surface) and its selected filter chip as --text
-   on --surface. In the frame they take the sidebar's own selection
-   colours, so frames with light text on a light-mode skin (Harbor,
-   Spruce, Terracotta) stay readable. */
-body[data-skin] .ide-sidebar .b8-row[aria-current="page"] {
-  --text: var(--sb-active-fg);
-  --text-2: color-mix(in srgb, var(--sb-active-fg) 80%, transparent);
-  --text-3: color-mix(in srgb, var(--sb-active-fg) 66%, transparent);
-  background: var(--sb-active);
-  color: var(--sb-active-fg);
-}
-body[data-skin] .ide-sidebar .b8-folder { background: var(--sb-active); }
-body[data-skin] .ide-sidebar .b8-chips button.on {
-  background: var(--sb-fg);
-  color: var(--sb-bg-solid);
-}
-
-/* A dark frame in light mode: an open panel's icon in the top bar had the
-   content's dark accent on it. */
-body[data-sidebar-ink~="rows"]:not([data-skin^="slack-"], [data-skin="custom"]) .ide-topbar .tb-mode.on { color: var(--text); }
 
 /* What floats over the content has its ground, --surface. In dark mode it is
    the raised one, as the composer's, with a shadow that is one (the two
    below made theirs from the text colour, which is light there). */
-body[data-theme="dark"] :is(
-  .ctx-menu, .popover, .ref-pop, .runner-pop, .s8-pop, .hist-pop, .avatar-pop, .grp-pop, .cmp-slash-pop, .cmp-file-pop, .cmp-session-pop,
-  .ws-kebab-pop, .help-hint-pop, .h-menu, .browser-menu, .sheet-act-menu, .changes-scope-menu, .changes-base-menu, .changes-commit-menu,
-  .cv-acts, .cv-more-menu, .cv-picker, .cv-forward-mentions, .imc-emoji, .bc-picker, .bc-tb, .conv-find, .conv-return-latest, .back-to-bottom,
-  .session-hover-card, .context-plan-panel, .context-agent-panel, .context-usage-tooltip, .translation-popover, .agl-sticky
-) { --surface: var(--surface-overlay); }
-body[data-theme="dark"] :is(.ctx-menu, .tab-ghost.lift) { box-shadow: var(--shadow-3); }
-
-/* Dialog backdrops take the skin's scrim token (skins.json `scrim`, "Dialog
-   backdrop"; it replaces the colour-mix on .cv-modal-back). The ui Dialog
-   already reads --scrim; the 0.8.1 confirm() overlay and the IM modal
-   backdrop still drew their own. */
-body[data-skin] :is(.confirm-overlay, .cv-modal-back) { background: var(--scrim); }
+body[data-theme="dark"] :is(.ref-pop, .runner-pop, .s8-pop, .cv-acts, .cv-forward-mentions, .conv-find, .context-usage-tooltip, .translation-popover) { --surface: var(--surface-overlay); }
+body[data-theme="dark"] .tab-ghost { box-shadow: var(--shadow-3); }
 
 /* Anything that is a surface of its own inside the frame (menus,
    popovers, dialogs, hover cards) resets to the content tokens from their
    literal copies (skins.css --content-*), never through var(--text),
    which would resolve to the remapped value. */
-body[data-skin] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], .popover, .session-hover-card, .avatar-pop) {
+body[data-skin] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"]) {
   --text: var(--content-text);
   --text-2: var(--content-text-2);
   --text-3: var(--content-text-3);
@@ -116,7 +77,7 @@ body[data-skin] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [ro
   color: var(--text);
 }
 /* …and a segment selected inside such a surface is a content pill again. */
-body[data-skin] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [role="dialog"], .popover, .avatar-pop) :is(.ui-seg-item.is-selected, .seg8 button.on) {
+body[data-skin] :is(.ide-topbar, .ide-sidebar, .ide-rail) :is([role="menu"], [role="dialog"]) .ui-seg-item.is-selected {
   background: var(--surface);
   color: var(--text);
 }

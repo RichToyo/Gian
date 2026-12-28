@@ -1,0 +1,97 @@
+/* ============================================================
+   fields.css: every field of a form (v0.8.5), drawn by src/ui (Field, Input,
+   TextArea, Select, Switch, Checkbox, Radio). Sizes come from sizes.css,
+   colours from the skin.
+   ============================================================ */
+
+/* ---------- A field: label, control, help, error ---------- */
+.ui-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ui-field[hidden] { display: none; }
+.ui-field-label { display: flex; align-items: baseline; gap: 8px; color: var(--text); font: var(--fw-bold) var(--fs-text)/var(--lh-text) var(--font-sans); cursor: default; }
+.ui-field-label > .ui-field-aside { margin-left: auto; color: var(--text-2); font-weight: var(--fw-regular); font-size: var(--fs-small); }
+.ui-field-help, .ui-field-error { margin: 0; font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.ui-field-help { color: var(--text-2); }
+.ui-field-error { display: flex; gap: 6px; color: var(--st-danger-word); }
+.ui-field-error svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+
+/* ---------- One line, several lines, one of a list ---------- */
+.ui-input, .ui-select {
+  box-sizing: border-box; min-width: 0;
+  height: var(--field-h); padding: 0 var(--field-pad);
+  border: 1px solid var(--line-control, var(--border)); border-radius: var(--radius-button);
+  outline: 0; background: var(--surface); color: var(--text);
+  font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
+  transition: border-color var(--time-control) var(--ease-control), box-shadow var(--time-control) var(--ease-control);
+}
+.ui-input { width: 100%; }
+.ui-input::placeholder, .ui-input-box input::placeholder { color: var(--text-3); opacity: 1; }
+.ui-input:is(:focus, :focus-within), .ui-select:is(:focus-visible, [aria-expanded="true"]) { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
+:is(.ui-input, .ui-select)[aria-invalid="true"], .ui-input:has([aria-invalid="true"]) { border-color: var(--danger); }
+:is(.ui-input, .ui-select)[aria-invalid="true"]:is(:focus, [aria-expanded="true"]), .ui-input:focus-within:has([aria-invalid="true"]) { box-shadow: 0 0 0 1px var(--danger); }
+:is(.ui-input, .ui-select):disabled, .ui-input:has(> input:disabled) { background: var(--surface-2); border-color: var(--text-disabled); color: var(--text-disabled); cursor: default; }
+.ui-input-sm, .ui-select.ui-select-sm { height: var(--field-sm-h); padding: 0 var(--field-sm-pad); font-size: var(--fs-small); }
+.ui-input-lg { height: var(--field-lg-h); font-size: var(--fs-head); }
+textarea.ui-input { display: block; height: auto; min-height: var(--field-area-h); padding: 8px var(--field-pad) 4px; line-height: 22px; resize: vertical; }
+textarea.ui-input[rows="1"], textarea.ui-input[rows="2"], textarea.ui-input[rows="3"] { min-height: 0; padding-bottom: 8px; }
+textarea.ui-input-sm { min-height: 0; padding: 6px var(--field-sm-pad); line-height: 18px; }
+.ui-input.is-code, .ui-input.is-code input, .ui-select.is-code { font-family: var(--font-mono); font-size: var(--fs-small); }
+/* With a picture before what is typed, or a button after it. */
+.ui-input-box { display: flex; align-items: center; gap: 8px; cursor: text; }
+.ui-input-box > svg { flex: none; width: 18px; height: 18px; color: var(--text-2); }
+.ui-input-box > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; box-shadow: none; background: none; color: inherit; font: inherit; }
+.ui-input-box > .ui-ibtn { margin-right: -6px; }
+.ui-input-box > input::-webkit-search-cancel-button { display: none; }
+/* A date or a time keeps the system's own button. */
+.ui-input::-webkit-calendar-picker-indicator { opacity: 0.7; }
+
+.ui-select { position: relative; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding-right: 8px; text-align: left; cursor: pointer; }
+.ui-field > .ui-select { width: 100%; }
+.ui-field > .ui-seg { align-self: flex-start; }
+.ui-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-select.is-unset .ui-select-value { color: var(--text-2); }
+.ui-select > svg { flex: none; width: 18px; height: 18px; color: var(--text-2); }
+.ui-select-sm > svg { width: 16px; height: 16px; }
+.ui-select:hover:not(:disabled) { background: linear-gradient(var(--row-hover) 0 0), var(--surface); }
+.ui-select:disabled > svg { color: inherit; }
+
+/* ---------- On or off ---------- */
+.ui-switch {
+  position: relative; flex: none; display: inline-block;
+  box-sizing: border-box; width: var(--switch-w); height: var(--switch-h); padding: 0;
+  border: 1px solid var(--line-control); border-radius: var(--r-pill);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color var(--time-switch) linear, border-color var(--time-switch) linear;
+}
+.ui-switch-knob {
+  position: absolute; top: calc(var(--switch-in) - 1px); left: calc(var(--switch-in) - 1px);
+  width: var(--switch-knob); height: var(--switch-knob);
+  border-radius: 50%;
+  background: var(--line-control);
+  transition: transform var(--time-knob) var(--ease-control), background-color var(--time-switch) linear;
+}
+.ui-switch[aria-checked="true"] { border-color: transparent; background: var(--accent); }
+.ui-switch[aria-checked="true"] .ui-switch-knob { transform: translateX(calc(var(--switch-w) - var(--switch-knob) - 2 * var(--switch-in))); background: var(--on-accent); }
+.ui-switch:disabled { cursor: default; border-color: var(--text-disabled); }
+.ui-switch:disabled .ui-switch-knob { background: var(--text-disabled); }
+.ui-switch[aria-checked="true"]:disabled { border-color: transparent; background: var(--surface-3); }
+
+/* A box to tick and one of several: the system's own, in the skin's colour. */
+.ui-check { flex: none; box-sizing: border-box; width: var(--check); height: var(--check); margin: 0; accent-color: var(--accent); cursor: pointer; }
+.ui-check:disabled { cursor: default; }
+/* With its words: they stand beside the first line and can be clicked too. */
+.ui-check-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); cursor: pointer; }
+.ui-check-row > .ui-check { margin-top: calc((1em * var(--lh-text) - var(--check)) / 2); }
+.ui-check-row.is-disabled { color: var(--text-disabled); cursor: default; }
+.ui-check-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-check-help { display: block; color: var(--text-2); font-size: var(--fs-small); line-height: 1.4; }
+.is-disabled .ui-check-help { color: inherit; }
+:is(.ui-switch, .ui-check):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* ---------- A name changed in its place ---------- */
+/* In the header of a page and on a tab, in the letters of the name. */
+.ui-name-field { box-sizing: border-box; min-width: 0; padding: 0 4px; border: 0; border-radius: var(--radius-control); background: var(--surface); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--focus-ring); font: inherit; }
+.ui-name-field:focus { outline: none; box-shadow: inset 0 0 0 1px var(--focus-ring), 0 0 0 1px var(--focus-ring); }
+.ui-name-field.is-head { width: min(360px, 100%); height: 28px; font: var(--fw-black) var(--fs-head)/1.25 var(--font-sans); }
+.ui-name-field.is-tab { flex: 1 1 auto; min-width: 60px; height: 22px; }

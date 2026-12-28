@@ -12,6 +12,7 @@ import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { OperationDispatcherProvider } from '../src/operations/use-operations.js';
 import { SessionDirectoryContext } from '../src/presentation/session-directory.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
+import { choose, optionsOf } from './select.js';
 
 const sources = vi.hoisted(() => ({
   models: [] as unknown[],
@@ -66,7 +67,7 @@ function open(session: Session | null, sessionId: string | null = session?.id ??
   return { dispatch, user: userEvent.setup() };
 }
 
-const optionLabels = (select: HTMLElement) => within(select).getAllByRole('option').map(option => option.textContent);
+const optionLabels = (select: HTMLElement) => ((select as HTMLButtonElement).disabled ? [] : optionsOf(select).map(option => option.label));
 
 describe('Gear › How it runs › Model, Thinking, Approval (moved from Edit instructions, M5.8)', () => {
   it('lists the agent’s models, thinking levels and approval modes with the bot session’s values', async () => {
@@ -80,16 +81,16 @@ describe('Gear › How it runs › Model, Thinking, Approval (moved from Edit in
     expect(optionLabels(thinking)).toEqual(['Light', 'Medium', 'High']);
     expect(thinking).toHaveValue('medium');
     const approval = screen.getByTestId('bot-settings-approval');
-    expect(within(approval).getAllByRole('option').map(option => (option as HTMLOptionElement).value)).toEqual(['ask', 'auto', 'full-access', 'custom']);
+    expect(optionsOf(approval).map(option => option.value)).toEqual(['ask', 'auto', 'full-access', 'custom']);
     expect(approval).toHaveValue('ask');
   });
 
   it('applies each change at once through the session operation for the bot’s session', async () => {
     const { dispatch, user } = open(botSession());
     await waitFor(() => expect(optionLabels(screen.getByTestId('bot-settings-model'))).toHaveLength(2));
-    await user.selectOptions(screen.getByTestId('bot-settings-model'), 'gpt-5.5-mini');
-    await user.selectOptions(screen.getByTestId('bot-settings-thinking'), 'high');
-    await user.selectOptions(screen.getByTestId('bot-settings-approval'), 'full-access');
+    choose(screen.getByTestId('bot-settings-model'), 'gpt-5.5-mini');
+    choose(screen.getByTestId('bot-settings-thinking'), 'high');
+    choose(screen.getByTestId('bot-settings-approval'), 'full-access');
     expect(dispatch.mock.calls).toEqual([
       ['session.setModel', { sessionId: 'bot-session', model: 'gpt-5.5-mini' }],
       ['session.setEffort', { sessionId: 'bot-session', effort: 'high' }],
@@ -115,7 +116,7 @@ describe('Gear › How it runs › Model, Thinking, Approval (moved from Edit in
     await waitFor(() => expect(optionLabels(approval)).toEqual(['Read only', 'Workspace write']));
     expect(approval).toHaveValue('read-only');
     expect(optionLabels(screen.getByTestId('bot-settings-model'))).toEqual(['Kimi K3']);
-    await user.selectOptions(approval, 'workspace-write');
+    choose(approval, 'workspace-write');
     expect(dispatch).toHaveBeenCalledWith('session.setTurnConfig', {
       sessionId: 'bot-session', optionId: 'sandbox', value: 'workspace-write', turnConfig: { other: 1, sandbox: 'workspace-write' },
     });
@@ -126,5 +127,24 @@ describe('Gear › How it runs › Model, Thinking, Approval (moved from Edit in
     for (const id of ['bot-settings-model', 'bot-settings-thinking', 'bot-settings-approval']) expect(screen.getByTestId(id)).toBeDisabled();
     expect(screen.getByTestId('bot-settings-note')).toHaveTextContent('Available once the bot has started its conversation.');
     expect(dispatch).not.toHaveBeenCalled();
+    // None is empty: what runs then is the agent's own.
+    for (const id of ['bot-settings-model', 'bot-settings-thinking', 'bot-settings-approval']) expect(screen.getByTestId(id)).toHaveTextContent('The agent’s default');
+  });
+
+  it('says that the agent’s default runs where the agent names nothing to pick', async () => {
+    sources.models = [];
+    const sandbox: ConfigOption = { id: 'sandbox', displayName: 'Sandbox', binding: 'turn', role: 'approval_mode', control: 'select', required: false, defaultValue: null as never, choices: [] };
+    sources.catalog = { configOptions: [sandbox], input: [], slashCommands: [] };
+    open(botSession({ executor: 'kimi' as Session['executor'], model: null, thinking_effort: null, approval_mode: null as never }));
+    await waitFor(() => expect(screen.getByTestId('bot-settings-approval')).toHaveTextContent('The agent’s default'));
+    expect(screen.getByTestId('bot-settings-model')).toHaveTextContent('The agent’s default');
+    expect(screen.getByTestId('bot-settings-thinking')).toHaveTextContent('The agent’s default');
+  });
+
+  it('before the first turn it says what the bot was made with', () => {
+    render(<LocaleProvider locale="en"><BotRuntimeSettings sessionId={null} first={{ model: 'gpt-5.5', thinking: null }} /></LocaleProvider>);
+    expect(screen.getByTestId('bot-settings-model')).toHaveTextContent('gpt-5.5');
+    expect(screen.getByTestId('bot-settings-model')).toBeDisabled();
+    expect(screen.getByTestId('bot-settings-thinking')).toHaveTextContent('The agent’s default');
   });
 });

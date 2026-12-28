@@ -2,14 +2,13 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Users } from 'lucide-react';
 import { hostFetch } from '../api.js';
 import { useT } from '../i18n/index.js';
-import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH } from '../components/PanelSideDrawer.js';
 import type { ConversationDirectoryEntry } from './shared-types.js';
 import type { MessagePlace } from './ConversationView.js';
 import { AuthorAvatar, type BotLook } from './ConversationMessages.js';
+import { Alert, Button, EmptyLine, Field, Input, TextArea } from '../ui/index.js';
 
-// v0.8.4 WS-B2: Search is SearchPanel.tsx and Members is MembersPanel.tsx;
-// this drawer keeps the conversation's details (name, topic, pins, archive).
-export type ConversationInfoTab = 'info';
+// The conversation's details in the right pane: name, topic, pins, archive.
+// Search is SearchPanel.tsx and Members is MembersPanel.tsx.
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await hostFetch(url, init);
@@ -17,35 +16,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export function ConversationSidebarContent({ channelId, kind, entry, bots, hostRef, tab, onClose, onOpenMessage, onOpenBot, onChanged, onManageMembers }: {
-  channelId: string;
-  kind: 'dm' | 'group';
-  entry: ConversationDirectoryEntry | null;
-  bots: ReadonlyMap<string, BotLook>;
-  hostRef: React.RefObject<HTMLDivElement | null>;
-  tab: ConversationInfoTab;
-  onClose: () => void;
-  onOpenMessage: (result: MessagePlace) => void;
-  onOpenBot?: (botId: string) => void;
-  onChanged: () => void;
-  /** Opens the Members panel (the details list no members of their own). */
-  onManageMembers?: () => void;
-}) {
-  const t = useT();
-  return (
-    <PanelSideDrawer hostRef={hostRef} storageId={`conversation-${tab}`} scope={`conversation-${tab}`}
-                     defaultWidth={PANEL_SIDE_DEFAULT_WIDTH} ariaLabel={t(`im.sidebars.${tab}.title`)}
-                     testId={`conversation-${tab}-pane`} className="cv-info-drawer" title={t(`im.sidebars.${tab}.title`)}
-                     closeLabel={t('channel.thread.close')} onClose={onClose}>
-      <ConversationInfo channelId={channelId} kind={kind} entry={entry} bots={bots} onOpenMessage={onOpenMessage} onOpenBot={onOpenBot} onChanged={onChanged}
-                        {...(onManageMembers ? { onManageMembers } : {})} />
-    </PanelSideDrawer>
-  );
-}
-
-function ConversationInfo({ channelId, kind, entry, bots, onOpenMessage, onOpenBot, onChanged, onManageMembers }: {
+export function ConversationInfo({ channelId, kind, entry, bots, onOpenMessage, onOpenInBot, onChanged, onManageMembers }: {
   channelId: string; kind: 'dm' | 'group'; entry: ConversationDirectoryEntry | null; bots: ReadonlyMap<string, BotLook>;
-  onOpenMessage: (result: MessagePlace) => void; onOpenBot?: (botId: string) => void; onChanged: () => void;
+  onOpenMessage: (result: MessagePlace) => void; onOpenInBot?: () => void; onChanged: () => void;
+  /** Opens the Members pane (the details list no members of their own). */
   onManageMembers?: () => void;
 }) {
   const t = useT();
@@ -90,30 +64,29 @@ function ConversationInfo({ channelId, kind, entry, bots, onOpenMessage, onOpenB
         <p>{counterpart?.remote ? t('im.sidebars.info.remote') : t('im.sidebars.info.local')}</p>
         <p>{t('im.sidebars.info.status')}: {counterpart?.remote?.connected === false ? t('im.sidebars.info.offline') : t('im.sidebars.info.active')}</p>
         <p>{t('im.sidebars.info.dmPolicy')}</p>
-        {counterpart && !counterpart.remote && onOpenBot && <button type="button" className="cv-li-btn" onClick={() => onOpenBot(counterpart.id)}><ArrowUpRight aria-hidden />{t('im.sidebars.info.openBot')}</button>}
+        {onOpenInBot && <Button size="sm" icon={<ArrowUpRight />} data-testid="details-open-in-bot" onClick={onOpenInBot}>{t('im.openInBot')}</Button>}
       </section>
     </> : <>
       <section className="cv-side-section"><h3>{t('im.sidebars.info.details')}</h3>
-        <label>{t('im.sidebars.info.name')}<input value={name} data-testid="channel-name-input" onChange={event => setName(event.target.value)} /></label>
-        <label>{t('im.sidebars.info.topic')}<textarea value={topic} data-testid="channel-topic-input" onChange={event => setTopic(event.target.value)} /></label>
-        <button type="button" className="cv-li-btn primary" data-testid="channel-info-save" disabled={!name.trim()} onClick={() => void save()}>{t('im.sidebars.info.save')}</button>
+        <Field label={t('im.sidebars.info.name')}><Input value={name} data-testid="channel-name-input" onChange={event => setName(event.target.value)} /></Field>
+        <Field label={t('im.sidebars.info.topic')}><TextArea rows={3} value={topic} data-testid="channel-topic-input" onChange={event => setTopic(event.target.value)} /></Field>
+        <Button size="sm" variant="primary" data-testid="channel-info-save" disabled={!name.trim()} onClick={() => void save()}>{t('im.sidebars.info.save')}</Button>
       </section>
       <section className="cv-side-section"><h3>{t('im.sidebars.info.members')}</h3>
         {onManageMembers && (
-          <button type="button" className="cv-li-btn" data-testid="info-manage-members" onClick={onManageMembers}>
-            <Users aria-hidden />{t('im.members.manage')} · {entry?.members.length ?? 0}
-          </button>
+          <Button size="sm" icon={<Users />} data-testid="info-manage-members" onClick={onManageMembers}>{t('im.members.manage')} · {entry?.members.length ?? 0}
+          </Button>
         )}
       </section>
-      <section className="cv-side-section"><button type="button" className="cv-li-btn" onClick={() => void archive()}>{t('im.sidebars.info.archive')}</button>
-        <button type="button" className="cv-li-btn" onClick={() => void leave()}>{t('im.sidebars.info.leave')}</button></section>
+      <section className="cv-side-section"><Button size="sm" onClick={() => void archive()}>{t('im.sidebars.info.archive')}</Button>
+        <Button size="sm" onClick={() => void leave()}>{t('im.sidebars.info.leave')}</Button></section>
     </>}
     <section className="cv-side-section"><h3>{t('im.sidebars.info.pinned')}</h3>
-      {pins.length === 0 ? <p className="cv-side-empty">{t('im.sidebars.info.noPins')}</p> : pins.map((pin, index) => {
+      {pins.length === 0 ? <EmptyLine>{t('im.sidebars.info.noPins')}</EmptyLine> : pins.map((pin, index) => {
         const entryId = pin.message?.id ?? pin.message_id ?? pin.id ?? String(index); const snippet = pin.message?.body ?? pin.body ?? '';
         return <button type="button" className="cv-pin" key={entryId} onClick={() => onOpenMessage({ entryId, rootId: null })}>{snippet || entryId}</button>;
       })}
     </section>
-    {error && <p className="cv-fail" role="alert">{error}</p>}
+    {error && <Alert small tone="danger">{error}</Alert>}
   </div>;
 }

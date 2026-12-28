@@ -27,7 +27,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
 		if in.Origin == "" {
-			in.Origin = "sidebar-create"
+			in.Origin = "interactive-create"
 		}
 		sess, err := m.CreateSession(ctx, in)
 		if err != nil {

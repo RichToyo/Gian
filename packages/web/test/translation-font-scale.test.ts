@@ -29,7 +29,8 @@ describe('translation font scale (chat-ui.css + translation.css + tokens.css)', 
       '\\.translation-send-row',
       '\\.translation-error',
     ]) {
-      expect(rule(shared, selector)).toMatch(/font-size:\s*var\(--fz-/);
+      // An error is as small as what else stands small in a message; outside of one it has the token.
+      expect(rule(shared, selector)).toMatch(/font-size:\s*var\(--(?:msg-small, var\(--)?fz-/);
     }
   });
 

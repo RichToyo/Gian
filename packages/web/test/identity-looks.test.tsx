@@ -13,7 +13,7 @@ import { AvatarPicker, type AvatarValue } from '../src/settings/AvatarPicker.js'
 import { BotAvatar } from '../src/components/AssistantAvatar.js';
 import { OwnerAvatar } from '../src/bots/channel/avatars.js';
 import { OwnerProfileFields } from '../src/settings/pages/ProfilePage.js';
-import { DialogShell } from '../src/views/workspace-dialog.js';
+import { Dialog } from '../src/ui/index.js';
 import { resetV08Prefs, updateV08Prefs, AVATAR_UPLOAD } from '../src/settings/prefs-adapter.js';
 import {
   __resetBotLooksForTest, botLookOf, defaultBotLook, forgetBotLook, remoteLook, seedColor, storeBotLook,
@@ -127,9 +127,9 @@ describe('the Upload | Letter picker and its crop modal (PRD §8)', () => {
   it('Escape closes only the crop modal, never the dialog that opened it', async () => {
     const onClose = vi.fn();
     render(inApp(
-      <DialogShell title="New local bot" busy={false} onClose={onClose}>
+      <Dialog title="New local bot" onClose={onClose}>
         <Picker initial={{ kind: 'letter', color: 'teal' }} />
-      </DialogShell>,
+      </Dialog>,
     ));
     fireEvent.click(screen.getByTestId('avatar-mode-upload'));
     fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [pngFile()] } });

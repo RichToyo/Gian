@@ -9,7 +9,7 @@
  * - leftover Company IM enrollment frames from the Host (`im:status`
  *   enrolled, `auth_failed`) are absorbed without throwing.
  */
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import type { ServerToClientMessage } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,9 @@ import type { GianWs, WsListener, WsStateListener } from '../src/ws.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
 import { useImDirectoryVersion } from '../src/conversations/im-directory.js';
+import { clearScopeMemory, readDraft } from '../src/conversations/scope-memory.js';
 import { subscribeImLiveRefresh, type ImLiveRefreshEvent } from '../src/conversations/im-live-refresh.js';
+import { mockFetch } from './setup.js';
 
 vi.mock('../src/api.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/api.js')>();
@@ -173,6 +175,16 @@ describe('useAppSocket IM wiring (v0.8.4)', () => {
     ]);
 
     unsubscribe();
+    unmountSocket();
+  });
+
+  it('brings a draft that was written in another window (v0.8.5)', async () => {
+    const { ws, unmountSocket } = setupSocket();
+    const drafts = [{ conversation_id: 'c1', root_id: null, body: 'from the other window', updated_at: '2026-12-20 09:00:00', revision: 3 }];
+    mockFetch(async () => Response.json({ drafts }));
+    act(() => { ws.emit({ type: 'im:drafts', drafts }); });
+    await waitFor(() => expect(readDraft('c1').text).toBe('from the other window'));
+    clearScopeMemory();
     unmountSocket();
   });
 

@@ -161,11 +161,7 @@ describe('the 56 defaults', () => {
       const on = slackThemeVars(theme(id), mode, true);
       const off = new Map(slackThemeVars(theme(id), mode, false));
       const changed = on.filter(([name, value]) => off.get(name) !== value).map(([name]) => name);
-      expect(changed.filter(name => !['--slk-side-solid', '--sb-needs'].includes(name)), `${id} ${mode}`).toEqual(['--wg-image', '--wg-side']);
-      // The "Needs you" count: light on the light text's rails in light mode, and only over a scrim.
-      expect(on.find(([name]) => name === '--sb-needs')?.[1], `${id} ${mode}`).toBe(sideScope === 'inverted' ? 'rgb(255 255 255)' : undefined);
-      // Slack's own surface has the same light text on it.
-      expect(off.get('--sb-needs'), `${id} ${mode} off`).toBe(sideScope === 'inverted' ? 'rgb(255 255 255)' : undefined);
+      expect(changed.filter(name => name !== '--slk-side-solid'), `${id} ${mode}`).toEqual(['--wg-image', '--wg-side']);
       // Off, and when the system forces a solid window: Slack's own surface.
       const measured = { scrim: 'measured', color: side.surface, scope: sideScope, side };
       expect(slackRail(theme(id), mode, { gradientOn: false })).toEqual(measured);
@@ -340,6 +336,5 @@ describe('a scrim is a fill and nothing else', () => {
     expect(css('skins/backdrop.css')).toMatch(/\[data-window-gradient="on"\] \.ide-sidebar \{ --side-fill: var\(--wg-side\); \}/);
     expect(css('ide-shell.css')).toMatch(/background: var\(--side-fill, none\);/);
     expect(scrims).not.toMatch(/radius|padding|margin|[;\s]inset:|box-shadow|border/);
-    expect(scrims).toMatch(/body\[data-skin\]\[data-rail-scrim\] \.ide-sidebar \.b8-seg-item:not\(\.is-selected\) \.b8-seg-n\.is-needs \{ color: var\(--sb-needs, var\(--warn-text\)\); \}/);
   });
 });

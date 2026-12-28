@@ -26,6 +26,7 @@ import {
   KEYMAP_COMMANDS,
   isChatFontSize,
   LEGACY_DEFAULT_CHAT_FONT_SIZE,
+  PREVIOUS_DEFAULT_CHAT_FONT_SIZE,
   SHORTCUT_ACTIONS,
   SYSTEM_LIGHT_THEMES,
   isValidKeymapBinding,
@@ -331,20 +332,23 @@ export function ensureUserSettingsFile(config: SystemConfig): void {
   if (userSettingsPath && !existsSync(userSettingsPath)) writeUserSettingsFile(config);
 }
 
-const CHAT_FONT_DEFAULT_ADOPTED_KEY = 'chat_font_default_adopted';
+/** The default chat text size changed in 0.7.0 (14 to 17.5) and in 0.8.5 (17.5
+ *  to 15). Installs carry the default of their time written out in
+ *  settings.json, so it cannot be told apart from a deliberate choice; each is
+ *  moved to today's default once. A size the user picks afterwards is never
+ *  touched again. The Go Host does the second one too, with the same key
+ *  (internal/storage/sqlite/settings_repo.go). */
+const CHAT_FONT_DEFAULTS_ONCE: ReadonlyArray<{ key: string; was: number }> = [
+  { key: 'chat_font_default_adopted', was: LEGACY_DEFAULT_CHAT_FONT_SIZE },
+  { key: 'chat_font_default_15_adopted', was: PREVIOUS_DEFAULT_CHAT_FONT_SIZE },
+];
 
-/** 0.7.0 raised the default chat text size. Older installs carry the old
- *  default written out in settings.json, so it cannot be told apart from a
- *  deliberate choice; move it to the new default once. A size the user
- *  picks afterwards is never touched again. */
 export function adoptChatFontDefault(db: Db): void {
-  const adopted = db.prepare('SELECT 1 FROM config WHERE key = ?').get(CHAT_FONT_DEFAULT_ADOPTED_KEY);
-  if (adopted) return;
-  if (loadConfig(db).chat_font_size === LEGACY_DEFAULT_CHAT_FONT_SIZE) {
-    saveConfig(db, { chat_font_size: DEFAULT_CHAT_FONT_SIZE });
+  for (const { key, was } of CHAT_FONT_DEFAULTS_ONCE) {
+    if (db.prepare('SELECT 1 FROM config WHERE key = ?').get(key)) continue;
+    if (loadConfig(db).chat_font_size === was) saveConfig(db, { chat_font_size: DEFAULT_CHAT_FONT_SIZE });
+    db.prepare('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)').run(key, '1');
   }
-  db.prepare('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)')
-    .run(CHAT_FONT_DEFAULT_ADOPTED_KEY, '1');
 }
 
 export function loadPasswordHash(db: Db): string {

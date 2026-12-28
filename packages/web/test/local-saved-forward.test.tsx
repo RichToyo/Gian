@@ -75,12 +75,12 @@ describe('Save for later (M4.2)', () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await conversation(extras);
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-save-question'));
+    await user.click(screen.getByTestId('act-save-question'));
     expect(await within(root).findByTestId('saved-question')).toHaveTextContent('Saved for later');
     // v0.8.2 WS-5b: Save is a checkable item in the More menu (aria-checked, not aria-pressed).
     await user.click(within(root).getByTestId('act-more-question'));
-    expect(within(root).getByTestId('act-save-question')).toHaveAttribute('aria-checked', 'true');
-    await user.click(within(root).getByTestId('act-save-question'));
+    expect(screen.getByTestId('act-save-question')).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByTestId('act-save-question'));
     await waitFor(() => expect(within(root).queryByTestId('saved-question')).toBeNull());
     expect(extras.calls).toEqual(expect.arrayContaining(['saveLater:build:question', 'removeLater:later-build-question']));
   });
@@ -313,15 +313,12 @@ describe('Forward and merged forward (M4.1)', () => {
   it('portals above the file preview and closes with Escape or the backdrop', async () => {
     const { root, user } = await conversation(createMockLocalImExtras());
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-forward-question'));
+    await user.click(screen.getByTestId('act-forward-question'));
     const dialog = await screen.findByTestId('forward-dialog');
-    const backdrop = dialog.parentElement;
-    expect(backdrop).toHaveClass('cv-modal-back');
-    expect(backdrop?.parentElement).toBe(document.body);
+    expect(dialog.closest('.ui-scrim')!.parentElement).toBe(document.body);
     expect(root).not.toContainElement(dialog);
 
-    const conversationCss = readFileSync('src/styles/conversations.css', 'utf8');
-    const modalZ = Number(/\.cv-modal-back\s*\{[^}]*z-index:\s*(\d+)/.exec(conversationCss)?.[1]);
+    const modalZ = Number(/--layer-over:\s*(\d+)/.exec(readFileSync('src/styles/sizes.css', 'utf8'))?.[1]);
     // Panel 2 makes no layer of its own; the sidebar does.
     const shellCss = readFileSync('src/styles/ide-shell.css', 'utf8');
     const layer = (part: string) => Number(new RegExp(`\\.${part}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(shellCss)?.[1] ?? 0);
@@ -330,9 +327,9 @@ describe('Forward and merged forward (M4.1)', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('forward-dialog')).toBeNull();
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-forward-question'));
+    await user.click(screen.getByTestId('act-forward-question'));
     const reopened = await screen.findByTestId('forward-dialog');
-    await user.click(reopened.parentElement!);
+    await user.click(reopened.closest('.ui-scrim')!);
     expect(screen.queryByTestId('forward-dialog')).toBeNull();
   });
 
@@ -341,7 +338,7 @@ describe('Forward and merged forward (M4.1)', () => {
     const forward = vi.spyOn(extras, 'forward');
     const { root, user } = await conversation(extras);
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-forward-question'));
+    await user.click(screen.getByTestId('act-forward-question'));
     const dialog = await screen.findByTestId('forward-dialog');
     expect(within(dialog).getByTestId('forward-preview')).toHaveTextContent('#Build1 message');
     await user.type(within(dialog).getByTestId('forward-search'), 'check');
@@ -358,11 +355,28 @@ describe('Forward and merged forward (M4.1)', () => {
     expect(await within(root).findByTestId('forward-sent')).toHaveTextContent('Forwarded to Check the build.');
   });
 
+  it('works with the keyboard alone: Enter in the search takes the first hit, ⌘Enter in the note sends', async () => {
+    const extras = createMockLocalImExtras();
+    const forward = vi.spyOn(extras, 'forward');
+    const { root, user } = await conversation(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
+    await user.click(screen.getByTestId('act-forward-question'));
+    const dialog = await screen.findByTestId('forward-dialog');
+    expect(within(dialog).getByTestId('forward-search')).toHaveFocus();
+    await user.keyboard('check{Enter}');
+    expect(within(dialog).getByTestId('forward-target-build:question')).toHaveAttribute('aria-pressed', 'true');
+    expect(forward).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(dialog).getByTestId('forward-note')).toHaveFocus());
+    await user.keyboard('See this{Meta>}{Enter}{/Meta}');
+    await waitFor(() => expect(forward).toHaveBeenCalledTimes(1));
+    expect(forward.mock.calls[0]![0]).toMatchObject({ target: { channelId: 'build', rootId: 'question' }, note: 'See this' });
+  });
+
   it('switches to Select messages, merges two and forwards them as one card into a DM', async () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await conversation(extras);
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-forward-question'));
+    await user.click(screen.getByTestId('act-forward-question'));
     await user.click(within(await screen.findByTestId('forward-dialog')).getByTestId('forward-select-multiple'));
     const bar = await within(root).findByTestId('forward-selbar');
     expect(bar).toHaveTextContent('1 selected');
@@ -396,7 +410,7 @@ describe('Forward and merged forward (M4.1)', () => {
   it('has no Save or Forward while the Host serves neither', async () => {
     const { root } = await conversation(createMockLocalImExtras({ without: ['later', 'forward'] }));
     expect(within(root).getByTestId('acts-question')).toBeInTheDocument();
-    expect(within(root).queryByTestId('act-save-question')).toBeNull();
-    expect(within(root).queryByTestId('act-forward-question')).toBeNull();
+    expect(screen.queryByTestId('act-save-question')).toBeNull();
+    expect(screen.queryByTestId('act-forward-question')).toBeNull();
   });
 });

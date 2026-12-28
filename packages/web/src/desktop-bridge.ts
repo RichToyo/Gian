@@ -84,8 +84,8 @@ export interface GianDesktopNotificationsApi {
   native: boolean;
   getState: () => Promise<GianDesktopNotificationState>;
   updatePreferences: (preferences: GianDesktopNotificationPreferences) => Promise<GianDesktopNotificationState>;
-  /** `visibleSurfaces` (R-UI4) reports what is actually on screen (each
-   *  workbench pane's front session or conversation + open sidebar thread);
+  /** `visibleSurfaces` (R-UI4) reports what is actually on screen
+   *  (workbench/on-screen.ts): sessions, conversations and open threads;
    *  `locale` is the UI-selected language (0.6.7). Both are additive — older
    *  main processes ignore unknown fields. */
   setContext: (context: {
@@ -129,12 +129,18 @@ export interface GianDesktopRemoteTransportApi {
  *  `File.path`; '' for a file with no place on disk, e.g. made in the page). */
 export interface GianDesktopFilesApi {
   pathForFile(file: File): string;
+  /** What each of these files is on disk, a link what it leads to (v0.8.5).
+   *  `none`: neither a file nor a folder, or gone; null: it can't be told. */
+  kinds?(files: File[]): Promise<Array<'file' | 'folder' | 'none' | null> | null>;
   /** A native dialog for files and folders, answered with absolute paths
    *  only (nothing read or copied); null when it could not open. */
   pick?(): Promise<{
     paths: Array<{ kind: 'file' | 'folder'; path: string; name: string; mime: string | null }>;
     rejected: string[];
   } | null>;
+  /** A native dialog for one program, with or without an ending (v0.8.5);
+   *  null when it was cancelled. */
+  pickProgram?(options?: { defaultPath?: string; title?: string }): Promise<string | null>;
   /** System Settings > Privacy & Security > Files and Folders. */
   openPrivacySettings?(): Promise<boolean>;
 }

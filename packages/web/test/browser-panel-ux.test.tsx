@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
 import type {
   GianBrowserApi,
   GianBrowserState,
@@ -327,6 +328,18 @@ describe('BrowserPanel quick actions', () => {
     await waitFor(() => expect(browser.openExternal).toHaveBeenCalledWith(TAB_ID));
   });
 
+  // Below 340px the address takes this button's place.
+  it('has in its menu what a narrow row of tools leaves out', async () => {
+    const css = ['browser', 'documents'].map(name => readFileSync(`src/styles/${name}.css`, 'utf8')).join('\n');
+    const hidden = [...css.matchAll(/@container tools \([^)]+\) \{([^{}]+)\{ display: none; \} \}/g)].map(([, selector]) => selector!.trim());
+    expect(hidden).toEqual(['.browser-tools .browser-outside', '.tool-note', '.tool-label', '.tool-open .tool-sign', '.tool-open .app-icon', '.tool-count']);
+    const { container } = renderPanel();
+    const buttons = container.querySelectorAll('.browser-tools .browser-outside');
+    expect([...buttons].map(button => button.getAttribute('aria-label'))).toEqual(['Open in system browser']);
+    await openMenu();
+    expect(screen.getByRole('menuitem', { name: 'Open in default browser' })).toBeEnabled();
+  });
+
   it('opens find in page', async () => {
     renderPanel();
     await openMenu();
@@ -347,11 +360,11 @@ describe('BrowserPanel quick actions', () => {
   it('zooms through the engine zoom', async () => {
     renderPanel();
     await openMenu();
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Zoom in/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenCalledWith(TAB_ID, 1.1));
-    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Reset zoom/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenLastCalledWith(TAB_ID, 1));
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Zoom out/ }));
     await waitFor(() => expect(browser.setZoom).toHaveBeenLastCalledWith(TAB_ID, 0.9));
   });
 
@@ -405,22 +418,18 @@ describe('browser overlay detector', () => {
     ['listbox', '<div role="listbox"></div>'],
     ['dialog', '<div role="dialog"></div>'],
     ['alert dialog', '<div role="alertdialog"></div>'],
-    ['context menu', '<div class="ctx-menu"></div>'],
-    ['popover', '<div class="popover"></div>'],
-    ['avatar popover', '<div class="avatar-pop"></div>'],
     ['command palette', '<div class="pal-overlay"></div>'],
     ['dialog scrim', '<div class="ui-scrim"></div>'],
-    ['confirm scrim', '<div class="confirm-overlay"></div>'],
     ['toast', '<div class="ui-toast ui-toast-error" role="status"></div>'],
-    ['fork toast', '<div class="fork-toast"></div>'],
-    ['context tooltip', '<div class="context-usage-tooltip" role="tooltip"></div>'],
+    ['tooltip', '<div class="ui-tip" role="tooltip"></div>'],
     ['editor hover', '<div class="monaco-hover" role="tooltip"></div>'],
     ['editor suggestions', '<div class="editor-widget suggest-widget"></div>'],
     ['editor parameter hints', '<div class="editor-widget parameter-hints-widget"></div>'],
-    ['format toolbar', '<div class="composer-format-toolbar" role="toolbar"></div>'],
+    ['format toolbar', '<div class="composer-format is-float is-above" role="toolbar"></div>'],
+    ['menu while typing', '<div class="ui-menu suggest"></div>'],
+    ['drop target of a composer', '<div class="composer-drop" aria-hidden="true"></div>'],
     ['transcript selection toolbar', '<div class="transcript-selection-actions" role="toolbar"></div>'],
     ['dragged tab', '<div class="tab-ghost" aria-hidden="true"></div>'],
-    ['bot sheet', '<div class="a8-sheet-layer"></div>'],
   ])('freezes the page while a %s reaches over it, and only then', async (_name, markup) => {
     const viewport = document.createElement('div');
     const element = layer(markup);
@@ -494,23 +503,23 @@ describe('Browser tab strip', () => {
   it('renders every tab in one scrolling strip with a monogram and a closable active tab', async () => {
     const { actions } = renderStrip();
     const strip = screen.getByTestId('sheet-strip-browser');
-    expect(strip).toHaveClass('browser-strip');
+    expect(strip).toHaveClass('wtabs');
     await waitFor(() => expect(strip.querySelectorAll('.browser-tab-ico')).toHaveLength(6));
     expect(within(strip).getAllByRole('tab')).toHaveLength(6);
     expect(strip.querySelector('[data-tab-id="b-0"] .browser-tab-ico')).toHaveTextContent('D');
     const active = strip.querySelector('[data-tab-id="b-1"]')!;
     expect(active).toHaveAttribute('aria-selected', 'true');
-    expect(active.getAttribute('title')).toContain('https://shop.example.test/cart');
+    expect(active.getAttribute('data-tip')).toContain('https://shop.example.test/cart');
     fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Close Cart' }));
     expect(actions.closeTab).toHaveBeenCalledWith('b-1');
   });
 
   it('keeps the active tab scrolled into view when the strip overflows', async () => {
     vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('tabs') ? 900 : 0;
+      return this.classList.contains('wtabs-list') ? 900 : 0;
     });
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('tabs') ? 300 : 0;
+      return this.classList.contains('wtabs-list') ? 300 : 0;
     });
     vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) {
       const index = Number((this.dataset.tabId ?? 'b-0').slice(2));
@@ -518,7 +527,7 @@ describe('Browser tab strip', () => {
     });
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(150);
     renderStrip({ active: 'b-5' });
-    const tabs = screen.getByTestId('sheet-strip-browser').querySelector('.tabs') as HTMLElement;
+    const tabs = screen.getByTestId('sheet-strip-browser').querySelector('.wtabs-list') as HTMLElement;
     await waitFor(() => expect(tabs.scrollLeft).toBe(5 * 150 + 150 - 300));
   });
 
@@ -530,9 +539,9 @@ describe('Browser tab strip', () => {
     });
     await screen.findByTestId('browser-tab-loading');
     const strip = screen.getByTestId('sheet-strip-browser');
-    expect(strip.querySelector('[data-tab-id="b-3"]')).toHaveClass('is-loading');
-    expect(strip.querySelector('[data-tab-id="b-2"]')).toHaveClass('is-failed');
-    expect(strip.querySelector('[data-tab-id="b-2"]')!.getAttribute('title')).toContain('Failed to load');
+    expect(strip.querySelector('[data-tab-id="b-3"] .is-loading')).not.toBeNull();
+    expect(strip.querySelector('[data-tab-id="b-2"] .is-failed')).not.toBeNull();
+    expect(strip.querySelector('[data-tab-id="b-2"]')!.getAttribute('data-tip')).toContain('Failed to load');
   });
 
   it('moves between Browser tabs with Cmd+Option+Left/Right, wrapping, only while shown', async () => {
@@ -610,7 +619,7 @@ describe('Browser tab strip', () => {
     expect(screen.getAllByTestId('browser-tab-owner')).toHaveLength(1);
     expect(screen.getByTestId('browser-tab-controlled')).toHaveAccessibleName('An agent is using this tab');
     const strip = screen.getByTestId('sheet-strip-browser');
-    expect(strip.querySelector('[data-tab-id="b-1"]')!.getAttribute('title')).toContain('Opened from Checkout QA');
+    expect(strip.querySelector('[data-tab-id="b-1"]')!.getAttribute('data-tip')).toContain('Opened from Checkout QA');
 
     fireEvent.click(screen.getByTestId('browser-tabs-filter'));
     expect(screen.getByTestId('browser-tabs-filter')).toHaveAttribute('aria-pressed', 'true');

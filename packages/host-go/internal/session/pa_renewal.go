@@ -18,30 +18,53 @@ func (m *Manager) RenewIdleBotSession(ctx context.Context, c PARenewal) error {
 	if c.NativeID == "" || (c.Reason != "daily" && c.Reason != "context") {
 		return nil
 	}
-	unlockAttach := m.lockSessionAttach(c.SessionID)
-	defer unlockAttach()
-	unlock := m.lockSessionOp(c.SessionID)
-	defer unlock()
-	m.liveMu.RLock()
-	ls := m.live[c.SessionID]
-	busy := m.closed || (ls != nil && (ls.activeTurnID != "" || ls.finishingTurnID != "" || ls.stopWaitTurnID != ""))
-	m.liveMu.RUnlock()
-	if busy || m.isSessionCreating(c.SessionID) {
+	var marker EventRecord
+	err := m.RotateIdleBotSession(ctx, c.SessionID, func() error {
+		var err error
+		marker, err = m.commitRenewal(ctx, c)
+		if err == nil && marker.ID == "" {
+			return ErrSessionBusy
+		}
+		return err
+	})
+	if err == ErrSessionBusy {
 		return nil
 	}
-
-	m.writeMu.Lock()
-	marker, err := m.commitRenewal(ctx, c)
-	m.writeMu.Unlock()
-	if err != nil || marker.ID == "" {
+	if err != nil {
 		return err
 	}
+	if updated, err := m.GetSession(ctx, c.SessionID); err == nil {
+		m.emitEventRecord(marker, updated.Executor)
+		m.emitSessionUpdated(ctx, updated)
+	}
+	return nil
+}
 
-	m.bumpSessionIncarnation(c.SessionID)
-	if old := m.takeLiveSession(c.SessionID); old != nil {
+// RotateIdleBotSession holds both attachment and turn admission until the
+// durable handoff succeeds and the previous proxy has been detached.
+func (m *Manager) RotateIdleBotSession(ctx context.Context, id string, commit func() error) error {
+	unlockAttach := m.lockSessionAttach(id)
+	defer unlockAttach()
+	unlock := m.lockSessionOp(id)
+	defer unlock()
+	m.liveMu.RLock()
+	ls := m.live[id]
+	busy := m.closed || (ls != nil && (ls.activeTurnID != "" || ls.finishingTurnID != "" || ls.stopWaitTurnID != ""))
+	m.liveMu.RUnlock()
+	if busy || m.isSessionCreating(id) {
+		return ErrSessionBusy
+	}
+	m.writeMu.Lock()
+	err := commit()
+	m.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	m.bumpSessionIncarnation(id)
+	if old := m.takeLiveSession(id); old != nil {
 		if old.client != nil && !old.client.IsClosed() {
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = old.client.SessionClose(closeCtx, c.SessionID, old.streamID)
+			_, _ = old.client.SessionClose(closeCtx, id, old.streamID)
 			cancel()
 		}
 		if old.hostLease != nil && old.hostLease.Revoke != nil {
@@ -50,10 +73,6 @@ func (m *Manager) RenewIdleBotSession(ctx context.Context, c PARenewal) error {
 			cancel()
 		}
 		m.releaseLiveSessionClient(ctx, old)
-	}
-	if updated, err := m.GetSession(ctx, c.SessionID); err == nil {
-		m.emitEventRecord(marker, updated.Executor)
-		m.emitSessionUpdated(ctx, updated)
 	}
 	return nil
 }

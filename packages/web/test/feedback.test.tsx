@@ -96,12 +96,13 @@ describe('<Toaster /> confirm dialog', () => {
   });
 
   it('resolves false when the backdrop is clicked', async () => {
-    const { container } = renderToaster();
+    renderToaster();
     let result: boolean | undefined;
     act(() => { void confirm({ message: 'Backdrop?' }).then(r => { result = r; }); });
     await screen.findByText('Backdrop?');
-    const overlay = container.querySelector('.confirm-overlay')!;
-    fireEvent.pointerDown(overlay);
+    const beside = document.querySelector('.ui-scrim')!;
+    fireEvent.pointerDown(beside);
+    fireEvent.click(beside);
     await waitFor(() => expect(result).toBe(false));
   });
 
@@ -116,6 +117,6 @@ describe('<Toaster /> confirm dialog', () => {
     });
     const warning = await screen.findByRole('alert');
     expect(warning.textContent).toContain('will not change');
-    expect(warning.classList.contains('confirm-danger')).toBe(true);
+    expect(warning).toHaveClass('ui-alert', 'ui-notice-danger');
   });
 });

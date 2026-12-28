@@ -6,7 +6,7 @@ import { executorIdForPluginId } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { agentIdEntityKey } from '../operations/agents.js';
 import { usePendingOperations } from '../operations/use-operations.js';
-import { Button, Card, Row } from '../ui/index.js';
+import { Button, Row, Section } from '../ui/index.js';
 
 function dshOfficialWebCommand(agent: UserAgentStatus): string | null {
   const path = agent.cli.path;
@@ -45,49 +45,40 @@ export function AgentHomeTab({ agent, onChangeHome, onLogin }: {
   }
 
   return (
-    <div className="agp-tabbody" data-testid="agent-home-tab">
-      <Card>
-        {external ? (
-          <Row label={t('agents.home.state')} help={t('agents.home.externalHelp')} />
-        ) : (
-          <Row
-            label="HOME"
-            help={t('agents.home.help')}
-            control={onChangeHome && (
-              <Button size="sm" variant="secondary" icon={<FolderOpen />} data-testid="agent-home-change"
-                      disabled={busy || changing} onClick={() => { void change(); }}>
-                {t('agents.detail.changeHome')}
-              </Button>
-            )}
-          >
-            <span className="agp-mono agp-path" data-testid="agent-home-path">{agent.home?.path ?? '—'}</span>
-          </Row>
-        )}
-        {onLogin && (
-          <Row
-            label={t('agents.home.login')}
-            help={t('agents.home.loginHelp')}
-            control={(
-              <Button size="sm" variant="secondary" icon={<LogIn />} data-testid="agent-login"
-                      disabled={busy || !agent.home?.path || !agent.cli.path} onClick={onLogin}>
-                {t('agents.detail.login')}
-              </Button>
-            )}
-          />
-        )}
-      </Card>
-      {(executorId === 'dsh' || executorId === 'zcode' || webCommand) && (
-        <Card variant="padded" className="agp-card">
-          {executorId === 'dsh' && <p className="agp-muted agp-small">{t('agents.detail.dshLoginHelp')}</p>}
-          {webCommand && (
-            <div className="agp-rt agp-copyline" data-testid="dsh-official-web-command">
-              <code className="agp-mono">{webCommand}</code>
-              <CopyButton text={webCommand} title={t('common.copy')} className="btn icon compact" />
-            </div>
+    <Section title={t('agents.tab.home')}>
+      {external ? (
+        <Row label={t('agents.home.state')} help={t('agents.home.externalHelp')} />
+      ) : (
+        <Row
+          label="HOME"
+          help={t('agents.home.help')}
+          control={onChangeHome && (
+            <Button size="sm" icon={<FolderOpen />} data-testid="agent-home-change" disabled={busy || changing} onClick={() => { void change(); }}>
+              {t('agents.detail.changeHome')}
+            </Button>
           )}
-          {executorId === 'zcode' && <p className="agp-muted agp-small">{t('agents.detail.zcodeHomeHelp')}</p>}
-        </Card>
+        >
+          <span className="mono agent-path-text" data-testid="agent-home-path">{agent.home?.path ?? '—'}</span>
+        </Row>
       )}
-    </div>
+      {onLogin && (
+        <Row
+          label={t('agents.home.login')}
+          help={t('agents.home.loginHelp')}
+          control={(
+            <Button size="sm" icon={<LogIn />} data-testid="agent-login" disabled={busy || !agent.home?.path || !agent.cli.path} onClick={onLogin}>
+              {t('agents.detail.login')}
+            </Button>
+          )}
+        />
+      )}
+      {executorId === 'dsh' && (
+        <Row label={t('agents.detail.dshLoginHelp')} data-testid={webCommand ? 'dsh-official-web-command' : undefined}
+             control={webCommand && <CopyButton text={webCommand} title={t('common.copy')} className="ui-ibtn" />}>
+          {webCommand && <code className="mono agent-path-text">{webCommand}</code>}
+        </Row>
+      )}
+      {executorId === 'zcode' && <p className="ui-section-foot">{t('agents.detail.zcodeHomeHelp')}</p>}
+    </Section>
   );
 }

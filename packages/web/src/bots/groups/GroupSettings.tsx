@@ -8,7 +8,7 @@ import { defaultBotExchangeCap } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
 import { nextClientKey } from '../../conversations/scope-memory.js';
 import { readGroupSettings, runUpdateGroupSettings } from '../../operations/groups.js';
-import { Row, Select } from '../../ui/index.js';
+import { FieldError, Row, Select } from '../../ui/index.js';
 
 const CHOICES = [1, 2, 3, 4, 5, 6, 8, 10];
 
@@ -40,14 +40,13 @@ export function BotExchangeCapSetting({ read = readGroupSettings, save = runUpda
       help={(
         <>
           {t('groups.settings.capHint')}
-          {state === 'failed' && <span className="cv-fail" role="alert"> {t('groups.settings.failed')}</span>}
+          {state === 'failed' && <FieldError>{t('groups.settings.failed')}</FieldError>}
         </>
       )}
       control={(
-        <Select size="sm" aria-label={t('groups.settings.cap')} value={String(cap)} disabled={state === 'saving'}
-                data-testid="settings-bot-exchange-cap" onChange={event => change(Number(event.target.value))}>
-          {choices.map(value => <option key={value} value={value}>{value === defaultBotExchangeCap ? t('groups.settings.default').replace('{n}', String(value)) : value}</option>)}
-        </Select>
+        <Select aria-label={t('groups.settings.cap')} value={String(cap)} disabled={state === 'saving'}
+                data-testid="settings-bot-exchange-cap" onValueChange={value => change(Number(value))}
+                options={choices.map(value => ({ value: String(value), label: value === defaultBotExchangeCap ? t('groups.settings.default').replace('{n}', String(value)) : String(value) }))} />
       )}
     />
   );

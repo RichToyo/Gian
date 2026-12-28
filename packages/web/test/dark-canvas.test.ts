@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { editorTheme } from '../src/editor/editor-theme.js';
 import { composite, contrast, paint, srgbToOklch, toHex, type Rgb } from '../src/theme-engine/color.js';
 import { deriveCustomTheme, STARTER_CUSTOM_THEME, type SlotColors } from '../src/theme-engine/custom.js';
 import { DARK_CANVAS, DARK_CANVAS_TOKENS, DARK_SHADOWS, darkCanvasEntries } from '../src/theme-engine/dark-canvas.js';
@@ -82,9 +83,10 @@ describe('the dark canvas', () => {
 describe('what a dark sidebar takes from the content', () => {
   const frame = read('skins/frame.css').replace(/\/\*[\s\S]*?\*\//g, '');
 
-  it('stays in the sidebar\'s hue: a selected chat\'s card and a selected row\'s edge', () => {
-    expect(frame).toContain('body[data-theme="dark"]:not([data-skin^="slack-"]) .ide-sidebar .session-row { --surface: oklch(from var(--sb-fg) 0.195 0.012 h); }');
-    expect(frame).toContain('body[data-theme="dark"]:not([data-skin^="slack-"], [data-skin="custom"]) .ide-sidebar { --shadow-1: 0 0 0 1px color-mix(in srgb, var(--sb-fg) 8%, transparent); }');
+  it('nothing: an open row has the sidebar\'s selection, and no edge of the panes around it', () => {
+    expect(frame).not.toMatch(/\.ide-sidebar[^{]*\{[^}]*--(?:surface|shadow-1)\s*:/);
+    const list = read('side-list.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(list).not.toMatch(/var\(--(?:surface|shadow[\w-]*|content-[\w-]+)\)/);
   });
 
   it('is no lighter than the card was, so the text on it reads as before', () => {
@@ -92,19 +94,18 @@ describe('what a dark sidebar takes from the content', () => {
     for (const old of ['#1a1614', '#16171a', '#181424', '#0c1824', '#111915', '#1d1515']) expect(srgbToOklch(paint(old).rgb).l).toBeGreaterThan(0.194);
   });
 
-  it('a done button under the pointer has dark ink on its light green', () => {
-    expect(read('chat-list.css')).toContain('[data-theme="dark"] .ri-later-done:is(:hover, :focus-visible) { color: var(--text-inv); }');
-    for (const { id, tokens } of dark) expect(contrast(paint(tokens['text.inverse']).rgb, paint(tokens['success.fg']).rgb), id).toBeGreaterThanOrEqual(4.5);
-  });
 });
 
 describe('menus, lists and cards that float over the content', () => {
   it('have the raised ground and a shadow, not a light glow', () => {
     const frame = read('skins/frame.css');
-    const at = frame.indexOf('body[data-theme="dark"] :is(\n  .ctx-menu');
+    const at = frame.indexOf('body[data-theme="dark"] :is(.ref-pop');
     expect(at).toBeGreaterThan(0);
     expect(frame.slice(at, frame.indexOf('}', at))).toContain('--surface: var(--surface-overlay)');
-    expect(frame).toContain('body[data-theme="dark"] :is(.ctx-menu, .tab-ghost.lift) { box-shadow: var(--shadow-3); }');
+    expect(frame).toContain('body[data-theme="dark"] .tab-ghost { box-shadow: var(--shadow-3); }');
+    const controls = read('controls.css');
+    expect(controls).toMatch(/\.ui-menu \{[^}]*background: var\(--surface-overlay, var\(--surface\)\)/);
+    expect(controls).toContain('body[data-theme="dark"] .ui-menu { box-shadow: var(--shadow-3); }');
     expect(DARK_CANVAS_TOKENS['surface.overlay']).not.toBe(DARK_CANVAS_TOKENS['surface.base']);
   });
 });
@@ -137,7 +138,7 @@ describe('what is on the canvas reads', () => {
     expect(css.get('--msg-text')).toBe('#d1d2d3');
     expect(css.get('--msg-code')).toBe('var(--code-bg)');
     expect(css.get('--composer')).toBe('var(--surface-raised)');
-    expect(css.get('--composer-edge')).toBe('inset 0 0 0 1px #565856');
+    expect(css.get('--composer-line')).toBe('#565856');
     // A theme that sets them again in dark mode would bring a second truth.
     for (const theme of SLACK_PRESETS) {
       const names = slackThemeVars(theme as SlackTheme, 'dark', true).map(([name]) => name);
@@ -148,11 +149,9 @@ describe('what is on the canvas reads', () => {
 
 describe('the editor', () => {
   it('draws the canvas in dark mode, not a colour of its own', () => {
-    const source = readFileSync('src/editor/monaco.ts', 'utf8');
-    const themes = source.slice(source.indexOf("defineTheme('gian-warm-dark'"));
-    expect(themes.length).toBeGreaterThan(100);
-    expect(themes).toMatch(/'editor\.background': DARK_CANVAS_TOKENS\['surface\.base'\]/);
-    expect(themes).toMatch(/'editorGutter\.background': DARK_CANVAS_TOKENS\['surface\.base'\]/);
-    expect(themes).toMatch(/'editor\.foreground': DARK_CANVAS_TOKENS\['code\.fg'\]/);
+    const at = (name: keyof typeof DARK_CANVAS_TOKENS) => paint(DARK_CANVAS_TOKENS[name]);
+    const { colors, base } = editorTheme({ dark: true, ground: at('surface.base'), raised: at('surface.raised'), sunken: at('fill.subtle'), text: at('text.primary'), quiet: at('text.secondary'), accent: paint('#1d9bd1'), line: at('line.border'), focus: paint('#1d9bd1') });
+    expect(base).toBe('vs-dark');
+    expect([colors['editor.background'], colors['editorGutter.background'], colors['editor.foreground']]).toEqual([DARK_CANVAS_TOKENS['surface.base'], DARK_CANVAS_TOKENS['surface.base'], DARK_CANVAS_TOKENS['code.fg']]);
   });
 });

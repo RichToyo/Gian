@@ -25,7 +25,7 @@
  * a pick the theme paints as it always has.
  */
 
-import { composite, contrast, gamutMap, hueDelta, oklchToHex, oklchToSrgb, paint, parseHex, srgbToOklch, toHex, toSlotHex, type Oklch, type Paint, type Rgb } from './color.js';
+import { composite, contrast, gamutMap, hueDelta, oklchToHex, paint, parseHex, srgbToOklch, toHex, toSlotHex, type Oklch, type Paint, type Rgb } from './color.js';
 import { buildBackdrop, deriveChrome, sidebarOverlay, type Backdrop, type Chrome, type SidebarStyle } from './backdrop.js';
 import {
   chipSamples, CONTENT_CHECKS, correctLightness, correctTokens, evaluate, NON_COLOR_TOKENS, SCRIM_CHECKS, SIDEBAR_CHECKS, TOKEN_KEYS,
@@ -407,9 +407,4 @@ export function passesGate(derived: DerivedTheme): boolean {
 export function correctSlots(colors: SlotColors, mode: ThemeMode): { colors: SlotColors; adjusted: Slot[] } {
   const derived = deriveCustomTheme({ colors, windowGradient: false, darkerSidebar: false }, mode);
   return { colors: derived.roles, adjusted: derived.adjusted };
-}
-
-/** The colour of a slot as an RGB triple (for previews). */
-export function slotRgb(color: string): readonly [number, number, number] {
-  return oklchToSrgb(srgbToOklch(rgbOf(color)));
 }

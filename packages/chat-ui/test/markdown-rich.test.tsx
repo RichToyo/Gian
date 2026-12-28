@@ -15,6 +15,12 @@ const mermaidMocks = vi.hoisted(() => ({
 
 vi.mock('mermaid', () => ({ default: mermaidMocks }));
 
+const highlighterSetUp = vi.hoisted(() => vi.fn());
+vi.mock('rehype-highlight', async original => {
+  const real = (await original<typeof import('rehype-highlight')>()).default;
+  return { default: (options: Parameters<typeof real>[0]) => { highlighterSetUp(); return real(options); } };
+});
+
 function mockClipboard() {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -262,5 +268,18 @@ describe('MarkdownText syntax highlighting', () => {
     const code = container.querySelector('.code-block pre code')!;
     expect(code.querySelector('[class*="hljs-"]')).toBeNull();
     expect(code.textContent).toBe('just some plain output\n');
+  });
+});
+
+describe('setting the highlighter up', () => {
+  it('happens once and not again with every word of an answer: it registers all of its languages', () => {
+    const code = (words: string) => `\`\`\`js\nconst n = 1; // ${words}\n\`\`\``;
+    const { container, rerender } = render(<MarkdownText>{code('one')}</MarkdownText>);
+    const before = highlighterSetUp.mock.calls.length;
+    rerender(<MarkdownText>{code('one two')}</MarkdownText>);
+    rerender(<MarkdownText>{code('one two three')}</MarkdownText>);
+    render(<MarkdownText>{code('another message')}</MarkdownText>);
+    expect(highlighterSetUp.mock.calls.length).toBe(before);
+    expect(container.querySelector('code.hljs .hljs-comment')?.textContent).toBe('// one two three');
   });
 });

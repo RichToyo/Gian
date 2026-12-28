@@ -1,7 +1,7 @@
 /**
  * UI Operation Layer — Workspace-domain definitions (Phase 3a of
  * `docs/archive/proposals/ui-operation-layer.md`). Every Workspace mutation the UI
- * can trigger is registered here; SpacesView, WorkspacesPanel, the App
+ * can trigger is registered here; the page of a workspace, the App
  * sidebar pin, and the workspace-create flows dispatch by name instead of
  * calling the workspace REST helpers directly.
  *
@@ -205,7 +205,7 @@ const workspaceDelete: OperationDefinition<WorkspaceIdInput, { workspaceId: stri
     // for the orphaned workspace_id until the next full reload.
     workspaceCanonicalSink?.refetchSessions?.();
   },
-  // The view also renders the run's error inline (SpacesView deleteError);
+  // The view also renders the run's error inline (views/WorkspacePage.tsx);
   // no toast here — that would double-surface.
   timeoutMs: REST_TIMEOUT_MS,
 };

@@ -345,4 +345,23 @@ func TestFollowedThreadsAutoDiscoveryFollowUnfollowAndRead(t *testing.T) {
 	if refollowed["followedReason"] != "manual" {
 		t.Fatalf("re-followed thread followedReason = %v, want manual", refollowed["followedReason"])
 	}
+
+	// A private question can target a bot post without any prior owner action.
+	roots := map[string]map[string]bool{
+		conv.ID:         {unrelatedRoot.ID: true},
+		unjoinedConv.ID: {unjoinedRoot.ID: true},
+	}
+	page, err = bridge.ListFollowedThreadsWithQuestions(ctx, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := findFollowedThread(t, page, unrelatedRoot.ID)
+	if question["followedReason"] != "mentioned" || len(page["items"].([]map[string]any)) != 4 {
+		t.Fatalf("expected only the joined question thread to be added: %v", page)
+	}
+	setFollow(unrelatedRoot.ID, false)
+	page, err = bridge.ListFollowedThreadsWithQuestions(ctx, roots)
+	if err != nil || len(page["items"].([]map[string]any)) != 3 {
+		t.Fatalf("explicit unfollow must override auto-follow: %v %v", page, err)
+	}
 }

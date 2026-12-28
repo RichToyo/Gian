@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Copy, Dices, Files, Palette, PenLine, Pencil, Trash2, Upload } from 'lucide-react';
 import { PLAIN_THEMES } from '@gian/shared';
-import type { ContextMenuEntry } from '../../components/ContextMenu.js';
 import { toast } from '../../feedback.js';
 import { useT } from '../../i18n/index.js';
 import {
@@ -17,7 +16,7 @@ import {
 } from '../../theme-engine/slack-themes.js';
 import { createRng, randomSeed } from '../../theme-engine/surprise.js';
 import { isSlackTheme, type WindowTheme } from '../../theme-engine/window-theme.js';
-import { Button, Card, Section } from '../../ui/index.js';
+import { Button, Section, type MenuEntry } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { plainCard, suggestName, themeName, ThemeSwatch } from '../theme-names.js';
 import { ThemeCards, type ThemeCard, type ThemeGroup } from './ThemeCards.js';
@@ -211,7 +210,7 @@ export function ThemeSection({ settings, mode, environment, patch, onPicked }: {
       },
     });
   };
-  const menu = (own: SavedTheme): ContextMenuEntry[] => [
+  const menu = (own: SavedTheme): MenuEntry[] => [
     { id: 'rename', label: t('settings.themes.rename'), icon: PenLine, onSelect: () => { setRenamed(own); setDialog('rename'); } },
     { id: 'edit', label: t(isSlackTheme(own.theme) ? 'settings.themes.editCopy' : 'settings.themes.edit'), icon: Pencil, onSelect: () => editTheme(own) },
     { id: 'duplicate', label: t('settings.themes.duplicate'), icon: Files, onSelect: () => duplicate(own) },
@@ -285,7 +284,7 @@ export function ThemeSection({ settings, mode, environment, patch, onPicked }: {
           }}
         />
       ) : (
-        <Card className="thm-now" id="settings-control-appearance.customTheme" data-testid="theme-in-use">
+        <div className="thm-now" id="settings-control-appearance.customTheme" data-testid="theme-in-use">
           <div className="thm-now-head">
             <ThemeSwatch theme={theme} mode={mode} />
             <div className="thm-now-text" role="status">
@@ -298,30 +297,30 @@ export function ThemeSection({ settings, mode, environment, patch, onPicked }: {
               </span>
             )}
           </div>
-          <div className="apr-ct-actions">
+          <div className="ui-section-acts apr-acts">
             {isUnsaved(theme) && (
               <>
                 <Button size="sm" variant="primary" data-testid="theme-save" onClick={() => ifRoom(() => setDialog('save'))}>{t('settings.themes.save')}</Button>
                 {!surprise && (
-                  <Button size="sm" icon={<Pencil size={14} />} data-testid="theme-edit" onClick={() => open({ id: null, name: null, theme: theme.window as ThemeEdit['theme'], scrims: theme.scrims })}>
+                  <Button size="sm" icon={<Pencil />} data-testid="theme-edit" onClick={() => open({ id: null, name: null, theme: theme.window as ThemeEdit['theme'], scrims: theme.scrims })}>
                     {t('settings.themes.edit')}
                   </Button>
                 )}
-                <Button size="sm" icon={<Copy size={14} />} data-testid="theme-share" onClick={() => void share(theme.window!)}>{t('settings.customTheme.share')}</Button>
+                <Button size="sm" icon={<Copy />} data-testid="theme-share" onClick={() => void share(theme.window!)}>{t('settings.customTheme.share')}</Button>
               </>
             )}
-            <Button size="sm" icon={<Dices size={14} />} data-testid="theme-surprise" onClick={roll}>{t('settings.themes.surprise')}</Button>
-            <Button ref={newButton} size="sm" icon={<Palette size={14} />} data-testid="theme-new" onClick={() => ifRoom(() => open({ id: null, name: null, theme: STARTER_CUSTOM_THEME, scrims: {} }))}>
+            <Button size="sm" icon={<Dices />} data-testid="theme-surprise" onClick={roll}>{t('settings.themes.surprise')}</Button>
+            <Button ref={newButton} size="sm" icon={<Palette />} data-testid="theme-new" onClick={() => ifRoom(() => open({ id: null, name: null, theme: STARTER_CUSTOM_THEME, scrims: {} }))}>
               {t('settings.themes.new')}
             </Button>
-            <Button size="sm" icon={<Upload size={14} />} data-testid="theme-import" onClick={() => setDialog('import')}>{t('settings.customTheme.import')}</Button>
+            <Button size="sm" icon={<Upload />} data-testid="theme-import" onClick={() => setDialog('import')}>{t('settings.customTheme.import')}</Button>
           </div>
           {controls}
-        </Card>
+        </div>
       )}
-      <Card className="thm-list" id="settings-control-appearance.lightSkin">
+      <div className="thm-list" id="settings-control-appearance.lightSkin">
         <ThemeCards groups={groups} value={edit ? '' : theme.id} mode={mode} onPick={pick} cards={cards} />
-      </Card>
+      </div>
       <ImportDialog open={dialog === 'import'} onApply={applyImport} onClose={() => setDialog(null)} />
       <NameDialog
         open={dialog === 'save' || dialog === 'rename'}

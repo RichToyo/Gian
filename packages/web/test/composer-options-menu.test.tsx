@@ -6,7 +6,7 @@ import type { Executor, Session } from '@gian/shared';
 import { Composer } from '../src/components/Composer.js';
 import { clearComposerCapabilityCaches } from '../src/components/composer/capabilities.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { loadProxyCapabilities, loadResolvedProxyCatalog } from '../src/api.js';
+import { loadProxyCapabilities, loadProxyModels, loadResolvedProxyCatalog } from '../src/api.js';
 
 vi.mock('../src/api.js', () => ({
   loadProxyModels: vi.fn(async (executor: 'claude' | 'codex') => executor === 'codex'
@@ -166,6 +166,15 @@ describe('Composer independent catalog controls', () => {
     expect(document.querySelector('.cmp-options-btn')).toBeNull();
   });
 
+  it('names what a button chooses while nothing is known to be chosen (v0.8.5)', () => {
+    // The catalog never answers: an agent that says no more than its name.
+    vi.mocked(loadProxyModels).mockReturnValueOnce(new Promise(() => undefined));
+    vi.mocked(loadProxyCapabilities).mockReturnValueOnce(new Promise(() => undefined));
+    renderComposer(makeSession('claude', { model: null, thinking_effort: null }));
+    expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('Model');
+    for (const button of document.querySelectorAll('.composer-option')) expect(button.textContent).not.toBe('');
+  });
+
   it('renders Fast as its own pressed button when the session is on the fast tier', async () => {
     renderComposer(makeSession('codex', { service_tier: 'fast' }));
 
@@ -175,6 +184,12 @@ describe('Composer independent catalog controls', () => {
     expect(screen.getByTestId('composer-fast-chip')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('GPT-5.6-Sol');
     expect(screen.getByTestId('composer-thinking-chip')).toHaveTextContent('Ultra');
+  });
+
+  it.each([['fast', 'Fast: on'], [null, 'Fast: off']])('a side chat only says how fast its session is, on or off (v0.8.5): %s', async (tier, words) => {
+    renderComposer(makeSession('codex', { service_tier: tier }), { variant: 'fixed' });
+    expect(await screen.findByTestId('fixed-composer-fast-chip')).toHaveTextContent(words);
+    expect(screen.queryByTestId('composer-fast-chip')).toBeNull();
   });
 
   it('does not render the screenshot button', async () => {
@@ -187,30 +202,17 @@ describe('Composer independent catalog controls', () => {
     expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
   });
 
-  it('places the context ring after the last left-cluster control, before the spacer (2026-09-15 owner call)', async () => {
+  it('places the context ring after the last option, before Send', async () => {
     renderComposer(makeSession('claude'));
 
     await waitFor(() => {
       expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('Sonnet');
     });
-    const bar = document.querySelector('.composer-bar')!;
-    const ring = bar.querySelector('.context-usage-anchor');
-    const spacer = bar.querySelector('.spacer');
-    const approval = bar.querySelector('.cmp-approval-btn');
-    const attach = screen.getByRole('button', { name: 'Add context' });
-    expect(ring).toBeTruthy();
-    expect(spacer).toBeTruthy();
-    expect(approval).toBeTruthy();
-    // ring → spacer → mode chip → attach "+".
-    expect(
-      ring!.compareDocumentPosition(spacer!) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      spacer!.compareDocumentPosition(approval!) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      approval!.compareDocumentPosition(attach) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    const ring = document.querySelector('.composer-bar .context-usage-anchor')!;
+    const follows = (first: Element, second: Element) => expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    follows(screen.getByRole('button', { name: 'Add files and more' }), screen.getByTestId('composer-model-chip'));
+    follows(screen.getByTestId('composer-mode-chip'), ring);
+    follows(ring, screen.getByRole('button', { name: 'Send' }));
   });
 
   it('selects a Model from the independent model popover and fires onSetModel', async () => {
@@ -221,7 +223,7 @@ describe('Composer independent catalog controls', () => {
       expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('Sonnet');
     });
     await user.click(screen.getByTestId('composer-model-chip'));
-    const choice = await screen.findByText('Sonnet', { selector: '.model-pop .mp-row-title' });
+    const choice = await screen.findByText('Sonnet', { selector: '.ui-menu-label' });
     await user.click(choice.closest('button')!);
 
     expect(callbacks.onSetModel).toHaveBeenCalledWith('sonnet');
@@ -238,15 +240,16 @@ describe('Composer independent catalog controls', () => {
       turn_config: {},
     }), { onSetTurnConfig });
 
-    const provider = await screen.findByTestId('composer-catalog-options');
-    expect(provider).toHaveTextContent('Provider: DeepSeek');
-    await user.click(provider);
+    // An Agent's own options are in the "…" menu, which says in its tooltip what they are set to.
+    const more = await screen.findByTestId('composer-more');
+    expect(more).toHaveAccessibleDescription('Provider: DeepSeek');
+    await user.click(more);
     await user.click(await screen.findByTestId('catalog-option-provider-opencode-go'));
 
     expect(onSetTurnConfig).toHaveBeenCalledWith('provider', 'opencode-go');
     await waitFor(() => {
       expect(loadResolvedProxyCatalog).toHaveBeenCalled();
-      expect(screen.getByTestId('composer-catalog-options')).toHaveTextContent('Provider: opencode-go');
+      expect(screen.getByTestId('composer-more')).toHaveAccessibleDescription('Provider: opencode-go');
       expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('opencode-DS V4 Flash');
       expect(screen.getByTestId('composer-thinking-chip')).toHaveTextContent('Off');
     });
@@ -262,9 +265,10 @@ describe('Composer independent catalog controls', () => {
       turn_config: {},
     }), { variant: 'sidechat', onSetTurnConfig });
 
-    const provider = await screen.findByTestId('composer-catalog-options');
-    expect(provider).toHaveTextContent('Provider: DeepSeek');
-    await user.click(provider);
+    // An Agent's own options are in the "…" menu, which says in its tooltip what they are set to.
+    const more = await screen.findByTestId('composer-more');
+    expect(more).toHaveAccessibleDescription('Provider: DeepSeek');
+    await user.click(more);
     await user.click(await screen.findByTestId('catalog-option-provider-opencode-go'));
     expect(onSetTurnConfig).toHaveBeenCalledWith('provider', 'opencode-go');
   });
@@ -282,7 +286,7 @@ describe('Composer independent catalog controls', () => {
     await waitFor(() => {
       expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('DeepSeek V4 Flash');
     });
-    expect(screen.queryByTestId('composer-catalog-options')).toBeNull();
+    expect(screen.queryByTestId('composer-more')).toBeNull();
   });
 
   it('does not expose a Session-bound special option as a mutable next-Turn chip', async () => {

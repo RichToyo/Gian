@@ -6,12 +6,12 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
+import { setClockHours } from '@gian/shared';
 import { __resetBotsStoreForTests } from '../src/bots/bots-store.js';
 import { __resetDirtyTabsForTests } from '../src/workbench/dirty-tabs.js';
 import { __resetEventSubscriptionsForTests } from '../src/controllers/event-subscriptions.js';
 import { __resetConnectorsAdapterForTests } from '../src/connectors8/connectors-adapter.js';
 import { __resetInboundForTests } from '../src/connectors8/inbound.js';
-import { __resetStatusPanelForTests } from '../src/presentation/status-panel.js';
 import { __resetBotSidesForTests } from '../src/botsv8/bot-side.js';
 import { __resetRecentForTests } from '../src/nav/recent-places.js';
 import { filesTree } from '../src/files/files-tree.js';
@@ -28,7 +28,6 @@ afterEach(() => {
   __resetEventSubscriptionsForTests();
   __resetConnectorsAdapterForTests();
   __resetInboundForTests();
-  __resetStatusPanelForTests();
   __resetBotSidesForTests();
   __resetRecentForTests({ keepStorage: true });
   __resetScrollMemoryForTests();
@@ -62,6 +61,9 @@ installMatchMedia();
 // Some suites restore/reset all mocks. Each test needs a working browser
 // fixture again, not a reset vi.fn returning undefined.
 beforeEach(installMatchMedia);
+
+// Times are 24 hours in the suites, whatever the Mac is set to; a test of the other clock sets it.
+beforeEach(() => setClockHours(24));
 
 // `ResizeObserver` is used by xterm / fit addon / Splitter — without
 // this stub, components that mount them throw on construction.

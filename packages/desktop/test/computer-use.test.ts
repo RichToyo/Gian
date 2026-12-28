@@ -73,6 +73,12 @@ test('Computer Use broker enforces 0600 socket and strict internal-session calle
     const invalid = await request(socketPath, { method: 'computer.status', params: {}, actor: { caller_id: 'other', session_id: 'session-1' } });
     assert.equal(invalid.status, 400);
     assert.equal((invalid.body.error as { code: string }).code, 'INVALID_ARGUMENT');
+    const settings = { caller_id: 'internal-session:settings-computer-use', session_id: 'settings-computer-use' };
+    for (const method of ['computer.install', 'computer.install.status', 'computer.uninstall']) {
+      assert.equal((await request(socketPath, { method, params: {}, actor: settings })).status, 200);
+      assert.equal((await request(socketPath, { method, params: {}, actor })).status, 400);
+      assert.equal((await request(socketPath, { method, params: { url: 'https://example.org' }, actor: settings })).status, 400);
+    }
   } finally {
     await broker.close();
     await rm(root, { recursive: true, force: true });

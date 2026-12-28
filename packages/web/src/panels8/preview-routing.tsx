@@ -1,8 +1,13 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { MarkdownText } from '@gian/chat-ui';
 import { Download, ExternalLink } from 'lucide-react';
+import { fmtBytes, kindOf } from '../attachments.js';
 import { useT } from '../i18n/index.js';
-import { checkFile, previewKind, readFileText, useFileGone } from './shared-file.js';
+import { askFile, checkFile, previewKind, readFileText, readPdf, useFileGone, useSaveFile, type FileInfo } from './shared-file.js';
+import { FilePath, ToolRow } from '../components/DocParts.js';
+import { Button, EmptyLine, EmptyState } from '../ui/index.js';
+
+const CodeEditor = lazy(() => import('../editor/CodeEditor.js').then(module => ({ default: module.CodeEditor })));
 
 /**
  * Where a click in a conversation goes (PRD §§4.4, 5.4, Q20; M1.12, M9.7):
@@ -16,8 +21,9 @@ export interface AttachmentPreview {
   key: string;
   name: string;
   url: string;
-  /** Its MIME type, when the message says it. */
+  /** Its MIME type and its size, when the message says them. */
   type?: string;
+  size?: number;
 }
 
 export interface PreviewRoute {
@@ -83,91 +89,159 @@ function isSafeBrowserUrl(url: string): boolean {
 }
 
 function AttachmentNote({ text, name, testId }: { text: string; name: string; testId: string }) {
-  return <div className="p8-attachment-note" role="status" data-testid={testId}><p>{text}</p><p className="p8-attachment-named">{name}</p></div>;
+  return <EmptyState kind="unavailable" role="status" title={text} description={name} data-testid={testId} />;
 }
 
-/** The beginning of a text file (shared-file.ts), Markdown as it is meant. */
-function AttachmentText({ url, name, markdown }: { url: string; name: string; markdown: boolean }) {
-  const t = useT();
-  const [read, setRead] = useState<{ text: string; cut: boolean } | 'loading' | 'failed' | 'none'>('loading');
+/** Reads a file for its page; `null` from `read`: it isn't what its name says. */
+function useRead<T>(url: string, read: (url: string, signal: AbortSignal) => Promise<T | 'gone' | null>): [T | 'loading' | 'failed' | 'none', () => void] {
+  const [found, setFound] = useState<T | 'loading' | 'failed' | 'none'>('loading');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setRead('loading');
-    void readFileText(url, controller.signal).then(
-      found => { if (!controller.signal.aborted) setRead(found === null || found === 'gone' ? 'none' : found); },
-      () => { if (!controller.signal.aborted) setRead('failed'); },
+    setFound('loading');
+    void read(url, controller.signal).then(
+      result => { if (!controller.signal.aborted) setFound(result === null || result === 'gone' ? 'none' : result); },
+      () => { if (!controller.signal.aborted) setFound('failed'); },
     );
     return () => controller.abort();
-  }, [url, attempt]);
-  if (read === 'loading') return <p className="p8-attachment-note" role="status">{t('im.history.loading')}</p>;
-  if (read === 'none') return <AttachmentNote text={t('preview.attachment.none')} name={name} testId="preview-attachment-none" />;
-  if (read === 'failed') {
+  }, [url, read, attempt]);
+  return [found, () => setAttempt(value => value + 1)];
+}
+
+function Loading() {
+  const t = useT();
+  return <EmptyLine middle busy role="status">{t('im.history.loading')}</EmptyLine>;
+}
+
+function Failed({ again }: { again: () => void }) {
+  const t = useT();
+  return (
+    <EmptyState kind="unavailable" role="alert" title={t('im.history.failed')}
+                action={<Button size="sm" onClick={again}>{t('im.search.tryAgain')}</Button>} />
+  );
+}
+
+/** A file that can't be shown: what it is, and how to get it. */
+function AttachmentNone({ url, name, info, size }: { url: string; name: string; info?: FileInfo; size?: number | undefined }) {
+  const t = useT();
+  const save = useSaveFile();
+  const [asked, setAsked] = useState<FileInfo | null>(null);
+  const ask = !info && url.startsWith('/api/');
+  useEffect(() => {
+    if (!ask) return;
+    let shown = true;
+    void askFile(url).then(found => { if (shown && typeof found !== 'string') setAsked(found); });
+    return () => { shown = false; };
+  }, [ask, url]);
+  const bytes = (info ?? asked)?.size || size;
+  return (
+    <EmptyState kind="unavailable" role="status" title={name} data-testid="preview-attachment-none"
+                description={<><span className="p8-attachment-kind">{[kindOf(name, false, t), bytes ? fmtBytes(bytes) : null].filter(Boolean).join(' · ')}</span>{t('preview.attachment.none')}</>}
+                {...(isSafeBrowserUrl(url) && { action: <Button icon={<Download />} onClick={() => { void save({ url, name }); }}>{t('sheet.download')}</Button> })} />
+  );
+}
+
+/** The beginning of a text file (shared-file.ts): Markdown as it is meant, code
+ *  and a drawing as in a file's own tab. A drawing is a picture: its scripts
+ *  never run and it loads nothing. */
+function AttachmentText({ url, name, as }: { url: string; name: string; as: 'markdown' | 'code' | 'svg' | 'text' }) {
+  const t = useT();
+  const [read, again] = useRead(url, readFileText);
+  const [broken, setBroken] = useState(false);
+  if (read === 'loading') return <Loading />;
+  if (read === 'none' || broken) return <AttachmentNone url={url} name={name} />;
+  if (read === 'failed') return <Failed again={again} />;
+  if (as === 'svg') {
+    return <div className="doc-body doc-picture"><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(read.text)}`} alt={name} onError={() => setBroken(true)} /></div>;
+  }
+  const cut = read.cut && <p className="p8-attachment-cut" role="status">{t('preview.attachment.cut')}</p>;
+  if (as === 'code') {
     return (
-      <div className="p8-attachment-note" role="alert"><p>{t('im.history.failed')}</p>
-        <button type="button" className="ui-btn ui-btn-sm" onClick={() => setAttempt(value => value + 1)}>{t('im.search.tryAgain')}</button></div>
+      <div className="file-editor p8-attachment-code" data-testid="preview-attachment-code">
+        {cut}
+        <div className="file-source">
+          <Suspense fallback={<Loading />}>
+            <CodeEditor path={name} modelKey={`attachment-${url.replace(/[^A-Za-z0-9_-]/g, '_')}`} readOnly value={read.text} revision={0} onChange={() => undefined} onSave={() => undefined} />
+          </Suspense>
+        </div>
+      </div>
     );
   }
   return (
     <div className="p8-attachment-text" data-testid="preview-attachment-text" tabIndex={0} aria-label={name}>
-      {read.cut && <p className="p8-attachment-cut" role="status">{t('preview.attachment.cut')}</p>}
-      {markdown ? <div className="md-preview"><MarkdownText>{read.text}</MarkdownText></div> : <pre>{read.text}</pre>}
+      {cut}
+      {as === 'markdown' ? <div className="md-preview"><MarkdownText>{read.text}</MarkdownText></div> : <pre>{read.text}</pre>}
     </div>
   );
 }
 
-/** A sent file in Preview: a picture fits the panel, a text can be read, and
- *  anything else says that it can't be shown; with safe browser/download actions. */
-export function AttachmentPreviewView({ name, url, type = '' }: { name: string; url: string; type?: string }) {
+/**
+ * A PDF in the browser's own viewer. It gets the bytes and not the Host's
+ * address, which is an answer to save. The viewer is a page of its own: what
+ * the file brings along never runs in Gian's. Its bar is off, ours is there.
+ */
+function AttachmentPdf({ url, name }: { url: string; name: string }) {
+  const [read, again] = useRead(url, readPdf);
+  const [page, setPage] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof read === 'string') return;
+    const made = URL.createObjectURL(read);
+    setPage(made);
+    return () => { setPage(null); URL.revokeObjectURL(made); };
+  }, [read]);
+  if (read === 'none') return <AttachmentNone url={url} name={name} />;
+  if (read === 'failed') return <Failed again={again} />;
+  if (read === 'loading' || !page) return <Loading />;
+  return <iframe className="p8-attachment-pdf" data-testid="preview-attachment-pdf" title={name} src={`${page}#toolbar=0&navpanes=0`} />;
+}
+
+/** A browser that saves PDFs instead of showing them would save this one, too. */
+const showsPdf = () => navigator.pdfViewerEnabled === true;
+/** The Host gives other pictures as a file to save. */
+const opensInBrowser = (name: string, type: string) => /^image\/(png|jpeg|gif|webp)\b/i.test(type) || (!type && !/\.bmp$/i.test(name));
+
+/** A sent file in Preview: a picture fits the panel, a PDF, a text and code can
+ *  be read, and anything else says what it is; with Download for every kind. */
+export function AttachmentPreviewView({ name, url, type = '', size }: { name: string; url: string; type?: string; size?: number }) {
   const t = useT();
+  const save = useSaveFile();
   const gone = useFileGone(url);
   const safeUrl = isSafeBrowserUrl(url) && !gone;
-  const kind = previewKind(name, type);
-  // A key, a clipping without a name: what always opened here is a picture.
-  const picture = kind === 'image' || (kind === 'none' && !type && !/\.[a-z0-9]+$/i.test(name));
-  // Nothing here reads such a file, so ask whether it is still there before offering its download.
-  const unread = kind === 'none' && !picture && url.startsWith('/api/');
-  useEffect(() => { if (unread) void checkFile(url); }, [unread, url]);
+  const [broken, setBroken] = useState(false);
+  // Neither its name nor the message says what it is: the Host knows.
+  const ask = !type && previewKind(name, '') === 'none' && url.startsWith('/api/');
+  const [told, setTold] = useState<FileInfo | 'failed' | null>(null);
+  useEffect(() => {
+    if (!ask) return;
+    let shown = true;
+    void askFile(url).then(found => { if (shown && found !== 'gone') setTold(found); });
+    return () => { shown = false; };
+  }, [ask, url]);
+  const info = ask && told && told !== 'failed' ? told : undefined;
+  const known = type || (info?.type ?? '');
+  const kind = previewKind(name, known);
+  // A key, a clipping without a name: what is not from the Host is a picture.
+  const picture = !broken && (kind === 'image' || (kind === 'none' && !type && !ask && !/\.[a-z0-9]+$/i.test(name)));
   return (
     <div className="doc-view p8-attachment-wrap" data-testid="preview-attachment">
       {safeUrl && (
-        <div className="fhead">
-          <span className="p8-attachment-title">{name}</span>
-          <span className="sp" />
-          <span className="sheet-content-actions">
-            {picture && (
-              <button
-                type="button"
-                className="sheet-tabs-act sheet-open-main"
-                title={t('sheet.openInBrowser')}
-                aria-label={t('sheet.openInBrowser')}
-                onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
-              >
-                <ExternalLink size={14} aria-hidden />
-                <span className="sheet-open-label">{t('sheet.openInBrowser')}</span>
-              </button>
+        <ToolRow>
+          <FilePath path={name} />
+          <span className="tool-gap" />
+          <span className="tool-actions">
+            {picture && opensInBrowser(name, known) && (
+              <Button size="sm" variant="ghost" icon={<ExternalLink />} onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>{t('sheet.openInBrowser')}</Button>
             )}
-            <a
-              className="sheet-tabs-act"
-              href={url}
-              download={name}
-              title={t('sheet.download')}
-              aria-label={t('sheet.download')}
-            >
-              <Download size={14} aria-hidden />
-            </a>
+            <Button size="sm" variant="ghost" icon={<Download />} onClick={() => { void save({ url, name }); }}>{t('sheet.download')}</Button>
           </span>
-        </div>
+        </ToolRow>
       )}
       {gone ? <AttachmentNote text={t('im.history.gone')} name={name} testId="preview-attachment-gone" />
-        : picture ? (
-          <figure className="p8-attachment">
-            <div className="p8-attachment-stage"><img src={url} alt={name} onError={() => { void checkFile(url); }} /></div>
-            <figcaption>{name}</figcaption>
-          </figure>
-        )
-        : kind === 'none' ? <AttachmentNote text={t('preview.attachment.none')} name={name} testId="preview-attachment-none" />
-        : <AttachmentText url={url} name={name} markdown={kind === 'markdown'} />}
+        : ask && told === null ? <Loading />
+        : picture ? <div className="doc-body doc-picture"><img src={url} alt={name} onError={() => { void checkFile(url); setBroken(true); }} /></div>
+        : kind === 'pdf' && showsPdf() ? <AttachmentPdf url={url} name={name} />
+        : kind !== 'none' && kind !== 'image' && kind !== 'pdf' ? <AttachmentText url={url} name={name} as={kind} />
+        : <AttachmentNone url={url} name={name} size={size} {...(info && { info })} />}
     </div>
   );
 }

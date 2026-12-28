@@ -193,12 +193,12 @@ describe('SLASH-003 Composer keyboard behavior', () => {
     typeInlineComposer(textbox, '/');
     const clear = (await screen.findByText('/clear')).closest('button')!;
     const project = screen.getByText('/project-check').closest('button')!;
-    expect(clear).toHaveClass('active');
+    expect(clear).toHaveClass('is-now');
 
     await user.keyboard('{ArrowDown}');
-    expect(project).toHaveClass('active');
+    expect(project).toHaveClass('is-now');
     await user.keyboard('{ArrowUp}');
-    expect(clear).toHaveClass('active');
+    expect(clear).toHaveClass('is-now');
     await user.keyboard('{ArrowDown}{Enter}');
 
     expect(callbacks.onSendSkill).toHaveBeenCalledWith(
@@ -207,12 +207,12 @@ describe('SLASH-003 Composer keyboard behavior', () => {
     );
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(textbox).toHaveTextContent('');
-    await waitFor(() => expect(document.querySelector('.cmp-slash-pop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest')).toBeNull());
 
     typeInlineComposer(textbox, '/');
     await screen.findByText('/clear');
     await user.keyboard('{Escape}');
-    expect(document.querySelector('.cmp-slash-pop')).toBeNull();
+    expect(document.querySelector('.suggest')).toBeNull();
     expect(textbox).toHaveTextContent('/');
   });
 
@@ -226,18 +226,18 @@ describe('SLASH-003 Composer keyboard behavior', () => {
     const textbox = screen.getByRole('textbox');
 
     typeInlineComposer(textbox, '/');
-    await waitFor(() => expect(document.querySelector('.cmp-slash-pop')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest')).not.toBeNull());
     await user.keyboard('{Escape}');
-    expect(document.querySelector('.cmp-slash-pop')).toBeNull();
+    expect(document.querySelector('.suggest')).toBeNull();
 
     resolveDiscovery(codexCommands);
     await waitFor(() => {
       expect(getSlashCached('codex', 'workspace-delayed')).toEqual(codexCommands);
     });
-    expect(document.querySelector('.cmp-slash-pop')).toBeNull();
+    expect(document.querySelector('.suggest')).toBeNull();
 
     typeInlineComposer(textbox, 'p');
-    expect(await screen.findByText((_text, element) => element?.classList.contains('cmp-slash-cmd') === true
+    expect(await screen.findByText((_text, element) => element?.classList.contains('suggest-title') === true
       && element.textContent === '/project-check')).toBeVisible();
   });
 
@@ -247,12 +247,12 @@ describe('SLASH-003 Composer keyboard behavior', () => {
     const textbox = screen.getByRole('textbox');
 
     typeInlineComposer(textbox, '/p');
-    expect(await screen.findByText((_text, element) => element?.classList.contains('cmp-slash-cmd') === true
+    expect(await screen.findByText((_text, element) => element?.classList.contains('suggest-title') === true
       && element.textContent === '/project-check')).toBeVisible();
 
     callbacks.rerenderGate({ disabled: true, disabledSubmitBehavior: 'block' });
 
-    await waitFor(() => expect(document.querySelector('.cmp-slash-pop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest')).toBeNull());
     expect(textbox).toHaveAttribute('contenteditable', 'false');
     expect(callbacks.onSendSkill).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
@@ -269,7 +269,7 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
   });
 
   function slashRows(): HTMLElement[] {
-    return [...document.querySelectorAll<HTMLElement>('.cmp-slash-pop .cmp-file-row')];
+    return [...document.querySelectorAll<HTMLElement>('.suggest .ui-menu-item')];
   }
 
   function rowFor(name: string): HTMLElement {
@@ -285,20 +285,20 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
     typeInlineComposer(textbox, '/');
     await screen.findByText('/clear');
 
-    const sections = [...document.querySelectorAll('.cmp-slash-pop .cmp-slash-section')]
+    const sections = [...document.querySelectorAll('.suggest .ui-menu-head')]
       .map(el => el.textContent);
-    expect(sections).toEqual(['BUILTIN', 'REPO (.claude/commands)', 'USER (~/.claude/commands)']);
+    expect(sections).toEqual(['Built in', 'This repository (.claude/commands)', 'Yours (~/.claude/commands)']);
 
     const rows = slashRows();
     expect(rows).toHaveLength(3);
     const clear = rowFor('/clear');
-    expect(clear.querySelector('.cmp-slash-icon svg')).not.toBeNull();
-    expect(clear.querySelector('.cmp-slash-cmd')!.textContent).toBe('/clear');
-    expect(clear.querySelector('.cmp-slash-desc')!.textContent).toBe('Clear');
+    expect(clear.querySelector('.ui-menu-picture svg')).not.toBeNull();
+    expect(clear.querySelector('.suggest-title')!.textContent).toBe('/clear');
+    expect(clear.querySelector('.suggest-detail')!.textContent).toBe('Clear');
     expect(clear).toHaveAttribute('role', 'option');
     expect(clear).toHaveAttribute('aria-selected', 'true');
 
-    expect(document.querySelector('.cmp-slash-pop .cmp-file-hint')!.textContent).toContain('↑↓');
+    expect(document.querySelector('.ui-key-help')!.textContent).toContain('↑↓');
   });
 
   it('bolds the matched substring in filtered results', async () => {
@@ -306,11 +306,11 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
     const textbox = screen.getByRole('textbox');
 
     typeInlineComposer(textbox, '/pro');
-    await waitFor(() => expect(document.querySelector('.cmp-slash-cmd strong')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest-title strong')).not.toBeNull());
 
-    const strong = document.querySelector('.cmp-slash-cmd strong')!;
+    const strong = document.querySelector('.suggest-title strong')!;
     expect(strong.textContent).toBe('/pro');
-    expect(strong.closest('.cmp-slash-cmd')!.textContent).toBe('/project-check');
+    expect(strong.closest('.suggest-title')!.textContent).toBe('/project-check');
     expect(slashRows()).toHaveLength(1);
   });
 
@@ -321,19 +321,19 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
 
     typeInlineComposer(textbox, '/');
     await screen.findByText('/clear');
-    expect(rowFor('/clear')).toHaveClass('active');
+    expect(rowFor('/clear')).toHaveClass('is-now');
 
     await user.keyboard('{ArrowUp}');
-    expect(rowFor('/user-check')).toHaveClass('active');
+    expect(rowFor('/user-check')).toHaveClass('is-now');
     await user.keyboard('{ArrowDown}');
-    expect(rowFor('/clear')).toHaveClass('active');
+    expect(rowFor('/clear')).toHaveClass('is-now');
 
     await user.keyboard('{ArrowDown}{Tab}');
     expect(callbacks.onSendSkill).toHaveBeenCalledWith(
       'project-check',
       '/repo/.codex/skills/project-check/SKILL.md',
     );
-    await waitFor(() => expect(document.querySelector('.cmp-slash-pop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest')).toBeNull());
   });
 
   it('keeps focus in the editor when Tab is pressed with no row to accept', async () => {
@@ -360,7 +360,7 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
     await user.keyboard('{Enter}');
 
     expect(textbox.textContent).toBe('/clear ');
-    await waitFor(() => expect(document.querySelector('.cmp-slash-pop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.suggest')).toBeNull());
   });
 
   it('shows a quiet empty state when no commands are available', async () => {
@@ -370,11 +370,11 @@ describe('SLASH-003 unified trigger-menu anatomy', () => {
 
     typeInlineComposer(textbox, '/');
     await waitFor(() => {
-      expect(document.querySelector('.cmp-slash-pop .cmp-file-empty')?.textContent)
+      expect(document.querySelector('.suggest .ui-menu-note')?.textContent)
         .toBe('No matching commands');
     });
     expect(slashRows()).toHaveLength(0);
-    expect(document.querySelector('.cmp-slash-pop .cmp-file-hint')!.textContent).toContain('↑↓');
+    expect(document.querySelector('.ui-key-help')!.textContent).toContain('↑↓');
   });
 });
 
@@ -398,7 +398,7 @@ describe('SLASH-003 disabled entries and inventory join id', () => {
   });
 
   function slashRows(): HTMLElement[] {
-    return [...document.querySelectorAll<HTMLElement>('.cmp-slash-pop .cmp-file-row')];
+    return [...document.querySelectorAll<HTMLElement>('.suggest .ui-menu-item')];
   }
 
   function rowFor(name: string): HTMLElement {
@@ -428,9 +428,9 @@ describe('SLASH-003 disabled entries and inventory join id', () => {
     await screen.findByText('/off-skill');
 
     const row = rowFor('/off-skill');
-    expect(row).toHaveClass('disabled');
+    expect(row).toHaveClass('is-off');
     expect(row).toHaveAttribute('aria-disabled', 'true');
-    expect(row.querySelector('.cmp-slash-desc')!.textContent)
+    expect(row.querySelector('.suggest-detail')!.textContent)
       .toBe('Configured but disabled · disabled');
 
     // Pointer pick is refused: no dispatch, no text change, popover stays.
@@ -438,19 +438,19 @@ describe('SLASH-003 disabled entries and inventory join id', () => {
     expect(callbacks.onSendSkill).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(textbox).toHaveTextContent('/');
-    expect(document.querySelector('.cmp-slash-pop')).not.toBeNull();
+    expect(document.querySelector('.suggest')).not.toBeNull();
 
     // Pointer hover already selected this row; keyboard acceptance must
     // still refuse it without moving to a different command first.
-    expect(row).toHaveClass('active');
+    expect(row).toHaveClass('is-now');
     await user.keyboard('{Enter}');
     expect(callbacks.onSendSkill).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(textbox).toHaveTextContent('/');
-    expect(document.querySelector('.cmp-slash-pop')).not.toBeNull();
+    expect(document.querySelector('.suggest')).not.toBeNull();
     await user.keyboard('{Tab}');
     expect(textbox).toHaveTextContent('/');
-    expect(document.querySelector('.cmp-slash-pop')).not.toBeNull();
+    expect(document.querySelector('.suggest')).not.toBeNull();
 
     // An enabled neighbor still dispatches normally.
     await user.keyboard('{ArrowDown}{Enter}');

@@ -21,7 +21,7 @@ import {
 } from '../src/transcript/items.js';
 import { ChatPanelOpenContext, type ChatPanelRequest } from '../src/presentation/chat-panel.js';
 import { insertGroupPreviewTab, type SheetTab } from '../src/components/sheet-model.js';
-import { Sheet } from '../src/components/Sheet.js';
+import { SheetDocument } from '../src/components/Sheet.js';
 import { Transcript } from '../src/transcript/Transcript.js';
 
 function commandItem(overrides: Partial<CommandItem> = {}): CommandItem {
@@ -169,7 +169,7 @@ describe('P3 level-3 routing', () => {
     // The finished turn's only stretch opens straight to its rows. The
     // stale-running row shows NO live timer, and its full output opens under
     // the row, inside the chat.
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     const row = container.querySelector('[data-testid="activity-rows"] .trow') as HTMLElement;
     expect(row).not.toBeNull();
     expect(row.querySelector('.trow-run')).toBeNull();
@@ -287,45 +287,16 @@ describe('diff-event preview tab semantics (insertGroupPreviewTab)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Sheet: diff-event text tab body + pin on double-click
+// Preview: a text from the transcript
 // ---------------------------------------------------------------------------
 
-describe('diff-event Sheet text tabs', () => {
-  const actions = {
-    activateTab: vi.fn(),
-    closeTab: vi.fn(),
-    pinTab: vi.fn(),
-    setTabViewMode: vi.fn(),
-    setTabName: vi.fn(),
-  };
-  // The diffs group hides its tab strip while only the singleton Changes tab
-  // exists; a text detail tab brings the strip back ([Changes][text…]).
-  const changesTab: SheetTab = {
-    id: 'tab-changes', group: 'diffs', name: 'Diffs', kind: 'changes', icoKind: 'diff', ico: '±',
-  };
-
-  it('renders a text tab with its full mono body', () => {
-    const t = tab('txt-1', { name: 'Run: pnpm test', preview: true, text: LONG_OUTPUT });
+describe('a text from the transcript in Preview', () => {
+  it('has its full body in the code font', () => {
     const { container } = render(
-      <Sheet tabs={[changesTab, t]} activeByGroup={{ diffs: 'txt-1' }} activeGroup="diffs"
-             actions={actions} renderTab={() => null} />,
+      <SheetDocument tab={tab('txt-1', { name: 'Run: pnpm test', preview: true, text: LONG_OUTPUT })}
+                     actions={{ activateTab: vi.fn(), closeTab: vi.fn(), pinTab: vi.fn(), setTabViewMode: vi.fn() }} />,
     );
-    const tabEl = container.querySelector('.tab.preview');
-    expect(tabEl).not.toBeNull();
-    expect(tabEl!).toHaveTextContent('Run: pnpm test');
-    const body = container.querySelector('.sheet-text');
-    expect(body).not.toBeNull();
-    expect(body!.textContent).toBe(LONG_OUTPUT);
-  });
-
-  it('double-clicking the tab pins it', async () => {
-    const user = userEvent.setup();
-    const t = tab('txt-2', { name: 'Reasoning', preview: true, text: 'trace' });
-    const { container } = render(
-      <Sheet tabs={[changesTab, t]} activeByGroup={{ diffs: 'txt-2' }} activeGroup="diffs"
-             actions={actions} renderTab={() => null} />,
-    );
-    await user.dblClick(container.querySelector('.tab.preview') as HTMLElement);
-    expect(actions.pinTab).toHaveBeenCalledWith('txt-2');
+    expect(container.querySelector('.tool-row')).toHaveTextContent('Run: pnpm test');
+    expect(container.querySelector('.sheet-text')!.textContent).toBe(LONG_OUTPUT);
   });
 });

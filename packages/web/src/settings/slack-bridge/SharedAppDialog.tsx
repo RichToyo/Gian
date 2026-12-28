@@ -1,7 +1,7 @@
 /**
  * The legacy shared app's tokens (slack-bridge.md §5): one row per token with
- * its masked value, Replace… (a write-only field) and Remove (an inline
- * confirm, then `""` for that token). Check with Slack sends the typed tokens
+ * its masked value, Replace… (a write-only field) and Remove (asks, then sends
+ * `""` for that token with Save). Check with Slack sends the typed tokens
  * to `POST /primary/test`; Save sends only the changed token fields, applied
  * at once, so no secret ever sits in the page form.
  *
@@ -10,7 +10,7 @@
  * never sends `primaryUserToken`.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Copy, ShieldCheck, Stethoscope } from 'lucide-react';
+import { Copy, Stethoscope } from 'lucide-react';
 import {
   loadSlackBridgePrimaryManifest,
   SlackBridgeRequestError,
@@ -20,12 +20,13 @@ import {
   type SlackBridgeStatus,
 } from '../../api.js';
 import { saveSlackBridgeSharedTokens, testSlackBridgeShared, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
-import { Button, Dialog } from '../../ui/index.js';
+import { confirm } from '../../feedback.js';
+import { Button, Dialog, Row } from '../../ui/index.js';
 import { errorText, fmt, type Translate } from './copy.js';
-import { CheckList, failureCauses, Note, sharedChecks, Spinner, TokenField } from './parts.js';
-import { maskedDisplay, secretNoteKey, TOKEN_PREFIX, tokenValid, type TokenKind } from './status-model.js';
+import { CheckList, failureCauses, Note, SecretNote, sharedChecks, TokenField } from './parts.js';
+import { maskedDisplay, TOKEN_PREFIX, tokenValid, type TokenKind } from './status-model.js';
 
-type Mode = 'idle' | 'replace' | 'confirmRemove' | 'removed';
+type Mode = 'idle' | 'replace' | 'removed';
 
 type SharedKind = Extract<TokenKind, 'bot' | 'app'>;
 
@@ -110,6 +111,14 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
     setResult(null);
   };
 
+  const remove = async (kind: SharedKind) => {
+    const token = t(NAME[kind]);
+    if (await confirm({
+      title: fmt(t, 'slackBridge.shared.removeConfirm', { token }), message: t('slackBridge.shared.removeBody'),
+      confirmLabel: t('slackBridge.shared.removeYes'), cancelLabel: t('slackBridge.shared.removeNo'), danger: true,
+    })) setMode(kind, 'removed');
+  };
+
   const allValid = KINDS.every(kind => valid[kind]);
   const changed = KINDS.some(kind => (modes[kind] === 'replace' && typed[kind]) || modes[kind] === 'removed');
   const canSave = changed && allValid && busy === null;
@@ -169,90 +178,66 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
     );
   };
 
-  const close = () => { if (busy === null) onClose(); };
-
   return (
     <Dialog
-      open
-      size="md"
-      className="slb-dialog-wide"
       title={t('slackBridge.shared.title')}
-      onClose={close}
-      hideClose
-      dismissOnScrim={false}
+      onClose={onClose}
+      busy={busy !== null}
+      onSubmit={save}
+      description={t('slackBridge.shared.intro')}
+      error={errors.top}
+      errorTestId="sb-shared-error"
       data-testid="sb-shared-dialog"
-      aria-busy={busy !== null || undefined}
       footer={(
         <>
-          <Button variant="ghost" icon={busy === 'check' ? <Spinner /> : <Stethoscope />} onClick={check} disabled={!canCheck} data-testid="sb-shared-check">
+          <Button className="is-apart" icon={<Stethoscope />} busy={busy === 'check'} onClick={check} disabled={!canCheck} data-testid="sb-shared-check">
             {busy === 'check' ? t('slackBridge.shared.checking') : t('slackBridge.shared.check')}
           </Button>
-          <span className="slb-spacer" />
-          <Button onClick={close} disabled={busy !== null} data-testid="sb-shared-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" onClick={save} disabled={!canSave} data-testid="sb-shared-save">
-            {busy === 'save' ? <><Spinner inverse />{t('slackBridge.replace.saving')}</> : t('slackBridge.shared.save')}
+          <Button onClick={onClose} data-testid="sb-shared-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={!canSave} data-testid="sb-shared-save">
+            {busy === 'save' ? t('slackBridge.replace.saving') : t('slackBridge.shared.save')}
           </Button>
         </>
       )}
     >
-      <div
-        className="slb-dialog-body"
-        onKeyDown={event => {
-          if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); save(); }
-        }}
-      >
-        <p className="slb-dialog-text">{t('slackBridge.shared.intro')}</p>
-        <div className="slb-manifest-row">
-          <span>{t('slackBridge.shared.copyIntro')}</span>
-          <Button size="sm" icon={<Copy />} onClick={() => void copy()} data-testid="sb-shared-copy">
-            {copied ? t('slackBridge.connect.copied') : t('slackBridge.shared.copyManifest')}
-          </Button>
-        </div>
-        {copyFailed && <Note tone="err" alert title={t('slackBridge.connect.manifestError')} testId="sb-shared-copy-error" />}
+      <Row label={t('slackBridge.shared.copyIntro')} control={(
+        <Button size="sm" icon={<Copy />} onClick={() => void copy()} data-testid="sb-shared-copy">
+          {copied ? t('slackBridge.connect.copied') : t('slackBridge.shared.copyManifest')}
+        </Button>
+      )} />
+      {copyFailed && <Note tone="err" alert title={t('slackBridge.connect.manifestError')} testId="sb-shared-copy-error" />}
 
-        {KINDS.map(kind => {
-          const saved = savedState(primary, kind);
-          const mode = modes[kind];
-          const shownMask = saved.set ? (maskedDisplay(saved.masked) || `${TOKEN_PREFIX[kind]}••••`) : t('slackBridge.shared.notSet');
-          const tokenName = t(NAME[kind]);
-          return (
-            <div key={kind} className="slb-token-group" data-token={kind}>
-              <div className={`slb-tokrow${mode === 'replace' ? ' is-open' : ''}`} data-testid={`sb-shared-row-${kind}`}>
-                <div className="slb-tokrow-text">
-                  <strong>{t(LABEL[kind])}</strong>
-                  {mode === 'removed' ? (
-                    <span className="slb-tokrow-sub">{t('slackBridge.shared.removed')}</span>
-                  ) : (
-                    <span className={saved.set ? 'slb-tokrow-sub slb-mono' : 'slb-tokrow-sub'}>{shownMask}</span>
-                  )}
-                </div>
-                {mode === 'idle' && (
-                  <>
-                    <Button size="sm" onClick={() => setMode(kind, 'replace')} data-testid={`sb-shared-replace-${kind}`}>
-                      {saved.set ? t('slackBridge.shared.replace') : t('slackBridge.shared.add')}
-                    </Button>
-                    {saved.set && (
-                      <Button size="sm" variant="ghost" className="slb-danger-text" onClick={() => setMode(kind, 'confirmRemove')} data-testid={`sb-shared-remove-${kind}`}>
-                        {t('slackBridge.shared.remove')}
-                      </Button>
-                    )}
-                  </>
+      {KINDS.map(kind => {
+        const saved = savedState(primary, kind);
+        const mode = modes[kind];
+        const tokenName = t(NAME[kind]);
+        return (
+          <Row
+            key={kind}
+            data-token={kind}
+            data-testid={`sb-shared-row-${kind}`}
+            label={t(LABEL[kind])}
+            help={mode === 'removed' ? t('slackBridge.shared.removed')
+              : saved.set ? <span className="mono">{maskedDisplay(saved.masked) || `${TOKEN_PREFIX[kind]}••••`}</span>
+              : t('slackBridge.shared.notSet')}
+            control={mode === 'idle' ? (
+              <>
+                <Button size="sm" onClick={() => setMode(kind, 'replace')} data-testid={`sb-shared-replace-${kind}`}>
+                  {saved.set ? t('slackBridge.shared.replace') : t('slackBridge.shared.add')}
+                </Button>
+                {saved.set && (
+                  <Button size="sm" variant="danger-soft" onClick={() => { void remove(kind); }} data-testid={`sb-shared-remove-${kind}`}>
+                    {t('slackBridge.shared.remove')}
+                  </Button>
                 )}
-                {mode === 'confirmRemove' && (
-                  <span className="slb-confirm" role="group" aria-label={fmt(t, 'slackBridge.shared.removeConfirm', { token: tokenName })}>
-                    <span>{fmt(t, 'slackBridge.shared.removeConfirm', { token: tokenName })}</span>
-                    <Button size="sm" variant="ghost" onClick={() => setMode(kind, 'idle')} autoFocus>{t('slackBridge.shared.removeNo')}</Button>
-                    <Button size="sm" variant="danger-soft" onClick={() => setMode(kind, 'removed')} data-testid={`sb-shared-remove-yes-${kind}`}>
-                      {t('slackBridge.shared.removeYes')}
-                    </Button>
-                  </span>
-                )}
-                {mode === 'removed' && (
-                  <Button size="sm" variant="ghost" onClick={() => setMode(kind, 'idle')}>{t('slackBridge.shared.removeNo')}</Button>
-                )}
-              </div>
-              {/* Mounted only while replacing; unmounting drops the value. */}
-              {mode === 'replace' && (
+              </>
+            ) : mode === 'removed' && (
+              <Button size="sm" onClick={() => setMode(kind, 'idle')}>{t('slackBridge.shared.removeNo')}</Button>
+            )}
+          >
+            {/* Mounted only while replacing; unmounting drops the value. */}
+            {mode === 'replace' && (
+              <div className="slb-paste">
                 <TokenField
                   ref={refs[kind]}
                   label={fmt(t, 'slackBridge.shared.paste', { token: tokenName })}
@@ -261,29 +246,27 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
                   testId={`sb-shared-${kind}-token`}
                   onInput={() => read(kind)}
                   onBlur={() => blur(kind)}
-                  disabled={busy !== null}
                   autoFocus
                 />
-              )}
-            </div>
-          );
-        })}
+              </div>
+            )}
+          </Row>
+        );
+      })}
 
-        {errors.top && <Note tone="err" alert title={errors.top} testId="sb-shared-error" />}
-        {result && (
-          result.ok ? (
-            <Note tone="ok" title={t('slackBridge.test.ok')} testId="sb-shared-result">
-              <CheckList items={sharedChecks(t, result)} />
-            </Note>
-          ) : (
-            <Note tone="err" alert title={t('slackBridge.test.fail')} testId="sb-shared-result">
-              <CheckList items={sharedChecks(t, result)} />
-              {failureCauses(t, { authTest: result.authTest, socketMode: result.socketMode, userAuth: result.userAuth }).map(line => <span key={line}>{line}</span>)}
-            </Note>
-          )
-        )}
-        <p className="slb-secret"><ShieldCheck aria-hidden />{t(secretNoteKey(secretBackend))}</p>
-      </div>
+      {result && (
+        result.ok ? (
+          <Note tone="ok" title={t('slackBridge.test.ok')} testId="sb-shared-result">
+            <CheckList items={sharedChecks(t, result)} />
+          </Note>
+        ) : (
+          <Note tone="err" alert title={t('slackBridge.test.fail')} testId="sb-shared-result">
+            <CheckList items={sharedChecks(t, result)} />
+            {failureCauses(t, { authTest: result.authTest, socketMode: result.socketMode, userAuth: result.userAuth }).map(line => <span key={line}>{line}</span>)}
+          </Note>
+        )
+      )}
+      <SecretNote t={t} backend={secretBackend} />
     </Dialog>
   );
 }

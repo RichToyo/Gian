@@ -75,7 +75,7 @@ describe('Phase 1 Round 2 UI regressions', () => {
     expect(document.body.textContent).not.toContain('NaN');
     expect(screen.getAllByText('+3').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('hello.txt')).toBeInTheDocument();
-    const statusBadges = Array.from(document.querySelectorAll('.cs-badge')).map(el => el.textContent?.trim());
+    const statusBadges = Array.from(document.querySelectorAll('.cs-file .file-mark')).map(el => el.textContent?.trim());
     expect(statusBadges).toContain('A');
     expect(statusBadges).not.toContain('?');
   });
@@ -115,11 +115,9 @@ describe('Phase 1 Round 2 UI regressions', () => {
 
     await screen.findByTestId('timeline');
     // v0.8.4 WS-B2: the one Members pill carries the summary as its tooltip.
-    expect(screen.getByTestId('members-toggle')).toHaveAttribute('title', 'You and 1 bot');
-    await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
-    const form = screen.getByTestId('main-composer');
-    expect(within(form).queryByTestId('main-composer-at')).toBeNull();
-    expect(within(form).getAllByTestId('mention-open')).toHaveLength(1);
+    expect(screen.getByTestId('members-toggle')).toHaveAttribute('data-tip', 'You and 1 bot');
+    // One way to mention somebody, not two side by side.
+    expect(within(screen.getByTestId('main-composer')).getAllByRole('button', { name: /mention/i })).toHaveLength(1);
     view1.unmount();
 
     // Case 2: 2 bot members -> "You and 2 bots".
@@ -140,7 +138,7 @@ describe('Phase 1 Round 2 UI regressions', () => {
       </LocaleProvider>,
     );
     await screen.findByTestId('timeline');
-    expect(screen.getByTestId('members-toggle')).toHaveAttribute('title', 'You and 2 bots');
+    expect(screen.getByTestId('members-toggle')).toHaveAttribute('data-tip', 'You and 2 bots');
     view2.unmount();
   });
 

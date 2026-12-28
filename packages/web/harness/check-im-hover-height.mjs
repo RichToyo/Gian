@@ -49,10 +49,10 @@ try {
         const row = rows.nth(i);
         await row.hover();
         await check();
-        const more = row.locator(':scope > .cv-acts .cv-act-more');
+        const more = row.locator(':scope > .cv-acts [data-testid^="act-more-"]');
         if (await more.count() === 0) continue;
         await more.click();
-        await row.locator('.cv-more-menu').waitFor();
+        await page.locator('[role="menu"]').waitFor();
         menus += 1;
         await check();
         await page.keyboard.press('Escape');

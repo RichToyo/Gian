@@ -32,11 +32,6 @@ import {
   type InlineComposerEditorHandle,
 } from '../src/components/composer/InlineComposerEditor.js';
 import type { ComposerFileOption } from '../src/components/composer/capabilities.js';
-import {
-  UPWARD_POPOVER_GAP,
-  UPWARD_POPOVER_MARGIN,
-  UPWARD_POPOVER_MIN_HEIGHT,
-} from '../src/components/composer/upward-popover.js';
 
 const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
 const textRect = Object.getOwnPropertyDescriptor(Text.prototype, 'getBoundingClientRect');
@@ -110,8 +105,8 @@ describe('InlineComposerEditor', () => {
     expect(editorFrame?.parentElement).toContainElement(title);
     expect(editorFrame?.querySelector('.composer-rich-placeholder')).toHaveTextContent('Message');
 
-    const css = readFileSync('src/styles/gian-v2.css', 'utf8');
-    const anchorRule = css.match(/\.composer-rich-wrap\s*\{([^}]*)\}/);
+    const css = readFileSync('src/components/composer/composer.css', 'utf8');
+    const anchorRule = css.match(/^\.composer-rich-wrap\s*\{([^}]*)\}/m);
     expect(anchorRule).not.toBeNull();
     expect(anchorRule![1]).toContain('position: relative');
   });
@@ -586,10 +581,10 @@ describe('InlineComposerEditor markdown', () => {
 
     // Marker CSS contract: the composer list classes must NOT suppress
     // ::marker (only the nested-list wrapper row may).
-    const css = readFileSync('src/styles/gian-v2.css', 'utf8');
-    const containers = css.match(/\.composer-md-ul,\s*\n\.composer-md-ol\s*\{([^}]*)\}/);
-    expect(containers).not.toBeNull();
-    expect(containers![1]).not.toContain('list-style');
+    const css = readFileSync('src/components/composer/composer.css', 'utf8');
+    for (const [list, marker] of [['ul', 'disc'], ['ol', 'decimal']] as const) {
+      expect(css).toMatch(new RegExp(`\\.composer-md-${list} \\{ list-style-type: ${marker}; \\}`));
+    }
     const item = css.match(/\.composer-md-li\s*\{([^}]*)\}/);
     expect(item).not.toBeNull();
     expect(item![1]).not.toContain('list-style');
@@ -1222,15 +1217,15 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, 'ind');
 
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-pop')).not.toBeNull());
-    const row = document.body.querySelector('.cmp-file-row')!;
-    expect(row.querySelector('.cmp-file-name')!.textContent).toBe('index.ts');
+    await waitFor(() => expect(document.body.querySelector('.suggest')).not.toBeNull());
+    const row = document.body.querySelector('.suggest .ui-menu-item')!;
+    expect(row.querySelector('.suggest-title')!.textContent).toBe('index.ts');
     // The matched substring is bolded; the muted directory trails the name.
-    expect(row.querySelector('.cmp-file-name strong')!.textContent).toBe('ind');
-    expect(row.querySelector('.cmp-file-path')!.textContent).toBe('src');
-    expect(document.body.querySelector('.cmp-file-hint')!.textContent).toContain('↑↓');
+    expect(row.querySelector('.suggest-title strong')!.textContent).toBe('ind');
+    expect(row.querySelector('.suggest-detail')!.textContent).toBe('src');
+    expect(document.body.querySelector('.ui-key-help')!.textContent).toContain('↑↓');
     // The first row is preselected once results land.
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-row.active')).not.toBeNull());
+    await waitFor(() => expect(document.body.querySelector('.suggest .ui-menu-item.is-now')).not.toBeNull());
 
     keydown(editor, KEY_ENTER_COMMAND, 'Enter');
     expect(onFileReference).toHaveBeenCalledTimes(1);
@@ -1249,7 +1244,7 @@ describe('InlineComposerEditor @ file mention', () => {
         { type: 'text', text: ' ' },
       ],
     }));
-    expect(document.body.querySelector('.cmp-file-pop')).toBeNull();
+    expect(document.body.querySelector('.suggest')).toBeNull();
 
     const chip = screen.getByRole('textbox').querySelector('.composer-inline-reference')!;
     expect(chip.getAttribute('data-reference-kind')).toBe('file');
@@ -1263,18 +1258,16 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, 'ind');
 
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-pop')).not.toBeNull());
-    const pop = document.body.querySelector<HTMLElement>('.cmp-file-pop')!;
-    // Portaled straight to the body (escapes the Lexical typeahead anchor,
-    // whose caret-relative geometry opens downward) and anchored bottom-up
-    // like the `+` menu: `bottom` carries the position, `top` stays unset.
+    await waitFor(() => expect(document.body.querySelector('.suggest')).not.toBeNull());
+    const pop = document.body.querySelector<HTMLElement>('.suggest')!;
+    // Over the box and as wide as it: `bottom` carries the place, `top` stays
+    // unset, so it grows upward.
     expect(pop.parentElement).toBe(document.body);
-    expect(pop.style.bottom).toBe(`${window.innerHeight + UPWARD_POPOVER_GAP}px`);
+    expect(pop.style.bottom).toBe(`${window.innerHeight + 4}px`);
     expect(pop.style.top).toBe('');
-    // jsdom rects are all-zero, so the space-above clamp floors the height.
-    expect(pop.style.maxHeight).toBe(`${UPWARD_POPOVER_MIN_HEIGHT}px`);
-    // Zero caret x clamps to the viewport margin.
-    expect(pop.style.left).toBe(`${UPWARD_POPOVER_MARGIN}px`);
+    // In jsdom every box is empty, at 0: the least height a list gets.
+    expect(pop.style.maxHeight).toBe('96px');
+    expect(pop.style.left).toBe('0px');
   });
 
   it('moves the highlight with the arrow keys and accepts it with Enter', async () => {
@@ -1285,20 +1278,66 @@ describe('InlineComposerEditor @ file mention', () => {
     openPopover(editor, '');
 
     await waitFor(() => {
-      const rows = document.body.querySelectorAll('.cmp-file-row');
+      const rows = document.body.querySelectorAll('.suggest .ui-menu-item');
       expect(rows).toHaveLength(2);
-      expect(rows[0]!.className).toContain('active');
+      expect(rows[0]!.className).toContain('is-now');
     });
     keydown(editor, KEY_ARROW_DOWN_COMMAND, 'ArrowDown');
     await waitFor(() => {
-      const rows = document.body.querySelectorAll('.cmp-file-row');
-      expect(rows[1]!.className).toContain('active');
+      const rows = document.body.querySelectorAll('.suggest .ui-menu-item');
+      expect(rows[1]!.className).toContain('is-now');
     });
 
     keydown(editor, KEY_ENTER_COMMAND, 'Enter');
     await waitFor(() => {
       expect(onFileReference).toHaveBeenCalledWith(expect.objectContaining({ name: 'app.ts' }));
     });
+  });
+
+  it('takes an arrow key as soon as the files are there to see', async () => {
+    const onFileReference = vi.fn();
+    renderMentionEditor({ onFileQuery: async () => FILES, onFileReference });
+    const editor = renderedEditor();
+    const rows = () => [...document.body.querySelectorAll('.suggest .ui-menu-item')];
+    // Pressed in the same moment as the rows are drawn, before anything else runs.
+    const pressed = new Promise<void>(resolve => {
+      const observer = new MutationObserver(() => {
+        if (rows().length !== 2) return;
+        observer.disconnect();
+        keydown(editor, KEY_ARROW_DOWN_COMMAND, 'ArrowDown');
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    openPopover(editor, '');
+    await pressed;
+    await waitFor(() => expect(rows().map(row => row.classList.contains('is-now'))).toEqual([false, true]));
+  });
+
+  it('keeps the chosen file when the list comes in again with another one in front of it', async () => {
+    const more = [{ path: '/repo/src/aaa.ts', relPath: 'src/aaa.ts', name: 'aaa.ts' }, ...FILES];
+    let files = FILES;
+    const onFileQuery = vi.fn(async () => files);
+    renderMentionEditor({ onFileQuery, onFileReference: vi.fn() });
+    const editor = renderedEditor();
+    const again = () => act(() => editor.update(() => { $getRoot().selectEnd(); $getRoot().markDirty(); }));
+    const chosen = () => document.body.querySelector('.suggest .ui-menu-item.is-now .suggest-title')?.textContent;
+    const count = () => document.body.querySelectorAll('.suggest .ui-menu-item').length;
+    openPopover(editor, '');
+    await waitFor(() => expect(count()).toBe(2));
+    // Nobody has chosen yet: the first one, whatever it is.
+    files = more;
+    again();
+    await waitFor(() => expect([count(), chosen()]).toEqual([3, 'aaa.ts']));
+    files = FILES;
+    again();
+    await waitFor(() => expect(count()).toBe(2));
+    keydown(editor, KEY_ARROW_DOWN_COMMAND, 'ArrowDown');
+    await waitFor(() => expect(chosen()).toBe('app.ts'));
+    files = more;
+    again();
+    await waitFor(() => expect(count()).toBe(3));
+    expect(chosen()).toBe('app.ts');
   });
 
   it('dismisses on Escape without inserting a chip', async () => {
@@ -1308,9 +1347,9 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, 'a');
 
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-pop')).not.toBeNull());
+    await waitFor(() => expect(document.body.querySelector('.suggest')).not.toBeNull());
     keydown(editor, KEY_ESCAPE_COMMAND, 'Escape');
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-pop')).toBeNull());
+    await waitFor(() => expect(document.body.querySelector('.suggest')).toBeNull());
     expect(onFileReference).not.toHaveBeenCalled();
     // The literal query text stays in the editor.
     expect(screen.getByRole('textbox').textContent).toContain('@a');
@@ -1322,8 +1361,8 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, 'zzzz');
 
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-empty')).not.toBeNull());
-    expect(document.body.querySelector('.cmp-file-empty')!.textContent).toBe('No matching files');
+    await waitFor(() => expect(document.body.querySelector('.suggest .ui-menu-note')).not.toBeNull());
+    expect(document.body.querySelector('.suggest .ui-menu-note')!.textContent).toBe('No matching files');
   });
 
   it('selects a row by pointer', async () => {
@@ -1333,16 +1372,14 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, 'app');
 
-    await waitFor(() => expect(document.body.querySelectorAll('.cmp-file-row')).toHaveLength(2));
-    const row = [...document.body.querySelectorAll('.cmp-file-row')]
+    await waitFor(() => expect(document.body.querySelectorAll('.suggest .ui-menu-item')).toHaveLength(2));
+    const row = [...document.body.querySelectorAll('.suggest .ui-menu-item')]
       .find(el => el.textContent?.includes('app.ts'))!;
     act(() => {
-      // jsdom has no PointerEvent constructor; React's onPointerDown listens
-      // for the 'pointerdown' event type, which a plain MouseEvent satisfies.
-      row.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
     expect(onFileReference).toHaveBeenCalledWith(expect.objectContaining({ name: 'app.ts' }));
-    await waitFor(() => expect(document.body.querySelector('.cmp-file-pop')).toBeNull());
+    await waitFor(() => expect(document.body.querySelector('.suggest')).toBeNull());
   });
 
   it('keeps @ as plain text when no file query source is provided', async () => {
@@ -1351,7 +1388,7 @@ describe('InlineComposerEditor @ file mention', () => {
     openPopover(editor, 'ind');
     // Give the (absent) plugin a beat to wrongly open.
     await new Promise(resolve => setTimeout(resolve, 50));
-    expect(document.body.querySelector('.cmp-file-pop')).toBeNull();
+    expect(document.body.querySelector('.suggest')).toBeNull();
     expect(screen.getByRole('textbox').textContent).toContain('@ind');
   });
 });

@@ -63,7 +63,7 @@ describe('TranscriptMinimap', () => {
 
     try {
       render(
-        <div className="main">
+        <div className="cv-chat">
           <div
             className="main-scroll"
             ref={node => { if (node) node.scrollTo = scrollTo; }}
@@ -86,7 +86,7 @@ describe('TranscriptMinimap', () => {
       expect(screen.getByText('The Browser runs without Node integration.')).toBeInTheDocument();
 
       await userEvent.click(second);
-      expect(scrollTo).toHaveBeenCalledWith({ top: 216, behavior: 'smooth' });
+      expect(scrollTo).toHaveBeenCalledWith({ top: 216 });
     } finally {
       restorePrototypeProperty('clientWidth', originalClientWidth);
       restorePrototypeProperty('clientHeight', originalClientHeight);
@@ -104,7 +104,7 @@ describe('TranscriptMinimap', () => {
     });
     try {
       const { container } = render(
-        <div className="main">
+        <div className="cv-chat">
           <div className="main-scroll">
             <div className="transcript">
               <div data-msg-id="1:user:u1" />

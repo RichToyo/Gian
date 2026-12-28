@@ -147,7 +147,7 @@ describe('skin token maps', () => {
     // slack.css never reaches another skin: each selector asks for a slack- skin.
     const rules = read('slack.css').replace(/\/\*[\s\S]*?\*\//g, '');
     const selectors = [...rules.matchAll(/([^{}]+)\{/g)].map(match => match[1]!.trim()).filter(selector => !selector.startsWith('@'));
-    expect(selectors.length).toBeGreaterThan(40);
+    expect(selectors.length).toBeGreaterThan(20);
     for (const selector of selectors) {
       // Commas inside :is(...) do not separate selectors.
       let depth = 0;

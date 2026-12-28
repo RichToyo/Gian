@@ -10,6 +10,7 @@ const xtermState = vi.hoisted(() => ({
     rows: number;
     disposed: boolean;
   }>,
+  openLink: null as null | ((event: MouseEvent, url: string) => void),
 }));
 
 vi.mock('@xterm/xterm', () => ({
@@ -39,7 +40,9 @@ vi.mock('@xterm/addon-fit', () => ({
 }));
 
 vi.mock('@xterm/addon-web-links', () => ({
-  WebLinksAddon: class MockWebLinksAddon {},
+  WebLinksAddon: class MockWebLinksAddon {
+    constructor(open: (event: MouseEvent, url: string) => void) { xtermState.openLink = open; }
+  },
 }));
 
 import { Terminal } from '../src/components/Terminal.js';
@@ -132,5 +135,31 @@ describe('Terminal live preferences', () => {
 
     expect(sendResize).toHaveBeenCalledTimes(before + 1);
     expect(sendResize).toHaveBeenLastCalledWith(101, 24);
+  });
+
+  // The add-on's own way opens an empty window and then sends it to the address: the Mac app refuses that, so nothing opened (v0.8.5).
+  it('opens a link as the links of a conversation do', () => {
+    const wire: TerminalWire = { sendInput: vi.fn(), sendResize: vi.fn(), requestReplay: vi.fn(), subscribe: vi.fn(() => vi.fn()) };
+    const onOpenLink = vi.fn();
+    const window_ = vi.spyOn(window, 'open').mockReturnValue(null);
+    const at = (onOpen?: typeof onOpenLink) => (
+      <Terminal instanceKey="term:links" wire={wire} preferences={DEFAULT_TERMINAL_PREFERENCES} {...(onOpen ? { onOpenLink: onOpen } : {})} />
+    );
+    const view = render(at(onOpenLink));
+    const click = (options: MouseEventInit = {}) => xtermState.openLink!(new MouseEvent('mouseup', { button: 0, ...options }), 'https://example.test/a');
+    click();
+    expect(onOpenLink).toHaveBeenLastCalledWith('https://example.test/a', false);
+    click({ metaKey: true });
+    expect(onOpenLink).toHaveBeenLastCalledWith('https://example.test/a', true);
+    // Option: the default browser, as everywhere.
+    click({ altKey: true });
+    expect(onOpenLink).toHaveBeenCalledTimes(2);
+    expect(window_).toHaveBeenLastCalledWith('https://example.test/a', '_blank', 'noopener,noreferrer');
+    // Without a Browser of its own (a plain web page): a window with the address from the start.
+    view.rerender(at());
+    window_.mockClear();
+    click();
+    expect(window_.mock.calls).toEqual([['https://example.test/a', '_blank', 'noopener,noreferrer']]);
+    window_.mockRestore();
   });
 });

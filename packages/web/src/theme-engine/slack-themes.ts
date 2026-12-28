@@ -23,7 +23,7 @@
  * (packages/host-go/internal/storage/slack_themes.go).
  */
 
-import { contrast, cssExactOklch, mixOklab, srgbToOklch, type Paint, type Rgb } from './color.js';
+import { contrast, cssExactOklch, srgbToOklch, type Paint, type Rgb } from './color.js';
 import { CONTENT_COPIES } from './apply.js';
 import { cssPaint } from './backdrop.js';
 import { DARK_SHADOWS, darkCanvasEntries } from './dark-canvas.js';
@@ -670,28 +670,6 @@ const CONTENT_EXTRAS: Record<SlackPaletteMode, readonly (readonly [string, Slack
   ],
 };
 
-/** A status word on that status's own tint, where Slack's two colours leave
- *  less than 4.5:1 (its green on its green is 4.2). The tint stays Slack's;
- *  the word goes towards the text colour until it reads on every surface, at
- *  rest, under the pointer and selected. */
-const STATUS_WORDS = [
-  ['--ok-word', 'success.fg', 'success.soft'], ['--danger-word', 'danger.fg', 'danger.soft'],
-  ['--info-word', 'info.fg', 'info.soft'], ['--accent-word', 'accent.text', 'accent.soft'],
-] as const satisfies readonly (readonly [string, TokenKey, TokenKey])[];
-
-export function slackStatusWord(mode: SlackPaletteMode, word: TokenKey, tint: TokenKey): SlackColor {
-  const at = (key: TokenKey) => CONTENT[mode][key]!;
-  const [canvas, card] = [at('surface.base'), at('surface.raised')];
-  const grounds = [canvas, card, slackOver(at('list.hover'), canvas), slackOver(at('list.hover'), card), slackOver(at('list.active'), canvas)]
-    .map(ground => slackOver(at(tint), ground));
-  for (let part = 0; part <= 1; part += 0.02) {
-    const [r, g, b] = mixOklab(rgb01(at(word)), rgb01(at('text.primary')), part);
-    const color: SlackColor = [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 1];
-    if (grounds.every(ground => colorContrast(color, ground) >= 4.5)) return color;
-  }
-  return at('text.primary');
-}
-
 /** The content tokens as plain colours (the contrast report reads them). */
 export function slackContentTokens(mode: SlackPaletteMode): Partial<Record<TokenKey, SlackColor>> {
   return CONTENT[mode];
@@ -741,10 +719,6 @@ export function slackThemeVars(theme: SlackTheme, mode: SlackPaletteMode, gradie
     ['--slk-badge', slackCss(window.badge)],
     ['--slk-badge-text', slackCss(readableOn(window.badgeText, window.badge))],
   );
-  // Light text on the rail in light mode: Gian's dark amber count would vanish
-  // there (styles/bots-v08.css).
-  if (rail.scope === 'inverted') vars.push(['--sb-needs', slackCss(side.text)]);
   for (const [cssVar, color] of CONTENT_EXTRAS[mode]) vars.push([cssVar, contentCss(color)]);
-  for (const [cssVar, word, tint] of STATUS_WORDS) vars.push([cssVar, contentCss(slackStatusWord(mode, word, tint))]);
   return vars;
 }

@@ -92,6 +92,7 @@ type Bot struct {
 	ID                    string   `json:"id"`
 	Name                  string   `json:"name"`
 	AgentID               string   `json:"agentId,omitempty"`
+	PendingAgentID        string   `json:"pendingAgentId,omitempty"`
 	SessionID             string   `json:"sessionId,omitempty"`
 	WorkspaceID           *string  `json:"workspaceId"`
 	HomeWorkspaceID       *string  `json:"homeWorkspaceId"`
@@ -267,7 +268,7 @@ type BotActivityView struct {
 	Done            []BotTaskSummary    `json:"done"`
 	MemoryUpdatedAt *int64              `json:"memoryUpdatedAt"`
 	Context         *BotActivityContext `json:"context"`
-	Tasks           []TaskProjection    `json:"tasks"`
+	Tasks           []ActivityTask      `json:"tasks"`
 	Events          []PAEvent           `json:"events"`
 	NextCursor      any                 `json:"nextCursor"`
 }
@@ -594,8 +595,8 @@ type SearchResult struct {
 	Complete bool        `json:"complete"`
 }
 
-// TaskProjection summarizes a bot job and its worker assignments for UI views.
-type TaskProjection struct {
+// ActivityTask retains the legacy aggregates on the activity endpoint only.
+type ActivityTask struct {
 	Job         Job          `json:"job"`
 	Assignments []Assignment `json:"assignments"`
 	Asks        []Ask        `json:"asks"`

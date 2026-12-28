@@ -1,10 +1,10 @@
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { Workbench } from '../src/components/shell/Workbench.js';
 import { describeHostTab, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import type { TabFace } from '../src/components/shell/TabStrip.js';
+import type { TabFace } from '../src/components/shell/TabRow.js';
 import { initialWorkbench, openTab } from '../src/workbench/model.js';
 
 function fakeRuntime(entries: Record<string, { title: string; kind: 'dm' | 'group'; unread: number }>, unreadThreadCount: number): HostConversationsRuntime {
@@ -36,13 +36,13 @@ describe('tab bar unread badges', () => {
     const faces: Record<string, Partial<TabFace>> = { plain: {}, zero: { badge: 0 }, five: { badge: 5, badgeLabel: '5 unread' }, many: { badge: 142, badgeLabel: '142 unread' } };
     render(
       <LocaleProvider locale="en">
-        <ContextMenuProvider>
+        <MenuProvider>
           <Workbench
             state={Object.keys(faces).reduce((state, sessionId) => openTab(state, { kind: 'chat', sessionId }), initialWorkbench())}
             describe={({ ref }) => ({ title: 'Tab', icon: null, ...(ref.kind === 'chat' ? faces[ref.sessionId] : {}) })}
             {...{ update: vi.fn(), renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn(), onNewTab: vi.fn() }}
           />
-        </ContextMenuProvider>
+        </MenuProvider>
       </LocaleProvider>,
     );
 

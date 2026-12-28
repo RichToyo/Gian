@@ -38,22 +38,6 @@ const (
 var (
 	_ pa.UnifiedIMBridge = (*PABridge)(nil)
 
-	allowedPAReactionEmojis = map[string]bool{
-		"👍":  true,
-		"👎":  true,
-		"✅":  true,
-		"❌":  true,
-		"👀":  true,
-		"🙏":  true,
-		"🎉":  true,
-		"❤️": true,
-		"😂":  true,
-		"🚀":  true,
-		"⏸️": true,
-		"🔁":  true,
-		"❓":  true,
-	}
-
 	remoteBotColors = []string{"blue", "green", "amber", "purple", "coral", "teal"}
 )
 
@@ -289,7 +273,7 @@ func (b *PABridge) projectReactions(reactions []contract.Reaction, snap runtimeS
 	seen := make(map[string]struct{}, len(reactions))
 	for _, rx := range reactions {
 		emoji := NormalizeReactionEmoji(rx.Emoji)
-		if !allowedPAReactionEmojis[emoji] {
+		if !im.ValidReactionEmoji(emoji) {
 			continue
 		}
 		for _, mid := range rx.MemberIDs {
@@ -473,7 +457,6 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 			"members":        projectedMembers,
 			"busy":           busy,
 			"unread":         unread,
-			"needsYou":       0,
 			"canSendOffline": canSendOffline,
 		})
 		if len(items) >= limit {
@@ -482,6 +465,39 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 	}
 	return items, nil
 }
+
+func (b *PABridge) OwnerRooms(ctx context.Context) []pa.OwnerRoom {
+	convs, err := b.rt.warmDirectoryData(ctx, false, 0)
+	if err != nil {
+		return nil
+	}
+	snap := b.rt.snapshot()
+	var rooms []pa.OwnerRoom
+	for _, c := range convs {
+		if c.Archived {
+			continue
+		}
+		room := pa.OwnerRoom{ID: c.ID, Epoch: "1", Title: c.Name, DM: c.Kind == contract.DM}
+		members, _ := b.rt.cachedMembers(c.ID)
+		for _, m := range members {
+			if m.Actor.Kind != contract.Bot {
+				continue
+			}
+			actor := b.memberToPAActor(m, snap)
+			if id, ok := actor["id"].(string); ok && actor["remote"] == nil {
+				room.BotIDs = append(room.BotIDs, id)
+			}
+		}
+		rooms = append(rooms, room)
+	}
+	return rooms
+}
+
+func (b *PABridge) NotifyOwnerChange(scope, id string) {
+	b.rt.emitChanged(scope, id)
+}
+
+func (b *PABridge) ReserveOwnerRevision() uint64 { return b.rt.revision.Add(1) }
 
 func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[string]any {
 	envName := rm.HostLabel
@@ -757,6 +773,77 @@ type storedComposer struct {
 	PastedAttachmentIDs []string         `json:"pasted_attachment_ids,omitempty"`
 }
 
+// A folder reference has no kind discriminator in the composer document.
+func folderDocument(doc map[string]any, items []map[string]any) map[string]any {
+	segments, _ := doc["segments"].([]any)
+	if len(segments) == 0 || len(items) == 0 {
+		return doc
+	}
+	folders := make(map[string]bool)
+	for _, it := range items {
+		if id, _ := it["id"].(string); id != "" && it["type"] == "folder" {
+			folders[id] = true
+		}
+	}
+	var updated []any
+	for i, raw := range segments {
+		seg, _ := raw.(map[string]any)
+		id, _ := seg["id"].(string)
+		if !folders[id] || seg["type"] != "reference" || seg["referenceType"] != "context" || seg["kind"] != "file" {
+			continue
+		}
+		if updated == nil {
+			updated = slices.Clone(segments)
+			doc = maps.Clone(doc)
+			doc["segments"] = updated
+		}
+		ref := maps.Clone(seg)
+		delete(ref, "kind")
+		updated[i] = ref
+	}
+	return doc
+}
+
+func (sc storedComposer) hasFolderPlaceholder(m contract.Message) bool {
+	return sc.EmptyText && m.EditedAt == nil && m.Body == "[Attachment]" &&
+		slices.ContainsFunc(sc.ContextItems, func(it map[string]any) bool {
+			path, _ := it["path"].(string)
+			return it["type"] == "folder" && path != ""
+		})
+}
+
+func (r *Runtime) composerPayload(ctx context.Context, state *syncStateStore, msg contract.Message) ([]byte, error) {
+	if msg.Sender.Kind == contract.Human && r.isOwnerMemberID(msg.Sender.ID) {
+		if raw, ok := r.postingComposers.Load([2]string{msg.ConversationID, msg.ClientMsgID}); ok {
+			return raw.([]byte), nil
+		}
+	}
+	return state.GetComposer(ctx, msg.ID)
+}
+
+// Keep local paths out of the shared message body, including Slack mirrors.
+func (r *Runtime) localWakeMessage(ctx context.Context, msg contract.Message) im.Message {
+	m := toIMMessage(msg)
+	if msg.Sender.Kind != contract.Human || !r.isOwnerMemberID(msg.Sender.ID) {
+		return m
+	}
+	raw, err := r.composerPayload(ctx, r.snapshot().state, msg)
+	var sc storedComposer
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &sc) != nil {
+		return m
+	}
+	if sc.hasFolderPlaceholder(msg) {
+		m.Body = ""
+	}
+	var notes []string
+	for _, it := range sc.ContextItems {
+		if path, _ := it["path"].(string); it["type"] == "folder" && path != "" {
+			notes = append(notes, fmt.Sprintf("[Folder: %q]", path))
+		}
+	}
+	return appendWakeAttachmentNotes(m, notes)
+}
+
 func (b *PABridge) buildBaseMessageItem(
 	ctx context.Context,
 	channelID string,
@@ -804,11 +891,14 @@ func (b *PABridge) buildBaseMessageItem(
 		item["deliveries"] = d
 	}
 	if snap.state != nil {
-		if raw, err := snap.state.GetComposer(ctx, m.ID); err == nil && len(raw) > 0 {
+		if raw, err := b.rt.composerPayload(ctx, snap.state, m); err == nil && len(raw) > 0 {
 			var sc storedComposer
 			if json.Unmarshal(raw, &sc) == nil {
 				if len(sc.ContextItems) > 0 {
 					item["context_items"] = sc.ContextItems
+					if sc.hasFolderPlaceholder(m) {
+						item["text"] = ""
+					}
 					if len(sc.PastedAttachmentIDs) > 0 && len(m.Attachments) > 0 {
 						hidden := make(map[string]bool, len(sc.PastedAttachmentIDs))
 						for _, id := range sc.PastedAttachmentIDs {
@@ -919,14 +1009,35 @@ func historyReplies(ctx context.Context, snap runtimeSnapshot, channelID string,
 
 // GetHistory returns the V2 main channel timeline (root posts + single-row alsoSend replies, ZERO mirror rows).
 func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
-	return b.historyPage(ctx, channelID, cursor, "", limit)
+	return b.historyPage(ctx, channelID, cursor, "", limit, nil)
+}
+
+// GetHistoryAt reuses the time index, then reads the same bounded window as
+// a search jump. Store-less clients locate the anchor in the SDK snapshot.
+func (b *PABridge) GetHistoryAt(ctx context.Context, channelID string, at int64, limit int) (map[string]any, error) {
+	if h := b.partsOf(ctx, b.rt.snapshot(), channelID); h != nil {
+		scope := historyScope{conv: channelID}
+		order := h.order(scope)
+		order.mu.Lock()
+		var id string
+		if err := order.update(ctx, h, scope); err == nil && len(order.places) > 0 {
+			i := sort.Search(len(order.places), func(i int) bool { return order.places[i].at.UnixMilli() >= at })
+			seq := order.places[min(i, len(order.places)-1)].seq
+			_ = h.read.QueryRowContext(ctx, "SELECT id FROM messages WHERE conv=? AND seq=?", channelID, seq).Scan(&id)
+		}
+		order.mu.Unlock()
+		if id != "" {
+			return b.GetHistoryAround(ctx, channelID, id, limit)
+		}
+	}
+	return b.historyPage(ctx, channelID, "", "", limit, &at)
 }
 
 // GetHistoryAround returns the page of the timeline with entryID in its middle
 // (a search result far back). newerCursor names the first entry after the page:
 // read around it for the next one. ErrNotFound when the timeline has no such entry.
 func (b *PABridge) GetHistoryAround(ctx context.Context, channelID, entryID string, limit int) (map[string]any, error) {
-	return b.historyPage(ctx, channelID, "", entryID, limit)
+	return b.historyPage(ctx, channelID, "", entryID, limit, nil)
 }
 
 // readTimeline lists the messages historyPage cuts its page from: a window
@@ -981,7 +1092,7 @@ func (b *PABridge) threadSummaries(ctx context.Context, snap runtimeSnapshot, ch
 	return out
 }
 
-func (b *PABridge) historyPage(ctx context.Context, channelID, cursor, around string, limit int) (map[string]any, error) {
+func (b *PABridge) historyPage(ctx context.Context, channelID, cursor, around string, limit int, at *int64) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
@@ -995,18 +1106,25 @@ func (b *PABridge) historyPage(ctx context.Context, channelID, cursor, around st
 		members []contract.Member
 		mErr    error
 	)
+	read := func() ([]contract.Message, bool, error) {
+		if at != nil {
+			msgs, err := snap.client.ListMessages(ctx, channelID, "")
+			return msgs, true, err
+		}
+		return b.readTimeline(ctx, snap, channelID, cursor, around, limit)
+	}
 	if hasCachedMem {
 		members = cachedMem
 		if !freshMem {
 			b.rt.triggerMembersRefreshAsync(channelID)
 		}
-		msgs, whole, err = b.readTimeline(ctx, snap, channelID, cursor, around, limit)
+		msgs, whole, err = read()
 	} else {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			msgs, whole, err = b.readTimeline(ctx, snap, channelID, cursor, around, limit)
+			msgs, whole, err = read()
 		}()
 		go func() {
 			defer wg.Done()
@@ -1092,6 +1210,15 @@ func (b *PABridge) historyPage(ctx context.Context, channelID, cursor, around st
 		})
 	}
 
+	if at != nil && len(combined) > 0 {
+		around = combined[len(combined)-1].msg.ID
+		for _, entry := range combined {
+			if entry.msg.CreatedAt.UnixMilli() >= *at {
+				around = entry.msg.ID
+				break
+			}
+		}
+	}
 	startIdx, endIdx, ok := pageBounds(len(combined), func(i int) string { return combined[i].msg.ID }, cursor, around, limit)
 	if !ok {
 		return nil, fmt.Errorf("%w: message not found", pa.ErrNotFound)
@@ -1448,17 +1575,43 @@ func detectAttachmentMIME(filename string, head []byte) string {
 	return "application/octet-stream"
 }
 
-func (r *Runtime) uploadLocalAttachmentFile(ctx context.Context, channelID, rawPath, displayName string) (contract.AttachmentRef, error) {
+type localAttachment struct {
+	path string
+	name string
+	info os.FileInfo
+}
+
+func resolveLocalAttachment(rawPath, displayName string) (localAttachment, error) {
 	cleanPath := filepath.Clean(strings.TrimSpace(rawPath))
 	if cleanPath == "" || cleanPath == "." {
-		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment path is required", pa.ErrInvalidArgument)
+		return localAttachment{}, fmt.Errorf("%w: attachment path is required", pa.ErrInvalidArgument)
 	}
 	realPath, err := filepath.EvalSymlinks(cleanPath)
 	if err != nil {
-		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment file unavailable", pa.ErrNotFound)
+		return localAttachment{}, fmt.Errorf("%w: attachment file unavailable", pa.ErrNotFound)
 	}
 	fi, err := os.Stat(realPath)
-	if err != nil || !fi.Mode().IsRegular() {
+	if err != nil {
+		return localAttachment{}, fmt.Errorf("%w: attachment must be a regular file", pa.ErrInvalidArgument)
+	}
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = filepath.Base(cleanPath)
+	}
+	return localAttachment{path: realPath, name: name, info: fi}, nil
+}
+
+func (r *Runtime) uploadLocalAttachmentFile(ctx context.Context, channelID, rawPath, displayName string) (contract.AttachmentRef, error) {
+	file, err := resolveLocalAttachment(rawPath, displayName)
+	if err != nil {
+		return contract.AttachmentRef{}, err
+	}
+	return r.uploadResolvedAttachment(ctx, channelID, file)
+}
+
+func (r *Runtime) uploadResolvedAttachment(ctx context.Context, channelID string, file localAttachment) (contract.AttachmentRef, error) {
+	fi := file.info
+	if !fi.Mode().IsRegular() {
 		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment must be a regular file", pa.ErrInvalidArgument)
 	}
 	if fi.Size() <= 0 {
@@ -1467,17 +1620,13 @@ func (r *Runtime) uploadLocalAttachmentFile(ctx context.Context, channelID, rawP
 	if fi.Size() > maxV2AttachmentBytes {
 		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment exceeds 25 MiB limit", pa.ErrInvalidArgument)
 	}
-	f, err := os.Open(realPath)
+	f, err := os.Open(file.path)
 	if err != nil {
 		return contract.AttachmentRef{}, fmt.Errorf("%w: unable to read attachment file", pa.ErrNotFound)
 	}
 	defer func() { _ = f.Close() }()
 
-	filename := strings.TrimSpace(displayName)
-	if filename == "" {
-		filename = filepath.Base(cleanPath)
-	}
-	filename = filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
+	filename := filepath.Base(strings.ReplaceAll(file.name, "\\", "/"))
 	if filename == "" || filename == "." || filename == ".." {
 		filename = "attachment.bin"
 	}
@@ -1498,10 +1647,6 @@ func (r *Runtime) uploadLocalAttachmentFile(ctx context.Context, channelID, rawP
 		ref.ContentType = detectAttachmentMIME(filename, head)
 	}
 	return ref, nil
-}
-
-func (b *PABridge) uploadLocalAttachmentFile(ctx context.Context, channelID, rawPath, displayName string) (contract.AttachmentRef, error) {
-	return b.rt.uploadLocalAttachmentFile(ctx, channelID, rawPath, displayName)
 }
 
 func (b *PABridge) prepareV2Attachments(
@@ -1578,7 +1723,7 @@ func (b *PABridge) prepareV2Attachments(
 				continue
 			}
 			seenPaths[clean] = true
-			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
+			ref, err := b.rt.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -1596,19 +1741,36 @@ func (b *PABridge) prepareV2Attachments(
 		typ, _ := it["type"].(string)
 		pathVal, _ := it["path"].(string)
 		pathVal = strings.TrimSpace(pathVal)
-		if typ == "file" && pathVal != "" {
+		if (typ == "file" || it["type"] == nil || it["type"] == "") && pathVal != "" {
 			clean := filepath.Clean(pathVal)
 			if seenPaths[clean] {
 				continue
 			}
-			seenPaths[clean] = true
 			nameVal, _ := it["name"].(string)
-			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
+			file, err := resolveLocalAttachment(clean, nameVal)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			addRef(ref)
-			continue
+			if !file.info.IsDir() {
+				seenPaths[clean] = true
+				ref, err := b.rt.uploadResolvedAttachment(ctx, channelID, file)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				addRef(ref)
+				continue
+			}
+			typ = "folder"
+		}
+		if typ == "folder" && pathVal != "" {
+			it = maps.Clone(it)
+			it["type"] = "folder"
+			if id, _ := it["id"].(string); id == "" {
+				it["id"] = uuid.NewString()
+			}
+			if name, _ := it["name"].(string); name == "" {
+				it["name"] = filepath.Base(pathVal)
+			}
 		}
 		if typ == "pastedText" {
 			rawText, _ := it["text"].(string)
@@ -1666,6 +1828,24 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 		text = "[Attachment]"
 	}
 
+	var composer []byte
+	if len(remainingContext) > 0 || len(pastedAttIDs) > 0 {
+		composer, err = json.Marshal(storedComposer{
+			ContextItems:        remainingContext,
+			ComposerDocument:    folderDocument(req.ComposerDocument, remainingContext),
+			EmptyText:           originalText == "",
+			PastedAttachmentIDs: pastedAttIDs,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid composer", pa.ErrInvalidArgument)
+		}
+		// The SDK can publish MessageCreated before SendMessage returns the ID
+		// we need to persist the local composer.
+		key := [2]string{channelID, clientMsgID}
+		if _, loaded := b.rt.postingComposers.LoadOrStore(key, composer); !loaded {
+			defer b.rt.postingComposers.Delete(key)
+		}
+	}
 	msg, err := snap.client.SendMessage(ctx, contract.SendMessageCmd{
 		ClientMsgID:    clientMsgID,
 		Actor:          snap.owner,
@@ -1688,15 +1868,8 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 	if entryID == "" {
 		entryID = "pending-" + msg.ClientMsgID
 	}
-	if (len(remainingContext) > 0 || len(pastedAttIDs) > 0) && snap.state != nil {
-		if raw, mErr := json.Marshal(storedComposer{
-			ContextItems:        remainingContext,
-			ComposerDocument:    req.ComposerDocument,
-			EmptyText:           originalText == "",
-			PastedAttachmentIDs: pastedAttIDs,
-		}); mErr == nil {
-			_ = snap.state.SaveComposer(ctx, entryID, raw)
-		}
+	if len(composer) > 0 && snap.state != nil {
+		_ = snap.state.SaveComposer(ctx, entryID, composer)
 	}
 
 	effRoot := entryID
@@ -2043,6 +2216,12 @@ func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conv
 // followed by the owner across V2 conversations explicitly joined on this host,
 // excluding threads explicitly unfollowed by the owner.
 func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, error) {
+	return b.ListFollowedThreadsWithQuestions(ctx, nil)
+}
+
+// The PA overlays owner-only replies after this query. Treat their real
+// roots like owner mentions, without posting a question to the shared IM.
+func (b *PABridge) ListFollowedThreadsWithQuestions(ctx context.Context, roots map[string]map[string]bool) (map[string]any, error) {
 	snap := b.rt.snapshot()
 	allConvs, err := b.rt.ensureConversationsLoaded(ctx)
 	if err != nil {
@@ -2158,6 +2337,13 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 		}
 
 		// 2. Discover candidate thread roots from newest to oldest, skipping explicitly unfollowed roots.
+		for rid := range roots[conv.ID] {
+			if _, explicit := followState[rid]; explicit || seen[rid] {
+				continue
+			}
+			seen[rid] = true
+			localCands = append(localCands, threadCandidate{conv: conv, members: members, rootID: rid})
+		}
 		autoAdded := 0
 		consider := func(m contract.Message) (more bool) {
 			if m.RootID != "" {
@@ -2254,10 +2440,14 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 			if root.DeletedAt != nil && !cand.explicitFollow {
 				return
 			}
-			if !cand.explicitFollow && len(replies) == 0 {
+			question := roots[cand.conv.ID][cand.rootID]
+			if !cand.explicitFollow && len(replies) == 0 && !question {
 				return
 			}
 			participated, reason := b.evaluateThreadParticipation(root, replies, cand.explicitFollow, snap)
+			if question && !participated {
+				participated, reason = true, "mentioned"
+			}
 			if !participated {
 				return
 			}
@@ -2528,7 +2718,8 @@ func (b *PABridge) HandleSetFollowedThread(w http.ResponseWriter, req *http.Requ
 			Following bool   `json:"following"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(raw, &payload) != nil || !b.HasConversation(req.Context(), payload.Params.ChannelID) {
+	if json.Unmarshal(raw, &payload) != nil || !b.HasConversation(req.Context(), payload.Params.ChannelID) ||
+		(b.rt.paEngine != nil && b.rt.paEngine.IsQuestionRoot(req.Context(), payload.Params.ChannelID, payload.Params.RootID)) {
 		if fallback != nil {
 			req.Body = io.NopCloser(bytes.NewReader(raw))
 			fallback.ServeHTTP(w, req)

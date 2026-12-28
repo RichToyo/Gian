@@ -204,6 +204,39 @@ describe('SES-003: optimistic user echo reconciliation', () => {
       { name: 'paste-1.png', mime: 'image/png', url: '/api/sessions/sess-1/attachments/uuid.png' },
     ]);
   });
+
+  // The Go Host sends a message's files as input items, without a list of attachments.
+  it('SES-003: a message with files the Host sends as input takes the place of its echo', () => {
+    const echo: MsgItem = {
+      ...optimisticEcho('Please read this'),
+      attachments: [
+        { name: 'notes.md', mime: 'text/markdown', url: '/api/sessions/sess-1/attachments/2ad57357-notes.md' },
+        { name: 'shot.png', mime: 'image/png', url: 'blob:shot' },
+      ],
+    };
+    const env = userMessageEnvelope('Please read this');
+    env.data = {
+      ...env.data,
+      input: [
+        { type: 'text', text: 'Please read this' },
+        { type: 'localFile', path: '/data/attachments/sess-1/2ad57357-notes.md', name: '2ad57357-notes.md', mime: 'text/markdown', size: 8 },
+        { type: 'localImage', path: '/data/attachments/sess-1/0b1c2d3e-shot.png', name: '0b1c2d3e-shot.png', mime: 'image/png' },
+        // Not in a session's store: the Host serves no such file.
+        { type: 'localFile', path: '/somewhere/else.txt', name: 'else.txt', mime: 'text/plain' },
+      ],
+    };
+
+    const after = applyEnvelope([echo], env, 'claude');
+
+    expect(after).toHaveLength(1);
+    const message = after[0] as MsgItem;
+    expect(message.id).toBe('real-user-1');
+    expect(message.pending).toBeUndefined();
+    expect(message.attachments).toEqual([
+      { name: 'notes.md', mime: 'text/markdown', url: '/api/sessions/sess-1/attachments/2ad57357-notes.md', size: 8 },
+      { name: 'shot.png', mime: 'image/png', url: '/api/sessions/sess-1/attachments/0b1c2d3e-shot.png' },
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------

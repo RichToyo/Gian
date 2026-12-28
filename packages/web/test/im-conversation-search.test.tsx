@@ -11,7 +11,7 @@ import { StrictMode, useState } from 'react';
 import { LinkBehaviorContext } from '@gian/chat-ui';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { historyReply, type SeedHost, type SeedMessage } from '../harness/acceptance/history-seed.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { closeKeptSearch, OLDER_SEARCH_LIMIT, SEARCH_MAX_QUERY, type HistoryItem } from '../src/conversations/history-client.js';
 import { gridStep, linkTitles, searchTime, sharedFiles, sharedLinks } from '../src/conversations/HistoryRows.js';
@@ -102,7 +102,7 @@ const list = () => screen.getByTestId('search-results');
 const status = () => screen.getByTestId('search-status').textContent;
 
 async function open(host: Host, { type = '', tab = 'all', strict = false, channelId = 'build', everywhere = vi.fn() as (words: string) => void } = {}) {
-  const shown: Array<{ item: HistoryItem; covered: boolean }> = [];
+  const shown: Array<{ item: HistoryItem }> = [];
   const user = userEvent.setup();
   const route: PreviewRoute = { openPath: vi.fn(), openAttachment: vi.fn(), openUrl: vi.fn(() => true) };
   const openWebUrl = vi.fn();
@@ -110,10 +110,10 @@ async function open(host: Host, { type = '', tab = 'all', strict = false, channe
   function Shell() {
     const [at, setAt] = useState<string | null>(channelId);
     go = setAt;
-    return at ? <SearchPanel key={at} channelId={at} entry={ENTRIES[at]!} bots={new Map()} onOpen={(item, covered) => { shown.push({ item, covered }); }} onEverywhere={everywhere} /> : null;
+    return at ? <SearchPanel key={at} channelId={at} entry={ENTRIES[at]!} bots={new Map()} onOpen={item => { shown.push({ item }); }} onEverywhere={everywhere} /> : null;
   }
   const app = (
-    <LocaleProvider><ContextMenuProvider><PreviewRouteContext.Provider value={route}><LinkBehaviorContext.Provider value={{ openWebUrl }}><Shell /></LinkBehaviorContext.Provider></PreviewRouteContext.Provider></ContextMenuProvider></LocaleProvider>
+    <LocaleProvider><MenuProvider><PreviewRouteContext.Provider value={route}><LinkBehaviorContext.Provider value={{ openWebUrl }}><Shell /></LinkBehaviorContext.Provider></PreviewRouteContext.Provider></MenuProvider></LocaleProvider>
   );
   render(strict ? <StrictMode>{app}</StrictMode> : app);
   await waitFor(() => expect(searches(host).length).toBeGreaterThan(0));
@@ -234,7 +234,7 @@ describe('one conversation, always', () => {
     expect(screen.queryByTestId('search-thread-m1')).toBeNull();
     expect(reply).toHaveAccessibleName('Show reply from Review in a thread, Mar 18, 2025');
     await user.click(reply);
-    expect(shown).toEqual([{ item: expect.objectContaining({ entryId: 'm2', rootId: 'm9' }), covered: false }]);
+    expect(shown).toEqual([{ item: expect.objectContaining({ entryId: 'm2', rootId: 'm9' }) }]);
   });
 
   it('shows what was shared without a word by its file, sender and time', async () => {
@@ -284,6 +284,8 @@ describe('the tabs', () => {
     expect(screen.getByTestId('search-tab-files')).toHaveAccessibleName('Files: 2 messages');
     await user.type(box(), 'harbour');
     await waitFor(() => expect([number('all'), number('messages'), number('files'), number('links'), number('images')]).toEqual(['4', '3', '1', '1', '1']));
+    // The first letters find the same: the search for the whole word must have gone out, or it is the one that fails.
+    await waitFor(() => expect(last(host).q).toBe('harbour'));
     host.fail = 1;
     await user.type(box(), ' x');
     await screen.findByTestId('search-retry');
@@ -528,7 +530,7 @@ describe('who sent it', () => {
     expect(screen.getByTestId('search-from')).toHaveTextContent('From: Anyone');
     await user.click(screen.getByTestId('search-from'));
     const menu = await screen.findByRole('menu', { name: 'From' });
-    expect(within(menu).getAllByRole('menuitemcheckbox').map(item => item.querySelector('.ctx-label')!.textContent)).toEqual(['Anyone', 'You', 'Inbox', 'Review']);
+    expect(within(menu).getAllByRole('menuitemcheckbox').map(item => item.querySelector('.ui-menu-label')!.textContent)).toEqual(['Anyone', 'You', 'Inbox', 'Review']);
     await user.click(within(menu).getByRole('menuitemcheckbox', { name: /Review/ }));
     await waitFor(() => expect(ids('history-file-')).toEqual(['m3:f1']));
     expect(last(host)).toEqual({ kind: 'files', limit: '50', sender_id: 'bot_review' });
@@ -602,11 +604,11 @@ describe('links', () => {
     expect(row).toHaveTextContent('the plandocs.example.testReview2 timesMar 18, 2025');
     expect(row).toHaveAttribute('href', PLAN);
     // The text around it.
-    expect(row).toHaveAttribute('title', expect.stringContaining('Harbour notes'));
+    expect(row).toHaveAttribute('data-tip', expect.stringContaining('Harbour notes'));
     fireEvent.click(row, { metaKey: true });
     expect(openWebUrl).toHaveBeenLastCalledWith(PLAN, true);
     fireEvent.contextMenu(row);
-    expect(within(await screen.findByRole('menu')).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Show in conversation›', 'Open', 'Copy link']);
+    expect(within(await screen.findByRole('menu')).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Show in conversation', 'Open', 'Copy link']);
     await user.click(screen.getByRole('menuitem', { name: /Show in conversation/ }));
     await user.click(await screen.findByRole('menuitem', { name: 'You, Feb 10, 2025' }));
     expect(shown.at(-1)!.item.entryId).toBe('m4');

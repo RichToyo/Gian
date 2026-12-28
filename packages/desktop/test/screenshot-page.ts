@@ -10,8 +10,10 @@ import { chromium, type Browser, type Page } from 'playwright';
 export type Pixel = [number, number, number];
 export type Bitmap = { width: number; height: number; at(x: number, y: number): Pixel };
 
-const ORIGIN = 'https://screenshot.example.test';
-const TYPES: Record<string, string> = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
+export const ORIGIN = 'https://screenshot.example.test';
+const TYPES: Record<string, string> = {
+  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
+};
 
 /** The installed Chrome, or Playwright's own Chromium. Null if there is neither. */
 export async function launchBrowser(): Promise<Browser | null> {
@@ -88,7 +90,7 @@ export function decodePng(png: Uint8Array): Bitmap {
 }
 
 /** Serve the renderer files, compiling the shared modules straight from source. */
-async function openPage(browser: Browser, width: number, height: number, scale: number): Promise<Page> {
+export async function openPage(browser: Browser, width: number, height: number, scale: number): Promise<Page> {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
   // Local files only, so a longer wait is always a failure.
   page.setDefaultTimeout(5_000);
@@ -99,10 +101,10 @@ async function openPage(browser: Browser, width: number, height: number, scale: 
     const path = new URL(route.request().url()).pathname;
     const module = /^\/dist\/(.+)\.js$/.exec(path);
     const file = new URL(module ? `../src/${module[1]}.ts` : `..${path}`, import.meta.url);
-    const source = await readFile(file, 'utf8');
+    const source = await readFile(file);
     await route.fulfill({
       contentType: TYPES[extname(path)],
-      body: module ? stripTypeScriptTypes(source) : source,
+      body: module ? stripTypeScriptTypes(source.toString()) : source,
     });
   });
   return page;
@@ -119,7 +121,7 @@ export class OverlayPage {
   ): Promise<OverlayPage> {
     const page = await openPage(browser, width, height, scale);
     await page.addInitScript(() => {
-      const bridge = { image: '', captures: 0, completed: [] as unknown[], result: true as unknown, cancelled: 0, painted: 0, refresh: () => {} };
+      const bridge = { image: '', captures: 0, claims: true, completed: [] as unknown[], result: true as unknown, cancelled: 0, painted: 0, refresh: () => {} };
       Object.assign(window, {
         bridge,
         gianScreenshotOverlay: {
@@ -132,7 +134,7 @@ export class OverlayPage {
               clipboardOnly: false,
             };
           },
-          claim: async () => true,
+          claim: async () => bridge.claims,
           cancel: async () => { bridge.cancelled++; return true; },
           painted: () => { bridge.painted++; },
           onRefresh: (listener: () => void) => { bridge.refresh = listener; },
@@ -175,6 +177,13 @@ export class OverlayPage {
 
   async press(...keys: string[]): Promise<void> {
     for (const key of keys) await this.page.keyboard.press(key);
+  }
+
+  /** Choose a color, a size or a kind in the menu of the tool in use, which is
+   * shut once something was drawn. */
+  async choose(option: string): Promise<void> {
+    if (!await this.page.isVisible('#options')) await this.page.click('[data-tool][aria-pressed="true"]');
+    await this.page.click(`#options [data-${option}]`);
   }
 
   /** Press a finishing shortcut and return what the bridge received. The fake

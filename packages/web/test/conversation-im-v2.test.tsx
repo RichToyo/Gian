@@ -349,8 +349,8 @@ describe('Delete action and tombstone rendering', () => {
     expect(row).not.toHaveTextContent('Secret text that should not show');
     expect(within(row).queryByTestId('edited-root-del')).toBeNull();
     expect(within(row).queryByTestId('acts-root-del')).toBeNull();
-    expect(within(row).queryByTestId('act-edit-root-del')).toBeNull();
-    expect(within(row).queryByTestId('act-delete-root-del')).toBeNull();
+    expect(screen.queryByTestId('act-edit-root-del')).toBeNull();
+    expect(screen.queryByTestId('act-delete-root-del')).toBeNull();
 
     // Thread reply pill/count is preserved and clickable!
     const threadLink = within(row).getByTestId('thread-link-root-del');
@@ -364,7 +364,7 @@ describe('Delete action and tombstone rendering', () => {
     expect(within(emptyRow).queryByTestId('reply-in-thread-root-del-empty')).toBeNull();
 
     // Bot message does not show Delete action.
-    expect(within(root).queryByTestId('act-delete-bot-msg')).toBeNull();
+    expect(screen.queryByTestId('act-delete-bot-msg')).toBeNull();
   });
 
   it('lets the owner delete their own message via confirmation and immediately renders a tombstone', async () => {
@@ -385,10 +385,15 @@ describe('Delete action and tombstone rendering', () => {
 
     const row = await within(root).findByTestId('post-own-msg');
     await user.click(within(row).getByTestId('act-more-own-msg'));
-    await user.click(within(row).getByTestId('act-delete-own-msg'));
-    expect(within(row).getByTestId('delete-confirm-own-msg')).toHaveTextContent('Delete this message?');
-
-    await user.click(within(row).getByTestId('confirm-delete-own-msg'));
+    await user.click(screen.getByTestId('act-delete-own-msg'));
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete this message?' });
+    expect(dialog).toHaveTextContent('Mistake post');
+    // Escape keeps it.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await user.click(within(row).getByTestId('act-more-own-msg'));
+    await user.click(screen.getByTestId('act-delete-own-msg'));
+    await user.click(screen.getByTestId('confirm-delete-own-msg'));
     await waitFor(() => expect(extras.calls).toContain('delete:ch-v2:own-msg'));
     expect(await within(row).findByTestId('tombstone-own-msg')).toHaveTextContent('This message was deleted');
     expect(within(row).queryByTestId('acts-own-msg')).toBeNull();

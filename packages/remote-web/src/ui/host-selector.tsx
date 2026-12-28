@@ -4,15 +4,11 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { formatTime } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
 import { Icon } from './icons.js';
 import { hostDisplayName } from '../host-selection.js';
-
-function formatTime(ts: number): string {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
 
 export function HostStatusText({
   online,

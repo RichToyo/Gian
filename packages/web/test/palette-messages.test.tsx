@@ -3,7 +3,7 @@
  * /api/im/search), next to what it always found. The Host is
  * harness/acceptance/history-seed.ts behind a stubbed fetch.
  */
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ import { CommandPalette } from '../src/components/CommandPalette.js';
 import { SEARCH_MAX_QUERY } from '../src/conversations/history-client.js';
 import type { SearchHit } from '../src/conversations/search-client.js';
 import { BUILDING_POLL_MS } from '../src/conversations/use-global-search.js';
+import { choose, optionsOf } from './select.js';
 
 const at = (day: number) => new Date(2025, 2, day, 10).getTime();
 const MESSAGES: SeedMessage[] = [
@@ -75,17 +76,24 @@ function open({ words, first = true, strict = false, messages = true }: { words?
 const field = () => screen.getByPlaceholderText(/Search sessions, messages/);
 const rows = () => [...document.querySelectorAll<HTMLElement>('.pal-row-im')].map(row => row.dataset.testid!.replace('pal-im-', ''));
 const groups = () => [...document.querySelectorAll('.pal-section-head')].map(head => head.textContent);
-const chosen = () => document.querySelector<HTMLElement>('.pal-row.active');
+const chosen = () => document.querySelector<HTMLElement>('.pal-row.is-now');
 const params = (url: URL) => Object.fromEntries(url.searchParams);
+/** The search for these words has answered. The first letters find the same rows, but an old row can't be picked. */
+const answered = (host: { im: URL[] }, words: string) => waitFor(() => {
+  expect(host.im.at(-1)?.searchParams.get('q')).toBe(words);
+  expect(rows().length).toBeGreaterThan(0);
+  expect(document.querySelector('.pal-row.is-stale')).toBeNull();
+});
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('messages in Cmd+K', () => {
   it.each([false, true])('are found with everything else, five of them, with place, sender and time (StrictMode: %s)', async strict => {
     const host = fakeHost();
     const { user } = open({ strict });
     await user.type(field(), 'harbour');
-    await waitFor(() => expect(rows()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']));
+    await answered(host, 'harbour');
+    expect(rows()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
     await screen.findByText('Harbour session');
     expect(params(host.im.at(-1)!)).toEqual({ q: 'harbour', limit: '25' });
     expect(groups().slice(0, 2)).toEqual(['Messages', 'Sessions']);
@@ -117,15 +125,17 @@ describe('messages in Cmd+K', () => {
   });
 
   it('open where they are, by mouse and by Enter', async () => {
-    fakeHost();
+    const host = fakeHost();
     const first = open();
     await first.user.type(field(), 'harbour');
-    fireEvent.pointerDown(await screen.findByTestId('pal-im-m2'));
+    await answered(host, 'harbour');
+    fireEvent.click(screen.getByTestId('pal-im-m2'));
     expect(first.opened[0]).toMatchObject({ channelId: 'build', entryId: 'm2', rootId: 'm9' });
     expect(first.onClose).toHaveBeenCalledTimes(1);
     await first.show(true);
     await first.user.type(field(), 'tell');
-    await waitFor(() => expect(rows()).toEqual(['m4']));
+    await answered(host, 'tell');
+    expect(rows()).toEqual(['m4']);
     await first.user.keyboard('{Enter}');
     expect(first.opened[1]).toMatchObject({ channelId: 'inbox-dm', entryId: 'm4', rootId: null });
   });
@@ -134,10 +144,11 @@ describe('messages in Cmd+K', () => {
     const host = fakeHost({ messages: lots(60) });
     const { user, onClose } = open();
     await user.type(field(), 'harbour');
-    expect(await screen.findByTestId('pal-im-all')).toHaveTextContent('Show all 60 messages');
-    fireEvent.pointerDown(screen.getByTestId('pal-im-all'));
+    await answered(host, 'harbour');
+    expect(screen.getByTestId('pal-im-all')).toHaveTextContent('Show all 60 messages');
+    fireEvent.click(screen.getByTestId('pal-im-all'));
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByTestId('pal-filter-im')).toHaveClass('active');
+    expect(screen.getByTestId('pal-filter-im')).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(rows()).toHaveLength(25));
     expect(field()).toHaveFocus();
     // Nothing else is asked while only messages show.
@@ -157,20 +168,20 @@ describe('messages in Cmd+K', () => {
     const host = fakeHost();
     const { user } = open({ words: 'harbour' });
     await waitFor(() => expect(rows()).toHaveLength(6));
-    await user.selectOptions(screen.getByTestId('pal-im-kind'), 'thread');
+    choose(screen.getByTestId('pal-im-kind'), 'thread');
     await waitFor(() => expect(rows()).toEqual(['m2']));
-    await user.selectOptions(screen.getByTestId('pal-im-kind'), '');
+    choose(screen.getByTestId('pal-im-kind'), '');
     await waitFor(() => expect(rows()).toHaveLength(6));
-    expect([...screen.getByTestId('pal-im-from').querySelectorAll('option')].map(option => option.textContent)).toEqual(['From: Anyone', 'Inbox (2)', 'Review (2)', 'You (2)']);
-    await user.selectOptions(screen.getByTestId('pal-im-from'), 'mem_local_owner');
+    expect(optionsOf(screen.getByTestId('pal-im-from')).map(option => option.label)).toEqual(['From: Anyone', 'Inbox (2)', 'Review (2)', 'You (2)']);
+    choose(screen.getByTestId('pal-im-from'), 'mem_local_owner');
     await waitFor(() => expect(rows()).toEqual(['m4', 'm5']));
-    await user.selectOptions(screen.getByTestId('pal-im-in'), 'old');
+    choose(screen.getByTestId('pal-im-in'), 'old');
     await waitFor(() => expect(rows()).toEqual(['m5']));
     expect(params(host.im.at(-1)!)).toEqual({ q: 'harbour', limit: '25', sender_id: 'mem_local_owner', conversation_id: 'old' });
     await user.type(field(), ' tests');
-    await waitFor(() => expect(document.querySelector('.pal-empty')).toHaveTextContent('No matching messages with these filters.'));
+    await waitFor(() => expect(screen.getByTestId('pal-empty')).toHaveTextContent('No matching messages with these filters.'));
     // What is chosen still says its name.
-    expect(screen.getByTestId('pal-im-in')).toHaveDisplayValue('#Old plans');
+    expect(screen.getByTestId('pal-im-in')).toHaveTextContent('#Old plans');
     await user.click(screen.getByTestId('pal-im-clear'));
     await waitFor(() => expect(rows()).toEqual(['m6']));
   });
@@ -180,7 +191,7 @@ describe('messages in Cmd+K', () => {
     const { user } = open();
     await user.type(field(), 'harbour');
     await waitFor(() => expect(rows()).toHaveLength(5));
-    await user.selectOptions(screen.getByRole('combobox', { name: 'All repos' }), 'ws-1');
+    choose(screen.getByRole('combobox', { name: 'All repos' }), 'ws-1');
     await waitFor(() => expect(rows()).toEqual([]));
     const asked = host.im.length;
     await user.type(field(), 's');
@@ -196,13 +207,13 @@ describe('messages in Cmd+K', () => {
     host.hold = () => new Promise(resolve => { release = resolve; });
     await user.type(field(), ' tests');
     await waitFor(() => expect(params(host.im.at(-1)!).q).toBe('harbour tests'));
-    expect(screen.getByTestId('pal-im-m1')).toHaveClass('stale');
+    expect(screen.getByTestId('pal-im-m1')).toHaveClass('is-stale');
     await user.keyboard('{Enter}');
-    fireEvent.pointerDown(screen.getByTestId('pal-im-m1'));
+    fireEvent.click(screen.getByTestId('pal-im-m1'));
     expect(opened).toEqual([]);
     await act(async () => { release(); });
     await waitFor(() => expect(rows()).toEqual(['m6']));
-    expect(screen.getByTestId('pal-im-m6')).not.toHaveClass('stale');
+    expect(screen.getByTestId('pal-im-m6')).not.toHaveClass('is-stale');
     await user.keyboard('{Enter}');
     expect(opened.map(hit => hit.entryId)).toEqual(['m6']);
   });
@@ -228,7 +239,7 @@ describe('Search everywhere', () => {
     const host = fakeHost();
     open({ words: 'harbour' });
     expect(field()).toHaveValue('harbour');
-    expect(screen.getByTestId('pal-filter-im')).toHaveClass('active');
+    expect(screen.getByTestId('pal-filter-im')).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(rows()).toHaveLength(6));
     expect(host.im.map(url => url.searchParams.get('q'))).toEqual(['harbour']);
     expect(host.sessions).toEqual([]);
@@ -296,9 +307,9 @@ describe('what it says', () => {
     host.hold = () => new Promise(resolve => { release = resolve; });
     open({ words: 'harbour' });
     await waitFor(() => expect(host.im).toHaveLength(1));
-    expect(document.querySelector('.pal-empty')).toBeNull();
+    expect(screen.queryByTestId('pal-empty')).toBeNull();
     await act(async () => { release(); });
-    await waitFor(() => expect(document.querySelector('.pal-empty')).toHaveTextContent('No results for "harbour"'));
+    await waitFor(() => expect(screen.getByTestId('pal-empty')).toHaveTextContent('No results for "harbour"'));
   });
 
   it('says a message in its own words, without Markdown marks, and marks what was found', async () => {

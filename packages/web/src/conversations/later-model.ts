@@ -1,7 +1,6 @@
 /**
- * Message-level Later (PRD §4.2; M4.2), separate from the session-level
- * Later in Bots & Sessions (P5). One state per local IM extras adapter, so
- * the sidebar count, the Later tab and each message's Save button agree.
+ * The messages in Later (PRD §4.2; M4.2). One state per local IM extras adapter,
+ * so the sidebar count, the Later tab and each message's Save button agree.
  * Saved items are the Host's (local IM extras `later`, M4.H).
  */
 import { useEffect, useSyncExternalStore } from 'react';

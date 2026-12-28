@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ChevronRight, Hand, ListChecks, X } from 'lucide-react';
-import type { PaBotActivityView, PaNeedsYouItem, PaTaskSummary } from '@gian/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarClock, ListChecks } from 'lucide-react';
+import { formatDayTime, type PaBotActivityView, type PaTaskSummary } from '@gian/shared';
 import { cancelPaJob } from '../assistants/pa-client.js';
-import { refreshBotActivity, useBotAgents } from '../bots/bots-store.js';
-import { answerBotAsk, type BotDetail, type BotWorkItem, type BotWorker } from '../bots/bots-client.js';
+import { isTaskOpen, takeTaskFocus, toggleTask, useActivityUi, useFirstOpen } from '../bots/activity-ui.js';
+import { useBotAgents } from '../bots/bots-store.js';
+import type { BotDetail, BotWorkItem, BotWorker } from '../bots/bots-client.js';
+import { NeedsYou } from '../bots/OwnerQuestion.js';
 import { confirm, toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch } from '../operations/use-operations.js';
 import { frequencySummary } from '../presentation/schedule.js';
-import { Button, EmptyState, StatusDot } from '../ui/index.js';
-import { BotDrawerSkeleton } from './BotSkeleton.js';
-import { StatusPill, WorkerStatus } from './status.js';
+import { workStatus } from '../presentation/work-status.js';
 import { workerState } from '../conversations/sidebar-model.js';
+import { Button, EmptyLine, EmptyState, OpenRow, Row, Section, Status } from '../ui/index.js';
+import { activeWorker, sessionsWaiting, waitingWith } from './bot-sessions.js';
+import { WorkerStatus } from './status.js';
 
 interface DrawerJob {
   id: string;
@@ -24,7 +27,6 @@ interface DrawerJob {
   summary: string;
 }
 
-const activeWorker = (worker: BotWorker) => worker.status === 'active' || worker.status === 'pending';
 const finishedJob = (job: BotWorkItem) => ['done', 'failed', 'cancelled'].includes(job.status);
 
 function fromWorkItem(job: BotWorkItem): DrawerJob {
@@ -82,7 +84,7 @@ export function formatDrawerDuration(from: number | string, to: number | string)
   return `${minutes}m`;
 }
 
-function useDrawerClock(enabled: boolean): number {
+export function useDrawerClock(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
@@ -92,93 +94,68 @@ function useDrawerClock(enabled: boolean): number {
   return now;
 }
 
-function NeedsAttentionCard({ botId, item, onOpenSession }: {
-  botId: string;
-  item: PaNeedsYouItem;
-  onOpenSession: (sessionId: string) => void;
-}) {
-  const t = useT();
-  const [busy, setBusy] = useState(false);
-  const answer = async (choice: string) => {
-    setBusy(true);
-    try {
-      await answerBotAsk(botId, item.id, choice);
-      await refreshBotActivity(botId);
-    } catch (error) {
-      toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="ui-card bp8-ask" data-testid={`botpane-ask-${item.id}`}>
-      <strong>{item.title}</strong>
-      {item.detail && <span className="bp8-dim">{item.detail}</span>}
-      <div className="bp8-ask-actions">
-        {item.kind === 'ask' && item.options.map((option, index) => (
-          <Button key={option} size="sm" variant={index === 0 ? 'primary' : 'secondary'} disabled={busy} onClick={() => void answer(option)}>{option}</Button>
-        ))}
-        {(item.kind === 'approval' || item.options.length === 0) && item.sessionId && (
-          <Button size="sm" variant="secondary" onClick={() => onOpenSession(item.sessionId!)}>{t('bots8.pane.open')}</Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
-  worker: BotWorker;
-  agentName: string | null;
-  needsAttention: boolean;
-  now: number;
-  open: boolean;
-  onOpen: () => void;
-}) {
-  const t = useT();
-  const dispatch = useOperationDispatch();
-  // Set aside: nothing runs, somebody has to send or remove its message.
-  const setAside = !!worker.waitingForDecision;
-  const running = activeWorker(worker);
-  // B-02: a dot with a tooltip; a chip only for Needs you and Failed.
-  const state = worker.status === 'pending' || (worker.status === 'active' && needsAttention)
-    ? 'waiting' as const
-    : worker.status === 'active' ? 'working' as const : workerState(worker.status === 'completed' ? 'done' : worker.status);
-  const metadata = [agentName, worker.model ?? worker.modelId, worker.effort].filter(Boolean).join(' · ');
-  const duration = formatDrawerDuration(worker.createdAt, running ? now : worker.updatedAt);
-  return (
-    <div className={`bp8-worker-row${open ? ' on' : ''}`} data-testid={`botpane-worker-${worker.sessionId}`}>
-      <button type="button" className="bp8-worker-open" onClick={onOpen}>
-        <span className="bp8-worker-top">
-          <strong>{worker.title}</strong>
-          <span className="bp8-worker-status">{setAside ? <StatusPill status="waiting" /> : <WorkerStatus state={state} />}</span>
-        </span>
-        <span className="bp8-worker-meta">
-          {[metadata, duration].filter(Boolean).join(' · ')}
-        </span>
-        {setAside && <span className="bp8-worker-report" data-testid="botpane-worker-set-aside">{t('chatStatus.worker.setAsideNow')}</span>}
-        {worker.report && <span className="bp8-worker-report">{worker.report}</span>}
-      </button>
-      {running && !setAside && (
-        <Button size="sm" variant="ghost" className="bp8-worker-stop" aria-label={t('bots8.pane.stopWorker')}
-                onClick={event => { event.stopPropagation(); void dispatch('session.stop', { sessionId: worker.sessionId }); }}>
-          {t('bots8.pane.stop')}
-        </Button>
-      )}
-    </div>
-  );
-}
-
-function OpenJobCard({ job, workers, agents, waitingSessions, now, openWorkerId, onOpenWorker }: {
-  job: DrawerJob;
-  workers: BotWorker[];
+interface WorkerContext {
   agents: ReturnType<typeof useBotAgents>;
   waitingSessions: ReadonlySet<string>;
   now: number;
   openWorkerId: string | null;
   onOpenWorker: (sessionId: string) => void;
-}) {
+}
+
+/** A Worker of a job, or one without a job: a click opens its conversation. */
+function WorkerRow({ worker, agents, waitingSessions, now, openWorkerId, onOpenWorker }: { worker: BotWorker } & WorkerContext) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
+  const dispatch = useOperationDispatch();
+  // Set aside: nothing runs, somebody has to send or remove its message.
+  const setAside = !!worker.waitingForDecision;
+  const running = activeWorker(worker);
+  const state = worker.status === 'pending' || (worker.status === 'active' && waitingSessions.has(worker.sessionId))
+    ? 'needs' as const
+    : worker.status === 'active' ? 'working' as const : workerState(worker.status === 'completed' ? 'done' : worker.status);
+  const facts = [
+    agents.find(agent => agent.id === worker.agentId)?.name, worker.model ?? worker.modelId, worker.effort,
+    formatDrawerDuration(worker.createdAt, running ? now : worker.updatedAt),
+  ].filter(Boolean).join(' · ');
+  return (
+    <OpenRow
+      data-testid={`botpane-worker-${worker.sessionId}`}
+      label={worker.title}
+      help={<>
+        <span>{facts}</span>
+        {setAside && <span className="is-report" data-testid="botpane-worker-set-aside">{t('chatStatus.worker.setAsideNow')}</span>}
+        {worker.report && <span className="is-report">{worker.report}</span>}
+      </>}
+      end={<WorkerStatus state={setAside ? 'set-aside' : state} />}
+      current={openWorkerId === worker.sessionId}
+      onOpen={() => onOpenWorker(worker.sessionId)}
+      control={running && !setAside && (
+        <Button size="sm" variant="ghost" aria-label={t('bots8.pane.stopWorker')} onClick={() => { void dispatch('session.stop', { sessionId: worker.sessionId }); }}>
+          {t('bots8.pane.stop')}
+        </Button>
+      )}
+    />
+  );
+}
+
+/** A job somebody asked to see (`asked`: which time) comes into view. */
+function useBroughtHere(asked: number) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (asked) row.current?.scrollIntoView({ block: 'nearest' }); }, [asked]);
+  return row;
+}
+
+interface JobRowProps {
+  job: DrawerJob;
+  asked: number;
+  open: boolean;
+  onToggle: () => void;
+  workers: BotWorker[];
+  context: WorkerContext;
+}
+
+function OpenJob({ job, asked, open, onToggle, needs, workers, context }: JobRowProps & { needs: boolean }) {
+  const t = useT();
+  const row = useBroughtHere(asked);
   const [cancelling, setCancelling] = useState(false);
   const doneCount = workers.filter(worker => worker.status === 'completed').length;
   const runningCount = workers.filter(activeWorker).length;
@@ -203,69 +180,60 @@ function OpenJobCard({ job, workers, agents, waitingSessions, now, openWorkerId,
       setCancelling(false);
     }
   };
+  // What waits says so even while the job is closed over it.
+  const state = needs ? 'needs' : workers.some(worker => worker.waitingForDecision) ? 'set-aside' : 'working';
   return (
-    <article className="ui-card bp8-job" data-testid={`botpane-job-${job.id}`}>
-      <div className="bp8-job-head">
-        <button type="button" className="bp8-job-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          <span className="bp8-job-title"><StatusDot tone="success" pulse className="bp8-job-dot" /><strong>{job.title}</strong></span>
-          <span className="bp8-dim">{[count, runningCount > 0 ? t('bots8.pane.runningCount').replace('{n}', String(runningCount)) : null, formatDrawerDuration(job.createdAt, now)].filter(Boolean).join(' · ')}</span>
-        </button>
-        <Button size="sm" variant="ghost" className="bp8-job-cancel" disabled={cancelling} onClick={() => void cancel()}>{t('bots8.pane.cancel')}</Button>
-        {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-      </div>
-      {expanded && <p className="bp8-job-goal">{job.goal}</p>}
-      {workers.length > 0 && (
-        <div className="bp8-job-bar" role="progressbar" aria-valuemin={0} aria-valuemax={workers.length} aria-valuenow={doneCount} aria-label={count}>
-          <i style={{ width: `${Math.round((doneCount / workers.length) * 100)}%` }} />
-        </div>
-      )}
-      <div className="bp8-job-workers">
-        {workers.map(worker => (
-          <WorkerRow key={worker.id} worker={worker} now={now} open={openWorkerId === worker.sessionId}
-                     agentName={agents.find(agent => agent.id === worker.agentId)?.name ?? null}
-                     needsAttention={waitingSessions.has(worker.sessionId)} onOpen={() => onOpenWorker(worker.sessionId)} />
-        ))}
-      </div>
-    </article>
+    <OpenRow
+      ref={row} data-testid={`botpane-job-${job.id}`} label={job.title} open={open} onOpen={onToggle}
+      help={[count, runningCount > 0 ? t('bots8.pane.runningCount').replace('{n}', String(runningCount)) : null, formatDrawerDuration(job.createdAt, context.now)].filter(Boolean).join(' · ')}
+      end={<WorkerStatus state={state} />}
+      control={<Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>{t('bots8.pane.cancel')}</Button>}
+    >
+      {job.goal && <p className="bt-goal">{job.goal}</p>}
+      {workers.map(worker => <WorkerRow key={worker.id} worker={worker} {...context} />)}
+    </OpenRow>
   );
 }
 
-function CompletedJob({ job, workers, agents, waitingSessions, now, openWorkerId, onOpenWorker }: {
-  job: DrawerJob;
-  workers: BotWorker[];
-  agents: ReturnType<typeof useBotAgents>;
-  waitingSessions: ReadonlySet<string>;
-  now: number;
-  openWorkerId: string | null;
-  onOpenWorker: (sessionId: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const failed = job.status === 'failed' || job.status === 'cancelled' || job.outcome === 'failed' || job.outcome === 'cancelled';
+function CompletedJob({ job, asked, open, onToggle, workers, context }: JobRowProps) {
+  const row = useBroughtHere(asked);
+  const word = [job.status, job.outcome].find(value => value === 'failed' || value === 'cancelled');
   return (
-    <article className="bp8-completed-job" data-testid={`botpane-completed-${job.id}`}>
-      <button type="button" className="bp8-completed-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        <span className="bp8-completed-icon" data-failed={failed ? 'true' : undefined} aria-hidden>{failed ? <X /> : <Check />}</span>
-        <span className="bp8-completed-main">
-          <strong>{job.title}</strong>
-          {job.summary && <span className="bp8-dim">{job.summary}</span>}
-        </span>
-        <span className="bp8-dim bp8-completed-time">{formatDrawerDuration(job.createdAt, job.updatedAt) || new Date(job.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
-        {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-      </button>
-      {expanded && (
-        <div className="bp8-completed-detail">
-          {job.summary && <p className="bp8-job-goal">{job.summary}</p>}
-          {workers.map(worker => (
-            <WorkerRow key={worker.id} worker={worker} now={now} open={openWorkerId === worker.sessionId}
-                       agentName={agents.find(agent => agent.id === worker.agentId)?.name ?? null}
-                       needsAttention={waitingSessions.has(worker.sessionId)} onOpen={() => onOpenWorker(worker.sessionId)} />
-          ))}
-        </div>
-      )}
-    </article>
+    <OpenRow
+      ref={row} data-testid={`botpane-completed-${job.id}`} label={job.title} open={open} onOpen={onToggle}
+      help={open ? undefined : job.summary}
+      end={<>
+        {word && <Status state={workStatus(word as 'failed' | 'cancelled')} />}
+        {formatDrawerDuration(job.createdAt, job.updatedAt) || formatDayTime(Date.parse(String(job.updatedAt)))}
+      </>}
+    >
+      {job.summary && <p className="bt-goal">{job.summary}</p>}
+      {workers.map(worker => <WorkerRow key={worker.id} worker={worker} {...context} />)}
+    </OpenRow>
   );
 }
 
+/** So many of what comes and of what is done, until somebody asks for all. */
+const FIRST = 5;
+
+/** The rest of a list, or its beginning again. */
+function ShowAll({ n, all, onToggle }: { n: number; all: boolean; onToggle: () => void }) {
+  const t = useT();
+  return n > FIRST ? (
+    <div className="ui-section-acts">
+      <Button size="sm" variant="ghost" onClick={onToggle}>{all ? t('bots8.pane.showLess') : t('bots8.pane.showAll').replace('{n}', String(n))}</Button>
+    </div>
+  ) : null;
+}
+
+const dayTime = (at: string | number | null | undefined) =>
+  (at ? formatDayTime(new Date(at)) : '');
+
+/**
+ * A bot's tab "Tasks" (v0.8.5), one list: what waits for the owner, what runs,
+ * what comes, what is done. A job is one row that opens in its place; what
+ * waits is a question as in the conversation, with the same buttons.
+ */
 export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWorker, onOpenSession }: {
   botId: string;
   detail: BotDetail | null;
@@ -286,19 +254,8 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
     workItems.filter(finishedJob).map(fromWorkItem),
     (activity?.done ?? []).map(fromActivity),
   ), [workItems, activity?.done]);
-  const needs = useMemo<PaNeedsYouItem[]>(() => {
-    const items = [...(activity?.needsYou ?? [])];
-    const seen = new Set(items.map(item => item.id));
-    for (const ask of detail?.asks ?? []) {
-      if (ask.status !== 'open' || seen.has(ask.id)) continue;
-      items.push({
-        kind: 'ask', id: ask.id, title: ask.question, detail: '', options: ask.options, at: new Date(ask.createdAt).getTime(),
-        taskId: ask.jobId || null, sessionId: ask.sessionId || null, interactionId: ask.interactionId || null,
-      });
-    }
-    return items;
-  }, [activity?.needsYou, detail?.asks]);
-  const waitingSessions = useMemo(() => new Set(needs.flatMap(item => item.sessionId ? [item.sessionId] : [])), [needs]);
+  const needs = useMemo(() => waitingWith(activity, detail), [activity, detail]);
+  const waitingSessions = useMemo(() => sessionsWaiting(needs), [needs]);
   const pendingWorkers = workers.filter(worker => worker.status === 'pending' && !waitingSessions.has(worker.sessionId));
   const openIds = new Set(openJobs.map(job => job.id));
   const failedWorkers = workers.filter(worker => worker.status === 'failed' && worker.jobId && openIds.has(worker.jobId));
@@ -309,101 +266,84 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
   const now = useDrawerClock(hasRunning);
   const deadlines = (detail?.followups ?? []).filter(timer => timer.status === 'scheduled');
   const schedules = (detail?.automations ?? []).filter(schedule => schedule.status === 'active');
-  const scheduleCount = deadlines.length + schedules.length;
-  const [schedulesOpen, setSchedulesOpen] = useState(scheduleCount <= 2);
-  useEffect(() => setSchedulesOpen(scheduleCount <= 2), [botId, scheduleCount]);
-  const [completedOpen, setCompletedOpen] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const shownCompleted = showAll ? completedJobs : completedJobs.slice(0, 5);
-  const workerProps = { agents, waitingSessions, now, openWorkerId, onOpenWorker };
+  const [allComing, setAllComing] = useState(false);
+  const [allDone, setAllDone] = useState(false);
+  // "Timeline" on the card of a task: this one, open (activity-ui) and in view.
+  const ui = useActivityUi();
+  const first = useFirstOpen(botId, openJobs[0]?.id ?? null);
+  const [wanted, setWanted] = useState<{ taskId: string; nonce: number } | null>(null);
+  useEffect(() => {
+    const task = takeTaskFocus(botId);
+    if (!task) return;
+    setWanted(task);
+    if (completedJobs.findIndex(job => job.id === task.taskId) >= FIRST) setAllDone(true);
+  }, [ui.focus, botId, completedJobs]);
+  const context: WorkerContext = { agents, waitingSessions, now, openWorkerId, onOpenWorker };
+  const jobProps = (job: DrawerJob): JobRowProps & { key: string } => ({
+    key: job.id, job, context, workers: workers.filter(worker => worker.jobId === job.id),
+    asked: wanted?.taskId === job.id ? wanted.nonce : 0,
+    open: isTaskOpen(ui, botId, job.id, first), onToggle: () => toggleTask(botId, job.id, first),
+  });
 
-  // Nothing loaded yet (B-04): skeleton rows, not an empty drawer.
-  if (detail === null && activity === null) return <BotDrawerSkeleton />;
+  if (detail === null && activity === null) return <EmptyLine busy data-testid="botpane-skeleton">{t('common.loading')}</EmptyLine>;
+  // An empty list says so once, and what comes or is done stands under it.
   const quiet = !hasAttention && !hasRunning;
+  const count = (n: number) => <span>{n}</span>;
+  const coming = [
+    ...deadlines.map(timer => ({ id: timer.id, name: timer.note, help: '', at: dayTime(timer.dueAt) })),
+    ...schedules.map(schedule => ({ id: schedule.id, name: schedule.name, help: frequencySummary(schedule.trigger, t), at: dayTime(schedule.next_run_at) })),
+  ];
   return (
     <>
       {hasAttention && (
-        <section className="bp8-sec" data-testid="botpane-attention">
-          <h4 className="bp8-sec-head"><Hand aria-hidden /><span>{t('bots8.pane.attention')}</span><span className="bp8-sec-n">{needs.length + pendingWorkers.length + failedWorkers.length}</span></h4>
-          {needs.map(item => <NeedsAttentionCard key={item.id} botId={botId} item={item} onOpenSession={onOpenSession} />)}
+        <Section title={t('bots8.pane.attention')} aside={count(needs.length + pendingWorkers.length + failedWorkers.length)} data-testid="botpane-attention">
+          {needs.map(item => <NeedsYou key={item.id} botId={botId} item={item} worker={workers.find(worker => worker.sessionId === item.sessionId)?.title} onOpen={() => { if (item.sessionId) onOpenSession(item.sessionId); }} />)}
           {pendingWorkers.map(worker => (
-            <div className="ui-card bp8-ask" key={worker.id} data-testid={`botpane-pending-${worker.id}`}>
-              <strong>{worker.title}</strong>
-              <span className="bp8-dim">{t('bots8.pane.pendingApproval')}</span>
-              <div className="bp8-ask-actions"><Button size="sm" variant="secondary" onClick={() => onOpenWorker(worker.sessionId)}>{t('bots8.pane.open')}</Button></div>
-            </div>
+            <OpenRow key={worker.id} data-testid={`botpane-pending-${worker.id}`} label={worker.title} help={t('bots8.pane.pendingApproval')}
+                     end={<Status state="needs" />} onOpen={() => onOpenWorker(worker.sessionId)} />
           ))}
           {failedWorkers.map(worker => (
-            <button type="button" className="ui-card bp8-ask bp8-attention-failed" key={worker.id} onClick={() => onOpenWorker(worker.sessionId)}>
-              <strong>{worker.title}</strong><span className="bp8-dim">{t('bots8.pane.failedOpen')}</span>
-            </button>
+            <OpenRow key={worker.id} label={worker.title} help={t('bots8.pane.failedOpen')} end={<Status state="failed" />} onOpen={() => onOpenWorker(worker.sessionId)} />
           ))}
-        </section>
+        </Section>
       )}
 
-      {(quiet || hasRunning) && <section className="bp8-sec" data-testid="botpane-current">
-        {quiet ? (
-          // B-01: a designed empty state instead of a bare "Nothing in progress.".
-          <EmptyState kind="cleared" className="bp8-empty-state" icon={<ListChecks />} data-testid="botpane-empty"
-                      title={t('bots8.drawer.empty.title')} description={t('bots8.drawer.empty.body')} />
-        ) : (
-          <h4 className="bp8-sec-head"><span>{t('bots8.pane.current')}</span>{hasRunning && <span className="bp8-sec-n">{openJobs.length + standalone.length}</span>}</h4>
-        )}
-        {openJobs.map(job => (
-          <OpenJobCard key={job.id} job={job} workers={workers.filter(worker => worker.jobId === job.id)} {...workerProps} />
-        ))}
-        {standalone.length > 0 && (
-          <div className="ui-card bp8-standalone" data-testid="botpane-standalone">
-            <h5>{t('bots8.pane.standalone')}</h5>
-            {standalone.map(worker => (
-              <WorkerRow key={worker.id} worker={worker} now={now} open={openWorkerId === worker.sessionId}
-                         agentName={agents.find(agent => agent.id === worker.agentId)?.name ?? null}
-                         needsAttention={waitingSessions.has(worker.sessionId)} onOpen={() => onOpenWorker(worker.sessionId)} />
-            ))}
-          </div>
-        )}
-      </section>}
-
-      {(deadlines.length > 0 || schedules.length > 0) && (
-        <section className="bp8-sec" data-testid="botpane-schedules">
-          <button type="button" className="bp8-sec-head bp8-section-toggle" aria-expanded={schedulesOpen}
-                  aria-label={`${t('bots8.pane.schedules')} · ${scheduleCount}`} onClick={() => setSchedulesOpen(value => !value)}>
-            <CalendarClock aria-hidden /><span>{t('bots8.pane.schedules')}</span><span className="bp8-sec-n">{scheduleCount}</span>
-            {schedulesOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-          </button>
-          {schedulesOpen && (
-            <div className="bp8-schedule-list">
-              {deadlines.map(timer => (
-                <div className="bp8-line" key={timer.id}><CalendarClock aria-hidden /><span>{timer.note}</span><span className="bp8-dim">{new Date(timer.dueAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span></div>
-              ))}
-              {schedules.map(schedule => (
-                <div className="bp8-line" key={schedule.id}><CalendarClock aria-hidden /><span>{schedule.name}<small>{frequencySummary(schedule.trigger, t)}</small></span><span className="bp8-dim">{schedule.next_run_at ? new Date(schedule.next_run_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''}</span></div>
-              ))}
+      {quiet ? (
+        <EmptyState kind="cleared" icon={<ListChecks />} data-testid="botpane-empty"
+                    title={t('bots8.drawer.empty.title')} description={t('bots8.drawer.empty.body')} />
+      ) : hasRunning && (
+        <Section title={t('bots8.pane.current')} aside={count(openJobs.length + standalone.length)} data-testid="botpane-current">
+          {openJobs.map(job => {
+            const { key, ...props } = jobProps(job);
+            return <OpenJob key={key} {...props} needs={needs.some(item => item.taskId === job.id) || props.workers.some(worker => worker.status === 'pending' || waitingSessions.has(worker.sessionId))} />;
+          })}
+          {standalone.length > 0 && (
+            <div data-testid="botpane-standalone" role="group" aria-label={t('bots8.pane.standalone')}>
+              {openJobs.length > 0 && <p className="bt-sub" aria-hidden>{t('bots8.pane.standalone')}</p>}
+              {standalone.map(worker => <WorkerRow key={worker.id} worker={worker} {...context} />)}
             </div>
           )}
-        </section>
+        </Section>
+      )}
+
+      {coming.length > 0 && (
+        <Section title={t('bots8.pane.schedules')} aside={count(coming.length)} data-testid="botpane-schedules">
+          {(allComing ? coming : coming.slice(0, FIRST)).map(item => (
+            <Row key={item.id} inline className="is-line" leading={<CalendarClock aria-hidden />} label={item.name} help={item.help}
+                 control={item.at ? <span className="ui-row-help">{item.at}</span> : undefined} />
+          ))}
+          <ShowAll n={coming.length} all={allComing} onToggle={() => setAllComing(value => !value)} />
+        </Section>
       )}
 
       {completedJobs.length > 0 && (
-        <section className="bp8-sec" data-testid="botpane-completed-section">
-          <button type="button" className="bp8-sec-head bp8-section-toggle" aria-expanded={completedOpen}
-                  aria-label={`${t('bots8.pane.completedShort')} · ${completedJobs.length}`} onClick={() => setCompletedOpen(value => !value)}>
-            <Check aria-hidden /><span>{t('bots8.pane.completedShort')}</span><span className="bp8-sec-n">{completedJobs.length}</span>
-            {completedOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-          </button>
-          {completedOpen && (
-            <div className="bp8-completed-list">
-              {shownCompleted.map(job => (
-                <CompletedJob key={job.id} job={job} workers={workers.filter(worker => worker.jobId === job.id)} {...workerProps} />
-              ))}
-              {completedJobs.length > 5 && (
-                <button type="button" className="link8" onClick={() => setShowAll(value => !value)}>
-                  {showAll ? t('bots8.pane.showLess') : t('bots8.pane.showAll').replace('{n}', String(completedJobs.length))}
-                </button>
-              )}
-            </div>
-          )}
-        </section>
+        <Section title={t('bots8.pane.completedShort')} aside={count(completedJobs.length)} data-testid="botpane-completed-section">
+          {(allDone ? completedJobs : completedJobs.slice(0, FIRST)).map(job => {
+            const { key, ...props } = jobProps(job);
+            return <CompletedJob key={key} {...props} />;
+          })}
+          <ShowAll n={completedJobs.length} all={allDone} onToggle={() => setAllDone(value => !value)} />
+        </Section>
       )}
     </>
   );

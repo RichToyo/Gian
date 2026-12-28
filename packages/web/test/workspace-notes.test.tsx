@@ -11,7 +11,7 @@ import {
   OperationDispatcherProvider,
   OperationStoreProvider,
 } from '../src/operations/use-operations.js';
-import { ClaudeMdInspector } from '../src/views/SpacesView.js';
+import { ClaudeMdEditor } from '../src/views/WorkspacePage.js';
 import { FakeOperationTransport } from './operation-test-utils.js';
 
 vi.mock('../src/api.js', async importOriginal => {
@@ -33,11 +33,7 @@ function renderInspector() {
     <LocaleProvider locale="en">
       <OperationStoreProvider store={store}>
         <OperationDispatcherProvider dispatcher={dispatcher}>
-          <ClaudeMdInspector
-            workspaceId="workspace-notes"
-            workspaceName="Notes workspace"
-            onClose={vi.fn()}
-          />
+          <ClaudeMdEditor workspaceId="workspace-notes" />
         </OperationDispatcherProvider>
       </OperationStoreProvider>
     </LocaleProvider>,
@@ -45,7 +41,7 @@ function renderInspector() {
   return { ...rendered, dispatcher };
 }
 
-describe('SPACE-004: CLAUDE.md inspector recovery', () => {
+describe('SPACE-004: CLAUDE.md editor recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetFeedback();

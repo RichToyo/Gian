@@ -30,6 +30,13 @@ export function composerReferenceIds(document: ComposerDocument): Set<string> {
   )));
 }
 
+/** The chip of a file says so, also one that undo brought back from before anybody knew what it is. */
+export function asAttachments(document: ComposerDocument, files: ReadonlyArray<{ id: string }>): ComposerDocument {
+  const ids = new Set(files.map(file => file.id));
+  return { ...document, segments: document.segments.map(segment => (
+    segment.type === 'reference' && segment.referenceType !== 'attachment' && ids.has(segment.id) ? { ...segment, referenceType: 'attachment' } : segment)) };
+}
+
 /** A document for a draft saved before documents existed: chips first, one per line, then the text. */
 export function legacyDocument(
   text: string,

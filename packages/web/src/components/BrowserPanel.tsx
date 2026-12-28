@@ -7,6 +7,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from 'react';
 import {
   DEFAULT_BROWSER_ZOOM_FACTOR,
@@ -46,14 +47,14 @@ import {
   Plus,
   Puzzle,
   RotateCw,
+  Scan,
   Search,
   SquareMousePointer,
   TextAlignStart,
   Trash2,
-  TriangleAlert,
   X,
+  type LucideIcon,
 } from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { desktopBridge } from '../desktop-bridge.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
@@ -81,6 +82,8 @@ import {
   type BrowserCopyResult,
 } from '../controllers/browser-quick-actions.js';
 import { useBrowserTabLifecycle } from '../controllers/browser-tab-registry.js';
+import { Alert, Button, EmptyLine, EmptyState, IconButton, Input, named, Switch, tip, tipIfCut, useMenuButton, type MenuEntry } from '../ui/index.js';
+import { ToolRow } from './DocParts.js';
 
 const EMPTY_STATE: GianBrowserState = {
   url: '',
@@ -143,8 +146,7 @@ function AddressSecurity({ security }: { security: BrowserAddressSecurity }) {
   const Icon = SECURITY_ICON[security];
   const label = t(`browser.address.${security}`);
   return (
-    <span className="browser-address-security" data-security={security} role="img"
-          aria-label={label} title={label}>
+    <span className="browser-address-security" data-security={security} role="img" {...named(label)}>
       <Icon aria-hidden />
     </span>
   );
@@ -162,6 +164,23 @@ function AddressDisplay({ url }: { url: string }) {
       <span className="browser-address-host">{display.host}</span>
       {display.rest && <span className="browser-address-soft">{display.rest}</span>}
     </span>
+  );
+}
+
+/** Downloads or extensions, between the tools and the page: the page is a native
+ *  view that paints over everything, so nothing can lie on it. */
+function BrowserList({ title, action, onClose, children }: { title: string; action?: ReactNode; onClose: () => void; children: ReactNode }) {
+  const t = useT();
+  return (
+    <section className="browser-list" aria-label={title}>
+      <ToolRow>
+        <strong className="tool-title">{title}</strong>
+        <span className="tool-gap" />
+        {action}
+        <IconButton size="composer" icon={<X />} label={t('common.close')} onClick={onClose} />
+      </ToolRow>
+      <div className="browser-list-rows">{children}</div>
+    </section>
   );
 }
 
@@ -186,8 +205,6 @@ export function BrowserPanel({
   const viewportRef = useRef<HTMLDivElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<GianBrowserState>(EMPTY_STATE);
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
@@ -203,7 +220,6 @@ export function BrowserPanel({
   const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [extensions, setExtensions] = useState<GianBrowserExtension[]>([]);
   const extensionsRevisionRef = useRef(-1);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [attachPending, setAttachPending] = useState<'screenshot' | 'snapshot' | null>(null);
   const [frozenFrame, setFrozenFrame] = useState<string | null>(null);
   const [copyPending, setCopyPending] = useState(false);
@@ -230,7 +246,6 @@ export function BrowserPanel({
     setState(next);
   }, []);
   const openFind = useCallback(() => {
-    setMenuOpen(false);
     setDownloadsOpen(false);
     setExtensionsOpen(false);
     setFindOpen(true);
@@ -312,33 +327,8 @@ export function BrowserPanel({
   }, [findOpen]);
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const focusFrame = requestAnimationFrame(() => {
-      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
-    });
-    const closeOnPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!menuRef.current?.contains(target) && !menuButtonRef.current?.contains(target)) {
-        setMenuOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setMenuOpen(false);
-      menuButtonRef.current?.focus();
-    };
-    document.addEventListener('pointerdown', closeOnPointerDown);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      cancelAnimationFrame(focusFrame);
-      document.removeEventListener('pointerdown', closeOnPointerDown);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [menuOpen]);
-
-  useEffect(() => {
     if (!visible) {
-      setMenuOpen(false);
+      closeMenu();
       setFrozenFrame(null);
     }
   }, [visible]);
@@ -548,7 +538,6 @@ export function BrowserPanel({
   }
 
   function toggleDownloads(): void {
-    setMenuOpen(false);
     setFindOpen(false);
     setExtensionsOpen(false);
     setDownloadsOpen(open => !open);
@@ -556,29 +545,15 @@ export function BrowserPanel({
   }
 
   function toggleExtensions(): void {
-    setMenuOpen(false);
     setFindOpen(false);
     setDownloadsOpen(false);
     setExtensionsOpen(open => !open);
     if (findOpen) void browser?.stopFindInPage(tabId);
   }
 
-  function toggleMenu(): void {
-    if (menuOpen) {
-      setMenuOpen(false);
-      return;
-    }
-    if (findOpen) closeFind();
-    setDownloadsOpen(false);
-    setExtensionsOpen(false);
-    setMenuOpen(true);
-  }
-
-  // While the ⋯ menu is open the native view is detached, so a capture taken
-  // then would come back empty. Close the menu and wait two frames for the
-  // layout effect to reattach and repaint the view before capturing.
+  // The ⋯ menu may lie over the native view, which is detached then, so a
+  // capture would come back empty: wait two frames for it to be back.
   function afterNativeViewRestored(run: () => void): void {
-    setMenuOpen(false);
     requestAnimationFrame(() => requestAnimationFrame(run));
   }
 
@@ -617,7 +592,6 @@ export function BrowserPanel({
   function attachTabReference(): void {
     const sessionId = contextTargetRef.current;
     if (!sessionId) return;
-    setMenuOpen(false);
     notifyAttachResult(attachBrowserTabReference(sessionId, {
       tabId,
       title: state.title,
@@ -631,7 +605,6 @@ export function BrowserPanel({
   }
 
   function copyPageUrl(): void {
-    setMenuOpen(false);
     void copyBrowserPageUrl(state.url, systemClipboard())
       .then(result => notifyCopyResult(result, 'browser.linkCopied'));
   }
@@ -647,9 +620,37 @@ export function BrowserPanel({
   }
 
   function openExternally(): void {
-    setMenuOpen(false);
     dispatch('browser.openExternal', { tabId });
   }
+
+  const noPage = !state.url;
+  const noChat = noPage || !contextTargetSessionId;
+  const attach = (id: string, label: string, icon: LucideIcon, disabled: boolean, onSelect: () => void): MenuEntry =>
+    ({ id, label: t(label), icon, disabled, ...(noChat && { tip: t('browser.attachUnavailable') }), onSelect });
+  const more = useMenuButton(() => [
+    { id: 'copy-link', label: t('browser.copyLink'), icon: Copy, disabled: noPage, onSelect: copyPageUrl },
+    { id: 'open-default', label: t('browser.openDefault'), icon: ExternalLink, disabled: !state.canOpenExternal || openingExternal, onSelect: openExternally },
+    { id: 'find', label: t('browser.find'), icon: Search, disabled: noPage, onSelect: openFind },
+    { id: 'copy-screenshot', label: t('browser.copyScreenshot'), icon: ImageDown, disabled: noPage || copyPending, onSelect: copyPageScreenshot },
+    { kind: 'separator', id: 'sep-zoom' },
+    { id: 'zoom-in', label: t('browser.zoomIn'), icon: Plus, keepOpen: true, disabled: state.zoomFactor >= MAX_BROWSER_ZOOM_FACTOR,
+      onSelect: () => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, 1)) },
+    { id: 'zoom-out', label: t('browser.zoomOut'), icon: Minus, keepOpen: true, disabled: state.zoomFactor <= MIN_BROWSER_ZOOM_FACTOR,
+      onSelect: () => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, -1)) },
+    { id: 'zoom-reset', label: t('browser.zoomReset'), icon: Scan, hint: `${Math.round(state.zoomFactor * 100)}%`, keepOpen: true,
+      disabled: state.zoomFactor === DEFAULT_BROWSER_ZOOM_FACTOR, onSelect: () => applyZoom(DEFAULT_BROWSER_ZOOM_FACTOR) },
+    { kind: 'separator', id: 'sep-attach' },
+    { kind: 'header', id: 'attach', label: t('browser.attachToChat') },
+    attach('attach-screenshot', 'browser.attachScreenshot', Camera, noChat || attachPending !== null, attachScreenshot),
+    attach('attach-snapshot', 'browser.attachSnapshot', TextAlignStart, noChat || attachPending !== null, attachSnapshot),
+    attach('attach-tab', 'browser.attachTab', Link, noChat, attachTabReference),
+    { kind: 'separator', id: 'sep-tools' },
+    { id: 'downloads', label: t('browser.downloads'), icon: Download, onSelect: toggleDownloads, ...(activeDownloadCount > 0 && { hint: String(activeDownloadCount) }) },
+    { id: 'extensions', label: t('browser.extensions'), icon: Puzzle, onSelect: toggleExtensions },
+    { kind: 'separator', id: 'sep-dev' },
+    { id: 'devtools', label: t('browser.devTools'), icon: CodeXml, disabled: noPage, onSelect: () => { void browser?.openDevTools(tabId); } },
+  ], { label: t('browser.more'), align: 'end' });
+  const closeMenu = more.close;
 
   function retryPage(): void {
     void (state.recoverable ? browser?.recover(tabId) : browser?.reload(tabId))?.then(applyState);
@@ -679,7 +680,7 @@ export function BrowserPanel({
   }
 
   if (!browser) {
-    return <div className="browser-unavailable">{t('browser.desktopOnly')}</div>;
+    return <EmptyState kind="unavailable" icon={<Globe />} title={t('browser.desktopOnly')} />;
   }
 
   const activeDownloadCount = downloads.filter(download => download.canCancel).length;
@@ -694,25 +695,12 @@ export function BrowserPanel({
 
   return (
     <div className="browser-panel" data-testid="browser-panel">
-      <div className="browser-toolbar">
-        <div className="browser-nav" role="group" aria-label={t('browser.navigation')}>
-          <button type="button" className="browser-tool" disabled={!state.canGoBack}
-                  aria-label={t('browser.back')} title={t('browser.back')}
-                  onClick={() => void browser.goBack(tabId).then(applyState)}>
-            <ArrowLeft aria-hidden />
-          </button>
-          <button type="button" className="browser-tool" disabled={!state.canGoForward}
-                  aria-label={t('browser.forward')} title={t('browser.forward')}
-                  onClick={() => void browser.goForward(tabId).then(applyState)}>
-            <ArrowRight aria-hidden />
-          </button>
-          <button type="button" className={`browser-tool${state.loading ? ' is-stop' : ''}`}
-                  aria-label={state.loading ? t('browser.stop') : t('browser.reload')}
-                  title={state.loading ? t('browser.stop') : t('browser.reload')}
-                  disabled={!state.url}
-                  onClick={() => void (state.loading ? browser.stop(tabId) : browser.reload(tabId)).then(applyState)}>
-            {state.loading ? <X aria-hidden /> : <RotateCw aria-hidden />}
-          </button>
+      <ToolRow className="browser-tools">
+        <div className="tool-actions" role="group" aria-label={t('browser.navigation')}>
+          <IconButton size="composer" icon={<ArrowLeft />} label={t('browser.back')} disabled={!state.canGoBack} onClick={() => void browser.goBack(tabId).then(applyState)} />
+          <IconButton size="composer" icon={<ArrowRight />} label={t('browser.forward')} disabled={!state.canGoForward} onClick={() => void browser.goForward(tabId).then(applyState)} />
+          <IconButton size="composer" icon={state.loading ? <X /> : <RotateCw />} label={t(state.loading ? 'browser.stop' : 'browser.reload')} disabled={!state.url}
+                      onClick={() => void (state.loading ? browser.stop(tabId) : browser.reload(tabId)).then(applyState)} />
         </div>
         <form className={`browser-address${inputError ? ' invalid' : ''}${showDisplay ? ' is-resting' : ''}`}
               data-security={state.url ? security : 'blank'}
@@ -722,7 +710,7 @@ export function BrowserPanel({
             ref={addressInputRef}
             aria-label={t('browser.address')}
             aria-invalid={inputError || undefined}
-            title={inputError ? t('browser.address.invalid') : undefined}
+            {...tip(inputError ? t('browser.address.invalid') : undefined)}
             value={address}
             placeholder={t('browser.address.placeholder')}
             spellCheck={false}
@@ -743,46 +731,32 @@ export function BrowserPanel({
           />
           {showDisplay && <AddressDisplay url={state.url} />}
         </form>
-        <button
-          type="button"
-          className={`browser-tool${state.inspecting ? ' is-active' : ''}`}
-          disabled={!state.url || !contextTargetSessionId}
-          aria-label={t('browser.inspectElement')}
-          title={state.url && contextTargetSessionId
-            ? t('browser.inspectElement')
-            : t('browser.inspectElementUnavailable')}
-          aria-pressed={state.inspecting}
-          onClick={toggleInspect}
-        >
-          <SquareMousePointer aria-hidden />
-        </button>
-        <button type="button" className="browser-tool" disabled={!state.canOpenExternal || openingExternal}
-                aria-label={t('browser.openExternal')}
-                title={t('browser.openExternal')}
-                onClick={() => dispatch('browser.openExternal', { tabId })}>
-          <ExternalLink aria-hidden />
-        </button>
-        <button ref={menuButtonRef} type="button"
-                className={`browser-tool${menuOpen ? ' is-active' : ''}`}
-                aria-label={t('browser.more')}
-                title={t('browser.more')}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                onClick={toggleMenu}>
-          <EllipsisVertical aria-hidden />
-        </button>
+        <IconButton size="composer" icon={<SquareMousePointer />} label={t('browser.inspectElement')} hint={noChat ? t('browser.inspectElementUnavailable') : undefined}
+                    disabled={noChat} aria-pressed={state.inspecting} onClick={toggleInspect} />
+        <IconButton size="composer" className="browser-outside" icon={<ExternalLink />} label={t('browser.openExternal')}
+          disabled={!state.canOpenExternal || openingExternal}
+          onClick={() => dispatch('browser.openExternal', { tabId })} />
+        <IconButton size="composer" icon={<EllipsisVertical />} label={t('browser.more')} {...more.button}
+                    onClick={event => {
+                      if (findOpen) closeFind();
+                      setDownloadsOpen(false);
+                      setExtensionsOpen(false);
+                      more.button.onClick(event);
+                    }} />
+        {more.menu}
         <div className={`browser-progress${state.loading ? ' is-active' : ''}`}
              data-testid="browser-progress"
              role="progressbar"
              aria-label={t('browser.loading')}
              aria-hidden={!state.loading}
              aria-busy={state.loading} />
-      </div>
+      </ToolRow>
       {findOpen && (
-        <form className="browser-find" aria-label={t('browser.find')} onSubmit={submitFind}>
-          <Search aria-hidden />
-          <input
+        <form className="tool-row" aria-label={t('browser.find')} onSubmit={submitFind}>
+          <Input
             ref={findInputRef}
+            size="sm"
+            className="browser-find"
             aria-label={t('browser.find.input')}
             value={findText}
             onChange={event => {
@@ -791,134 +765,77 @@ export function BrowserPanel({
             }}
             onKeyDown={handleFindKeyDown}
           />
-          <output aria-live="polite">
+          <output className="tool-state" aria-live="polite">
             {findResult.matches > 0 ? `${findResult.activeMatchOrdinal}/${findResult.matches}` : '0/0'}
           </output>
-          <button type="button" className="browser-tool" disabled={!findText.trim()}
-                  aria-label={t('browser.find.previous')}
-                  onClick={() => searchPage(findText, false, true)}>
-            <ChevronUp aria-hidden />
-          </button>
-          <button type="button" className="browser-tool" disabled={!findText.trim()}
-                  aria-label={t('browser.find.next')}
-                  onClick={() => searchPage(findText, true, true)}>
-            <ChevronDown aria-hidden />
-          </button>
-          <button type="button" className="browser-tool" aria-label={t('browser.find.close')}
-                  onClick={closeFind}>
-            <X aria-hidden />
-          </button>
+          <IconButton size="composer" icon={<ChevronUp />} label={t('browser.find.previous')} disabled={!findText.trim()} onClick={() => searchPage(findText, false, true)} />
+          <IconButton size="composer" icon={<ChevronDown />} label={t('browser.find.next')} disabled={!findText.trim()} onClick={() => searchPage(findText, true, true)} />
+          <IconButton size="composer" icon={<X />} label={t('browser.find.close')} onClick={closeFind} />
         </form>
       )}
       {downloadsOpen && (
-        <div className="browser-downloads" aria-label={t('browser.downloads')}>
-          {downloads.length === 0 && (
-            <div className="browser-download-empty">{t('browser.downloads.empty')}</div>
-          )}
+        <BrowserList title={t('browser.downloads')} onClose={() => setDownloadsOpen(false)}>
+          {downloads.length === 0 && <EmptyLine>{t('browser.downloads.empty')}</EmptyLine>}
           {downloads.map(download => (
-            <div className="browser-download-row" key={download.id}>
-              <div className="browser-download-copy">
-                <strong title={download.filename}>{download.filename}</strong>
-                <span>{t(`browser.download.${download.status}`)}</span>
+            <div className="browser-row" key={download.id}>
+              <div className="browser-row-text">
+                <strong {...tipIfCut()}>{download.filename}</strong>
+                <span>
+                  {t(`browser.download.${download.status}`)} · {formatDownloadBytes(download.receivedBytes)}
+                  {download.totalBytes > 0 ? ` / ${formatDownloadBytes(download.totalBytes)}` : ''}
+                </span>
               </div>
-              <span className="browser-download-size">
-                {formatDownloadBytes(download.receivedBytes)}
-                {download.totalBytes > 0 ? ` / ${formatDownloadBytes(download.totalBytes)}` : ''}
-              </span>
               {download.canReveal && (
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.download.reveal')}
-                        onClick={() => void browser.revealDownload(download.id)}>
-                  <FolderOpen aria-hidden />
-                </button>
+                <IconButton size="composer" icon={<FolderOpen />} label={t('browser.download.reveal')} onClick={() => void browser.revealDownload(download.id)} />
               )}
               {download.canCancel && (
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.download.cancel')}
-                        onClick={() => void browser.cancelDownload(download.id)}>
-                  <X aria-hidden />
-                </button>
+                <IconButton size="composer" icon={<X />} label={t('browser.download.cancel')} onClick={() => void browser.cancelDownload(download.id)} />
               )}
             </div>
           ))}
-        </div>
+        </BrowserList>
       )}
       {extensionsOpen && (
-        <div className="browser-extensions" aria-label={t('browser.extensions')}>
-          <div className="browser-extension-header">
-            <span>{t('browser.extensions')}</span>
-            <button type="button" className="btn secondary"
-                    onClick={() => void browser.installExtension()}>
-              {t('browser.extension.install')}
-            </button>
-          </div>
-          {extensions.length === 0 && (
-            <div className="browser-extension-empty">{t('browser.extensions.empty')}</div>
-          )}
+        <BrowserList title={t('browser.extensions')} onClose={() => setExtensionsOpen(false)}
+                     action={<Button size="sm" onClick={() => void browser.installExtension()}>{t('browser.extension.install')}</Button>}>
+          {extensions.length === 0 && <EmptyLine>{t('browser.extensions.empty')}</EmptyLine>}
           {extensions.map(extension => (
-            <div className="browser-extension-row" key={extension.key}>
-              <label className="browser-extension-toggle">
-                <input type="checkbox" checked={extension.enabled}
-                       aria-label={`${extension.name} ${t('browser.extension.enabled')}`}
-                       onChange={event => void browser.setExtensionEnabled(
-                         extension.key,
-                         event.target.checked,
-                       )} />
-                <span />
-              </label>
-              <div className="browser-extension-copy">
-                <strong title={extension.name}>{extension.name}</strong>
+            <div className="browser-row" key={extension.key}>
+              <Switch checked={extension.enabled} label={`${extension.name} ${t('browser.extension.enabled')}`}
+                      onCheckedChange={on => void browser.setExtensionEnabled(extension.key, on)} />
+              <div className="browser-row-text">
+                <strong {...tipIfCut()}>{extension.name}</strong>
                 <span>{extension.version
                   ? `${extension.version} · ${t(`browser.extension.${extension.status}`)}`
                   : t(`browser.extension.${extension.status}`)}</span>
-                {extension.error && <em title={extension.error}>{extension.error}</em>}
+                {extension.error && <em {...tipIfCut()}>{extension.error}</em>}
                 {!extension.error && extension.warnings[0] && (
-                  <em title={extension.warnings.join('\n')}>{extension.warnings[0]}</em>
+                  <em {...tip(extension.warnings.join('\n'))}>{extension.warnings[0]}</em>
                 )}
               </div>
-              <button type="button" className="browser-tool"
-                      aria-label={t('browser.extension.remove')}
-                      onClick={() => void browser.removeExtension(extension.key)}>
-                <Trash2 aria-hidden />
-              </button>
+              <IconButton size="composer" icon={<Trash2 />} label={t('browser.extension.remove')} onClick={() => void browser.removeExtension(extension.key)} />
             </div>
           ))}
-        </div>
+        </BrowserList>
       )}
       {permissionRequest && (
-        <div className="browser-permission" role="alertdialog"
-             aria-label={t('browser.permission.request')}>
-          <div className="browser-permission-copy">
-            <strong>{permissionRequest.origin}</strong>
-            <span>{permissionRequest.kinds
-              .map(kind => t(`browser.permission.${kind}`))
-              .join(', ')}</span>
-          </div>
-          <button type="button" className="btn secondary"
-                  onClick={() => void browser.respondPermission(permissionRequest.id, 'deny')}>
-            {t('browser.permission.deny')}
-          </button>
-          <button type="button" className="btn secondary"
-                  onClick={() => void browser.respondPermission(permissionRequest.id, 'allow_once')}>
-            {t('browser.permission.allowOnce')}
-          </button>
-          <button type="button" className="btn primary"
-                  onClick={() => void browser.respondPermission(permissionRequest.id, 'allow_always')}>
-            {t('browser.permission.allowAlways')}
-          </button>
-        </div>
+        <Alert small className="browser-notice" role="alertdialog" aria-label={t('browser.permission.request')}
+               title={permissionRequest.origin}
+               action={(
+                 <>
+                   <Button size="sm" onClick={() => void browser.respondPermission(permissionRequest.id, 'deny')}>{t('browser.permission.deny')}</Button>
+                   <Button size="sm" onClick={() => void browser.respondPermission(permissionRequest.id, 'allow_once')}>{t('browser.permission.allowOnce')}</Button>
+                   <Button size="sm" variant="primary" onClick={() => void browser.respondPermission(permissionRequest.id, 'allow_always')}>{t('browser.permission.allowAlways')}</Button>
+                 </>
+               )}>
+          {t('browser.permission.wants').replace('{what}', permissionRequest.kinds.map(kind => t(`browser.permission.${kind}`)).join(', '))}
+        </Alert>
       )}
       {state.error && !failed && (
-        <div className="browser-status" role="status">
-          <TriangleAlert aria-hidden />
-          <span>{state.error}</span>
-          {state.recoverable && (
-            <button type="button" className="btn sm secondary"
-                    onClick={() => void browser.recover(tabId).then(applyState)}>
-              {t('browser.recover')}
-            </button>
-          )}
-        </div>
+        <Alert small tone="warning" className="browser-notice"
+               action={state.recoverable && <Button size="sm" onClick={() => void browser.recover(tabId).then(applyState)}>{t('browser.recover')}</Button>}>
+          {state.error}
+        </Alert>
       )}
       <div className="browser-stage">
         <div className="browser-viewport" ref={viewportRef} aria-label={t('browser.viewport')} />
@@ -928,139 +845,21 @@ export function BrowserPanel({
         {failed && (
           // A stage overlay: the detector hides the native view (which would
           // otherwise paint the engine's blank error page above it).
-          <div className="browser-failed" role="alert" data-browser-overlay="failed"
-               data-testid="browser-failed">
-            <div className="browser-failed-card">
-              <span className="browser-failed-icon" aria-hidden><CloudOff /></span>
-              <strong>{t(lifecycle === 'crashed' ? 'browser.failed.crashedTitle' : 'browser.failed.title')}</strong>
-              <p>
-                {failedHost
-                  ? t('browser.failed.bodyHost').replace('{host}', failedHost)
-                  : t('browser.failed.body')}
-              </p>
-              {state.error && <code title={state.error}>{state.error}</code>}
-              <div className="browser-failed-actions">
-                <button type="button" className="btn sm primary" onClick={retryPage}
-                        disabled={!state.url}>
-                  <RotateCw aria-hidden />
-                  {t('browser.failed.retry')}
-                </button>
-                <button type="button" className="btn sm secondary"
-                        onClick={() => {
-                          addressInputRef.current?.focus();
-                          addressInputRef.current?.select();
-                        }}>
-                  {t('browser.failed.edit')}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-        {menuOpen && (
-          <div className="browser-menu" ref={menuRef} role="menu" aria-label={t('browser.more')}>
-            <div className="browser-menu-quick" role="group" aria-label={t('browser.quickActions')}>
-              <button type="button" className="browser-quick" role="menuitem"
-                      disabled={!state.url}
-                      aria-label={t('browser.copyLink')} title={t('browser.copyLink')}
-                      onClick={copyPageUrl}>
-                <Copy aria-hidden />
-                <span aria-hidden>{t('browser.quick.copyLink')}</span>
-              </button>
-              <button type="button" className="browser-quick" role="menuitem"
-                      disabled={!state.canOpenExternal || openingExternal}
-                      aria-label={t('browser.openDefault')} title={t('browser.openDefault')}
-                      onClick={openExternally}>
-                <ExternalLink aria-hidden />
-                <span aria-hidden>{t('browser.quick.openDefault')}</span>
-              </button>
-              <button type="button" className="browser-quick" role="menuitem"
-                      disabled={!state.url}
-                      aria-label={t('browser.find')} title={t('browser.find')}
-                      onClick={openFind}>
-                <Search aria-hidden />
-                <span aria-hidden>{t('browser.quick.find')}</span>
-              </button>
-              <button type="button" className="browser-quick" role="menuitem"
-                      disabled={!state.url || copyPending}
-                      aria-label={t('browser.copyScreenshot')} title={t('browser.copyScreenshot')}
-                      onClick={copyPageScreenshot}>
-                <ImageDown aria-hidden />
-                <span aria-hidden>{t('browser.quick.screenshot')}</span>
-              </button>
-            </div>
-            <div className="browser-menu-zoom" role="group" aria-label={t('browser.zoom')}>
-              <span>{t('browser.zoom')}</span>
-              <div className="browser-menu-zoom-controls">
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.zoomOut')}
-                        disabled={state.zoomFactor <= MIN_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, -1))}>
-                  <Minus size={ICON_SIZE_SMALL} aria-hidden />
-                </button>
-                <button type="button" className="browser-tool browser-zoom-level"
-                        aria-label={t('browser.zoomReset')}
-                        title={t('browser.zoomReset')}
-                        disabled={state.zoomFactor === DEFAULT_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(DEFAULT_BROWSER_ZOOM_FACTOR)}>
-                  {Math.round(state.zoomFactor * 100)}%
-                </button>
-                <button type="button" className="browser-tool"
-                        aria-label={t('browser.zoomIn')}
-                        disabled={state.zoomFactor >= MAX_BROWSER_ZOOM_FACTOR}
-                        onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, 1))}>
-                  <Plus size={ICON_SIZE_SMALL} aria-hidden />
-                </button>
-              </div>
-            </div>
-            <div className="browser-menu-separator" />
-            <div className="browser-menu-label" aria-hidden>{t('browser.attachToChat')}</div>
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    disabled={!state.url || !contextTargetSessionId || attachPending !== null}
-                    title={state.url && contextTargetSessionId
-                      ? t('browser.attachScreenshot')
-                      : t('browser.attachUnavailable')}
-                    onClick={attachScreenshot}>
-              <Camera size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.attachScreenshot')}</span>
-            </button>
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    disabled={!state.url || !contextTargetSessionId || attachPending !== null}
-                    title={state.url && contextTargetSessionId
-                      ? t('browser.attachSnapshot')
-                      : t('browser.attachUnavailable')}
-                    onClick={attachSnapshot}>
-              <TextAlignStart size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.attachSnapshot')}</span>
-            </button>
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    disabled={!state.url || !contextTargetSessionId}
-                    title={state.url && contextTargetSessionId
-                      ? t('browser.attachTab')
-                      : t('browser.attachUnavailable')}
-                    onClick={attachTabReference}>
-              <Link size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.attachTab')}</span>
-            </button>
-            <div className="browser-menu-separator" />
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    onClick={toggleDownloads}>
-              <Download size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.downloads')}</span>
-              {activeDownloadCount > 0 && <span className="browser-menu-badge">{activeDownloadCount}</span>}
-            </button>
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    onClick={toggleExtensions}>
-              <Puzzle size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.extensions')}</span>
-            </button>
-            <div className="browser-menu-separator" />
-            <button type="button" className="browser-menu-item" role="menuitem"
-                    disabled={!state.url}
-                    onClick={() => { setMenuOpen(false); void browser.openDevTools(tabId); }}>
-              <CodeXml size={ICON_SIZE_SMALL} aria-hidden />
-              <span>{t('browser.devTools')}</span>
-            </button>
-          </div>
+          <EmptyState className="browser-failed" kind="unavailable" role="alert" data-browser-overlay="failed" data-testid="browser-failed"
+                      icon={<CloudOff />}
+                      title={t(lifecycle === 'crashed' ? 'browser.failed.crashedTitle' : 'browser.failed.title')}
+                      description={(
+                        <>
+                          {failedHost ? t('browser.failed.bodyHost').replace('{host}', failedHost) : t('browser.failed.body')}
+                          {state.error && <code {...tipIfCut()}>{state.error}</code>}
+                        </>
+                      )}
+                      action={(
+                        <>
+                          <Button icon={<RotateCw />} onClick={retryPage} disabled={!state.url}>{t('browser.failed.retry')}</Button>
+                          <Button onClick={() => { addressInputRef.current?.focus(); addressInputRef.current?.select(); }}>{t('browser.failed.edit')}</Button>
+                        </>
+                      )} />
         )}
       </div>
     </div>

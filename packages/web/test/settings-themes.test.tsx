@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { AvatarQuickPopover } from '../src/components/shell/AvatarQuickPopover.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -17,6 +17,7 @@ import { correctSlots, STARTER_CUSTOM_THEME } from '../src/theme-engine/custom.j
 import { readSlackTheme, SLACK_GROUPS, SLACK_PRESETS, slackSurprise } from '../src/theme-engine/slack-themes.js';
 import { configureSurpriseSeeds, createRng } from '../src/theme-engine/surprise.js';
 import { card, checked, COLORS, CUSTOM, group, names, PLAIN_FRAME, renderThemePage, savedThemes, themeConfig, themes } from './theme-page.js';
+import { tipOf } from './ui.js';
 
 const ROLLED = 'slack-surprise-rose-10-jade-lagoon-tomato';
 /** Gray into indigo in light mode: without a scrim the rows would be too faint. */
@@ -61,8 +62,8 @@ describe('the list', () => {
       .toEqual(['Default', 'Your themes', 'Gian', ...SLACK_GROUPS.map(({ title }) => title)]);
     expect(names(group('default').getAllByRole('radio'))).toEqual(['Default']);
     // As on the card above the list and in the avatar popover; the tooltip has both looks.
-    expect(card('default').title).toMatch(/^Default Light \/ Default Dark\. \S/);
-    expect(card('harbor').title).not.toMatch(/Harbor/);
+    expect(tipOf(card('default'))).toMatch(/^Default Light \/ Default Dark\. \S/);
+    expect(tipOf(card('harbor'))).not.toMatch(/Harbor/);
     expect(names(group('saved').getAllByRole('radio'))).toEqual(['Dusk', 'Rose garden']);
     expect(names(group('plain').getAllByRole('radio'))).toEqual(['Porcelain / Basalt', 'Wisteria / Lantern', 'Harbor / Tidewater', 'Spruce / Fernlight', 'Terracotta / Mulberry']);
     expect(names(SLACK_GROUPS.flatMap(({ id }) => group(id).getAllByRole('radio')))).toEqual(SLACK_PRESETS.map(({ name }) => name));
@@ -416,11 +417,11 @@ describe('the avatar popover', () => {
     ['default', 'Default'], ['harbor', 'Harbor / Tidewater'], ['slack-slackr', 'Slackr'], [ROLLED, 'Surprise theme'], ['saved-rose', 'Rose garden'],
   ])('names %s', (app_theme, name) => {
     render(
-      <LocaleProvider locale="en"><ContextMenuProvider>
+      <LocaleProvider locale="en"><MenuProvider>
         <AvatarQuickPopover onOpenProfile={vi.fn()} onOpenAppearance={vi.fn()} appearance={{ config: withSaved({ app_theme }) as AppearanceConfig, onPatch: vi.fn() }} />
-      </ContextMenuProvider></LocaleProvider>,
+      </MenuProvider></LocaleProvider>,
     );
     fireEvent.click(screen.getByTestId('topbar-avatar'));
-    expect(screen.getByTestId('avatar-skin').querySelector('.ap-skin-name')).toHaveTextContent(name);
+    expect(screen.getByTestId('avatar-skin').querySelector('.ui-menu-label')).toHaveTextContent(name);
   });
 });

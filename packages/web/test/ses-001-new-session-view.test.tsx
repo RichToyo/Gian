@@ -17,6 +17,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { UNDO_COMMAND, type LexicalEditor } from 'lexical';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OPENAI_TRANSLATION_AGENT_ID, type CodexModelCapabilities, type ConfigOption, type Executor, type UserAgentStatus, type Workspace } from '@gian/shared';
 import {
@@ -33,7 +34,7 @@ import {
   NewSessionView,
   newSessionDraftStorageKey,
 } from '../src/views/new-session-view.js';
-import { storeNewSessionAttachment, storeNewSessionScreenshot } from '../src/screenshot-drafts.js';
+import { loadNewSessionScreenshotBlob, storeNewSessionAttachment, storeNewSessionScreenshot } from '../src/screenshot-drafts.js';
 import { ImageZoomContext } from '../src/transcript/items.js';
 import { typeInlineComposer } from './inline-composer-test-utils.js';
 import { createOperationDispatcher } from '../src/operations/dispatcher.js';
@@ -44,6 +45,7 @@ import {
 } from '../src/operations/use-operations.js';
 import { projectedCatalog } from '../../proxies/antigravity-proxy/test/fixtures/config-options.js';
 import { translationRequest } from '../src/operations/translation.js';
+import { choose } from './select.js';
 
 const { pickResourcesMock, screenshotStartMock, desktopResourcesAvailable, desktopScreenshotAvailable } = vi.hoisted(() => ({
   pickResourcesMock: vi.fn(),
@@ -173,6 +175,9 @@ async function openAgentPicker() {
   await userEvent.click(await screen.findByTestId('ns-agent-picker'));
 }
 
+/** A file's chip among the words (its card under them has the same name, v0.8.5). */
+const inWords = (name: string) => within(screen.getByTestId('ns-message-input')).findByText(name);
+
 describe('NewSessionView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -225,12 +230,12 @@ describe('NewSessionView', () => {
     // Agent defaults label an inherited choice; pick the model explicitly
     // before asserting that the draft submits the complete triplet.
     await userEvent.click(screen.getByTestId('ns-model-chip'));
-    await userEvent.click(await screen.findByText('Gemini 3.8 Flash', { selector: '.model-pop .mp-row-title' }));
+    await userEvent.click(await screen.findByText('Gemini 3.8 Flash', { selector: '.ui-menu-label' }));
     await userEvent.click(screen.getByTestId('ns-thinking-chip'));
-    await userEvent.click(await screen.findByText('Low', { selector: '.think-pop .mp-row-title' }));
+    await userEvent.click(await screen.findByText('Low', { selector: '.ui-menu-label' }));
     await waitFor(() => expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Low'));
     await userEvent.click(screen.getByTestId('ns-mode-chip'));
-    await userEvent.click(await screen.findByText('Accept edits', { selector: '.approval-pop .mp-row-title' }));
+    await userEvent.click(await screen.findByText('Accept edits', { selector: '.ui-menu-label' }));
     await waitFor(() => expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Accept edits'));
     first.unmount();
     const reopened = renderView({ initialAgentId: agy.id });
@@ -309,13 +314,12 @@ describe('NewSessionView', () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
-  it('renders the auto-translate control as the shared icon-only chip', async () => {
+  it('has the translate button of every composer', async () => {
     renderView();
     await screen.findByTestId('ns-agent-picker');
     const chip = screen.getByTestId('ns-auto-translation');
-    expect(chip).toHaveClass('translation-auto');
+    expect(chip).toHaveAccessibleName('Auto translate');
     expect(chip).toHaveAttribute('aria-pressed', 'false');
-    expect(chip).toHaveAttribute('title', 'Auto translate');
     expect(chip.querySelector('svg')).not.toBeNull();
     expect(chip.textContent).toBe('');
   });
@@ -431,24 +435,13 @@ describe('NewSessionView', () => {
       await screen.findByTestId('ns-fast-chip');
 
       const bar = document.querySelector('.composer-bar') as HTMLElement;
-      const order = Array.from(bar.children).map(element => (
-        element.classList.contains('spacer') ? 'spacer'
-          : element.classList.contains('cmp-control-sep') ? 'separator'
-            : element.getAttribute('data-testid')
-      ));
-      // Spacing only between the controls, no "|" separators.
-      expect(order).toEqual([
-        'ns-model-chip',
-        'ns-thinking-chip',
-        'ns-fast-chip',
-        'spacer',
-        'ns-mode-chip',
-        'ns-attach-button',
+      // What you write with first, then the agent's own, and Send on the right.
+      expect([...bar.querySelectorAll('[data-testid]')].map(element => element.getAttribute('data-testid'))).toEqual([
+        'ns-attach-button', 'ns-format', 'ns-at', 'ns-auto-translation',
+        'ns-model-chip', 'ns-thinking-chip', 'ns-fast-chip', 'ns-mode-chip',
         'ns-send',
       ]);
-      expect(bar.querySelector('.cmp-bulb')).toBeNull();
-      expect(bar.querySelector('.cmp-caret')).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Screenshot' })).toBeNull();
     } finally {
       view.unmount();
       delete window.gianDesktop;
@@ -461,10 +454,10 @@ describe('NewSessionView', () => {
     const input = screen.getByTestId('ns-file-input') as HTMLInputElement;
     const click = vi.spyOn(input, 'click');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add context' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add files and more' }));
     expect(screen.getByText('Folder references require Gian Desktop')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: /^Files/ }));
+    expect(screen.queryByRole('menuitem', { name: 'Screenshot' })).toBeNull();
+    await userEvent.click(screen.getByRole('menuitem', { name: /^Files/ }));
 
     expect(click).toHaveBeenCalledTimes(1);
     expect(pickResourcesMock).not.toHaveBeenCalled();
@@ -475,21 +468,21 @@ describe('NewSessionView', () => {
     screenshotStartMock.mockResolvedValue({ ok: true });
     renderView();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add context' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Screenshot' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add files and more' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Screenshot' }));
 
     await waitFor(() => expect(screenshotStartMock).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole('button', { name: 'Files and folders' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Files and folders' })).toBeNull();
     expect(screen.queryByTestId('new-session-attachment-error')).toBeNull();
   });
 
   it('hides the screenshot menu item when the bridge has no screenshot API', async () => {
     renderView();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add context' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add files and more' }));
 
-    expect(screen.getByRole('button', { name: 'Files and folders' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Files and folders' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Screenshot' })).toBeNull();
   });
 
   it('surfaces the busy error when a screenshot is already in progress', async () => {
@@ -497,8 +490,8 @@ describe('NewSessionView', () => {
     screenshotStartMock.mockResolvedValue({ ok: false, error: 'busy' });
     renderView();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add context' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Screenshot' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add files and more' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Screenshot' }));
 
     expect(await screen.findByTestId('new-session-attachment-error'))
       .toHaveTextContent('A screenshot is already in progress.');
@@ -616,7 +609,7 @@ describe('NewSessionView', () => {
       & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(loadResolvedProxyCatalog).not.toHaveBeenCalled();
-    await userEvent.selectOptions(select, 'strict');
+    choose(select, 'strict');
     await waitFor(() => expect(loadResolvedProxyCatalog).toHaveBeenCalledWith('codex', {
       catalogRevision: 'catalog-1',
       sessionConfig: { workspace_mode: 'strict' },
@@ -671,10 +664,10 @@ describe('NewSessionView', () => {
     });
 
     const { onCreate } = renderView({ initialAgentId: dsh.id });
-    await userEvent.selectOptions(await screen.findByLabelText('Workspace Mock'), 'strict');
-    await userEvent.selectOptions(await screen.findByLabelText('Mock Model'), 'mock-vision');
+    choose(await screen.findByLabelText('Workspace Mock'), 'strict');
+    choose(await screen.findByLabelText('Mock Model'), 'mock-vision');
     await waitFor(() => {
-      expect(screen.getByTestId('ns-catalog-options')).toHaveTextContent('Mock Trace: true');
+      expect(screen.getByRole('button', { name: 'More options' })).toHaveAccessibleDescription('Mock Trace: true');
     });
 
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'inspect');
@@ -709,7 +702,7 @@ describe('NewSessionView', () => {
     const { onCreate } = renderView({ initialAgentId: grok.id });
     await waitFor(() => expect(loadProxyCapabilities).toHaveBeenCalledWith('grok', grok.id));
     expect(loadProxyModels).not.toHaveBeenCalled();
-    await userEvent.selectOptions(await screen.findByLabelText('Model'), 'grok-4.6');
+    choose(await screen.findByLabelText('Model'), 'grok-4.6');
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'inspect');
     await userEvent.click(screen.getByTestId('ns-send'));
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
@@ -786,7 +779,7 @@ describe('NewSessionView', () => {
 
     const { onCreate } = renderView({ initialAgentId: 'agent-dsh-1' });
     expect(await screen.findByTestId('ns-agent-picker')).toHaveTextContent('DeepSeek Harness');
-    expect(await screen.findByTestId('ns-catalog-options')).toHaveTextContent('Provider: DeepSeek');
+    expect(await screen.findByRole('button', { name: 'More options' })).toHaveAccessibleDescription('Provider: DeepSeek');
     await waitFor(() => expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('DeepSeek Reasoner'));
     expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('High');
     expect(screen.queryByTestId('ns-mode-chip')).toBeNull();
@@ -860,8 +853,8 @@ describe('NewSessionView', () => {
     });
 
     const { onCreate } = renderView({ initialAgentId: 'agent-dsh-1' });
-    const provider = await screen.findByTestId('ns-catalog-options');
-    expect(provider).toHaveTextContent('Provider: DeepSeek');
+    const provider = await screen.findByRole('button', { name: 'More options' });
+    expect(provider).toHaveAccessibleDescription('Provider: DeepSeek');
     await userEvent.click(provider);
     await userEvent.click(await screen.findByTestId('catalog-option-provider-opencode-go'));
     await waitFor(() => expect(loadResolvedProxyCatalog).toHaveBeenCalledWith('dsh', {
@@ -870,7 +863,7 @@ describe('NewSessionView', () => {
       turnConfig: { provider: 'opencode-go' },
     }, 'agent-dsh-1'));
     await waitFor(() => {
-      expect(screen.getByTestId('ns-catalog-options')).toHaveTextContent('Provider: opencode-go');
+      expect(screen.getByRole('button', { name: 'More options' })).toHaveAccessibleDescription('Provider: opencode-go');
       expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('opencode-DS V4 Flash');
       expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Off');
     });
@@ -972,12 +965,19 @@ describe('NewSessionView', () => {
     });
   });
 
+  it('says that there are no Repos yet, not that none match', async () => {
+    renderView({ workspaces: [] });
+    await userEvent.click(await screen.findByTestId('ns-workspace-chip'));
+    expect(screen.getByText('No Repos yet')).toBeInTheDocument();
+    expect(screen.queryByText('No matching Repos')).toBeNull();
+  });
+
   it('workspace drop filters by search and selects a row', async () => {
     const { onCreate } = renderView();
     await userEvent.click(await screen.findByTestId('ns-workspace-chip'));
     expect(screen.getByTestId('ns-workspace-option-ws-1')).toBeEnabled();
     expect(screen.getByTestId('ns-workspace-option-ws-2')).toBeEnabled();
-    await userEvent.type(screen.getByTestId('ns-workspace-search'), 'bet');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search Repos' }), 'bet');
     expect(screen.queryByTestId('ns-workspace-option-ws-1')).toBeNull();
     await userEvent.click(screen.getByTestId('ns-workspace-option-ws-2'));
     expect(screen.getByTestId('ns-workspace-chip')).toHaveTextContent('Beta');
@@ -1132,7 +1132,7 @@ describe('NewSessionView', () => {
       );
     });
 
-    expect(await screen.findByText('screenshot.png')).toBeInTheDocument();
+    expect(await inWords('screenshot.png')).toBeInTheDocument();
     expect(screen.getByTestId('ns-send')).toBeEnabled();
     await userEvent.click(screen.getByTestId('ns-send'));
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
@@ -1210,9 +1210,11 @@ describe('NewSessionView', () => {
       resources: [{ type: 'folder', path: '/tmp/reference-folder', name: 'reference-folder' }],
       rejectedFiles: [],
     });
-    await userEvent.click(screen.getByRole('button', { name: 'Add context' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Files and folders' }));
-    expect(await screen.findByText('reference-folder')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add files and more' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Files and folders' }));
+    // A chip in the words and a card under them.
+    expect(await inWords('reference-folder')).toBeInTheDocument();
+    expect(within(screen.getByTestId('ns-files')).getByText('reference-folder')).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId('ns-send'));
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
@@ -1234,8 +1236,8 @@ describe('NewSessionView', () => {
     const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
     fireEvent.change(screen.getByTestId('ns-file-input'), { target: { files: [pdf, image] } });
 
-    expect(await screen.findByText('spec.pdf')).toBeInTheDocument();
-    expect(await screen.findByText('shot.png')).toBeInTheDocument();
+    expect(await inWords('spec.pdf')).toBeInTheDocument();
+    expect(await inWords('shot.png')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('ns-send'));
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
     const input = onCreate.mock.calls[0]![0];
@@ -1252,7 +1254,7 @@ describe('NewSessionView', () => {
     fireEvent.change(screen.getByTestId('ns-file-input'), { target: { files: [pdf] } });
 
     // 2026-09-10 owner call: chips preview on hover; a plain click is a no-op.
-    const chip = await screen.findByText('notes.pdf');
+    const chip = await inWords('notes.pdf');
     await userEvent.click(chip);
     expect(screen.queryByTestId('new-session-screenshots')).toBeNull();
     await userEvent.hover(chip);
@@ -1283,7 +1285,7 @@ describe('NewSessionView', () => {
 
     // 2026-09-10 owner call: a chip click zooms straight to the lightbox once
     // the blob preview has resolved (hover first to await it).
-    const chip = await screen.findByText('shot.png');
+    const chip = await inWords('shot.png');
     await userEvent.hover(chip);
     const pop = await screen.findByTestId('new-session-screenshots');
     await within(pop).findByRole('img', { name: 'shot.png' });
@@ -1312,9 +1314,9 @@ describe('NewSessionView', () => {
         { name: 'draft.png', blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }) },
       );
     });
-    expect(await screen.findByText('draft.png')).toBeInTheDocument();
+    expect(await inWords('draft.png')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByText('draft.png'));
+    await userEvent.click(await inWords('draft.png'));
     await userEvent.click(await screen.findByRole('button', { name: 'Remove attachment' }));
     expect(screen.queryByText('draft.png')).toBeNull();
     const draft = JSON.parse(localStorage.getItem(newSessionDraftStorageKey({
@@ -1324,16 +1326,38 @@ describe('NewSessionView', () => {
     expect(draft?.screenshotAttachments ?? []).toEqual([]);
   });
 
+  it('shows a card for each file; taken out there its chip goes too, undo brings both back, and it is gone for good with the page (v0.8.5)', async () => {
+    const first = renderView();
+    await screen.findByTestId('ns-agent-picker');
+    fireEvent.change(screen.getByTestId('ns-file-input'), { target: { files: [new File([new Uint8Array([0x25, 0x50])], 'plan.pdf', { type: 'application/pdf' })] } });
+    const chip = await inWords('plan.pdf');
+    const card = screen.getByTestId('ns-files');
+    expect(card).toHaveTextContent('plan.pdf');
+    expect(card).toHaveTextContent('PDF · 2 B');
+    const id = JSON.parse(localStorage.getItem(newSessionDraftStorageKey({ kind: 'workspace', id: 'ws-1' }))!).screenshotAttachments[0].id as string;
+    const kept = () => loadNewSessionScreenshotBlob({ kind: 'workspace', id: 'ws-1' }, id);
+    await userEvent.click(within(card).getByRole('button', { name: /remove.*plan\.pdf/i }));
+    expect([chip.isConnected, screen.queryByTestId('ns-files')]).toEqual([false, null]);
+    const editor = (screen.getByTestId('ns-message-input') as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    await act(async () => { editor.dispatchCommand(UNDO_COMMAND, undefined); });
+    await inWords('plan.pdf');
+    expect(screen.getByTestId('ns-files')).toHaveTextContent('plan.pdf');
+    expect(await kept()).toBeInstanceOf(Blob);
+    await userEvent.click(within(screen.getByTestId('ns-files')).getByRole('button', { name: /remove.*plan\.pdf/i }));
+    first.unmount();
+    await waitFor(async () => expect(await kept()).toBeNull());
+  });
+
   it('restores staged attachments when reopening the Workspace draft', async () => {
     const first = renderView();
     await screen.findByTestId('ns-agent-picker');
     const pdf = new File([new Uint8Array([0x25, 0x50])], 'keep.pdf', { type: 'application/pdf' });
     fireEvent.change(screen.getByTestId('ns-file-input'), { target: { files: [pdf] } });
-    expect(await screen.findByText('keep.pdf')).toBeInTheDocument();
+    expect(await inWords('keep.pdf')).toBeInTheDocument();
     first.unmount();
 
     renderView({ initialWorkspaceId: 'ws-1' });
-    expect(await screen.findByText('keep.pdf')).toBeInTheDocument();
+    expect(await inWords('keep.pdf')).toBeInTheDocument();
   });
 
   it('renders capability chips for the picked agent and sends explicit choices', async () => {
@@ -1349,18 +1373,18 @@ describe('NewSessionView', () => {
     expect(screen.getByTestId('ns-fast-chip')).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(screen.getByTestId('ns-model-chip'));
     await userEvent.click(
-      within(document.querySelector('.model-pop') as HTMLElement)
-        .getByText('GPT-5', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('GPT-5', { selector: '.ui-menu-label' }),
     );
     expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('GPT-5');
     await userEvent.click(screen.getByTestId('ns-thinking-chip'));
     await userEvent.click(
-      within(document.querySelector('.think-pop') as HTMLElement)
-        .getByText('Medium', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('Medium', { selector: '.ui-menu-label' }),
     );
     await userEvent.click(screen.getByTestId('ns-mode-chip'));
     await userEvent.click(
-      within(document.querySelector('.approval-pop') as HTMLElement).getByText('Approve for me'),
+      within(screen.getByRole('menu')).getByText('Approve for me'),
     );
 
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'do the thing');
@@ -1418,8 +1442,8 @@ describe('NewSessionView', () => {
     await userEvent.click(fast);
     await userEvent.click(screen.getByTestId('ns-model-chip'));
     await userEvent.click(
-      within(document.querySelector('.model-pop') as HTMLElement)
-        .getByText('GPT-5', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('GPT-5', { selector: '.ui-menu-label' }),
     );
     await waitFor(() => expect(screen.getByTestId('ns-fast-chip')).toHaveAttribute('aria-pressed', 'false'));
     expect(screen.getByTestId('ns-fast-chip')).toBeDisabled();
@@ -1516,7 +1540,7 @@ describe('NewSessionView', () => {
     });
 
     const { onCreate } = renderView({ initialAgentId: kimi.id });
-    await userEvent.selectOptions(await screen.findByLabelText('Workspace'), 'strict');
+    choose(await screen.findByLabelText('Workspace'), 'strict');
     await waitFor(() => {
       expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('K2.8 Preview');
       expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Max');
@@ -1524,14 +1548,14 @@ describe('NewSessionView', () => {
 
     await userEvent.click(screen.getByTestId('ns-model-chip'));
     await userEvent.click(
-      within(document.querySelector('.model-pop') as HTMLElement)
-        .getByText('K3', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('K3', { selector: '.ui-menu-label' }),
     );
     await waitFor(() => expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('K3'));
     await userEvent.click(screen.getByTestId('ns-thinking-chip'));
     await userEvent.click(
-      within(document.querySelector('.think-pop') as HTMLElement)
-        .getByText('Low', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('Low', { selector: '.ui-menu-label' }),
     );
     await waitFor(() => expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Low'));
 
@@ -1603,19 +1627,19 @@ describe('NewSessionView', () => {
     });
 
     const { onCreate } = renderView({ initialAgentId: grok.id });
-    await userEvent.selectOptions(await screen.findByLabelText('Sandbox'), 'off');
+    choose(await screen.findByLabelText('Sandbox'), 'off');
     await waitFor(() => {
       expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Default');
       expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('High');
       expect(loadResolvedProxyCatalog).toHaveBeenCalled();
     });
     await userEvent.click(screen.getByTestId('ns-thinking-chip'));
-    await userEvent.click(within(document.querySelector('.think-pop') as HTMLElement).getByText('Low', { selector: '.mp-row-title' }));
+    await userEvent.click(within(screen.getByRole('menu')).getByText('Low', { selector: '.ui-menu-label' }));
     await waitFor(() => expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Low'));
 
     for (const [value, label] of [['always_approve', 'Always approve'], ['auto', 'Auto']] as const) {
       await userEvent.click(screen.getByTestId('ns-mode-chip'));
-      await userEvent.click(within(document.querySelector('.approval-pop') as HTMLElement).getByText(label, { selector: '.mp-row-title' }));
+      await userEvent.click(within(screen.getByRole('menu')).getByText(label, { selector: '.ui-menu-label' }));
       await waitFor(() => {
         expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent(label);
         expect(loadResolvedProxyCatalog).toHaveBeenCalledWith('grok', expect.objectContaining({
@@ -1708,15 +1732,15 @@ describe('NewSessionView', () => {
     await waitFor(() => expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('Sonnet'));
     await userEvent.click(screen.getByTestId('ns-thinking-chip'));
     await userEvent.click(
-      within(document.querySelector('.think-pop') as HTMLElement)
-        .getByText('Low', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('Low', { selector: '.ui-menu-label' }),
     );
     await openAgentPicker();
     await userEvent.click(screen.getByTestId('ns-agent-option-agent-kimi-1'));
     await waitFor(() => expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('On'));
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'test kimi');
     await userEvent.click(screen.getByTestId('ns-model-chip'));
-    const kimiMenu = document.querySelector('.model-pop') as HTMLElement;
+    const kimiMenu = screen.getByRole('menu');
     expect(within(kimiMenu).getByText('Kimi for Coding')).toBeInTheDocument();
     expect(within(kimiMenu).getByText('K3')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('ns-model-chip'));
@@ -1773,8 +1797,8 @@ describe('NewSessionView', () => {
     await waitFor(() => expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent(scenario.savedMode));
     await userEvent.click(screen.getByTestId('ns-model-chip'));
     await userEvent.click(
-      within(document.querySelector('.model-pop') as HTMLElement)
-        .getByText('Model B', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('Model B', { selector: '.ui-menu-label' }),
     );
     await waitFor(() => expect(loadResolvedProxyCatalog).toHaveBeenCalledWith('claude', expect.objectContaining({
       turnConfig: expect.objectContaining({ permission_mode: scenario.savedMode }),
@@ -1829,8 +1853,8 @@ describe('NewSessionView', () => {
     await waitFor(() => expect(screen.getByTestId('ns-model-chip')).toHaveTextContent('GPT-5 Codex'));
     await userEvent.click(screen.getByTestId('ns-model-chip'));
     await userEvent.click(
-      within(document.querySelector('.model-pop') as HTMLElement)
-        .getByText('GPT-5', { selector: '.mp-row-title' }),
+      within(screen.getByRole('menu'))
+        .getByText('GPT-5', { selector: '.ui-menu-label' }),
     );
     await userEvent.click(screen.getByTestId('ns-fast-chip'));
     await userEvent.click(screen.getByTestId('ns-workspace-chip'));

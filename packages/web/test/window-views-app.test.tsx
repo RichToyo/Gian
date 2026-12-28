@@ -78,7 +78,7 @@ describe('from one view into another', () => {
     await user.click(await searchRow(user, 'Session alpha'));
     await user.click(screen.getByTestId('topbar-search'));
     await user.type(await screen.findByPlaceholderText(/^Search sessions/), 'inbox');
-    await user.click(await within(document.querySelector<HTMLElement>('.pal-list')!).findByRole('button', { name: 'Inbox' }));
+    await user.click(await within(document.querySelector<HTMLElement>('.pal-list')!).findByRole('option', { name: 'Inbox' }));
     await waitFor(() => expect(here()).toEqual(['im', ['conversation:build', 'conversation:inbox-dm'], 'conversation:inbox-dm']));
     await user.keyboard('{Meta>}[BracketLeft]{/Meta}');
     await waitFor(() => expect(here()).toEqual(['bots', ['chat:beta', 'chat:alpha'], 'chat:alpha']));

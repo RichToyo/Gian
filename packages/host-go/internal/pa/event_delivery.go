@@ -100,6 +100,41 @@ func (e *Engine) noteOpenEvent(botID, createdAt string) {
 	}
 }
 
+// Keep new arrivals behind earlier switch messages even after the session
+// binding changed (or the owner changed their mind). Skip the query normally.
+func (e *Engine) hasSwitchMessages(ctx context.Context, botID string) (bool, error) {
+	o := &e.outbox
+	o.mu.Lock()
+	b := o.bots[botID]
+	if b == nil || !b.open {
+		o.mu.Unlock()
+		return false, nil
+	}
+	since := b.since
+	o.mu.Unlock()
+	var waiting bool
+	err := e.db.Reader().QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM pa_events WHERE bot_id=? AND created_at>=? AND kind='bot.message'
+			AND `+eventStateSQL+` IN (?, ?) AND json_extract(payload_json,'$.wait_for_idle')=1)
+	`, botID, since, deliveryHeldRetry, deliverySending).Scan(&waiting)
+	return waiting, err
+}
+
+// Unlike a proxy-ready notification, a terminal turn during a send must
+// schedule another pass: the sender may have just observed a busy session.
+func (e *Engine) botTurnEnded(ctx context.Context, botID string) {
+	o := &e.outbox
+	o.mu.Lock()
+	b := o.bots[botID]
+	if b == nil || !b.open {
+		o.mu.Unlock()
+		return
+	}
+	b.failed = 0
+	o.mu.Unlock()
+	e.deliverSoon(ctx, botID)
+}
+
 // eventSince cuts a timestamp to whole seconds, so that it sorts before every timestamp of the
 // same second however many fraction digits that one has.
 func eventSince(createdAt string) string {
@@ -192,6 +227,25 @@ func (e *Engine) dueLocked(botID string) {
 	}
 }
 
+func (e *Engine) retryLocked(botID string, delay time.Duration) {
+	o := &e.outbox
+	if o.running {
+		o.bot(botID).stop = o.afterFunc(delay, func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			e.dueLocked(botID)
+		})
+	}
+}
+
+// The bus is best effort. A missed turn end must not strand a held
+// message until restart. The normal completion path cancels this timer.
+func (e *Engine) recheckIdle(botID string) {
+	e.outbox.mu.Lock()
+	defer e.outbox.mu.Unlock()
+	e.retryLocked(botID, 30*time.Second)
+}
+
 // DeliverOpenEvents sends the open events of one assistant, oldest first. If another call is
 // already sending, it makes that one look again. The returned channel closes when every event
 // stored before the call was tried.
@@ -206,12 +260,12 @@ func (e *Engine) DeliverOpenEvents(ctx context.Context, botID string) <-chan str
 		return done
 	}
 	b.sending = true
-	if b.stop != nil {
-		b.stop()
-		b.stop = nil
-	}
 	retry := false
 	for len(b.waiters) > 0 {
+		if b.stop != nil {
+			b.stop()
+			b.stop = nil
+		}
 		waiters := b.waiters
 		b.waiters, b.noted = nil, ""
 		since, startedAt := b.since, eventSince(e.nowISO())
@@ -234,12 +288,8 @@ func (e *Engine) DeliverOpenEvents(ctx context.Context, botID string) <-chan str
 	if !retry {
 		b.failed = 0
 	} else {
-		if o.running && b.failed < len(eventRetryDelays) {
-			b.stop = o.afterFunc(eventRetryDelays[b.failed], func() {
-				o.mu.Lock()
-				defer o.mu.Unlock()
-				e.dueLocked(botID)
-			})
+		if b.failed < len(eventRetryDelays) {
+			e.retryLocked(botID, eventRetryDelays[b.failed])
 		}
 		b.failed++
 		gaveUpNow = b.failed == len(eventRetryDelays)+1
@@ -254,6 +304,7 @@ func (e *Engine) DeliverOpenEvents(ctx context.Context, botID string) <-chan str
 type openEvent struct {
 	id, kind, state, createdAt string
 	payload                    map[string]any
+	switchMessage              *BotMessageRequest
 }
 
 func (ev openEvent) str(key string) string {
@@ -281,7 +332,7 @@ func (ev openEvent) text() string {
 // loadOpenEvents returns the events botID still has to get, in the order they were stored.
 func (e *Engine) loadOpenEvents(ctx context.Context, botID, since string) ([]openEvent, error) {
 	rows, err := e.db.Reader().QueryContext(ctx, `
-		SELECT id, kind, `+eventStateSQL+`, created_at, payload_json FROM pa_events
+		SELECT id, kind, `+eventStateSQL+`, created_at, payload_json, turn_source FROM pa_events
 		WHERE bot_id = ? AND created_at >= ? AND `+eventStateSQL+` IN (?, ?)
 		ORDER BY rowid
 	`, botID, since, deliveryHeldRetry, deliverySending)
@@ -292,12 +343,24 @@ func (e *Engine) loadOpenEvents(ctx context.Context, botID, since string) ([]ope
 	var out []openEvent
 	for rows.Next() {
 		var ev openEvent
-		var raw string
-		if err := rows.Scan(&ev.id, &ev.kind, &ev.state, &ev.createdAt, &raw); err != nil {
+		var raw, source string
+		if err := rows.Scan(&ev.id, &ev.kind, &ev.state, &ev.createdAt, &raw, &source); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &ev.payload); err != nil {
 			return nil, err
+		}
+		if ev.kind == "bot.message" && ev.payload["wait_for_idle"] == true {
+			var req BotMessageRequest
+			if err := json.Unmarshal([]byte(raw), &req); err != nil {
+				return nil, err
+			}
+			req.TurnSource, req.Busy, req.DeliveryID = source, "queue", ev.str("delivery_id")
+			req.OwnerIM = ev.payload["owner_im"] == true
+			req.QuietCompletion = ev.payload["quiet_completion"] == true
+			req.VerifyActiveChannelOrigin = ev.payload["verify_channel"] == true
+			req.TriggerKind, req.TriggerMsgID = ev.str("trigger_kind"), ev.str("trigger_msg_id")
+			ev.switchMessage = &req
 		}
 		out = append(out, ev)
 	}
@@ -328,6 +391,9 @@ func setEventTx(ctx context.Context, tx *sql.Tx, id, from, to string, fields map
 	for key, value := range fields {
 		if value == nil {
 			removed = append(removed, `'$.`+key+`'`)
+			if key == "pending_text" {
+				removed = append(removed, `'$.pending_display_text'`)
+			}
 			continue
 		}
 		expr += `, '$.` + key + `', ?`
@@ -412,8 +478,26 @@ func (e *Engine) deliverPass(ctx context.Context, botID, since string) (open, fa
 		if len(batch) == 0 {
 			return waiting, waiting
 		}
+		// One turn per held message. Do not steer, coalesce, or move these
+		// into the session queue (which prioritizes owner IM over channels).
+		if batch[0].switchMessage != nil {
+			var busy bool
+			if err := e.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM turns WHERE session_id=? AND status IN ('running','waiting_interaction'))
+			`, bot.SessionID).Scan(&busy); err != nil {
+				return true, true
+			}
+			if busy {
+				e.recheckIdle(botID)
+				return true, false
+			}
+		}
 		sendErr := e.sendEvents(ctx, write, bot, batch)
 		changed = true
+		if errors.Is(sendErr, errSwitchBusy) {
+			e.recheckIdle(botID)
+			return true, false
+		}
 		if sendErr != nil {
 			return true, true
 		}
@@ -436,6 +520,12 @@ func (e *Engine) nextMessage(ctx, write context.Context, bot Bot, events []openE
 	limit := e.clock().Add(-eventDeliveryLimit)
 	var requests, others []openEvent
 	for _, ev := range events {
+		if ev.switchMessage != nil {
+			// Waiting for idle is not a failed attempt. A structured
+			// message can also be valid without any plain text.
+			others = append(others, ev)
+			continue
+		}
 		since := ev.str("retry_since")
 		if since == "" {
 			since = ev.createdAt
@@ -478,7 +568,9 @@ func (e *Engine) nextMessage(ctx, write context.Context, bot Bot, events []openE
 	if len(batch) == 0 {
 		batch = others
 		// A message from a conversation goes alone, so that its answer finds the way back.
-		if i := slices.IndexFunc(others, openEvent.fromConversation); i == 0 {
+		if i := slices.IndexFunc(others, func(ev openEvent) bool {
+			return ev.switchMessage != nil || ev.fromConversation()
+		}); i == 0 {
 			batch = others[:1]
 		} else if i > 0 {
 			batch = others[:i]
@@ -502,12 +594,13 @@ func (e *Engine) requestStatus(ctx context.Context, interactionID string) (strin
 
 // sendEvents sends one message with the given events. An error means it surely did not arrive.
 func (e *Engine) sendEvents(ctx, write context.Context, bot Bot, batch []openEvent) error {
+	ctx = WithBotWakeDisplay(ctx, bot.ID, batchDisplay(batch))
 	attempt := 1
 	if n, ok := batch[0].payload["delivery_attempts"].(float64); ok {
 		attempt += int(n)
 	}
 	deliveryID := fmt.Sprintf("pa-event:%s:%d", batch[0].id, attempt)
-	if batch[0].fromConversation() {
+	if batch[0].switchMessage != nil || batch[0].fromConversation() {
 		deliveryID = batch[0].str("delivery_id") // free again after an attempt that didn't arrive
 	}
 	if err := e.setEvents(write, batch, deliveryHeldRetry, deliverySending, map[string]any{
@@ -516,29 +609,14 @@ func (e *Engine) sendEvents(ctx, write context.Context, bot Bot, batch []openEve
 		return err
 	}
 
-	parts, quiet := make([]string, 0, len(batch)), true
-	origin, kind := TurnOrigin{}, batch[0].kind
-	for i, ev := range batch {
-		parts = append(parts, ev.text())
-		quiet = quiet && (ev.payload["im_wake"] == true || ev.payload["quiet_completion"] == true)
-		stored, ok, err := e.loadStoredOrigin(ctx, paEventOriginPrefix+ev.id)
-		if err != nil || !ok || ev.kind == "bot.message" && !ev.fromConversation() {
-			stored = TurnOrigin{Scope: SearchScopeDM}
+	sendErr := e.dispatchEvents(ctx, bot, batch, deliveryID)
+	if errors.Is(sendErr, errSwitchBusy) {
+		// The live driver can still be finishing after the durable turn ends.
+		if err := e.setEvents(write, batch, deliverySending, deliveryHeldRetry, nil); err != nil {
+			return err
 		}
-		if i > 0 && stored != origin {
-			stored = TurnOrigin{Scope: SearchScopeDM} // each part names its own thread
-		}
-		origin = stored
-		if strings.HasPrefix(kind, "worker.") != strings.HasPrefix(ev.kind, "worker.") || ev.kind == "bot.message" {
-			kind = ""
-		}
+		return sendErr
 	}
-	text := strings.Join(parts, "\n\n")
-	if len(parts) > 1 {
-		text = fmt.Sprintf("[Gian: %d items arrived]\n\n%s", len(parts), text)
-	}
-
-	_, sendErr := e.deliverBotEvent(ctx, bot, origin, text, kind, quiet, deliveryID)
 	arrived := arrivedYes
 	if sendErr != nil {
 		var err error
@@ -563,6 +641,49 @@ func (e *Engine) sendEvents(ctx, write context.Context, bot Bot, batch []openEve
 			return err
 		}
 	}
+	return sendErr
+}
+
+func (e *Engine) dispatchEvents(ctx context.Context, bot Bot, batch []openEvent, deliveryID string) error {
+	if req := batch[0].switchMessage; req != nil {
+		origin, ok, err := e.loadStoredOrigin(ctx, paEventOriginPrefix+batch[0].id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: missing held message origin", ErrConflict)
+		}
+		sess, err := e.ensureConversation(ctx, bot.ID, true)
+		if err != nil {
+			return err
+		}
+		_, display := e.buildTurnDisplayOrigin(ctx, req.TurnSource, origin.ChannelID, req.ChannelName, origin.RootID, req.SourceLabel, deliveryID)
+		_, err = e.dispatchBotMessage(ctx, bot.ID, sess.ID, *req, origin, display, false)
+		return err
+	}
+	parts, quiet := make([]string, 0, len(batch)), true
+	origin, kind := TurnOrigin{}, batch[0].kind
+	for i, ev := range batch {
+		parts = append(parts, ev.text())
+		quiet = quiet && (ev.payload["im_wake"] == true || ev.payload["quiet_completion"] == true)
+		stored, ok, err := e.loadStoredOrigin(ctx, paEventOriginPrefix+ev.id)
+		if err != nil || !ok || ev.kind == "bot.message" && !ev.fromConversation() {
+			stored = TurnOrigin{Scope: SearchScopeDM}
+		}
+		if i > 0 && stored != origin {
+			stored = TurnOrigin{Scope: SearchScopeDM} // each part names its own thread
+		}
+		origin = stored
+		if strings.HasPrefix(kind, "worker.") != strings.HasPrefix(ev.kind, "worker.") || ev.kind == "bot.message" {
+			kind = ""
+		}
+	}
+	text := strings.Join(parts, "\n\n")
+	if len(parts) > 1 {
+		text = fmt.Sprintf("[Gian: %d items arrived]\n\n%s", len(parts), text)
+	}
+
+	_, sendErr := e.deliverBotEvent(ctx, bot, origin, text, kind, quiet, deliveryID)
 	return sendErr
 }
 

@@ -1,3 +1,4 @@
+import './clock.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GianIconProvider } from '@gian/chat-ui';
@@ -7,8 +8,8 @@ import '../src/styles/index.css';
 
 const params = new URLSearchParams(window.location.search);
 document.body.dataset.theme = params.get('theme') ?? 'warm';
-// Chat text size as the app sets it (App.tsx): px / 14, default 17.5px.
-document.body.style.setProperty('--chat-zone-scale', String(Number(params.get('chatPx') ?? 17.5) / 14));
+// Chat text size as the app sets it (App.tsx): px / 14, default 15px.
+document.body.style.setProperty('--chat-zone-scale', String(Number(params.get('chatPx') ?? 15) / 14));
 
 // The Chat font family setting, as a CSS font stack (`&chatFont=Georgia,serif`).
 const chatFont = params.get('chatFont');

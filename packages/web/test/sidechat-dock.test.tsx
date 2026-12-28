@@ -40,7 +40,7 @@ import {
 } from '../src/components/SideChatDock.js';
 import { injectComposerContextItems } from '../src/components/Composer.js';
 import { conversationMenuEntries } from '../src/workbench/conversation-menu.js';
-import { ContextMenuProvider, useAnchoredMenu } from '../src/components/ContextMenu.js';
+import { MenuProvider, useAnchoredMenu } from '../src/ui/index.js';
 import { useOperationDispatch } from '../src/operations/use-operations.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
 import { EN } from '../src/i18n/en.js';
@@ -287,7 +287,7 @@ describe('conversation menu Side Chat entries', () => {
     const entry = item(menu({ sideChat: { disabled: true, title: 'Runtime has no side-context primitive.', onOpen: () => {} } }), 'side-chat');
     expect(entry.label).toBe(EN['convMenu.openSideChat']);
     expect(entry.disabled).toBe(true);
-    expect(entry.title).toBe('Runtime has no side-context primitive.');
+    expect(entry.tip).toBe('Runtime has no side-context primitive.');
   });
 
   it('"New Side Chat" starts a new one every time (no open/close toggle)', () => {
@@ -300,7 +300,7 @@ describe('conversation menu Side Chat entries', () => {
     expect(entry.label).toBe(EN['convMenu.openSideChat']);
   });
 
-  it('lists existing side chats as "Side chats (N) ›" with a submenu that reopens each', () => {
+  it('lists existing side chats as "Side chats (N) ›" with a submenu that reopens each', async () => {
     expect(menu({ sideChats: [] }).some(entry => entry.id === 'side-chats')).toBe(false);
     const reopen = vi.fn();
     const entries = menu({
@@ -314,16 +314,16 @@ describe('conversation menu Side Chat entries', () => {
     expect(list.label).toBe('Side chats (2)');
     expect(list.submenu?.map(entry => entry.kind === undefined || entry.kind === 'item' ? entry.label : null)).toEqual(['Chat1', 'Chat2']);
 
-    // Through the real menu: hovering opens the submenu; picking reopens.
+    // Through the real menu: resting on it opens the submenu; picking reopens.
     function Opener() {
       const open = useAnchoredMenu();
       return <button type="button" onClick={event => open(event.currentTarget, entries)}>menu</button>;
     }
-    render(<LocaleProvider locale="en"><ContextMenuProvider><Opener /></ContextMenuProvider></LocaleProvider>);
+    render(<LocaleProvider locale="en"><MenuProvider><Opener /></MenuProvider></LocaleProvider>);
     fireEvent.click(screen.getByText('menu'));
     expect(screen.queryByTestId('context-submenu')).toBeNull();
-    fireEvent.mouseEnter(screen.getByTestId('ctx-side-chats'));
-    const submenu = screen.getByTestId('context-submenu');
+    fireEvent.pointerMove(screen.getByTestId('ctx-side-chats'));
+    const submenu = await screen.findByTestId('context-submenu');
     expect(screen.getByTestId('ctx-side-chats')).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(within(submenu).getByText('Chat2'));
     expect(reopen).toHaveBeenCalledWith('sc-2');
@@ -400,7 +400,11 @@ describe('SideChatTab', () => {
     const onOpenParent = vi.fn();
     renderDock(harness, { sideChats: [sideChat('sc-1')], onOpenParent });
     const from = screen.getByTestId('sidechat-from');
-    expect(from).toHaveTextContent('Side chat·fromParent session');
+    // The one header of every page: its name, where it came from, and Delete at the far end.
+    expect(from).toHaveClass('content-head');
+    expect(within(from).getByRole('heading', { name: 'Side chat' })).toBeInTheDocument();
+    expect(from).toHaveTextContent('Side chatfromParent session');
+    expect(within(from).getByRole('button', { name: 'Delete side chat' })).toBeInTheDocument();
     fireEvent.click(within(from).getByTestId('sidechat-open-parent'));
     expect(onOpenParent).toHaveBeenCalledTimes(1);
     // No sub-tab row of its own: the workbench tab is the only strip.
@@ -551,7 +555,8 @@ describe('SideChatTab', () => {
     );
 
     const panel = screen.getByTestId(`sidechat-panel-${record.id}`);
-    // The turn's work is one folded line; open it, then each row in place.
+    // The turn's work is one line; open it, then each row in place.
+    fireEvent.click(within(panel).getByTestId('turn-work-bar'));
     fireEvent.click(within(within(panel).getByTestId('activity-fold')).getAllByRole('button')[0]!);
     fireEvent.click(within(panel).getByText(command.command));
     fireEvent.click(within(panel).getByText(tool.name));
@@ -603,20 +608,12 @@ describe('SideChatTab', () => {
     expect(within(panel).queryByTestId('fixed-composer-fast-chip')).toBeNull();
     expect(within(panel).getByTestId('fixed-composer-approval-chip')).toHaveTextContent('Ask for approval');
     const bar = panel.querySelector('.composer-bar') as HTMLElement;
-    const order = Array.from(bar.children).map(element => (
-      element.classList.contains('spacer') ? 'spacer'
-        : element.classList.contains('cmp-control-sep') ? 'separator'
-          : element.getAttribute('data-testid') ?? element.getAttribute('aria-label')
-    ));
-    expect(order).toEqual([
-      'fixed-composer-model-chip',
-      'fixed-composer-thinking-chip',
-      'spacer',
-      'fixed-composer-approval-chip',
+    // As in a session, without what a side chat can't do: no files, no translation.
+    expect([...bar.querySelectorAll('[data-testid], [type="submit"]')].map(element => element.getAttribute('data-testid') ?? element.getAttribute('aria-label'))).toEqual([
+      'composer-format',
+      'fixed-composer-model-chip', 'fixed-composer-thinking-chip', 'fixed-composer-approval-chip',
       'Send',
     ]);
-    expect(bar.querySelector('.cmp-bulb')).toBeNull();
-    expect(bar.querySelector('.cmp-caret')).toBeNull();
     expect(within(panel).queryByRole('button', { name: 'Screenshot' })).toBeNull();
   });
 

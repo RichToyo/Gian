@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useClock } from '@gian/chat-ui';
 import type {
   GianMenubarBridge,
   MenubarAppearance,
@@ -19,6 +20,7 @@ import {
   type MenubarBridgeVersion,
   type MenubarUsageView,
 } from './v2-types.js';
+import { TooltipHost, keepStillInTheBack } from '../ui/index.js';
 
 const DEFAULT_SELECTION: UsageSelection = { mode: 'calendar', period: 'day' };
 
@@ -31,6 +33,7 @@ const DEFAULT_SELECTION: UsageSelection = { mode: 'calendar', period: 'day' };
  * independently of local token connectivity. Only an explicit row Refresh
  * queries an account; scheduled refreshes belong to the Host. */
 export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
+  useClock();
   const source = useMemo<MenubarBridgeVersion>(() => (hasSnapshotV2(bridge) ? 'v2' : 'v1'), [bridge]);
   const refreshAllowed = useMemo(() => canRefreshQuota(bridge), [bridge]);
   const [appearance, setAppearance] = useState<MenubarAppearance | null>(null);
@@ -139,6 +142,7 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
   }, [bridge, acceptQuota, loadQuota, refreshAllowed]);
 
   useEffect(() => { void loadQuota(); }, [loadQuota]);
+  useEffect(keepStillInTheBack, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -210,8 +214,10 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
   const onClearStats = useCallback(() => {
     const generation = usageRef.current?.today.generation;
     if (generation == null) return;
-    void bridge.clearUsage({ generation, idempotencyKey: crypto.randomUUID() })
-      .then(() => fetchSnapshot(selectionRef.current), () => setDisconnected(true));
+    // Not cleared (the numbers were, elsewhere, a moment ago) is no lost
+    // connection: the next read says whether there is one.
+    const again = () => fetchSnapshot(selectionRef.current);
+    void bridge.clearUsage({ generation, idempotencyKey: crypto.randomUUID() }).then(again, again);
   }, [bridge, fetchSnapshot]);
 
   const onHide = useCallback(() => {
@@ -219,6 +225,7 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
   }, [bridge]);
 
   return (
+    <>
     <MenubarApp
       usage={usage}
       source={source}
@@ -240,5 +247,7 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
       onClearStats={onClearStats}
       onHide={onHide}
     />
+    <TooltipHost />
+    </>
   );
 }

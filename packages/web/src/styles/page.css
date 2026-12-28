@@ -1,0 +1,154 @@
+/* ============================================================
+   page.css: a page of settings, or of one thing's details (v0.8.5), drawn by
+   src/ui/Page.tsx: from the pane's left edge, a bold title for what belongs
+   together, one line between two such groups, and rows without lines. No
+   cards. Sizes come from sizes.css, colours from the skin.
+   ============================================================ */
+
+.ui-page {
+  container: ui-page / inline-size;
+  box-sizing: border-box; max-width: calc(var(--page-w) + 2 * var(--page-side));
+  padding: 0 min(var(--page-side), 6%) var(--page-end);
+  color: var(--text); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
+}
+.ui-page.is-side { max-width: none; padding: 0 var(--page-side-near) var(--page-side-near); }
+
+/* Under a header it scrolls, and the header stays. */
+.ui-page-body { flex: 1; min-height: 0; overflow-y: auto; }
+.ui-page-body > .ui-page { padding-top: var(--page-top); }
+.ui-page-body > .ui-page:has(> .ui-page-header) { padding-top: 0; }
+.ui-page > .ui-alert { margin-bottom: 16px; }
+.ui-section > .ui-alert { margin-block: 4px; }
+/* What waits for an answer keeps its frame, clear of the next one. */
+.ui-page .cv-decision { margin-block: 8px 12px; }
+
+/* ---------- Its title ---------- */
+.ui-page-header { padding: var(--page-top) 0 12px; }
+.ui-page-header-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: var(--button-h); }
+.ui-page-title { flex: 1 0 auto; max-width: 100%; margin: 0; color: var(--text); font: var(--fw-black) var(--fs-dialog)/var(--lh-dialog) var(--font-sans); overflow-wrap: anywhere; }
+.ui-page-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ui-page-description { margin: 4px 0 0; color: var(--text-2); font: inherit; }
+
+/* ---------- What belongs together ---------- */
+.ui-section ~ .ui-section { margin-top: var(--section-below); padding-top: var(--section-above); border-top: 1px solid var(--hairline); }
+.ui-section-head { display: flex; align-items: center; gap: 12px; }
+.ui-section-title { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--text); font: var(--fw-bold) var(--fs-text)/var(--lh-text) var(--font-sans); }
+/* What is beside a title is higher than its line, and doesn't move it. */
+.ui-section-aside { display: flex; flex: none; align-items: center; gap: 8px; margin: -4px 0 -4px auto; color: var(--text-2); font-size: var(--fs-small); }
+.ui-section-about, .ui-section-foot { margin: 4px 0; color: var(--text-2); overflow-wrap: anywhere; }
+.ui-section-foot { margin: 8px 0 0; font-size: var(--fs-small); line-height: 1.4; }
+
+/* ---------- One row ---------- */
+/* Half of the space between two controls is above a row and half below it. */
+.ui-row { display: flex; align-items: center; gap: 4px 16px; box-sizing: border-box; min-height: calc(var(--button-sm-h) + var(--row-gap)); padding-block: calc(var(--row-gap) / 2); }
+.ui-row-leading { flex: none; display: grid; place-items: center; min-width: var(--icon-size); color: var(--text-2); }
+.ui-row-leading > svg { width: var(--icon-size); height: var(--icon-size); }
+.ui-row-text { flex: 1; min-width: 0; }
+.ui-row-label { display: block; color: var(--text); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans); overflow-wrap: anywhere; }
+.ui-row-help { color: var(--text-2); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.ui-row-help a { color: var(--link); }
+.ui-row-help + .ui-meter { margin-top: var(--sp-3); }
+.ui-page .mono { font-size: var(--fs-small); }
+.ui-page .ui-empty-line { padding: 4px 0; }
+.ui-row.is-off .ui-row-label { color: var(--text-2); }
+.ui-row-control { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; max-width: 70%; }
+/* What a choice brings with it, before it counts: under the row, as wide as the page. */
+.ui-row:has(> .ui-row-under) { flex-wrap: wrap; }
+.ui-row-under { flex: 1 0 100%; min-width: 0; }
+/* What a setting is now, as words: a folder, a version, a number. */
+.ui-row-value { min-width: 0; overflow: hidden; color: var(--text); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+/* Lists of one page end at the same place and are as wide. */
+.ui-row-control > .ui-select { min-width: var(--row-control-w); }
+.ui-row-control > .ui-input { width: var(--row-field-w); }
+/* Buttons that are no single row's: under the rows, from the left. */
+.ui-section-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: calc(var(--row-gap) / 2); }
+/* An icon alone ends where the switches and lists of the page do. */
+.ui-row-control > .ui-ibtn:last-child { margin-right: calc((var(--icon-size) - var(--icon-button)) / 2); }
+/* A row of a list: one line each, the rest in the tooltip. */
+.ui-row.is-line :is(.ui-row-label, .ui-row-help) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- A row that opens ---------- */
+/* Its words are a button, from a little before the page's edge to a little
+   behind it, so that they stand where the words of every row do. */
+.ui-row.is-open-row { gap: 0 4px; margin-inline: -8px; padding-block: 1px; }
+.ui-open { flex: 1; display: flex; align-items: center; gap: 0 8px; box-sizing: border-box; min-width: 0; min-height: var(--button-sm-h); padding: 4px 8px; border: 0; border-radius: var(--radius-control); background: none; color: inherit; font: inherit; text-align: left; }
+button.ui-open { cursor: pointer; }
+button.ui-open:hover { background: var(--row-hover); }
+.ui-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.is-current > .ui-open, .is-current > button.ui-open:hover { background: var(--row-active); }
+.ui-open-caret { flex: none; width: 16px; height: 16px; color: var(--text-2); }
+.is-open > .ui-open > .ui-open-caret { transform: rotate(90deg); }
+.ui-open :is(.ui-row-label, .ui-row-help) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-open > .ui-open > .ui-row-text > * { white-space: normal; }
+/* Facts, and under them what it says: a line each, and two for its report. */
+.ui-open .ui-row-help > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.ui-open .ui-row-help > .is-report { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ui-open-end { display: inline-flex; flex: none; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-open-control { flex: none; display: flex; gap: 4px; padding-right: 4px; }
+/* What it holds stands under its words, not under the caret. */
+.is-open-row > .ui-row-under { box-sizing: border-box; padding: 0 8px 8px 32px; }
+.is-open-row > .ui-row-under .is-open-row { margin-inline: -8px -8px; }
+
+/* The one of a list that somebody came for. */
+.ui-row.is-marked { margin-inline: -8px; padding-inline: 8px; border-radius: var(--radius-control); background: var(--accent-soft); }
+
+/* ---------- In a small window: the menu bar's panel ---------- */
+/* Rows as high as those of a menu, 28 and 52. */
+.ui-compact { --section-below: 10px; --section-above: 10px; }
+.ui-compact .ui-section-head { min-height: var(--menu-item-h); }
+.ui-compact .ui-section-aside { margin-block: 0; gap: 4px; }
+.ui-compact .ui-row { gap: 0 10px; min-height: var(--menu-item-h); padding-block: 0; }
+.ui-compact .ui-row:has(.ui-row-help) { min-height: var(--menu-two-h); }
+.ui-compact .ui-row-label { line-height: 22px; }
+.ui-compact .ui-row-help { line-height: 18px; font-variant-numeric: tabular-nums; }
+.ui-compact .ui-row-control { max-width: 62%; }
+
+/* ---------- The number of a step ---------- */
+.ui-step { display: inline-grid; flex: none; place-items: center; width: var(--icon-size); height: var(--icon-size); border-radius: 50%; background: var(--surface-3); color: var(--text-2); font: var(--fw-bold) var(--fs-small)/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.ui-step > svg { width: 12px; height: 12px; }
+.ui-step.is-on { background: var(--accent); color: var(--on-accent); }
+.ui-section-title > .ui-step { margin-right: 8px; vertical-align: bottom; }
+
+/* ---------- Something to read and copy as it is: a command, a file ---------- */
+.ui-code { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--border, var(--hairline)); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); font: var(--fs-small)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- What isn't saved ---------- */
+/* Under the page, over its whole width; its words and buttons where the page's are. */
+.ui-savebar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px max(min(var(--page-side), 6%), 100% - var(--page-w) - var(--page-side)) 8px min(var(--page-side), 6%); border-top: 1px solid var(--hairline); background: var(--surface); }
+.ui-savebar-words { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: min(200px, 100%); color: var(--text-2); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.ui-savebar-words .ui-word { white-space: normal; }
+.ui-savebar-acts { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+
+/* A narrow page: the control under its words, from the left. A switch and an
+   icon stay at the end of the row, and so does what says it is small. */
+@container ui-page (max-width: 480px) {
+  .ui-row { padding-block: 6px; }
+  .ui-row:not(.is-inline, :has(> .ui-row-control > :is(.ui-switch, .ui-ibtn):only-child)) { flex-wrap: wrap; }
+  .ui-row:not(.is-inline, :has(> .ui-row-control > :is(.ui-switch, .ui-ibtn):only-child)) > .ui-row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; min-width: 0; max-width: 100%; }
+  .ui-row:has(> .ui-row-leading) > .ui-row-text { flex-basis: calc(100% - var(--icon-size) - 16px); }
+  .ui-row:not(.is-inline, :has(> .ui-row-control > :is(.ui-switch, .ui-ibtn):only-child)):has(> .ui-row-leading) > .ui-row-control { flex-basis: calc(100% - var(--icon-size) - 16px); max-width: none; margin-left: calc(var(--icon-size) + 16px); }
+  .ui-row-control > :is(.ui-select, .ui-input) { width: 100%; min-width: 0; max-width: var(--row-field-w); }
+  .ui-row-control > .ui-seg { flex-wrap: wrap; }
+}
+/* No room beside the leading picture either, nor for two small things. */
+@container ui-page (max-width: 240px) {
+  .ui-row:not(.is-line) { flex-wrap: wrap; }
+  /* The one line of a list's row keeps room for a word or two; its state goes
+     under it, and so does the button of a row that opens. */
+  .ui-row.is-line:not(:has(> .ui-row-control > :is(.ui-switch, .ui-ibtn):only-child)), .ui-open { flex-wrap: wrap; }
+  .ui-row.is-line > .ui-row-text, .ui-open > .ui-row-text { flex: 1 1 60px; }
+  .is-open-row > .ui-open { flex-basis: 100%; }
+  /* Beside a switch or some keys only as long as the longest word has room. */
+  .ui-row:not(.is-line) > .ui-row-text { min-width: min-content; max-width: 100%; }
+  .ui-row:not(.is-line) > .ui-row-text > :not(.ui-code) { overflow-wrap: break-word; }
+  /* A path under the label takes what room there is, and a state its lines. */
+  .ui-row > .ui-row-text > .ui-row-help { contain: inline-size; overflow-wrap: anywhere; }
+  .ui-row-text .ui-word { white-space: normal; }
+  .ui-section-head { flex-wrap: wrap; }
+  .ui-section-title { min-width: min-content; overflow-wrap: break-word; }
+  .ui-section-aside { flex: 0 1 auto; flex-wrap: wrap; margin: 0; }
+  .ui-row .ui-seg { flex-wrap: wrap; }
+  .ui-page-title { font-size: var(--fs-head); }
+  .ui-row.is-inline > .ui-row-control { max-width: 100%; }
+  .ui-row:not(.is-inline, :has(> .ui-row-control > :is(.ui-switch, .ui-ibtn):only-child)):has(> .ui-row-leading) > .ui-row-control { flex-basis: 100%; margin-left: 0; }
+}

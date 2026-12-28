@@ -116,14 +116,14 @@ describe('CLI-aligned composer controls', () => {
     expect(document.querySelector('.cmp-executor-mark')).toBeNull();
 
     await user.click(screen.getByTestId('composer-thinking-chip'));
-    expect(await screen.findByText('Max', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Ultra', { selector: '.mp-row-title' })).toBeTruthy();
+    expect(await screen.findByText('Max', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Ultra', { selector: '.ui-menu-label' })).toBeTruthy();
 
     const fast = screen.getByTestId('composer-fast-chip');
     expect(fast).toHaveAttribute('aria-pressed', 'true');
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
-    const custom = await screen.findByText('Custom (config.toml)', { selector: '.mp-row-title' });
+    await user.click(screen.getByTestId('composer-mode-chip'));
+    const custom = await screen.findByText('Custom (config.toml)', { selector: '.ui-menu-label' });
     expect(custom.closest('button')).not.toBeDisabled();
     await user.click(custom.closest('button')!);
     expect(callbacks.onSetMode).toHaveBeenCalledWith('custom');
@@ -185,17 +185,17 @@ describe('CLI-aligned composer controls', () => {
     expect(screen.queryByRole('button', { name: 'Fast' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: /High/ }));
-    await user.click(await screen.findByText('Medium', { selector: '.mp-row-title' }));
+    await user.click(await screen.findByText('Medium', { selector: '.ui-menu-label' }));
     expect(callbacks.onSetNativeConfig).toHaveBeenCalledWith('thinking', 'medium');
 
     const mode = screen.getByRole('button', { name: /yolo/ });
     expect(mode.textContent).not.toContain('YOLO');
     await user.click(mode);
-    expect(await screen.findByText('plan', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('auto', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('yolo', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.queryByText('YOLO', { selector: '.mp-row-title' })).toBeNull();
-    await user.click(screen.getByText('plan', { selector: '.mp-row-title' }).closest('button')!);
+    expect(await screen.findByText('plan', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('auto', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('yolo', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.queryByText('YOLO', { selector: '.ui-menu-label' })).toBeNull();
+    await user.click(screen.getByText('plan', { selector: '.ui-menu-label' }).closest('button')!);
     expect(callbacks.onSetNativeConfig).toHaveBeenCalledWith('mode', 'plan');
 
     typeInlineComposer(screen.getByRole('textbox'), '/');

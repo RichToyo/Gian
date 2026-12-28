@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { render } from '@testing-library/react';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { normalizeGfmTables } from '../src/markdown-tables.js';
+import { normalizeGfmTables } from '@gian/chat-ui';
 import { MarkdownText } from '../src/transcript/items.js';
 
 describe('normalizeGfmTables', () => {

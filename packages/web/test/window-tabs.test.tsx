@@ -4,9 +4,9 @@ import { useEffect, useState } from 'react';
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { Workbench } from '../src/components/shell/Workbench.js';
-import type { TabFace } from '../src/components/shell/TabStrip.js';
+import type { TabFace } from '../src/components/shell/TabRow.js';
 import { BotMemoryTab } from '../src/bots/BotMemoryTab.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { HoldTab, isTabDirty, tabStays } from '../src/workbench/dirty-tabs.js';
@@ -47,7 +47,7 @@ function Window({ initial, page = tab => <p>{tab.id}</p>, face, onNewTab = () =>
   );
 }
 const show = (props: React.ComponentProps<typeof Window>) => render(
-  <LocaleProvider locale="en"><ContextMenuProvider><Window {...props} /></ContextMenuProvider></LocaleProvider>);
+  <LocaleProvider locale="en"><MenuProvider><Window {...props} /></MenuProvider></LocaleProvider>);
 const tab = (id: string) => screen.getByTestId(`tab-chat:${id}`);
 
 describe('the row of tabs', () => {
@@ -80,7 +80,7 @@ describe('the row of tabs', () => {
   it('goes with its view: off screen there is only the page that holds unsaved work', () => {
     const page = (item: Tab) => <>{item.id === 'chat:a' && <HoldTab />}<p>{item.id}</p></>;
     const window = (onScreen: boolean) => (
-      <LocaleProvider locale="en"><ContextMenuProvider><Window initial={several('b', 'a')} page={page} onScreen={onScreen} /></ContextMenuProvider></LocaleProvider>);
+      <LocaleProvider locale="en"><MenuProvider><Window initial={several('b', 'a')} page={page} onScreen={onScreen} /></MenuProvider></LocaleProvider>);
     const view = render(window(true));
     expect(openTabs()).toEqual(['chat:b', 'chat:a']);
     view.rerender(window(false));
@@ -95,7 +95,8 @@ describe('the row of tabs', () => {
     expect(screen.getByRole('tablist', { name: 'Open tabs' })).toBeInTheDocument();
     expect(screen.getAllByRole('tab').map(item => [item.getAttribute('aria-selected'), item.tabIndex])).toEqual([['false', -1], ['false', -1], ['true', 0]]);
     expect(tab('a')).toHaveTextContent('Chat a');
-    expect(tab('b')).toHaveTextContent('Chat b3Running');
+    expect(tab('b')).toHaveTextContent('Chat b3');
+    expect(within(tab('b')).getByRole('img', { name: 'Running' })).toBeInTheDocument();
     expect(screen.getByRole('tabpanel').id).toBe(tab('c').getAttribute('aria-controls'));
     expect(tab('a')).not.toHaveAttribute('aria-controls');
     expect(within(tab('a')).getByRole('button', { name: 'Close Chat a' })).toBeInTheDocument();
@@ -140,7 +141,7 @@ describe('the row of tabs', () => {
       show({ initial: several('a', 'b', 'c') });
       await user.click(screen.getByRole('button', { name: 'Show all tabs' }));
       const rows = screen.getAllByRole('menuitemcheckbox');
-      expect(rows.map(row => [row.textContent, row.getAttribute('aria-checked')])).toEqual([['Chat a', 'false'], ['Chat b', 'false'], ['Chat c✓', 'true']]);
+      expect(rows.map(row => [row.textContent, row.getAttribute('aria-checked')])).toEqual([['Chat a', 'false'], ['Chat b', 'false'], ['Chat c', 'true']]);
       await user.click(rows[0]!);
       expect(frontTab()).toBe('chat:a');
       // Higher than the window it scrolls: to the one in front, and along with the keys.
@@ -151,7 +152,7 @@ describe('the row of tabs', () => {
       HTMLElement.prototype.scrollIntoView = into;
       try {
         await user.click(screen.getByRole('button', { name: 'Show all tabs' }));
-        expect(screen.getByRole('menu').scrollTop).toBe(900);
+        expect(screen.getByRole('menu').querySelector('.ui-menu-list')!.scrollTop).toBe(900);
         await user.keyboard('{ArrowDown}');
         expect(into.mock.results.map(result => (result.value as Element).textContent)).toEqual(['Chat a']);
       } finally { top.mockRestore(); high.mockRestore(); delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView; }
@@ -171,13 +172,13 @@ describe('the row of tabs', () => {
       await user.click(screen.getByRole('button', { name: 'Show all tabs' }));
       const rows = screen.getAllByRole('menuitemcheckbox');
       expect(within(rows[0]!).getByTestId('icon-a').closest('[aria-hidden]')).not.toBeNull();
-      expect(rows.map(row => row.querySelector('.tab-badge')?.textContent ?? null)).toEqual([null, '99+', null]);
+      expect(rows.map(row => row.querySelector('.ui-count')?.textContent ?? null)).toEqual([null, '99+', null]);
       // The words a screen reader gets with the row, as with the tab itself.
-      expect(rows.map(row => row.querySelectorAll('.cv-dot').length)).toEqual([0, 0, 1]);
+      expect(rows.map(row => row.querySelectorAll('[data-state="unread"]').length)).toEqual([0, 0, 1]);
       expect(screen.getByRole('menuitemcheckbox', { name: 'Chat a' })).toBe(rows[0]);
       expect(screen.getByRole('menuitemcheckbox', { name: /^Chat b 120 unread/ })).toBe(rows[1]);
       expect(screen.getByRole('menuitemcheckbox', { name: /^Chat c New messages Running/ })).toBe(rows[2]);
-      expect(rows.map(row => row.querySelector('.ctx-marks.dotted.st-work') !== null)).toEqual([false, false, true]);
+      expect(rows.map(row => row.querySelector('[data-state="running"]') !== null)).toEqual([false, false, true]);
     } finally { wide.mockRestore(); }
   });
 
@@ -244,7 +245,7 @@ describe('how something was clicked', () => {
   it('a row dragged to the tabs opens in front where it is dropped, also where there is none', async () => {
     const opened: OpenHow[] = [];
     const list = <button type="button" {...OPENS} onClick={() => { opened.push(openHow()); update(before => openTab(before, chat('new'), openHow())); }}>List row</button>;
-    render(<LocaleProvider locale="en"><ContextMenuProvider>{list}<Window initial={several('a')} /></ContextMenuProvider></LocaleProvider>);
+    render(<LocaleProvider locale="en"><MenuProvider>{list}<Window initial={several('a')} /></MenuProvider></LocaleProvider>);
     const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
     const settled = () => act(() => new Promise(done => { setTimeout(done, 5); }));
     const row = screen.getByTestId('window-tabs');
@@ -270,7 +271,7 @@ describe('how something was clicked', () => {
 
   it('a drag that ends elsewhere opens nothing, and the row is not waiting for it any more', async () => {
     const onClick = vi.fn();
-    render(<LocaleProvider locale="en"><ContextMenuProvider><button type="button" {...OPENS} onClick={onClick}>List row</button><Window initial={several('a')} /></ContextMenuProvider></LocaleProvider>);
+    render(<LocaleProvider locale="en"><MenuProvider><button type="button" {...OPENS} onClick={onClick}>List row</button><Window initial={several('a')} /></MenuProvider></LocaleProvider>);
     const dataTransfer = { setData: vi.fn() };
     const settled = () => act(() => new Promise(done => { setTimeout(done, 5); }));
     fireEvent.dragStart(screen.getByText('List row'), { dataTransfer });

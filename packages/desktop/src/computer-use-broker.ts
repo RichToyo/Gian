@@ -121,6 +121,9 @@ function parseCall(value: unknown): ComputerUseBrokerCall | null {
   if (typeof identity['session_id'] !== 'string' || !identity['session_id'].trim() || identity['session_id'].length > 512
     || identity['caller_id'] !== `internal-session:${identity['session_id']}`) return null;
   if (!input['params'] || typeof input['params'] !== 'object' || Array.isArray(input['params'])) return null;
+  if (input['method'] === 'computer.install' || input['method'] === 'computer.install.status' || input['method'] === 'computer.uninstall') {
+    if (identity['session_id'] !== 'settings-computer-use' || Object.keys(input['params']).length !== 0) return null;
+  }
   if (input['method'] === 'computer.configure') {
     const params = input['params'] as ComputerUseParams;
     if (typeof params['enabled'] !== 'boolean' || Object.keys(params).some(key => !['enabled', 'restore'].includes(key))) return null;

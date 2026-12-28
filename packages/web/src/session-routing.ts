@@ -102,6 +102,15 @@ export function noteSessionLifecycle(
   });
 }
 
+/** Is this the whole conversation as the Host keeps it? An update that only
+ *  says what changed never repeats when the conversation was made. */
+function isWholeSession(update: Partial<Session>): update is Session {
+  return update.created_at !== undefined
+    && update.executor !== undefined
+    && update.type !== undefined
+    && update.workspace_id !== undefined;
+}
+
 /** Apply a session:updated payload to the active-only client collection. */
 export function applySessionUpdate(
   sessions: Session[],
@@ -120,15 +129,7 @@ export function applySessionUpdate(
 
   // An unarchive broadcast carries a complete Session because the archived
   // row was not present in the initial active-only state sync.
-  if (
-    update.archived === 0
-    && update.workspace_id !== undefined
-    && update.executor !== undefined
-    && update.type !== undefined
-    && update.created_at !== undefined
-  ) {
-    return [update as Session, ...sessions];
-  }
+  if (update.archived === 0 && isWholeSession(update)) return [update, ...sessions];
 
   return sessions;
 }

@@ -11,50 +11,36 @@ import type {
   UserAgentStatus,
   Workspace,
 } from '@gian/shared';
-import { projectSearchText } from '@gian/shared';
 import {
   Composer,
   discardComposerDraft,
 } from '../components/Composer.js';
 import { loadAgents } from '../api.js';
 import { DeletedAgentDialog } from '../components/DeletedAgentDialog.js';
-import { ApprovalCard } from '../transcript/items.js';
-import { ChatStatus } from '../components/ChatStatus.js';
-import { StatusPanel } from '../components/StatusPanel.js';
-import { TaskCard, useActivityFocus } from '../bots/BotActivity.js';
-import { useAssistantJob } from '../controllers/use-assistant-job.js';
+import { TaskCard } from '../bots/TaskCard.js';
 import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
-import { BOT_CHANNEL_PANE_WIDTH, useStatusPanel } from '../presentation/status-panel.js';
-import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
-import { httpChannelAdapter, withoutWorkerTraffic, type UploadedFile } from '../bots/channel/channel-adapter.js';
-import { ChannelContext } from '../bots/channel/channel-context.js';
-import { useBotChannel } from '../bots/channel/use-bot-channel.js';
-import { BotChannel } from '../bots/channel/BotChannel.js';
 import { attachmentInputItem } from '../attachments.js';
 import type { ComposerSendFields } from '../im-composer/model.js';
-import { BotThreadPane } from '../bots/channel/BotThreadPane.js';
-import { BotBackgroundSection } from '../bots/channel/BotBackground.js';
-import { dispatchAttachmentUpload } from '../operations/message.js';
-import '../styles/bot-channel.css';
 import { sendBotMessage } from '../bots/bots-client.js';
 import {
   BotAgentNotice,
   BotMessageStatus,
-  BotNeedsYou,
+  BotQuestion,
   botTranscriptExtras,
   lastSeenAt,
   pendingBotMessages,
   recordedBotEvents,
+  shownBotAsks,
   type PendingBotMessage,
   WorkerOrigin,
 } from '../bots/BotConversation.js';
-import { ChatHead } from '../components/ChatHead.js';
-import { useBotPageEmbedded } from '../botsv8/BotPage.js';
-import { useSessionSideEmbedded } from '../panels8/SessionSide.js';
-import { useContextMenu } from '../components/ContextMenu.js';
-import { dispatchTurnFork } from '../components/ForkControls.js';
+import { usePageQuestions } from '../components/ConversationPage.js';
+import { useNewLineAbove } from '../conversations/new-messages.js';
+import { NeedsPill, NewPill } from '../conversations/questions.js';
+import { OlderNote } from '../conversations/OlderMessages.js';
+import { Alert, Button, useContextMenu } from '../ui/index.js';
 import { transcriptItemIdentity } from '../transcript/identity.js';
-import { messageMenuEntries, workerLineMenuEntries } from './transcript-menu.js';
+import { workerLineMenuEntries } from './transcript-menu.js';
 import { presentAssistantItems, presentBotItems, presentWorkerItems } from '../presentation/assistant-transcript.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
 import { QueueList } from '../components/QueueList.js';
@@ -68,7 +54,8 @@ import { BackToBottom } from '../components/BackToBottom.js';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import { useTranslation } from '../translation/use-translation.js';
-import { AutoTranslationChip, languageName } from '../translation/TranslationControls.js';
+import { languageName } from '../translation/TranslationControls.js';
+import { TranslateButton } from '../components/composer/write-tools.js';
 import { beginTranslationEcho, removeTranslationEcho } from '../operations/message.js';
 import '../translation/translation.css';
 import { ChatPanelOpenContext } from '../presentation/chat-panel.js';
@@ -77,12 +64,14 @@ import {
   useOperationRun,
 } from '../operations/use-operations.js';
 import { Transcript } from '../transcript/Transcript.js';
+import { agentLook, useAuthors } from '../transcript/authors.js';
 import { ConversationFind } from '../transcript/ConversationFind.js';
 import { TranscriptMinimap } from '../transcript/TranscriptMinimap.js';
 import type { ApprovalActionContext, QueueEntry, TranscriptItem } from '../types.js';
 import { isTurnRunning } from '../session-routing.js';
 import { useStayAtEnd } from '../utils/stay-at-end.js';
-import type { TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
+import { turnOfFirstEvent, type TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
+import { useFirstUnread } from '../transcript/first-unread.js';
 import type { TranscriptTextSelection } from '../transcript/selection-context.js';
 import {
   addTranscriptSelectionToDraft,
@@ -101,10 +90,6 @@ export interface SessionMainProps {
   onRetryHistory?: () => void;
   pending: boolean;
   queue: QueueEntry[];
-  planText?: string;
-  codexPlanCompleted?: boolean;
-  codexPlanStatus?: 'active' | 'paused' | 'completed';
-  codexPlanTurn?: number;
   onSend: (
     text: string,
     options?: {
@@ -153,12 +138,10 @@ export interface SessionMainProps {
   onSetTurnConfig?: (optionId: string, value: ConfigValue) => void;
   onReopen?: () => void;
   onOpenAgents?: () => void;
-  /** Opens a selected file in Diffs pinned to the card's Last-turn scope. */
-  onShowLastTurnChanges: (turn: number, path: string) => void;
   /** Session Fork standard controls (proposal §10.6): `forkAtTurnControl`
    *  gates the per-turn transcript affordance (`session.fork.atTurn`) —
    *  always rendered when provided, greyed never hidden (§15). The head-fork
-   *  entry lives in the session dropdown menu (PathBreadcrumb), not here. */
+   *  entry lives in the session's menu, not here. */
   forkAtTurnControl?: ActionControlState | null;
   sideChatControl?: ActionControlState | null;
   /** Timer "open the Run's Turn" request (Issue #51): when set, the
@@ -199,10 +182,6 @@ export function SessionMain({
   onRetryHistory,
   pending,
   queue,
-  planText,
-  codexPlanCompleted,
-  codexPlanStatus,
-  codexPlanTurn,
   onSend,
   onSendSkill,
   onStop,
@@ -221,7 +200,6 @@ export function SessionMain({
   onSetTurnConfig,
   onReopen,
   onOpenAgents,
-  onShowLastTurnChanges,
   forkAtTurnControl,
   sideChatControl,
   scheduleFocus,
@@ -233,11 +211,16 @@ export function SessionMain({
 }: SessionMainProps) {
   const t = useT();
   const translation = useTranslation(session.id);
+  const newTurn = turnOfFirstEvent(history, useFirstUnread(session));
   const mainScrollRef = useRef<HTMLDivElement>(null);
-  useStayAtEnd(mainScrollRef, session.id);
+  const endRef = useRef<HTMLElement>(null);
   // Conversation find (Issue #168): while the find bar owns navigation, the
   // transcript must not re-pin to the bottom on streaming/new messages.
   const [findActive, setFindActive] = useState(false);
+  const newLine = useNewLineAbove(mainScrollRef, session.id, newTurn);
+  // Transcript goes to a new message itself; this also keeps the end when a
+  // picture in the last one arrives.
+  useStayAtEnd(mainScrollRef, session.id, endRef, findActive ? null : items.at(-1)?.id);
   // Find-drift signal: item count + trailing message text length (streams
   // grow the last bubble in place).
   const contentSignal = useMemo(() => {
@@ -360,14 +343,14 @@ export function SessionMain({
   const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
   const botDetail = useBotDetail(bot?.id ?? null);
   const isBot = bot !== null;
-  // The "[From …]" of a Worker a bot started (the Worker's parent is the
-  // bot's conversation).
+  // Who writes to a Worker: the bot that started it (the Worker's parent is
+  // the bot's conversation).
   const parentSessionId = isBot ? null : session.created_by_session_id ?? null;
   const parentBot = parentSessionId
     ? bots?.find(candidate => candidate.sessionId === parentSessionId) ?? null
     : null;
-  const parentBotName = parentBot?.name ?? null;
-  const workerReadOnly = parentBot !== null
+  const hasBoss = parentBot !== null;
+  const workerReadOnly = hasBoss
     || (!isBot && session.type === 'subtask' && session.created_by_actor_kind === 'internal_session');
   const transcriptReadOnly = sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly;
   // A Worker's chat is read-only, but a request that waits for the owner (not
@@ -419,102 +402,24 @@ export function SessionMain({
   }
   const running = pending || session.status === 'running' || session.status === 'pending';
   const turnRunning = isTurnRunning(session.status, pending);
-  const embeddedInBotPage = useBotPageEmbedded();
-  const embeddedInSessionFrame = useSessionSideEmbedded();
-  const suppressLegacyStatus = embeddedInBotPage || embeddedInSessionFrame;
-  // A chat of work started before 0.7 keeps its job Summary (read-only).
-  const assistantJob = useAssistantJob(isBot || bots === null ? null : session.id);
   const directory = useSessionDirectory();
-  // The status panel (0.7.2): the pill toggles it; beside the conversation
-  // when the chat column fits at its max width next to it, else floating.
-  const botActivity = useBotActivity(bot?.id ?? null);
-  const conversationAreaRef = useRef<HTMLDivElement>(null);
-  // A bot whose Host projects its conversation as a channel (0.7.3,
-  // capability channelVersion 1). Without it the flat conversation below
-  // renders exactly as before.
-  const channelOn = isBot && !!bot?.sessionId && botDetail?.capabilities?.channelVersion === 1;
-  // A channel bot's right pane (Status and its threads, one slot) is
-  // drag-resizable from its left edge; floating, it keeps its own width.
-  const botPaneWidth = usePaneWidth({
-    id: 'bot-pane',
-    min: BOT_CHANNEL_PANE_WIDTH,
-    max: () => paneMaxWidth(BOT_CHANNEL_PANE_WIDTH, conversationAreaRef.current?.clientWidth ?? null),
-    target: conversationAreaRef,
-    cssVar: '--sp-width',
-    enabled: channelOn && !suppressLegacyStatus,
-  });
-  const statusPanel = useStatusPanel(conversationAreaRef, session.id, channelOn ? BOT_CHANNEL_PANE_WIDTH : undefined,
-    channelOn ? botPaneWidth.width : undefined);
-  const showLegacyStatus = !suppressLegacyStatus && statusPanel.shown;
-  // A task card's "Timeline ›" opens the panel at that task.
-  useActivityFocus(suppressLegacyStatus ? null : (bot?.id ?? null), statusPanel.show);
   const workerLookup = useCallback((sessionId: string) => {
     const worker = directory?.find(sessionId);
     return worker ? { name: worker.name ?? undefined, proxy: worker.proxy_plugin_id ?? null } : undefined;
   }, [directory]);
 
-  // The bot conversation's pictures that are not on the Host (clipboard,
-  // plain browser) upload into its session; everything else goes by path.
-  const channelAdapter = useMemo(() => {
-    if (!channelOn || !bot) return null;
-    const upload = dispatch ? async (file: File): Promise<UploadedFile> => {
-      // The IM composer keeps its own preview; nothing to hold here.
-      return dispatchAttachmentUpload(dispatch, { sessionId: session.id, blob: file, filename: file.name });
-    } : undefined;
-    // Job cards and Worker traffic live in Status › Tasks (0.7.4).
-    return withoutWorkerTraffic(httpChannelAdapter(bot.id, session.id, upload, session.executor));
-  }, [channelOn, bot?.id, session.id, session.executor, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const channelBot = useMemo(() => (bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null } : null),
-    [bot?.id, bot?.name, bot?.icon, bot?.color]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [channelNow, setChannelNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!channelOn) return;
-    const timer = window.setInterval(() => setChannelNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, [channelOn]);
-  const channel = useBotChannel({
-    adapter: channelAdapter,
-    bot: channelBot,
-    statusPanel,
-    scrollRef: mainScrollRef,
-    readOnly: transcriptReadOnly,
-    now: channelNow,
-    transcript: items,
-    ...(directory ? { openWorker: (workerId: string) => directory.open(workerId) } : {}),
-    renderApproval: (target, response) => {
-      if (target.sessionId !== session.id) {
-        return directory && <button type="button" onClick={() => directory.open(target.sessionId)}>{t('activity.needs.openWorker')}</button>;
-      }
-      const item = items.find(entry => entry.kind === 'approval' && entry.approvalId === target.interactionId);
-      if (item?.kind === 'approval') {
-        const respond: typeof onApprove = (id, decision, answers, context) => {
-          const choice = response?.choices.find(option => option.kind === 'native' && option.optionId === context?.nativeOptionId);
-          onApprove(id, choice?.kind === 'native' ? choice.decision : decision, answers, context);
-        };
-        return <ApprovalCard item={item} onApprove={respond} {...(transcriptReadOnly ? { lockedReason: t('transcript.selection.readOnly') } : {})} />;
-      }
-      const pending = botDetail?.interactions.find(entry => entry.id === target.interactionId && entry.sessionId === session.id);
-      return pending && onLoadMessageContext && <button type="button" onClick={() => void onLoadMessageContext({ turnId: pending.turnId })}>{t('channel.question.openRequest')}</button>;
-    },
-  });
-
-  // Conversation Find over the channel and its thread pane: the same Host
-  // find, matched to rows by the transcript message each row shows.
-  const channelFindTexts = channel.env?.findTexts;
-  const channelFindProjection = useCallback((messageId: string) => {
-    const text = channelFindTexts?.get(messageId);
-    return text === undefined ? undefined : projectSearchText(text);
-  }, [channelFindTexts]);
-  const channelFindSignal = `${channel.channel.page?.revision ?? 0}:${channel.channel.page?.items.length ?? 0}`;
-
+  // What the bot asked stands in its conversation, as far as that is loaded.
+  const loadedFrom = history?.hasMore ? items[0]?.ts ?? 0 : null;
+  const asks = useMemo(() => shownBotAsks(botDetail, loadedFrom), [botDetail, loadedFrom]);
+  const askIds = useMemo(() => new Set(asks.map(ask => ask.id)), [asks]);
   const presented = useMemo(() => {
-    if (isBot) return presentBotItems(items, workerLookup);
+    if (isBot) return presentBotItems(items, workerLookup, askIds);
     return {
-      items: presentWorkerItems(presentAssistantItems(items, workerLookup), parentBotName),
+      items: presentWorkerItems(presentAssistantItems(items, workerLookup), hasBoss),
       shownEventIds: new Set<string>(),
       taskStarts: [],
     };
-  }, [items, isBot, workerLookup, parentBotName]);
+  }, [askIds, items, isBot, workerLookup, hasBoss]);
   const shownItems = presented.items;
 
   // The owner's messages on their way to the bot, then received ("Seen").
@@ -540,27 +445,38 @@ export function SessionMain({
       ...(options?.contextItems?.length ? { context_items: options.contextItems } : {}),
       ...(options?.composerDocument ? { composer_document: options.composerDocument } : {}),
     };
-    void (channel.env ? channel.send(text, key, fields) : sendToBot(text, key, fields));
+    void sendToBot(text, key, fields);
   }
+
+  const authors = useAuthors(agentLook(session), bot, parentBot);
+  const { hidden: hiddenQuestions, go: goToQuestion } = usePageQuestions();
+  // Older messages around a hit: the way back to the latest is a line of its own.
+  const detached = Boolean(history?.detachedFromLatest && onReturnToLatest);
 
   // A Worker's conversation opens with the bot that started it.
   const workerExtras = useMemo(() => (parentBot ? [{
     id: `worker-origin:${parentBot.id}`,
     afterTs: -1,
-    node: <WorkerOrigin bot={parentBot} onOpenBot={parentBot.sessionId && directory ? () => directory.open(parentBot.sessionId!) : undefined} />,
+    node: <WorkerOrigin bot={parentBot} onOpenBot={directory?.openBot && (() => directory.openBot!(parentBot.id))} />,
   }] : undefined), [directory, parentBot]);
   const botExtras = useMemo(() => (bot ? botTranscriptExtras({
     pending: pendingSends,
-    events: recordedBotEvents(botDetail, presented.shownEventIds),
+    events: recordedBotEvents(botDetail, presented.shownEventIds, askIds),
     taskStarts: presented.taskStarts,
     taskCard: start => <TaskCard botId={bot.id} taskId={start.taskId} title={start.title} at={start.ts} />,
     workerName: workerLookup,
     sentLabel: t('bot.sent'),
+    heldLabel: t('queue.title'),
     failedLabel: t('bot.failed'),
     cancelledLabel: t('bot.cancelled'),
     retryLabel: t('bot.retry'),
-    onRetry: message => { void sendToBot(message.text, message.state === 'failed' && message.key ? crypto.randomUUID() : message.key, message.fields); },
-  }) : undefined), [bot, botDetail, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, workerLookup]);
+    // One the Host has failed: a new one. One that never came back from here
+    // keeps its key: the Host takes it once, even if it had it after all.
+    onRetry: message => { void sendToBot(message.text, localSends.some(entry => entry.key === message.key) ? message.key : crypto.randomUUID(), message.fields); },
+    asks: { items: asks, node: (ask, continued) => (
+      <BotQuestion botId={bot.id} ask={ask} continued={continued} locked={transcriptReadOnly} workerName={sessionId => workerLookup(sessionId)?.name} onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined} />
+    ) },
+  }) : undefined), [askIds, asks, bot, botDetail, directory, localSends, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, transcriptReadOnly, workerLookup]);
   useEffect(() => {
     if (agentDeleted && !running) setAgentRepairDismissed(false);
   }, [agentDeleted, running]);
@@ -597,9 +513,9 @@ export function SessionMain({
     };
   }, [bot, botDetail, session.status, shownItems]);
 
-  // Right-click on a message: Copy, Quote in reply, Fork from here,
-  // Translate, Ask in a side chat. On a Worker line: open the Worker beside
-  // this conversation or here. A click on a Worker line opens it beside.
+  // Right-click on a Worker line: open the Worker beside this conversation or
+  // here. A click on it opens it beside. (A message's own menu:
+  // transcript/message-acts.tsx.)
   const openContextMenu = useContextMenu();
   function onTranscriptContextMenu(event: React.MouseEvent): void {
     const target = event.target as HTMLElement;
@@ -615,44 +531,6 @@ export function SessionMain({
       }, t), workerLine);
       return;
     }
-    const message = target.closest<HTMLElement>('[data-transcript-source-id]');
-    if (!message) return;
-    const sourceId = message.dataset.transcriptSourceId!;
-    const sourceKind = message.dataset.transcriptSourceKind === 'user' ? 'user' as const : 'assistant' as const;
-    const turn = Number(message.dataset.transcriptTurn ?? '0');
-    const item = shownItems.find(candidate => (candidate.kind === 'user' || candidate.kind === 'assistant')
-      && transcriptItemIdentity(candidate) === sourceId);
-    const domSelection = window.getSelection();
-    const selected = domSelection && !domSelection.isCollapsed && domSelection.anchorNode
-      && message.contains(domSelection.anchorNode) ? domSelection.toString() : '';
-    const text = selected || (item && 'text' in item ? item.text : '') || message.innerText;
-    const selection: TranscriptTextSelection = { text, sourceId, sourceKind, turn };
-    const turnEnd = items.find(candidate => candidate.kind === 'turn-end' && candidate.turn === turn);
-    const boundary = turnEnd && turnEnd.kind === 'turn-end' && turnEnd.turn_id && turnEnd.source_turn_id
-      ? { turnId: turnEnd.turn_id, sourceTurnId: turnEnd.source_turn_id }
-      : null;
-    openContextMenu(event, messageMenuEntries({
-      text,
-      onCopy: value => { try { void navigator.clipboard?.writeText(value); } catch { /* clipboard blocked */ } },
-      onQuote: transcriptReadOnly ? null : () => addSelectionToChat(selection),
-      fork: forkAtTurnControl && dispatch ? {
-        enabled: forkAtTurnControl.enabled && boundary !== null,
-        ...(!forkAtTurnControl.enabled
-          ? { reason: forkAtTurnControl.reason ?? t('fork.unavailable') }
-          : boundary === null ? { reason: t('messageMenu.forkUnavailable') } : {}),
-        run: () => { if (boundary) dispatchTurnFork(dispatch, session.id, boundary); },
-      } : null,
-      translate: {
-        enabled: translation.ready,
-        label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
-        run: () => { void translation.select(text); },
-      },
-      sideChat: {
-        enabled: askSelectionEnabled,
-        ...(askSelectionReason ? { reason: askSelectionReason } : {}),
-        run: () => askSelectionInSideChat(selection),
-      },
-    }, t), message.closest('.msg') ?? message);
   }
   function onTranscriptClick(event: React.MouseEvent | React.KeyboardEvent): void {
     if ('key' in event && event.key !== 'Enter' && event.key !== ' ') return;
@@ -664,343 +542,226 @@ export function SessionMain({
   }
 
   return (
-    <main className="main">
-      {/* Panel 2 header (0.7.0 mockup): title, and the status pill (Codex's
-          thread summary), always there in a Chat or a Bot; it toggles the
-          status panel below. A bot's pill reads its Activity (by task);
-          until that is read, or on a Host without it, its Workers do. */}
-      {!embeddedInBotPage && (
-        <ChatHead
-          session={session}
-          scrollRef={mainScrollRef}
-          status={suppressLegacyStatus ? undefined : (
-            <ChatStatus
-              session={session}
-              items={items}
-              planText={planText}
-              planCompleted={codexPlanCompleted}
-              planStatus={codexPlanStatus}
-              planTurn={codexPlanTurn}
-              onShowLastTurn={onShowLastTurnChanges}
-              job={isBot ? null : assistantJob}
-              bot={botDetail}
-              activity={botActivity}
-              open={showLegacyStatus && !channel.thread}
-              onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
-            />
+    <main className="cv-chat chat-column" data-composer-pane>
+      {sessionCompleted && (
+        <div className="session-banner">
+          <span>{t('coding.banner.completed')}</span>
+          <span className="session-banner-spacer" />
+          {onReopen && (
+            <Button size="sm" onClick={onReopen}>
+              {t('tasks.subtask.reopen')}
+            </Button>
           )}
-        />
-      )}
-      {/* The top-right +N/-N Git badge was removed (2026-09-09 owner call);
-          changes open from the Diffs rail or the transcript's change chips. */}
-      <ChannelContext.Provider value={channel.env}>
-      <div className="main-row" ref={conversationAreaRef}
-           data-status-panel={(showLegacyStatus || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
-        <div className="main-body">
-          {sessionCompleted && (
-            <div className="session-banner">
-              <span>{t('coding.banner.completed')}</span>
-              <span className="session-banner-spacer" />
-              {onReopen && (
-                <button className="btn xs secondary" onClick={onReopen}>
-                  {t('tasks.subtask.reopen')}
-                </button>
-              )}
-            </div>
-          )}
-          {archivedReadOnly && (
-            <div className="session-banner" role="status" data-testid="archived-readonly-banner">
-              <span>{t('coding.banner.archivedReadOnly')}</span>
-              <span className="session-banner-spacer" />
-              {/* A conversation is only a record: archiving never ends it
-                  (owner 2026-12-04). Continuing restores it in place. */}
-              {dispatch && !workerReadOnly && (
-                <button
-                  type="button"
-                  className="btn xs secondary"
-                  data-testid="archived-continue"
-                  onClick={() => { dispatch('session.archive', { sessionId: session.id, archived: false }); }}
-                >
-                  {t('coding.banner.archivedContinue')}
-                </button>
-              )}
-            </div>
-          )}
-          {agentDisabled && !agentDeleted && (
-            <div className="session-banner agent-disabled-banner" role="status"
-                 data-testid="agent-disabled-banner">
-              <span>{t('agents.disabled.banner')}</span>
-              <span className="session-banner-spacer" />
-            </div>
-          )}
-          <div
-            className="main-scroll"
-            ref={mainScrollRef}
-            onContextMenu={onTranscriptContextMenu}
-            onClick={onTranscriptClick}
-            onKeyDown={onTranscriptClick}
-          >
-            {channel.env ? (
-              <BotChannel
-                channel={channel.channel}
-                scrollRef={mainScrollRef}
-                now={channelNow}
-                flashId={channel.flashId}
-                pending={channel.pending}
-                onRetryPending={channel.retryPending}
-              />
-            ) : (
-            <Transcript
-              key={session.id}
-              items={shownItems}
-              hydrated={hydrated}
-              hasOlder={history?.hasMore ?? false}
-              loadingOlder={history?.loadingOlder ?? false}
-              onLoadOlder={onLoadOlder}
-              historyError={history?.error}
-              onRetryHistory={onRetryHistory}
-              pending={running}
-              onApprove={onApprove}
-              translation={translation}
-              findActive={findActive}
-              messageFocus={messageFocus}
-              onConsumeMessageFocus={onConsumeMessageFocus}
-              onLoadMessageContext={onLoadMessageContext}
-              returnToLatestGeneration={history?.returnToLatestGeneration ?? 0}
-              userMessageStatus={userMessageStatus}
-              {...(botExtras ?? workerExtras ? { extras: botExtras ?? workerExtras } : {})}
-              approvalsLockedReason={transcriptReadOnly
-                ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
-                : null}
-              approvalsForOwner={approvalsForOwner}
-              selectionActions={{
-                translate: {
-                  label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
-                  enabled: translation.ready,
-                  run: selection => translation.select(selection.text),
-                },
-                addToChat: {
-                  enabled: !transcriptReadOnly,
-                  ...(!transcriptReadOnly ? {} : { reason: t('transcript.selection.readOnly') }),
-                  run: addSelectionToChat,
-                },
-                askInSideChat: {
-                  enabled: askSelectionEnabled,
-                  ...(askSelectionReason ? { reason: askSelectionReason } : {}),
-                  run: askSelectionInSideChat,
-                },
-              }}
-              forkAtTurn={forkAtTurnControl
-                ? { sourceSessionId: session.id, state: forkAtTurnControl }
-                : null}
-              scheduleFocus={scheduleFocus}
-              onConsumeScheduleFocus={onConsumeScheduleFocus}
-            />
-            )}
-          </div>
-          {channel.env && <ConversationFind
-            sessionId={session.id}
-            scopeRef={conversationAreaRef}
-            items={items}
-            contentSignal={channelFindSignal}
-            sourceAttribute="data-find-source-id"
-            projectionFor={channelFindProjection}
-            onLocateMatch={match => channel.locate({ turnId: match.target.turn_id, messageId: match.target.message_id })}
-            onActiveChange={setFindActive}
-          />}
-          {!channel.env && <ConversationFind
-            sessionId={session.id}
-            scopeRef={mainScrollRef}
-            items={shownItems}
-            history={history}
-            contentSignal={contentSignal}
-            onLoadMessageContext={onLoadMessageContext}
-            onActiveChange={setFindActive}
-          />}
-          {history?.detachedFromLatest && onReturnToLatest && (
-            <button
-              type="button"
-              className="conv-return-latest"
-              data-testid="return-to-latest"
-              onClick={onReturnToLatest}
-            >
-              {t('find.returnToLatest')}
-            </button>
-          )}
-          {!channel.env && <TranscriptMinimap items={shownItems} />}
-          <QueueList
-            sessionId={session.id}
-            queue={queue}
-            onRemove={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueRemove}
-            onUpdate={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueUpdate}
-            onClear={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueClear}
-            onSendNow={queueSendNowEnabled({
-              executor: session.executor,
-              steerAdvertised: advertisedSteer,
-              completed: sessionCompleted || archivedReadOnly || workerReadOnly,
-            }) ? onQueueSendNow : undefined}
-            onSendHeld={turnRunning || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly ? undefined : onQueueSendNow}
-            readOnly={sessionCompleted || archivedReadOnly || workerReadOnly}
-          />
-          {/* Nothing sits above the composer (owner 2026-12-03); scrolled up, a
-              button floats back down. */}
-          <BackToBottom
-            scrollRef={mainScrollRef}
-            contentKey={`${shownItems.length}:${shownItems.at(-1)?.id ?? ''}`}
-          />
-          {translation.error && <div className="translation-error" role="alert">{translation.error}</div>}
-          {bot && <BotAgentNotice bot={bot} />}
-          {bot && botDetail && !channel.env && (
-            <BotNeedsYou
-              botId={bot.id}
-              bot={bot}
-              asks={botDetail.asks}
-              workerName={sessionId => directory?.find(sessionId)?.name ?? undefined}
-              onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined}
-            />
-          )}
-          {/* Bot-managed Worker sessions render the exact normal Session view
-              with a greyed-out, read-only composer so scrolling, copying,
-              expanding tool calls, and inspecting diffs remain fully functional. */}
-          <Composer
-            session={session}
-            readOnly={workerReadOnly}
-            wrapTestId={workerReadOnly ? 'worker-readonly' : undefined}
-            // The control row (owner 2026-12-05): Agent · effort · fast · context
-            // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
-            // + and Send on the right; nothing under the composer.
-            trailing={!isBot && (
-              <AutoTranslationChip
-                on={translation.state.enabled}
-                title={t('translation.auto')}
-                label={t('translation.autoShort')}
-                testId="composer-translate"
-                disabled={workerReadOnly || !translation.ready || translation.saving || !!translation.sending}
-                onClick={() => void translation.toggle(!translation.state.enabled)}
-              />
-            )}
-            onSend={(text, options) => {
-              if (workerReadOnly) return;
-              if (isBot) {
-                sendOwnerMessage(text, options);
-                for (const file of options?.attachments ?? []) URL.revokeObjectURL(file.previewUrl);
-                return;
-              }
-              if (!translation.state.enabled || !text.trim()) {
-                onSend(text, options);
-                return;
-              }
-              const prepared = translation.prepareSend(text, options?.composerDocument);
-              if (!prepared) {
-                // Settings still loading / unconfigured / another translated
-                // send in flight: keep the composer's blocking contract so it
-                // retains the draft instead of showing a half-sent bubble.
-                return Promise.reject(new Error('Translation is not ready.'));
-              }
-              // Optimistic up-screen: the bubble renders now with an inline
-              // Translating row and the composer clears immediately (the
-              // handler returns undefined); the wire dispatch still waits for
-              // the translation (the Host validates translationId against the
-              // original text). 'original' = the user skipped translation.
-              const echo = beginTranslationEcho({
-                sessionId: session.id,
-                text,
-                exec: session.executor,
-                ...(options?.attachments ? { attachments: options.attachments } : {}),
-                ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
-                ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
-              });
-              void prepared.then(outcome => {
-                onSend(text, {
-                  ...options,
-                  translationId: outcome === 'original' ? 'original' : outcome.id,
-                  ...(echo ? { echoId: echo.id } : {}),
-                  ...(outcome !== 'original' ? { translation: outcome } : {}),
-                });
-              }).catch(() => {
-                // Abandoned before dispatch (unmount / session switch): the
-                // never-sent bubble must not linger.
-                if (echo) removeTranslationEcho(session.id, echo.id);
-              });
-              return;
-            }}
-            onSendSkill={onSendSkill}
-            onStop={onStop}
-            onQueueAdd={isBot ? (text, attachments, contextItems, composerDocument) =>
-              sendOwnerMessage(text, { attachments, contextItems, composerDocument }) : onQueueAdd}
-            onSteer={isBot ? sendOwnerMessage : onSteer}
-            onSetMode={onSetMode}
-            onSetModel={onSetModel}
-            onSetEffort={onSetEffort}
-            onSetServiceTier={onSetServiceTier}
-            onSetNativeConfig={onSetNativeConfig}
-            onSetTurnConfig={onSetTurnConfig}
-            // Queue mode routes Enter / Ctrl+Enter without locking the editor or Stop.
-            disabled={workerReadOnly || (isBot ? turnRunning : pending) || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly}
-            // Blocked for a reason other than a running turn: never say "queued".
-            {...(workerReadOnly
-              ? {
-                  busyPlaceholder: parentBot
-                    ? t('composer.placeholder.workerReadOnly').split('{bot}').join(parentBot.name)
-                    : t('composer.placeholder.workerReadOnlyGeneric'),
-                }
-              : archivedReadOnly
-                ? { busyPlaceholder: t('composer.placeholder.archived') }
-                : sessionCompleted
-                  ? { busyPlaceholder: t('composer.placeholder.completed') }
-                  : agentDeleted || agentDisabled
-                    ? { busyPlaceholder: t('composer.placeholder.unavailable') }
-                    : {})}
-            running={turnRunning}
-            disabledSubmitBehavior={workerReadOnly || sessionCompleted || (isBot && (agentDeleted || agentDisabled)) || archivedReadOnly ? 'block' : 'queue'}
-            executor={session.executor}
-            agentId={session.agent_id ?? null}
-            workspaceId={workspace?.id}
-            workingTree={workspace
-              ? {
-                  id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
-                  path: session.worktree_path ?? workspace.path,
-                }
-              : null}
-          />
         </div>
-        {!suppressLegacyStatus && channelOn && statusPanel.mode === 'side' && (channel.thread || showLegacyStatus) && (
-          <PaneResizeHandle control={botPaneWidth} scope={channel.thread ? 'bot-thread' : 'bot-status'} />
-        )}
-        {channel.thread && statusPanel.mode ? (
-          <BotThreadPane
-            key={channel.thread.rootId}
-            rootId={channel.thread.rootId}
-            {...(channel.thread.focusEntryId ? { focusEntryId: channel.thread.focusEntryId } : {})}
-            keepFocus={channel.thread.keepFocus ?? false}
-            mode={statusPanel.mode}
-            now={channelNow}
-            onClose={channel.closeThread}
-          />
-        ) : showLegacyStatus && statusPanel.mode && (
-          <StatusPanel
-            session={session}
-            items={items}
-            planText={planText}
-            planCompleted={codexPlanCompleted}
-            planStatus={codexPlanStatus}
-            planTurn={codexPlanTurn}
-            job={isBot ? null : assistantJob}
-            bot={bot}
-            botDetail={botDetail}
-            activity={botActivity}
-            mode={statusPanel.mode}
-            onClose={statusPanel.toggle}
-            onDismiss={statusPanel.dismiss}
-            onShowLastTurn={onShowLastTurnChanges}
-            {...(channel.env && channelAdapter ? { channel: {
-              onFocus: channel.focus,
-              background: <BotBackgroundSection adapter={channelAdapter} now={channelNow} />,
-            } } : {})}
-          />
-        )}
+      )}
+      {archivedReadOnly && (
+        <div className="session-banner" role="status" data-testid="archived-readonly-banner">
+          <span>{t(workerReadOnly ? 'coding.banner.archivedWorker' : 'coding.banner.archivedReadOnly')}</span>
+          <span className="session-banner-spacer" />
+          {/* A conversation is only a record: archiving never ends it
+              (owner 2026-12-04). Continuing restores it in place. */}
+          {dispatch && !workerReadOnly && (
+            <Button size="sm" data-testid="archived-continue" onClick={() => { dispatch('session.archive', { sessionId: session.id, archived: false }); }}>
+              {t('coding.banner.archivedContinue')}
+            </Button>
+          )}
+        </div>
+      )}
+      {agentDisabled && !agentDeleted && (
+        <div className="session-banner agent-disabled-banner" role="status"
+             data-testid="agent-disabled-banner">
+          <span>{t('agents.disabled.banner')}</span>
+          <span className="session-banner-spacer" />
+        </div>
+      )}
+      {newLine.above && <div className="cv-pills-top"><NewPill up onGo={newLine.toAbove} /></div>}
+      <div
+        className="main-scroll cv-scroll cv-rests"
+        data-asked={hiddenQuestions > 0 || undefined}
+        ref={mainScrollRef}
+        onContextMenu={onTranscriptContextMenu}
+        onClick={onTranscriptClick}
+        onKeyDown={onTranscriptClick}
+      >
+        <Transcript
+          key={session.id}
+          authors={authors}
+          items={shownItems}
+          hydrated={hydrated}
+          hasOlder={history?.hasMore ?? false}
+          loadingOlder={history?.loadingOlder ?? false}
+          onLoadOlder={onLoadOlder}
+          historyError={history?.error}
+          onRetryHistory={onRetryHistory}
+          pending={running}
+          onApprove={onApprove}
+          translation={translation}
+          findActive={findActive}
+          newTurn={newTurn}
+          messageFocus={messageFocus}
+          onConsumeMessageFocus={onConsumeMessageFocus}
+          onLoadMessageContext={onLoadMessageContext}
+          returnToLatestGeneration={history?.returnToLatestGeneration ?? 0}
+          userMessageStatus={userMessageStatus}
+          {...(botExtras ?? workerExtras ? { extras: botExtras ?? workerExtras } : {})}
+          approvalsLockedReason={transcriptReadOnly
+            ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
+            : null}
+          approvalsForOwner={approvalsForOwner}
+          selectionActions={{
+            translate: {
+              label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
+              enabled: translation.ready,
+              run: selection => translation.select(selection.text),
+            },
+            addToChat: {
+              enabled: !transcriptReadOnly,
+              ...(!transcriptReadOnly ? {} : { reason: t('transcript.selection.readOnly') }),
+              run: addSelectionToChat,
+            },
+            askInSideChat: {
+              enabled: askSelectionEnabled,
+              ...(askSelectionReason ? { reason: askSelectionReason } : {}),
+              run: askSelectionInSideChat,
+            },
+          }}
+          forkAtTurn={forkAtTurnControl
+            ? { sourceSessionId: session.id, state: forkAtTurnControl }
+            : null}
+          scheduleFocus={scheduleFocus}
+          onConsumeScheduleFocus={onConsumeScheduleFocus}
+        />
+        <i className="cv-end" ref={endRef} aria-hidden />
       </div>
-      </ChannelContext.Provider>
+      <ConversationFind
+        sessionId={session.id}
+        scopeRef={mainScrollRef}
+        items={shownItems}
+        history={history}
+        contentSignal={contentSignal}
+        onLoadMessageContext={onLoadMessageContext}
+        onActiveChange={setFindActive}
+      />
+      <TranscriptMinimap items={shownItems} />
+      {/* Over the end of the messages, and in no room of theirs: what waits
+          for the owner elsewhere, and the way down. */}
+      <div className="cv-pills">
+        {hydrated !== false && hiddenQuestions > 0 && <NeedsPill n={hiddenQuestions} onGo={goToQuestion} />}
+        {!detached && <BackToBottom scrollRef={mainScrollRef} contentKey={`${shownItems.length}:${shownItems.at(-1)?.id ?? ''}`} />}
+      </div>
+      {detached && <OlderNote onLatest={onReturnToLatest!} />}
+      <QueueList
+        sessionId={session.id}
+        queue={queue}
+        onRemove={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueRemove}
+        onUpdate={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueUpdate}
+        onClear={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueClear}
+        onSendNow={queueSendNowEnabled({
+          executor: session.executor,
+          steerAdvertised: advertisedSteer,
+          completed: sessionCompleted || archivedReadOnly || workerReadOnly,
+        }) ? onQueueSendNow : undefined}
+        onSendHeld={turnRunning || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly ? undefined : onQueueSendNow}
+        readOnly={sessionCompleted || archivedReadOnly || workerReadOnly}
+      />
+      {translation.error && <Alert small tone="danger" className="translation-error">{translation.error}</Alert>}
+      {bot && <BotAgentNotice bot={bot} />}
+      {/* Bot-managed Worker sessions render the exact normal Session view
+          with a greyed-out, read-only composer so scrolling, copying,
+          expanding tool calls, and inspecting diffs remain fully functional. */}
+      <Composer
+        session={session}
+        readOnly={workerReadOnly}
+        wrapTestId={workerReadOnly ? 'worker-readonly' : undefined}
+        tools={!isBot && (
+          <TranslateButton on={translation.state.enabled} label={t('translation.auto')} testId="composer-translate"
+                           disabled={workerReadOnly || !translation.ready || translation.saving || !!translation.sending}
+                           onClick={() => void translation.toggle(!translation.state.enabled)} />
+        )}
+        onSend={(text, options) => {
+          if (workerReadOnly) return;
+          if (isBot) {
+            sendOwnerMessage(text, options);
+            for (const file of options?.attachments ?? []) URL.revokeObjectURL(file.previewUrl);
+            return;
+          }
+          if (!translation.state.enabled || !text.trim()) {
+            onSend(text, options);
+            return;
+          }
+          const prepared = translation.prepareSend(text, options?.composerDocument);
+          if (!prepared) {
+            // Settings still loading / unconfigured / another translated
+            // send in flight: keep the composer's blocking contract so it
+            // retains the draft instead of showing a half-sent bubble.
+            return Promise.reject(new Error('Translation is not ready.'));
+          }
+          // Optimistic up-screen: the bubble renders now with an inline
+          // Translating row and the composer clears immediately (the
+          // handler returns undefined); the wire dispatch still waits for
+          // the translation (the Host validates translationId against the
+          // original text). 'original' = the user skipped translation.
+          const echo = beginTranslationEcho({
+            sessionId: session.id,
+            text,
+            exec: session.executor,
+            ...(options?.attachments ? { attachments: options.attachments } : {}),
+            ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
+            ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
+          });
+          void prepared.then(outcome => {
+            onSend(text, {
+              ...options,
+              translationId: outcome === 'original' ? 'original' : outcome.id,
+              ...(echo ? { echoId: echo.id } : {}),
+              ...(outcome !== 'original' ? { translation: outcome } : {}),
+            });
+          }).catch(() => {
+            // Abandoned before dispatch (unmount / session switch): the
+            // never-sent bubble must not linger.
+            if (echo) removeTranslationEcho(session.id, echo.id);
+          });
+          return;
+        }}
+        onSendSkill={onSendSkill}
+        onStop={onStop}
+        onQueueAdd={isBot ? (text, attachments, contextItems, composerDocument) =>
+          sendOwnerMessage(text, { attachments, contextItems, composerDocument }) : onQueueAdd}
+        onSteer={isBot ? sendOwnerMessage : onSteer}
+        onSetMode={onSetMode}
+        onSetModel={onSetModel}
+        onSetEffort={onSetEffort}
+        onSetServiceTier={onSetServiceTier}
+        onSetNativeConfig={onSetNativeConfig}
+        onSetTurnConfig={onSetTurnConfig}
+        // Queue mode routes Enter / Ctrl+Enter without locking the editor or Stop.
+        disabled={workerReadOnly || (isBot ? turnRunning : pending) || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly}
+        // Blocked for a reason other than a running turn: never say "queued".
+        {...(workerReadOnly
+          ? {
+              busyPlaceholder: parentBot
+                ? t('composer.placeholder.workerReadOnly').split('{bot}').join(parentBot.name)
+                : t('composer.placeholder.workerReadOnlyGeneric'),
+            }
+          : archivedReadOnly
+            ? { busyPlaceholder: t('composer.placeholder.archived') }
+            : sessionCompleted
+              ? { busyPlaceholder: t('composer.placeholder.completed') }
+              : agentDeleted || agentDisabled
+                ? { busyPlaceholder: t('composer.placeholder.unavailable') }
+                : {})}
+        running={turnRunning}
+        disabledSubmitBehavior={workerReadOnly || sessionCompleted || (isBot && (agentDeleted || agentDisabled)) || archivedReadOnly ? 'block' : isBot ? 'message' : 'queue'}
+        executor={session.executor}
+        agentId={session.agent_id ?? null}
+        workspaceId={workspace?.id}
+        workingTree={workspace
+          ? {
+              id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
+              path: session.worktree_path ?? workspace.path,
+            }
+          : null}
+      />
       {agentDeleted && knownAgents !== null && !agentRepairDismissed && (
         <DeletedAgentDialog
           session={session}

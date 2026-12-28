@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { AgentLogo } from './AgentLogo.js';
 import { IdentityFace } from '../identity/IdentityFace.js';
 import { remoteLook, useBotLook, type IdentityLook } from '../identity/looks.js';
+import { tip } from '../ui/index.js';
 import '../styles/assistant-avatar.css';
 
 /**
@@ -56,7 +57,7 @@ export function AssistantAvatar({
     >
       <IdentityFace name={name} look={look} size={size} shape="tile" />
       {agentProxy && size >= 18 && (
-        <span className="aa-badge" title={agentName} aria-hidden="true">
+        <span className="aa-badge" {...tip(agentName)} aria-hidden="true">
           <AgentLogo proxy={agentProxy} fallback={agentName ?? agentProxy} size={badge - 2} />
         </span>
       )}

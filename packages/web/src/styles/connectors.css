@@ -1,0 +1,46 @@
+/* ============================================================
+   connectors.css: what only a connector has (v0.8.5): its commands and token to
+   copy, the names of its tools, and the choices in "+ Add". Its header is
+   content-head.css, its sections and rows are page.css.
+   ============================================================ */
+
+.conn-about { margin: 0 0 16px; }
+.conn-line { margin: 0; color: var(--text-2); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); }
+.conn-time { color: var(--text-2); font-size: var(--fs-small); }
+
+/* What a script sends, ready to copy. */
+.conn-send { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.conn-code { display: flex; align-items: flex-start; gap: 8px; }
+.conn-code > .ui-code { flex: 1; min-width: 0; margin: 0; }
+.conn-code > .ui-code:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+@container ui-page (max-width: 480px) { .conn-code { flex-direction: column; } .conn-code > .ui-code { box-sizing: border-box; width: 100%; } }
+
+/* A token: covered, to show and to copy. */
+.conn-token { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.conn-token code { min-width: 0; font: var(--fs-small)/1.4 var(--font-mono); overflow-wrap: anywhere; user-select: all; }
+
+/* Tools of which only the name is known. */
+.conn-tools { display: flex; flex-wrap: wrap; gap: 4px; padding-block: calc(var(--row-gap) / 2); }
+.conn-tools code { box-sizing: border-box; min-width: 0; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border, var(--hairline)); border-radius: var(--radius-control); background: var(--surface-2); font: var(--fs-small)/1.4 var(--font-mono); overflow-wrap: anywhere; }
+
+/* ---------- "+ Add" and Edit ---------- */
+/* Its rows answer to its own width, as a page's do. */
+.conn-form { container: ui-page / inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.conn-form h3 { margin: 0; color: var(--text); font: var(--fw-bold) var(--fs-text)/var(--lh-text) var(--font-sans); outline: none; }
+.conn-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.conn-kind-pick { padding: 12px; border: 1px solid var(--line-control); border-radius: var(--radius-button); }
+.conn-kind-pick:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.conn-kind-pick:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.conn-icons { display: flex; flex-wrap: wrap; gap: 4px; }
+.conn-icon-pick { position: relative; display: grid; place-items: center; width: var(--button-h); height: var(--button-h); border-radius: var(--radius-button); color: var(--text-2); cursor: pointer; }
+.conn-icon-pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.conn-icon-pick svg { width: 16px; height: 16px; }
+.conn-icon-pick:hover { background: var(--row-hover); }
+.conn-icon-pick:has(:checked) { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.conn-icon-pick:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.conn-bot-pick { align-items: center; margin: 0 -8px; padding: 4px 8px; border-radius: var(--radius-button); }
+.conn-bot-pick:hover:not(.is-disabled) { background: var(--row-hover); }
+.conn-bot-pick > .ui-check { margin-top: 0; }
+.conn-bot-words { display: flex; align-items: center; gap: 8px; }
+.conn-bot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .conn-kinds { grid-template-columns: 1fr; } }

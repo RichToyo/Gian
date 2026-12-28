@@ -15,6 +15,7 @@ export interface HostBinding {
 export interface HostServer {
   id: string; name: string; description?: string; icon?: string; transport: 'stdio' | 'streamable-http' | 'sse';
   command?: string; args: string[]; url?: string; env_keys: string[]; enabled: boolean;
+  cwd?: string; env?: Record<string, string>; secret_env_keys?: string[];
 }
 export type HostAnswer = Record<string, unknown>;
 export const HOST_ANSWERS = answers as unknown as Record<string, HostAnswer>;
@@ -25,6 +26,7 @@ export const iso = (ago: number, from = Date.now()): string => new Date(from - a
 type Reply = { status: number; body: unknown };
 const ok = (body: unknown, status = 200): Reply => ({ status, body });
 const wrong = (status: number, error: string): Reply => ({ status, body: { error } });
+const NO_INSTALL = { state: 'idle', target_version: null, bytes_downloaded: 0, total_bytes: 0, progress_percent: 0, error: null };
 /** A binding without its commands: they are in the list of a bot, and beside a new token. */
 const bare = ({ revoked: _revoked, send_command: _send, curl_command: _curl, ...binding }: HostBinding) => binding;
 const issued = (binding: HostBinding, token: string) => ({
@@ -39,9 +41,23 @@ export class ConnectorsHost {
   computerUse: Record<string, unknown> | null = {
     enabled: false, broker_available: true, status: {
       enabled: false, emergency_stopped: false, platform: 'darwin', permissions: { screen_recording: 'granted', accessibility: true },
-      installed: true, binary_path: '/Applications/CuaDriver.app', version: '1.4.0', daemon_running: false, tools: ['click', 'type'], install_url: 'https://example.test',
+      installed: true, binary_path: '/Applications/CuaDriver.app', version: '1.4.0', daemon_running: false, install_url: 'https://example.test',
     },
   };
+  /** Gian's own installation of the Computer Use driver, on a Host that has it. `next` is what each look finds. */
+  installer: null | { managed: boolean; install: Record<string, unknown>; next: Array<Record<string, unknown>> } = null;
+  /** The driver is not there, and Gian can install it. */
+  noDriver(install: Record<string, unknown> = {}, next: Array<Record<string, unknown>> = []): void {
+    Object.assign(this.computerUse!, { enabled: false });
+    Object.assign(this.computerUse!.status as object, { installed: false, binary_path: null, version: null, install_url: 'https://github.com/trycua/cua/releases' });
+    this.installer = { managed: false, install: { ...NO_INSTALL, ...install }, next };
+  }
+  /** It runs commands for agents (`stdioMcpGateway`) and takes their settings. */
+  gateway = false;
+  /** The Keychain: "server name" to value. No answer has them. */
+  keychain = new Map<string, string>();
+  /** The folders there are. */
+  folders = ['/opt/tools'];
   builtinMethods = ['pa_progress', 'pa_ask', 'pa_send', 'schedule_create', 'memory_read'];
   /** How a check and a test of a server come out, by its ID. */
   checks: Record<string, HostAnswer> = {};
@@ -92,7 +108,8 @@ export class ConnectorsHost {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-    if (!/^\/api\/(connectors|browser-use)(\/|$)|^\/api\/pa\/bots\/[^/]+\/(connectors|mcp-opt-outs)/.test(path)) return null;
+    if (path === '/api/capabilities') return ok({ version: '0.8.5', features: { agentLaunch: true, themeSkins: true, ...(this.gateway ? { stdioMcpGateway: true } : {}) } });
+    if (!/^\/api\/(connectors|browser-use|computer-use)(\/|$)|^\/api\/pa\/bots\/[^/]+\/(connectors|mcp-opt-outs)/.test(path)) return null;
     this.requests.push({ method, path, body });
     const planned = this.fail.get(`${method} ${path}`);
     if (planned) { this.fail.delete(`${method} ${path}`); return planned; }
@@ -100,10 +117,34 @@ export class ConnectorsHost {
   }
 
   #browser(method: string, path: string, body?: Record<string, unknown>): Reply | null {
-    if (path === '/api/connectors/computer-use') return this.computerUse ? ok(this.computerUse) : wrong(503, 'unavailable');
+    if (path === '/api/connectors/computer-use' || path.startsWith('/api/computer-use')) return this.#computer(method, path);
     if (path !== '/api/browser-use/status') return null;
     if (method === 'PUT') this.browserUse = { ...this.browserUse, enabled: body?.enabled === true };
     return ok(this.browserUse);
+  }
+
+  /** As `handleComputerUse` answers (cmd/gian-host/computer_use.go). */
+  #computer(method: string, path: string): Reply {
+    const { installer } = this;
+    if (!this.computerUse) return wrong(503, 'unavailable');
+    if (path !== '/api/connectors/computer-use' && !installer) return wrong(404, '404 page not found');
+    const status = this.computerUse.status as Record<string, unknown>;
+    if (installer && method === 'GET' && installer.next.length > 0) {
+      installer.install = { ...installer.install, ...installer.next.shift() };
+      if (installer.install.state === 'installed') { installer.managed = true; Object.assign(status, { installed: true, binary_path: '/data/tools/cua-driver/current/CuaDriver.app/Contents/MacOS/cua-driver', version: installer.install.target_version, permissions: { screen_recording: 'denied', accessibility: false } }); }
+    }
+    if (installer && path === '/api/computer-use/install') {
+      if (method === 'POST') installer.install = { ...NO_INSTALL, state: 'downloading' };
+      if (method === 'DELETE') {
+        if (!installer.managed || !['installed', 'error'].includes(String(installer.install.state))) return { status: 409, body: 'No removable managed Cua Driver installation\n' };
+        Object.assign(installer, { managed: false, install: NO_INSTALL });
+        Object.assign(this.computerUse, { enabled: false });
+        Object.assign(status, { installed: false, enabled: false, binary_path: null, version: null });
+      }
+    }
+    // The Host names the tools once it is on.
+    const answer = { ...this.computerUse, status: { ...status, ...(this.computerUse.enabled ? { tools: ['cua_get_window_state', 'cua_check_permissions'] } : {}) }, ...(installer ? { install_supported: true, managed_install: installer.managed, install: installer.install } : {}) };
+    return method === 'POST' ? { status: 202, body: answer } : ok(answer);
   }
 
   #bot(method: string, path: string, body: Record<string, unknown> = {}): Reply | null {
@@ -142,6 +183,8 @@ export class ConnectorsHost {
     if (!id) {
       if (method === 'GET') return ok({ connectors: this.servers, builtin: { id: 'gian-builtin', name: 'Gian Built-in MCP', transport: 'stdio', methods: this.builtinMethods } });
       const server = { ...body, id: `server-${this.#made += 1}`, enabled: true, args: body.args ?? [], env_keys: body.env_keys ?? [] } as unknown as HostServer;
+      const refused = this.#settings(server, body);
+      if (refused) return refused;
       this.servers.push(server);
       return ok(server, 201);
     }
@@ -156,8 +199,37 @@ export class ConnectorsHost {
       return ok({ ...planned ?? usual, id: server.id, checked_at: new Date().toISOString() });
     }
     if (method === 'DELETE') this.servers = this.servers.filter(entry => entry !== server);
-    else Object.assign(server, body);
+    else {
+      const next = { ...server, ...body };
+      const refused = this.#settings(next, body);
+      if (refused) return refused;
+      Object.assign(server, next);
+    }
     return ok(server);
+  }
+
+  /** What the Host of #188 checks of a command, and where its secrets go
+   *  (connector/stdio_config.go `validateStdio`). An older one keeps what it knows. */
+  #settings(server: HostServer, body: Record<string, unknown>): Reply | null {
+    const values = (body.secret_env ?? {}) as Record<string, string>;
+    delete (server as { secret_env?: unknown }).secret_env;
+    if (!this.gateway) {
+      delete server.cwd; delete server.env; delete server.secret_env_keys;
+      return null;
+    }
+    const bad = (why: string) => wrong(400, `connector: invalid argument: ${why}`);
+    const known = (key: string) => this.keychain.has(`${server.id} ${key}`);
+    const { env = {}, cwd = '' } = server;
+    const secrets = server.secret_env_keys ?? Object.keys(values);
+    if (server.transport !== 'stdio' && (Object.keys(env).length + secrets.length > 0 || cwd)) return bad('stdio fields require stdio transport');
+    if (cwd && !this.folders.includes(cwd)) return bad('cwd must be an existing directory');
+    if (Object.keys(env).some(key => /(^|_)(token|secret|password)($|_)/i.test(key) || server.env_keys.includes(key))) return bad('invalid or sensitive plain environment entry; use secret_env for secrets');
+    if (secrets.some(key => !known(key) && !values[key])) return bad('new secret keys require secret_env values');
+    if (Object.keys(values).some(key => !secrets.includes(key))) return bad('invalid or undeclared secret_env value');
+    for (const at of [...this.keychain.keys()]) if (at.startsWith(`${server.id} `) && !secrets.includes(at.split(' ')[1]!)) this.keychain.delete(at);
+    for (const [key, value] of Object.entries(values)) this.keychain.set(`${server.id} ${key}`, value);
+    server.secret_env_keys = secrets;
+    return null;
   }
 }
 
@@ -166,6 +238,8 @@ export function connectorsFetch(host: ConnectorsHost, rest?: (url: string, init?
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const reply = host.respond(url, init);
+    // Some handlers answer an error in plain words.
+    if (typeof reply?.body === 'string') return new Response(reply.body, { status: reply.status });
     if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
     return await rest?.(url, init) ?? new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
   };

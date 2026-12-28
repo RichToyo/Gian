@@ -39,7 +39,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   createOpenExternalLinkHandler,
   desktopRequestBoundaryUrls,
@@ -96,8 +96,11 @@ import {
   ManagedHostReplacementGate,
   readDrainedMarker,
 } from './managed-host-shutdown.js';
+import { HeldQuit } from './held-quit.js';
+import { PageRecovery } from './page-recovery.js';
 import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
+import { CLOCK_CHANGED_CHANNEL, CLOCK_CHANNEL, followMacClock } from './clock.js';
 import { createAlignmentTap, HAPTICS_ADDON, listenForAlignment } from './haptics.js';
 import { installDesktopTitlebar } from './titlebar.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
@@ -109,7 +112,8 @@ import {
   BrowserUseBroker,
   resolveBrowserUseBrokerSocketPath,
 } from './browser-use-broker.js';
-import { ComputerUseController } from './computer-use.js';
+import { ComputerUseController, findCuaDriver, runDriver } from './computer-use.js';
+import { CuaDriverInstaller } from './computer-use-installer.js';
 import {
   openComputerUsePermissionSettings,
   requestComputerUsePermissions,
@@ -164,9 +168,10 @@ import {
   type ScreenshotPreferences,
 } from './screenshot-preferences.js';
 import { readPickedComposerResources } from './resource-picker.js';
-import { readLocalPaths } from './local-files.js';
+import { pickProgram, readLocalPaths } from './local-files.js';
 import { environmentSettings, productionHostIsOccupied, resolveDevStartupEnvironment } from './dev-environment.js';
 import { MenubarController } from './menubar-controller.js';
+import { localKinds } from './local-kinds.js';
 import { isLocalMenubarOrigin, menubarRequestTimeout } from './menubar-state.js';
 
 const { autoUpdater } = electronUpdater;
@@ -177,6 +182,7 @@ const screenshotPreloadPath = join(currentDir, 'screenshot-preload.cjs');
 const screenshotHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot.html');
 const screenshotPinPreloadPath = join(currentDir, 'screenshot-pin-preload.cjs');
 const screenshotPinHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot-pin.html');
+const unavailablePage = join(app.getAppPath(), 'renderer', 'unavailable.html');
 const titlebarCss = readFileSync(
   join(app.getAppPath(), 'renderer', 'titlebar.css'),
   'utf8',
@@ -292,6 +298,15 @@ const managedHostQuitGate = new ManagedHostQuitGate(managedHostDrainCoordinator.
 const managedHostReplacementGate = new ManagedHostReplacementGate(
   managedHostDrainCoordinator.stop,
 );
+const heldQuit = new HeldQuit(() => app.quit());
+const pageRecovery = new PageRecovery({
+  allowed: () => !desktopReplacementPending() && isWindowUsable(mainWindow, desktopQuitting),
+  gone: () => mainWindow!.webContents.isCrashed(),
+  showsUnavailable: () => mainWindow!.webContents.getURL().startsWith(pathToFileURL(unavailablePage).href),
+  loading: () => loadingSurface?.promise ?? null,
+  load: () => loadGianSurface(mainWindow!),
+  showUnavailable: () => showUnavailable(mainWindow!, 'crashed'),
+});
 const managedHostRestarter = new ManagedHostRestarter({
   allowed: () => targets.manageHost && !desktopQuitting
     && !managedHostQuitGate.isDraining() && !desktopReplacementPending(),
@@ -518,7 +533,8 @@ function computerUseBrokerSocketPath(): string {
 async function ensureComputerUseBroker(): Promise<void> {
   if (computerUseBroker) return;
   try {
-    computerUseController ??= new ComputerUseController();
+    computerUseController ??= new ComputerUseController(findCuaDriver, runDriver,
+      process.env['GIAN_CUA_DRIVER_PATH']?.trim() ? undefined : new CuaDriverInstaller(join(dataDirectory(), 'tools')));
     if (!isIsolatedMultiInstanceMode(process.env)) {
       globalShortcut.register('CommandOrControl+Shift+Escape', () => {
         computerUseController?.emergencyStop();
@@ -927,7 +943,11 @@ function initializeDesktopServices(): void {
       onControl: message => {
         if (nativeNotificationSupported) notificationService?.applyAttentionControl(message);
       },
-      onBadge: count => { dockBadge.set(count); },
+      onBadge: count => {
+        dockBadge.set(count);
+        // The Host says this at the end of a turn, too: today's tokens have changed.
+        menubarController?.refreshSoon();
+      },
       lookupRefs: () => nativeNotificationSupported ? notificationService?.attentionLookupRefs() ?? [] : [],
     });
   }
@@ -949,6 +969,13 @@ function resumeDesktopServicesAfterCancelledExit(restartManagedHost: boolean): v
   attentionClient?.start();
   menubarController?.resume();
   appUpdateController?.start();
+  recoverPage(pageRecovery.resume());
+}
+
+function recoverPage(recovery: Promise<void>): void {
+  void recovery.catch(error => {
+    console.error('[desktop] failed to load the page again after a crash', error);
+  });
 }
 
 function disposeScreenshotController(): void {
@@ -972,6 +999,14 @@ function showUnsafeExitBlocked(): void {
   dialog.showErrorBox(
     'Gian could not restart safely',
     'The managed Host and CLI processes did not finish shutting down. Gian did not start a replacement or install the update. Wait a moment, then try again.',
+  );
+}
+
+function showUnsafeQuitBlocked(): void {
+  console.error('[desktop] managed Host did not exit; cancelling unsafe quit');
+  dialog.showErrorBox(
+    'Gian could not quit safely',
+    'The managed Host and CLI processes did not finish shutting down. Gian cancelled the quit to avoid starting a replacement against the same data and port. Wait a moment, then quit again.',
   );
 }
 
@@ -1013,11 +1048,12 @@ function runAfterManagedHostExit(startReplacement: () => boolean | Promise<boole
     && child.signalCode === null;
 
   let operation!: Promise<boolean>;
-  operation = managedHostReplacementGate.run(child, startReplacement).then(result => {
+  operation = managedHostReplacementGate.run(child, () => heldQuit.quitOr(startReplacement)).then(result => {
     if (result === 'started') return true;
     if (result === 'blocked') {
       resumeDesktopServicesAfterCancelledExit(false);
-      showUnsafeExitBlocked();
+      if (heldQuit.cancel()) showUnsafeQuitBlocked();
+      else showUnsafeExitBlocked();
       return false;
     }
     // The Host was confirmed gone, but the updater/relauncher itself failed.
@@ -1233,7 +1269,8 @@ function hardenWebContents(contents: WebContents): void {
 let desktopQuitting = false;
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.on(sig, () => {
-    desktopQuitting = true;
+    // While a restart or an update waits for the Host, before-quit keeps the quit.
+    if (!managedHostReplacementGate.isDraining()) desktopQuitting = true;
     app.quit();
   });
 }
@@ -1253,10 +1290,10 @@ async function showStarting(window: BrowserWindow): Promise<void> {
 
 async function showUnavailable(
   window: BrowserWindow,
-  reason: 'host' | 'web' | 'exited' | 'stopped',
+  reason: 'host' | 'web' | 'exited' | 'stopped' | 'crashed',
 ): Promise<void> {
-  const path = join(app.getAppPath(), 'renderer', 'unavailable.html');
-  const loaded = await loadLocalFileSafely(window, path, {
+  if (mainWindow === window) browserController?.hideViews();
+  const loaded = await loadLocalFileSafely(window, unavailablePage, {
     isQuitting: () => desktopQuitting,
     query: {
       host: targets.hostUrl,
@@ -1653,6 +1690,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
     rendererReady = false;
     rendererDocumentReady = false;
     notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+    // Not inside this event: a load that starts here takes the whole app down.
+    setImmediate(() => { recoverPage(pageRecovery.crashed()); });
   });
   window.on('unresponsive', () => {
     if (mainWindow !== window) return;
@@ -1770,7 +1809,7 @@ const computerUsePermissionDependencies = {
 
 ipcMain.handle('desktop:computer-use:request-permissions', event => {
   if (!isMainWindowSender(event.sender)) return { supported: false };
-  return requestComputerUsePermissions();
+  return requestComputerUsePermissions(process.platform, findCuaDriver, computerUseController?.runProbe);
 });
 
 ipcMain.handle('desktop:computer-use:open-permission-settings', event => {
@@ -1802,12 +1841,21 @@ ipcMain.handle('desktop:files:pick', async event => {
   return readLocalPaths(result.filePaths);
 });
 
+ipcMain.handle('desktop:files:pick-program', (event, options: unknown) => {
+  const parent = mainWindow;
+  if (!parent) return null;
+  return pickProgram(event, options, isMainWindowSender, settings => dialog.showOpenDialog(parent, settings));
+});
+
 // Where somebody lets Gian read Desktop, Documents and Downloads after all.
 ipcMain.handle('desktop:files:open-privacy-settings', async event => {
   if (!isMainWindowSender(event.sender) || process.platform !== 'darwin') return false;
   await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
   return true;
 });
+
+// A dropped or pasted thing: a file or a folder (see local-kinds.ts).
+ipcMain.handle('desktop:files:kinds', (event, paths: unknown) => (isMainWindowSender(event.sender) ? localKinds(paths) : null));
 
 ipcMain.handle('desktop:screenshot:set-target', (event, value: unknown) => {
   if (!isMainWindowSender(event.sender) || !screenshotController) return false;
@@ -2155,6 +2203,16 @@ ipcMain.handle('desktop:browser:stop', (event, tabId: unknown) => {
 
 const alignmentTap = createAlignmentTap(join(process.resourcesPath, 'runtime', HAPTICS_ADDON));
 listenForAlignment(ipcMain, isMainWindowSender, alignmentTap);
+followMacClock({
+  read: (key, type) => (process.platform === 'darwin' ? systemPreferences.getUserDefault(key, type) : undefined),
+  systemLocale: () => app.getSystemLocale(),
+  send: hours => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send(CLOCK_CHANGED_CHANNEL, hours); },
+  signals: [
+    check => { if (process.platform === 'darwin') systemPreferences.subscribeLocalNotification('NSCurrentLocaleDidChangeNotification', check); },
+    check => app.on('browser-window-focus', check),
+  ],
+  answer: hours => ipcMain.on(CLOCK_CHANNEL, event => { event.returnValue = hours(); }),
+});
 // Once the start is over, and before a drag needs it.
 void app.whenReady().then(() => setTimeout(alignmentTap.prepare, 5_000));
 
@@ -2362,14 +2420,16 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', event => {
-  desktopQuitting = true;
   // An OS quit arriving while a restart/update preflight is draining must not
-  // start a second shutdown path. Once armed, the Host is already confirmed
-  // gone and the replacement-triggered quit may proceed normally.
+  // start a second shutdown path. It is kept until the Host has ended. Once
+  // armed, the Host is already confirmed gone and the replacement-triggered
+  // quit may proceed normally.
   if (managedHostReplacementGate.isDraining()) {
+    heldQuit.hold();
     event.preventDefault();
     return;
   }
+  desktopQuitting = true;
   stopDesktopServicesForExit();
   const disposeDesktopResources = () => {
     disposeScreenshotController();
@@ -2392,14 +2452,11 @@ app.on('before-quit', event => {
     },
     onBlocked: () => {
       desktopQuitting = false;
-      console.error('[desktop] managed Host did not exit; cancelling unsafe quit');
       attentionClient?.start();
       menubarController?.resume();
       appUpdateController?.start();
-      dialog.showErrorBox(
-        'Gian could not quit safely',
-        'The managed Host and CLI processes did not finish shutting down. Gian cancelled the quit to avoid starting a replacement against the same data and port. Wait a moment, then quit again.',
-      );
+      recoverPage(pageRecovery.resume());
+      showUnsafeQuitBlocked();
     },
   });
   if (preventQuit) event.preventDefault();

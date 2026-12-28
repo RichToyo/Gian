@@ -2,19 +2,18 @@ import type { SystemConfig, TerminalOptions, TerminalPreferences } from '@gian/s
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { SettingsStepper } from '../../components/SettingsStepper.js';
 import { useT } from '../../i18n/index.js';
-import { Button, Card, Row, Section, Segmented } from '../../ui/index.js';
+import { Button, Row, Section, Segmented } from '../../ui/index.js';
 import { useSettingsAppData } from '../host.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SettingsHeaderActions } from '../SettingsView.js';
 import { SelectRow, SettingsPageBody, ToggleRow } from './page-kit.js';
-import { toolPreferences } from './tool-preferences.js';
 
 /**
  * Settings › Terminal (v0.8.2 WS-3b): the terminal's font, size, line
  * height, cursor, scrollback, shell and start folder (`config.terminal`,
- * saved as one validated object), then its behaviour switches
- * (`config.tools.terminal`). "Reset defaults" sits on the title row. Was
- * the Terminal half of General › More › Browser & Terminal.
+ * saved as one validated object). "Reset defaults" sits on the title row.
+ * What the Host keeps in `config.tools.terminal` nothing looks at, so it has
+ * no rows (v0.8.5).
  */
 export function TerminalPage({ config, patch }: SettingsPageProps) {
   return (
@@ -39,7 +38,6 @@ function TerminalBody({ config, patch }: { config: SystemConfig; patch: Settings
   const t = useT();
   const { terminalOptions } = useSettingsAppData();
   const preferences = config.terminal ?? DEFAULT_TERMINAL_PREFERENCES;
-  const { tools, update } = toolPreferences(config, patch);
   return (
     <>
       <SettingsHeaderActions>
@@ -59,14 +57,6 @@ function TerminalBody({ config, patch }: { config: SystemConfig; patch: Settings
           onChange={terminal => patch({ terminal })}
         />
       </Section>
-      <Section title={t('settings.terminal.behavior')}>
-        <Card>
-          <ToggleRow label={t('settings.tool.terminal.meta')} checked={tools.terminal.option_as_meta} onChange={option_as_meta => update('terminal', { option_as_meta })} />
-          <ToggleRow label={t('settings.tool.terminal.copy')} checked={tools.terminal.copy_on_selection} onChange={copy_on_selection => update('terminal', { copy_on_selection })} />
-          <ToggleRow label={t('settings.tool.terminal.bell')} checked={tools.terminal.bell} onChange={bell => update('terminal', { bell })} />
-          <ToggleRow label={t('settings.tool.terminal.integration')} checked={tools.terminal.shell_integration} onChange={shell_integration => update('terminal', { shell_integration })} />
-        </Card>
-      </Section>
     </>
   );
 }
@@ -81,7 +71,7 @@ function TerminalPreferenceRows({ preferences, options, onChange }: {
   const shellAvailable = preferences.shell === ''
     || options?.shells.some(shell => shell.path === preferences.shell);
   return (
-    <Card className="set-terminal">
+    <>
       <SelectRow
         mono
         label={t('settings.terminal.fontFamily')}
@@ -129,7 +119,6 @@ function TerminalPreferenceRows({ preferences, options, onChange }: {
         label={t('settings.terminal.cursorStyle')}
         control={(
           <Segmented<TerminalPreferences['cursor_style']>
-            size="sm"
             label={t('settings.terminal.cursorStyle')}
             value={preferences.cursor_style}
             onValueChange={cursor_style => set({ cursor_style })}
@@ -164,20 +153,16 @@ function TerminalPreferenceRows({ preferences, options, onChange }: {
         value={preferences.shell}
         disabled={!options}
         onChange={shell => set({ shell })}
-      >
-        <option value="">
-          {options ? `${t('settings.terminal.shell.system')} · ${options.system_shell}` : t('common.loading')}
-        </option>
-        {!shellAvailable && preferences.shell && <option value={preferences.shell}>{preferences.shell}</option>}
-        {options?.shells.map(shell => (
-          <option key={shell.path} value={shell.path}>{shell.label} · {shell.path}</option>
-        ))}
-      </SelectRow>
+        options={[
+          { value: '', label: options ? `${t('settings.terminal.shell.system')} · ${options.system_shell}` : t('common.loading') },
+          ...(!shellAvailable && preferences.shell ? [{ value: preferences.shell, label: preferences.shell }] : []),
+          ...(options?.shells ?? []).map(shell => ({ value: shell.path, label: `${shell.label} · ${shell.path}` })),
+        ]}
+      />
       <Row
         label={t('settings.terminal.startDirectory')}
         control={(
           <Segmented<TerminalPreferences['start_directory']>
-            size="sm"
             label={t('settings.terminal.startDirectory')}
             value={preferences.start_directory}
             onValueChange={start_directory => set({ start_directory })}
@@ -188,6 +173,6 @@ function TerminalPreferenceRows({ preferences, options, onChange }: {
           />
         )}
       />
-    </Card>
+    </>
   );
 }

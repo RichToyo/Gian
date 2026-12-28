@@ -3,13 +3,8 @@ import type * as Monaco from 'monaco-editor';
 import { useT } from '../i18n/index.js';
 import { loadMonaco, monacoLanguageFor } from './monaco.js';
 
-/** Whether the app shows its dark theme (Monaco follows). */
-function prefersDark(): boolean {
-  return document.body.getAttribute('data-theme') === 'dark';
-}
-
 /**
- * A file in Monaco: the app's warm theme and mono font, line numbers, no
+ * A file in Monaco: the app's colours (editor-theme.ts) and mono font, line numbers, no
  * minimap, ⌘F find, IntelliSense from the language workers. Markdown wraps
  * lines. ⌘S calls `onSave`. The text is uncontrolled: `value` seeds the
  * model, and a new `value` (a reload) replaces it.
@@ -60,11 +55,12 @@ export function CodeEditor({
       model = monaco.editor.createModel(value, monacoLanguageFor(monaco, path), uri);
       editor = monaco.editor.create(hostRef.current, {
         model,
-        theme: prefersDark() ? 'gian-warm-dark' : 'gian-warm',
+        theme: 'gian',
         automaticLayout: true,
         minimap: { enabled: false },
         fontFamily: 'var(--font-mono), "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace',
-        fontSize: 12.5,
+        // As in a diff (--type-mono).
+        fontSize: 13,
         lineHeight: 21,
         lineNumbersMinChars: 3,
         padding: { top: 10, bottom: 16 },

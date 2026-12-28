@@ -5,7 +5,7 @@ import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
 import type { GianWs } from '../ws.js';
-import { proxiesApi } from './proxy-adapter.js';
+import { proxiesApi, type ProxiesApi } from './proxy-adapter.js';
 import {
   PROXY_POLL_MS,
   eventNeedsRefetch,
@@ -39,6 +39,10 @@ export interface ProxiesState {
   uninstall(pluginId: string): Promise<ProxyActionResult>;
 }
 
+/** What the page last had of one Host's Proxies: coming back starts from it. */
+type LastRead = Pick<ProxiesState, 'source' | 'items' | 'legacy' | 'plugins'>;
+const lastReads = new WeakMap<ProxiesApi, LastRead>();
+
 function withError(item: ProxyItem, error: { code: string; message: string } | undefined): ProxyItem {
   if (!error || item.status === 'downloading' || item.status === 'error') return item;
   return { ...item, status: 'error', error };
@@ -56,12 +60,15 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
   const dispatch = useOperationDispatch();
   const store = useOperationStore();
   const api = proxiesApi(ws);
-  const [loaded, setLoaded] = useState(false);
+  const [last] = useState(() => lastReads.get(api));
+  const [loaded, setLoaded] = useState(last !== undefined);
+  /** The Host has answered this page, not the one before. */
+  const [answered, setAnswered] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [source, setSource] = useState<ProxyCatalogSource | null>(null);
-  const [items, setItems] = useState<ProxyItem[]>([]);
-  const [legacy, setLegacy] = useState<ProxyCatalogEntry[]>([]);
-  const [plugins, setPlugins] = useState<ProxyPluginEntry[]>([]);
+  const [source, setSource] = useState<ProxyCatalogSource | null>(last?.source ?? null);
+  const [items, setItems] = useState<ProxyItem[]>(last?.items ?? []);
+  const [legacy, setLegacy] = useState<ProxyCatalogEntry[]>(last?.legacy ?? []);
+  const [plugins, setPlugins] = useState<ProxyPluginEntry[]>(last?.plugins ?? []);
   const [live, setLive] = useState<Record<string, LiveProxyOp>>({});
   const [errors, setErrors] = useState<Record<string, { code: string; message: string }>>({});
   const [rollbackUnavailable, setRollbackUnavailable] = useState<ReadonlySet<string>>(() => new Set());
@@ -89,6 +96,7 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
       return null;
     } finally {
       setLoaded(true);
+      setAnswered(true);
     }
   }, [api]);
 
@@ -105,16 +113,17 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
   }, [api, refresh]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { if (source) lastReads.set(api, { source, items, legacy, plugins }); }, [api, source, items, legacy, plugins]);
 
   // Q-PD15: sync on open only on a cold start (catalog `empty`).
   useEffect(() => {
-    if (!loaded || syncedOnOpen.current || !syncOnOpen(source)) return;
+    if (!answered || syncedOnOpen.current || !syncOnOpen(source)) return;
     syncedOnOpen.current = true;
     void (async () => {
       await waitForRunSettle(store, dispatch('proxy.sync', {}).id);
       await refresh();
     })();
-  }, [loaded, source, dispatch, store, refresh]);
+  }, [answered, source, dispatch, store, refresh]);
 
   // `proxy:status` from any window (§11.5).
   useEffect(() => api.subscribe((event: ProxyStatusEvent) => {

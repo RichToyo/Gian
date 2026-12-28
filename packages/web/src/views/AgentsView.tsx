@@ -4,29 +4,26 @@ import {
   AGENT_DISABLE_BLOCKED_PREFIX,
   loadAgentImpact,
   loadAgents,
-  loadHostCapabilities,
   loadOfficialQuota,
+  peekAgents,
+  peekOfficialQuota,
   type ProxyItem,
 } from '../api.js';
 import { NO_AGENT_LOGO, builtInAgentLogo } from '../components/agent-logos.js';
-import { ContextMenuProvider } from '../components/ContextMenu.js';
+import { Bot, Plus } from 'lucide-react';
+import { Alert, Button, EmptyState, ListPage, MenuProvider, useListPage } from '../ui/index.js';
 import { toast } from '../feedback.js';
 import { showGettingStarted } from '../getting-started/state.js';
 import { useT } from '../i18n/index.js';
 import { agentIdEntityKey, type CreateAgentOperationResult } from '../operations/agents.js';
 import { useOperationDispatch, useOperationStore, usePendingOperations, waitForRunSettle } from '../operations/use-operations.js';
 import type { OperationRun } from '../operations/types.js';
-import { ListDetailHeaderActions } from '../automations8/settings-frame.js';
 import { AgentDetail, type AgentTab } from '../agents/AgentDetail.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
 import { AgentsConfirmDialog, type AgentsConfirmRequest } from '../agents/AgentsConfirmDialog.js';
 import { LaunchUnsavedDialog } from '../agents/LaunchUnsavedDialog.js';
-import {
-  AgentsListDetail,
-  type AgentRowModel,
-  type AgentsSelection,
-  type ProxyRowModel,
-} from '../agents/AgentsListDetail.js';
+import { useHostFeatures } from '../utils/host-features.js';
+import { AgentsList, type AgentRowModel, type AgentsSelection, type ProxyRowModel } from '../agents/AgentsList.js';
 import { ProxyDetail, type ProxyUser } from '../agents/ProxyDetail.js';
 import type { ProxyBannerAction } from '../agents/ProxyBanner.js';
 import { fill } from '../agents/ProxyProgress.js';
@@ -78,10 +75,10 @@ function addable(item: ProxyItem, view: ProxyView | null): 'installed' | 'instal
 }
 
 /**
- * Settings › Agents (v0.8.2 WS-4a, agents-page.md §3, §10 step 4a, §11): the
- * Agents and their on-demand Proxies as one list-detail page. This view owns
- * the data (Agents, quota, Host capabilities, Proxies via `useProxies`), the
- * operations and the dialogs; the layout is `AgentsListDetail`.
+ * Agents, from the rail and in Settings (agents-page.md §3, §11): the Agents
+ * and their on-demand Proxies in one list, and the page of the one that is
+ * open. This view owns the data (Agents, quota, Host capabilities, Proxies via
+ * `useProxies`), the operations and the dialogs.
  */
 export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agents' }: {
   ws?: GianWs;
@@ -99,13 +96,16 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
   const store = useOperationStore();
   const pendingRuns = usePendingOperations();
   const chrome = useAgentsPageChrome();
-  const [agents, setAgents] = useState<UserAgentStatus[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // It starts with what was read last and reads again behind it, so coming
+  // back never shows an empty page.
+  const [agents, setAgents] = useState<UserAgentStatus[]>(() => peekAgents() ?? []);
+  const [loaded, setLoaded] = useState(() => peekAgents() !== null);
   const [error, setError] = useState('');
-  const [hostLaunch, setHostLaunch] = useState(false);
+  const { agentLaunch: hostLaunch = false } = useHostFeatures();
   const [selection, setSelection] = useKeptState<AgentsSelection>(keeps, null);
   const [tab, setTab] = useKeptState<AgentTab>(`${keeps}:tab`, 'launch');
-  const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
+  const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(peekOfficialQuota);
+  const [quotaRead, setQuotaRead] = useState(() => peekOfficialQuota() !== null);
   const [refreshingQuota, setRefreshingQuota] = useState<ReadonlySet<string>>(() => new Set());
   const [addOpen, setAddOpen] = useState<string | null>(null);
   const [addSaving, setAddSaving] = useState(false);
@@ -131,6 +131,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
   async function refreshQuota() {
     const next = await Promise.resolve().then(() => loadOfficialQuota()).catch(() => null);
     if (next) setQuota(next);
+    setQuotaRead(true);
   }
 
   async function refresh() {
@@ -147,7 +148,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
 
   useEffect(() => {
     void refresh();
-    void loadHostCapabilities().then(capabilities => setHostLaunch(capabilities?.features.agentLaunch === true));
   }, []);
 
   // Search deep link: select the exact Agent once the list has loaded.
@@ -184,7 +184,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     const checking = pendingRuns.some(run => run.name === 'agent.recheckRuntime' && run.entityKey === agentIdEntityKey(agent.id));
     const status = agentStatus(agent, proxyFor(agent).view, { checking });
     if (missingWithoutItem(agent) && status.kind !== 'off') {
-      return { ...status, kind: 'proxy-missing', tone: 'warning', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', busy: false, proxyBlocks: true };
+      return { ...status, kind: 'proxy-missing', look: 'setup', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', proxyBlocks: true };
     }
     return status;
   };
@@ -200,16 +200,9 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     return [{ item, view, usedBy }];
   });
 
-  const effectiveSelection = (narrow: boolean): AgentsSelection => {
-    const valid = selection?.kind === 'agent'
-      ? agents.some(agent => agent.id === selection.id)
-      : selection?.kind === 'proxy'
-        ? items.some(item => item.pluginId === selection.pluginId)
-        : false;
-    if (valid) return selection;
-    if (narrow || agents.length === 0) return null;
-    return { kind: 'agent', id: agents[0]!.id };
-  };
+  const known = (which: AgentsSelection) => (which?.kind === 'agent'
+    ? agents.some(agent => agent.id === which.id)
+    : which?.kind === 'proxy' && items.some(item => item.pluginId === which.pluginId));
 
   // ── Agent operations ─────────────────────────────────────────────────────
   async function run(name: 'agent.delete' | 'agent.patch' | 'agent.recheckRuntime', input: Parameters<typeof dispatch>[1]): Promise<OperationRun> {
@@ -272,8 +265,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     return null;
   }
 
-  async function pickRuntime(forDialog: boolean): Promise<string | null> {
-    const settled = await waitForRunSettle(store, dispatch('agent.pickRuntime', {}).id);
+  async function pickRuntime(forDialog: boolean, path = ''): Promise<string | null> {
+    const settled = await waitForRunSettle(store, dispatch('agent.pickRuntime', path ? { path } : {}).id);
     if (settled.phase === 'confirmed') return settled.result as string | null;
     (forDialog ? setAddError : setError)(settled.error ?? t('agents.page.failed'));
     return null;
@@ -493,7 +486,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     agentId: agent.id,
     termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   });
-  const errorNotice = error ? <div className="agp-notice tone-danger" role="alert" data-testid="agents-error">{error}</div> : null;
+  const errorNotice = error ? <Alert tone="danger" data-testid="agents-error">{error}</Alert> : null;
   const select = (next: AgentsSelection) => {
     const same = next?.kind === selection?.kind
       && (next?.kind === 'agent' ? selection?.kind === 'agent' && selection.id === next.id
@@ -518,7 +511,10 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     return { agent, status, statusText: statusText(t, status), running: agent.runningSessionCount ?? 0 };
   });
 
-  const detail = (shown: AgentsSelection, narrow: boolean) => {
+  const frame = useListPage(known(selection), () => select(null));
+  // Without a pick the first one is open, where there is room for it.
+  const shown: AgentsSelection = known(selection) ? selection : frame.narrow || agents.length === 0 ? null : { kind: 'agent', id: agents[0]!.id };
+  const detail = () => {
     if (shown?.kind === 'proxy') {
       const item = items.find(candidate => candidate.pluginId === shown.pluginId);
       const view = item ? proxies.view(item.pluginId) : null;
@@ -532,8 +528,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
           homepage={proxyHomepage(item, proxies.plugins, proxies.legacy)}
           rollbackOffered={rollbackOffered(item, proxies.rollbackUnavailable)}
           syncing={syncing}
-          showBack={narrow}
-          onBack={() => select(null)}
+          back={frame.back}
           canOpenUpdates={Boolean(chrome?.openUpdates)}
           onInstall={mode => startInstall(item.pluginId, mode)}
           onRetry={() => retry(item.pluginId)}
@@ -560,10 +555,10 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
         hostLaunch={hostLaunch}
         tab={tab}
         onTab={changeTab}
-        showBack={narrow}
-        onBack={() => select(null)}
+        back={frame.back}
         errorNotice={errorNotice}
         quota={quota}
+        quotaRead={quotaRead}
         refreshingQuota={refreshingQuota}
         onRefreshQuota={agentId => { void refreshAccountQuota(agentId); }}
         onRename={name => ok(run('agent.patch', { agentId: agent.id, patch: { name } }))}
@@ -583,7 +578,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
         launch={{
           onSaveRuntime: runtime => saveRuntime(agent, runtime),
           onRecheckRuntime: () => ok(run('agent.recheckRuntime', { agentId: agent.id })),
-          onPickRuntime: () => pickRuntime(false),
+          onPickRuntime: path => pickRuntime(false, path),
           onUpdateProxy: () => { if (item) startInstall(item.pluginId, 'update'); },
           onCheckForUpdate: () => { void sync(item?.pluginId); },
           onInstallRuntime: () => { void installRuntime(agent); },
@@ -604,10 +599,21 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     );
   };
 
-  const headerActions = (
-    <ListDetailHeaderActions add={{ label: t('settings.agents.add'), name: t('settings.agents.add'), testId: 'agents-add', onClick: () => openAddAgent() }}>
-      {chrome && <RunBotsSwitch config={chrome.config} />}
-    </ListDetailHeaderActions>
+  // First-time users still need the integrations and the catalog's retry.
+  const firstAgent = loaded && agents.length === 0 && (
+    <EmptyState
+      data-testid="agents-empty"
+      kind="empty"
+      icon={<Bot />}
+      title={t('agents.empty.title')}
+      description={t('agents.empty.body')}
+      action={(
+        <>
+          <Button variant="primary" icon={<Plus />} data-testid="agents-empty-add" onClick={() => openAddAgent()}>{t('settings.agents.add')}</Button>
+          <Button data-testid="agents-empty-guide" onClick={showGettingStarted}>{t('agents.empty.guide')}</Button>
+        </>
+      )}
+    />
   );
 
   const addHint = Object.fromEntries(installableOffers.map(item => [
@@ -619,23 +625,22 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
   ]));
 
   return (
-    <ContextMenuProvider>
-      <AgentsListDetail
-        loaded={loaded}
-        agents={agentRows}
-        proxies={proxyRows}
-        source={proxies.source}
-        catalogLoadError={proxies.loadError}
-        syncing={syncing}
-        selection={selection}
-        effectiveSelection={effectiveSelection}
-        onSelect={select}
-        detail={detail}
-        onAddAgent={() => openAddAgent()}
-        onGettingStarted={showGettingStarted}
-        onSync={() => { void sync(); }}
-        headerActions={headerActions}
-      />
+    <MenuProvider>
+      <ListPage
+        frame={frame}
+        title={t('settings8.nav.agents')}
+        add={{ name: t('settings.agents.add'), testId: 'agents-add', onClick: () => openAddAgent() }}
+        head={chrome && <RunBotsSwitch config={chrome.config} />}
+        listLabel={t('agents.page.listLabel')}
+        list={(
+          <AgentsList loaded={loaded} proxiesLoaded={proxies.loaded} agents={agentRows} proxies={proxyRows} source={proxies.source} catalogLoadError={proxies.loadError} syncing={syncing}
+                      shown={shown} onSelect={select} onSync={() => { void sync(); }} before={frame.narrow && firstAgent && <div>{firstAgent}</div>} />
+        )}
+        testId="agents-view"
+        busy={!loaded}
+      >
+        {shown ? detail() : firstAgent}
+      </ListPage>
       {addOpen !== null && (
         <AgentDialog
           integrations={installedOffers}
@@ -648,7 +653,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
           error={addError}
           fieldErrors={addFieldErrors}
           onPickHome={() => pickHome()}
-          onPickRuntime={() => pickRuntime(true)}
+          onPickRuntime={path => pickRuntime(true, path)}
           onSubmit={input => { void createAgentFromDialog(input); }}
           onClose={() => { if (!addSaving) setAddOpen(null); }}
         />
@@ -687,6 +692,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
           />
         ) : null;
       })()}
-    </ContextMenuProvider>
+    </MenuProvider>
   );
 }

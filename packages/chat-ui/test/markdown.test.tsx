@@ -23,38 +23,7 @@ describe('MarkdownText', () => {
     );
     const wrapper = container.querySelector('.md-table-scroll');
     expect(wrapper).not.toBeNull();
-    expect(wrapper!.classList.contains('md-table-wrap')).toBe(true);
-    expect(wrapper!.getAttribute('data-wide')).toBe('false');
     expect(wrapper!.querySelector('table')).not.toBeNull();
-  });
-
-  it('measures intrinsic width so only tables wider than prose can break out', () => {
-    let notify = () => undefined;
-    class MockResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        notify = () => callback([], this as unknown as ResizeObserver);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal('ResizeObserver', MockResizeObserver);
-    try {
-      const { container } = render(<MarkdownText>{'| a | b |\n| --- | --- |\n| 1 | 2 |'}</MarkdownText>);
-      const wrapper = container.querySelector<HTMLElement>('.md-table-wrap')!;
-      const table = wrapper.querySelector<HTMLElement>('table')!;
-      const prose = wrapper.parentElement!;
-      Object.defineProperties(prose, { clientWidth: { value: 700, configurable: true } });
-      Object.defineProperties(table, { scrollWidth: { value: 900, configurable: true } });
-      act(() => notify());
-      expect(wrapper.getAttribute('data-wide')).toBe('true');
-
-      Object.defineProperties(prose, { clientWidth: { value: 1000, configurable: true } });
-      act(() => notify());
-      expect(wrapper.getAttribute('data-wide')).toBe('false');
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it('repairs a glued list/table and still renders the table', () => {

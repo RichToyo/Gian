@@ -14,6 +14,7 @@ import { filesTree } from '../src/files/files-tree.js';
 import { __resetSessionSidesForTests } from '../src/panels8/SessionSide.js';
 import { frontTab, openTabs } from './front-tab.js';
 import { bootApp, here, rail, resetApp, searchRow, toastText, tree, view, workspace, type AppOptions, type User } from './window-app.js';
+import { tipOf } from './ui.js';
 
 // Monaco does not run in jsdom: a textarea stands in for it.
 vi.mock('../src/editor/CodeEditor.js', () => ({
@@ -117,7 +118,7 @@ describe('a file opens whether or not somebody knows it', () => {
     await user.click(await row('app.ts'));
     await waitFor(() => expect(openTabs()).toEqual([`file::${HOME}/to do.txt`, 'file:ws:ws-1:app.ts']));
     expect(screen.getAllByTestId('code-editor').at(-1)).not.toHaveAttribute('readonly');
-    expect([...document.querySelectorAll<HTMLElement>('.wtabs [role="tab"]')].map(tab => tab.title)).toEqual([`${HOME}/to do.txt`, `${HOME}/Work/shop/app.ts`]);
+    expect([...document.querySelectorAll<HTMLElement>('[data-testid="window-tabs"] [role="tab"]')].map(tipOf)).toEqual([`${HOME}/to do.txt`, `${HOME}/Work/shop/app.ts`]);
     await new Promise(resolve => setTimeout(resolve, 250));
     unmount();
     filesTree.resetForTests();

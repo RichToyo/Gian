@@ -1,0 +1,120 @@
+/* ============================================================
+   chat-column.css: a bot's page and a session are a workbench, so their
+   conversation is one column in the middle of its pane (v0.8.5): a bot's page,
+   sessions, Workers and side chats, in the main pane, in a split and in the
+   right pane. IM has no such name on it and is as wide as its pane.
+
+   In the column are two sides: what the agent was told is a bubble that ends
+   with the column at the right, its answers begin with it at the left. Nobody's
+   face or name is shown; a screen reader hears them (chat-ui, authors.tsx).
+
+   `.chat-column` on the page is all it takes. Everything in it reads one
+   length, `--col-free`: how much of the pane is free at each side of the
+   column, 0 while the pane is no wider than that. Words, cards, the day's line
+   and the message box share both edges (--chat-col, tokens.css). To have the
+   whole width again, take the name off.
+   ============================================================ */
+
+/* A length, so that it is worked out once, on the page's own width: what
+   scrolls is narrower by its scroll bar. */
+@property --col-free { syntax: "<length>"; inherits: true; initial-value: 0px; }
+.chat-column { container: chat-column / inline-size; --composer-max-width: var(--chat-col); }
+.chat-column.cv-scroll { container-name: chat-pane chat-column; } /* the page of an automation's run scrolls itself */
+.chat-column > * { --col-free: max(0px, (100cqi - var(--chat-col)) / 2); }
+
+/* The rows reach over the column by their own edge, the box's, which holds the
+   light under the pointer. --row-free: how much of it is in the free part. */
+.chat-column .transcript {
+  --msg-edge: var(--comp-side); --msg-face: 0px; --msg-gap: 0px;
+  --row-free: clamp(0px, var(--col-free) - var(--msg-edge), var(--msg-edge));
+  box-sizing: border-box; max-width: calc(var(--chat-col) + 2 * var(--msg-edge)); margin-left: max(0px, var(--col-free) - var(--msg-edge));
+}
+.chat-column .cv-day-line, .chat-column .cv-new::before { right: var(--msg-edge); left: var(--msg-edge); }
+.chat-column .cv-new { margin-top: 11px; padding-right: var(--msg-edge); }
+
+/* ---------- Answers ---------- */
+/* A turn reads as one: 28 px from the bubble to the answer, so that the bar over
+   the answer has room, 16 between its parts, and 43 before the next. */
+.chat-column .cv-msg { padding-block: 8px; border-radius: min(var(--radius-button), var(--row-free)); }
+.chat-column .cv-msg:not([data-continued]) { margin-top: 17px; }
+.chat-column .cv-work { padding-bottom: 6px; }
+.chat-column .cv-work[data-continued="true"] { padding-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+/* A message and its steps are one, also under the pointer. */
+.chat-column .cv-msg:has(+ .cv-work[data-continued="true"]) { padding-bottom: 4px; border-bottom-right-radius: 0; border-bottom-left-radius: 0; }
+/* Between the messages: its sign stands before the words. */
+.chat-column .cv-note { padding-block: 4px; }
+.chat-column .cv-note { --msg-face: fit-content; --msg-gap: 8px; }
+.chat-column .cv-note:has(> :first-child:empty) { --msg-gap: 0px; }
+/* When it came: in the bar over it, and at a row that has no bar in its place.
+   The bar ends where the first letters begin. */
+.chat-column .cv-msg > .cv-acts { top: -28px; right: var(--msg-edge); }
+.chat-column .cv-when { position: absolute; top: 1px; right: var(--msg-edge); color: var(--text-3); font-size: var(--msg-meta); line-height: var(--msg-row-line); white-space: nowrap; opacity: 0; pointer-events: none; }
+.chat-column .cv-msg:not([data-row-id]):is(:hover, :has(:focus-visible)) .cv-when { opacity: 1; }
+.chat-column .cv-acts-time { padding: 0 8px; color: var(--text-3); font-size: var(--msg-meta); white-space: nowrap; }
+
+/* A table that needs more room than the words takes it at both sides. */
+.chat-column [data-author="agent"] > .cv-main > .msg-text > .md-table-scroll {
+  position: relative; left: 50%; width: max-content; min-width: 100%; max-width: max(100%, min(100cqi - 48px, 1120px)); transform: translateX(round(-50%, 1px));
+  background: var(--surface); /* its own ground: the light under the pointer ends in its middle */
+}
+
+/* ---------- Bubbles ---------- */
+.chat-column {
+  --bubble-tint: 10%;
+  --bubble: color-mix(in oklab, var(--accent-text) var(--bubble-tint), var(--surface));
+  --bubble-on: color-mix(in oklab, var(--accent-text) calc(var(--bubble-tint) + 5%), var(--surface));
+  --bubble-most: 88%;
+}
+.chat-column:is([data-theme="dark"] *) { --bubble-tint: 14%; }
+.chat-column [data-author="user"] { padding-block: 3px; background: none; }
+.chat-column [data-author="user"]:not([data-continued]) { margin-top: 32px; }
+.chat-column .cv-work + [data-author="user"] { margin-top: 24px; } /* the button of the steps has room of its own */
+.chat-column .cv-day + .cv-msg, .chat-column .cv-new + .cv-msg { margin-top: 5px; }
+/* The time beside the bubble, all else over and under it, at its right end. */
+.chat-column [data-author="user"] > .cv-main { display: grid; grid-template-columns: minmax(calc(var(--msg-meta) * 5.5), 1fr) fit-content(var(--bubble-most)); justify-items: end; }
+.chat-column [data-author="user"] > .cv-main > * { grid-column: 1 / -1; order: 2; min-width: 0; max-width: var(--bubble-most); }
+.chat-column [data-author="user"] > .cv-main > :is(.cv-from, .message-context-cards) { order: 0; }
+.chat-column [data-author="user"] > .cv-main > .cv-when { position: static; grid-column: 1; order: 1; align-self: end; justify-self: stretch; max-width: none; }
+.chat-column [data-author="user"] > .cv-main > .user-text { grid-column: 2; order: 1; max-width: 100%; }
+.chat-column [data-author="user"] > .cv-main:not(:has(> .user-text)) > .msg-attachments { grid-column: 2; order: 1; margin: 0; max-width: 100%; }
+.chat-column [data-author="user"] .msg-attachments { justify-content: flex-end; }
+.chat-column [data-author="user"] .user-text { box-sizing: border-box; padding: 8px 12px; border-radius: var(--radius-float); background: var(--bubble); }
+.chat-column [data-author="user"]:is(:hover, .ctx-on) .user-text { background: var(--bubble-on); }
+.chat-column [data-author="user"]:has(.md-table-scroll) { --bubble-most: 100%; }
+.chat-column .user-text a { color: var(--link); }
+.chat-column .user-text blockquote { border-color: color-mix(in oklab, var(--text) 55%, transparent); }
+/* Code and tables have the page's ground in it, as a card on it. */
+.chat-column .user-text { --msg-code: var(--surface); }
+.chat-column .user-text .md-table-scroll { background: var(--surface); }
+/* Words of somebody else: a Worker is told by its bot. */
+.chat-column [data-shown] { --bubble: var(--surface-2); --bubble-on: color-mix(in oklab, var(--surface-3) 60%, var(--surface-2)); }
+
+.chat-column .cv-from { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 8px; margin-bottom: 4px; }
+.chat-column .cv-from-bot { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--msg-small); line-height: 1.4; }
+.chat-column .cv-from .msg-schedule-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: var(--text-2); font: inherit; font-size: var(--msg-small); line-height: 1.4; }
+.chat-column .cv-from button.msg-schedule-tag { cursor: pointer; }
+.chat-column .cv-from button.msg-schedule-tag:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.chat-column .cv-from button.msg-schedule-tag:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.chat-column [data-author="user"] .cv-say { justify-content: flex-end; margin-top: 2px; }
+
+.chat-column [data-author="user"] .cv-when { container: bubble-side / inline-size; display: flex; align-items: center; justify-content: flex-end; gap: 8px; box-sizing: border-box; height: calc(var(--msg-row-line) + 16px); padding-right: 8px; opacity: 1; pointer-events: auto; }
+.chat-column [data-author="user"][data-continued]:not(:hover, :focus-visible, :has(:focus-visible)) .cv-when { opacity: 0; }
+.chat-column [data-author="user"] .cv-when > .cv-acts { position: static; order: -1; margin-block: -4px; }
+/* No room beside a wide bubble: over it, where nothing is covered. */
+@container bubble-side (max-width: 247px) { .chat-column [data-author="user"] .cv-when > .cv-acts { position: absolute; top: -34px; right: var(--msg-edge); margin: 0; } }
+.chat-column [data-author="user"]:is(:hover, :focus-visible, :has(:focus-visible)) .cv-when > .cv-acts { opacity: 1; pointer-events: auto; }
+.chat-column [data-author="user"]:focus-visible { outline: none; }
+.chat-column [data-author="user"]:focus-visible .user-text { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Jumped to: the bubble says it, not the empty half of the row. */
+.chat-column [data-author="user"].find-target-flash:has(.user-text) { animation: none; box-shadow: none; background: none; }
+.chat-column [data-author="user"].find-target-flash .user-text { animation: bubble-flash var(--time-flash) var(--ease-control); }
+@keyframes bubble-flash { from { box-shadow: 0 0 0 3px var(--accent); background: var(--bubble-on); } }
+@media (prefers-reduced-motion: reduce) { .chat-column [data-author="user"].find-target-flash .user-text { box-shadow: 0 0 0 3px var(--accent); } }
+
+/* Words picked over several messages are copied without names and times. */
+.chat-column :is(.visually-hidden, .cv-when, .cv-from, .cv-foot, .cv-acts) { -webkit-user-select: none; user-select: none; }
+
+/* What stands over the box has the box's edges, and so has the box while a bot's page loads. */
+.chat-column > .b8-skel-turn { margin-inline: max(var(--comp-side), var(--col-free)); }
+.chat-column > :is(.b8-skel-composer, .queue-drawer, .translation-error, .bot-agent-notice, .session-banner, .sidechat-banner, .ui-alert) { flex: none; margin-inline: max(var(--comp-side), var(--col-free)); }

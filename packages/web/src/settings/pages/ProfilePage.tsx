@@ -3,7 +3,7 @@ import { desktopBridge } from '../../desktop-bridge.js';
 import { showGettingStarted } from '../../getting-started/state.js';
 import { AUTH_ENTITY_KEY } from '../../operations/auth.js';
 import { useOperationPending } from '../../operations/use-operations.js';
-import { Button, Card, Row, Section, StatusDot } from '../../ui/index.js';
+import { Button, Input, Row, Section, Status } from '../../ui/index.js';
 import { AvatarPicker } from '../AvatarPicker.js';
 import { useSettingsHost } from '../host.js';
 import { updateV08Prefs, useV08Prefs } from '../prefs-adapter.js';
@@ -19,7 +19,7 @@ export function useOwnerName(): string {
   return prefs.owner.name.trim() || t('shell.owner.name');
 }
 
-/** The You card's rows: the avatar picker and the display name. */
+/** The rows of You: the picture and the name. */
 export function OwnerProfileFields() {
   const t = useT();
   const prefs = useV08Prefs();
@@ -28,7 +28,7 @@ export function OwnerProfileFields() {
   const note = identityApi().hostPersistence ? t('profileSync.savedHost') : localNote;
   return (
     <>
-      <Row label={t('settings8.avatar.label')} className="set-avatar-row">
+      <Row label={t('settings8.avatar.label')}>
         <AvatarPicker
           name={name}
           value={prefs.owner.avatar}
@@ -41,9 +41,8 @@ export function OwnerProfileFields() {
         htmlFor="settings8-owner-name"
         help={t('settings8.profile.name.hint')}
         control={(
-          <input
+          <Input
             id="settings8-owner-name"
-            className="set-input"
             data-testid="owner-name"
             value={prefs.owner.name}
             placeholder={t('shell.owner.name')}
@@ -62,7 +61,7 @@ export function OwnerProfileFields() {
 
 /**
  * Where this Gian's owner is signed in, for the sidebar profile row and the
- * Account card: "Local · this Mac" on the desktop, "Signed in · <user>" in a
+ * Account rows: "Local · this Mac" on the desktop, "Signed in · <user>" in a
  * browser session.
  */
 export function ownerWhere(t: ReturnType<typeof useT>, identity: AppIdentity | null | undefined): string {
@@ -72,26 +71,24 @@ export function ownerWhere(t: ReturnType<typeof useT>, identity: AppIdentity | n
 }
 
 /**
- * The Account card: where this Gian runs, Sign out (a browser session) and
+ * Account: where this Gian runs, Sign out (a browser session) and
  * the getting started guide (desktop). `auth.logout` runs through the App's
  * sign-out, busy state from the run. v0.8.4 removed the optional GitHub
- * sign-in row; on the desktop the card says Agents keep their own sign-in.
+ * sign-in row; on the desktop a row says Agents keep their own sign-in.
  */
-function AccountCard() {
+function Account() {
   const t = useT();
   const { identity = null, onSignOut } = useSettingsHost();
   const signingOut = useOperationPending(AUTH_ENTITY_KEY, 'auth.logout');
   const desktop = desktopBridge();
 
   return (
-    <Card id="settings-section-account" data-settings-section="account" data-testid="settings8-account">
+    <Section title={t('settings8.profile.account')} foot={t('settings8.profile.account.hint')}
+             id="settings-section-account" data-settings-section="account" data-testid="settings8-account">
       <Row
         label={t('shell.owner.role')}
         help={(
-          <span className="set-status">
-            <StatusDot tone="success" size="sm" />
-            {ownerWhere(t, identity)}
-          </span>
+          <Status state="ready">{ownerWhere(t, identity)}</Status>
         )}
       />
       {desktop && (
@@ -125,7 +122,7 @@ function AccountCard() {
           )}
         />
       )}
-    </Card>
+    </Section>
   );
 }
 
@@ -137,14 +134,11 @@ function AccountCard() {
 export function ProfilePage(_props: SettingsPageProps) {
   const t = useT();
   return (
-    <div className="set-stack" data-testid="settings8-profile">
+    <div data-testid="settings8-profile">
       <Section title={t('settings8.profile.you')}>
-        <Card><OwnerProfileFields /></Card>
+        <OwnerProfileFields />
       </Section>
-      <Section title={t('settings8.profile.account')}>
-        <AccountCard />
-        <p className="set-foot">{t('settings8.profile.account.hint')}</p>
-      </Section>
+      <Account />
     </div>
   );
 }

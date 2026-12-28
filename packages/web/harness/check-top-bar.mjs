@@ -3,7 +3,9 @@
 // opens, and the views change, with motion on, in the real App on made-up data
 // (harness/app-conversations.html); so does the avatar at the foot of the rail.
 // One place each, in every window size, or it fails and says what moved. Also: nothing in the bar overlaps, and the frame
-// is as wide and high as styles/sizes.css says.
+// is as wide and high as styles/sizes.css says. And with a sidebar nobody has dragged,
+// its line stands in the middle between History and Search, and Search in the middle of
+// the window; the search lies on its field.
 // Usage: node harness/check-top-bar.mjs [url of a running harness server]
 import assert from 'node:assert/strict';
 import { harnessAllow, harnessUrl, launchBrowser, offlinePage, startHarnessServer } from './acceptance/lib.mjs';
@@ -35,7 +37,7 @@ const record = page => page.evaluate(parts => {
 const stop = page => page.evaluate(() => { cancelAnimationFrame(window.frames_.next); return window.frames_; });
 /** The pointer takes a handle along these x, a few px at a time. */
 const drag = async (page, name, ...stops) => {
-  const handle = await page.getByRole('separator', { name }).boundingBox();
+  const handle = await page.getByRole('separator', { name }).last().boundingBox();
   const y = handle.y + handle.height / 2;
   let x = handle.x + handle.width / 2;
   await page.mouse.move(x, y);
@@ -45,13 +47,38 @@ const drag = async (page, name, ...stops) => {
 };
 
 const failures = [];
+/** The line, History, Search and the search opened on it, before anything is dragged. */
+const seam = async (page, width) => {
+  const at = () => page.evaluate(() => {
+    const box = selector => { const r = [...document.querySelectorAll(selector)].map(element => element.getBoundingClientRect()).find(rect => rect.width > 0); return r ? { from: r.left, to: r.right } : null; };
+    // History as the eye sees it: the lines it draws, not its button.
+    const inks = [...document.querySelectorAll('[data-testid="topbar-history"] svg *')].map(node => ({ to: node.getBoundingClientRect().right, half: parseFloat(getComputedStyle(node).strokeWidth) / 2 * node.ownerSVGElement.getScreenCTM().a }));
+    return { side: box('.win:not(.side-over) .ide-sidebar'), history: { to: Math.max(...inks.map(ink => ink.to + ink.half)) }, search: box('[data-testid="topbar-search"]'), panel: box('.pal-modal') };
+  });
+  const { side, history, search } = await at();
+  if (side) {
+    const before = side.to - history.to, after = search.from - side.to - 1;
+    if (Math.abs(before - after) > 1 || after < 5) failures.push(`${width}: the line has ${before} to History and ${after} to Search`);
+    if (width >= 860 && Math.abs(search.from - (width - search.to)) > 0.01) failures.push(`${width}: Search is ${search.from} from the left and ${width - search.to} from the right`);
+  }
+  await page.getByTestId('topbar-search').click();
+  await page.waitForSelector('.pal-modal');
+  const open = await at();
+  if (JSON.stringify(open.search) !== JSON.stringify(search)) failures.push(`${width}: Search moved when it opened`);
+  if (open.panel.from > search.from || open.panel.to < search.to) failures.push(`${width}: the search (${open.panel.from} to ${open.panel.to}) does not lie on its field (${search.from} to ${search.to})`);
+  // On a field shorter than --search-min-w it is wider, to the right.
+  if (search.to - search.from >= 471 && (search.from - open.panel.from !== 8 || open.panel.to - search.to !== 8)) failures.push(`${width}: the search is not 8 wider on each side: ${open.panel.from} to ${open.panel.to}`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.pal-modal', { state: 'detached' });
+};
 try {
-  await Promise.all([[1440, 900], [1100, 760], [960, 640], [760, 640], [390, 640]].map(async ([width, height]) => {
+  await Promise.all([[1920, 1000], [1440, 900], [1100, 760], [960, 640], [760, 640], [620, 640], [390, 640]].map(async ([width, height]) => {
     const { page, context } = await offlinePage(browser, harnessAllow(new URL(base).origin), { viewport: { width, height } });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.goto(harnessUrl(base, scene, 'light'));
     await page.waitForSelector(scene.ready);
     await page.waitForTimeout(500);
+    await seam(page, width);
     await record(page);
     const wide = width >= 960;
     if (wide) {

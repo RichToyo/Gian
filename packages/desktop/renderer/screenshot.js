@@ -1,17 +1,19 @@
 import {
   AnnotationHistory, clamp, drawAnnotation, exactImagePoint, fillAt, fillRect, fillsOf,
   imagePoint as toImagePoint, mosaicGrid, moveFill, moveSelection, nextStampNumber,
-  normalizedRect, resizeSelection, stampAt, stampDiameter, stampPoint, statusTop, toolbarPosition,
+  normalizedRect, optionsPosition, resizeSelection, stampAt, stampDiameter, stampPoint, statusTop, toolbarPosition,
 } from '../dist/screenshot/annotations.js';
 import { blurCell, blurCells } from '../dist/screenshot/blur.js';
 import { hexColor, LOUPE_PIXELS, loupeCell, loupePosition, pixelAt } from '../dist/screenshot/loupe.js';
 import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
+import './tip.js';
 
 (() => {
   const api = window.gianScreenshotOverlay;
   const canvas = document.getElementById('capture-canvas');
   const context = canvas.getContext('2d', { alpha: false });
   const toolbar = document.getElementById('toolbar');
+  const options = document.getElementById('options');
   const targetLabel = document.getElementById('target-label');
   const selectionSize = document.getElementById('selection-size');
   const status = document.getElementById('capture-status');
@@ -68,6 +70,8 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
   // on, or -1.
   let selectedLayer = -1;
   let nudging = false;
+  // The menu of the tool in use. Choosing a tool opens it, drawing closes it.
+  let optionsOpen = false;
 
   const HANDLE_NAMES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
@@ -128,10 +132,19 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
     placeStatus();
   }
 
+  /** The bar and the menu of the tool in use, where they are now. */
+  function shownBars() {
+    return [toolbar, options].filter(box => box.checkVisibility())
+      .map(box => ({ x: box.offsetLeft, y: box.offsetTop, width: box.offsetWidth, height: box.offsetHeight }));
+  }
+
   function placeStatus() {
     if (status.hidden) return;
     const height = status.offsetHeight;
-    const bar = toolbar.hidden ? null : { y: toolbar.offsetTop, height: toolbar.offsetHeight };
+    // The bar and its open menu are one thing to keep clear of.
+    const boxes = shownBars();
+    const y = Math.min(...boxes.map(box => box.y));
+    const bar = boxes.length ? { y, height: Math.max(...boxes.map(box => box.y + box.height)) - y } : null;
     status.style.top = `${statusTop(height, bar, innerHeight) + height / 2}px`;
   }
 
@@ -179,34 +192,43 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
     markChoice('[data-cover]', document.querySelector(`[data-cover="${cover}"]`));
   }
 
+  function toolButton(name) {
+    return toolbar.querySelector(`[data-tool="${name}"]`);
+  }
+
   function setTool(nextTool) {
     commitText();
     selectLayer(-1);
-    tool = nextTool;
-    document.querySelectorAll('[data-tool]').forEach(button => {
-      button.setAttribute('aria-pressed', String(button.dataset.tool === nextTool));
-    });
-    toolbar.querySelector('.options').hidden = tool === 'cursor';
-    toolbar.querySelector('.colors').hidden = tool === 'cover';
-    toolbar.querySelector('.covers').hidden = tool !== 'cover';
-    const selectable = { stamp: 'stamp', fill: 'rectangle' }[tool];
-    toolbar.querySelector('.selected').hidden = !selectable;
-    if (selectable) {
-      toolbar.querySelector('.selected').setAttribute('aria-label', `Selected ${selectable}`);
-      deleteButton.title = `Delete selected ${selectable} (Delete)`;
-      deleteButton.setAttribute('aria-label', `Delete selected ${selectable}`);
+    const button = toolButton(nextTool);
+    if (tool !== nextTool) {
+      const before = toolButton(tool);
+      before.setAttribute('aria-pressed', 'false');
+      before.removeAttribute('aria-expanded');
+      before.removeAttribute('aria-controls');
+      delete before.dataset.hint;
+      button.setAttribute('aria-pressed', 'true');
+      // Right after its button, for Tab and for a screen reader.
+      button.after(options);
     }
+    tool = nextTool;
+    optionsOpen = tool !== 'cursor';
+    options.setAttribute('aria-label', `${button.getAttribute('aria-label')} options`);
+    options.querySelector('.colors').hidden = tool === 'cover';
+    options.querySelector('.covers').hidden = tool !== 'cover';
+    const selectable = { stamp: ' stamp', fill: ' rectangle' }[tool] ?? '';
+    deleteButton.dataset.tip = `Delete selected${selectable}`;
+    deleteButton.setAttribute('aria-label', deleteButton.dataset.tip);
     showColor();
-    toolbar.querySelector('.fonts').hidden = tool !== 'text';
-    const widths = toolbar.querySelector('.widths');
+    options.querySelector('.fonts').hidden = tool !== 'text';
+    const widths = options.querySelector('.widths');
     widths.hidden = tool === 'text' || tool === 'fill';
     // One set of three sizes serves strokes, brushes and stamps.
     const [group, names] = tool === 'stamp' ? ['Stamp size', ['Small', 'Medium', 'Large']]
       : [tool === 'cover' ? 'Brush size' : 'Stroke width', ['Thin', 'Medium', 'Thick']];
     widths.setAttribute('aria-label', group);
-    widths.querySelectorAll('button').forEach((button, i) => {
-      button.title = names[i];
-      button.setAttribute('aria-label', names[i]);
+    widths.querySelectorAll('button').forEach((choice, i) => {
+      choice.dataset.tip = names[i];
+      choice.setAttribute('aria-label', names[i]);
     });
     canvas.style.cursor = tool === 'text' ? 'text' : 'crosshair';
     updateFloatingUi();
@@ -506,6 +528,13 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
       return;
     }
     toolbar.hidden = !!drag;
+    options.hidden = !optionsOpen;
+    if (tool !== 'cursor') {
+      const button = toolButton(tool);
+      button.setAttribute('aria-expanded', String(optionsOpen));
+      button.setAttribute('aria-controls', 'options');
+      button.dataset.hint = 'Click for its options';
+    }
     selectionSize.hidden = false;
     selectionSize.textContent = `${selection.width} × ${selection.height} px`;
     undoButton.disabled = !history.canUndo;
@@ -518,9 +547,23 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
       height: selection.height / scaleY(),
     };
     const bar = { width: toolbar.offsetWidth, height: toolbar.offsetHeight };
-    const pos = toolbarPosition(rect, bar, { width: innerWidth, height: innerHeight });
+    const viewport = { width: innerWidth, height: innerHeight };
+    const pos = toolbarPosition(rect, bar, viewport);
     toolbar.style.left = `${pos.x}px`;
     toolbar.style.top = `${pos.y}px`;
+    if (optionsOpen && !toolbar.hidden) {
+      const button = toolButton(tool);
+      // Its words are not whole pixels wide.
+      const menu = { width: Math.ceil(options.getBoundingClientRect().width), height: options.offsetHeight };
+      const at = optionsPosition(pos.x + button.offsetLeft + button.offsetWidth / 2, menu, { ...pos, ...bar }, rect, viewport);
+      options.style.left = `${at.x}px`;
+      options.style.top = `${at.y}px`;
+      // Tooltips go where neither the bar nor its menu is.
+      options.dataset.tipSide = at.side;
+      toolbar.dataset.tipSide = at.side === 'above' ? 'below' : 'above';
+    } else {
+      delete toolbar.dataset.tipSide;
+    }
     placeStatus();
 
     const badgeWidth = selectionSize.offsetWidth;
@@ -528,9 +571,11 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
     const left = clamp(rect.x, 6, innerWidth - badgeWidth - 6);
     let top = rect.y - badgeHeight - 9;
     if (top < 6) top = rect.y + 9;
-    if (!toolbar.hidden && left < pos.x + bar.width && left + badgeWidth > pos.x
-      && top < pos.y + bar.height && top + badgeHeight > pos.y) {
-      top = pos.y - badgeHeight - 6 >= 6 ? pos.y - badgeHeight - 6 : pos.y + bar.height + 6;
+    // The nearest place above the bar and its menu, or below them.
+    const boxes = shownBars().filter(box => left < box.x + box.width && left + badgeWidth > box.x);
+    if (boxes.some(box => top < box.y + box.height && top + badgeHeight > box.y)) {
+      const above = Math.min(...boxes.map(box => box.y)) - badgeHeight - 6;
+      top = above >= 6 ? above : Math.max(...boxes.map(box => box.y + box.height)) + 6;
     }
     top = clamp(top, 6, innerHeight - badgeHeight - 6);
     selectionSize.style.left = `${left}px`;
@@ -579,6 +624,8 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
       }
       return;
     }
+    // Back to the picture: the menu has had its turn.
+    optionsOpen = false;
     if (!pointInRect(point, selection)) return;
     if (tool === 'stamp') {
       const index = stampAt(history.layers, point);
@@ -917,7 +964,14 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
   });
 
   document.querySelectorAll('[data-tool]').forEach(button => {
-    button.addEventListener('click', () => setTool(button.dataset.tool));
+    button.addEventListener('click', () => {
+      // A second click on the tool in use shuts its menu, a third opens it.
+      const shut = button.dataset.tool === tool && optionsOpen;
+      setTool(button.dataset.tool);
+      if (!shut) return;
+      optionsOpen = false;
+      updateFloatingUi();
+    });
   });
   function markChoice(selector, selected) {
     document.querySelectorAll(selector).forEach(item => {
@@ -930,6 +984,8 @@ import { MAX_PINS } from '../dist/screenshot/pin-geometry.js';
     const swatch = document.querySelector(`[data-color="${current}"]`);
     customColor.value = current;
     markChoice('[data-color]', swatch);
+    // The menu shuts, so the button of the tool says its color.
+    toolbar.style.setProperty('--now', current);
     customColor.closest('.custom-color').classList.toggle('active', !swatch);
   }
 

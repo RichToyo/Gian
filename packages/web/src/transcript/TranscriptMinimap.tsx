@@ -5,8 +5,8 @@ import { useMinimapEnabled } from '../display-prefs.js';
 import { transcriptItemIdentity } from './identity.js';
 
 /**
- * Keep the right-edge outline outside the 820px transcript column. At narrower
- * panel widths the rail would sit on top of message text, so hide it entirely.
+ * The outline stands over the right edge of the messages. In a narrower panel
+ * it would lie on top of their words, so there it is hidden entirely.
  */
 const PANEL_MIN_WIDTH_PX = 960;
 /** A compact outline is useful only once there is something to navigate. */
@@ -86,8 +86,8 @@ function messageNode(scrollEl: HTMLElement, id: string): HTMLElement | null {
  *  - hover/focus expands to the left with the prompt and first response;
  *  - click scrolls the transcript to that user turn.
  *
- * This component must be a direct child of `.main`. Its absolute rail is then
- * positioned against `.main`, while JS aligns its viewport to `.main-scroll`.
+ * This component must be a direct child of `.cv-chat`. Its absolute rail is then
+ * positioned against `.cv-chat`, while JS aligns its viewport to `.main-scroll`.
  * Gian keeps this compact Codex-style outline on the Chat Panel's right edge.
  */
 export function TranscriptMinimap({ items }: { items: TranscriptItem[] }) {
@@ -103,15 +103,13 @@ export function TranscriptMinimap({ items }: { items: TranscriptItem[] }) {
   const markerIds = markers.map(marker => marker.id).join('|');
 
   useEffect(() => {
-    const main = railRef.current?.closest('.main');
+    const main = railRef.current?.closest('.cv-chat');
     setScrollEl((main?.querySelector('.main-scroll') as HTMLElement | null) ?? null);
   }, []);
 
   useEffect(() => {
     if (!scrollEl) return;
-    // The conversation's own frame (beside the status panel, it is narrower
-    // than the whole .main), else .main.
-    const mainEl = (scrollEl.closest('.main-body') ?? scrollEl.closest('.main')) as HTMLElement | null;
+    const mainEl = scrollEl.closest<HTMLElement>('.cv-chat');
     let measureRaf = 0;
     let scrollRaf = 0;
 
@@ -124,6 +122,8 @@ export function TranscriptMinimap({ items }: { items: TranscriptItem[] }) {
       const mainRect = mainEl.getBoundingClientRect();
       railRef.current.style.top = `${scrollRect.top - mainRect.top}px`;
       railRef.current.style.height = `${height}px`;
+      // In the free edge of the messages, beside the scroll bar.
+      railRef.current.style.right = `${mainRect.right - scrollRect.left - scrollEl.clientWidth + 2}px`;
     };
 
     const updateActive = () => {
@@ -179,10 +179,7 @@ export function TranscriptMinimap({ items }: { items: TranscriptItem[] }) {
   const jumpTo = (id: string) => {
     const node = scrollEl ? messageNode(scrollEl, id) : null;
     if (!node) return;
-    scrollEl?.scrollTo({
-      top: Math.max(0, node.offsetTop - LANDING_PX),
-      behavior: 'smooth',
-    });
+    scrollEl?.scrollTo({ top: Math.max(0, node.offsetTop - LANDING_PX) });
   };
 
   const count = markers.length;

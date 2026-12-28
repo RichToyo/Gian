@@ -23,12 +23,10 @@ vi.mock('../src/operations/translation.js', () => ({
 }));
 vi.mock('../src/components/Composer.js', () => ({
   discardComposerDraft: vi.fn(),
-  Composer: ({ onSend, trailing }: { onSend: (text: string) => void; trailing?: React.ReactNode }) => (
-    <div data-testid="composer-fixture">{trailing}<button onClick={() => onSend('source-question')}>Submit fixture</button></div>
+  Composer: ({ onSend, tools }: { onSend: (text: string) => void; tools?: React.ReactNode }) => (
+    <div data-testid="composer-fixture">{tools}<button onClick={() => onSend('source-question')}>Submit fixture</button></div>
   ),
 }));
-vi.mock('../src/components/PlanChip.js', () => ({ PlanChip: () => null }));
-vi.mock('../src/components/TurnDiffChip.js', () => ({ TurnDiffChip: () => null }));
 vi.mock('../src/transcript/TranscriptMinimap.js', () => ({ TranscriptMinimap: () => null }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); wireMessageEchoSink(null); });
@@ -128,7 +126,7 @@ it('shows the message immediately with an inline Translating row, then swaps in 
     expect.objectContaining({ translationId: 'tr-1' })));
   // The dispatch adopted the pending echo: one bubble, row replaced by the
   // sent-translation block.
-  expect(document.querySelectorAll('.msg.user')).toHaveLength(1);
+  expect(document.querySelectorAll('[data-author="user"]')).toHaveLength(1);
   expect(await screen.findByText('The translated text sent to the LM is shown below')).toBeTruthy();
   expect(screen.getByText('translated question')).toBeTruthy();
   expect(screen.queryByText('Translating')).toBeNull();
@@ -155,7 +153,7 @@ it('keeps the bubble in place on translation failure with in-place Retry / Send 
   await waitFor(() => expect(onSend).toHaveBeenCalledWith('source-question',
     expect.objectContaining({ translationId: 'tr-2' })));
   expect(await screen.findByText('translated question')).toBeTruthy();
-  expect(document.querySelectorAll('.msg.user')).toHaveLength(1);
+  expect(document.querySelectorAll('[data-author="user"]')).toHaveLength(1);
 });
 
 it('Send original skips the failed translation and dispatches the original text', async () => {
@@ -172,6 +170,6 @@ it('Send original skips the failed translation and dispatches the original text'
     expect.objectContaining({ translationId: 'original' })));
   // Adopted echo: the row is gone and no translation block is shown.
   expect(screen.queryByText('Send original')).toBeNull();
-  expect(document.querySelectorAll('.msg.user')).toHaveLength(1);
+  expect(document.querySelectorAll('[data-author="user"]')).toHaveLength(1);
   expect(screen.queryByText('The translated text sent to the LM is shown below')).toBeNull();
 });

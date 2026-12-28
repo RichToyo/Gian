@@ -6,18 +6,12 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { channelScene, conversationScene, threadScenes } from '@gian/shared/bot-channel-fixtures';
-import type { JobCard } from '@gian/shared/bot-channel';
+import { conversationScene } from '@gian/shared/bot-channel-fixtures';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { withoutWorkerTraffic } from '../src/bots/channel/channel-adapter.js';
-import { fixtureChannelAdapter } from '../src/bots/channel/fixture-adapter.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { WorkerConversation } from '../src/conversations/WorkerConversation.js';
 import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
-import {
-  isLegacyTaskRow, orderTasks, splitLegacyChannel, splitLegacyThread, taskFromLegacyJob, taskFromProjection, tasksFor,
-} from '../src/conversations/tasks-model.js';
+import { orderTasks, taskFromProjection } from '../src/conversations/tasks-model.js';
 import type { TaskProjection } from '../src/conversations/shared-types.js';
 
 beforeAll(() => {
@@ -49,42 +43,12 @@ describe('tasks model', () => {
     const fallback = taskFromProjection(older as TaskProjection);
     expect(fallback.activity.map(line => line.text)).toEqual(['Awaiting approval']);
     expect(fallback.latestUpdate).toBe('Awaiting approval');
-    expect(tasksFor([task], { channelId: 'build' })).toHaveLength(1);
-    expect(tasksFor([task], { channelId: 'inbox-dm' })).toHaveLength(0);
-  });
-
-  it('lifts 0.7.3 job cards, excerpts, Worker lines and results out of the DM', () => {
-    const { page, jobs } = splitLegacyChannel(channelScene);
-    expect(jobs.map(job => job.id)).toEqual(['checkout', 'electron', 'docs', 'packaging']);
-    expect(page.items.some(isLegacyTaskRow)).toBe(false);
-    expect(page.items.map(row => row.id)).toContain('morning');
-    const thread = splitLegacyThread(threadScenes.checkout!);
-    expect(thread.page.items.some(row => row.kind === 'timeline' || row.kind === 'result')).toBe(false);
-    // The bot's own replies and its question card stay in the thread.
-    expect(thread.page.items.map(row => row.kind)).toEqual(['reply', 'question', 'reply']);
-    expect(thread.activity).toHaveLength(8);
-
-    const live = jobs.find(job => job.id === 'checkout') as JobCard;
-    const task = taskFromLegacyJob(live, 'release-captain', 'Release captain', threadScenes.checkout!);
-    expect(task.state).toBe('needs_you');
-    expect(task.workers.map(worker => worker.sessionId)).toEqual(['worker-safari', 'worker-visual']);
-    expect(task.activity[0]).toMatchObject({ from: { kind: 'worker', name: 'Codex' }, text: 'Safari smoke passed.' });
-    expect(task.activity.find(line => line.from.kind === 'bot')?.text).toBe('Denied unrestricted network access.');
-    expect(orderTasks([taskFromLegacyJob(jobs[2]!, 'b', 'B', null), task]).map(item => item.id)).toEqual(['work-checkout', 'work-docs']);
-  });
-
-  it('keeps the production DM adapter free of Worker traffic', async () => {
-    const adapter = withoutWorkerTraffic(fixtureChannelAdapter());
-    const page = await adapter.channel();
-    expect(page.items.filter(row => row.kind === 'job' || row.kind === 'excerpt')).toEqual([]);
-    const thread = await adapter.thread('checkout');
-    expect(thread.items.filter(row => row.kind === 'timeline' || row.kind === 'result')).toEqual([]);
-    expect(thread.items.some(row => row.kind === 'question')).toBe(true);
+    expect(orderTasks([{ ...task, id: 'done', state: 'done' }, { ...task, id: 'works', state: 'working' }, task]).map(item => item.id)).toEqual(['task', 'works', 'done']);
   });
 });
 
 function View({ store, onOpenWorker }: { store: ConversationStore; onOpenWorker: (sessionId: string) => void }) {
-  const [pane, setPane] = useState<RightPane>({ kind: 'status' });
+  const [pane, setPane] = useState<RightPane>({ kind: 'tasks' });
   return (
     <LocaleProvider>
       <ConversationView store={store} channelId="build" bots={new Map()} pane={pane} onPane={setPane}
@@ -93,7 +57,7 @@ function View({ store, onOpenWorker }: { store: ConversationStore; onOpenWorker:
   );
 }
 
-describe('Status › Tasks in a conversation', () => {
+describe('Tasks in a conversation', () => {
   it('shows the task, its Worker and progress only in Tasks, and links to the Worker and the origin thread', async () => {
     const store = new ConversationStore(fixtureConversations());
     await act(async () => { await store.loadDirectory(); });
@@ -118,25 +82,5 @@ describe('Status › Tasks in a conversation', () => {
     await within(pane).findByText('Build passed.');
     // The thread has the bot's replies only, no Worker lines.
     for (const text of ['Awaiting approval', 'Check build']) expect(within(pane).queryByText(text, { exact: false })).toBeNull();
-  });
-
-  it('opens a Worker conversation read-only, with links back', async () => {
-    const user = userEvent.setup();
-    const onOpenTask = vi.fn();
-    const onOpenOrigin = vi.fn();
-    render(
-      <LocaleProvider>
-        <WorkerConversation title="Check build" botName="Inbox" agent={null} state="waiting" onOpenTask={onOpenTask} onOpenOrigin={onOpenOrigin}>
-          <p>Awaiting approval</p>
-        </WorkerConversation>
-      </LocaleProvider>,
-    );
-    const view = screen.getByTestId('worker-conversation');
-    expect(within(view).queryByRole('textbox')).toBeNull();
-    expect(within(view).getByTestId('worker-readonly')).toHaveTextContent('Internal and read-only');
-    await user.click(within(view).getByRole('button', { name: /Back to the task/ }));
-    await user.click(within(view).getByRole('button', { name: /thread it started in/ }));
-    await waitFor(() => expect(onOpenOrigin).toHaveBeenCalled());
-    expect(onOpenTask).toHaveBeenCalled();
   });
 });

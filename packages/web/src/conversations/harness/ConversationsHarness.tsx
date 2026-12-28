@@ -1,10 +1,10 @@
 /**
  * Screenshot harness for the 0.7.4 conversations (dev only,
  * `harness/im-conversations.html`; never imported by the app). It renders
- * the sidebar, a channel or DM, threads, Status › Tasks and a Worker's
- * read-only conversation over `conversationScene()` with no Host.
+ * the sidebar, a channel or DM, threads and Tasks over `conversationScene()`
+ * with no Host.
  *
- * URL: `?scene=channel|thread|dm|dmthread|tasks|worker|revoked|threads|collapsed
+ * URL: `?scene=channel|thread|dm|dmthread|tasks|revoked|threads|collapsed
  *   &theme=warm|dark|light&width=wide|narrow`.
  *
  * Followed threads come from the contract fixture (`followedThreadsWithGroups`,
@@ -16,7 +16,6 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { Session } from '@gian/shared';
-import { AgentLogo } from '../../components/AgentLogo.js';
 import type { BotView } from '../../bots/bots-client.js';
 import { ConversationSidebar } from '../ConversationSidebar.js';
 import { ConversationView, type RightPane } from '../ConversationView.js';
@@ -27,9 +26,7 @@ import { fixtureFollowedThreads } from '../followed-threads-fixture.js';
 import { FollowedThreadsView } from '../FollowedThreadsView.js';
 import { SECTIONS_COLLAPSED_KEY } from '../section-collapse.js';
 import { buildImSidebar } from '../im-sidebar-model.js';
-import { taskFromProjection } from '../tasks-model.js';
-import { WorkerConversation } from '../WorkerConversation.js';
-import { TasksSection } from '../TasksSection.js';
+import { useScreen } from '../../workbench/on-screen.js';
 import { useSyncExternalStore } from 'react';
 import '../../styles/conversations.css';
 
@@ -65,12 +62,11 @@ const SESSIONS: Session[] = [
   session('cart', 'Refactor the cart store', { status: 'running', workspace_id: 'acme', proxy_plugin_id: 'codex', agent_name: 'Codex', updated_at: '2026-12-08T09:40:00.000Z' } as Partial<Session>),
   session('playwright', 'Upgrade Playwright', { status: 'done', unread: 1, workspace_id: 'acme', proxy_plugin_id: 'claude', agent_name: 'Claude Code', updated_at: '2026-12-08T08:40:00.000Z' } as Partial<Session>),
   session('dock', 'Dock badge count', { status: 'done', workspace_id: 'gian', proxy_plugin_id: 'kimi', agent_name: 'Kimi Code', updated_at: '2026-12-06T08:40:00.000Z' } as Partial<Session>),
-  ...(scene === 'later' ? [session('shipped', 'Ship the release notes', { status: 'done', later_at: '2026-12-08T10:00:00.000Z', workspace_id: 'gian', proxy_plugin_id: 'claude', agent_name: 'Claude Code' } as Partial<Session>)] : []),
 ];
 
 const agentOf = (sessionId: string) => SESSIONS.find(item => item.id === sessionId)?.proxy_plugin_id ?? null;
 
-type Selection = { kind: 'channel'; channelId: string } | { kind: 'worker'; sessionId: string } | { kind: 'threads' };
+type Selection = { kind: 'channel'; channelId: string } | { kind: 'threads' };
 
 export function ConversationsHarness() {
   const adapter = useMemo(() => fixtureConversations(), []);
@@ -81,10 +77,9 @@ export function ConversationsHarness() {
   const followedSnapshot = useSyncExternalStore(followed.subscribe, followed.getSnapshot);
   const [unreadOnly, setUnreadOnly] = useState(loadThreadsUnreadOnly);
   const dmScene = scene === 'dm' || scene === 'dmthread';
-  const [selection, setSelection] = useState<Selection>(scene === 'worker' ? { kind: 'worker', sessionId: 'worker' }
-    : scene === 'threads' ? { kind: 'threads' } : { kind: 'channel', channelId: dmScene ? 'inbox-dm' : 'build' });
+  const [selection, setSelection] = useState<Selection>(scene === 'threads' ? { kind: 'threads' } : { kind: 'channel', channelId: dmScene ? 'inbox-dm' : 'build' });
   const [pane, setPane] = useState<RightPane>(scene === 'thread' || scene === 'dmthread' ? { kind: 'thread', rootId: 'question' }
-    : scene === 'tasks' || scene === 'channel' || scene === 'worker' ? { kind: 'status' } : null);
+    : scene === 'tasks' || scene === 'channel' ? { kind: 'tasks' } : null);
   const narrow = params.get('width') === 'narrow';
 
   useEffect(() => {
@@ -102,13 +97,10 @@ export function ConversationsHarness() {
     return () => { unread(); store.stop(); followed.stop(); };
   }, [store, adapter, followed, followedSource]);
 
-  const activeKey = selection.kind === 'worker' ? `worker:${selection.sessionId}` : selection.kind === 'threads' ? 'threads' : `channel:${selection.channelId}`;
-  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots: BOTS, activeKey }), [snapshot.directory, activeKey]);
+  const activeKey = selection.kind === 'threads' ? 'threads' : `channel:${selection.channelId}`;
+  const { conversations: shown } = useScreen();
+  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots: BOTS, shown }), [snapshot.directory, shown]);
   const looks = useMemo(() => new Map(BOTS.map(item => [item.id, { id: item.id, name: item.name, icon: item.icon ?? null, color: item.color ?? null }])), []);
-  const tasks = [...snapshot.channels.values()].flatMap(state => state.tasks.map(task => taskFromProjection(task, { agentOf })))
-    .filter((task, index, all) => all.findIndex(item => item.id === task.id) === index);
-  const workerTask = selection.kind === 'worker' ? tasks.find(task => task.workers.some(worker => worker.sessionId === selection.sessionId)) ?? null : null;
-  const worker = workerTask?.workers.find(item => selection.kind === 'worker' && item.sessionId === selection.sessionId) ?? null;
 
   return (
     <div className="hx-app" data-width={narrow ? 'narrow' : 'wide'}>
@@ -131,37 +123,11 @@ export function ConversationsHarness() {
                                unreadThreadCount={followedSnapshot.unreadThreadCount} pending={followedSnapshot.pending}
                                onUnfollow={thread => { void followed.unfollow(thread); }}
                                onRetry={thread => { void followed.retry(thread); }} />
-        ) : selection.kind === 'channel' ? (
-          <ConversationView key={selection.channelId} store={store} channelId={selection.channelId} bots={looks}
-                            pane={pane} onPane={setPane} mode={narrow ? 'float' : 'side'}
-                            onOpenWorker={sessionId => setSelection({ kind: 'worker', sessionId })}
-                            onDecide={{ answer: () => undefined, retry: () => undefined, takesInputs: () => true }} agentOf={agentOf} />
         ) : (
-          <div className="cv-view" data-pane={pane ? (narrow ? 'float' : 'side') : undefined}>
-            <div className="cv-col">
-              <WorkerConversation title={worker?.title ?? selection.sessionId} botName="Inbox" state={worker?.state ?? 'waiting'}
-                                  agent={<AgentLogo proxy="codex" fallback="Codex" size={20} />}
-                                  onOpenTask={() => setPane({ kind: 'status' })}
-                                  onOpenOrigin={() => { setSelection({ kind: 'channel', channelId: workerTask?.origin?.channelId ?? 'build' }); setPane({ kind: 'thread', rootId: workerTask?.origin?.rootId ?? 'question' }); }}>
-                <ol className="cv-activity cv-worker-lines">
-                  {(workerTask?.activity ?? []).filter(line => line.workerSessionId === selection.sessionId).map(line => (
-                    <li key={line.id}><span><b>{line.from.name}:</b> {line.text}</span></li>
-                  ))}
-                </ol>
-              </WorkerConversation>
-            </div>
-            {pane?.kind === 'status' && (
-              <aside className="cv-pane" data-mode={narrow ? 'float' : 'side'} aria-label="Status" data-testid="status-pane">
-                <header className="cv-pane-hd"><b>Status</b><span className="cv-pane-sub">Inbox</span></header>
-                <div className="cv-pane-body">
-                  <TasksSection tasks={tasks} initiallyOpen={tasks.map(task => task.id)}
-                                originLabel={() => '#Build · your message'}
-                                actions={{ openOrigin: task => { setSelection({ kind: 'channel', channelId: task.origin?.channelId ?? 'build' }); setPane({ kind: 'thread', rootId: task.origin?.rootId ?? 'question' }); },
-                                  openWorker: sessionId => setSelection({ kind: 'worker', sessionId }) }} />
-                </div>
-              </aside>
-            )}
-          </div>
+          <ConversationView key={selection.channelId} store={store} channelId={selection.channelId} bots={looks}
+                            pane={pane} onPane={setPane}
+                            onOpenWorker={() => undefined}
+                            onDecide={{ answer: () => undefined, retry: () => undefined, takesInputs: () => true }} agentOf={agentOf} />
         )}
       </main>
     </div>

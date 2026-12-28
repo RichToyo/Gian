@@ -66,6 +66,8 @@ export interface StateSyncMessage {
 }
 
 export interface EventEnvelope {
+  /** The Host's own ID of the recorded event. An older Host's live events come without. */
+  id?: string;
   session_id: string;
   turn: number;
   call_id: string;

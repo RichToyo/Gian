@@ -30,8 +30,14 @@
  * `&slackhang=sync|apps` leaves that write unanswered. Every value is
  * fictional (A0EXAMPLE…, C0EXAMPLE…, `xoxe-...`); links point at
  * api.slack.com paths built from the fake app ID.
+ *
+ * 0.8.5: `&slackonboarding=1` is a Host that helps to connect a bot
+ * (`/config-token*`, `/apps/audit`, `/onboarding/*`); `=offline` is the same
+ * one whose live connections don't open, `=lacks` one whose bots' apps lack
+ * something. Without it these routes aren't there, as on an older Host.
  */
 import type {
+  SlackAppDiff,
   SlackBridgeBot,
   SlackBridgeChannelMapping,
   SlackBridgeLocalChannel,
@@ -39,6 +45,7 @@ import type {
   SlackBridgePrimaryTestResult,
   SlackBridgeStatus,
   SlackBridgeVerification,
+  SlackConfigTokenStatus,
 } from '../../src/api.js';
 
 export type SlackScenario =
@@ -52,6 +59,8 @@ export interface SlackFakeHostOptions {
   hang?: string | null;
   /** `fail`: Connect and Replace answer 422 (the live connection step). */
   bind?: string | null;
+  /** A Host with onboarding; `offline` and `lacks` as above. */
+  onboarding?: string | null;
   /** The clock for `connectedAt` (09:12 local on this day). */
   now?: Date;
 }
@@ -59,6 +68,8 @@ export interface SlackFakeHostOptions {
 export interface SlackFakeRequest {
   method: string;
   path: string;
+  /** What stands after the `?`, when something does. */
+  query?: string;
   body: unknown;
   /** The JS stack of the caller, when the harness asks for it. */
   stack?: string;
@@ -292,6 +303,8 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
   // 0.8.3: a queued pass shows `syncing` for one read, then completes.
   let syncReadsLeft = 0;
   let nextApp = 11;
+  const onboarding = options.onboarding || null;
+  let renewedAt = 0;
   const host: SlackFakeHost = {
     status: seedStatus(scenario, options.now),
     requests: [],
@@ -302,14 +315,61 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
       if (path !== '/api/capabilities' && !path.startsWith('/api/slack-bridge/')) return null;
       let body: unknown = null;
       if (typeof init?.body === 'string') { try { body = JSON.parse(init.body); } catch { body = init.body; } }
-      host.requests.push({ method, path, body, ...(stack ? { stack } : {}) });
-      return route(method, path, (body ?? {}) as Record<string, unknown>);
+      host.requests.push({ method, path, ...(parsed.search ? { query: parsed.search } : {}), body, ...(stack ? { stack } : {}) });
+      return (onboarding ? help(method, path, parsed.searchParams, (body ?? {}) as Record<string, unknown>) : null) ?? route(method, path, (body ?? {}) as Record<string, unknown>);
     },
   };
 
   const findBot = (botId: string) => host.status.bots.find(bot => bot.botId === botId);
   const putBot = (bot: SlackBridgeBot) => { host.status = { ...host.status, bots: host.status.bots.map(item => (item.botId === bot.botId ? bot : item)) }; };
   const nowIso = () => new Date().toISOString();
+
+  /** The routes of a Host that helps to connect a bot; null for the others. */
+  function help(method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): Promise<SlackFakeAnswer> | null {
+    const at = path.slice('/api/slack-bridge/'.length);
+    const pair = (): SlackConfigTokenStatus => ({ configured: !!host.status.hasConfigurationToken, expires_at: renewedAt && renewedAt + 12 * 3600, last_rotated_at: renewedAt });
+    const save = (saved: boolean) => { renewedAt = 0; host.status = { ...host.status, hasConfigurationToken: saved, hasRefreshToken: saved }; return answer(pair()); };
+    switch (`${method} ${at}`) {
+      case 'GET config-token/status': return answer(pair());
+      case 'PUT config-token':
+        if (!String(body.access_token).startsWith('xoxe.xoxp-') || !String(body.refresh_token).startsWith('xoxe-')) return invalid('invalid Slack configuration token pair');
+        return save(true);
+      case 'DELETE config-token': return save(false);
+      case 'POST config-token/rotate':
+        if (!host.status.hasConfigurationToken) return invalid('configuration token pair required');
+        renewedAt = Math.floor((options.now ?? new Date()).getTime() / 1000);
+        return answer(pair());
+      case 'GET onboarding/prompt': {
+        const bot = findBot(query.get('bot_id') ?? '');
+        const app = query.get('app_id') ?? '';
+        if (!bot || (app !== '' && !APP_ID.test(app))) return invalid('valid local bot_id and optional Slack app_id required');
+        return answer({ bot_id: bot.botId, bot_name: bot.displayName, config_token_configured: pair().configured, app_id: app, prompt: `Onboard the local Gian bot: bot_id="${bot.botId}"${app && `, app_id=${app}`}` });
+      }
+      case 'POST apps/audit': {
+        if (hang === 'apps') return never();
+        if (!pair().configured) return invalid('configuration token required');
+        const lacks = onboarding === 'lacks';
+        const diff: SlackAppDiff = {
+          missing_scopes: lacks ? ['files:write', 'reactions:write'] : [], missing_events: lacks ? ['member_joined_channel'] : [],
+          socket_mode_enabled: !lacks, messages_tab_enabled: true, messages_tab_read_only_enabled: lacks, needs_update: lacks,
+        };
+        return answer({ ok: true, app_id: body.appId, general_url: appLinks(String(body.appId)).appTokenUrl, oauth_url: `https://api.slack.com/apps/${String(body.appId)}/oauth`, diff });
+      }
+      case 'POST apps/create': case 'POST apps/update':
+        return route(method, path, body).then(result => (result.status === 200 ? { ...result, body: { ...(result.body as object), oauthUrl: `https://api.slack.com/apps/${(result.body as { appId: string }).appId}/oauth` } } : result));
+      case 'POST onboarding/configure': {
+        const bot = findBot(String(body.bot_id));
+        if (!bot || !APP_ID.test(String(body.app_id))) return invalid('invalid bot, app or channel selection');
+        if (!host.status.enabled && body.enable_bridge !== true) return invalid('owner approval to enable Slack Bridge required');
+        if (bot.slackAppId !== body.app_id) return invalid('matching Keychain binding required');
+        const live = onboarding !== 'offline';
+        if (!host.status.enabled) void route('PUT', '/api/slack-bridge/config', { enabled: true });
+        putBot({ ...findBot(bot.botId)!, connectionState: live ? 'connected' : 'connecting' });
+        return answer({ ok: live, bot_user_id: `U0${bot.botId.toUpperCase().replace('-', '')}`, team_id: 'T0EXAMPLE01', socket_mode_connected: live, bound_channels: [] });
+      }
+      default: return null;
+    }
+  }
 
   function route(method: string, path: string, body: Record<string, unknown>): Promise<SlackFakeAnswer> {
     if (path === '/api/capabilities') {

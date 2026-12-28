@@ -9,6 +9,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { reactionEmojiSchema } from '@gian/shared/bot-channel';
+import { loadEmoji } from '../src/components/composer/emoji.js';
+import { loadEmojiPicker } from '../src/im-composer/emoji.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
@@ -18,9 +21,13 @@ import { normalizePageReactions, normalizeReactionEmoji, PICKER_EMOJI, reactionC
 import { fixtureHost, fixtureReactions } from './fixtures/conversation-host.js';
 import { mockFetch } from './setup.js';
 
-beforeAll(() => {
+beforeAll(async () => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+  await loadEmoji();
+  await loadEmojiPicker();
 });
+/** An emoji of the open picker. */
+const pick = (char: string) => screen.getAllByRole('option').find(option => option.dataset.emoji === char)!;
 beforeEach(() => localStorage.clear());
 afterEach(() => clearScopeMemory());
 
@@ -42,7 +49,7 @@ async function open(channelId: string, mode?: 'float', live = false, withoutReac
   render(
     <LocaleProvider>
       <HostConversationTab runtime={runtime} channelId={channelId} bots={[]} agentOf={() => null} onOpenWorker={() => {}}
-                           {...(live ? { onOpenInBots: () => {} } : {})} {...(mode ? { mode } : {})} />
+                           {...(live ? { onOpenInBot: () => {} } : {})} {...(mode ? { mode } : {})} />
     </LocaleProvider>,
   );
   const conversation = await screen.findByTestId(`conversation-${channelId}`);
@@ -61,7 +68,7 @@ describe('reactions in a DM', () => {
     expect(chip).toHaveAttribute('aria-pressed', 'true');
     expect(chip).toHaveAttribute('data-mine', 'true');
     expect(chip).toHaveTextContent('👍1');
-    expect(chip.querySelector('.cv-tip')).toHaveTextContent('You reacted with 👍');
+    expect(chip).toHaveAttribute('data-tip', 'You reacted with 👍');
     expect(within(conversation).getByTestId('reactions-update')).toBeInTheDocument();
   });
 
@@ -72,10 +79,10 @@ describe('reactions in a DM', () => {
     expect(reactionWrites(host)).toEqual(['DELETE /api/pa/bots/inbox/entries/update/reactions/👍']);
 
     await user.click(within(conversation).getByTestId('react-update'));
-    const picker = within(conversation).getByTestId('reaction-picker-update');
+    const picker = screen.getByTestId('reaction-picker-update');
     expect(picker).toHaveAttribute('role', 'dialog');
-    await user.click(within(picker).getByTestId('pick-update-🙏'));
-    expect(within(conversation).queryByTestId('reaction-picker-update')).toBeNull();
+    await user.click(pick('🙏'));
+    expect(screen.queryByTestId('reaction-picker-update')).toBeNull();
     const added = await within(conversation).findByTestId('chip-update-🙏');
     expect(added).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(reactionWrites(host)).toEqual([
@@ -85,20 +92,24 @@ describe('reactions in a DM', () => {
     expect(host.reactions!.update).toEqual([{ emoji: '🙏', actorId: 'owner' }]);
   });
 
-  it('the picker is the fixed set (no search), opens from the trailing “+” too, and Escape closes it back to its button', async () => {
+  it('the picker is the composers’, with the emoji the Host takes; it opens from the trailing “+” too, and Escape closes it back to its button', async () => {
     const { conversation, user } = await open('inbox-dm');
     const plus = await within(conversation).findByTestId('reactions-add-update');
     await user.click(plus);
-    const picker = within(conversation).getByTestId('reaction-picker-update');
-    const offered = within(picker).getAllByRole('button').map(button => button.textContent);
+    const picker = screen.getByTestId('reaction-picker-update');
+    const offered = (await within(picker).findAllByRole('option')).map(button => button.textContent);
     expect(offered).toEqual([...PICKER_EMOJI]);
-    expect(offered).toEqual(['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏']);
-    expect(picker.querySelector('input')).toBeNull();
+    expect(offered.slice(0, 8)).toEqual(['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏']);
+    expect([...offered].sort()).toEqual([...reactionEmojiSchema.options].sort());
     // The owner's own reaction is marked in the picker.
-    expect(within(picker).getByTestId('pick-update-👍')).toHaveAttribute('aria-pressed', 'true');
-    expect(within(picker).getAllByRole('button')[0]).toHaveFocus();
+    expect(pick('👍')).toHaveAttribute('aria-selected', 'true');
+    expect(pick('🎉')).toHaveAttribute('aria-selected', 'false');
+    const search = within(picker).getByRole('combobox');
+    expect(search).toHaveFocus();
+    await user.type(search, 'party');
+    expect(within(picker).getAllByRole('option').map(button => button.textContent)).toEqual(['🎉']);
     await user.keyboard('{Escape}');
-    expect(within(conversation).queryByTestId('reaction-picker-update')).toBeNull();
+    expect(screen.queryByTestId('reaction-picker-update')).toBeNull();
     expect(plus).toHaveFocus();
   });
 
@@ -108,9 +119,9 @@ describe('reactions in a DM', () => {
     action.focus();
     expect(action).toHaveFocus();
     await user.keyboard('{Enter}');
-    expect(within(conversation).getByTestId('reaction-picker-update')).toBeInTheDocument();
-    // Focus starts on 👍, the owner's own: Enter takes it back.
-    expect(within(conversation).getByTestId('pick-update-👍')).toHaveFocus();
+    expect(screen.getByTestId('reaction-picker-update')).toBeInTheDocument();
+    // It starts on 👍, the owner's own: Enter takes it back.
+    await waitFor(() => expect(within(screen.getByTestId('reaction-picker-update')).getByRole('combobox')).toHaveAttribute('aria-activedescendant', pick('👍').id));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(within(conversation).queryByTestId('chip-update-👍')).toBeNull());
     expect(action).toHaveFocus();
@@ -120,7 +131,7 @@ describe('reactions in a DM', () => {
     const { host, conversation, user } = await open('inbox-dm');
     host.failReactions(2);
     await user.click(await within(conversation).findByTestId('react-update'));
-    await user.click(within(conversation).getByTestId('pick-update-🎉'));
+    await user.click(pick('🎉'));
     await waitFor(() => expect(reactionWrites(host)).toHaveLength(1));
     await waitFor(() => expect(within(conversation).queryByTestId('chip-update-🎉')).toBeNull());
     // Removing: the chip comes back.
@@ -142,7 +153,7 @@ describe('reactions in a thread (right sidebar)', () => {
     expect(within(reply).queryByTestId('reactions-publishing')).toBeNull();
     await user.hover(reply);
     await user.click(within(reply).getByTestId('react-publishing'));
-    await user.click(within(reply).getByTestId('pick-publishing-👍'));
+    await user.click(pick('👍'));
     const chip = await within(reply).findByTestId('chip-publishing-👍');
     expect(chip).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/publishing/reactions/👍']));
@@ -163,7 +174,7 @@ describe('reactions in a thread (right sidebar)', () => {
     // The bot's 👀 on the owner's reply: shown, not a button, named.
     const seen = await within(pane).findByTestId('chip-publish-👀');
     expect(seen.tagName).toBe('SPAN');
-    expect(seen.querySelector('.cv-tip')).toHaveTextContent('Inbox reacted with 👀');
+    expect(seen).toHaveAttribute('data-tip', 'Inbox reacted with 👀');
     // Mixed chips on the last reply.
     expect(within(pane).getByTestId('chip-done-🎉')).toHaveAttribute('aria-pressed', 'true');
     expect(within(pane).getByTestId('chip-done-✅').tagName).toBe('SPAN');
@@ -171,7 +182,7 @@ describe('reactions in a thread (right sidebar)', () => {
     const rootChips = () => conversation.querySelectorAll('[data-testid="chip-update-👍"]');
     expect(rootChips()).toHaveLength(2);
     await user.click(within(pane).getByTestId('react-done'));
-    await user.click(within(pane).getByTestId('pick-done-❤️'));
+    await user.click(pick('❤️'));
     expect(await within(pane).findByTestId('chip-done-❤️')).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/done/reactions/❤️']));
     await user.click(within(pane).getAllByTestId('chip-update-👍')[0]!);
@@ -192,9 +203,9 @@ describe('reactions in the live IM surface', () => {
     const { host, conversation, user } = await open('inbox-dm', undefined, true, true);
     const action = await within(conversation).findByTestId('react-update');
     await user.click(action);
-    const picker = within(conversation).getByTestId('reaction-picker-update');
-    expect(within(picker).getAllByRole('button')).toHaveLength(8);
-    await user.click(within(picker).getByTestId('pick-update-🎉'));
+    const picker = screen.getByTestId('reaction-picker-update');
+    await waitFor(() => expect(within(picker).getAllByRole('option')).toHaveLength(reactionEmojiSchema.options.length));
+    await user.click(pick('🎉'));
     await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/update/reactions/🎉']));
   });
 
@@ -259,8 +270,8 @@ describe('the reaction model', () => {
 
   it('a toggle adds or removes only the owner’s', () => {
     const bot = { emoji: '👍' as const, actorId: 'inbox' };
-    expect(toggled([bot], 'owner', '👍')).toEqual({ on: true, next: [bot, { emoji: '👍', actorId: 'owner' }] });
-    expect(toggled([bot, { emoji: '👍', actorId: 'owner' }], 'owner', '👍')).toEqual({ on: false, next: [bot] });
+    expect(toggled([bot], 'owner', '👍')).toEqual({ on: true, emoji: '👍', next: [bot, { emoji: '👍', actorId: 'owner' }] });
+    expect(toggled([bot, { emoji: '👍', actorId: 'owner' }], 'owner', '👍')).toEqual({ on: false, emoji: '👍', next: [bot] });
   });
 
   it('the picker offers only emoji the Host accepts', async () => {
@@ -305,14 +316,14 @@ describe('the reaction model', () => {
   it('adds and removes 👎 from the picker and renders -1/thumbsdown pages as a single 👎 chip', async () => {
     const { host, conversation, user } = await open('inbox-dm');
     await user.click(await within(conversation).findByTestId('react-update'));
-    const picker = within(conversation).getByTestId('reaction-picker-update');
-    const thumbsDownPick = within(picker).getByTestId('pick-update-👎');
-    expect(thumbsDownPick).toHaveAttribute('aria-label', 'React with 👎');
+    const picker = screen.getByTestId('reaction-picker-update');
+    const thumbsDownPick = pick('👎');
+    expect(thumbsDownPick).toHaveAccessibleName('thumbs down');
     await user.click(thumbsDownPick);
     const chip = await within(conversation).findByTestId('chip-update-👎');
     expect(chip).toHaveAttribute('aria-pressed', 'true');
     expect(chip).toHaveTextContent('👎1');
-    expect(chip.querySelector('.cv-tip')).toHaveTextContent('You reacted with 👎');
+    expect(chip).toHaveAttribute('data-tip', 'You reacted with 👎');
     await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/update/reactions/👎']));
     await user.click(chip);
     await waitFor(() => expect(within(conversation).queryByTestId('chip-update-👎')).toBeNull());
@@ -327,9 +338,9 @@ describe('the picker closes on a click outside', () => {
   it('closes without reacting', async () => {
     const { host, conversation, user } = await open('inbox-dm');
     await user.click(await within(conversation).findByTestId('react-update'));
-    expect(within(conversation).getByTestId('reaction-picker-update')).toBeInTheDocument();
+    expect(screen.getByTestId('reaction-picker-update')).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
-    await waitFor(() => expect(within(conversation).queryByTestId('reaction-picker-update')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('reaction-picker-update')).toBeNull());
     expect(reactionWrites(host)).toEqual([]);
   });
 });

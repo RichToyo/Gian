@@ -40,9 +40,7 @@ import { applySettingsOverlays, SETTINGS_ENTITY_KEY } from './settings.js';
 import { entityFieldKey, type OperationStore } from './store.js';
 import {
   applySessionOverlays,
-  SESSION_ORDER_FIELD,
   sessionEntityKey,
-  sessionOrderEntityKey,
 } from './session.js';
 import {
   applyWorkspaceOrderOverlay,
@@ -100,13 +98,6 @@ export function useOperationDispatchOptional(): OperationDispatcher['dispatch'] 
   return useContext(OperationDispatcherContext)?.dispatch ?? null;
 }
 
-/** All overlays for one entity (`session:<id>`); render `canonical + overlays`. */
-export function useEntityOverlays(entityKey: string): readonly OptimisticOverlay[] {
-  const store = useOperationStore();
-  const getSnapshot = useCallback(() => store.getEntityOverlays(entityKey), [store, entityKey]);
-  return useSyncExternalStore(store.subscribe, getSnapshot);
-}
-
 /** The single overlay for one entity field, if any — its `value` wins over
  *  the canonical field beneath it. */
 export function useOverlayField(entityKey: string, field: string): OptimisticOverlay | undefined {
@@ -142,9 +133,10 @@ export function useSessionOperationPending(sessionId: string, name: OperationNam
 }
 
 /** True while an operation with this name is in flight for an arbitrary
- *  entity key (approval cards key runs by `approval:<id>`). False when no
+ *  entity key (approval cards key runs by `approval:<id>`), or for any
+ *  without one. False when no
  *  operation store is mounted. */
-export function useOperationPending(entityKey: string, name: OperationName): boolean {
+export function useOperationPending(entityKey: string | undefined, name: OperationName): boolean {
   const store = useOperationStoreOptional();
   const getSnapshot = useCallback(
     () => (store ? store.getPendingRuns(entityKey) : NO_RUNS),
@@ -238,19 +230,6 @@ export function useSessionsWithOverlays(sessions: readonly Session[]): Session[]
 // canonical list; on confirm the reconcile patches the canonical order
 // columns so the overlay absorbs seamlessly.
 
-/** The in-flight session order overlay (`session.reorder`) for one scope —
- *  a workspace group (parentId null = unfiled) or a task's subtask list. */
-export function useSessionOrderOverlay(
-  scope: 'workspace' | 'task',
-  parentId: string | null,
-): string[] | undefined {
-  const store = useOperationStoreOptional();
-  const key = entityFieldKey(sessionOrderEntityKey(scope, parentId), SESSION_ORDER_FIELD);
-  const getSnapshot = useCallback(() => store?.getOverlay(key), [store, key]);
-  const overlay = useSyncExternalStore(store?.subscribe ?? NOOP_SUBSCRIBE, getSnapshot);
-  return overlay?.value as string[] | undefined;
-}
-
 // ─── Workspace rendering merge (canonical + overlays, Phase 3a) ────────────
 
 /** Explicit-store merge of a canonical workspace list with its per-entity
@@ -288,11 +267,6 @@ let workspaceSnapshotCache: {
   result: Workspace[];
 } | null = null;
 
-/** Context-based variant for components under the provider. */
-export function useWorkspacesWithOverlays(workspaces: readonly Workspace[]): Workspace[] {
-  return useStoreWorkspacesWithOverlays(useOperationStore(), workspaces);
-}
-
 // ─── Settings rendering merge (canonical + overlays, Phase 3b) ─────────────
 
 /** Explicit-store merge of the canonical SystemConfig with its overlays
@@ -319,11 +293,6 @@ let settingsSnapshotCache: {
   overlayRef: readonly OptimisticOverlay[];
   result: SystemConfig | null;
 } | null = null;
-
-/** Context-based variant for components under the provider. */
-export function useSettingsWithOverlays(config: SystemConfig | null): SystemConfig | null {
-  return useStoreSettingsWithOverlays(useOperationStore(), config);
-}
 
 /**
  * Promise-style settle wait (Phase 3b): resolves with the run once it leaves

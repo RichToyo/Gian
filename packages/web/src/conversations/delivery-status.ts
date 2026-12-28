@@ -1,5 +1,6 @@
 import type { ConversationMessage } from './shared-types.js';
 import type { BotLook } from './ConversationMessages.js';
+import { phaseKey, type PhaseMap } from './receipts-model.js';
 
 export type ScopePendingState = 'working' | 'queued' | 'paused';
 
@@ -42,13 +43,15 @@ function normalizePendingState(state: NonNullable<ConversationMessage['deliverie
 export function deriveScopePendingStatus(
   messages: readonly ConversationMessage[],
   bots: ReadonlyMap<string, BotLook>,
+  phases: PhaseMap = new Map(),
 ): ScopePendingStatus | null {
   const byBot = new Map<string, ScopePendingBot>();
   let count = 0;
 
   for (const message of messages) {
     for (const delivery of message.deliveries ?? []) {
-      const state = normalizePendingState(delivery.state);
+      const held = delivery.state === 'accepted' && phases.get(phaseKey(message.id, delivery.botId)) === 'held';
+      const state = held ? 'queued' : normalizePendingState(delivery.state);
       if (!state) continue;
       count += 1;
       const existing = byBot.get(delivery.botId);

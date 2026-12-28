@@ -26,8 +26,8 @@ describe('MenubarRoot — V2 bridge (getSnapshotV2)', () => {
     expect(bridge.getSnapshot).not.toHaveBeenCalled();
     expect(bridge.getPending).not.toHaveBeenCalled();
     expect(bridge.navigate).not.toHaveBeenCalled();
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('75K');
-    expect(screen.getByText('Cache reads not reported')).toBeInTheDocument();
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('75KActive tokens');
+    expect(screen.getByText('Not reported')).toHaveAttribute('data-tip', 'Cache reads not reported');
     expect(screen.queryByText('Todo')).toBeNull();
   });
 
@@ -56,7 +56,7 @@ describe('MenubarRoot — V2 bridge (getSnapshotV2)', () => {
     });
     render(<MenubarRoot bridge={bridge} />);
     await flush();
-    fireEvent.click(screen.getByRole('button', { name: 'Rolling' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Rolling' }));
     await flush();
     pending.get('rolling:day')!.resolve(makeSnapshotV2({ mode: 'rolling', period: 'day' }));
     await flush();
@@ -200,13 +200,34 @@ describe('MenubarRoot — V2 bridge (getSnapshotV2)', () => {
     render(<MenubarRoot bridge={bridge} />);
     await flush();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByText('Clear Token Stats…'));
+    fireEvent.click(screen.getByText('Clear token stats…'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     await flush();
     expect(bridge.clearUsage).toHaveBeenCalledTimes(1);
     const input = (bridge.clearUsage as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(input.generation).toBe(1);
     expect(input.idempotencyKey).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/);
+  });
+
+  it('takes a Host that refuses to clear for what it is, not for a lost connection', async () => {
+    const { bridge } = makeBridgeV2();
+    (bridge.clearUsage as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('GENERATION_CONFLICT'));
+    render(<MenubarRoot bridge={bridge} />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(screen.getByText('Clear token stats…'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await flush();
+    expect(bridge.clearUsage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('mb-disconnected')).toBeNull();
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('75KActive tokens');
+    // A Host that is gone is still said, by the read that follows.
+    (bridge.getSnapshotV2 as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Host unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(screen.getByText('Clear token stats…'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await flush();
+    expect(screen.getByTestId('mb-disconnected')).toBeInTheDocument();
   });
 });
 
@@ -354,7 +375,7 @@ describe('MenubarRoot — v1 fallback (no getSnapshotV2)', () => {
     await flush();
     act(() => emit({ type: 'local' }));
     await flush();
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('171K');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('171KActive tokens');
     expect(screen.queryByText('Fictional pending task')).toBeNull();
     expect(container.textContent).not.toMatch(/\bTodo\b|\b5 pending/);
     expect(bridge.getPending).not.toHaveBeenCalled();
@@ -384,7 +405,7 @@ describe('MenubarRoot — v1 fallback (no getSnapshotV2)', () => {
     });
     render(<MenubarRoot bridge={bridge} />);
     await flush();
-    fireEvent.click(screen.getByRole('button', { name: 'Rolling' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Rolling' }));
     await flush();
     pending.get('rolling:day')!.resolve(makeSnapshot({ mode: 'rolling', period: 'day' }));
     await flush();

@@ -9,10 +9,11 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
 import { BotsNewButton, BotsSidebarHost } from '../src/botsv8/BotsSidebar.js';
 import type { BotView } from '../src/bots/bots-client.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { BotAgentNotice } from '../src/bots/BotConversation.js';
 import { mockFetch } from './setup.js';
 import { renderWithOperations } from './operation-test-utils.js';
+import { optionsOf } from './select.js';
 
 const CANT = "Can't run bots: this Agent doesn't provide Gian tools.";
 const workspace = { id: 'ws-1', name: 'Gian-Dev', hidden: 0, pinned_at: null, sort_order: null } as Workspace;
@@ -65,17 +66,18 @@ describe('New bot: Agents that can\'t run bots', () => {
     const form = await screen.findByTestId('new-assistant-form');
     const select = within(form).getByRole('combobox', { name: 'Runs on' });
     await waitFor(() => expect(select).toBeEnabled());
-    const option = (name: string) => within(select).getByRole('option', { name }) as HTMLOptionElement;
-    expect(option("ZCode (can't run bots)")).toBeDisabled();
-    expect(option('Codex')).toBeEnabled();
-    expect(option('Kimi Code')).toBeEnabled();
+    expect(optionsOf(select)).toEqual([
+      { value: 'zcode', label: "ZCode (can't run bots)", disabled: true },
+      { value: 'codex', label: 'Codex', disabled: false },
+      { value: 'kimi', label: 'Kimi Code', disabled: false },
+    ]);
     expect(screen.getByTestId('new-assistant-agent-note'))
       .toHaveTextContent("Some Agents can't run bots: they don't provide Gian tools.");
     // The first Agent that can run bots is chosen, never the disabled one.
     expect(select).toHaveValue('codex');
 
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Docs bot');
-    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    await user.click(within(form).getByRole('button', { name: 'Create bot' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ name: 'Docs bot', agentId: 'codex' });
   });
@@ -90,7 +92,7 @@ describe('New bot: Agents that can\'t run bots', () => {
     expect(note).toHaveTextContent("None of your Agents can run bots: they don't provide Gian tools.");
     const form = screen.getByTestId('new-assistant-form');
     expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeDisabled();
-    expect(within(form).getByRole('button', { name: 'Create assistant' })).toBeDisabled();
+    expect(within(form).getByRole('button', { name: 'Create bot' })).toBeDisabled();
   });
 
   it('offers every Agent from a Host that does not say (no note, nothing disabled)', async () => {
@@ -98,7 +100,7 @@ describe('New bot: Agents that can\'t run bots', () => {
     renderDialog();
     const form = await screen.findByTestId('new-assistant-form');
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
-    expect(within(form).getByRole('option', { name: 'Claude Code' })).toBeEnabled();
+    expect(optionsOf(within(form).getByRole('combobox', { name: 'Runs on' }))).toEqual([{ value: 'claude', label: 'Claude Code', disabled: false }]);
     expect(screen.queryByTestId('new-assistant-agent-note')).toBeNull();
   });
 
@@ -107,20 +109,20 @@ describe('New bot: Agents that can\'t run bots', () => {
     const user = userEvent.setup();
     renderWithOperations(
       <LocaleProvider locale="en">
-        <ContextMenuProvider>
+        <MenuProvider>
           <BotsNewButton onNewSession={vi.fn()} />
           <BotsSidebarHost runtime={null} bots={[EXISTING as BotView]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
                            actions={{ openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn() }} />
-        </ContextMenuProvider>
+        </MenuProvider>
       </LocaleProvider>,
     );
     // The Agents have been read.
     await waitFor(() => expect(screen.getByTestId('bots8-add')).toBeDisabled());
-    expect(screen.getByTestId('bots8-add')).toHaveAttribute('title', "None of your Agents can run bots: they don't provide Gian tools.");
+    expect(screen.getByTestId('bots8-add')).toHaveAttribute('data-tip', "None of your Agents can run bots: they don't provide Gian tools.");
     await user.click(screen.getByTestId('bots8-new'));
     const item = await screen.findByTestId('ctx-new-bot');
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', "None of your Agents can run bots: they don't provide Gian tools.");
+    expect(item).toHaveAttribute('data-tip', "None of your Agents can run bots: they don't provide Gian tools.");
     expect(screen.getByTestId('ctx-new-session')).toBeEnabled();
   });
 });
@@ -132,16 +134,15 @@ describe('An existing bot on an Agent that can\'t run bots', () => {
     installPa([{ id: 'zcode', name: 'ZCode', canRunBots: 'no' }], [bot]);
     renderWithOperations(
       <LocaleProvider locale="en">
-        <ContextMenuProvider>
+        <MenuProvider>
           <BotsSidebarHost runtime={null} bots={[bot as BotView]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
                            actions={{ openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn() }} />
-        </ContextMenuProvider>
+        </MenuProvider>
       </LocaleProvider>,
     );
     const row = await screen.findByTestId('bots8-bot:bot-1:open');
-    expect(row).toHaveTextContent(CANT);
-    expect(row).not.toHaveTextContent('Some earlier failure');
-    expect(row).toHaveAttribute('title', CANT);
+    expect(row).toHaveAttribute('aria-description', CANT);
+    expect(row).toHaveAttribute('data-tip', `${bot.name}\n${CANT}`);
   });
 
   it('its conversation shows a short notice', () => {

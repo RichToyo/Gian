@@ -43,6 +43,7 @@ func IsAdminOnlyMethod(method string) bool {
 // InternalOnlyMethod reports whether method is forbidden to external_controller actors.
 func InternalOnlyMethod(method string) bool {
 	return strings.HasPrefix(method, "pa.") ||
+		strings.HasPrefix(method, "slack.") ||
 		strings.HasPrefix(method, "im.") ||
 		strings.HasPrefix(method, "browser.") ||
 		strings.HasPrefix(method, "cua_") ||
@@ -78,6 +79,9 @@ func DefaultInternalSessionGrants() []string {
 	var out []string
 	for _, t := range AllCanonicalTools() {
 		m := t.Name
+		if strings.HasPrefix(m, "slack.") {
+			continue
+		}
 		if strings.HasPrefix(m, "pa.connectors.") || strings.HasPrefix(m, "pa.channel.") || strings.HasPrefix(m, "im.") || m == "pa.memory.read" {
 			continue
 		}
@@ -144,7 +148,7 @@ func PABotToolGrants(channelEpochReady bool) []string {
 		"im.conversations.manage",
 	}
 	for _, tool := range AllCanonicalTools() {
-		if strings.HasPrefix(tool.Name, "browser.") {
+		if strings.HasPrefix(tool.Name, "browser.") || strings.HasPrefix(tool.Name, "slack.") {
 			grants = append(grants, tool.Name)
 		}
 	}

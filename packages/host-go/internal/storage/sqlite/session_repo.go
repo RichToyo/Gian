@@ -217,7 +217,7 @@ const sessionSelectSQL = `
 		worktree_path, worktree_branch, base_branch, worktree_outcome, summary, completed_at,
 		active_channel, pinned, pinned_at, archived, hidden,
 		unread, quiet_for_owner, later, later_at, remind_at, sort_order, revision,
-		created_by_actor_kind, created_by_actor_id, created_at, updated_at
+		created_by_actor_kind, created_by_actor_id, created_at, updated_at, first_unread_event_id
 	FROM sessions
 `
 
@@ -251,7 +251,7 @@ func scanSession(row rowScanner) (storage.Session, error) {
 		&wtPath, &wtBranch, &baseBranch, &wtOutcome, &summary, &completedAt,
 		&activeChannel, &pinned, &pinnedAt, &archived, &hidden,
 		&unread, &quiet, &later, &laterAt, &remindAt, &s.SortOrder, &s.Revision,
-		&actorKind, &actorID, &s.CreatedAt, &s.UpdatedAt,
+		&actorKind, &actorID, &s.CreatedAt, &s.UpdatedAt, &s.FirstUnreadEventID,
 	)
 	if err != nil {
 		return storage.Session{}, err

@@ -479,6 +479,9 @@ func TestCapabilitiesAndHealthSlackBridgeFeatureFlag(t *testing.T) {
 			if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
 				t.Fatalf("decode /health: %v", err)
 			}
+			if !health.Features.AgentSwitch {
+				t.Fatal("missing next-turn agent switch capability")
+			}
 			if health.Features.SlackBridge != tc.wantBool ||
 				health.Features.SlackBridgeStatus.Available != tc.wantBool ||
 				health.Features.SlackBridgeStatus.Reason != tc.wantReason {

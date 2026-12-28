@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { vi } from 'vitest';
 import { fakeLocalFiles, type FakeFolder, type FakeLocalFiles } from '../harness/local-files.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { FilesActions, FilesView, type FilesOptions } from '../src/files/FilesView.js';
 import { filesTree } from '../src/files/files-tree.js';
@@ -52,11 +52,11 @@ export function open(files: FakeFolder | null = null, options: Partial<FilesOpti
     const [state, setState] = useState({ hidden: false, ignored: false, reveal: false, openOn: 'single-click' as const, ...options, front });
     put = next => setState(old => ({ ...old, ...next }) as typeof old);
     return (
-      <LocaleProvider locale="en"><ContextMenuProvider>
+      <LocaleProvider locale="en"><MenuProvider>
         <FilesActions front={state.front} hidden={state.hidden} onHidden={hidden => put({ hidden })} onSettings={vi.fn()} />
         <FilesView nav={{ defaultWorkspace: null, workspaces: [{ id: 'shop', name: 'shop', path: tree.path }], trees: [tree] }} options={state} front={state.front}
                    onOpenFile={onOpenFile} onNewSession={onNewSession} />
-      </ContextMenuProvider></LocaleProvider>
+      </MenuProvider></LocaleProvider>
     );
   }
   const view = renderWithOperations(<App />);

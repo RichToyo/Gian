@@ -1,33 +1,5 @@
-/* Shared local IM pieces: the composer's rich text (.imc-*) and the receipt
-   chips (.ima-receipt*). The file name is historical: v0.8.4 removed
-   Company IM, and its own rules (.ima-*, .imb-*) went after it. */
-
-/* Composer (WYSIWYG): the shared .imc-* pieces; the retired second composer's
-   card, foot and send rules went with it (v0.8.2 D-09). */
-.imc-toolbar { display: flex; gap: 2px; padding: 6px 8px 0; }
-.imc-toolbar button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-2); color: var(--text-2); }
-.imc-toolbar button:hover { background: var(--row-hover); color: var(--text); }
-.imc-toolbar svg { width: 15px; height: 15px; }
-.imc-editor { position: relative; }
-.imc-input { min-height: 22px; max-height: 240px; overflow: auto; padding: 10px 14px 6px; outline: none; line-height: 1.5; }
-.imc-placeholder { position: absolute; top: 10px; left: 14px; color: var(--text-3); pointer-events: none; }
-.imc-p { margin: 0; }
-.imc-b { font-weight: 700; } .imc-i { font-style: italic; } .imc-s { text-decoration: line-through; }
-.imc-code { font-family: var(--font-mono); font-size: 0.88em; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
-.imc-pre { display: block; font-family: var(--font-mono); font-size: var(--fz-12); background: var(--surface-2); padding: 8px 10px; border-radius: var(--r-2); }
-.imc-quote { margin: 0; padding-left: 10px; box-shadow: inset 2px 0 0 var(--hairline-2); color: var(--text-2); }
-.imc-ul, .imc-ol { margin: 0; padding-left: 22px; }
-.imc-link { color: var(--accent-text); }
-.imc-tool { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-2); color: var(--text-2); }
-.imc-tool:hover:not(:disabled), .imc-tool.on { background: var(--surface-2); color: var(--text); }
-.imc-tool svg { width: 16px; height: 16px; }
-.imc-emoji-wrap { position: relative; }
-.imc-emoji {
-  position: absolute; bottom: 36px; left: 0; display: flex; gap: 2px; padding: 4px; z-index: 10;
-  background: var(--surface); border-radius: var(--r-3); box-shadow: var(--shadow-2); border: 1px solid var(--hairline);
-}
-.imc-emoji button { width: 30px; height: 30px; border-radius: var(--r-2); font-size: 17px; }
-.imc-emoji button:hover { background: var(--row-hover); }
+/* The receipt chips (.ima-receipt*). The file name is historical: v0.8.4
+   removed Company IM, and its own rules went after it. */
 
 /* Receipts (screen 1b) */
 .ima-receipts { display: inline-flex; gap: 4px; margin-top: 4px; margin-right: 4px; vertical-align: top; }
@@ -36,16 +8,16 @@
   background: var(--surface-2); position: relative; overflow: hidden;
 }
 .ima-receipt-emoji { font-size: 13px; line-height: 1; display: inline-block; }
-.ima-receipt[data-phase='picked_up'] .ima-receipt-emoji { animation: ima-pop 420ms var(--ease, ease) both, ima-blink 300ms 600ms 1; }
-.ima-receipt[data-phase='thinking'] .ima-receipt-emoji { animation: ima-float 1.6s ease-in-out infinite; }
-.ima-receipt[data-phase='working'] .ima-receipt-emoji { animation: ima-tap 0.9s ease-in-out infinite; transform-origin: 70% 70%; }
+.ima-receipt[data-phase='picked_up'] .ima-receipt-emoji { animation: ima-pop var(--time-knob) var(--ease-control) both, ima-blink var(--time-knob) calc(3 * var(--time-knob)) 1; }
+.ima-receipt[data-phase='thinking'] .ima-receipt-emoji { animation: ima-float var(--time-work) ease-in-out infinite; }
+.ima-receipt[data-phase='working'] .ima-receipt-emoji { animation: ima-tap calc(var(--time-work) / 2) ease-in-out infinite; transform-origin: 70% 70%; }
 .ima-receipt[data-phase='working']::after {
   content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, color-mix(in oklab, var(--surface) 70%, transparent) 50%, transparent 70%);
-  animation: ima-sweep 1.8s linear infinite;
+  animation: ima-sweep var(--time-work) linear infinite;
 }
-.ima-receipt[data-phase='delegating'] { animation: ima-glow 1.8s ease-in-out infinite; }
-.ima-receipt[data-phase='needs_you'] { background: var(--warn-soft); animation: ima-attn 1.4s ease-in-out infinite; }
-.ima-receipt[data-phase='done'], .ima-receipt[data-phase='failed'] { animation: ima-settle 360ms var(--ease, ease) 1; }
+.ima-receipt[data-phase='delegating'] { animation: ima-glow var(--time-work) ease-in-out infinite; }
+.ima-receipt[data-phase='needs_you'] { background: var(--warn-soft); animation: ima-attn var(--time-work) ease-in-out infinite; }
+.ima-receipt[data-phase='done'], .ima-receipt[data-phase='failed'] { animation: ima-settle var(--time-knob) var(--ease-control) 1; }
 .ima-receipt[data-phase='failed'] { background: var(--danger-soft); }
 @keyframes ima-pop { from { transform: scale(0.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes ima-blink { 50% { transform: scaleY(0.2); } }
@@ -57,6 +29,3 @@
 @keyframes ima-settle { from { transform: scale(1.15); } to { transform: scale(1); } }
 /* The typing dots (.cv-typing in styles/conversations.css). */
 @keyframes ima-dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .ima-receipt, .ima-receipt::after, .ima-receipt-emoji { animation: none !important; }
-}

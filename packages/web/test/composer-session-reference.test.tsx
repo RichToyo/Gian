@@ -117,8 +117,8 @@ describe('Composer session references', () => {
     const user = userEvent.setup();
     const { onSend } = renderComposer();
 
-    await user.click(screen.getByRole('button', { name: 'Add context' }));
-    await user.click(screen.getByRole('button', { name: 'Reference conversation' }));
+    await user.click(screen.getByRole('button', { name: 'Add files and more' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reference conversation' }));
 
     // The picker lists sessions newest-first with workspace labels, excluding
     // the composer's own session.
@@ -154,8 +154,8 @@ describe('Composer session references', () => {
     const user = userEvent.setup();
     renderComposer();
 
-    await user.click(screen.getByRole('button', { name: 'Add context' }));
-    await user.click(screen.getByRole('button', { name: 'Reference conversation' }));
+    await user.click(screen.getByRole('button', { name: 'Add files and more' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reference conversation' }));
     await screen.findByTestId('session-reference-row-session-ref');
 
     const search = screen.getByPlaceholderText('Search conversations…');

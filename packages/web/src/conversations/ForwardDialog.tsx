@@ -9,13 +9,13 @@
  * `forward`, M4.H).
  */
 import { useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Forward, Hash, ListChecks, MessagesSquare, Search, X } from 'lucide-react';
+import { Hash, ListChecks, MessagesSquare } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { botLookFor, type BotLook } from './ConversationMessages.js';
 import type { ForwardCard, ForwardInput, ForwardedMessage, LocalImExtras } from './local-im-extras.js';
 import type { ConversationActor } from './shared-types.js';
+import { Button, Dialog, EmptyLine, PickList, PickRow, SearchInput, TextArea } from '../ui/index.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -69,6 +69,12 @@ export function ForwardDialog({ extras, source, messages, targets, bots, onClose
     setMentions(current => new Map(current).set(bot.id, bot.name));
     noteRef.current?.focus();
   };
+  /** Then on to the note, from where ⌘Enter sends. */
+  const pickFirst = () => {
+    if (!shown[0]) return;
+    setPicked(shown[0]);
+    requestAnimationFrame(() => noteRef.current?.focus());
+  };
   const send = async () => {
     if (!picked || busy) return;
     setBusy(true);
@@ -87,74 +93,54 @@ export function ForwardDialog({ extras, source, messages, targets, bots, onClose
     if (target.kind === 'group') return <Hash aria-hidden />;
     if (target.kind === 'thread') return <MessagesSquare aria-hidden />;
     const bot = target.bots[0];
-    return bot ? <BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={18} /> : <MessagesSquare aria-hidden />;
+    return bot ? <BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={20} /> : <MessagesSquare aria-hidden />;
   };
-  return createPortal(
-    <div className="cv-modal-back" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="cv-modal cv-forward" role="dialog" aria-modal="true" aria-labelledby="cv-forward-title" data-testid="forward-dialog"
-           onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-        <header className="cv-modal-hd">
-          <Forward aria-hidden />
-          <h2 id="cv-forward-title">{t(messages.length > 1 ? 'im.forward.titleMany' : 'im.forward.title')}</h2>
-          <span className="cv-tr-fill" />
-          <button type="button" className="cv-tr-btn" aria-label={t('im.edit.cancel')} onClick={onClose}><X aria-hidden /></button>
-        </header>
-        <div className="cv-forward-bundle" data-testid="forward-preview">
-          <b>{source.kind === 'group' ? `#${source.title}` : source.title}</b>
-          <span>{fill(t(messages.length === 1 ? 'im.forward.countOne' : 'im.forward.countMany'), { n: messages.length })}</span>
-          <span className="cv-forward-who">{participants.join(', ')}</span>
-          {onSelectMultiple && (
-            <button type="button" className="cv-li-btn" data-testid="forward-select-multiple" onClick={onSelectMultiple}>
-              <ListChecks aria-hidden />{t('im.forward.selectMultiple')}
-            </button>
-          )}
-        </div>
-        <label className="cv-forward-search">
-          <Search aria-hidden />
-          <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder={t('im.forward.search')}
-                 aria-label={t('im.forward.search')} data-testid="forward-search" />
-        </label>
-        <ul className="cv-forward-targets" role="listbox" aria-label={t('im.forward.to')}>
-          {shown.map(target => (
-            <li key={target.key} role="option" aria-selected={picked?.key === target.key}>
-              <button type="button" className="cv-row" data-testid={`forward-target-${target.key}`} aria-current={picked?.key === target.key ? 'true' : undefined}
-                      onClick={() => setPicked(target)}>
-                {icon(target)}
-                <span className="cv-row-main">
-                  <span className="cv-row-title">{target.title}</span>
-                  {target.sub && <span className="cv-row-sub">{target.sub}</span>}
-                </span>
-              </button>
-            </li>
-          ))}
-          {shown.length === 0 && <li className="cv-empty-line">{t('im.forward.none')}</li>}
-        </ul>
-        <div className="cv-forward-note">
-          <textarea ref={noteRef} rows={2} value={note} placeholder={t('im.forward.note')} aria-label={t('im.forward.note')} data-testid="forward-note"
-                    onChange={event => setNote(event.target.value)} disabled={!picked} />
-          {suggestions.length > 0 && (
-            <ul className="cv-forward-mentions" role="listbox" aria-label={t('imComposer.mention')} data-testid="forward-mentions">
-              {suggestions.map(bot => (
-                <li key={bot.id}>
-                  <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => mention(bot)} data-testid={`forward-mention-${bot.id}`}>
-                    <BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={16} />{bot.name}
-                    {bot.remote && <span className="cv-host"><span>@ {bot.remote.environmentName}</span></span>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        {error && <p className="cv-fail" role="alert" data-testid="forward-error">{error}</p>}
-        <footer className="cv-modal-ft">
-          <span className="cv-composer-note">{t('im.forward.payload')}</span>
-          <button type="button" className="cv-li-btn" onClick={onClose}>{t('im.edit.cancel')}</button>
-          <button type="button" className="cv-li-btn primary" disabled={!picked || busy} data-testid="forward-send" onClick={() => { void send(); }}>
-            <Forward aria-hidden />{t('im.forward.send')}
-          </button>
-        </footer>
+  return (
+    <Dialog
+      title={t(messages.length > 1 ? 'im.forward.titleMany' : 'im.forward.title')}
+      busy={busy}
+      error={error}
+      errorTestId="forward-error"
+      onClose={onClose}
+      data-testid="forward-dialog"
+      footer={(
+        <>
+          <span className="cv-forward-hint is-apart">{t('im.forward.payload')}</span>
+          <Button onClick={onClose}>{t('im.edit.cancel')}</Button>
+          <Button variant="primary" busy={busy} disabled={!picked} data-testid="forward-send" onClick={() => { void send(); }}>{t('im.forward.send')}</Button>
+        </>
+      )}
+    >
+      <div className="cv-forward-bundle" data-testid="forward-preview">
+        <b>{source.kind === 'group' ? `#${source.title}` : source.title}</b>
+        <span>{fill(t(messages.length === 1 ? 'im.forward.countOne' : 'im.forward.countMany'), { n: messages.length })}</span>
+        <span className="cv-forward-who">{participants.join(', ')}</span>
+        {onSelectMultiple && (
+          <Button size="sm" icon={<ListChecks />} data-testid="forward-select-multiple" onClick={onSelectMultiple}>{t('im.forward.selectMultiple')}
+          </Button>
+        )}
       </div>
-    </div>,
-    document.body,
+      <SearchInput value={query} onValueChange={setQuery} placeholder={t('im.forward.search')} data-testid="forward-search" onEnter={pickFirst} />
+      <PickList aria-label={t('im.forward.to')} className="cv-forward-targets">
+        {shown.map(target => (
+          <PickRow key={target.key} icon={icon(target)} name={target.title} sub={target.sub} picked={picked?.key === target.key}
+                   data-testid={`forward-target-${target.key}`} onClick={() => setPicked(target)} />
+        ))}
+      </PickList>
+      {shown.length === 0 && <EmptyLine>{t('im.forward.none')}</EmptyLine>}
+      <div className="cv-forward-note">
+        <TextArea ref={noteRef} rows={2} value={note} placeholder={t('im.forward.note')} aria-label={t('im.forward.note')} data-testid="forward-note"
+                  onChange={event => setNote(event.target.value)} disabled={!picked} />
+        {suggestions.length > 0 && (
+          <PickList className="cv-forward-mentions" aria-label={t('imComposer.mention')} data-testid="forward-mentions">
+            {suggestions.map(bot => (
+              <PickRow key={bot.id} icon={<BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={20} />}
+                       name={bot.name} end={bot.remote && `@ ${bot.remote.environmentName}`}
+                       data-testid={`forward-mention-${bot.id}`} onMouseDown={event => event.preventDefault()} onClick={() => mention(bot)} />
+            ))}
+          </PickList>
+        )}
+      </div>
+    </Dialog>
   );
 }

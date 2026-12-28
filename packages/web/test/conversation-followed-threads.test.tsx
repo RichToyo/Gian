@@ -17,6 +17,8 @@ import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { FollowedThreadsView, sendFollowedReply } from '../src/conversations/FollowedThreadsView.js';
 import { clearThreadDrafts, type ThreadSend } from '../src/conversations/ConversationThreadPane.js';
+import type { AnswerActions } from '../src/conversations/AnswerHere.js';
+import { DecisionAnswers } from '../src/conversations/decision-answers.js';
 import type { ConversationThread } from '../src/conversations/shared-types.js';
 import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
 import {
@@ -26,6 +28,7 @@ import {
 import { fixtureFollowedThreads } from '../src/conversations/followed-threads-fixture.js';
 import { httpFollowedThreads, probeFollowedThreads, type FollowedThreadsSocket } from '../src/conversations/followed-threads-http.js';
 import { mockFetch } from './setup.js';
+import { press, sendInline, typeInlineComposer } from './inline-composer-test-utils.js';
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -300,6 +303,7 @@ describe('Threads view', () => {
     expect(dm).toHaveTextContent('Release notes?');
     expect(dm).toHaveTextContent('3 replies');
     expect(dm).toHaveTextContent('2 new');
+    expect(within(dm).getAllByText('2 new').map(word => word.getAttribute('data-state'))).toEqual(within(dm).getAllByText('2 new').map(() => 'unread'));
     expect(within(dm).getByTestId('followed-inbox-dm-update-latest')).toHaveTextContent('Inbox: Published the notes.');
     const quiet = screen.getByTestId('followed-review-dm-later');
     expect(quiet).not.toHaveAttribute('data-unread');
@@ -346,13 +350,15 @@ function adapterWithReplies(extra: number, preview?: string) {
   const thread = room.thread as unknown as ConversationThread;
   const base = thread.items[0]!;
   for (let index = 1; index <= extra; index += 1) {
-    thread.items.push({ ...base, id: `more-${index}`, seq: base.seq + index * 10, createdAt: base.createdAt + index, text: preview ?? `Follow-up ${index}` });
+    thread.items.push({ ...base, id: `more-${index}`, seq: base.seq + index * 10, createdAt: base.createdAt + index, text: preview ?? `Follow-up ${index}`, decision: undefined });
   }
   thread.root.summary = { ...thread.root.summary, replyCount: thread.items.length };
   return { adapter, total: thread.items.length };
 }
 
-function InlineApp({ adapter, onOpen = () => undefined, onUnfollow = () => undefined, onSendReply, threads = withGroups }: {
+function InlineApp({ adapter, onOpen = () => undefined, onUnfollow = () => undefined, onSendReply, threads = withGroups, answers = null, answer = null }: {
+  answers?: DecisionAnswers | null;
+  answer?: AnswerActions | null;
   adapter: ReturnType<typeof fixtureConversations>;
   onOpen?: (thread: FollowedThread) => void;
   onUnfollow?: (thread: FollowedThread) => void;
@@ -360,11 +366,12 @@ function InlineApp({ adapter, onOpen = () => undefined, onUnfollow = () => undef
   threads?: readonly FollowedThread[];
 }) {
   const [store] = useState(() => new ConversationStore(adapter));
+  const [runtime] = useState(() => ({ store, answers }));
   const [unreadOnly, setUnreadOnly] = useState(false);
   return (
     <LocaleProvider>
       <FollowedThreadsView threads={threads} loaded error={null} unreadOnly={unreadOnly} onUnreadOnly={setUnreadOnly}
-                           unreadThreadCount={2} bots={new Map()} runtime={{ store }}
+                           unreadThreadCount={2} bots={new Map()} runtime={runtime} answer={answer}
                            onOpen={onOpen} onUnfollow={onUnfollow}
                            onSendReply={onSendReply ?? ((thread, input) => sendFollowedReply(store, thread, input))} />
     </LocaleProvider>
@@ -479,10 +486,11 @@ describe('Threads view: inline replies', () => {
     render(<InlineApp adapter={adapter} threads={withGroups.filter(row => row.channelId === 'build')} />);
     const card = screen.getByTestId('followed-build-question');
     const more = await within(card).findByTestId('followed-build-question-more');
-    expect(more).toHaveTextContent(`View ${total - 2} more replies`);
+    // The two last ones, and the older one that waits for an answer.
+    expect(more).toHaveTextContent(`View ${total - 3} more replies`);
     expect(within(card).getByTestId('followed-build-question-root')).toHaveTextContent('Check the build');
     expect(within(card).getAllByTestId(/^reply-/).map(row => row.textContent)).toEqual([
-      expect.stringContaining('Follow-up 3'), expect.stringContaining('Follow-up 4'),
+      expect.stringContaining('Decision for you'), expect.stringContaining('Follow-up 3'), expect.stringContaining('Follow-up 4'),
     ]);
     expect(card).toHaveTextContent(`${total} replies`);
 
@@ -490,9 +498,85 @@ describe('Threads view: inline replies', () => {
     expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(total);
     expect(within(card).queryByTestId('followed-build-question-more')).toBeNull();
     await user.click(within(card).getByTestId('followed-build-question-fewer'));
-    expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(2);
+    expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(3);
     // One read per card, not one per render.
     expect(adapter.writes.filter(write => write.op === 'send')).toEqual([]);
+  });
+
+  describe('a question that waits', () => {
+    const build = withGroups.filter(row => row.channelId === 'build');
+    /** A Host that takes the answer: the thread's next page has no question any more. */
+    const host = (adapter: ReturnType<typeof fixtureConversations>) => {
+      const thread = adapter.scenes.find(scene => scene.directory.items[0]!.channelId === 'build')!.thread as unknown as ConversationThread;
+      return {
+        thread,
+        answers: new DecisionAnswers(async envelope => {
+          const receipt = await adapter.answerDecision(envelope);
+          thread.items = thread.items.map(item => ({ ...item, decision: undefined }));
+          return receipt;
+        }),
+        sent: () => adapter.writes.flatMap(write => (write.op === 'answer' ? [write.input] : [])),
+      };
+    };
+
+    it('has its buttons, also under newer replies; the answer goes to its own place, and the page stays', async () => {
+      const { adapter } = adapterWithReplies(4);
+      const { answers, sent } = host(adapter);
+      const onOpen = vi.fn(), onOpenWorker = vi.fn();
+      const user = userEvent.setup();
+      render(<InlineApp adapter={adapter} threads={build} answers={answers} answer={{ onOpenWorker }} onOpen={onOpen} />);
+      const card = screen.getByTestId('followed-build-question');
+      const question = await within(card).findByTestId('decision-occurrence');
+      await user.click(within(question).getByRole('button', { name: 'Allow once' }));
+      await waitFor(() => expect(within(card).queryByTestId('decision-occurrence')).toBeNull());
+      expect(sent().map(({ params }) => params)).toEqual([{ occurrenceId: 'occurrence', optionId: 'once', inputs: {}, target: expect.objectContaining({ kind: 'channel_entry', channelId: 'build', rootId: 'question', entryId: 'private-thread' }) }]);
+      // Now only the two last ones, as in every thread.
+      expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(2);
+      expect([onOpen.mock.calls.length, onOpenWorker.mock.calls.length]).toEqual([0, 0]);
+      expect(screen.getByTestId('threads-view')).toBeInTheDocument();
+    });
+
+    it('an answer the Host refuses says why, and Retry sends the same one again', async () => {
+      const { adapter } = adapterWithReplies(0);
+      const { answers, sent } = host(adapter);
+      adapter.failAnswers(1, 'The bot is offline');
+      const user = userEvent.setup();
+      render(<InlineApp adapter={adapter} threads={build} answers={answers} answer={{ onOpenWorker: () => undefined }} />);
+      const card = screen.getByTestId('followed-build-question');
+      await user.click(await within(card).findByRole('button', { name: 'Allow once' }));
+      expect(await within(card).findByRole('alert')).toHaveTextContent('The bot is offline');
+      await user.click(within(card).getByTestId('decision-retry-occurrence'));
+      await waitFor(() => expect(within(card).queryByTestId('decision-occurrence')).toBeNull());
+      expect(sent()).toHaveLength(2);
+      expect(sent()[1]).toEqual(sent()[0]);
+    });
+
+    it('that starts a thread has them too', async () => {
+      const { adapter } = adapterWithReplies(0);
+      const { answers, thread } = host(adapter);
+      thread.root = { ...thread.root, decision: { ...thread.items[0]!.decision!, occurrenceId: 'first' } };
+      thread.items = [];
+      thread.root.summary = { replyCount: 0, latestReply: null, hasUnreadReplies: false };
+      const quiet = build.map(row => ({ ...row, root: { ...row.root, summary: { ...thread.root.summary, unreadReplyCount: 0 } } })) as unknown as FollowedThread[];
+      render(<InlineApp adapter={adapter} threads={quiet} answers={answers} answer={{ onOpenWorker: () => undefined }} />);
+      const root = screen.getByTestId('followed-build-question-root');
+      expect(await within(root).findByRole('button', { name: 'Allow once' })).toBeEnabled();
+    });
+
+    it('without a way to answer its choices are words, and without the Host’s question there is none', async () => {
+      const { adapter } = adapterWithReplies(0);
+      const { unmount } = render(<InlineApp adapter={adapter} threads={build} />);
+      const question = await screen.findByTestId('decision-occurrence');
+      expect(within(question).queryByRole('button')).toBeNull();
+      expect(question).toHaveTextContent('Allow once');
+      unmount();
+      const older = adapterWithReplies(0).adapter;
+      const { answers, thread } = host(older);
+      thread.items = thread.items.map(item => ({ ...item, decision: undefined }));
+      render(<InlineApp adapter={older} threads={build} answers={answers} answer={{ onOpenWorker: () => undefined }} />);
+      await waitFor(() => expect(screen.getAllByTestId(/^reply-/)).toHaveLength(2));
+      expect(document.querySelector('.cv-decision')).toBeNull();
+    });
   });
 
   it('shows both replies for a short thread, and a quiet line plus the reply box when there are none', async () => {
@@ -524,16 +608,16 @@ describe('Threads view: inline replies', () => {
     const card = screen.getByTestId('followed-build-question');
     await within(card).findByText('Build passed.');
     await user.click(within(card).getByTestId('followed-build-question-reply'));
-    const box = within(card).getByTestId('followed-build-question-composer').querySelector('textarea')!;
-    expect(box).toHaveFocus();
-    await user.type(box, 'Thanks, merging now{Enter}');
+    const box = within(card).getByTestId('followed-build-question-composer').querySelector<HTMLElement>('[role="textbox"]')!;
+    await waitFor(() => expect(box).toHaveFocus());
+    sendInline(box, 'Thanks, merging now');
     await within(card).findByText('Thanks, merging now');
     const sent = adapter.writes.filter(write => write.op === 'send').map(write => write.input);
     expect(sent).toEqual([expect.objectContaining({ action: 'reply', channelId: 'build', rootId: 'question', text: 'Thanks, merging now', alsoSend: false })]);
     expect(adapter.writes.some(write => write.op === 'ack' && write.input.rootId === 'question')).toBe(true);
     expect(onOpen).not.toHaveBeenCalled();
     expect(screen.getByTestId('threads-view')).toBeInTheDocument();
-    expect(box).toHaveValue('');
+    expect(box.textContent).toBe('');
   });
 
   it('passes Shift+Enter as a new line and Also send to the reply handler', async () => {
@@ -543,8 +627,10 @@ describe('Threads view: inline replies', () => {
     render(<InlineApp adapter={adapter} onSendReply={onSendReply} threads={withGroups.filter(row => row.channelId === 'build')} />);
     const card = screen.getByTestId('followed-build-question');
     await user.click(within(card).getByTestId('followed-build-question-reply'));
-    const box = within(card).getByTestId('followed-build-question-composer').querySelector('textarea')!;
-    await user.type(box, 'one{Shift>}{Enter}{/Shift}two');
+    const box = within(card).getByTestId('followed-build-question-composer').querySelector<HTMLElement>('[role="textbox"]')!;
+    typeInlineComposer(box, 'one');
+    act(() => press(box, 'Enter', { shiftKey: true }));
+    typeInlineComposer(box, 'two');
     await user.click(within(card).getByTestId('followed-build-question-also'));
     await user.click(within(card).getByRole('button', { name: 'Send reply' }));
     await waitFor(() => expect(onSendReply).toHaveBeenCalledTimes(1));

@@ -68,7 +68,7 @@ func TestSecretStoreAEADAndHostFallbackZeroPlaintextOnDisk(t *testing.T) {
 		t.Fatalf("loaded bundle mismatch: %+v", loaded)
 	}
 
-	// 2. Unavailable Keychain automatically falls back to 0600 encrypted host file AEAD.
+	// No credential can downgrade to a host-file key, even after a configuration reset.
 	fallbackDir := t.TempDir()
 	fbStore, err := NewSecretStore(SecretStoreOptions{
 		DataDir:  fallbackDir,
@@ -84,7 +84,10 @@ func TestSecretStoreAEADAndHostFallbackZeroPlaintextOnDisk(t *testing.T) {
 	}
 	if err := fbStore.Save(TokenBundle{
 		Bots: map[string]BotTokens{"bot-fb": {BotToken: secretBot, AppToken: secretApp}},
-	}); err != nil {
+	}); !errors.Is(err, im.ErrVaultUnavailable) {
+		t.Fatal("bot credentials require Keychain")
+	}
+	if err := fbStore.Save(TokenBundle{}); err != nil {
 		t.Fatalf("fallback Save: %v", err)
 	}
 	if fbStore.Backend() != "host_file_aead" {
@@ -103,7 +106,7 @@ func TestSecretStoreAEADAndHostFallbackZeroPlaintextOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fallback Load: %v", err)
 	}
-	if fbLoaded.Bots["bot-fb"].BotToken != secretBot {
+	if len(fbLoaded.Bots) != 0 {
 		t.Fatalf("fallback load mismatch")
 	}
 }

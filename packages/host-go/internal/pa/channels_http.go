@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/google/uuid"
 )
@@ -170,20 +171,11 @@ type aroundReader interface {
 	GetThreadAround(ctx context.Context, channelID, rootID, entryID string, limit int) (map[string]any, error)
 }
 
-// aroundFrom is the entry a page read asks for, and the bridge that reads it.
-func aroundFrom(bridge UnifiedIMBridge, r *http.Request) (string, aroundReader) {
-	entryID := strings.TrimSpace(r.URL.Query().Get("around"))
-	reader, ok := bridge.(aroundReader)
-	if entryID == "" || !ok {
-		return "", nil
-	}
-	return entryID, reader
-}
-
 // registerConversationDirectoryRoutes mounts the @gian/shared conversationRoutes,
 // groupRoutes, remoteBotRoutes, and followed-threads routes so 0.8 UI's Home IM panel,
 // Channels, Threads, and Remote & Devices views receive strict contract-compliant payloads.
 func (e *Engine) registerConversationDirectoryRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/pa/decisions/{occurrenceId}/answer", e.handleAnswerDecision)
 	mux.HandleFunc("GET /api/pa/group-settings", e.handleGetGroupSettings)
 	mux.HandleFunc("PUT /api/pa/group-settings", e.handlePutGroupSettings)
 	mux.HandleFunc("GET /api/pa/remote-bots", e.handleListRemoteBots)
@@ -616,7 +608,6 @@ func (e *Engine) handleListPAChannels(w http.ResponseWriter, r *http.Request) {
 			"members":   members,
 			"busy":      false,
 			"unread":    0,
-			"needsYou":  0,
 		})
 	}
 	if bridge := e.UnifiedIMBridge(); bridge != nil && len(items) < limit {
@@ -640,6 +631,10 @@ func (e *Engine) handleListPAChannels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if err := e.applyAttention(r.Context(), items); err != nil {
+		writeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nextCursor": nil,
 		"items":      items,
@@ -659,7 +654,11 @@ func (e *Engine) resolveBotForChannelID(ctx context.Context, channelID string) (
 }
 
 func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Request) {
-	channelID := r.PathValue("channelId")
+	view := e.preparePage(w, r)
+	if view == nil {
+		return
+	}
+	channelID := view.channel
 	if ch, ok := e.loadLocalGroupChannel(r.Context(), channelID); ok {
 		items := make([]map[string]any, 0, len(ch.Messages))
 		for _, m := range ch.Messages {
@@ -726,7 +725,7 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 			})
 			items = append(items, item)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		view.write(w, map[string]any{
 			"channelId":        ch.ChannelID,
 			"epoch":            ch.Epoch,
 			"revision":         ch.Revision,
@@ -743,23 +742,12 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 	bot, ok := e.resolveBotForChannelID(r.Context(), channelID)
 	if !ok {
 		if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), channelID) {
-			limit := parseIntQuery(r, "limit", 50)
-			if limit <= 0 || limit > 100 {
-				limit = 50
-			}
-			cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-			var page map[string]any
-			var err error
-			if entryID, reader := aroundFrom(bridge, r); reader != nil {
-				page, err = reader.GetHistoryAround(r.Context(), channelID, entryID, limit)
-			} else {
-				page, err = bridge.GetHistory(r.Context(), channelID, cursor, limit)
-			}
+			page, err := view.read(r.Context(), bridge)
 			if err != nil {
 				writeError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, page)
+			view.write(w, page)
 			return
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
@@ -774,6 +762,9 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 		botTitle = bot.ID
 	}
 
+	if view.at != nil {
+		limit = int(^uint(0) >> 1)
+	}
 	entries := e.dmEntries(r.Context(), bot, botTitle, limit)
 
 	items := make([]map[string]any, 0, len(entries))
@@ -798,7 +789,7 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 		AttachComposerFields(item, e.dataDir, channelID, entry.composer)
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	view.write(w, map[string]any{
 		"channelId":        channelID,
 		"epoch":            bot.ID,
 		"revision":         seq,
@@ -887,7 +878,9 @@ func (e *Engine) transcriptRows(ctx context.Context, rows *sql.Rows) []session.E
 		if err != nil {
 			continue
 		}
-		if rec.Display != nil {
+		// NativeContext also replays these rows. A Bot page caption must
+		// never replace the original user input in the provider's history.
+		if rec.Display != nil && rec.Display.Type != "user_message" {
 			rec.Type, rec.Data = rec.Display.Type, rec.Display.Data
 			rec.Display = nil
 		}
@@ -906,12 +899,17 @@ func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTit
 	rows, err := e.db.Reader().QueryContext(ctx, `
 		SELECT id, COALESCE(turn_id,''), COALESCE(call_id,''), type, data, created_at
 		FROM events
-		WHERE session_id = ? AND NOT EXISTS (
+		WHERE (session_id = ?1 OR session_id IN (
+			SELECT s.id FROM pa_events p JOIN sessions s
+			  ON s.id=json_extract(CASE WHEN json_valid(p.payload_json) THEN p.payload_json END,'$.previousSessionId')
+			WHERE p.bot_id=?2 AND p.kind='bot.agent_switched'
+			  AND s.created_by_actor_kind='internal_session' AND s.created_by_actor_id='bot:' || ?2
+		)) AND NOT EXISTS (
 			SELECT 1 FROM turns t WHERE t.id=events.turn_id
 			AND json_extract(CASE WHEN json_valid(t.config_json) THEN t.config_json END, '$.turn_origin.scope')='channel'
 		)
-		ORDER BY COALESCE(sequence, rowid) ASC, rowid ASC
-	`, bot.SessionID)
+		ORDER BY (SELECT s.rowid FROM sessions s WHERE s.id=events.session_id), COALESCE(sequence, rowid) ASC, rowid ASC
+	`, bot.SessionID, bot.ID)
 	if err != nil {
 		return nil
 	}
@@ -980,7 +978,11 @@ func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTit
 }
 
 func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request) {
-	channelID := r.PathValue("channelId")
+	view := e.preparePage(w, r)
+	if view == nil {
+		return
+	}
+	channelID := view.channel
 	rootID := r.PathValue("rootId")
 	if ch, ok := e.loadLocalGroupChannel(r.Context(), channelID); ok {
 		var rootMsg *localGroupMessage
@@ -1051,7 +1053,7 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 			ContextItems:     rootMsg.ContextItems,
 			ComposerDocument: rootMsg.ComposerDocument,
 		})
-		writeJSON(w, http.StatusOK, map[string]any{
+		view.write(w, map[string]any{
 			"channelId":        ch.ChannelID,
 			"epoch":            ch.Epoch,
 			"revision":         ch.Revision,
@@ -1069,23 +1071,12 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 	bot, ok := e.resolveBotForChannelID(r.Context(), channelID)
 	if !ok {
 		if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), channelID) {
-			limit := parseIntQuery(r, "limit", 50)
-			if limit <= 0 || limit > 100 {
-				limit = 50
-			}
-			cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-			var page map[string]any
-			var err error
-			if entryID, reader := aroundFrom(bridge, r); reader != nil {
-				page, err = reader.GetThreadAround(r.Context(), channelID, rootID, entryID, limit)
-			} else {
-				page, err = bridge.GetThread(r.Context(), channelID, rootID, cursor, limit)
-			}
+			page, err := view.read(r.Context(), bridge)
 			if err != nil {
 				writeError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, page)
+			view.write(w, page)
 			return
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
@@ -1095,7 +1086,7 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 	if botTitle == "" {
 		botTitle = bot.ID
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	view.write(w, map[string]any{
 		"channelId":        channelID,
 		"epoch":            bot.ID,
 		"revision":         0,
@@ -1304,10 +1295,11 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 				turnSrc = "thread"
 			}
 			if _, wakeErr := e.SendBotMessage(r.Context(), bid, BotMessageRequest{
-				IMWake: true,
+				IMWake:  true,
 				OwnerIM: true,
-				Text:   req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
+				Text:    req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 				TurnSource:           turnSrc,
+				TriggerMsgID:         entryID,
 				ChannelID:            chID,
 				Epoch:                chEpoch,
 				RootID:               rootID,
@@ -1411,6 +1403,10 @@ func (e *Engine) handlePAChannelReaction(present bool) http.HandlerFunc {
 		channelID := r.PathValue("channelId")
 		entryID := r.PathValue("entryId")
 		emoji := r.PathValue("emoji")
+		if !im.ValidReactionEmoji(emoji) {
+			writeError(w, ErrInvalidArgument)
+			return
+		}
 		if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), channelID) {
 			res, err := bridge.SetReaction(r.Context(), channelID, entryID, emoji, present)
 			if err != nil {
@@ -1442,7 +1438,12 @@ func (e *Engine) handleListFollowedThreads(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "followed threads unavailable"})
 		return
 	}
-	page, err := bridge.ListFollowedThreads(r.Context())
+	entries, err := e.conversationEntries(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	page, err := followedPage(r.Context(), bridge, entries)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1469,6 +1470,7 @@ func (e *Engine) handleListFollowedThreads(w http.ResponseWriter, r *http.Reques
 		rootID, _ := root["id"].(string)
 		byID[channelID+"\x00"+rootID] = row
 	}
+	addQuestionThreads(r.Context(), bridge, byID, entries)
 	for id, marker := range markers {
 		if !marker.Following {
 			delete(byID, id)
@@ -1578,9 +1580,11 @@ func (e *Engine) handlePutFollowedThreads(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if _, err := bridge.GetFollowedThread(r.Context(), env.Params.RootID); err != nil {
-		writeError(w, err)
-		return
+	if !e.IsQuestionRoot(r.Context(), env.Params.ChannelID, env.Params.RootID) {
+		if _, err := bridge.GetFollowedThread(r.Context(), env.Params.RootID); err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	page, err := bridge.ListFollowedThreads(r.Context())
 	if err != nil {
@@ -1621,6 +1625,9 @@ func (e *Engine) handlePutFollowedThreads(w http.ResponseWriter, r *http.Request
 	if err := tx.Commit(); err != nil {
 		writeError(w, err)
 		return
+	}
+	if notifier, ok := bridge.(interface{ NotifyOwnerChange(string, string) }); ok {
+		notifier.NotifyOwnerChange("message", env.Params.ChannelID)
 	}
 	writeJSON(w, http.StatusOK, receipt)
 }
@@ -1812,6 +1819,7 @@ func (e *Engine) extractAssistantTurnReply(ctx context.Context, sessionID, turnI
 // HandleBotTurnFinished mirrors a completed PA bot control-session turn back to its
 // originating local group channel (if any) and returns a ChannelChangeEvent for WS broadcast.
 func (e *Engine) HandleBotTurnFinished(ctx context.Context, botID, turnID string) (*ChannelChangeEvent, error) {
+	defer e.botTurnEnded(ctx, botID)
 	bot, err := e.GetBot(ctx, botID)
 	if err != nil {
 		return nil, err
@@ -2553,7 +2561,7 @@ func (e *Engine) lookupBotDMEntryComposer(ctx context.Context, bot Bot, entryID 
 			store := session.NewEventStore(e.db, nil)
 			if rec, dErr := store.DecodeStoredEvent(ctx, entryID, kind, raw); dErr == nil {
 				data := rec.Data
-				if rec.Display != nil {
+				if rec.Display != nil && rec.Display.Type != "user_message" {
 					data = rec.Display.Data
 				}
 				return extractComposerFromMap(data), true

@@ -49,7 +49,7 @@ func (s *Service) probeExternal(ctx context.Context, id string, discover bool) (
 	}
 	switch c.Transport {
 	case "stdio":
-		if c.Command == "" || validateExternalMetadata(c) != nil {
+		if validateExternalMetadata(c) != nil || validateStdio(&c, nil) != nil {
 			result.Reason = "bad_config"
 			return finish("misconfigured", "Invalid command or environment configuration")
 		}
@@ -89,7 +89,7 @@ func (s *Service) probeExternal(ctx context.Context, id string, discover bool) (
 		default:
 			return ConnectorTestResult{}, ErrRateLimited
 		}
-		tools, err = probeStdio(probeCtx, c)
+		tools, err = s.probeStdio(probeCtx, c)
 	} else {
 		tools, err = probeHTTP(probeCtx, c.URL, discover)
 	}
@@ -195,10 +195,31 @@ func readMessage(raw []byte, id string) incoming {
 }
 
 func probeMCP(exchange exchangeFunc, discover bool) ([]ToolSummary, error) {
+	tools, err := initializeMCP(exchange, discover)
+	if err != nil || tools == nil {
+		return nil, err
+	}
+	return toolSummaries(tools), nil
+}
+
+type mcpTool struct {
+	ToolSummary
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+func toolSummaries(tools []mcpTool) []ToolSummary {
+	out := make([]ToolSummary, len(tools))
+	for i, tool := range tools {
+		out[i] = tool.ToolSummary
+	}
+	return out
+}
+
+func initializeMCP(exchange exchangeFunc, discover bool) ([]mcpTool, error) {
 	raw, err := exchange(probeRequest{"2.0", "health-probe", "initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.4"},
+		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.5"},
 	}}, "")
 	var init struct {
 		Version      string                     `json:"protocolVersion"`
@@ -221,14 +242,18 @@ func probeMCP(exchange exchangeFunc, discover bool) ([]ToolSummary, error) {
 	if _, err := exchange(probeRequest{"2.0", "", "notifications/initialized", struct{}{}}, init.Version); err != nil {
 		return nil, orElse(err, "not_mcp", "initialized notification failed")
 	}
-	tools := []ToolSummary{}
+	return listMCPTools(exchange, init.Version)
+}
+
+func listMCPTools(exchange exchangeFunc, version string) ([]mcpTool, error) {
+	tools := []mcpTool{}
 	params := map[string]string{}
 	for page := 1; page <= maxPages; page++ {
 		req := probeRequest{"2.0", fmt.Sprintf("tools-%d", page), "tools/list", params}
-		raw, err := exchange(req, init.Version)
+		raw, err := exchange(req, version)
 		var list struct {
-			Tools []ToolSummary `json:"tools"`
-			Next  string        `json:"nextCursor"`
+			Tools []mcpTool `json:"tools"`
+			Next  string    `json:"nextCursor"`
 		}
 		if err != nil || json.Unmarshal(raw, &list) != nil || list.Tools == nil {
 			return nil, orElse(err, "tools", "tools/list failed")
@@ -274,13 +299,22 @@ func canBeSecret(value string) bool {
 // spanning the display limit cannot be partially exposed.
 func publicTools(tools []ToolSummary, values ...string) []ToolSummary {
 	secrets := slices.DeleteFunc(values, func(v string) bool { return !canBeSecret(v) })
+	return redactTools(tools, secrets)
+}
+
+func redactTools(tools []ToolSummary, secrets []string) []ToolSummary {
 	// The longest first: one secret can be a part of another.
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	for i := range tools {
-		for _, value := range secrets {
-			tools[i].Name = strings.ReplaceAll(tools[i].Name, value, blanked)
-			tools[i].Description = strings.ReplaceAll(tools[i].Description, value, blanked)
+	var pairs []string
+	for _, value := range secrets {
+		if value != "" {
+			pairs = append(pairs, value, blanked)
 		}
+	}
+	redact := strings.NewReplacer(pairs...)
+	for i := range tools {
+		tools[i].Name = redact.Replace(tools[i].Name)
+		tools[i].Description = redact.Replace(tools[i].Description)
 		description := []rune(strings.TrimSpace(tools[i].Description))
 		if len(description) > 256 {
 			description = description[:256]

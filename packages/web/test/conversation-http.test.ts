@@ -9,6 +9,7 @@ import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { httpConversations, probeConversations } from '../src/conversations/conversations-http.js';
 import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
 import { connectHostConversations } from '../src/conversations/host-conversations.js';
+import type { ConversationHistory, ConversationThread } from '../src/conversations/shared-types.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { mockFetch } from './setup.js';
 
@@ -48,6 +49,54 @@ describe('HTTP conversation adapter', () => {
       'GET /api/pa/channels/build/history',
       'GET /api/pa/channels/build/threads/question',
     ]);
+  });
+
+  it('shows every channel of an owner with more than one page of them', async () => {
+    const [one] = (await fixtureConversations().directory() as { items: Array<Record<string, unknown>> }).items;
+    const page = (from: number, count: number, nextCursor: string | null) => ({ nextCursor, items: Array.from({ length: count }, (_, at) => ({ ...one, channelId: `c-${from + at}` })) });
+    const calls: string[] = [];
+    mockFetch(async url => { calls.push(String(url)); return Response.json(calls.length === 1 ? page(0, 100, 'b') : calls.length === 2 ? page(100, 100, 'c') : page(200, 30, null)); });
+    const store = new ConversationStore(httpConversations());
+    await store.loadDirectory();
+    expect(calls).toEqual(['/api/pa/channels', '/api/pa/channels?cursor=b', '/api/pa/channels?cursor=c']);
+    expect(store.getSnapshot().directory).toHaveLength(230);
+    expect(store.getSnapshot().directory.at(-1)!.channelId).toBe('c-229');
+  });
+
+  // The page schemas end at 100: what is put together from pages has no such end.
+  it('shows a conversation and a thread of more than one page, and a channel of more than 100 members', async () => {
+    const source = fixtureConversations();
+    const history = await source.history('build', {}) as ConversationHistory;
+    const thread = await source.thread('build', 'question', {}) as ConversationThread;
+    const [entry] = (await source.directory() as { items: Array<{ members: Array<Record<string, unknown>> }> }).items;
+    const size = 250;
+    /** Newest first, 100 at a time: `cursor` is where the next page ends. */
+    const page = <T extends { items: readonly { id: string }[] }>(of: T, url: string) => {
+      const end = Number(new URL(url, 'http://example.test').searchParams.get('cursor') ?? size);
+      const from = Math.max(0, end - 100);
+      return { ...of, newerCursor: null, nextCursor: from > 0 ? String(from) : null, items: Array.from({ length: end - from }, (_, at) => ({ ...of.items.at(-1)!, id: `m-${from + at}`, seq: from + at + 1 })) };
+    };
+    mockFetch(async input => {
+      const url = String(input);
+      if (url.includes('/history')) return Response.json(page(history, url));
+      if (url.includes('/threads/')) return Response.json(page(thread, url));
+      return Response.json({ nextCursor: null, items: [{ ...entry, members: [...entry!.members, ...Array.from({ length: 150 }, (_, at) => ({ kind: 'bot', id: `b-${at}`, name: `Bot ${at}` }))] }] });
+    });
+    const store = new ConversationStore(httpConversations());
+    await store.loadDirectory();
+    expect(store.getSnapshot().directory[0]!.members.length).toBeGreaterThan(150);
+    await store.loadHistory('build');
+    await store.loadThread('build', 'question');
+    for (let more = 0; more < 5; more += 1) {
+      const { history: read, threads } = store.channel('build');
+      if (read!.nextCursor) await store.loadHistory('build', { cursor: read!.nextCursor });
+      const replies = threads.get('question')!;
+      if (replies.nextCursor) await store.loadThread('build', 'question', { cursor: replies.nextCursor });
+    }
+    const all = Array.from({ length: size }, (_, at) => `m-${at}`);
+    expect(store.channel('build').history!.items.map(item => item.id)).toEqual(all);
+    expect(store.channel('build').threads.get('question')!.items.map(item => item.id)).toEqual(all);
+    expect(store.channel('build').error).toBeNull();
   });
 
   it('keeps path IDs out of the query and body, and encodes them', async () => {

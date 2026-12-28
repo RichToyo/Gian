@@ -86,15 +86,20 @@ export function upsertPendingApproval(approval: ApprovalFrame, quietForOwner = f
   if (records.delete(key)) changed();
 }
 
-/** The first request a chat is waiting on, re-read as requests come and go;
- *  undefined while none is known. */
-export function usePendingApprovalFor(sessionId: string): PendingApprovalRecord | undefined {
-  useSyncExternalStore(
-    listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    () => version,
-  );
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+/** The ids of the requests a chat is waiting on, as one string: it changes when one comes or goes. */
+export function usePendingApprovalIds(sessionId: string): string {
+  return useSyncExternalStore(subscribe, () => [...records.values()]
+    .filter(record => record.sessionId === sessionId && record.status === 'pending').map(record => record.id ?? '').sort().join(' '));
+}
+
+/** The first request a chat is waiting on (or the one of that id), re-read as
+ *  requests come and go; undefined while none is known. */
+export function usePendingApprovalFor(sessionId: string, approvalId?: string): PendingApprovalRecord | undefined {
+  useSyncExternalStore(subscribe, () => version);
   for (const record of records.values()) {
-    if (record.sessionId === sessionId && record.status === 'pending') return record;
+    if (record.sessionId === sessionId && record.status === 'pending' && (approvalId === undefined || record.id === approvalId)) return record;
   }
   return undefined;
 }

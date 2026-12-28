@@ -101,9 +101,8 @@ describe('ChangesDiffBody', () => {
     renderBody();
     await screen.findByText(/2 files/);
     expect(document.querySelector('.cs-head')).toBeNull();
-    expect(document.querySelector('.cs-pinned-head .cs-toolbar')).not.toBeNull();
-    expect(document.querySelector('.cs-stats .add')?.textContent).toBe('+8');
-    expect(document.querySelector('.cs-stats .del')?.textContent).toBe('−1');
+    expect(document.querySelector('.tool-row .file-lines .add')?.textContent).toBe('+8');
+    expect(document.querySelector('.tool-row .file-lines .del')?.textContent).toBe('−1');
     expect(loadChanged).toHaveBeenCalledWith('ws:demo', 'branch', null, null, null, undefined);
   });
 
@@ -203,8 +202,7 @@ describe('ChangesDiffBody', () => {
 
     const wrapToggle = screen.getByLabelText('Disable word wrap');
     expect(wrapToggle).toHaveAttribute('aria-pressed', 'true');
-    expect(wrapToggle).toHaveClass('active');
-    expect(document.querySelector('.cs-root')).not.toHaveClass('cs-nowrap');
+    expect(document.querySelector('.sheet-diff')).not.toHaveClass('nowrap');
 
     const layoutToggle = screen.getByLabelText('Stacked view');
     expect(layoutToggle).toHaveAttribute('data-layout', 'side-by-side');
@@ -230,8 +228,7 @@ describe('ChangesDiffBody', () => {
     fireEvent.click(wrapToggle);
     const enableWrap = screen.getByLabelText('Enable word wrap');
     expect(enableWrap).toHaveAttribute('aria-pressed', 'false');
-    expect(enableWrap).not.toHaveClass('active');
-    expect(document.querySelector('.cs-root')).toHaveClass('cs-nowrap');
+    expect(enableWrap).toHaveAttribute('aria-pressed', 'false');
     expect(document.querySelector('.sheet-diff')).toHaveClass('nowrap');
     expect(document.querySelectorAll('.sheet-diff-split-panes')).toHaveLength(1);
     expect(document.querySelectorAll('.sheet-diff-pane')).toHaveLength(2);
@@ -239,8 +236,8 @@ describe('ChangesDiffBody', () => {
     expect(localStorage.getItem('gian.sheet.wordwrap')).toBe('off');
 
     fireEvent.click(enableWrap);
-    expect(screen.getByLabelText('Disable word wrap')).toHaveClass('active');
-    expect(document.querySelector('.cs-root')).not.toHaveClass('cs-nowrap');
+    expect(screen.getByLabelText('Disable word wrap')).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelector('.sheet-diff')).not.toHaveClass('nowrap');
     expect(localStorage.getItem('gian.sheet.wordwrap')).toBe('on');
   });
 
@@ -283,7 +280,7 @@ describe('ChangesDiffBody', () => {
 
     // Collapse one block, then switch scope: the fold stays, the patch cache
     // is dropped (same path under another comparison is a different diff).
-    fireEvent.click(document.querySelector('.cs-file[data-path="src/a.ts"] .cs-file-head')!);
+    fireEvent.click(document.querySelector('.cs-file[data-path="src/a.ts"] button.file-head')!);
     expect(document.querySelectorAll('.cs-file.collapsed').length).toBe(1);
     act(() => setChangesDiffScope('ws:demo', 'all'));
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('ws:demo', 'all', null, null, null, undefined));
@@ -360,7 +357,7 @@ describe('ChangesDiffBody', () => {
     expect(loadChanged).toHaveBeenCalledTimes(2);
   });
 
-  // The TurnDiffChip sends the RAW transcript path (absolute for Claude);
+  // The status panel sends the RAW transcript path (absolute for Claude);
   // the inspector list carries host-normalized paths. The anchor must still
   // expand and scroll the right block (matchChangedFilePath).
   it('an anchor request with a raw absolute transcript path resolves to the normalized list path', async () => {

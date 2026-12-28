@@ -26,7 +26,6 @@ const BASE = [
   { name: 'dm', q: 'scene=dm', mock: 'dm-threads' },
   { name: 'dm-thread', q: 'scene=dmthread', mock: 'dm-thread-question' },
   { name: 'status-tasks', q: 'scene=tasks', mock: 'status-tasks' },
-  { name: 'worker', q: 'scene=worker', mock: 'worker-conversation' },
   { name: 'filter-active', q: 'scene=active', mock: 'sidebar-active-on' },
   { name: 'filter-unread', q: 'scene=unread', mock: 'sidebar-unread' },
   { name: 'filter-needs', q: 'scene=needs', mock: 'sidebar-needs-you' },

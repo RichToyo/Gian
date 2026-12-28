@@ -26,8 +26,8 @@ describe('stable core UI visual contracts', () => {
       <Topbar onOpenSearch={vi.fn()} canGoBack={false} canGoForward={false} onBack={vi.fn()} onForward={vi.fn()} panel2View="terminal" onSelectPanel2={vi.fn()} browserAvailable />,
     ));
     // ←, →, then Browser, Terminal, Preview.
-    expectRuleIcons(container.querySelectorAll<SVGSVGElement>('.tb-icon svg.lucide'), 5);
-    expect(screen.getByTestId('topbar-mode-terminal')).toHaveClass('on');
+    expectRuleIcons(container.querySelectorAll<SVGSVGElement>('.ui-ibtn svg.lucide'), 5);
+    expect(screen.getByTestId('topbar-mode-terminal')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('renders the top bar: the buttons, Search, then the Panel 2 modes', () => {

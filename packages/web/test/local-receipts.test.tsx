@@ -13,6 +13,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { deriveScopePendingStatus } from '../src/conversations/delivery-status.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras, fixturePhases } from '../src/conversations/local-im-extras-mock.js';
 import { messageReceipts, phaseKey, scopeActivity } from '../src/conversations/receipts-model.js';
@@ -71,13 +72,31 @@ async function view(edit: (deliveries: Delivery[][]) => void, extras = createMoc
   return screen.findByTestId('conversation-build');
 }
 
+describe('a message its bot gets once its agent has changed (v0.8.5)', () => {
+  const held = new Map([[phaseKey('m', 'a'), 'held' as const]]);
+
+  it('is Queued as long as its delivery says only accepted', () => {
+    expect(messageReceipts(message([{ botId: 'a', state: 'accepted' }]), held)).toEqual({ chips: [], lines: [{ botId: 'a', state: 'queued' }] });
+    expect(messageReceipts(message([{ botId: 'a', state: 'working' }]), held)).toEqual({ chips: [{ botId: 'a', phase: 'working' }], lines: [] });
+    // A question that is gone from the page leaves nothing behind.
+    expect(messageReceipts(message([]), held)).toEqual({ chips: [], lines: [] });
+  });
+
+  it('counts as waiting for the bot, not as the bot’s work', () => {
+    const waits = [message([{ botId: 'a', state: 'accepted' }])];
+    expect(scopeActivity(waits, held)).toEqual({ working: [], waiting: [] });
+    expect(deriveScopePendingStatus(waits, new Map([['a', { id: 'a', name: 'Inbox' }]]), held)).toMatchObject({ state: 'queued', bots: [{ id: 'a', name: 'Inbox' }] });
+    expect(deriveScopePendingStatus(waits, new Map())).toBeNull();
+  });
+});
+
 describe('receipts on a local conversation', () => {
   it('shows a wake failure and retries the exact IM receipt', async () => {
     const error = 'RUNTIME_UNAVAILABLE: Antigravity session did not hydrate model configOptions.';
     const root = await view(lists => { lists[0] = [{ botId: 'inbox', state: 'failed', dispatchId: 'im-receipt:bot_inbox', error }]; });
     const pill = await within(root).findByTestId('delivery-question-inbox');
     expect(pill).toHaveTextContent('Inbox · Failed');
-    expect(pill).toHaveAttribute('title', error);
+    expect(pill).toHaveAttribute('data-tip', error);
     expect(within(root).getByTestId('delivery-error-question-inbox')).toHaveTextContent(error);
     const request = vi.spyOn(api, 'imRequest').mockResolvedValue({ receipts: [] });
     try {
@@ -123,7 +142,7 @@ describe('receipts on a local conversation', () => {
   it('gives a same-name remote bot no extra badge; its host shows on hover', async () => {
     const root = await view(lists => { lists[0] = [{ botId: 'review', state: 'accepted' }, { botId: 'inbox', state: 'paused' }]; }, undefined, { remoteReview: true });
     const chip = await within(root).findByTestId('receipt-question-review');
-    expect(chip).toHaveAttribute('title', 'Review @ Mac mini · Picked up');
+    expect(chip).toHaveAttribute('data-tip', 'Review @ Mac mini · Picked up');
     expect(chip).not.toHaveTextContent('Mac mini');
     expect(within(root).getByTestId('delivery-question-inbox')).toHaveTextContent('Inbox · Paused');
   });

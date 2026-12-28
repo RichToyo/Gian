@@ -2,6 +2,8 @@ import { notifyConnectorsChanged } from '../bots/connectors-changed.js';
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
 import { invalidateImDirectory } from '../conversations/im-directory.js';
 import { notifyImLiveRefresh } from '../conversations/im-live-refresh.js';
+import type { ImDraft } from '../conversations/im-types.js';
+import { draftsOnHost } from '../conversations/scope-memory.js';
 import { applyEventsSubscribed, resubscribeFollowedSessions } from './event-subscriptions.js';
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type {
@@ -27,7 +29,6 @@ import {
   SLASH_CACHE_INVALIDATED_EVENT,
 } from '../components/composer/capabilities.js';
 import { invalidateAllChangesDiffs } from './use-changes-diff.js';
-import { isQuietSession } from '../presentation/messages-inbox.js';
 import { toast } from '../feedback.js';
 import { EN } from '../i18n/en.js';
 import { newerConfig } from '../theme.js';
@@ -137,13 +138,13 @@ interface UseAppSocketInput {
   setPendingBySession: Setter<Record<string, boolean>>;
   setQueueBySession: Setter<Record<string, QueueEntry[]>>;
   setPlanStateBySession: Setter<Record<string, PlanLifecycleState>>;
-  markSessionHistoryLive: (sessionId: string) => void;
+  markSessionHistoryLive: (sessionId: string, event?: EventEnvelope) => void;
   rebuildSessionHistory: (sessionId: string, executor: Executor) => void;
   /** Operation store — canonical session data applied here defensively
    *  absorbs matching overlays (proposal §4.3). */
   operationStore: OperationStore;
-  /** Operation dispatcher — the auto first-queued send and the unread
-   *  auto-clear dispatch through the operation layer (Phase 2b). */
+  /** Operation dispatcher — the auto first-queued send dispatches through
+   *  the operation layer (Phase 2b). */
   ops: OperationDispatcher;
   translate?: (key: string) => string;
   /** Global attention signal (Host-gated single source for system
@@ -154,7 +155,7 @@ interface UseAppSocketInput {
   /** Fired after `state_sync` has written the session list into the ref.
    *  An empty list here is a real catalog, not "still loading". */
   onSessionSnapshot?: () => void;
-  /** Fired when a newly created session is selected so App can switch mode to sessions. */
+  /** The Host answered this window's own request for a new session with this id. */
   onSessionCreatedSelect?: (sessionId: string) => void;
   /** Fork recovery for `state_sync` and `session:created`. The session is
    *  already in `sessionsRef`. The handler compares the stored fork sequence
@@ -359,7 +360,7 @@ export function useAppSocket(input: UseAppSocketInput): void {
           return next === existing ? previous : { ...previous, [envelope.session_id]: next };
         });
       }
-      current.markSessionHistoryLive(envelope.session_id);
+      current.markSessionHistoryLive(envelope.session_id, envelope);
       if (current.isTranscriptDetached?.(envelope.session_id)) return;
       current.setItemsBySession(previous => {
         const list = previous[envelope.session_id] ?? [];
@@ -637,9 +638,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
           invalidateAllChangesDiffs();
           return;
         case 'session:created': {
-          // Create frames own selection and pendingFirstMessage even if a
-          // reconnect state_sync already exposed their session id.
-          const sessionFork = message.origin === 'session-fork';
+          // Every window hears of every new session: one that another window,
+          // an automation or a bot started joins the list and opens nowhere.
           current.sessionsRef.current = [
             message.session,
             ...current.sessionsRef.current.filter(session => session.id !== message.session.id),
@@ -648,52 +648,50 @@ export function useAppSocket(input: UseAppSocketInput): void {
             message.session,
             ...previous.filter(session => session.id !== message.session.id),
           ]);
-          const selectCreatedSession = () => {
-            current.onSessionCreatedSelect?.(message.session.id);
-            current.setActiveSessionId(message.session.id);
-          };
-          if (sessionFork) {
-            // Fork broadcasts are global, but selection is window-local. Only
-            // the tab that minted this exact target id follows the child, and
-            // only when that remember is still newer than the user's navigation.
+          if (message.origin === 'session-fork') {
+            // Only the tab that minted this exact target id follows the child,
+            // and only when that remember is still newer than the user's navigation.
             if (current.onRecoveredForkSession) current.onRecoveredForkSession(message.session.id);
-            else if (consumeForkNavigation(message.session.id)) selectCreatedSession();
+            else if (consumeForkNavigation(message.session.id)) {
+              current.onSessionCreatedSelect?.(message.session.id);
+              current.setActiveSessionId(message.session.id);
+            }
             return;
           }
-          // The Host also announces background Worker creation to every window.
-          if (isQuietSession(message.session)) return;
-          selectCreatedSession();
-          // The creating/forking busy state is driven by the pending
-          // operation run in App and ends on operation:result — nothing to
-          // clear here.
+          // Never erase a transcript already hydrated for this id;
+          // initialize only a genuinely unseen session.
+          current.setItemsBySession(previous => (
+            previous[message.session.id] === undefined
+              ? { ...previous, [message.session.id]: [] }
+              : previous
+          ));
+          return;
+        }
+        case 'operation:result': {
+          // The Host answers only the window that asked, right after its
+          // `session:created`: this names the session that opens here.
+          if (message.request_type !== 'session:create' || !message.ok) return;
+          const result = message.result;
+          if (!result || !('session_id' in result)) return;
+          const created = current.sessionsRef.current.find(session => session.id === result.session_id);
+          if (!created) return;
+          current.onSessionCreatedSelect?.(created.id);
+          current.setActiveSessionId(created.id);
           const pending = pendingFirstMessageForCreatedSession(
             current.pendingFirstMessageRef.current,
-            message.session,
-            message.origin,
+            created,
           );
-          if (pending) {
-            current.pendingFirstMessageRef.current = null;
-            // The active-session effect cannot commit before this WebSocket
-            // handler returns. Subscribe synchronously so the first
-            // message's canonical user event cannot race ahead of the new
-            // Session subscription and leave a confirmed optimistic copy
-            // beside history hydration.
-            input.ws.send({
-              type: 'events:subscribe',
-              session_id: message.session.id,
-            });
-            // Screenshot Blobs can only be uploaded after the Session exists.
-            // The operation path is async; selection already happened above.
-            void deliverCreatedSessionFirstMessage(pending, message.session, current);
-          } else {
-            // Never erase a transcript already hydrated for this id;
-            // initialize only a genuinely unseen session.
-            current.setItemsBySession(previous => (
-              previous[message.session.id] === undefined
-                ? { ...previous, [message.session.id]: [] }
-                : previous
-            ));
-          }
+          if (!pending) return;
+          current.pendingFirstMessageRef.current = null;
+          // The active-session effect cannot commit before this WebSocket
+          // handler returns. Subscribe synchronously so the first
+          // message's canonical user event cannot race ahead of the new
+          // Session subscription and leave a confirmed optimistic copy
+          // beside history hydration.
+          input.ws.send({ type: 'events:subscribe', session_id: created.id });
+          // Screenshot Blobs can only be uploaded after the Session exists.
+          // The operation path is async; selection already happened above.
+          void deliverCreatedSessionFirstMessage(pending, created, current);
           return;
         }
         case 'session:updated': {
@@ -701,10 +699,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
           const priorStatus = current.sessionsRef.current
             .find(session => session.id === partial.id)?.status;
           const fromTurnEnd = partial.status === 'done' || partial.status === 'error';
-          if (partial.unread === 1 && fromTurnEnd
-            && partial.id === current.activeSessionIdRef.current) {
-            current.ops.dispatch('session.setUnread', { sessionId: partial.id, unread: false });
-          }
           if (partial.status === 'running' || partial.status === 'pending') {
             current.setPendingBySession(previous => ({ ...previous, [partial.id]: true }));
           } else if (fromTurnEnd) {
@@ -938,10 +932,12 @@ export function useAppSocket(input: UseAppSocketInput): void {
         case 'im:receipt':
         case 'im:working':
         case 'im:later':
-        case 'im:drafts':
         case 'im:home':
           // The local IM views refresh through their own stores; the
           // removed Company IM adapter was the only listener here (v0.8.4).
+          return;
+        case 'im:drafts':
+          draftsOnHost(message.drafts as ImDraft[]);
           return;
         case 'settings:conversation_link_target':
           current.setSystemConfig(config => config && { ...config, conversation_link_target: message.target });

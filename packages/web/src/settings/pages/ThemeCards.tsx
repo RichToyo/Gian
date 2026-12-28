@@ -1,10 +1,9 @@
 import { useId, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { MoreHorizontal } from 'lucide-react';
-import { useAnchoredMenu, useRowMenu, type ContextMenuEntry } from '../../components/ContextMenu.js';
 import { useT } from '../../i18n/index.js';
 import type { SkinMode } from '../../theme.js';
 import type { AppTheme } from '../../theme-engine/app-theme.js';
-import { IconButton } from '../../ui/index.js';
+import { IconButton, tip, useAnchoredMenu, useRowMenu, type MenuEntry } from '../../ui/index.js';
 import { ThemeSwatch } from '../theme-names.js';
 
 export interface ThemeCard {
@@ -15,7 +14,7 @@ export interface ThemeCard {
   about?: string;
   theme: Pick<AppTheme, 'plain' | 'window'>;
   /** What its menu offers: the user's own themes. */
-  menu?: ContextMenuEntry[];
+  menu?: MenuEntry[];
 }
 
 export interface ThemeGroup {
@@ -106,7 +105,7 @@ export function ThemeCards({ groups, value, mode, onPick, cards }: {
                       role="radio"
                       aria-checked={id === value}
                       aria-describedby={about ? `${ids}-${id}` : undefined}
-                      title={about}
+                      {...tip(about)}
                       tabIndex={id === tabStop ? 0 : -1}
                       className={menu ? 'thm-card has-menu' : 'thm-card'}
                       data-testid={`theme-${id}`}

@@ -30,7 +30,7 @@ describe('blur and mosaic pixels', { ...options, concurrency: true }, () => {
         await page.refresh(png);
         await page.drag(40, 40, 440, 240);
         await page.press(key);
-        await page.page.click('[data-width="8"]');
+        await page.choose('width="8"');
         for (const y of rows) await page.drag(40, y, 440, y, 1);
         return (await page.complete()).bytes;
       }

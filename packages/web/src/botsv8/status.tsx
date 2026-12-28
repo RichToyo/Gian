@@ -1,42 +1,29 @@
 /**
- * Status words for Bots & Sessions rows (v0.8.2 WS-6b) on the shared
- * primitives: a status chip for bots and repos, and for Worker rows a dot
- * with a tooltip, with a chip only when the Worker needs the owner or
- * failed (audit B-02), so titles keep the row.
+ * The state of a Worker, a session or a bot at the end of its row (v0.8.5). In
+ * a bot's Tasks a dot with its word in the tooltip, and the word itself only
+ * where the Worker needs somebody or failed, so that names keep the row. In the
+ * sidebar always one sign: a number where something waits for the owner, a dot
+ * for every other state.
  */
-import type { WorkerRow } from '../conversations/sidebar-model.js';
 import { useT } from '../i18n/index.js';
-import { Chip, StatusDot, type Tone } from '../ui/index.js';
+import { workStatus, type WorkWord } from '../presentation/work-status.js';
+import { Count, Status, tip, type StatusState } from '../ui/index.js';
+import { relTime } from '../views/session-list-status.js';
 
-/** Bot and repo statuses (BotsSidebar's `botStatus`) plus the Worker words. */
-export type PillStatus = 'paused' | 'needs' | 'running' | 'failed' | 'done' | 'waiting' | 'stopped';
-
-export const PILL_TONE: Record<PillStatus, Tone> = {
-  running: 'success', needs: 'warning', waiting: 'warning', paused: 'neutral', stopped: 'neutral', failed: 'danger', done: 'info',
-};
-
-/** A bot's or repo's status: the shared status chip (WS-2), dot first. */
-export function StatusPill({ status }: { status: PillStatus }) {
-  const t = useT();
-  return (
-    <Chip tone={PILL_TONE[status]} dot={status !== 'paused' && status !== 'stopped'} className="b8-pill" data-tone={status} data-testid="status-pill">
-      {t(`bots8.status.${status}`)}
-    </Chip>
-  );
+/** What needs somebody says its word, everything else is a dot. */
+export function WorkerStatus({ state }: { state: WorkWord }) {
+  const status = workStatus(state);
+  return <Status state={status} as={status === 'needs' || status === 'failed' || status === 'decide' ? 'word' : 'dot'} />;
 }
 
-/**
- * A Worker row's status (audit B-02): a dot with a tooltip; a chip only
- * when it waits on the owner (Needs you) or failed. Used by the sidebar's
- * Worker rows and the Task drawer's.
- */
-export function WorkerStatus({ state }: { state: WorkerRow['state'] }) {
+/** `why`: in other words than the state's own. */
+export function RowSign({ state, n = 1, why, testId = 'row-sign' }: { state: StatusState; n?: number; why?: string; testId?: string }) {
   const t = useT();
-  if (state === 'waiting') return <StatusPill status="needs" />;
-  if (state === 'failed') return <StatusPill status="failed" />;
-  const word = state === 'working' ? 'running' : state;
-  return (
-    <StatusDot tone={PILL_TONE[word]} pulse={state === 'working'} label={t(`bots8.status.${word}`)}
-               className="b8-wdot" data-testid="status-dot" data-tone={word} />
-  );
+  return state === 'needs' ? <Count n={n} kind="needs" label={t('side.needs.n').replace('{n}', String(n))} data-testid={testId} data-state="needs" />
+    : <Status state={state} as="dot" data-testid={testId}>{why}</Status>;
+}
+
+export function RowTime({ at }: { at: string | null | undefined }) {
+  const t = useT();
+  return at ? <span {...tip(t('coding.session.lastActivity'))}>{relTime(at)}</span> : null;
 }

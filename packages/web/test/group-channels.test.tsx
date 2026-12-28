@@ -9,7 +9,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
@@ -18,11 +18,15 @@ import { clearScopeMemory, sentMentions } from '../src/conversations/scope-memor
 import { Slot, useGroupSlots } from '../src/conversations/group-slots.js';
 import type { ConversationOwnerSend } from '../src/conversations/shared-types.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
-import { MentionPicker } from '../src/bots/groups/GroupControls.js';
 import { useGroupHints } from '../src/bots/groups/useGroupHints.js';
 import { BotExchangeCapSetting } from '../src/bots/groups/GroupSettings.js';
 import { exchangePause, hintMessageIds } from '../src/bots/groups/group-model.js';
 import type { BotView } from '../src/bots/bots-client.js';
+import { backspace, clearInlineComposer, press, typeInlineComposer } from './inline-composer-test-utils.js';
+import { choose, optionsOf } from './select.js';
+import { loadEmojiPicker } from '../src/im-composer/emoji.js';
+
+beforeAll(() => loadEmojiPicker());
 
 type Call = { method: string; path: string; body: unknown };
 type Handler = (call: Call) => unknown;
@@ -94,11 +98,10 @@ beforeEach(() => { clearScopeMemory(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('a Host without groups', () => {
-  it('keeps every group control inert: no +, no Members editing, no @', async () => {
+  it('keeps every group control inert: no +, no Members editing', async () => {
     const calls = stubHost(baseHost);
     const { user } = await setup({ groups: false });
     expect(screen.queryByTestId('channel-create')).toBeNull();
-    expect(screen.queryByTestId('mention-open')).toBeNull();
     // v0.8.4 WS-B2: the one Members pill still lists who is here, read-only.
     await user.click(screen.getByTestId('members-toggle'));
     const panel = screen.getByTestId('members-popover');
@@ -126,7 +129,6 @@ describe('Create channel', () => {
     expect(screen.queryByTestId('channel-create-form')).toBeNull();
     const createButton = screen.getByTestId('channel-browse-create');
     expect(createButton).toHaveTextContent('Create channel');
-    expect(createButton.parentElement).toHaveClass('wsn-actions', 'im-browse-actions');
     await user.click(createButton);
     const form = await screen.findByTestId('channel-create-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), '#launch');
@@ -193,44 +195,43 @@ describe('Members', () => {
 });
 
 describe('@ mentions', () => {
+  const at = (form: HTMLElement) => within(form).getByRole('button', { name: 'Mention a bot' });
+  const option = (id: string) => screen.queryByTestId(`mention-option-${id}`);
+
   it('a pick writes @Name into the draft and the send carries its member ID', async () => {
     stubHost(baseHost);
     const { adapter, user } = await setup();
     const form = screen.getByTestId('main-composer');
-    await user.click(within(form).getByTestId('mention-open'));
-    await user.click(screen.getByTestId('mention-option-review'));
+    await user.click(at(form));
+    await user.click(option('review')!);
     const box = within(form).getByRole('textbox');
-    expect(box).toHaveValue('@Review ');
+    expect(box.textContent).toBe('@Review ');
     // v0.8.4: the @Name in the words is the only sign of the pick; no "@Review ×" chip beside @.
     expect(within(form).queryByTestId('mention-chip-review')).toBeNull();
-    await user.type(box, 'take a look');
+    typeInlineComposer(box, 'take a look');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ action: 'post', text: '@Review take a look', mentionedBotIds: ['review'] });
-    // The draft is empty again, picks included: Review is offered again.
-    await user.click(within(form).getByTestId('mention-open'));
-    expect(screen.getByTestId('mention-option-review')).toBeInTheDocument();
+    // The draft is empty again, picks included.
+    typeInlineComposer(box, '@Review by hand');
+    await user.click(within(form).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sends(adapter)).toHaveLength(2));
+    expect(sends(adapter)[1]).toMatchObject({ text: '@Review by hand', mentionedBotIds: [] });
   });
 
-  it('a pick whose @Name was deleted from the text is not sent, and can be picked again', async () => {
+  it('a pick whose @Name was deleted from the text is not sent; picking somebody twice sends the ID once', async () => {
     stubHost(baseHost);
     const { adapter, user } = await setup();
     const form = screen.getByTestId('main-composer');
-    await user.click(within(form).getByTestId('mention-open'));
-    await user.click(screen.getByTestId('mention-option-inbox'));
-    await user.click(within(form).getByTestId('mention-open'));
-    // A pick still named in the words is not offered twice.
-    expect(screen.queryByTestId('mention-option-inbox')).toBeNull();
-    await user.click(screen.getByTestId('mention-option-review'));
     const box = within(form).getByRole('textbox');
-    expect(box).toHaveValue('@Inbox @Review ');
+    for (const id of ['inbox', 'review', 'inbox']) {
+      await user.click(at(form));
+      await user.click(option(id)!);
+    }
+    expect(box.textContent).toBe('@Inbox @Review @Inbox ');
     // Deleting "@Review" from the words takes that mention back.
-    await user.type(box, '{Backspace}'.repeat('@Review '.length));
-    await user.type(box, 'only');
-    await user.click(within(form).getByTestId('mention-open'));
-    expect(screen.getByTestId('mention-option-review')).toBeInTheDocument();
-    expect(screen.queryByTestId('mention-option-inbox')).toBeNull();
-    await user.click(within(form).getByTestId('mention-open'));
+    backspace(box, '@Review @Inbox '.length);
+    typeInlineComposer(box, 'only');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ text: '@Inbox only', mentionedBotIds: ['inbox'] });
@@ -240,11 +241,11 @@ describe('@ mentions', () => {
     stubHost(baseHost);
     const { adapter, user } = await setup();
     const form = screen.getByTestId('main-composer');
-    await user.click(within(form).getByTestId('mention-open'));
-    await user.click(screen.getByTestId('mention-option-inbox'));
+    await user.click(at(form));
+    await user.click(option('inbox')!);
     const box = within(form).getByRole('textbox');
-    await user.clear(box);
-    await user.type(box, 'no one in particular');
+    clearInlineComposer(box);
+    typeInlineComposer(box, 'no one in particular');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]!.mentionedBotIds).toEqual([]);
@@ -260,35 +261,35 @@ describe('@ mentions', () => {
     stubHost(baseHost);
     const { adapter, user } = await setup({ pane: { kind: 'thread', rootId: 'question' } });
     const form = await screen.findByTestId('thread-composer');
-    await user.click(within(form).getByTestId('mention-open'));
-    await user.click(screen.getByTestId('mention-option-inbox'));
-    await user.type(within(form).getByRole('textbox'), 'please');
+    await user.click(at(form));
+    await user.click(option('inbox')!);
+    typeInlineComposer(within(form).getByRole('textbox'), 'please');
     await user.click(within(form).getByRole('button', { name: 'Send reply' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ action: 'reply', rootId: 'question', mentionedBotIds: ['inbox'] });
   });
 
-  it('requires explicit keyboard selection and distinguishes duplicate names by stable ID', () => {
-    const onPick = vi.fn();
-    render(
-      <LocaleProvider>
-        <MentionPicker
-          members={[
-            { id: 'alpha', name: 'Inbox', remote: null },
-            { id: 'beta', name: 'Inbox', remote: null },
-          ]}
-          picked={[]}
-          onPick={onPick}
-        />
-      </LocaleProvider>,
-    );
-    fireEvent.click(screen.getByTestId('mention-open'));
-    const input = screen.getByRole('combobox');
-    fireEvent.change(input, { target: { value: '@Inbox' } });
-    expect(onPick).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onPick).toHaveBeenCalledWith('beta', 'Inbox');
+  it('the arrows choose between two members of one name, and Enter sends the ID of the one chosen', async () => {
+    stubHost(baseHost);
+    const { adapter } = await setup({ scenes: scenesWith(build => {
+      build.directory.items[0]!.members = [
+        { kind: 'owner', id: 'owner', name: 'Owner' },
+        { kind: 'bot', id: 'alpha', name: 'Inbox' },
+        { kind: 'bot', id: 'beta', name: 'Inbox' },
+      ];
+    }) });
+    const box = within(screen.getByTestId('main-composer')).getByRole('textbox');
+    typeInlineComposer(box, '@Inbox');
+    expect(option('alpha')).toHaveAttribute('aria-selected', 'true');
+    act(() => press(box, 'ArrowDown'));
+    expect(option('beta')).toHaveAttribute('aria-selected', 'true');
+    expect(box).toHaveAttribute('aria-activedescendant', option('beta')!.id);
+    act(() => press(box, 'Enter'));
+    expect(box.textContent).toBe('@Inbox ');
+    expect(sends(adapter)).toEqual([]);
+    act(() => press(box, 'Enter'));
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    expect(sends(adapter)[0]).toMatchObject({ text: '@Inbox', mentionedBotIds: ['beta'] });
   });
 });
 
@@ -406,17 +407,17 @@ describe('the exchange cap', () => {
   });
 });
 
-describe('Status › Tasks', () => {
+describe('Tasks', () => {
   it('cancels or reassigns a channel task whose origin is gone', async () => {
     const calls = stubHost(call => {
       if (call.path === '/api/pa/group-tasks/task/resolutions') return { taskId: 'task', assignmentId: 'assignment', resolutionId: 'r1' };
       return baseHost(call);
     });
-    const { user } = await setup({ pane: { kind: 'status' }, scenes: scenesWith(build => {
+    const { user } = await setup({ pane: { kind: 'tasks' }, scenes: scenesWith(build => {
       (build.task as unknown as { ownerResolution: string }).ownerResolution = 'cancel_or_reassign';
     }) });
     const resolve = await screen.findByTestId('task-resolve-task');
-    await user.selectOptions(within(resolve).getByTestId('task-reassign-task'), 'review');
+    choose(within(resolve).getByTestId('task-reassign-task'), 'review');
     await waitFor(() => expect(calls.filter(call => call.path.endsWith('/resolutions'))).toHaveLength(1));
     expect(calls[calls.length - 1]!.body).toMatchObject({ action: 'reassign', taskId: 'task', assignmentId: 'assignment', toBotId: 'review' });
     await user.click(within(resolve).getByTestId('task-cancel-task'));
@@ -432,8 +433,8 @@ describe('Settings › Chat', () => {
     const { unmount } = render(<LocaleProvider><dl><BotExchangeCapSetting read={async () => ({ botExchangeCap: 3 })} save={save} /></dl></LocaleProvider>);
     const select = await screen.findByTestId('settings-bot-exchange-cap');
     expect(select).toHaveValue('3');
-    expect(within(select).getByRole('option', { name: '3 (default)' })).toBeInTheDocument();
-    await user.selectOptions(select, '5');
+    expect(optionsOf(select)).toContainEqual({ value: '3', label: '3 (default)', disabled: false });
+    choose(select, '5');
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ botExchangeCap: 5 })));
     expect(select).toHaveValue('5');
     unmount();
@@ -467,7 +468,7 @@ describe('reactions in a group channel (0.7.6 chips and picker)', () => {
     const { user } = await setup({ scenes: reactable() });
     const conversation = screen.getByTestId('conversation-build');
     await user.click(within(conversation).getByTestId('react-question'));
-    await user.click(within(conversation).getByTestId('pick-question-👍'));
+    await user.click(screen.getAllByRole('option').find(option => option.dataset.emoji === '👍')!);
     const chip = await within(conversation).findByTestId('chip-question-👍');
     expect(chip).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(calls.filter(call => call.path.includes('/reactions/'))).toHaveLength(1));
@@ -484,7 +485,7 @@ describe('reactions in a group channel (0.7.6 chips and picker)', () => {
     const { user } = await setup({ scenes: reactable(), pane: { kind: 'thread', rootId: 'question' } });
     const pane = await screen.findByTestId('thread-pane');
     await user.click(await within(pane).findByTestId('react-private-thread'));
-    await user.click(within(pane).getByTestId('pick-private-thread-🎉'));
+    await user.click(screen.getAllByRole('option').find(option => option.dataset.emoji === '🎉')!);
     expect(await within(pane).findByTestId('chip-private-thread-🎉')).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(calls.some(call => call.method === 'PUT' && call.path.startsWith('/api/pa/channels/build/entries/private-thread/reactions/'))).toBe(true));
   });
@@ -494,7 +495,7 @@ describe('reactions in a group channel (0.7.6 chips and picker)', () => {
     const { user } = await setup({ scenes: reactable() });
     const conversation = screen.getByTestId('conversation-build');
     await user.click(within(conversation).getByTestId('react-question'));
-    await user.click(within(conversation).getByTestId('pick-question-👍'));
+    await user.click(screen.getAllByRole('option').find(option => option.dataset.emoji === '👍')!);
     await waitFor(() => expect(within(conversation).queryByTestId('chip-question-👍')).toBeNull());
   });
 

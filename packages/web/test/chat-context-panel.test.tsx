@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatContextPanel } from '../src/components/ChatContextPanel.js';
-import { PlanChip } from '../src/components/PlanChip.js';
 import {
   ChatPanelOpenContext,
 } from '../src/presentation/chat-panel.js';
@@ -32,42 +31,10 @@ function kimiAgent(overrides: Partial<AgentSpawnItem> = {}): AgentSpawnItem {
 }
 
 describe('chat-owned panel 2 detail', () => {
-  it('keeps Plan inline with no separate Chat panel action', async () => {
-    const user = userEvent.setup();
-    const open = vi.fn();
-    render(
-      <ChatPanelOpenContext.Provider value={open}>
-        <PlanChip
-          sessionId="session-1"
-          planText={'## Plan\n- [ ] inspect'}
-          items={[]}
-        />
-      </ChatPanelOpenContext.Provider>,
-    );
-
-    await user.click(screen.getByRole('button', { name: /Plan/i }));
-    expect(screen.getByRole('region', { name: 'Plan' })).toBeInTheDocument();
-    // The plan panel deliberately has NO "open in chat panel" action — the
-    // inline overlay is the only plan surface.
-    expect(screen.queryByRole('button', { name: 'Open plan details' })).toBeNull();
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it('opens an Agent from both the context list and transcript row', async () => {
+  it('opens an Agent from its row in the transcript', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
     const item = kimiAgent();
-    const { unmount } = render(
-      <ChatPanelOpenContext.Provider value={open}>
-        <PlanChip sessionId="session-1" items={[item]} />
-      </ChatPanelOpenContext.Provider>,
-    );
-
-    await user.click(screen.getByRole('button', { name: /Agent/i }));
-    await user.click(screen.getByRole('button', { name: /Inspect the event reducer/i }));
-    expect(open).toHaveBeenLastCalledWith({ kind: 'agent', id: '3:agent-spawn:agent-call-1' });
-
-    unmount();
     render(
       <ChatPanelOpenContext.Provider value={open}>
         <AgentSpawnRow item={item} />

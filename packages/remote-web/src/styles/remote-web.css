@@ -641,9 +641,9 @@ input, select, textarea {
   display: flex;
   flex-direction: column;
 }
-.rw-chat-root .main-scroll.transcript-scroll {
-  padding: 14px 18px;
-}
+/* A row brings its own 16 at both edges. */
+.rw-chat-root .main-scroll.transcript-scroll { padding: 4px 0 14px; }
+.rw-answer-acts { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .rw-chat > * { max-width: 760px; margin-left: auto; margin-right: auto; }
 .rw-chat .transcript { max-width: 760px; }
 
@@ -1445,6 +1445,8 @@ input, select, textarea {
 .rw-app .approval,
 .rw-app .rw-ch-bd,
 .rw-app .sheet { --zone-scale: 1.25; }
+/* The rows of a transcript (chat-ui's message-row.css) read this one. */
+.rw-chat { --chat-zone-scale: 1.25; }
 .rw-app .btn { font-size: 13.5px; }
 .rw-app .btn.sm { font-size: 13px; }
 .rw-app .btn.xs { font-size: 12px; }
@@ -1749,10 +1751,9 @@ body[data-theme="dark"] .rw-bot-avatar {
 .rw-bot-pill-part.attention { color: var(--warn-text); }
 .rw-bot-pill-sep { margin: 0 4px; color: var(--text-3); }
 
-/* IM states under the owner's messages (desktop .me-st). */
+/* IM states under the owner's messages. */
 .rw-me-st {
   display: flex;
-  justify-content: flex-end;
   align-items: center;
   gap: 4px;
   margin-top: 3px;
@@ -1775,17 +1776,14 @@ body[data-theme="dark"] .rw-bot-avatar {
 @media (prefers-reduced-motion: reduce) { .rw-me-st.work i { animation: none; } }
 
 /* A Worker's line opens the Worker. */
-.rw-chat .event-line.has-target { cursor: pointer; border-radius: var(--r-2); }
-.rw-chat .event-line.has-target:hover .event-text { color: var(--text); text-decoration: underline; text-decoration-color: var(--hairline, var(--border)); }
-.rw-chat .event-line.has-target:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.rw-chat .cv-event[data-target-session] { cursor: pointer; }
+.rw-chat .cv-event[data-target-session]:hover .event-text { color: var(--text); text-decoration: underline; text-decoration-color: var(--hairline, var(--border)); }
 
 /* A Worker's first message is its bot's task. */
 .rw-bot-from {
-  display: flex;
-  justify-content: flex-end;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
   font: 500 11.5px/1.3 var(--font-sans);
   color: var(--text-3);
 }

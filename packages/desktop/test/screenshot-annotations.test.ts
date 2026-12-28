@@ -12,6 +12,7 @@ import {
   moveSelection,
   nextStampNumber,
   normalizedRect,
+  optionsPosition,
   resizeSelection,
   stampAt,
   stampDiameter,
@@ -69,6 +70,31 @@ describe('screenshot selection and floating controls', () => {
     const wrapped = { width: 304, height: 150 };
     assert.deepEqual(toolbarPosition({ ...full, width: 320, height: 200 }, wrapped,
       { width: 320, height: 200 }), { x: 8, y: 38 });
+  });
+
+  it('places tools beside a selection as high as the display, right or left of it', () => {
+    const bar = { width: 300, height: 40 };
+    const wide = { width: 1600, height: 600 };
+    const tall = { x: 200, y: 0, width: 900, height: 600 };
+    assert.deepEqual(toolbarPosition(tall, bar, wide), { x: 1112, y: 552 });
+    assert.deepEqual(toolbarPosition({ ...tall, x: 500 }, bar, wide), { x: 188, y: 552 });
+    // No side is wide enough: on the selection, at its bottom.
+    assert.deepEqual(toolbarPosition({ ...tall, x: 300, width: 1000 }, bar, wide), { x: 1000, y: 548 });
+  });
+
+  it('opens the menu of a tool over its button, or under it to stay off the selection', () => {
+    const menu = { width: 200, height: 40 };
+    const bar = { x: 200, y: 300, width: 400, height: 40 };
+    const free = { x: 0, y: 0, width: 10, height: 10 };
+    assert.deepEqual(optionsPosition(300, menu, bar, free, viewport), { x: 200, y: 254, side: 'above' });
+    assert.deepEqual(optionsPosition(300, menu, bar, { x: 100, y: 100, width: 300, height: 188 }, viewport), { x: 200, y: 346, side: 'below' });
+    // No room below: over the selection rather than off the display.
+    const low = { ...bar, y: viewport.height - 60 };
+    assert.deepEqual(optionsPosition(300, menu, low, { ...viewport, x: 0, y: 0 }, viewport), { x: 200, y: low.y - 46, side: 'above' });
+    assert.deepEqual(optionsPosition(300, menu, { ...bar, y: 20 }, free, viewport), { x: 200, y: 66, side: 'below' });
+    // Inside the display, whatever button it belongs to.
+    assert.equal(optionsPosition(20, menu, bar, free, viewport).x, 8);
+    assert.equal(optionsPosition(viewport.width - 5, menu, bar, free, viewport).x, viewport.width - 208);
   });
 
   it('keeps a message in the middle, or next to a toolbar that is there', () => {

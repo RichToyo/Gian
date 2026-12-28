@@ -28,7 +28,8 @@ func SetComputerUseEnabled(ctx context.Context, d *Dispatcher, enabled bool) err
 	if enabled {
 		value = "true"
 	} else {
-		d.StopComputerUse()
+		// Revoke in-flight leases after closing admission, even on a failed write.
+		defer d.StopComputerUse()
 	}
 	return d.db.Settings().SetRaw(ctx, ComputerUseEnabledConfigKey, value)
 }

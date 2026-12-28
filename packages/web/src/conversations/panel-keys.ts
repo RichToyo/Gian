@@ -19,9 +19,9 @@ function focusables(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(element => !element.closest('[hidden],[inert]'));
 }
 
-/** The panel card around `inner` (the drawer's `.psd-shell`), else `inner` itself. */
+/** The pane around `inner` (`.right-pane`), else `inner` itself. */
 function cardOf(inner: HTMLElement): HTMLElement {
-  return inner.closest<HTMLElement>('.psd-shell') ?? inner;
+  return inner.closest<HTMLElement>('.right-pane') ?? inner;
 }
 
 /**

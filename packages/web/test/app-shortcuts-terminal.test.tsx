@@ -15,6 +15,7 @@ function renderShortcuts(
   session: Session,
   disabled = false,
   setPaletteOpen = vi.fn() as Dispatch<SetStateAction<boolean>>,
+  paletteOpen = false,
 ) {
   const dispatch = vi.fn();
   const sessionsRef = { current: [session] } as RefObject<Session[]>;
@@ -31,7 +32,7 @@ function renderShortcuts(
     activeSubtaskId: null,
     sessionsRef,
     ops,
-    paletteOpen: false,
+    paletteOpen,
     disabled,
     setPaletteOpen,
   }));
@@ -124,4 +125,22 @@ describe('global queue.sendNow shortcut terminal guard', () => {
       });
     }
   }
+});
+
+describe('Escape and the open search', () => {
+  it('closes it, but not with the Escape of an input method or one that something else has taken', () => {
+    const setOpen = vi.fn();
+    renderShortcuts(sessionContractFixture({ id: 's1' }), false, setOpen, true);
+    const press = (init: KeyboardEventInit, taken = false) => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
+      if (taken) event.preventDefault();
+      act(() => { document.dispatchEvent(event); });
+    };
+    press({ isComposing: true });
+    press({ keyCode: 229 } as KeyboardEventInit);
+    press({}, true);
+    expect(setOpen).not.toHaveBeenCalled();
+    press({});
+    expect(setOpen).toHaveBeenCalledWith(false);
+  });
 });

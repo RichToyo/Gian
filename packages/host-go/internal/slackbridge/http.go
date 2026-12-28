@@ -19,7 +19,8 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /api/slack-bridge/sync", m.handleSync)
 	mux.HandleFunc("PUT /api/slack-bridge/apps/tokens", m.handleAppTokens)
-	for _, action := range []string{"create", "update", "delete"} {
+	m.registerOnboardingRoutes(mux)
+	for _, action := range []string{"create", "update", "delete", "audit", "validate"} {
 		mux.HandleFunc("POST /api/slack-bridge/apps/"+action, func(w http.ResponseWriter, r *http.Request) { m.handleManifestAction(w, r, action) })
 	}
 	mux.HandleFunc("GET /api/slack-bridge/status", m.handleGetStatus)

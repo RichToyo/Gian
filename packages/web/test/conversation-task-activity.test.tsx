@@ -28,7 +28,7 @@ async function status(adapter: FixtureConversations) {
   store.start();
   await act(async () => { await store.loadDirectory(); });
   const runtime = createRuntime(store, null);
-  runtime.requestPane('build', { kind: 'status' });
+  runtime.requestPane('build', { kind: 'tasks' });
   render(
     <LocaleProvider>
       <HostConversationTab runtime={runtime} channelId="build" bots={[]} agentOf={() => 'codex'} onOpenWorker={() => {}} />
@@ -38,9 +38,9 @@ async function status(adapter: FixtureConversations) {
   return { store, list, user: userEvent.setup() };
 }
 
-const lines = (list: HTMLElement) => within(list).getAllByRole('listitem').map(item => [item.dataset.from, item.textContent?.replace(/^\d\d:\d\d/, '')]);
+const lines = (list: HTMLElement) => within(list).getAllByRole('listitem').map(item => [item.dataset.from, item.textContent?.replace(/^\w+ \d+, \d{4}, \d\d:\d\d/, '')]);
 
-describe('Status › Tasks activity', () => {
+describe('Tasks activity', () => {
   it('shows both speakers in order and pages on with Show more', async () => {
     const adapter = fixtureConversations();
     adapter.pageActivity(2);

@@ -1,4 +1,4 @@
-import type { OfficialQuotaAccount, OfficialQuotaBalance, OfficialQuotaWindow } from '@gian/shared';
+import { formatTime, type OfficialQuotaAccount, type OfficialQuotaBalance, type OfficialQuotaWindow } from '@gian/shared';
 
 /* Pure mapping from the official-quota DTO to display models. No window or
  * balance is ever synthesized: accounts show exactly what the official source
@@ -77,9 +77,7 @@ export function formatQuotaErrorCode(error: OfficialQuotaAccount['error']): stri
 
 export function formatExactLocalTime(timestampMs: number): string {
   const d = new Date(timestampMs);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${hh}:${mm}`;
+  return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${formatTime(d)}`;
 }
 
 export function formatResetCountdown(
@@ -99,12 +97,10 @@ export function formatResetCountdown(
     return { short, exact };
   }
   const d = new Date(resetAt);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
   if (diffMs < 7 * 24 * 60 * 60_000) {
-    return { short: `${DAYS[d.getDay()]} ${hh}:${mm}`, exact };
+    return { short: `${DAYS[d.getDay()]} ${formatTime(d)}`, exact };
   }
-  return { short: `${MONTHS[d.getMonth()]} ${d.getDate()} ${hh}:${mm}`, exact };
+  return { short: `${MONTHS[d.getMonth()]} ${d.getDate()}, ${formatTime(d)}`, exact };
 }
 
 export function formatFreshnessAge(fetchedAt: number | null, now = Date.now()): string | null {

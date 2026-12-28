@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { MessageSquarePlus, Search, X } from 'lucide-react';
 import type { BotView } from '../bots/bots-client.js';
 import { useImDirectoryVersion } from './im-directory.js';
 import { useT } from '../i18n/index.js';
 import { readRemoteBots } from '../operations/groups.js';
 import { imRequest, ImRequestError } from './host-im-extras.js';
 import { relabelRetiredCompanyIm } from './remote-origin.js';
+import { Dialog, EmptyLine, PickList, PickRow, SearchInput } from '../ui/index.js';
 
 interface Candidate {
   can_dm: boolean;
@@ -131,29 +130,32 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
       ? t('im.startDm.remoteUnavailable')
       : '';
 
-  return createPortal(
-    <div className="cv-modal-back" onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
-      <div className="cv-modal" role="dialog" aria-modal="true" aria-label={t('im.startDm.title')}
-           onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}>
-        <header className="cv-modal-hd">
-          <MessageSquarePlus aria-hidden /><h2>{t('im.startDm.title')}</h2><span className="cv-tr-fill" />
-          <button className="cv-tr-btn" aria-label={t('im.startDm.close')} disabled={busy} onClick={onClose}><X aria-hidden /></button>
-        </header>
-        <label className="cv-forward-search"><Search aria-hidden />
-          <input autoFocus placeholder={t('im.startDm.searchPlaceholder')} value={query} onChange={event => search(event.target.value)} />
-        </label>
-        <ul className="cv-forward-targets">
-          {shown.map(peer => <li key={(peer.host ? 'remote:' : 'local:') + peer.id}>
-            <button className="cv-dm-choice" disabled={busy} onClick={() => void open(peer)}>
-              <span>{peer.name}</span><span>@{peer.handle}</span>
-              <small>{peer.host ? '@ ' + peer.host : t('im.startDm.local')}
+  return (
+    <Dialog
+      title={t('im.startDm.title')}
+      busy={busy}
+      error={failed && t('im.startDm.openFailed')}
+      onClose={onClose}
+      data-testid="start-dm-dialog"
+    >
+      <SearchInput placeholder={t('im.startDm.searchPlaceholder')} value={query} onValueChange={search} onEnter={() => { if (shown[0]) void open(shown[0]); }} />
+      <PickList>
+        {shown.map(peer => (
+          <PickRow
+            key={(peer.host ? 'remote:' : 'local:') + peer.id}
+            name={<>{peer.name} <span className="ui-pick-handle">@{peer.handle}</span></>}
+            end={(
+              <>
+                {peer.host ? '@ ' + peer.host : t('im.startDm.local')}
                 {peer.host && (peer.connected == null ? ` · ${t('im.startDm.statusUnknown')}` : peer.connected ? ` · ${t('im.startDm.statusOnline')}` : ` · ${t('im.startDm.statusOffline')}`)}
-                {peer.existingConversationId ? ` · ${t('im.startDm.openExisting')}` : ''}</small>
-            </button>
-          </li>)}
-        </ul>
-        {discoveryText || (!shown.length && t('im.startDm.noMatch'))}
-        {failed && <span role="alert">{t('im.startDm.openFailed')}</span>}
-      </div>
-    </div>, document.body);
+                {peer.existingConversationId ? ` · ${t('im.startDm.openExisting')}` : ''}
+              </>
+            )}
+            onClick={() => void open(peer)}
+          />
+        ))}
+      </PickList>
+      {(discovery !== '' || shown.length === 0) && <EmptyLine busy={discovery === 'loading'}>{discoveryText || t(query.trim() ? 'im.startDm.noMatch' : 'im.dms.none')}</EmptyLine>}
+    </Dialog>
+  );
 }

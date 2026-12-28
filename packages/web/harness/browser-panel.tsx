@@ -26,7 +26,7 @@ import {
 import '../src/styles/index.css';
 import { applyAppearance } from '../src/theme.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { BrowserPanel } from '../src/components/BrowserPanel.js';
 import { Sheet } from '../src/components/Sheet.js';
 import type { SheetTab } from '../src/components/sheet-model.js';
@@ -249,7 +249,7 @@ function HarnessApp() {
     <LocaleProvider locale="en">
       <OperationStoreProvider store={store}>
         <OperationDispatcherProvider dispatcher={dispatcher}>
-          <ContextMenuProvider>
+          <MenuProvider>
             <div className="harness-panel" data-testid="harness-panel">
               <Sheet
                 tabs={sheetTabs}
@@ -272,7 +272,7 @@ function HarnessApp() {
                 )}
               />
             </div>
-          </ContextMenuProvider>
+          </MenuProvider>
         </OperationDispatcherProvider>
       </OperationStoreProvider>
     </LocaleProvider>

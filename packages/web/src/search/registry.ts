@@ -9,7 +9,8 @@
  * palette context, so an unavailable command is never offered. Only commands
  * the shared dispatcher actually executes are listed.
  */
-import { KEYMAP_COMMANDS, SKIN_CATALOG, type KeymapCommand } from '@gian/shared';
+import { SKIN_CATALOG } from '@gian/shared';
+import { APP_COMMANDS, type AppCommand } from '../shortcut-prefs.js';
 import type { NavKey } from '../settings/aliases.js';
 import { SLACK_PRESETS } from '../theme-engine/slack-themes.js';
 
@@ -22,8 +23,6 @@ export interface SearchPaletteContext {
   browserAvailable: boolean;
   /** The active session runs on another Gian: no Side Chat or terminal. */
   activeSessionMirrored?: boolean;
-  /** The active session is Done, so "Later" can add it or take it out. */
-  activeSessionCanToggleLater?: boolean;
   /** Local IM channel creation is available on this Host. */
   channelCreateAvailable?: boolean;
 }
@@ -54,9 +53,6 @@ const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'chat', navKey: 'chat', titleKey: 'settings.section.chat', aliases: [] },
   { id: 'translation', navKey: 'translation', titleKey: 'translation.title', aliases: ['translate'] },
   { id: 'files', navKey: 'files', titleKey: 'settings.section.files', aliases: [] },
-  { id: 'diffs', navKey: 'diffs', titleKey: 'settings.section.diffs', aliases: ['diff'] },
-  { id: 'history', navKey: 'history', titleKey: 'settings.section.history', aliases: ['git history', 'commits'] },
-  { id: 'sidechat', navKey: 'sidechat', titleKey: 'settings.section.sidechat', aliases: ['side chat'] },
   { id: 'browser', navKey: 'browser', titleKey: 'settings.section.browser', aliases: ['web'] },
   { id: 'terminal', navKey: 'terminal', titleKey: 'settings.section.terminal', aliases: ['shell'] },
   { id: 'openwith', navKey: 'openwith', titleKey: 'settings.section.openwith', aliases: ['open with', 'editors'] },
@@ -78,18 +74,18 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   // Every theme is found by its name; a plain one by both of its two.
   { id: 'appearance.themes', navKey: 'appearance', control: 'appearance.themes', titleKey: 'settings.themes.list', aliases: ['skin', 'your themes', 'saved themes', 'light skin', 'dark skin', 'dark theme', 'accent color', 'colors', ...SKIN_CATALOG.map(skin => skin.name)] },
   { id: 'appearance.slackThemes', navKey: 'appearance', control: 'appearance.slackThemes', titleKey: 'settings.themes.slackThemes', aliases: ['theme', ...SLACK_PRESETS.map(theme => theme.name)] },
-  { id: 'appearance.customTheme', navKey: 'appearance', control: 'appearance.customTheme', titleKey: 'settings.themes.new', aliases: ['custom theme', 'surprise me', 'import theme', 'share theme', 'save theme'] },
+  { id: 'appearance.customTheme', navKey: 'appearance', control: 'appearance.customTheme', titleKey: 'settings.themes.new', aliases: ['custom theme', 'surprise me', 'import theme', 'share theme', 'save theme', 'rail scrim', 'darker sidebar'] },
+  { id: 'appearance.windowGradient', navKey: 'appearance', control: 'appearance.windowGradient', titleKey: 'settings.windowGradient', aliases: [] },
   { id: 'appearance.sidebarTranslucency', navKey: 'appearance', control: 'appearance.frameOpacity', titleKey: 'settings.appearance.sidebarTranslucency', aliases: ['frame transparency', 'transparency', 'vibrancy', 'translucency'] },
   { id: 'appearance.sidebarOpacity', navKey: 'appearance', control: 'appearance.sidebarOpacity', titleKey: 'settings.appearance.sidebarOpacity', aliases: ['opacity', 'frame opacity', 'transparency'] },
   { id: 'appearance.zoom', navKey: 'appearance', control: 'appearance.zoom', titleKey: 'settings.appearance.zoom', aliases: ['zoom', 'scale'] },
   // Run bots lives in the Agents page header since 0.8.2 (was chat.bots).
   { id: 'agents.bots', navKey: 'executors', control: 'agents.bots', titleKey: 'agents.page.runBots', aliases: ['bots', 'assistants', 'run bots'] },
-  { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size'] },
-  { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family'] },
+  { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size', 'chat font', 'text size'] },
+  { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family', 'chat font'] },
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
   { id: 'files.repos', navKey: 'files', control: 'files.repos', titleKey: 'settings8.files.repos', aliases: ['new repo', 'remove repo', 'workspace', 'repository'] },
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
-  { id: 'diffs.layout', navKey: 'diffs', control: 'diffs.layout', titleKey: 'settings.tool.diffs.layout', aliases: ['diff layout', 'split diff'] },
   // v0.8.3 WS-4: Settings › Slack Bridge (anchors rendered by SlackBridgePage).
   { id: 'slackBridge.channels', navKey: 'slackBridge', control: 'slackBridge.channels', titleKey: 'slackBridge.channels.caption', aliases: ['slack channels', 'channel discovery', 'sync slack'], capability: 'slackBridge' },
   { id: 'slackBridge.ownerToken', navKey: 'slackBridge', control: 'slackBridge.ownerToken', titleKey: 'slackBridge.ownerToken.label', aliases: ['slack user token', 'xoxp', 'owner token'], capability: 'slackBridge' },
@@ -115,7 +111,7 @@ export function settingAnchorId(entry: SettingSearchEntry): string | null {
 
 export interface CommandSearchEntry {
   /** Real keymap command id — execution goes through the App dispatcher. */
-  command: KeymapCommand;
+  command: AppCommand;
   titleKey: string;
   aliases: string[];
   available: (context: SearchPaletteContext) => boolean;
@@ -125,7 +121,7 @@ const always = () => true;
 const needsSession = (context: SearchPaletteContext) => context.hasActiveSession;
 const runsHere = (context: SearchPaletteContext) => context.activeSessionMirrored !== true;
 
-const COMMAND_AVAILABILITY: Partial<Record<KeymapCommand, (context: SearchPaletteContext) => boolean>> = {
+const COMMAND_AVAILABILITY: Partial<Record<AppCommand, (context: SearchPaletteContext) => boolean>> = {
   'layout.togglePanel3': context => context.inspectorAvailable,
   'tool.browser': context => context.browserAvailable,
   'tool.sideChat': runsHere,
@@ -139,12 +135,11 @@ const COMMAND_AVAILABILITY: Partial<Record<KeymapCommand, (context: SearchPalett
   'session.previous': needsSession,
   'session.next': needsSession,
   'session.rename': needsSession,
-  'session.later': context => context.hasActiveSession && context.activeSessionCanToggleLater === true,
   'session.archive': needsSession,
   'channel.create': context => context.channelCreateAvailable !== false,
 };
 
-const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
+const COMMAND_ALIASES: Partial<Record<AppCommand, string[]>> = {
   'app.settings': ['preferences', 'config'],
   'session.new': ['new conversation'],
   'channel.create': ['create channel', 'new channel', 'channel', 'im channel'],
@@ -163,7 +158,6 @@ const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
   'navigation.back': ['back'],
   'navigation.forward': ['forward'],
   'session.rename': ['rename'],
-  'session.later': ['later', 'remind', 'set aside'],
   'session.archive': ['archive'],
 };
 
@@ -172,7 +166,7 @@ const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
  *  command is executable through the shared dispatcher
  *  (App.handleKeymapCommand) — commands only handled inside the keydown
  *  path are wired there too. */
-export const COMMANDS_SEARCH_REGISTRY: readonly CommandSearchEntry[] = KEYMAP_COMMANDS
+export const COMMANDS_SEARCH_REGISTRY: readonly CommandSearchEntry[] = APP_COMMANDS
   .filter(command => command !== 'app.quickSwitcher')
   .map(command => ({
     command,

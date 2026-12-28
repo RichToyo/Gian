@@ -260,6 +260,13 @@ type SystemConfig struct {
 	OpenApps            map[string]string       `json:"open_apps"`
 }
 
+// The default chat text size, and the one from 0.7.0 to 0.8.4, which older
+// installs have written out in their settings (sqlite.AdoptChatFontDefault).
+const (
+	DefaultChatFontSize         = 15
+	PreviousDefaultChatFontSize = 17.5
+)
+
 // DefaultSystemConfig returns canonical 0.8.0 SystemConfig defaults matching @gian/shared.
 func DefaultSystemConfig(host string, port int) SystemConfig {
 	if host == "" {
@@ -294,7 +301,7 @@ func DefaultSystemConfig(host string, port int) SystemConfig {
 		FontScaleChrome:        "md",
 		FontScaleChat:          "md",
 		FontScaleCode:          "md",
-		ChatFontSize:           17.5,
+		ChatFontSize:           DefaultChatFontSize,
 		ChatFontFamily:         "system",
 		Shortcuts:              map[string]string{},
 		Keymap: KeymapPreferences{
@@ -602,6 +609,7 @@ type Session struct {
 	Archived           bool
 	Hidden             bool
 	Unread             bool
+	FirstUnreadEventID *string
 	QuietForOwner      bool
 	Later              bool
 	LaterAt            *string
@@ -656,6 +664,7 @@ type SessionWire struct {
 	PinnedAt            *string                           `json:"pinned_at"`
 	WorkspaceOrder      *int                              `json:"workspace_order,omitempty"`
 	Unread              int                               `json:"unread"`
+	FirstUnreadEventID  *string                           `json:"first_unread_event_id"`
 	LaterAt             *string                           `json:"later_at,omitempty"`
 	LaterRemindAt       *string                           `json:"later_remind_at,omitempty"`
 	WorktreePath        *string                           `json:"worktree_path"`
@@ -788,6 +797,7 @@ func (s Session) ToWire() SessionWire {
 		PinnedAt:            NormalizeTimestampPtr(s.PinnedAt),
 		WorkspaceOrder:      &wsOrder,
 		Unread:              unread,
+		FirstUnreadEventID:  s.FirstUnreadEventID,
 		LaterAt:             NormalizeTimestampPtr(s.LaterAt),
 		LaterRemindAt:       NormalizeTimestampPtr(s.RemindAt),
 		WorktreePath:        s.WorktreePath,

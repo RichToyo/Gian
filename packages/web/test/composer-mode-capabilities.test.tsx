@@ -84,7 +84,7 @@ function makeSession(executor: Executor, overrides: Partial<Session> = {}): Sess
 function renderComposer(
   session: Session,
   locale: 'en' | 'zh-CN' = 'en',
-  extra: { contextPercent?: boolean; trailing?: React.ReactNode } = {},
+  extra: { contextPercent?: boolean; tools?: React.ReactNode } = {},
 ) {
   const callbacks = {
     onSend: vi.fn(),
@@ -131,17 +131,17 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     }));
     await waitFor(() => expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('Gemini 3.8 Flash'));
     expect(screen.getByTestId('composer-thinking-chip')).toHaveTextContent('High');
-    expect(document.querySelector('.cmp-approval-btn')).toHaveTextContent('Default');
+    expect(screen.getByTestId('composer-mode-chip')).toHaveTextContent('Default');
     await userEvent.click(screen.getByTestId('composer-thinking-chip'));
-    await userEvent.click(await screen.findByText('Low', { selector: '.think-pop .mp-row-title' }));
+    await userEvent.click(await screen.findByText('Low', { selector: '.ui-menu-label' }));
     expect(callbacks.onSetEffort).toHaveBeenCalledWith('low');
-    await userEvent.click(document.querySelector('.cmp-approval-btn')!);
-    await userEvent.click(await screen.findByText('Accept edits', { selector: '.approval-pop .mp-row-title' }));
+    await userEvent.click(screen.getByTestId('composer-mode-chip'));
+    await userEvent.click(await screen.findByText('Accept edits', { selector: '.ui-menu-label' }));
     expect(callbacks.onSetTurnConfig).toHaveBeenCalledWith('mode', 'accept-edits');
     expect(callbacks.onSetMode).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId('composer-model-chip'));
-    expect(screen.queryByText('Gemini 3.8 Flash (High)', { selector: '.model-pop .mp-row-title' })).toBeNull();
-    await userEvent.click(await screen.findByText('Gemini Fixed', { selector: '.model-pop .mp-row-title' }));
+    expect(screen.queryByText('Gemini 3.8 Flash (High)', { selector: '.ui-menu-label' })).toBeNull();
+    await userEvent.click(await screen.findByText('Gemini Fixed', { selector: '.ui-menu-label' }));
     expect(callbacks.onSetModel).toHaveBeenCalledWith('gemini-fixed');
   });
 
@@ -152,14 +152,14 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     loadProxyCapabilitiesMock.mockRejectedValue(new Error('proxy not ready'));
     renderComposer(makeSession('codex'));
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
-    expect(await screen.findByText('Ask for approval', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Approve for me', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Full access', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Custom (config.toml)', { selector: '.mp-row-title' })).toBeTruthy();
+    await user.click(screen.getByTestId('composer-mode-chip'));
+    expect(await screen.findByText('Ask for approval', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Approve for me', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Full access', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Custom (config.toml)', { selector: '.ui-menu-label' })).toBeTruthy();
     // The hardcoded fallback has no plan mode — it only appears once the
     // proxy capabilities resolve.
-    expect(screen.queryByText('Plan', { selector: '.mp-row-title' })).toBeNull();
+    expect(screen.queryByText('Plan', { selector: '.ui-menu-label' })).toBeNull();
   });
 
   it('renders approval_mode configOptions as composer mode rows', async () => {
@@ -185,10 +185,10 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     });
     renderComposer(makeSession('claude'));
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
-    expect(await screen.findByText('Plan', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Ask', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Skip permission prompts', { selector: '.mp-row-title' })).toBeTruthy();
+    await user.click(screen.getByTestId('composer-mode-chip'));
+    expect(await screen.findByText('Plan', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Ask', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Skip permission prompts', { selector: '.ui-menu-label' })).toBeTruthy();
   });
 
   it('routes ungated Claude native modes verbatim, including the auto overlap', async () => {
@@ -222,9 +222,9 @@ describe('Composer mode dropdown from proxy capabilities', () => {
       ['acceptEdits', 'acceptEdits'],
       ['bypassPermissions', 'bypassPermissions'],
     ] as const) {
-      await user.click(document.querySelector('.cmp-approval-btn')!);
-      expect(screen.queryByText('Plan', { selector: '.approval-pop .mp-row-title' })).toBeNull();
-      await user.click(await screen.findByText(label, { selector: '.approval-pop .mp-row-title' }));
+      await user.click(screen.getByTestId('composer-mode-chip'));
+      expect(screen.queryByText('Plan', { selector: '.ui-menu-label' })).toBeNull();
+      await user.click(await screen.findByText(label, { selector: '.ui-menu-label' }));
       expect(callbacks.onSetTurnConfig).toHaveBeenLastCalledWith('permission_mode', value);
       expect(callbacks.onSetMode).not.toHaveBeenCalled();
     }
@@ -240,19 +240,19 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     }));
     const callbacks = renderComposer(makeSession('codex'));
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
+    await user.click(screen.getByTestId('composer-mode-chip'));
     // Capability list order comes from the proxy; known ids keep their
     // localized composer labels.
-    expect(await screen.findByText('Plan', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Ask for approval', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Approve for me', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Custom (config.toml)', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Full access', { selector: '.mp-row-title' })).toBeTruthy();
+    expect(await screen.findByText('Plan', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Ask for approval', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Approve for me', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Custom (config.toml)', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Full access', { selector: '.ui-menu-label' })).toBeTruthy();
     // Unknown ids render the proxy-advertised label + description.
-    expect(screen.getByText('YOLO everything', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Approve everything, always', { selector: '.mp-row-hint' })).toBeTruthy();
+    expect(screen.getByText('YOLO everything', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Approve everything, always', { selector: '.ui-menu-detail' })).toBeTruthy();
 
-    await user.click(screen.getByText('Plan', { selector: '.mp-row-title' }).closest('button')!);
+    await user.click(screen.getByText('Plan', { selector: '.ui-menu-label' }).closest('button')!);
     expect(callbacks.onSetMode).toHaveBeenCalledWith('plan');
   });
 
@@ -261,7 +261,7 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     // the Plan label instead of the old generic "Approval" fallback.
     renderComposer(makeSession('codex', { approval_mode: 'plan' }));
     await waitFor(() => {
-      expect(document.querySelector('.cmp-approval-btn')?.textContent).toContain('Plan');
+      expect(screen.queryByTestId('composer-mode-chip')?.textContent).toContain('Plan');
     });
   });
 
@@ -269,11 +269,11 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     const user = userEvent.setup();
     renderComposer(makeSession('claude'));
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
-    expect(await screen.findByText('Plan', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Ask', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Auto', { selector: '.mp-row-title' })).toBeTruthy();
-    expect(screen.getByText('Bypass', { selector: '.mp-row-title' })).toBeTruthy();
+    await user.click(screen.getByTestId('composer-mode-chip'));
+    expect(await screen.findByText('Plan', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Ask', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Auto', { selector: '.ui-menu-label' })).toBeTruthy();
+    expect(screen.getByText('Bypass', { selector: '.ui-menu-label' })).toBeTruthy();
   });
 
   it('keeps English approval hints when the locale prop is legacy zh-CN', async () => {
@@ -286,10 +286,10 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     }));
     renderComposer(makeSession('codex'), 'zh-CN');
 
-    await user.click(document.querySelector('.cmp-approval-btn')!);
-    expect(await screen.findByText('Always ask to edit external files and use the internet', { selector: '.mp-row-hint' })).toBeTruthy();
-    expect(screen.getByText('Unrestricted access to the internet and any file on your computer', { selector: '.mp-row-hint' })).toBeTruthy();
-    expect(screen.getByText('YOLO everything', { selector: '.mp-row-title' })).toBeTruthy();
+    await user.click(screen.getByTestId('composer-mode-chip'));
+    expect(await screen.findByText('Always ask to edit external files and use the internet', { selector: '.ui-menu-detail' })).toBeTruthy();
+    expect(screen.getByText('Unrestricted access to the internet and any file on your computer', { selector: '.ui-menu-detail' })).toBeTruthy();
+    expect(screen.getByText('YOLO everything', { selector: '.ui-menu-label' })).toBeTruthy();
   });
 
   it('does not auto-render unknown-role turn options', async () => {
@@ -319,62 +319,47 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     expect(callbacks.onSetTurnConfig).not.toHaveBeenCalled();
   });
 
-  it('collapses text chips into the Proxy icon + combined drop when the bar is narrow (2026-09-15 owner call)', async () => {
-    // ResizeObserver reports a width below the 620px threshold.
-    let roCallback: ((entries: Array<{ contentRect: { width: number } }>) => void) | null = null;
+  it('puts what has no room into the "…" menu: speed first, then effort, the mode and the model last', async () => {
+    // jsdom lays nothing out: every option is 100 wide, the row as wide as `room`.
+    let room = 260;
+    const resized = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
-      constructor(cb: typeof roCallback) { roCallback = cb; }
-      observe() { roCallback?.([{ contentRect: { width: 480 } }]); }
+      constructor(private readonly run: () => void) {}
+      observe() { resized.add(this.run); }
       unobserve() { /* noop */ }
-      disconnect() { /* noop */ }
+      disconnect() { resized.delete(this.run); }
     });
-    loadProxyCapabilitiesMock.mockResolvedValue({
-      catalogRevision: 'rev-narrow',
-      input: [{ type: 'text' }, { type: 'localFile' }],
-      slashCommands: [],
-      specialCatalogs: {
-        model: 'model',
-        thinking: 'thinking',
-        fast: 'fast',
-        approvalMode: 'approval',
-      },
-      configOptions: [
-        { id: 'model', displayName: 'Model', binding: 'turn', control: 'select', required: false, defaultValue: 'gpt', choices: [{ value: 'gpt', displayName: 'GPT' }] },
-        { id: 'thinking', displayName: 'Thinking', binding: 'turn', control: 'select', required: false, defaultValue: 'high', choices: [{ value: 'high', displayName: 'High' }] },
-        { id: 'fast', displayName: 'Fast', binding: 'turn', control: 'boolean', required: false, defaultValue: false },
-        { id: 'approval', displayName: 'Approval', binding: 'turn', control: 'select', required: false, defaultValue: 'ask', choices: [{ value: 'ask', displayName: 'Ask' }] },
-      ],
-    });
-    const callbacks = renderComposer(makeSession('codex'));
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.option ? 100 : 0; });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('composer-options') ? room : 0; });
+    const resize = (width: number) => act(() => { room = width; for (const run of [...resized]) run(); });
+    try {
+      loadProxyCapabilitiesMock.mockResolvedValue(rowCatalog(true));
+      const callbacks = renderComposer(makeSession('codex'));
+      await screen.findByTestId('composer-more');
+      const inRow = () => [...document.querySelectorAll<HTMLElement>('.composer-options > [data-option]')].map(option => option.dataset.option);
+      expect(inRow()).toEqual(['model', 'mode']);
 
-    // The Proxy icon replaces the text chips; approval goes icon-only.
-    await screen.findByTestId('composer-proxy-btn');
-    expect(document.querySelector('.composer-bar')!.classList.contains('narrow')).toBe(true);
-    expect(screen.queryByTestId('composer-agent-icon')).toBeNull();
-    expect(screen.queryByTestId('composer-model-chip')).toBeNull();
-    expect(screen.queryByTestId('composer-thinking-chip')).toBeNull();
-    expect(screen.queryByTestId('composer-fast-chip')).toBeNull();
-    expect(document.querySelector('.cmp-approval-btn .name')).toBeNull();
+      // They work from the menu as from the row.
+      await userEvent.click(screen.getByTestId('composer-more'));
+      await userEvent.click(screen.getByTestId('composer-more-effort'));
+      await userEvent.click(await screen.findByRole('menuitemradio', { name: 'light' }));
+      expect(callbacks.onSetEffort).toHaveBeenCalledWith('light');
+      await userEvent.click(screen.getByTestId('composer-more'));
+      await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'fast' }));
+      expect(callbacks.onSetServiceTier).toHaveBeenCalledWith('fast');
 
-    // The combined up-drop: Model row (top), Thinking row, Fast toggle.
-    await userEvent.click(screen.getByTestId('composer-proxy-btn'));
-    const modelRow = await screen.findByTestId('proxy-pop-model');
-    const effortRow = screen.getByTestId('proxy-pop-effort');
-    const fastToggle = screen.getByTestId('proxy-pop-fast');
-    expect(modelRow.compareDocumentPosition(effortRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(effortRow.compareDocumentPosition(fastToggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    // Thinking row expands an inline choice list (multi-level).
-    await userEvent.click(effortRow);
-    await userEvent.click(await screen.findByRole('button', { name: 'High' }));
-    expect(callbacks.onSetEffort).toHaveBeenCalledWith('high');
-
-    // Fast row is a switch that flips the service tier.
-    await userEvent.click(screen.getByTestId('composer-proxy-btn'));
-    await userEvent.click(screen.getByTestId('proxy-pop-fast').querySelector('input')!);
-    expect(callbacks.onSetServiceTier).toHaveBeenCalledWith('fast');
-
-    vi.unstubAllGlobals();
+      resize(150);
+      expect(inRow()).toEqual(['model']);
+      resize(360);
+      expect(inRow()).toEqual(['model', 'effort', 'mode']);
+      resize(500);
+      expect(inRow()).toEqual(['model', 'effort', 'fast', 'mode']);
+      expect(screen.queryByTestId('composer-more')).toBeNull();
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('shows Fast when the catalog advertises role=fast on a non-codex executor', async () => {
@@ -397,69 +382,9 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     expect(callbacks.onSetServiceTier).toHaveBeenCalledWith('fast');
   });
 
-  it('orders the restored Composer controls exactly around the spacer', async () => {
-    loadProxyCapabilitiesMock.mockResolvedValue({
-      catalogRevision: 'rev-21-layout',
-      input: [{ type: 'text' }, { type: 'localFile' }],
-      slashCommands: [],
-      specialCatalogs: {
-        model: 'model',
-        thinking: 'thinking',
-        fast: 'fast',
-        approvalMode: 'approval',
-      },
-      configOptions: [
-        { id: 'model', displayName: 'Model', binding: 'turn', control: 'select', required: false, defaultValue: 'gpt', choices: [{ value: 'gpt', displayName: 'GPT' }] },
-        { id: 'thinking', displayName: 'Thinking', binding: 'turn', control: 'select', required: false, defaultValue: 'high', choices: [{ value: 'high', displayName: 'High' }] },
-        { id: 'fast', displayName: 'Fast', binding: 'turn', control: 'boolean', required: false, defaultValue: false },
-        { id: 'approval', displayName: 'Approval', binding: 'turn', control: 'select', required: false, defaultValue: 'ask', choices: [{ value: 'ask', displayName: 'Ask' }] },
-      ],
-    });
-    renderComposer(makeSession('codex'));
-    await screen.findByTestId('composer-fast-chip');
-    const bar = document.querySelector('.composer-bar')!;
-    const children = Array.from(bar.children);
-    const index = (selector: string) => children.indexOf(bar.querySelector(selector)!);
-    const order = children.map(element => {
-      if (element.classList.contains('context-usage-anchor')) return 'context';
-      if (element.classList.contains('cmp-control-sep')) return 'separator';
-      if (element.classList.contains('spacer')) return 'spacer';
-      return element.getAttribute('data-testid') ?? element.getAttribute('aria-label');
-    });
-    // Spacing only, no "|" separators (owner 2026-12-05).
-    expect(order).toEqual([
-      'composer-agent-icon',
-      'composer-model-chip',
-      'composer-thinking-chip',
-      'composer-fast-chip',
-      'context',
-      'spacer',
-      null,
-      'Add context',
-      'Send',
-    ]);
-    // The Agent icon leads the bar; the context-usage ring trails the last
-    // left-cluster control (after fast, or after thinking when no fast chip
-    // is shown).
-    expect(index('[data-testid="composer-agent-icon"]')).toBe(0);
-    expect(index('[data-testid="composer-model-chip"]')).toBeLessThan(index('[data-testid="composer-thinking-chip"]'));
-    expect(index('[data-testid="composer-thinking-chip"]')).toBeLessThan(index('[data-testid="composer-fast-chip"]'));
-    expect(index('[data-testid="composer-fast-chip"]')).toBeLessThan(index('.context-usage-anchor'));
-    expect(index('.context-usage-anchor')).toBeLessThan(index('.spacer'));
-    expect(index('.spacer')).toBeLessThan(index('.cmp-approval-btn'));
-    expect(index('.cmp-approval-btn')).toBeLessThan(index('[aria-label="Add context"]'));
-    expect(index('[aria-label="Add context"]')).toBeLessThan(index('[aria-label="Send"]'));
-    // The mode chip carries the shield-plus mark.
-    expect(bar.querySelector('.cmp-approval-btn .cmp-approval-ico')).not.toBeNull();
-    expect(bar.querySelector('[data-testid="composer-model-chip"] .agent-logo')).toBeNull();
-    expect(bar.querySelector('[data-testid="composer-model-chip"] .cmp-executor-mark')).toBeNull();
-    expect(bar.querySelector('.cmp-bulb')).toBeNull();
-    expect(bar.querySelector('.cmp-caret')).toBeNull();
-  });
-
-  // The conversation's control row (owner 2026-12-05): LEFT Agent · effort ·
-  // fast (only when the Agent offers it) · context ring + %; RIGHT
-  // Translate, mode, +, Send.
+  // The row since v0.8.5, as in a conversation without its emoji: "+", formatting, @ and
+  // translate first; then the Agent's model, effort, speed (only when it has
+  // one) and mode; the context ring; Send on the right.
   const rowCatalog = (withFast: boolean) => ({
     catalogRevision: withFast ? 'rev-row-fast' : 'rev-row-plain',
     input: [{ type: 'text' }, { type: 'localFile' }],
@@ -477,56 +402,43 @@ describe('Composer mode dropdown from proxy capabilities', () => {
       { id: 'approval', displayName: 'Approval', binding: 'turn', control: 'select', required: false, defaultValue: 'ask', choices: [{ value: 'ask', displayName: 'Ask' }] },
     ],
   });
-  const rowOrder = (bar: Element) => Array.from(bar.children).map(element => {
-    if (element.classList.contains('context-usage-anchor')) return 'context';
-    if (element.classList.contains('spacer')) return 'spacer';
-    if (element.classList.contains('cmp-approval-btn')) return 'mode';
-    return element.getAttribute('data-testid') ?? element.getAttribute('aria-label');
-  });
+  const TOOLS = ['composer-add', 'composer-format', 'composer-translate'];
+  const rowOrder = () => [...document.querySelectorAll('.composer-bar :is(button, .context-usage-anchor)')].map(element => (
+    element.classList.contains('context-usage-anchor') ? 'context' : element.getAttribute('data-testid') ?? element.getAttribute('aria-label')
+  ));
+  const openRow = () => renderComposer(
+    makeSession('codex', { context_tokens_used: 152_000, context_window_tokens: 400_000 }), 'en',
+    { contextPercent: true, tools: <button type="button" data-testid="composer-translate">Translate</button> },
+  );
 
-  it('lays out the row for an Agent with a speed option: Agent · effort · fast · ring + % | Translate · mode · + · Send', async () => {
+  it('lays out the row for an Agent with a speed option', async () => {
     loadProxyCapabilitiesMock.mockResolvedValue(rowCatalog(true));
-    renderComposer(
-      makeSession('codex', { context_tokens_used: 152_000, context_window_tokens: 400_000 }),
-      'en',
-      { contextPercent: true, trailing: <button type="button" data-testid="composer-translate">Translate</button> },
-    );
+    openRow();
     await screen.findByTestId('composer-fast-chip');
-    const bar = document.querySelector('.composer-bar')!;
-    expect(rowOrder(bar)).toEqual([
-      'composer-agent-icon', 'composer-model-chip', 'composer-thinking-chip', 'composer-fast-chip', 'context',
-      'spacer', 'composer-translate', 'mode', 'Add context', 'Send',
-    ]);
-    expect(bar.querySelector('.context-usage-anchor')).toHaveTextContent('38%');
-    expect(bar.querySelector('.cmp-control-sep')).toBeNull();
+    expect(rowOrder()).toEqual([...TOOLS, 'composer-model-chip', 'composer-thinking-chip', 'composer-fast-chip', 'composer-mode-chip', 'context', 'Send']);
+    expect(document.querySelector('.context-usage-anchor')).toHaveTextContent('38%');
+    // Whose model it is: the Agent's mark stands in the model's button.
+    expect(screen.getByTestId('composer-model-chip').querySelector('.composer-option-picture')).not.toBeNull();
+    expect(screen.queryByTestId('composer-agent-icon')).toBeNull();
   });
 
-  it('lays out the row for an Agent without a speed option: the ring follows effort', async () => {
+  it('lays out the row for an Agent without a speed option', async () => {
     loadProxyCapabilitiesMock.mockResolvedValue(rowCatalog(false));
-    renderComposer(
-      makeSession('codex', { context_tokens_used: 152_000, context_window_tokens: 400_000 }),
-      'en',
-      { contextPercent: true, trailing: <button type="button" data-testid="composer-translate">Translate</button> },
-    );
+    openRow();
     await waitFor(() => expect(loadProxyCapabilitiesMock).toHaveBeenCalled());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     await screen.findByTestId('composer-thinking-chip');
-    const bar = document.querySelector('.composer-bar')!;
-    expect(screen.queryByTestId('composer-fast-chip')).toBeNull();
-    expect(rowOrder(bar)).toEqual([
-      'composer-agent-icon', 'composer-model-chip', 'composer-thinking-chip', 'context',
-      'spacer', 'composer-translate', 'mode', 'Add context', 'Send',
-    ]);
+    expect(rowOrder()).toEqual([...TOOLS, 'composer-model-chip', 'composer-thinking-chip', 'composer-mode-chip', 'context', 'Send']);
   });
 
   it('keeps every approval mode on the normal text treatment', async () => {
     const user = userEvent.setup();
     renderComposer(makeSession('codex', { approval_mode: 'auto' }));
-    const approval = document.querySelector('.cmp-approval-btn')!;
+    const approval = screen.getByTestId('composer-mode-chip');
     expect(approval).not.toHaveClass('risky');
 
     await user.click(approval);
-    expect(await screen.findByText('Approve for me', { selector: '.mp-row-title' })).toBeTruthy();
+    expect(await screen.findByText('Approve for me', { selector: '.ui-menu-label' })).toBeTruthy();
     expect(document.querySelector('.danger-option')).toBeNull();
   });
 
@@ -581,7 +493,7 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     });
     const callbacks = renderComposer(makeSession('codex', { service_tier: 'fast' }));
     await userEvent.click(await screen.findByTestId('composer-model-chip'));
-    await userEvent.click(await screen.findByText('Luna', { selector: '.mp-row-title' }));
+    await userEvent.click(await screen.findByText('Luna', { selector: '.ui-menu-label' }));
     expect(callbacks.onSetModel).toHaveBeenCalledWith('gpt-5.6-luna');
     expect(callbacks.onSetServiceTier).toHaveBeenCalledWith(null);
   });

@@ -359,7 +359,7 @@ func RedactToken(tok string) string {
 }
 
 var (
-	reSlackSecretToken = regexp.MustCompile(`\b(?:xox[baprse]-[A-Za-z0-9_-]+|xapp-[A-Za-z0-9-]+)\b`)
+	reSlackSecretToken = regexp.MustCompile(`(?:xoxe\.xoxp|xox[baprse]|xapp)-[A-Za-z0-9_.-]+`)
 	reSlackWSSURL      = regexp.MustCompile(`wss://[^\s"'<>]+`)
 	reSlackMemberID    = regexp.MustCompile(`^[UW][A-Z0-9_]{3,31}$`)
 )

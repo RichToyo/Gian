@@ -149,8 +149,6 @@ export function configureLocalImExtras(extras: LocalImExtras | null): void {
   configured = extras ?? unsupportedLocalImExtras;
 }
 
-export const localImExtras = (): LocalImExtras => configured;
-
 /** Lets a subtree (a test, a harness scene) use another adapter. */
 export const LocalImExtrasContext = createContext<LocalImExtras | null>(null);
 export const useLocalImExtras = (): LocalImExtras => useContext(LocalImExtrasContext) ?? configured;

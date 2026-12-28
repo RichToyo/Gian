@@ -6,13 +6,13 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { Session, Workspace } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { EN } from '../src/i18n/en.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SessionDirectoryContext } from '../src/presentation/session-directory.js';
 import type { TranscriptItem } from '../src/types.js';
 import { SessionMain } from '../src/views/SessionMain.js';
-import { messageMenuEntries, workerLineMenuEntries } from '../src/views/transcript-menu.js';
+import { messageActs, messageMenuEntries, workerLineMenuEntries } from '../src/views/transcript-menu.js';
 import { conversationMenuEntries } from '../src/workbench/conversation-menu.js';
 import { conversationMarkdown, markdownFileName } from '../src/workbench/export-markdown.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
@@ -98,7 +98,7 @@ describe('conversation menu', () => {
       bot,
     }, t);
     expect(labels(entries)).toEqual([
-      'Rename', 'Edit instructions', 'Avatar…', 'Open memory', '—', 'New Side Chat', 'Pin Activity in right pane',
+      'Rename', 'Edit instructions', 'Avatar…', 'Open memory', '—', 'New Side Chat',
       '—', 'Copy link', '—', 'Pause bot', EN['coding.session.archive'], 'Delete bot…',
     ]);
     const pick = (id: string) => {
@@ -123,7 +123,7 @@ describe('conversation menu', () => {
     }, { otherSide: 'right' }, t);
     const fork = greyed.find(entry => entry.id === 'fork');
     expect(fork && fork.kind !== 'separator' && fork.kind !== 'header' && fork.disabled).toBe(true);
-    expect(fork && 'title' in fork ? fork.title : null).toBe('Not supported by this Agent');
+    expect(fork && 'tip' in fork ? fork.tip : null).toBe('Not supported by this Agent');
     const background = conversationMenuEntries(null, {
       otherSide: 'right', onPinSummary: vi.fn(), onArchive: vi.fn(),
     }, t);
@@ -136,14 +136,14 @@ describe('conversation menu', () => {
 describe('message and Worker-line menus', () => {
   it('builds Copy, Quote in reply, Fork from here, Translate and Ask in a side chat', () => {
     const onCopy = vi.fn();
-    const entries = messageMenuEntries({
+    const entries = messageMenuEntries(messageActs({
       text: 'hello',
       onCopy,
       onQuote: vi.fn(),
       fork: { enabled: false, reason: EN['messageMenu.forkUnavailable'], run: vi.fn() },
-      translate: { enabled: true, label: 'Translate to Japanese', run: vi.fn() },
+      translate: { enabled: true, label: 'Translate to Japanese', on: false, run: vi.fn() },
       sideChat: { enabled: true, run: vi.fn() },
-    }, t);
+    }, t));
     expect(labels(entries)).toEqual(['Copy', 'Quote in reply', 'Fork from here', 'Translate to Japanese', 'Ask in a side chat']);
     const copy = entries[0]!;
     if (copy.kind === 'separator' || copy.kind === 'header') throw new Error('copy');
@@ -154,9 +154,9 @@ describe('message and Worker-line menus', () => {
   });
 
   it('drops Quote on a read-only conversation', () => {
-    const entries = messageMenuEntries({
+    const entries = messageMenuEntries(messageActs({
       text: 'x', onCopy: vi.fn(), onQuote: null, fork: null, translate: null, sideChat: null,
-    }, t);
+    }, t));
     expect(labels(entries)).toEqual(['Copy']);
   });
 
@@ -194,7 +194,7 @@ function renderMain(
   const noop = () => {};
   render(
     <LocaleProvider locale="en">
-      <ContextMenuProvider>
+      <MenuProvider>
         <SessionDirectoryContext.Provider value={{
           find: id => (id === 'worker-1' ? { ...session, id, name: 'Fix flaky relay test' } as Session : undefined),
           open: directory.open,
@@ -209,7 +209,7 @@ function renderMain(
             onSetNativeConfig={noop} onShowLastTurnChanges={noop}
           />
         </SessionDirectoryContext.Provider>
-      </ContextMenuProvider>
+      </MenuProvider>
     </LocaleProvider>,
   );
 }
@@ -222,9 +222,11 @@ describe('transcript wiring', () => {
       { kind: 'status', id: 'w-line', text: 'Fix flaky relay test reported progress', ts: 1, turn: 1, tag: 'Worker', targetSessionId: 'worker-1' },
     ] as TranscriptItem[], { open, openHere });
     const line = document.querySelector<HTMLElement>('[data-target-session="worker-1"]')!;
-    expect(line).toHaveClass('has-target');
+    expect(line).toHaveAttribute('role', 'button');
     fireEvent.click(line);
     expect(open).toHaveBeenCalledWith('worker-1');
+    for (const key of ['Enter', ' ', 'a']) fireEvent.keyDown(line, { key });
+    expect(open).toHaveBeenCalledTimes(3);
     fireEvent.contextMenu(line);
     const menu = screen.getByRole('menu');
     expect(menu).toHaveTextContent('Fix flaky relay test');
@@ -242,23 +244,21 @@ describe('transcript wiring', () => {
     expect(items).toEqual(expect.arrayContaining(['Copy', 'Quote in reply', 'Ask in a side chat']));
   });
 
-  it('puts the context ring + % on the left and Translate first on the right of the composer row, and nothing under it', () => {
+  it('puts Translate with the tools for writing, the context ring + % after the agent’s options, and Send last', () => {
     renderMain([], { open: vi.fn() });
     const bar = document.querySelector('.composer-bar')!;
-    const children = Array.from(bar.children);
-    const index = (element: Element | null) => children.indexOf(element!);
     const ring = bar.querySelector('.context-usage-anchor');
-    const spacer = bar.querySelector('.spacer');
     const translate = bar.querySelector('[data-testid="composer-translate"]');
     expect(ring).not.toBeNull();
     expect(translate).not.toBeNull();
     expect(screen.queryByTestId('chat-env')).toBeNull();
-    // LEFT … context ring | RIGHT Translate, mode, +, Send.
-    expect(index(ring)).toBeLessThan(index(spacer));
-    expect(index(translate)).toBe(index(spacer) + 1);
-    expect(index(translate)).toBeLessThan(index(bar.querySelector('[aria-label="Add context"]')));
-    expect(children.at(-1)).toHaveAttribute('aria-label', 'Send');
-    expect(bar.querySelector('.cmp-control-sep')).toBeNull();
+    const order = [...bar.querySelectorAll('button, .context-usage-anchor')];
+    const at = [bar.querySelector('[data-testid="composer-add"]'), bar.querySelector('[data-testid="composer-format"]'), translate, ring, screen.getByRole('button', { name: 'Send' })]
+      .map(element => order.indexOf(element!));
+    expect(at.every(index => index >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(at[0]).toBe(0);
+    expect(at.at(-1)).toBe(order.length - 1);
   });
 });
 
@@ -287,7 +287,7 @@ describe('a bot chat feels like IM', () => {
       { kind: 'assistant', id: 'a1', text: 'On it.', exec: 'codex', ts: Date.parse('2026-12-04T14:03:00'), turn: 1 },
     ] as TranscriptItem[], { open: vi.fn() }, 'bot-2');
     const status = await screen.findByTestId('bot-message-status');
-    expect(status.textContent).toMatch(/^Seen 14:02/);
+    expect(status.textContent).toMatch(/^Seen Dec 4, (?:2026, )?14:02/);
   });
 
   it('shows nothing under messages in an ordinary chat', () => {

@@ -20,6 +20,11 @@ if (reason === 'exited') {
   message.textContent =
     'The background service was stopped from outside the app. Retry starts it again.';
   target.textContent = host;
+} else if (reason === 'crashed') {
+  title.textContent = 'This window stopped working';
+  message.textContent =
+    'The page crashed twice in a row. Your bots go on working, and unsent text is kept. Retry loads it again.';
+  target.textContent = web;
 } else if (reason === 'web') {
   title.textContent = 'The Gian interface is unavailable';
   message.textContent =

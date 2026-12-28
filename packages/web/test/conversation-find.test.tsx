@@ -92,7 +92,7 @@ function Harness({ items, onLoadMessageContext, contentSignal, history }: {
 }) {
   const scopeRef = useRef<HTMLDivElement>(null);
   return (
-    <div className="main">
+    <div className="cv-chat">
       <div className="main-scroll" ref={scopeRef}>
         {items.map(item => item.kind === 'user'
           ? <UserMessage key={item.id} item={item} />
@@ -134,6 +134,23 @@ describe('ConversationFind', () => {
     return screen.findByTestId('conversation-find');
   }
 
+  it('reads no message while it is closed: an answer that streams in would be read again with every word', async () => {
+    const user = userEvent.setup();
+    findRouter(findPage([]));
+    const read = vi.fn();
+    const answer = (words: string): MsgItem => Object.defineProperty(msg('m-2', 'assistant', 2, ''), 'text', { get: () => { read(); return words; } });
+    const Find = ({ words }: { words: string }) => {
+      const scopeRef = useRef<HTMLDivElement>(null);
+      return <div className="cv-chat"><div ref={scopeRef} /><ConversationFind sessionId="s-1" scopeRef={scopeRef} items={[answer(words)]} onActiveChange={() => {}} /></div>;
+    };
+    const { rerender } = render(<Find words="the plan" />);
+    rerender(<Find words="the plan is" />);
+    rerender(<Find words="the plan is ready" />);
+    expect(read).not.toHaveBeenCalled();
+    await openFind(user);
+    expect(read).toHaveBeenCalled();
+  });
+
   it('leaves Cmd+F to a list that has a search of its own', async () => {
     findRouter(findPage([]));
     render(<><section data-own-find><button type="button">a file</button></section><Harness items={[TEXT_PLAN]} /></>);
@@ -160,7 +177,7 @@ describe('ConversationFind', () => {
     render(<Harness items={[TEXT_PLAN]} />);
     const user = userEvent.setup();
     const composer = document.createElement('textarea');
-    document.querySelector('.main')!.appendChild(composer);
+    document.querySelector('.cv-chat')!.appendChild(composer);
     composer.focus();
     await openFind(user);
     composer.remove();
@@ -1270,7 +1287,7 @@ describe('ConversationFind', () => {
     render(<Harness items={[item]} />);
     const composer = document.createElement('textarea');
     composer.setAttribute('aria-label', 'Composer');
-    document.querySelector('.main')!.appendChild(composer);
+    document.querySelector('.cv-chat')!.appendChild(composer);
     composer.focus();
     const user = userEvent.setup();
     await openFind(user);

@@ -8,7 +8,6 @@ import { sessionActionControlState } from '../components/action-gating.js';
 import { createLinkPreviewClient } from '../links/link-preview-client.js';
 import type { ChatPanelRequest } from '../presentation/chat-panel.js';
 import { SessionDirectoryContext, type SessionDirectory } from '../presentation/session-directory.js';
-import type { PlanLifecycleState } from '../transcript/apply.js';
 import type { PlanOpenPayload } from '../transcript/items.js';
 import type { DiffItem, QueueEntry, TranscriptItem } from '../types.js';
 import { SessionSurface } from './SessionSurface.js';
@@ -31,7 +30,6 @@ export interface ConversationTabProps {
   history: TranscriptHistoryState | undefined;
   pending: boolean;
   queue: QueueEntry[];
-  plan: PlanLifecycleState | undefined;
   commands: SessionCommands;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   fileRehype: null | (() => (tree: any) => void);
@@ -43,7 +41,6 @@ export interface ConversationTabProps {
   onOpenDiff: (item: DiffItem) => void;
   onOpenPlan: (payload: PlanOpenPayload) => void;
   onOpenChat: (request: ChatPanelRequest) => void;
-  onShowLastTurnChanges: (turn: number, path: string) => void;
   onReopen: () => void;
   onOpenAgents: () => void;
   onLoadOlder: () => void;
@@ -91,10 +88,6 @@ export function ConversationTab(props: ConversationTabProps) {
           onRetryHistory={props.onRetryHistory}
           pending={props.pending}
           queue={props.queue}
-          planText={props.plan?.text}
-          planCompleted={props.plan?.completed}
-          planStatus={props.plan?.status}
-          planTurn={props.plan?.turn}
           commands={props.commands}
           onOpenFile={(absolutePath, line) => onOpenFile(absolutePath, false, line)}
           onOpenWebUrl={props.onOpenWebUrl}
@@ -103,7 +96,6 @@ export function ConversationTab(props: ConversationTabProps) {
           onOpenPlan={props.onOpenPlan}
           onOpenChat={props.onOpenChat}
           fileRehype={props.fileRehype}
-          onShowLastTurnChanges={props.onShowLastTurnChanges}
           onReopen={props.onReopen}
           onOpenAgents={props.onOpenAgents}
           forkAtTurnControl={forkAtTurnControl}

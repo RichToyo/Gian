@@ -14,19 +14,19 @@
  *   right-click, Shift+F10, or the row's "…".
  */
 import { Fragment, memo, useCallback, useId, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Copy, Download, ExternalLink, FileX2, Image as ImageIcon, ImageOff, Link2, MessageSquareText, MessagesSquare, MoreHorizontal } from 'lucide-react';
-import { formatTime, useLinkBehavior } from '@gian/chat-ui';
+import { Copy, ExternalLink, FileX2, Image as ImageIcon, ImageOff, Link2, MessageSquareText, MessagesSquare } from 'lucide-react';
+import { formatDayTime, formatTime, useLinkBehavior } from '@gian/chat-ui';
 import { fmtBytes } from '../attachments.js';
-import { useAnchoredMenu, useRowMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
 import { toast } from '../feedback.js';
 import { TypeIcon } from '../im-composer/ImChips.js';
 import { useT } from '../i18n/index.js';
-import { usePreviewRoute } from '../panels8/preview-routing.js';
-import { checkFile, downloadFile, useFileGone } from '../panels8/shared-file.js';
+import { FileMore, useSharedFileActions } from '../panels8/shared-file-actions.js';
+import { checkFile, useFileGone } from '../panels8/shared-file.js';
 import { AuthorAvatar, botLookFor, type BotLook } from './ConversationMessages.js';
 import { isOwnerId, sameMember, type HistoryFile, type HistoryItem } from './history-client.js';
 import { findTerms, highlight, plainWords } from './search-words.js';
 import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
+import { tip, useRowMenu, type MenuEntry } from '../ui/index.js';
 
 export const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -42,7 +42,7 @@ export function searchTime(timestamp: string, now = new Date()): string {
 
 export function When({ at }: { at: string }) {
   const time = Date.parse(at);
-  return <time {...(Number.isFinite(time) ? { dateTime: at, title: new Date(time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) } : {})}>{searchTime(at)}</time>;
+  return <time {...(Number.isFinite(time) ? { dateTime: at, ...tip(formatDayTime(time)) } : {})}>{searchTime(at)}</time>;
 }
 
 /** "December 2026", the heading over what was shared then. */
@@ -141,16 +141,6 @@ function Months<T>({ rows, at, className, children }: { rows: readonly T[]; at: 
   ))}</>;
 }
 
-/** The "…" of a row, for its menu. */
-function MoreButton({ label, entries }: { label: string; entries: () => ContextMenuEntry[] }) {
-  const t = useT();
-  const open = useAnchoredMenu();
-  return (
-    <button type="button" className="cv-sh-more" tabIndex={-1} aria-haspopup="menu" aria-label={fill(t('im.history.more'), { name: label })} title={t('im.acts.more')}
-            onClick={event => open(event.currentTarget, entries(), { label })}><MoreHorizontal aria-hidden /></button>
-  );
-}
-
 export interface SharedFile { key: string; file: HistoryFile; item: HistoryItem }
 
 const rowsOf = new WeakMap<HistoryItem, SharedFile[]>();
@@ -164,25 +154,21 @@ export function sharedFiles(items: readonly HistoryItem[], kind: HistoryFile['ki
 }
 const sharedAt = (row: { item: HistoryItem }) => row.item.timestamp;
 
-/** What can be done with a shared file, besides opening it. */
+/** What can be done with a file here: all that can be on its message, and going there. */
 export function useFileActions() {
   const t = useT();
-  const route = usePreviewRoute();
+  const { open, save, entries } = useSharedFileActions();
   return useMemo(() => {
-    const save = (file: HistoryFile) => downloadFile(file).then(result => {
-      if (result !== 'started') toast({ kind: 'error', message: fill(t(result === 'gone' ? 'im.history.goneNamed' : 'im.history.downloadFailed'), { name: file.name || t('im.history.unnamed') }) });
-    });
-    const open = ({ key, file }: SharedFile, pin: boolean) => {
-      if (route) route.openAttachment({ key, name: file.name || t('im.history.unnamed'), url: file.url, type: file.type }, { pin });
-      else void save(file);
+    const shared = ({ key, file: { name, url, type } }: SharedFile) => ({ key, name, url, type });
+    return {
+      save,
+      open: (row: SharedFile, pin: boolean) => open(shared(row), pin),
+      entries: (row: SharedFile, onShow: (item: HistoryItem) => void): MenuEntry[] => [
+        { id: 'show', label: t('im.history.show'), icon: MessageSquareText, onSelect: () => onShow(row.item) },
+        ...entries(shared(row)),
+      ],
     };
-    const entries = (row: SharedFile, onShow: (item: HistoryItem) => void): ContextMenuEntry[] => [
-      { id: 'show', label: t('im.history.show'), icon: MessageSquareText, onSelect: () => onShow(row.item) },
-      ...(route ? [{ id: 'new-tab', label: t('rowMenu.newTab'), icon: ExternalLink, onSelect: () => open(row, true) }] : []),
-      { id: 'download', label: t('message.attachment.download'), icon: Download, onSelect: () => { void save(row.file); } },
-    ];
-    return { open, save, entries };
-  }, [t, route]);
+  }, [t, open, save, entries]);
 }
 
 const FileRow = memo(function FileRow({ row, terms, onShow, actions }: { row: SharedFile; terms: readonly string[]; onShow: RowsProps['onShow']; actions: ReturnType<typeof useFileActions> }) {
@@ -198,7 +184,7 @@ const FileRow = memo(function FileRow({ row, terms, onShow, actions }: { row: Sh
   const said = terms.length > 0 && item.snippet && findTerms(file.name, terms).length === 0;
   return (
     <div className="cv-sh-row" data-gone={gone || undefined}>
-      <button type="button" className="cv-sh-open" data-nav-item data-testid={`history-file-${row.key}`} title={item.snippet || undefined}
+      <button type="button" className="cv-sh-open" data-nav-item data-testid={`history-file-${row.key}`} {...tip(item.snippet || undefined)}
               {...menu(name, entries())} onClick={event => actions.open(row, event.metaKey || event.ctrlKey)} onDoubleClick={() => actions.open(row, true)}>
         <span className="cv-sh-icon">{gone ? <FileX2 aria-hidden /> : <TypeIcon name={file.name} />}</span>
         <span className="cv-sp-main">
@@ -212,7 +198,7 @@ const FileRow = memo(function FileRow({ row, terms, onShow, actions }: { row: Sh
           </span>
         </span>
       </button>
-      <MoreButton label={name} entries={entries} />
+      <FileMore name={name} entries={entries} className="cv-sh-more" skipTab />
     </div>
   );
 });
@@ -272,7 +258,7 @@ const LinkRow = memo(function LinkRow({ row, terms, onShow, more }: { row: Share
   const { item, url } = row;
   const label = row.title ?? address(url);
   const placeOf = (place: HistoryItem) => fill(t('im.history.place'), { sender: nameOf(place.senderId, place.sender), time: searchTime(place.timestamp) });
-  const entries = (): ContextMenuEntry[] => [
+  const entries = (): MenuEntry[] => [
     row.places.length === 1 ? { id: 'show', label: t('im.history.show'), icon: MessageSquareText, onSelect: () => onShow(item) }
       : { id: 'show', label: t('im.history.show'), icon: MessageSquareText, onSelect: () => undefined,
           submenu: row.places.slice(0, PLACES).map(place => ({ id: `place-${place.entryId}`, label: placeOf(place), onSelect: () => onShow(place) })) },
@@ -287,7 +273,7 @@ const LinkRow = memo(function LinkRow({ row, terms, onShow, more }: { row: Share
   return (
     <div className="cv-sh-row">
       <a className="cv-sh-open" href={url} target="_blank" rel="noreferrer noopener" data-nav-item data-testid={`history-link-${row.key}`}
-         title={item.snippet || undefined} {...menu(label, entries())}
+         {...tip(item.snippet || undefined)} {...menu(label, entries())}
          onClick={event => { if (openWebUrl) { event.preventDefault(); openWebUrl(url, event.metaKey); } }}>
         <span className="cv-sh-icon"><Link2 aria-hidden /></span>
         <span className="cv-sp-main">
@@ -300,7 +286,7 @@ const LinkRow = memo(function LinkRow({ row, terms, onShow, more }: { row: Share
           </span>
         </span>
       </a>
-      <MoreButton label={label} entries={entries} />
+      <FileMore name={label} entries={entries} className="cv-sh-more" skipTab />
     </div>
   );
 }, (a, b) => a.terms === b.terms && a.onShow === b.onShow && a.row.url === b.row.url && a.row.title === b.row.title && a.row.item === b.row.item
@@ -370,7 +356,7 @@ function ImageTile({ row, index, current, onFocus, onOpen, onShow, actions }: {
   const name = row.file.name || t('im.history.unnamed');
   const label = fill(t('im.history.imageFrom'), { name, sender: nameOf(row.item.senderId, row.item.sender), time: searchTime(row.item.timestamp) });
   return (
-    <button type="button" className="cv-sh-image" data-nav-item data-testid={`history-image-${row.key}`} tabIndex={current ? 0 : -1} title={gone ? `${name}. ${t('im.history.gone')}` : label}
+    <button type="button" className="cv-sh-image" data-nav-item data-testid={`history-image-${row.key}`} tabIndex={current ? 0 : -1} {...tip(gone ? `${name}. ${t('im.history.gone')}` : label)}
             aria-label={gone ? `${label}. ${t('im.history.gone')}` : label} {...menu(name, actions.entries(row, onShow))} onFocus={() => onFocus(index)} onClick={() => onOpen(index)}>
       {gone || failed ? <span className="cv-sh-noimage">{gone ? <ImageOff aria-hidden /> : <ImageIcon aria-hidden />}<span>{gone ? t('im.history.goneShort') : name}</span></span>
         : <img src={row.file.url} alt="" loading="lazy" decoding="async" onError={() => { setFailed(true); void checkFile(row.file.url); }} />}

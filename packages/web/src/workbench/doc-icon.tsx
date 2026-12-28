@@ -6,7 +6,7 @@ import {
   GitCompare,
   Globe,
   ImageIcon,
-  LayoutGrid,
+  Folder,
   ListChecks,
   Settings,
   SquareTerminal,
@@ -22,7 +22,7 @@ export function DocIcon({ kind, size = 16 }: { kind: SheetTab['icoKind']; size?:
     : kind === 'diff' ? GitCompare
     : kind === 'commit' ? GitCommitHorizontal
     : kind === 'plan' ? ListChecks
-    : kind === 'grid' ? LayoutGrid
+    : kind === 'grid' ? Folder
     : kind === 'gear' ? Settings
     : kind === 'term' ? SquareTerminal
     : kind === 'browser' ? Globe

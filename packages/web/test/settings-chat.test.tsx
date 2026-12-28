@@ -4,6 +4,7 @@ import { renderSettingsPage } from './settings-page-harness.js';
 import * as api from '../src/api.js';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
+import { choose, optionsOf } from './select.js';
 
 vi.mock('../src/api.js', async () => {
   const actual = await vi.importActual<typeof import('../src/api.js')>('../src/api.js');
@@ -39,11 +40,11 @@ describe('Settings › Chat page', () => {
 
   it('sets the chat font size in concrete px', async () => {
     renderSettingsPage('chat', baseConfig());
-    const select = screen.getByRole('combobox', { name: 'Font size' }) as HTMLSelectElement;
+    const select = screen.getByRole('combobox', { name: 'Font size' }) as HTMLButtonElement;
     expect(select.value).toBe('14');
-    expect(Array.from(select.options).map(option => option.textContent))
+    expect(optionsOf(select).map(option => option.label))
       .toEqual(['12px', '13px', '14px', '15px', '16px', '17px', '17.5px', '18px', '19px', '20px']);
-    fireEvent.change(select, { target: { value: '16' } });
+    choose(select, '16');
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({ chat_font_size: 16 });
     });
@@ -51,11 +52,11 @@ describe('Settings › Chat page', () => {
 
   it('switches the chat font family', async () => {
     renderSettingsPage('chat', baseConfig());
-    const select = screen.getByRole('combobox', { name: 'Font' }) as HTMLSelectElement;
-    expect(Array.from(select.options).map(option => option.textContent)).toEqual(['Lato (default)', 'macOS system font', 'Manrope', 'Instrument Serif', 'JetBrains Mono']);
-    expect(select.selectedOptions[0]).toHaveTextContent('Lato (default)');
+    const select = screen.getByRole('combobox', { name: 'Font' }) as HTMLButtonElement;
+    expect(optionsOf(select).map(option => option.label)).toEqual(['Lato (default)', 'macOS system font', 'Manrope', 'Instrument Serif', 'JetBrains Mono']);
+    expect(select).toHaveTextContent('Lato (default)');
     for (const value of ['mono', 'macos']) {
-      fireEvent.change(select, { target: { value } });
+      choose(select, value);
       await waitFor(() => {
         expect(api.saveSettings).toHaveBeenCalledWith({ chat_font_family: value });
       });

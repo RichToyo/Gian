@@ -1,6 +1,6 @@
 /**
  * Which panel a bot page's unified sidebar shows (0.8 UI v2): one of the
- * bot's views (`task`, `plugin`, `memory`) or its settings
+ * bot's views (`task`, `sessions`, `plugin`, `memory`) or its settings
  * (`settings`), or nothing (closed). One slot per bot, shared by every entry
  * point (the header tabs, the title menu's "Bot settings...", external
  * callers through `openBotSettings`), and kept while the bot's tab is
@@ -9,8 +9,9 @@
  * A bot nobody has touched shows `task` (the sidebar starts open).
  */
 import { useSyncExternalStore } from 'react';
+import { setBotWorker } from './bot-worker.js';
 
-export type BotSideTab = 'task' | 'plugin' | 'memory' | 'settings';
+export type BotSideTab = 'task' | 'sessions' | 'plugin' | 'memory' | 'settings';
 export type BotViewTab = Exclude<BotSideTab, 'settings'>;
 
 export const BOT_SIDE_DEFAULT: BotSideTab = 'task';
@@ -36,6 +37,7 @@ function storedSide(botId: string): BotSideTab | null {
       case 'history': return 'task';
       case 'upcoming': return 'plugin';
       case 'task':
+      case 'sessions':
       case 'plugin':
       case 'memory':
       case 'settings': return value;
@@ -64,6 +66,22 @@ export function lastBotView(botId: string): BotViewTab {
   return lastViews.get(botId) ?? 'task';
 }
 
+/** Where on a bot's page somebody is led: a tab, and in "Tasks" the next card
+ *  that waits for the owner. Without one the page is as it was left. */
+export interface BotPlace { tab?: BotSideTab; card?: boolean }
+
+const cardsAsked = new Set<string>();
+export function setBotPlace(botId: string, { tab, card }: BotPlace): void {
+  if (tab) { setBotWorker(botId, null); setBotSide(botId, tab); }
+  if (card) { cardsAsked.add(botId); emit(); }
+}
+/** Its page has taken the request. */
+export const botCardTaken = (botId: string): void => { if (cardsAsked.delete(botId)) emit(); };
+export function useBotCardAsked(botId: string): boolean {
+  useSyncExternalStore(subscribe, () => version, () => version);
+  return cardsAsked.has(botId);
+}
+
 /** Opens the bot's settings in its unified sidebar (any entry point). */
 export function openBotSettings(botId: string): void {
   setBotSide(botId, 'settings');
@@ -75,4 +93,4 @@ export function useBotSide(botId: string): BotSideTab | null {
 }
 
 /** Test helper. */
-export function __resetBotSidesForTests(): void { sides.clear(); lastViews.clear(); emit(); }
+export function __resetBotSidesForTests(): void { sides.clear(); lastViews.clear(); cardsAsked.clear(); emit(); }

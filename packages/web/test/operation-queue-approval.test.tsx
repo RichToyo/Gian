@@ -22,7 +22,7 @@ import {
   OperationStoreProvider,
   useQueueWithOverlays,
 } from '../src/operations/use-operations.js';
-import { ApprovalCard } from '../src/transcript/approval-cards.js';
+import { ApprovalCard } from '../src/transcript/items.js';
 import type { ApprovalItem, QueueEntry } from '../src/types.js';
 
 class FakeTransport implements OperationTransport {

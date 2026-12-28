@@ -13,6 +13,7 @@
  */
 import type { OfficialQuotaSnapshot, ProxyCatalogItem, ProxyCatalogList, UserAgentStatus } from '@gian/shared';
 import type { CustomizationInventoryResult, CustomizationItem, CustomizationKind } from '../../src/api.js';
+import { everyReset } from './menubar-seed.js';
 
 type AgentCli = UserAgentStatus['cli'];
 
@@ -100,7 +101,9 @@ const customizations = (agentId: string): CustomizationInventoryResult => ({
   }])),
 });
 
-const quota = (): OfficialQuotaSnapshot => ({ asOf: Date.parse('2026-12-20T09:00:00.000Z'), accounts: [] });
+const QUOTA_AT = Date.parse('2026-12-20T09:00:00.000Z');
+/** No account, or with `&quota=1` (0.8.5) one for Claude Code with limits of every kind. */
+const quota = (): OfficialQuotaSnapshot => ({ asOf: QUOTA_AT, accounts: new URLSearchParams(location.search).get('quota') === '1' ? [everyReset(QUOTA_AT)] : [] });
 
 /**
  * Answers the Agent and Proxy routes for `&agents=seed|empty`; returns

@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
-import { NewWorkspaceForm, useNewWorkspace } from './workspace-create.js';
+import { canCreateWorkspace, NewWorkspaceFields, useNewWorkspace } from './workspace-create.js';
+import { Button, Dialog, Field, Input } from '../ui/index.js';
 
 /** The App-owned Repo dialog (2026-09-09, owner mockup): a centered modal
  *  replacing both the Workbench "New Repo" sheet tab and the sidebar group
- *  header's inline rename. Create mode reuses the issue-#57 NewWorkspaceForm
- *  unchanged (same testids/aria-labels); edit mode keeps the same three-row
- *  layout with Directory/Git URL read-only — only the name can change. */
+ *  header's inline rename. Edit mode shows the same three fields with
+ *  Directory and Git URL locked: only the name can change. */
 export type WorkspaceDialogState =
   /** `path`: the folder it starts with. `session`: a new session in it follows. */
   | { kind: 'create'; path?: string; session?: true }
@@ -24,51 +23,9 @@ export function WorkspaceDialog({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  return createPortal(
-    dialog.kind === 'create'
-      ? <CreateWorkspaceDialog path={dialog.path ?? ''} onClose={onClose} onChanged={onChanged} />
-      : <EditWorkspaceDialog workspace={dialog.workspace} onClose={onClose} onChanged={onChanged} />,
-    document.body,
-  );
-}
-
-/** Backdrop + Escape chrome shared by both modes. `busy` blocks dismissal so
- *  an in-flight create/rename is never orphaned mid-run. */
-export function DialogShell({
-  title,
-  busy,
-  onClose,
-  children,
-}: {
-  title: string;
-  busy: boolean;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
-
-  return (
-    <div className="ws-dialog-backdrop" onClick={() => { if (!busy) onClose(); }}>
-      <div
-        className="ws-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={event => event.stopPropagation()}
-      >
-        <header className="ws-dialog-head">
-          <h2 className="ws-dialog-title">{title}</h2>
-        </header>
-        <div className="ws-dialog-body">{children}</div>
-      </div>
-    </div>
-  );
+  return dialog.kind === 'create'
+    ? <CreateWorkspaceDialog path={dialog.path ?? ''} onClose={onClose} onChanged={onChanged} />
+    : <EditWorkspaceDialog workspace={dialog.workspace} onClose={onClose} onChanged={onChanged} />;
 }
 
 function CreateWorkspaceDialog({
@@ -90,22 +47,29 @@ function CreateWorkspaceDialog({
     onClose();
   }, path);
   return (
-    <DialogShell
+    <Dialog
       title={t('coding.new.workspace.new')}
       busy={workspace.saving || workspace.cloning}
+      error={workspace.error}
       onClose={onClose}
+      onSubmit={workspace.submit}
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('spaces.form.cancel')}</Button>
+          <Button variant="primary" type="submit" data-testid="ws-create" busy={workspace.saving} disabled={!canCreateWorkspace(workspace.form)}>
+            {workspace.saving ? t('spaces.form.creating') : t('spaces.form.create')}
+          </Button>
+        </>
+      )}
     >
-      <NewWorkspaceForm
+      <NewWorkspaceFields
         form={workspace.form}
         saving={workspace.saving}
         cloning={workspace.cloning}
-        error={workspace.error}
         onChange={patch => workspace.setForm(previous => ({ ...previous, ...patch }))}
-        onSubmit={workspace.submit}
         onClone={workspace.clone}
-        onCancel={onClose}
       />
-    </DialogShell>
+    </Dialog>
   );
 }
 
@@ -151,70 +115,30 @@ function EditWorkspaceDialog({
   }
 
   return (
-    <DialogShell title={t('coding.workspace.dialog.edit')} busy={saving} onClose={onClose}>
-      <div className="wsn-form">
-        <div className="field">
-          <div className="field-lbl">
-            <span>Name</span>
-            <span className="field-hint">a-z A-Z 0-9 . _ -</span>
-          </div>
-          <input
-            className="input"
-            aria-label="Repo name"
-            value={name}
-            onChange={event => setName(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter') save(); }}
-            autoFocus
-          />
-        </div>
-
-        <div className="field">
-          <div className="field-lbl">
-            <span>Directory</span>
-            <span className="field-hint">absolute path</span>
-          </div>
-          <div className="wsn-row">
-            <input
-              className="input"
-              aria-label="Repo path"
-              value={workspace.path}
-              disabled
-              spellCheck={false}
-            />
-          </div>
-        </div>
-
-        <div className="field">
-          <div className="field-lbl">
-            <span>Git URL</span>
-            <span className="field-hint">clone fills the directory above</span>
-          </div>
-          <div className="wsn-row">
-            <input
-              className="input"
-              aria-label="Git URL"
-              value=""
-              disabled
-              spellCheck={false}
-            />
-          </div>
-        </div>
-
-        {error && <p className="spaces-error">{error}</p>}
-        <div className="wsn-actions">
-          <button className="btn sm ghost" onClick={onClose} disabled={saving}>
-            {t('spaces.form.cancel')}
-          </button>
-          <button
-            className="btn sm primary"
-            data-testid="ws-save"
-            onClick={save}
-            disabled={saveDisabled}
-          >
+    <Dialog
+      title={t('coding.workspace.dialog.edit')}
+      busy={saving}
+      error={error}
+      onClose={onClose}
+      onSubmit={save}
+      footer={(
+        <>
+          <Button onClick={onClose}>{t('spaces.form.cancel')}</Button>
+          <Button variant="primary" type="submit" data-testid="ws-save" busy={saving} disabled={saveDisabled}>
             {t('coding.workspace.dialog.save')}
-          </button>
-        </div>
-      </div>
-    </DialogShell>
+          </Button>
+        </>
+      )}
+    >
+      <Field label="Name" aside="a-z A-Z 0-9 . _ -">
+        <Input aria-label="Repo name" value={name} onChange={event => setName(event.target.value)} />
+      </Field>
+      <Field label="Directory" aside="absolute path">
+        <Input code aria-label="Repo path" value={workspace.path} disabled spellCheck={false} />
+      </Field>
+      <Field label="Git URL" aside="clone fills the directory above">
+        <Input code aria-label="Git URL" value="" disabled spellCheck={false} />
+      </Field>
+    </Dialog>
   );
 }

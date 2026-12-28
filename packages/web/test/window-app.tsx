@@ -42,9 +42,11 @@ export interface AppOptions {
   workspaces?: Workspace[];
   trees?: WorkingTree[];
   sessions?: Array<Partial<Session> & { id: string }>;
+  /** Asked first about every GET: a body, or undefined for what the app is served else. */
+  answer?: (url: string) => unknown;
 }
 
-export async function bootApp({ ready = 'channel:build', desktop, disk = fakeLocalFiles({ 'a.ts': '', 'b.ts': '', 'c.ts': '' }, workspace.path), workspaces = [workspace], trees = [tree], sessions = [{ id: 'alpha' }, { id: 'beta' }] }: AppOptions = {}) {
+export async function bootApp({ ready = 'channel:build', desktop, disk = fakeLocalFiles({ 'a.ts': '', 'b.ts': '', 'c.ts': '' }, workspace.path), workspaces = [workspace], trees = [tree], sessions = [{ id: 'alpha' }, { id: 'beta' }], answer }: AppOptions = {}) {
   (window as { gianDesktop?: unknown }).gianDesktop = { ...desktop, navigation: {
     ready: () => Promise.resolve(null), acknowledge: () => Promise.resolve(true),
     onTarget: (listener: (target: unknown) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -61,6 +63,8 @@ export async function bootApp({ ready = 'channel:build', desktop, disk = fakeLoc
     requests.push({ call: `${init?.method ?? 'GET'} ${url}`, body: typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : null });
     const local = await disk.respond(url, init?.signal);
     if (local) return json(local.body, local.status);
+    const own = init?.method && init.method !== 'GET' ? undefined : answer?.(url);
+    if (own !== undefined) return json(own);
     if (url === '/api/pa/bots') return json({ bots: [], agents: [], enabled: true });
     if (url.startsWith('/api/pa/')) return host.fn(input, init);
     if (url === '/api/auth/me') return json({ user: 'fixture-user' });
@@ -98,6 +102,6 @@ export const here = () => [view(), openTabs(), frontTab()];
 export async function searchRow(user: User, name: string) {
   await user.click(screen.getByTestId('topbar-search'));
   return within(document.querySelector<HTMLElement>('.pal-list') ?? await waitFor(() => { const list = document.querySelector<HTMLElement>('.pal-list'); if (!list) throw new Error('no list'); return list; }))
-    .findByRole('button', { name: new RegExp(name) });
+    .findByRole('option', { name: new RegExp(name) });
 }
 export const toastText = () => document.querySelector('.ui-toast')?.textContent ?? null;

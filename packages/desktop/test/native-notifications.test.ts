@@ -1494,12 +1494,17 @@ test('R-UI4: VisibleNotificationSurface suppresses exact conversation/thread/ses
     visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: null }],
   }), false);
 
-  // Viewing ch-dm-1 with root-A open in right sidebar: suppresses both topPost and root-A threadReply, not root-B.
-  assert.equal(attentionMatchesVisibleSurface(threadReply, {
-    windowFocused: true,
-    visibleSessionId: null,
-    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-A' }],
-  }), true);
+  // Viewing ch-dm-1 with root-A open beside it: suppresses both topPost and root-A threadReply, not root-B.
+  const beside = { windowFocused: true, visibleSessionId: null, visibleSurfaces: [
+    { kind: 'conversation' as const, channelId: 'ch-dm-1', threadRootId: null },
+    { kind: 'conversation' as const, channelId: 'ch-dm-1', threadRootId: 'root-A' },
+  ] };
+  assert.equal(attentionMatchesVisibleSurface(topPost, beside), true);
+  assert.equal(attentionMatchesVisibleSurface(threadReply, beside), true);
+  // v0.8.5: on a narrow page the thread covers its conversation, whose posts nobody sees.
+  const over = { ...beside, visibleSurfaces: beside.visibleSurfaces.slice(1) };
+  assert.equal(attentionMatchesVisibleSurface(topPost, over), false);
+  assert.equal(attentionMatchesVisibleSurface(threadReply, over), true);
   assert.equal(attentionMatchesVisibleSurface(threadReply, {
     windowFocused: true,
     visibleSessionId: null,
@@ -1518,7 +1523,7 @@ test('R-UI4: VisibleNotificationSurface suppresses exact conversation/thread/ses
   service.setWindowFocused(true);
   service.setContext({
     visibleSessionId: 'bot-sess-1',
-    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-B' }],
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: null }, { kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-B' }],
   });
   // root-A reply is NOT suppressed because root-B (not root-A) is open.
   assert.equal(service.handleAttention(threadReply), true);

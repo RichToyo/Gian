@@ -3,7 +3,7 @@ import type { GianDesktopUpdateState } from '../../desktop-bridge.js';
 import { desktopBridge } from '../../desktop-bridge.js';
 import { confirm, toast } from '../../feedback.js';
 import { useT } from '../../i18n/index.js';
-import { Button, Card, Row, Section } from '../../ui/index.js';
+import { Button, Row, Section } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SettingsPageBody } from './page-kit.js';
 
@@ -75,33 +75,30 @@ function UpdatesBody() {
   );
 
   return (
-    <Section id="settings-section-updates" data-settings-section="updates">
-      <Card>
-        {desktop?.appVersion && (
-          <Row
-            label={t('settings.updates.currentVersion')}
-            control={<span className="set-value mono">v{desktop.appVersion}</span>}
-          />
-        )}
+    <Section id="settings-section-updates" data-settings-section="updates" foot={t('settings.updates.help')}>
+      {desktop?.appVersion && (
         <Row
-          label={t('settings.updates.automatic')}
-          help={status}
-          control={state.status === 'downloaded' ? (
-            <Button size="sm" variant="primary" onClick={() => { void restartAndInstall(); }}>
-              {t('settings.updates.restartInstall')}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              disabled={!updater || state.status === 'disabled' || busy}
-              onClick={() => { void checkNow(); }}
-            >
-              {busy ? t('settings.updates.checking') : t('settings.updates.checkNow')}
-            </Button>
-          )}
+          label={t('settings.updates.currentVersion')}
+          control={<span className="ui-row-value mono">v{desktop.appVersion}</span>}
         />
-      </Card>
-      <p className="set-foot">{t('settings.updates.help')}</p>
+      )}
+      <Row
+        label={t('settings.updates.automatic')}
+        help={status}
+        control={state.status === 'downloaded' ? (
+          <Button size="sm" variant="primary" onClick={() => { void restartAndInstall(); }}>
+            {t('settings.updates.restartInstall')}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            disabled={!updater || state.status === 'disabled' || busy}
+            onClick={() => { void checkNow(); }}
+          >
+            {busy ? t('settings.updates.checking') : t('settings.updates.checkNow')}
+          </Button>
+        )}
+      />
     </Section>
   );
 }

@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 
 import { useT } from '../i18n/index.js';
 import type { ChatPanelTarget } from '../presentation/chat-panel.js';
-import { ChatStatus } from './ChatStatus.js';
+import { SessionStatusBody } from './SessionStatus.js';
 import {
   projectSessionContext,
   type AgentRunDisplayItem,
@@ -13,6 +13,8 @@ import { eventFeedItems } from '../transcript/event-feed.js';
 import { EventFeed } from '../transcript/EventFeed.js';
 import { transcriptItemIdentity } from '../transcript/identity.js';
 import type { TranscriptItem } from '../types.js';
+import { workStatus } from '../presentation/work-status.js';
+import { EmptyLine, IconButton, Status, tipIfCut } from '../ui/index.js';
 
 interface Props {
   target: ChatPanelTarget;
@@ -75,32 +77,22 @@ export function ChatContextPanel({
             <span className="chat-context-owner">{t('chatPanel.owner')}</span>
             <h2>{t('chatStatus.summary')}</h2>
           </div>
-          <button
-            type="button"
-            className="chat-context-close"
-            aria-label={t('common.close')}
-            title={t('common.close')}
-            onClick={onClose}
-          >
-            <X aria-hidden />
-          </button>
+          <IconButton icon={<X />} label={t('common.close')} onClick={onClose} />
         </header>
-        <div className="chat-context-scroll">
-          {summary ? (
-            <ChatStatus
-              variant="panel"
-              session={summary.session}
-              items={items}
-              planText={planText}
-              planCompleted={planCompleted}
-              planStatus={planStatus}
-              planTurn={planTurn}
-              onShowLastTurn={summary.onShowLastTurn}
-            />
-          ) : (
-            <div className="chat-context-empty">{t('chatPanel.unavailable')}</div>
-          )}
-        </div>
+        {summary ? (
+          <SessionStatusBody
+            pinned
+            session={summary.session}
+            items={items}
+            planText={planText}
+            planCompleted={planCompleted}
+            planStatus={planStatus}
+            planTurn={planTurn}
+            onShowLastTurn={summary.onShowLastTurn}
+          />
+        ) : (
+          <EmptyLine middle>{t('chatPanel.unavailable')}</EmptyLine>
+        )}
       </aside>
     );
   }
@@ -136,9 +128,7 @@ export function ChatContextPanel({
         ? t('chatPanel.eventFeed.title')
         : target.kind === 'sidechat'
           ? t('sidechat.title')
-          : target.kind === 'activity'
-            ? t('activity.title')
-            : target.title;
+          : target.title;
 
   return (
     <aside className="chat-context-panel" aria-label={title}>
@@ -147,15 +137,7 @@ export function ChatContextPanel({
           <span className="chat-context-owner">{t('chatPanel.owner')}</span>
           <h2>{title}</h2>
         </div>
-        <button
-          type="button"
-          className="chat-context-close"
-          aria-label={t('common.close')}
-          title={t('common.close')}
-          onClick={onClose}
-        >
-          <X aria-hidden />
-        </button>
+        <IconButton icon={<X />} label={t('common.close')} onClick={onClose} />
       </header>
 
       <div className="chat-context-scroll" ref={feed ? feedScrollRef : undefined}>
@@ -184,11 +166,11 @@ export function ChatContextPanel({
         )}
 
         {feed && feed.length === 0 && (
-          <div className="chat-context-empty">{t('chatPanel.eventFeed.empty')}</div>
+          <EmptyLine middle>{t('chatPanel.eventFeed.empty')}</EmptyLine>
         )}
 
         {!plan && !agent && !detail && !feed && (
-          <div className="chat-context-empty">{t('chatPanel.unavailable')}</div>
+          <EmptyLine middle>{t('chatPanel.unavailable')}</EmptyLine>
         )}
       </div>
     </aside>
@@ -208,11 +190,6 @@ function AgentDetail({ agent }: { agent: AgentRunDisplayItem }) {
     agent.provider === 'claude' ? 'Claude'
     : agent.provider === 'codex' ? 'Codex'
     : 'Kimi';
-  const statusLabel =
-    agent.status === 'running' ? t('coding.status.running')
-    : agent.status === 'interrupted' ? t('coding.status.interrupted')
-    : agent.status === 'error' ? t('coding.status.error')
-    : t('coding.status.done');
   const prompt = agentPrompt(agent.input);
   const elapsedTo = agent.completedAt
     ?? (agent.status === 'running' ? Date.now() : agent.updatedAt);
@@ -226,9 +203,7 @@ function AgentDetail({ agent }: { agent: AgentRunDisplayItem }) {
               <span aria-hidden />
               {providerName}
             </span>
-            <span className={`chat-agent-state chat-agent-state--${agent.status}`}>
-              {statusLabel}
-            </span>
+            <Status state={workStatus(agent.status)} />
           </div>
           <h3>{agent.description}</h3>
         </div>
@@ -313,7 +288,7 @@ function Meta({
   return (
     <div>
       <dt>{label}</dt>
-      <dd className={mono ? 'mono' : undefined} title={value}>{value}</dd>
+      <dd className={mono ? 'mono' : undefined} {...tipIfCut()}>{value}</dd>
     </div>
   );
 }

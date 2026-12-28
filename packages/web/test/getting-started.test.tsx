@@ -205,7 +205,7 @@ describe('GettingStarted', () => {
     await waitFor(() => expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'kimi', name: 'Kimi Code' })));
     await waitFor(() => expect(installManagedRuntime).toHaveBeenCalledWith('kimi', 'agent-kimi'));
     await waitFor(() => expect(screen.getByTestId('getting-started-agent-kimi')).toHaveAttribute('data-state', 'ready'));
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '33');
   });
 
   it('asks to sign in when the Host reports the Agent account signed out', async () => {
@@ -231,21 +231,32 @@ describe('GettingStarted', () => {
     expect(within(claude).getByText('Checking sign-in…')).toBeInTheDocument();
   });
 
-  it('lays out Agents as Agents-page rows on the shared primitives (v0.8.2 G-14)', async () => {
+  it('is a page like the others: a section for each step, the agents as rows of one', async () => {
     vi.mocked(loadAgents).mockResolvedValue([agent('claude', 'Claude Code', true)]);
     vi.mocked(loadOfficialQuota).mockResolvedValue(quota('agent-claude', 'ready'));
     renderGuide();
     const claude = await screen.findByTestId('getting-started-agent-claude');
     await waitFor(() => expect(claude).toHaveAttribute('data-state', 'ready'));
-    expect(claude.tagName).toBe('LI');
-    expect(claude.closest('ul')).toHaveClass('gs-agent-list');
-    expect(claude.querySelector('.gs-agent-tile')).not.toBeNull();
-    expect(claude.querySelector('.gs-agent-status .ui-dot')).not.toBeNull();
-    for (const button of within(screen.getByTestId('getting-started-agent-kimi')).getAllByRole('button')) {
-      expect(button).toHaveClass('ui-btn');
-    }
-    expect(document.querySelector('.getting-started .ui-page-header')).not.toBeNull();
-    expect(document.querySelector('.gs-steps')).toHaveClass('ui-card');
+    expect(claude).toHaveClass('ui-row');
+    expect(claude.querySelector('.ui-word')).toHaveTextContent('Ready');
+    const step = screen.getByTestId('getting-started-step-agent');
+    expect(step).toHaveClass('ui-section');
+    expect(step).toContainElement(claude);
+    // What is behind you has a tick in place of its number, and says so.
+    expect(step).toHaveAttribute('data-done', 'true');
+    expect(step.querySelector('.ui-step')).not.toHaveTextContent('1');
+    expect(within(step).getByRole('heading')).toHaveAccessibleName('Choose your Agent , done');
+    expect(screen.getByTestId('getting-started-step-project').querySelector('.ui-step')).toHaveTextContent('2');
+  });
+
+  it('says under its row why an agent could not be set up', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([]);
+    vi.mocked(createAgent).mockRejectedValue(new Error('The disk is full.'));
+    renderGuide();
+    const kimi = await screen.findByTestId('getting-started-agent-kimi');
+    await userEvent.click(within(kimi).getByRole('button', { name: 'Set up' }));
+    expect(await within(kimi).findByRole('alert')).toBeInTheDocument();
+    expect(kimi.querySelector('.ui-word')).toHaveTextContent('Failed');
   });
 
   it('runs the project and chat steps through the main-page actions', async () => {
@@ -264,8 +275,7 @@ describe('GettingStarted', () => {
     renderGuide({ workspaces: [workspace], sessions: [session] });
     expect(screen.queryByTestId('getting-started-step-github')).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'You are all set' })).toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '3');
-    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3'));
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: '3 of 3 steps done' })).toHaveAttribute('aria-valuenow', '100'));
   });
 
   it('has the same three steps on production, with no GitHub sign-in step (v0.8.4)', async () => {
@@ -275,7 +285,7 @@ describe('GettingStarted', () => {
     expect(screen.queryByTestId('getting-started-step-github')).not.toBeInTheDocument();
     expect(screen.queryByText(/Sign in to GitHub/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '3');
+    expect(screen.getByRole('progressbar', { name: '0 of 3 steps done' })).toBeInTheDocument();
   });
 
   it('remembers Hide guide on this Mac', async () => {

@@ -5,7 +5,7 @@ import { ChatUiI18nProvider } from '@gian/chat-ui';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { EN } from '../src/i18n/en.js';
 import { Transcript } from '../src/transcript/Transcript.js';
-import { AutoTranslationChip, TranslationButton, TranslationResult, TranslationSendRow, TranslatingIndicator } from '../src/translation/TranslationControls.js';
+import { TranslationResult, TranslationSendRow, TranslatingIndicator } from '../src/translation/TranslationControls.js';
 import { SettingsTranslation } from '../src/translation/SettingsTranslation.js';
 import { useTranslation, type TranslationController } from '../src/translation/use-translation.js';
 import { loadTranslationState, translateText, cancelTranslation, setAutoTranslation, translationCatalog, translationRequest } from '../src/operations/translation.js';
@@ -21,6 +21,8 @@ import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import type { MsgItem, TranscriptItem } from '../src/types.js';
 import { applyEnvelope } from '../src/transcript/apply.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
+import { TranslateButton } from '../src/components/composer/write-tools.js';
+import { choose, optionsOf } from './select.js';
 
 vi.mock('../src/operations/translation.js', () => ({
   loadTranslationState: vi.fn(), translateText: vi.fn(), cancelTranslation: vi.fn(async () => {}),
@@ -52,13 +54,20 @@ const wrap = (children: React.ReactNode) => <LocaleProvider locale="en">
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); wireMessageEchoSink(null); localStorage.clear(); __resetFeedback(); });
 
+const modelsOffered = () => {
+  const select = screen.getByLabelText<HTMLButtonElement>('Translation model');
+  return select.disabled ? [] : optionsOf(select).map(option => option.label);
+};
+
 describe('translation surfaces', () => {
   it('substitutes the reading language in the translation action label', () => {
     const translation = controller();
     translation.state = { ...initial, preferences: { ...initial.preferences, reading_language: 'en' } };
-    render(wrap(<TranslationButton controller={translation} item={{ kind: 'assistant', id: 'result',
-      text: 'source', exec: 'codex', turn: 1, ts: 1 }} />));
-    expect(screen.getByRole('button', { name: 'Translate to English' })).toHaveAttribute('title', 'Translate to English');
+    render(wrap(<Transcript items={[
+      { kind: 'assistant', id: 'result', text: 'source', exec: 'codex', turn: 1, ts: 1 },
+      { kind: 'turn-end', id: 'end', text: '', turn: 1, ts: 2, outcome: 'worked' },
+    ]} pending={false} onApprove={() => {}} translation={translation} />));
+    expect(screen.getByRole('button', { name: 'Translate to English' })).toBeEnabled();
   });
   it('hydrates a translated send into the original optimistic bubble without duplicates', () => {
     const echo: TranscriptItem = { kind: 'user', id: 'echo', text: 'original', exec: 'codex', turn: 0, ts: 1, pending: true };
@@ -89,7 +98,7 @@ describe('translation surfaces', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Translating/);
   });
 
-  it('adds translation only to the terminal Result, not process text or thinking', () => {
+  it('always has translation under the answer; what the agent said on the way has it in its bar', () => {
     const translation = controller();
     const items: TranscriptItem[] = [
       { kind: 'assistant', id: 'process', text: 'process narration', turn: 1, ts: 1, exec: 'codex' },
@@ -101,16 +110,21 @@ describe('translation surfaces', () => {
     const buttons = screen.getAllByRole('button', { name: /Translate to/ });
     expect(buttons).toHaveLength(1);
     fireEvent.click(buttons[0]!);
-    expect(translation.toggleRead).toHaveBeenCalledWith('final result', 'turn:1');
+    expect(translation.toggleRead).toHaveBeenLastCalledWith('final result', 'turn:1');
+    // Under the pointer every message has its own (question 72); the answer's
+    // is its turn's, by which the Host files what it translated on its own.
+    fireEvent.pointerOver(screen.getByText('process narration'));
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: /Translate to/ }));
+    expect(translation.toggleRead).toHaveBeenLastCalledWith('process narration', expect.stringMatching(/^msg:/));
   });
 
-  it('the new-session / underbar auto-translate control is a shared icon-only chip', () => {
+  it('translating what you send is one icon-only button in every composer', () => {
     const onClick = vi.fn();
-    render(wrap(<AutoTranslationChip on={false} title="Auto translate" onClick={onClick} testId="chip" />));
-    const chip = screen.getByTestId('chip');
-    expect(chip).toHaveClass('translation-auto');
+    render(wrap(<TranslateButton on={false} label="Auto translate" onClick={onClick} testId="chip" />));
+    const chip = screen.getByRole('button', { name: 'Auto translate' });
+    expect(chip).toBe(screen.getByTestId('chip'));
     expect(chip).toHaveAttribute('aria-pressed', 'false');
-    expect(chip).toHaveAttribute('title', 'Auto translate');
+    expect(chip).toHaveAttribute('data-tip', 'Auto translate');
     expect(chip.querySelector('svg')).not.toBeNull();
     expect(chip.textContent).toBe('');
     fireEvent.click(chip);
@@ -158,6 +172,20 @@ describe('translation surfaces', () => {
     expect(result.current.result('turn:1', 'original').record).toBeUndefined();
   });
 
+  it('says nothing of a missing Agent until the Agents have been read', async () => {
+    const agent = { id: 'mine', name: 'Codex', pluginId: 'codex', ready: true, enabled: true } as UserAgentStatus;
+    let read!: (items: UserAgentStatus[]) => void;
+    vi.mocked(loadAgents).mockReturnValue(new Promise(done => { read = done; }));
+    vi.mocked(translationCatalog).mockResolvedValue({ configOptions: [{ id: 'gian.translation' }, { id: 'model', role: 'model', choices: [{ value: 'luna', displayName: 'Luna' }] }] } as never);
+    const config = { translation: { ...DEFAULT_TRANSLATION_PREFERENCES, agent_id: agent.id, model: 'luna' } } as SystemConfig;
+    render(wrap(<SettingsTranslation config={config} onPatch={vi.fn()} />));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('Translation provider')).toHaveTextContent('Loading…');
+    await act(async () => { read([agent]); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('Translation provider')).toHaveTextContent('Codex');
+  });
+
   it('refreshes a deleted translation Agent instead of keeping its stale model picker', async () => {
     vi.mocked(translationRequest).mockResolvedValue({ configured: false });
     const oldAgent = { id: 'old-agent', name: 'Codex', pluginId: 'codex', ready: true, enabled: true } as UserAgentStatus;
@@ -170,11 +198,12 @@ describe('translation surfaces', () => {
     const onPatch = vi.fn();
     render(wrap(<SettingsTranslation config={config} onPatch={onPatch} />));
     await waitFor(() => expect(translationCatalog).toHaveBeenCalledWith('codex', oldAgent.id));
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Codex' })).toHaveValue(currentAgent.id));
+    const provider = screen.getByLabelText('Translation provider');
+    await waitFor(() => expect(optionsOf(provider)).toContainEqual({ value: currentAgent.id, label: 'Codex', disabled: false }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Agent unavailable'));
     expect(screen.getByLabelText('Translation model')).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText('Translation provider'), { target: { value: currentAgent.id } });
+    choose(provider, currentAgent.id);
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ translation: {
       ...config.translation, agent_id: currentAgent.id, model: '',
     } }));
@@ -197,8 +226,8 @@ describe('translation surfaces', () => {
     expect(screen.getByLabelText('Translation API key')).toHaveValue('');
     expect(onPatch).not.toHaveBeenCalled();
     expect(translationRequest).toHaveBeenCalledWith('/api/translation/openai/key', expect.objectContaining({ method: 'PUT' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: 'gpt-6-luna' })).toBeTruthy());
-    expect(screen.getByRole('option', { name: 'example-model' })).toBeTruthy();
+    await waitFor(() => expect(modelsOffered()).toContain('gpt-6-luna'));
+    expect(modelsOffered()).toContain('example-model');
   });
 
   it('shows the Translation key only for OpenAI before the model selector', async () => {
@@ -281,9 +310,9 @@ describe('translation surfaces', () => {
     const onPatch = vi.fn();
     render(wrap(<SettingsTranslation config={config} onPatch={onPatch} />));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not load OpenAI models'));
-    expect(screen.getByRole('option', { name: 'previous-model' })).toBeTruthy();
+    expect(screen.getByLabelText('Translation model')).toHaveTextContent('previous-model');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: 'gpt-6-luna' })).toBeTruthy());
+    await waitFor(() => expect(modelsOffered()).toContain('gpt-6-luna'));
     expect(screen.getByLabelText('Translation model')).toHaveValue('previous-model');
     expect(onPatch).not.toHaveBeenCalled();
   });
@@ -432,13 +461,12 @@ describe('globe reading toggle', () => {
     vi.mocked(translateText).mockImplementation(() => new Promise(resolve => { resolveRead = resolve; }));
     render(wrap(<ToggleHarness />));
     const toggle = await screen.findByRole('button', { name: 'Translate to Chinese (Simplified)' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelector('.translation-block')).toBeNull();
     fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    // The same button, now to hide it again.
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(toggle).toHaveClass('on');
+    expect(toggle).toHaveAccessibleName('Hide translation');
     expect(translateText).toHaveBeenCalledWith('s1',
       expect.objectContaining({ text: 'final result', purpose: 'read', sourceId: 'turn:1' }),
       expect.any(AbortSignal), null);
@@ -450,7 +478,7 @@ describe('globe reading toggle', () => {
     expect(screen.getByText('Translation · Chinese (Simplified)')).toBeTruthy();
     expect(screen.queryByText('Translating')).toBeNull();
     fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('translated')).toBeNull();
   });
 

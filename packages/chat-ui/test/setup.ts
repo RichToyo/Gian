@@ -2,12 +2,16 @@
 // the components touch (jsdom omissions), nothing more.
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, vi } from 'vitest';
+import { setClockHours } from '@gian/shared';
+import { afterEach, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
 afterEach(() => {
   cleanup();
 });
+
+// Times are 24 hours in the suites, whatever the Mac is set to; a test of the other clock sets it.
+beforeEach(() => setClockHours(24));
 
 // `matchMedia` is used by some components for prefers-color-scheme.
 Object.defineProperty(window, 'matchMedia', {

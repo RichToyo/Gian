@@ -163,6 +163,8 @@ export interface StatusItem {
   /** Terminal presentation state for a turn boundary. Historical rows may
    *  omit it; the transcript then derives failure/stopped from inline errors. */
   outcome?: 'worked' | 'failed' | 'stopped';
+  /** What the Host calls an error ('CANCELLED', 'RUNTIME_ERROR', …). */
+  code?: string;
   /** Protocol turn identity, only ever present on a 'turn-end' item. Read
    *  VERBATIM by per-turn actions — never derived from rendered text. */
   turn_id?: string;
@@ -219,9 +221,9 @@ export interface ApprovalItem {
   inputs?: import('@gian/shared').InteractionInput[];
   /** Proxy-declared cancellation may omit required answers; absent keeps legacy validation. */
   cancelInputOptionalActions?: string[];
-  /** True when `cmd` came from the interaction's `context.subject` (a tool
-   *  name / command / path) rather than the prose title — drives mono-block
-   *  vs prose-text rendering on the unified interaction card. */
+  /** True when `cmd` is what the request is about (a tool's name, a command,
+   *  a path) and not its title in words: it stands in a code block then
+   *  (request-command.ts). */
   hasSubject?: boolean;
   /** gian.proxy/2.0 §12 presentation hint — drives the card's kind label. */
   interactionKind?: 'question' | 'choice' | 'confirmation' | 'permission';

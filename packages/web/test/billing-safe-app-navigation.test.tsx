@@ -12,7 +12,7 @@ import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
 async function sessionRow(id: string): Promise<HTMLElement> {
   return waitFor(() => {
     const sidebar = screen.getByTestId('bots8-sidebar');
-    for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+    for (const fold of sidebar.querySelectorAll<HTMLElement>('[data-testid^="bots8-repo:"] > button[aria-expanded="false"]')) fireEvent.click(fold);
     return within(within(sidebar).getByTestId(`bots8-session:${id}`)).getByTestId(`session-row-${id}`);
   });
 }
@@ -156,7 +156,7 @@ describe('BILLING-001: read-only App navigation', () => {
     await user.click(screen.getByTestId('settings8-nav-agents'));
     // 0.8.2 WS-4a: the unified Agents list ("Your agents", one row per Agent).
     await screen.findByTestId('agent-row-agent-claude-1');
-    expect(screen.getByTestId('agent-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
+    expect(screen.getByTestId('agent-list').querySelectorAll('.side-row')).toHaveLength(1);
     // The saved Agent card renders its name and its bound Proxy's name.
     expect((await screen.findAllByText('Claude Code')).length).toBeGreaterThan(0);
 

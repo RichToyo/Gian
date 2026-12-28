@@ -2,8 +2,9 @@
 // indicator, turn work blocks, pending interactions, extras, overlay slot.
 
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { RowTarget } from '../src/row-acts.js';
 import { Transcript } from '../src/transcript.js';
 import type { ApprovalItem, CommandItem, MsgItem, StatusItem } from '../src/types.js';
 
@@ -84,15 +85,16 @@ describe('Transcript states', () => {
 });
 
 describe('Transcript body', () => {
-  it('renders user + assistant bubbles and folds the turn into Worked', () => {
+  it('renders both sides as rows and folds the steps into one line', () => {
     const { container } = render(
       <Transcript items={[userMsg(), cmd(), assistantMsg(), turnEnd()]} pending={false} onApprove={onApprove} />,
     );
-    expect(container.querySelector('.msg.user .msg-text.md')!.textContent).toBe('do it');
-    expect(container.querySelector('.msg:not(.user) .msg-text.md')!.textContent).toBe('done');
+    expect(container.querySelector('[data-author="user"] .msg-text.md')!.textContent).toBe('do it');
+    expect(container.querySelector('[data-author="agent"] .msg-text.md')!.textContent).toBe('done');
     const work = container.querySelector('[data-testid="turn-work"]')!;
     expect(work.getAttribute('data-state')).toBe('worked');
-    expect(work.textContent).toContain('Worked');
+    expect(work.textContent).toContain('1 step');
+    expect(work.textContent).toContain('Worked for');
   });
 
   it('a live turn shows the Working block; the working indicator slot renders when pending', () => {
@@ -162,31 +164,20 @@ describe('Transcript body', () => {
     expect(renderOverlay.mock.calls[0]![0]).toHaveProperty('current');
   });
 
-  it('turn-end footer slot renders for a text-free failed turn', () => {
-    const { container } = render(
-      <Transcript
-        items={[userMsg(), cmd({ status: 'error' }), turnEnd({ outcome: 'failed' })]}
-        pending={false}
-        onApprove={onApprove}
-        renderTurnEndFooter={() => <button type="button" className="fork-turn-btn">F</button>}
-      />,
+  it('a failed turn without words still has its actions under it', () => {
+    const renderActs = vi.fn((target: RowTarget) => <button type="button">{`fork ${target.turn}`}</button>);
+    render(
+      <Transcript items={[userMsg(), cmd({ status: 'error' }), turnEnd({ outcome: 'failed' })]} pending={false} onApprove={onApprove} renderActs={renderActs} />,
     );
-    expect(container.querySelector('.turn-result-fallback .fork-turn-btn')).not.toBeNull();
+    expect(within(screen.getByTestId('answer-acts')).getByText('fork 1')).toBeInTheDocument();
+    expect(renderActs.mock.calls.at(-1)![0]).toMatchObject({ item: null, turn: 1, answer: false, turnEnd: { outcome: 'failed' } });
   });
 
-  it('assistant footer actions render only on the terminal result message', () => {
-    const { container } = render(
-      <Transcript
-        items={[userMsg(), cmd(), assistantMsg(), turnEnd()]}
-        pending={false}
-        onApprove={onApprove}
-        renderAssistantFooterActions={() => <button type="button" className="fork-turn-btn">F</button>}
-      />,
-    );
-    const foot = container.querySelector('.msg-foot .fork-turn-btn');
-    expect(foot).not.toBeNull();
-    // The result footer also owns Copy.
-    expect(container.querySelector('.msg-foot .msg-copy')).not.toBeNull();
+  it('the actions under the last answer know it, and the end of its turn', () => {
+    const renderActs = vi.fn((target: RowTarget) => <button type="button">{target.item?.text}</button>);
+    render(<Transcript items={[userMsg(), cmd(), assistantMsg(), turnEnd()]} pending={false} onApprove={onApprove} renderActs={renderActs} />);
+    expect(within(screen.getByTestId('answer-acts')).getByText('done')).toBeInTheDocument();
+    expect(renderActs.mock.calls.at(-1)).toMatchObject([{ answer: true, turnEnd: { id: 'te-1' } }, 'foot']);
   });
 });
 
@@ -219,6 +210,26 @@ describe('Transcript scroll-follow scroller resolution', () => {
           <Transcript items={[userMsg(), assistantMsg()]} pending={false} onApprove={onApprove} scrollerSelector=".sidechat-scroll" />
         </div>,
       );
+      expect(scroller.scrollTop).toBe(1000);
+    } finally {
+      restore();
+    }
+  });
+
+  it('stays at the end when one of the app’s rows takes the place of another: as many as before', () => {
+    const restore = defineScrollMetrics();
+    try {
+      const view = (id: string) => (
+        <div className="sidechat-scroll">
+          <Transcript items={[userMsg(), assistantMsg()]} pending={false} onApprove={onApprove} scrollerSelector=".sidechat-scroll" extras={[{ id, afterTs: 9_000, node: <p>{id}</p> }]} />
+        </div>
+      );
+      const { container, rerender } = render(view('a line'));
+      const scroller = container.querySelector('.sidechat-scroll') as HTMLElement;
+      scroller.scrollTop = 0;
+      rerender(view('a line'));
+      expect(scroller.scrollTop).toBe(0);
+      rerender(view('a question with buttons'));
       expect(scroller.scrollTop).toBe(1000);
     } finally {
       restore();

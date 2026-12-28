@@ -237,8 +237,8 @@ func TestLoadFromEnvIMV2DefaultAndEscapeHatch(t *testing.T) {
 		if !cfg.IMV2Enabled {
 			t.Fatalf("expected IMV2Enabled=true by default for raw=%q", raw)
 		}
-		if cfg.ReleaseVersion != "0.8.4" {
-			t.Fatalf("expected default ReleaseVersion=0.8.4, got %q", cfg.ReleaseVersion)
+		if cfg.ReleaseVersion != "0.8.5" {
+			t.Fatalf("expected default ReleaseVersion=0.8.5, got %q", cfg.ReleaseVersion)
 		}
 	}
 

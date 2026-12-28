@@ -18,9 +18,9 @@ function approval(overrides: Partial<ApprovalItem> = {}): ApprovalItem {
 describe('ApprovalCard — generic permission', () => {
   it('renders the command body, risk meta, and the three decisions', () => {
     const { container } = render(<ApprovalCard item={approval({ scopeOptions: ['once', 'session'] })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2-kind')!.textContent).toBe('Approval');
-    expect(container.querySelector('.ap2-cmd')!.textContent).toContain('$ rm -rf build');
-    expect(container.querySelector('.ap2-head-meta')!.textContent).toContain('medium risk');
+    expect(container.querySelector('.cv-decision')!.getAttribute('aria-label')).toBe('Approval');
+    expect(container.querySelector('.cv-ask-cmd')!.textContent).toContain('$ rm -rf build');
+    expect(container.querySelector('.cv-decision-w')!.textContent).toContain('medium risk');
     expect(screen.getByText('Allow session')).toBeInTheDocument();
     expect(screen.getByText('Allow once')).toBeInTheDocument();
     expect(screen.getByText('Decline')).toBeInTheDocument();
@@ -73,13 +73,13 @@ describe('ApprovalCard — generic permission', () => {
 
   it('low/unreported risk renders a fully neutral card', () => {
     const { container } = render(<ApprovalCard item={approval({ risk: 'low' })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2.tone-warning')).toBeNull();
-    expect(container.querySelector('.ap2-head-meta')).toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="danger"]')).toBeNull();
+    expect(container.querySelector('.cv-decision-w')).toBeNull();
   });
 
   it('resolved approvals compress to an approval line', () => {
     const { container } = render(<ApprovalCard item={approval({ status: 'approved-session' })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2')).toBeNull();
+    expect(container.querySelector('.cv-decision')).toBeNull();
     expect(container.querySelector('.approval-line')!.textContent).toContain('Allowed for session');
   });
 });
@@ -100,7 +100,7 @@ describe('ApprovalCard — protocol (gian.proxy/2.0) path', () => {
     expect(onApprove).toHaveBeenCalledWith('ap-1', 'decline', undefined,
       { category: 'other', nativeOptionId: 'decline' });
   });
-  it('renders verbatim action buttons, danger pinned last, primary degraded to secondary', async () => {
+  it('renders verbatim action buttons, danger pinned last, the first yes standing out', async () => {
     const user = userEvent.setup();
     const onApprove = vi.fn();
     const { container } = render(
@@ -118,10 +118,12 @@ describe('ApprovalCard — protocol (gian.proxy/2.0) path', () => {
     );
     const buttons = screen.getAllByRole('button').map(b => b.textContent);
     expect(buttons).toEqual(['Yes', 'Always', 'No']);
-    expect(screen.getByText('Yes').className).toContain('secondary');
+    expect(screen.getByText('Yes').className).toContain('primary');
+    expect(screen.getByText('Always').className).toContain('secondary');
+    expect(screen.getByText('No').className).not.toContain('primary');
     await user.click(screen.getByText('No'));
     expect(onApprove).toHaveBeenCalledWith('ap-1', 'decline', undefined, { category: 'other', nativeOptionId: 'reject_once' });
-    expect(container.querySelector('.ap2-kind')!.textContent).toBe('Approval');
+    expect(container.querySelector('.cv-decision')!.getAttribute('aria-label')).toBe('Approval');
   });
 
   it('uses the declared cancellation meaning of an opaque action ID', async () => {
@@ -206,7 +208,7 @@ describe('ApprovalCard — protocol (gian.proxy/2.0) path', () => {
       />,
     );
     await user.click(screen.getByRole('checkbox'));
-    await user.type(container.querySelector('textarea.approval-text-field')!, 'hello');
+    await user.type(container.querySelector('textarea.ui-input')!, 'hello');
     await user.click(screen.getByText('Send'));
     expect(onApprove).toHaveBeenCalledWith('ap-1', 'allow_once', { ok: true, note: 'hello' }, { category: 'other', nativeOptionId: 'allow_once' });
   });
@@ -226,14 +228,14 @@ describe('ApprovalCard — structured question card', () => {
     const user = userEvent.setup();
     const onApprove = vi.fn();
     const { container } = render(<ApprovalCard item={question} onApprove={onApprove} />);
-    expect(container.querySelector('.ap2-kind')!.textContent).toBe('Question');
-    expect(container.querySelector('.ap2-q-chip')!.textContent).toBe('DB');
-    expect(container.querySelector('.ap2-head-meta')!.textContent).toBe('1 / 2');
+    expect(container.querySelector('.cv-decision')!.getAttribute('aria-label')).toBe('Question');
+    expect(container.querySelector('.cv-ask-why')!.textContent).toBe('DB');
+    expect(container.querySelector('.cv-decision-w')!.textContent).toBe('1 / 2');
     // Next gated until answered.
     expect(screen.getByText('Next')).toBeDisabled();
     await user.click(screen.getByText('SQLite'));
     await user.click(screen.getByText('Next'));
-    expect(container.querySelector('.ap2-head-meta')!.textContent).toBe('2 / 2');
+    expect(container.querySelector('.cv-decision-w')!.textContent).toBe('2 / 2');
     await user.click(screen.getByText('Cache'));
     await user.click(screen.getByText('Queue'));
     await user.click(screen.getByText('Submit'));
@@ -326,7 +328,7 @@ describe('ApprovalCard — exit plan mode', () => {
         onApprove={onApprove}
       />,
     );
-    expect(container.querySelector('.ap2-kind')!.textContent).toBe('Plan');
+    expect(container.querySelector('.cv-decision')!.getAttribute('aria-label')).toBe('Plan');
     expect(container.querySelector('.approval-plan-md h1')!.textContent).toBe('Plan');
     expect(screen.getByText('Yes, manually approve edits')).toBeInTheDocument();
     expect(screen.getByText('Yes, auto-accept edits')).toBeInTheDocument();

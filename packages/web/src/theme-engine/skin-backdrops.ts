@@ -19,6 +19,7 @@
 
 import { paint, srgbToOklch, type Oklch, type Rgb, composite } from './color.js';
 import { buildBackdrop, cssPaint, DEFAULT_TUNE, deriveChrome, lightnessOf, type Backdrop, type BackdropTune, type Band, type Chrome, type SidebarStyle } from './backdrop.js';
+import { railGround, statusVars, type RailGround } from './status-ink.js';
 import { CONTENT_CHECKS, correctTokens, evaluate, SIDEBAR_CHECKS, type CheckResult, type Correction } from './gate.js';
 
 /** The slice of a skins.json skin this module reads. */
@@ -175,6 +176,10 @@ const worst = (results: readonly CheckResult[]) => results.reduce((min, result) 
 
 /** The generated stylesheet (pure: the same catalog gives the same text). */
 export function renderBackdropCss(data: CatalogData): string {
+  const status = (skin: CatalogSkin, tokens: Record<string, string>, under: readonly Rgb[], rail: RailGround) => {
+    const vars = statusVars({ ...skin.tokens, ...tokens }, skin.mode, under, rail).map(([name, value]) => `${name}: ${value};`);
+    return vars.length > 0 ? [`  ${vars.join(' ')}`] : [];
+  };
   const lines = [
     '/* ============================================================',
     `   Window gradient per skin, generated from skins.json (${data.version})`,
@@ -188,12 +193,14 @@ export function renderBackdropCss(data: CatalogData): string {
     lines.push('', `/* ${skin.name} (${skin.mode}, ${result.band} backdrop, ${result.style} sidebar; worst chrome ratio ${onWorst}) */`);
     lines.push(`body[data-skin="${skin.id}"][data-window-gradient="on"] {`);
     for (const [name, value] of backdropVars(result.backdrop, result.chrome)) lines.push(`  ${name}: ${value};`);
-    lines.push('}');
-    if (result.off.corrections.length > 0) {
+    lines.push(...status(skin, result.chrome.tokens, result.chrome.sidebarSamples, railGround(result.backdrop.samples, result.chrome.tokens, result.chrome.tokens['top.fg'])), '}');
+    const solid = offSidebarSamples(skin, data);
+    const off = status(skin, result.off.tokens, solid, railGround(solid, { ...skin.tokens, ...result.off.tokens }));
+    if (result.off.corrections.length > 0 || off.length > 0) {
       lines.push(`body[data-skin="${skin.id}"][data-window-gradient="off"] {`);
       const changed = [...new Set(result.off.corrections.map(entry => entry.token))];
       for (const key of changed) lines.push(`  ${CHROME_CSS_VARS[key]}: ${cssPaint(paint(result.off.tokens[key]!))};`);
-      lines.push('}');
+      lines.push(...off, '}');
     }
   }
   return `${lines.join('\n')}\n`;

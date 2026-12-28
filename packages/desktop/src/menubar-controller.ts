@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session, Tray } from 'electron';
 import {
   DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, isAppearanceMode, isAttentionNavigationTarget, isDarkSkinId,
   isLightSkinId, isMenubarAppearance, isMenubarId, isMenubarNavigation,
@@ -8,13 +8,20 @@ import {
 } from '@gian/shared';
 import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, menubarTheme, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
 
+/** How often the Host is asked while the panel is open, and at most when it has news. */
+const OPEN_REFRESH_MS = 2_000;
+/** While it is closed only the number in the menu bar shows; `refreshSoon` brings most changes. */
+const CLOSED_REFRESH_MS = 30_000;
 const CHANNELS = ['snapshot', 'snapshot-v2', 'pending', 'quota', 'quota-refresh', 'preferences', 'preferences-set', 'appearance', 'navigate', 'clear', 'hide'];
 
 export class MenubarController {
   private panel: BrowserWindow | null = null;
   private tray: Tray;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private soon: ReturnType<typeof setTimeout> | null = null;
   private refreshing = false;
+  private refreshAgain = false;
+  private lastRefresh = -Infinity;
   private suspended = false;
   private disposed = false;
   private lifecycleRevision = 0;
@@ -131,10 +138,8 @@ export class MenubarController {
           return true;
         }
         case 'clear': {
+          // The panel has asked. The Host refuses a generation that is not the present one.
           if (!isUsageClearRequest(value)) throw new Error('Invalid clear request');
-          const result = await dialog.showMessageBox(this.panel, { type: 'warning', message: 'Clear local usage statistics?',
-            detail: 'Conversation history and official account quota will not change.', buttons: ['Cancel', 'Clear Statistics'], defaultId: 0, cancelId: 0 });
-          if (result.response !== 1) throw new Error('Clear cancelled');
           const response = await options.request('/api/usage/clear', value);
           if (!response || typeof response !== 'object' || Array.isArray(response)
             || Object.keys(response).length !== 1 || !('generation' in response)
@@ -157,7 +162,7 @@ export class MenubarController {
     this.lifecycleRevision++;
     this.suspended = true;
     if (this.opening) this.opening.display = null;
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.panel?.hide();
   }
@@ -165,8 +170,22 @@ export class MenubarController {
   resume(): void {
     if (this.disposed) return;
     this.suspended = false;
-    if (!this.timer) { this.timer = setInterval(() => { void this.refreshLocal(); }, 2_000); this.timer.unref(); }
+    this.schedule();
     void this.refreshLocal();
+  }
+
+  /** The Host had news: the number in the menu bar may be another one. */
+  refreshSoon(): void {
+    if (this.soon) return;
+    const wait = Math.max(0, this.lastRefresh + OPEN_REFRESH_MS - Date.now());
+    this.soon = setTimeout(() => { this.soon = null; void this.refreshLocal(); }, wait);
+    this.soon.unref();
+  }
+
+  private schedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => { this.schedule(); if (!this.refreshing) void this.refreshLocal(); }, this.panel?.isVisible() ? OPEN_REFRESH_MS : CLOSED_REFRESH_MS);
+    this.timer.unref();
   }
 
   dispose(): void {
@@ -261,6 +280,7 @@ export class MenubarController {
     this.panel.show();
     if (process.platform !== 'darwin') this.panel.focus();
     this.changed({ type: 'opened' });
+    this.schedule();
     void this.refreshLocal();
   }
 
@@ -289,8 +309,11 @@ export class MenubarController {
   }
 
   private async refreshLocal(): Promise<void> {
-    if (this.refreshing || this.suspended || this.disposed) return;
+    if (this.suspended || this.disposed) return;
+    // The answer that is on its way may be too old.
+    if (this.refreshing) { this.refreshAgain = true; return; }
     this.refreshing = true;
+    this.lastRefresh = Date.now();
     const revision = this.lifecycleRevision;
     try {
       const snapshot = await this.checked('/api/menubar/snapshot?mode=calendar&period=day', isMenubarSnapshot);
@@ -350,6 +373,9 @@ export class MenubarController {
       if (!this.disposed && !this.suspended && revision === this.lifecycleRevision) {
         this.tray.setToolTip('Gian: local Host unavailable');
       }
-    } finally { this.refreshing = false; }
+    } finally {
+      this.refreshing = false;
+      if (this.refreshAgain) { this.refreshAgain = false; this.refreshSoon(); }
+    }
   }
 }

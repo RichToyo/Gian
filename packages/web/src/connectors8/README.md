@@ -30,6 +30,7 @@ tells bots what happened. **MCP**: agents get a server's tools.
 | Test: connect once and list the tools | `POST /api/connectors/:id/test` | `testConnector` |
 | Which servers a bot goes without | `PUT /api/pa/bots/:id/mcp-opt-outs`, `bot.mcpOptOuts` | `setMcpOn`, `isMcpOn` |
 | Browser Use, Computer Use | `/api/browser-use/status`, `/api/connectors/computer-use` | `useBrowserUseStatus`, `computer-use-card.tsx` |
+| Install the driver of Computer Use, remove it (where `install_supported`) | `POST` and `DELETE /api/computer-use/install` | `changeComputerUseInstall` |
 | What sends events to a bot, its history and limits | `GET /api/pa/bots/:id/connectors` | `inbound.ts` `useInbound` |
 | Bind a bot | `POST /api/pa/bots/:id/connectors` | `createBotConnector` |
 | Rename, describe, icon, may it wake the bot | `PATCH /api/pa/bots/:id/connectors/:binding` | `updateBotConnector` |
@@ -40,7 +41,7 @@ tells bots what happened. **MCP**: agents get a server's tools.
 
 - `ConnectorsPage.tsx`: the page, in the rail and in Settings, and `BotMcpSummary` for a bot's settings.
 - `AddConnector.tsx`: "+ Add" in steps; also adds a bot or a server to what is there. `EditConnector.tsx`: one form for all parts of a connector. If one part can't be saved, the others are put back.
-- `InboundSections.tsx` (bots, events), `SendEvents.tsx` (the commands), `McpSections.tsx` (health, agents, tools, settings).
+- The parts of a connector's page are in the row under its header: `InboundSections.tsx` (bots, events), `SendEvents.tsx` (the commands), `McpSections.tsx` (server, agents, tools).
 - `connectors-adapter.ts`: the servers, what is known about each one, and the list the page shows. `inbound.ts`: what sends events, and the commands.
 
 ### Rules
@@ -49,6 +50,7 @@ tells bots what happened. **MCP**: agents get a server's tools.
 - **Checking starts nothing.** Only a click on Test starts the command, once, and the command is shown next to the button. Editing a server drops what was known about it.
 - **The token** is in the Host's answer to Add and New token, and in the state of the dialog that shows it. The operation store hands it out once (`operations/once.ts`). The commands read the file the Host wrote, so no command line contains a token.
 - **One connector, many bots.** Bindings with the same name are one entry, and so is a server with that name. Each bot has its own token, history and wake switch.
-- **Agents get servers at an address** (streamable HTTP), so that is what "+ Add" starts with. The Host leaves out commands and SSE for now (`mounted`), and the page says so before a command is typed, when it was added, beside a test that worked, and in the list.
+- **What agents get** (`mounted`): servers at an address (streamable HTTP), which is what "+ Add" starts with, and commands where the Host runs them (`features.stdioMcpGateway`). The Host leaves out SSE, and an older one commands too; the page then says so before a command is typed, when it was added, beside a test that worked, and in the list. A bot's Workers never get a command's tools.
+- **The settings of a command** (`cwd`, `env`, `secret_env_keys`) are offered and sent only with `stdioMcpGateway`. A secret goes to the Host once, as `secret_env`: the registry here, the operations and every answer have only its name. Editing sends the names that stay, and a value only for one that was replaced.
 - A new shape of an answer starts in the Host: `internal/connector/web_contract_test.go` writes the answers these tests run on (`test/fixtures/connector-host-answers.json`).
 - `harness/check-connectors.mjs` goes the whole way with a real Host in a temporary folder: add, paste what the page says, see the event, new token, unbind, test a server.

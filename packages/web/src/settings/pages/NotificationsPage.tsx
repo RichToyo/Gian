@@ -12,7 +12,7 @@ import {
   type BrowserNotificationPermission,
   type DeviceNotificationPrefs,
 } from '../../notifications.js';
-import { Button, Card, Row, Section } from '../../ui/index.js';
+import { Button, Row, Section } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SettingsPageBody, ToggleRow } from './page-kit.js';
 
@@ -125,47 +125,41 @@ function NotificationsBody({ config, patch }: { config: SystemConfig; patch: Set
   return (
     <>
       <Section id="settings-section-notifications" data-settings-section="notifications">
-        <Card>
-          <ToggleRow
-            label={t('settings.notifications.desktop')}
-            help={blocked ? <><span className="set-warn">{blocked}</span>{' · '}{t('settings.notifications.scopeHint')}</> : t('settings.notifications.scopeHint')}
-            checked={preferences.enabled}
-            disabled={saving}
-            onChange={enabled => { void setMasterEnabled(enabled); }}
-            extra={permissionDenied && native && notifications ? (
-              <Button size="sm" onClick={() => { void notifications.openSystemSettings(); }}>
-                {t('settings.notifications.openSettings')}
-              </Button>
-            ) : undefined}
-          />
-        </Card>
+        <ToggleRow
+          label={t('settings.notifications.desktop')}
+          help={blocked ? <><span className="set-warn">{blocked}</span>{' · '}{t('settings.notifications.scopeHint')}</> : t('settings.notifications.scopeHint')}
+          checked={preferences.enabled}
+          disabled={saving}
+          onChange={enabled => { void setMasterEnabled(enabled); }}
+          extra={permissionDenied && native && notifications ? (
+            <Button size="sm" onClick={() => { void notifications.openSystemSettings(); }}>
+              {t('settings.notifications.openSettings')}
+            </Button>
+          ) : undefined}
+        />
       </Section>
 
       <Section title={t('settings8.notifications.events')}>
-        <Card>
-          {KINDS.map(([key, labelKey]) => (
-            <ToggleRow
-              key={key}
-              label={t(labelKey)}
-              checked={preferences[key]}
-              disabled={kindsDisabled}
-              onChange={value => patch({ notifications: { ...preferences, [key]: value } })}
-            />
-          ))}
-        </Card>
+        {KINDS.map(([key, labelKey]) => (
+          <ToggleRow
+            key={key}
+            label={t(labelKey)}
+            checked={preferences[key]}
+            disabled={kindsDisabled}
+            onChange={value => patch({ notifications: { ...preferences, [key]: value } })}
+          />
+        ))}
       </Section>
 
       <Section title={t('settings8.notifications.thisDevice')}>
-        <Card>
-          <ToggleRow
-            label={t('settings.notifications.sound')}
-            checked={device.sound}
-            disabled={saving || !supported}
-            onChange={value => { void setSound(value); }}
-          />
-          {deliveryProblems.map(key => <Row key={key} label={t('settings.notifications.delivery')} help={t(key)} />)}
-          <Row label={t('settings.notifications.lifecycle')} help={t('settings.notifications.lifecycleValue')} />
-        </Card>
+        <ToggleRow
+          label={t('settings.notifications.sound')}
+          checked={device.sound}
+          disabled={saving || !supported}
+          onChange={value => { void setSound(value); }}
+        />
+        {deliveryProblems.map(key => <Row key={key} label={t('settings.notifications.delivery')} help={t(key)} />)}
+        <Row label={t('settings.notifications.lifecycle')} help={t('settings.notifications.lifecycleValue')} />
       </Section>
     </>
   );

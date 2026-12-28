@@ -45,36 +45,39 @@ describe('MenubarApp', () => {
     render(<MenubarApp {...makeProps()} />);
     const hero = screen.getByTestId('mb-range-total');
     // 171K total - 96K cache reads = 75K active.
-    const stats = [...hero.querySelectorAll('.mb-stat-lbl')].map(label => label.textContent);
+    const stats = [...hero.querySelectorAll('.mb-figure-label')].map(label => label.textContent);
     expect(stats).toEqual(['Active tokens', 'Cache reads']);
-    expect(hero.querySelector('.mb-tnum')).toHaveTextContent('75K');
-    expect(hero.querySelector('.mb-tnum')).toHaveAttribute('title', '75,000 active tokens');
-    expect(screen.getByTestId('mb-range-cache').querySelector('.mb-stat-val')).toHaveTextContent(/^96K/);
+    // The one large number is the first.
+    expect([...hero.querySelectorAll('.mb-figure')].map(figure => figure.classList.contains('is-first'))).toEqual([true, false]);
+    expect(within(hero).getByText('75K')).toHaveAttribute('data-tip', '75,000 active tokens');
+    expect(screen.getByTestId('mb-range-cache')).toHaveTextContent(/^96K/);
   });
 
-  it('keeps the token summary in one card and shows an empty range as one compact line there', () => {
+  it('shows an empty range as one line where its numbers would be', () => {
     const selection = { mode: 'calendar', period: 'day' } as const;
     const empty = makeSummaryV2(selection, { totalTokens: 0, cacheReadTokens: null, byAgent: [], byModel: [], byProvider: [] });
     const { container } = render(<MenubarApp {...makeProps({ usage: { asOf: DEMO_NOW, today: empty, selectedRange: empty } })} />);
-    const card = container.querySelector('.mb-tok-card') as HTMLElement;
-    expect(within(card).getByRole('group', { name: 'Range period' })).toBeInTheDocument();
-    expect(within(card).getByTestId('mb-tokens-empty')).toHaveTextContent('No token usage today');
-    // No floating "By agent" / "No usage in this range" outside a card, no 0 hero.
+    const tokens = screen.getByRole('region', { name: 'Tokens' });
+    expect(within(tokens).getByRole('radiogroup', { name: 'Range period' })).toBeInTheDocument();
+    expect(within(tokens).getByTestId('mb-tokens-empty')).toHaveTextContent('No token usage today');
+    expect(container.querySelector('[data-agent-row]')).toBeNull();
+    // No "By agent" without agents, and no large 0.
     expect(screen.queryByText('By agent')).toBeNull();
     expect(screen.queryByText('No usage in this range')).toBeNull();
     expect(screen.queryByTestId('mb-range-total')).toBeNull();
   });
 
-  it('lists per-agent active tokens with cache reads secondary and null as not reported', () => {
+  it('lists per-agent active tokens with a column of cache reads, and null as not reported', () => {
     const { container } = render(<MenubarApp {...makeProps()} />);
-    const rows = [...container.querySelectorAll<HTMLElement>('.mb-agent-row')];
+    expect(screen.getByTestId('mb-agent-tokens').firstElementChild).toHaveTextContent('By agentCache readsActive');
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-agent-row]')];
     // Largest active first: Claude Code 71K (cache not reported), then Codex 4K.
-    expect(rows.map(row => row.querySelector('.mb-agent-name')?.textContent)).toEqual(['Claude Code', 'Codex']);
+    expect(rows.map(row => row.querySelector('.ui-row-label')?.textContent)).toEqual(['Claude Code', 'Codex']);
     expect(within(rows[0]).getByText('71K')).toBeInTheDocument();
-    expect(within(rows[0]).getByText('Cache reads not reported')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Not reported')).toHaveAttribute('data-tip', 'Cache reads not reported');
     expect(within(rows[1]).getByText('4K')).toBeInTheDocument();
-    expect(within(rows[1]).getByText('96K cache reads')).toBeInTheDocument();
-    expect(container.textContent).not.toMatch(/\b0 cache reads/);
+    expect(within(rows[1]).getByText('96K')).toHaveAttribute('data-tip', '96,000 cache reads');
+    expect(rows.map(row => row.textContent)).not.toContain('0');
   });
 
   it('marks a summed cache-read counter as partial when some agents did not report it', () => {
@@ -86,9 +89,9 @@ describe('MenubarApp', () => {
     const selection = { mode: 'calendar', period: 'day' } as const;
     const summary = makeSummaryV2(selection, { cacheReadTokens: null });
     render(<MenubarApp {...makeProps({ usage: { asOf: DEMO_NOW, today: summary, selectedRange: summary } })} />);
-    expect(screen.getByTestId('mb-range-cache')).toHaveTextContent('Cache readsNot reported');
+    expect(screen.getByTestId('mb-range-cache')).toHaveTextContent('Not reportedCache reads');
     expect(screen.getByTestId('mb-range-cache')).not.toHaveTextContent(/\b0\b/);
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('171K');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('171KActive tokens');
   });
 
   it('shows today’s total beside a different selected range', () => {
@@ -99,7 +102,7 @@ describe('MenubarApp', () => {
       ] }),
     });
     render(<MenubarApp {...makeProps({ selection, usage: usageViewFromV2(snapshot) })} />);
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('1.2M');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('1.2MActive tokens');
     expect(screen.getByText('Last 7 days')).toBeInTheDocument();
     const today = screen.getByTestId('mb-today-total');
     expect(today).toHaveTextContent('Today');
@@ -119,8 +122,10 @@ describe('MenubarApp', () => {
       pending: [{ sessionId: 's-1', revision: 'r1', title: 'Fictional pending task', agentId: 'codex', pluginId: 'codex', reason: 'approval' }],
     });
     const { container } = render(<MenubarApp {...makeProps({ source: 'v1', usage: usageViewFromV1(v1), canRefreshQuota: false })} />);
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('171K');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('171KActive tokens');
     expect(screen.queryByTestId('mb-range-cache')).toBeNull();
+    // Nobody reports them: no column of nothing either.
+    expect(screen.queryByText('Cache reads')).toBeNull();
     expect(screen.queryByText(/not reported/i)).toBeNull();
     expect(screen.queryByText('Fictional pending task')).toBeNull();
     expect(container.textContent).not.toMatch(/\bTodo\b/);
@@ -132,8 +137,8 @@ describe('MenubarApp', () => {
     const summary = makeSummary(selection, { cacheReadTokens: 100_000 });
     const v1 = makeSnapshot(selection, { today: summary, selectedRange: summary });
     render(<MenubarApp {...makeProps({ source: 'v1', usage: usageViewFromV1(v1) })} />);
-    expect(screen.getByTestId('mb-range-total').querySelector('.mb-tnum')).toHaveTextContent('71K');
-    expect(screen.getByTestId('mb-range-cache')).toHaveTextContent('Cache reads100K');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('71KActive tokens');
+    expect(screen.getByTestId('mb-range-cache')).toHaveTextContent('100K · partialCache reads');
   });
 
   it('focuses the panel on open without highlighting the Settings button', () => {
@@ -148,7 +153,7 @@ describe('MenubarApp', () => {
 
   it('opens the token detail view from the big number and returns', () => {
     render(<MenubarApp {...makeProps()} />);
-    fireEvent.click(screen.getAllByTitle('Token details')[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Token details' })[0]);
     expect(screen.getByText('Token details')).toBeInTheDocument();
     expect(screen.getByText('By agent')).toBeInTheDocument();
     expect(screen.getByText('By model')).toBeInTheDocument();
@@ -162,9 +167,9 @@ describe('MenubarApp', () => {
   it('reports selection changes instead of fetching data itself', () => {
     const props = makeProps();
     render(<MenubarApp {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Rolling' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Rolling' }));
     expect(props.onSelectSelection).toHaveBeenCalledWith({ mode: 'rolling', period: 'day' });
-    fireEvent.click(screen.getByRole('button', { name: 'This Month' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'This Month' }));
     expect(props.onSelectSelection).toHaveBeenCalledWith({ mode: 'calendar', period: 'month' });
   });
 
@@ -187,8 +192,8 @@ describe('MenubarApp', () => {
 
   it('shows the loading skeleton while the selected range has no matching summary', () => {
     const { container } = render(<MenubarApp {...makeProps({ selection: { mode: 'rolling', period: 'day' } })} />);
-    expect(container.querySelector('.mb-tnum-skel')).not.toBeNull();
-    expect(container.querySelector('.mb-agent-row')).toBeNull();
+    expect(screen.getByLabelText('Loading token total')).toBeInTheDocument();
+    expect(container.querySelector('[data-agent-row]')).toBeNull();
   });
 
   it('offers only the token toggle, keeps showTodoCount untouched, and clears stats after confirmation', () => {
@@ -196,19 +201,19 @@ describe('MenubarApp', () => {
     render(<MenubarApp {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.queryByLabelText(/todo/i)).toBeNull();
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
-    fireEvent.click(screen.getByLabelText(/show today’s active tokens/i));
+    expect(screen.getAllByRole('menuitemcheckbox')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Today’s tokens in the menu bar' }));
     expect(props.onPreferencesChange).toHaveBeenCalledWith({
       showTokens: false,
       showTodoCount: true,
       selection: { mode: 'calendar', period: 'day' },
     });
-    fireEvent.click(screen.getByText('Clear Token Stats…'));
+    fireEvent.click(screen.getByText('Clear token stats…'));
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(props.onClearStats).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByText('Clear Token Stats…'));
+    fireEvent.click(screen.getByText('Clear token stats…'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(props.onClearStats).toHaveBeenCalledTimes(1);
   });
@@ -216,7 +221,7 @@ describe('MenubarApp', () => {
   it('resets to the main view when the panel is reopened', () => {
     const props = makeProps();
     const { rerender } = render(<MenubarApp {...props} />);
-    fireEvent.click(screen.getAllByTitle('Token details')[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Token details' })[0]);
     expect(screen.getByText('Token details')).toBeInTheDocument();
     rerender(<MenubarApp {...props} openedTick={1} />);
     expect(screen.getByText('Tokens')).toBeInTheDocument();
@@ -224,8 +229,52 @@ describe('MenubarApp', () => {
 
   it('shows the disconnected note without dropping known data', () => {
     render(<MenubarApp {...makeProps({ disconnected: true })} />);
-    expect(screen.getByText(/can’t reach the gian host/i)).toBeInTheDocument();
-    expect(screen.getByText('Tokens')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Can’t reach the Gian Host — showing the last known data');
+    expect(screen.getByTestId('mb-range-total')).toHaveTextContent('75K');
     expect(screen.getByText('Codex')).toBeInTheDocument();
+  });
+
+  it('without a connection and without data it neither says that it shows some nor waits forever', () => {
+    render(<MenubarApp {...makeProps({ disconnected: true, usage: null })} />);
+    expect(screen.getByTestId('mb-disconnected')).toHaveTextContent(/^Can’t reach the Gian Host$/);
+    expect(screen.queryByLabelText('Loading token total')).toBeNull();
+    expect(screen.getByTestId('mb-tokens-unknown')).toHaveTextContent('No numbers for this range yet');
+    // The range can still be chosen for when it is back.
+    expect(screen.getByRole('radiogroup', { name: 'Range period' })).toBeInTheDocument();
+  });
+
+  it('shows five agents, then all of them, then five again', () => {
+    const selection = { mode: 'calendar', period: 'day' } as const;
+    const byAgent = Array.from({ length: 7 }, (_, index) => makeGroupV2({ id: `agent-${index}`, label: `Agent ${index}`, totalTokens: 1000 * (index + 1), cacheReadTokens: null }));
+    const summary = makeSummaryV2(selection, { byAgent });
+    const { container } = render(<MenubarApp {...makeProps({ usage: { asOf: DEMO_NOW, today: summary, selectedRange: summary } })} />);
+    const names = () => [...container.querySelectorAll('[data-agent-row] .ui-row-label')].map(label => label.textContent);
+    expect(names()).toEqual([6, 5, 4, 3, 2].map(index => `Agent ${index}`));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 7' }));
+    expect(names()).toHaveLength(7);
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(names()).toHaveLength(5);
+  });
+
+  it('says what the numbers lack, and only one thing at a time', () => {
+    const selection = { mode: 'calendar', period: 'day' } as const;
+    const show = (made: Parameters<typeof makeSummaryV2>[1]) => {
+      const summary = makeSummaryV2(selection, made);
+      return <MenubarApp {...makeProps({ usage: { asOf: DEMO_NOW, today: summary, selectedRange: summary } })} />;
+    };
+    const { rerender } = render(show({ coverage: 'partial', trackingStartedAt: DEMO_NOW }));
+    expect(screen.getByText('Some sources aren’t reporting; actual usage may be higher')).toBeInTheDocument();
+    expect(screen.queryByText(/Just started/)).toBeNull();
+    rerender(show({ coverage: 'complete', trackingStartedAt: DEMO_NOW }));
+    expect(screen.getByText('Just started — data still incomplete')).toBeInTheDocument();
+    expect(screen.queryByText(/Some sources/)).toBeNull();
+  });
+
+  it('is one list of the window’s own parts: no card in it', () => {
+    const { container } = render(<MenubarApp {...makeProps({ quotaExpanded: true })} />);
+    expect([...container.querySelectorAll('.mb-sheet > .ui-section')]).toHaveLength(2);
+    expect(container.querySelector('[class*="card"]')).toBeNull();
+    // One number of 18 px, and one only.
+    expect(container.querySelectorAll('.mb-figure.is-first')).toHaveLength(1);
   });
 });

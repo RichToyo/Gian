@@ -12,35 +12,18 @@
    build — fonts resolve from the katex package, no CDN. Must stay before all
    rules so the @import remains valid CSS. */
 @import 'katex/dist/katex.min.css';
+@import './message-row.css';
 
-/* ── from coding.css: transcript root + message bubbles ─────────────────── */
+/* ── A transcript: rows on the grid of message-row.css, as wide as the pane ─ */
 
-.transcript {
-  max-width: var(--chat-col, 760px);
-  margin: 0 auto;
-  display: flex; flex-direction: column; gap: 18px;
-}
+.transcript { display: flex; flex-direction: column; }
 
-/* Message */
-.msg { display: flex; gap: 10px; align-items: flex-start; }
-.msg.user { flex-direction: row-reverse; }
-
-/* Continuation rows: a message from the same sender as the previous one
- * suppresses the avatar + author/time meta row to stop the transcript from
- * looking like a name-tag wall. The spacer keeps the text column aligned. */
-.msg.continuation { margin-top: -4px; }
-
-.msg-body { flex: 1; min-width: 0; }
-.msg.user .msg-body { display: flex; flex-direction: column; align-items: flex-end; }
-.msg-time {
-  font-family: var(--font-sans);
-  font-size: calc(11px * var(--zone-scale, 1));
-  font-variant-numeric: tabular-nums;
-}
-
+/* What a message says */
 .msg-text {
   font-size: var(--fz-13);
-  line-height: 1.6;
+  /* A list with a look of its own (IM, v0.8.5) sets these --msg-* names; what
+     follows each is the look everywhere else. */
+  line-height: var(--msg-line, 1.6);
   color: var(--msg-text, var(--text));
 }
 
@@ -53,26 +36,18 @@
   word-break: break-word;
 }
 
-/* Optimistic echo: muted until the server confirms with `user_message`. */
-.msg.user.pending .msg-text { opacity: 0.6; }
-.msg.user.failed .msg-text {
-  opacity: 0.7;
-  border: 1px solid color-mix(in oklab, var(--danger, #d33) 70%, transparent);
-}
-.msg-state-failed {
-  font-family: var(--font-sans);
-  font-size: var(--fz-11);
-  color: var(--danger, #d33);
-}
+/* On its way: paler until the server confirms with `user_message`. */
+.cv-msg[data-state="pending"] .msg-text { opacity: 0.6; }
 .msg-text code,
 .translation-bubble code {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--zone-scale, 1));
-  padding: 1px 5px;
-  border-radius: var(--r-1);
+  font-size: var(--msg-code-size, calc(11.5px * var(--zone-scale, 1)));
+  padding: var(--msg-code-pad, 1px 5px);
+  border-radius: var(--msg-code-radius, var(--r-1));
   background: var(--msg-code, var(--surface-2));
   box-shadow: var(--msg-code-edge, none);
   color: var(--text);
+  line-height: 1.4;
 }
 
 /* Markdown rendering inside assistant bubbles AND translation bubbles: the
@@ -117,19 +92,19 @@
 .msg-text.md ol,
 .translation-bubble.md ul,
 .translation-bubble.md ol {
-  padding-left: 22px;
+  padding-left: var(--msg-list-pad, 22px);
 }
 .msg-text.md li + li,
-.translation-bubble.md li + li { margin-top: 3px; }
+.translation-bubble.md li + li { margin-top: var(--msg-list-gap, 3px); }
 .msg-text.md li > p,
 .translation-bubble.md li > p { margin: 0; }
 .msg-text.md pre,
 .translation-bubble.md pre {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--zone-scale, 1));
-  line-height: 1.55;
-  padding: 9px 12px;
-  border-radius: var(--r-2);
+  font-size: var(--msg-code-size, calc(11.5px * var(--zone-scale, 1)));
+  line-height: var(--msg-pre-line, 1.55);
+  padding: var(--msg-pre-pad, 9px 12px);
+  border-radius: var(--msg-pre-radius, var(--r-2));
   background: var(--msg-code, var(--surface-2));
   box-shadow: var(--msg-code-edge, none);
   color: var(--text);
@@ -167,12 +142,12 @@
   max-width: 100%;
   padding: 12px;
   overflow-x: auto;
-  background: var(--surface, oklch(1 0 0));
+  background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--r-2);
 }
 body[data-theme="dark"] .mermaid-block .mermaid-diagram {
-  background: var(--surface-2, #252629);
+  background: var(--surface-2);
 }
 .mermaid-block .mermaid-diagram svg { max-width: 100%; height: auto; }
 /* Fallback while mermaid loads or the source fails to parse (a diagram that
@@ -240,8 +215,8 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 .translation-bubble.md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 .msg-text.md blockquote,
 .translation-bubble.md blockquote {
-  border-left: 2px solid var(--surface-3);
-  padding-left: 10px;
+  border-left: var(--msg-quote-bar, 2px) solid var(--surface-3);
+  padding-left: var(--msg-quote-pad, 10px);
   color: var(--text-2);
 }
 .msg-text.md a,
@@ -297,196 +272,34 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 .msg-text.md th,
 .translation-bubble.md th { background: var(--surface-2); font-weight: 700; }
 
-/* A measured wide table may use the otherwise empty space around the reading
-   column. cqi is the named scroll viewport's content width; the 48px reserve
-   covers its gutters and the IM avatar offset. Other panes never match this
-   query and retain the 100% clamp above. */
-@container chat-pane (min-width: 840px) {
-  .main-scroll .transcript > .msg:not(.user) > .msg-body > .msg-text > .md-table-scroll[data-wide="true"],
-  .cv-scroll .cv-rows > .cv-msg > .cv-main > .cv-bd > .md-table-scroll[data-wide="true"] {
-    width: min(calc(100cqi - 48px), 1120px);
-    max-width: min(calc(100cqi - 48px), 1120px);
-    margin-inline: calc((100% - min(calc(100cqi - 48px), 1120px)) / 2);
-  }
-}
+/* ── What a request holds (its frame: message-row.css, .cv-decision) ─────── */
+/* A command is what is decided on: every line as it was sent, and a long one
+   wraps, so that no part of it is out of sight at the side. */
+.cv-ask-cmd { max-height: 40vh; padding: 8px 12px; overflow: auto; border-radius: var(--radius-control); background: var(--surface-inset, var(--surface-2)); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text);
+  font: var(--msg-meta)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-ask-cmd .prompt { color: var(--text-3); user-select: none; }
+.cv-ask-text { color: var(--text); font-weight: 700; line-height: var(--msg-row-line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-ask-why { color: var(--text-2); line-height: var(--msg-row-line); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A plan in Markdown, capped so that its buttons stay in sight. */
+.cv-ask-plan { max-height: 40vh; overflow: auto; padding: 8px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px var(--hairline); }
+/* The answers to pick from: whole rows to click, "Other" with a field in it. */
+.cv-asks { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.cv-ask { border-radius: var(--radius-button); box-shadow: inset 0 0 0 1px var(--hairline); }
+.cv-ask:hover { background: var(--row-hover); }
+.cv-ask[data-picked="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.cv-ask label { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; cursor: pointer; }
+.cv-ask .ui-check { align-self: flex-start; margin-top: calc((var(--msg-row-line) - 16px) / 2); }
+.cv-ask-label { color: var(--text); line-height: var(--msg-row-line); }
+.cv-ask-desc { display: block; color: var(--text-2); font-size: var(--msg-small); line-height: 1.4; }
+.cv-ask-other .ui-input { flex: 1; min-width: 0; }
 
-.msg.user .msg-text {
-  max-width: 88%;
-  padding: 7px 11px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  border-radius: var(--r-2);
-}
-
-/* A user bubble reuses the assistant `.md` block styles above; the `.user-md`
- * overrides keep the compact bubble look — tighter block spacing and headings
- * restrained to the composer's 16/15/14/13 scale instead of document-sized. */
-.msg-text.md.user-md > * + * { margin-top: 6px; }
-.msg-text.md.user-md h1,
-.msg-text.md.user-md h2,
-.msg-text.md.user-md h3,
-.msg-text.md.user-md h4,
-.msg-text.md.user-md h5,
-.msg-text.md.user-md h6 {
-  margin: 4px 0 2px;
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  color: inherit;
-}
-.msg-text.md.user-md h1 { font-size: calc(16px * var(--zone-scale, 1)); }
-.msg-text.md.user-md h2 { font-size: calc(15px * var(--zone-scale, 1)); }
-.msg-text.md.user-md h3 { font-size: calc(14px * var(--zone-scale, 1)); }
-.msg-text.md.user-md h4,
-.msg-text.md.user-md h5,
-.msg-text.md.user-md h6 { font-size: calc(13px * var(--zone-scale, 1)); }
-
-/* ── from coding.css: approval / interaction cards (.ap2 shell) ─────────── */
-
-/* Legacy neutral shell — still used by MinimalErrorCard (turn-failed /
- * circuit-breaker error card). Interactive cards use `.ap2` below. */
-.approval {
-  margin: 8px 0;
-  border-radius: var(--r-3);
-  background: var(--surface-2);
-  overflow: hidden;
-  box-shadow: 0 0 0 1px var(--hairline);
-}
-
-.ap2 {
-  position: relative;
-  display: flex; flex-direction: column; gap: 8px;
-  margin: 8px 0;
-  padding: 11px 14px 12px;
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-3);
-  box-shadow: var(--shadow-1);
-}
-.ap2::before {
-  content: "";
-  position: absolute; left: -1px; top: 10px; bottom: 10px;
-  width: 3px; border-radius: 2px;
-  background: transparent;
-}
-.ap2.tone-warning::before { background: var(--warn); }
-.ap2.tone-danger::before { background: var(--danger); }
-.ap2-head { display: flex; align-items: center; gap: 7px; }
-.ap2-icon { display: inline-flex; color: var(--text-3); }
-.ap2-kind {
-  font: 600 10px/1 var(--font-mono);
-  letter-spacing: .09em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.ap2-head-meta {
-  margin-left: auto;
-  display: inline-flex; align-items: center; gap: 5px;
-  font: 10.5px/1 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-}
-.ap2-head-meta .is-medium { color: var(--warn); }
-.ap2-head-meta .is-high { color: var(--danger); }
-.ap2-cmd {
-  padding: 8px 10px;
-  overflow-x: auto;
-  color: var(--text);
-  background: var(--surface-inset);
-  border-radius: var(--r-2);
-  font: 12px/1.5 var(--font-mono);
-  white-space: nowrap;
-}
-.ap2-cmd .prompt { color: var(--text-3); user-select: none; }
-.ap2-prose {
-  color: var(--text);
-  font-size: 13px; font-weight: 700;
-  white-space: pre-wrap;
-}
-.ap2-desc {
-  color: var(--text-2);
-  font-size: 12px;
-  white-space: pre-wrap;
-}
-/* ExitPlanMode plan: markdown-rendered body, height-capped so a long plan
- * doesn't push the approve buttons offscreen. Typography lives on the
- * inner `.approval-plan-md`. */
-.ap2-plan {
-  max-height: 220px;
-  overflow: auto;
-  padding: 4px 2px;
-  font-size: 12.5px;
-}
-.ap2-actions {
-  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--hairline-2);
-  flex-wrap: wrap;
-}
-.ap2-actions .spacer { flex: 1; }
-/* Resolving indicator — pinned to the far LEFT of the right-aligned row. */
-.ap2-resolving {
-  font: 11px/1 var(--font-sans);
-  color: var(--text-3);
-  margin-right: auto;
-}
-
-/* Question card: header chip + question text + whole-row option cards.
- * The picked row reads clearly (accent ring + accent-soft fill); "Other"
- * is the same row shape with an inline text input. */
-.ap2-q-chip {
-  align-self: flex-start;
-  padding: 2px 7px;
-  color: var(--text-2);
-  background: var(--surface-2);
-  border-radius: var(--r-pill);
-  font: 400 10.5px/1.5 var(--font-sans);
-}
-.ap2-q-text { color: var(--text); font-size: 13px; font-weight: 700; }
-.ap2-opts { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.ap2-opt {
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--r-2);
-  transition: border-color 100ms var(--ease), background 100ms var(--ease);
-}
-.ap2-opt:hover { border-color: var(--border); background: var(--surface-2); }
-.ap2-opt.is-picked { border-color: var(--accent-ring); background: var(--accent-soft); }
-.ap2-opt label { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; cursor: pointer; }
-.ap2-opt input[type="radio"], .ap2-opt input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent); }
-.ap2-opt-label { color: var(--text); font-size: 12.5px; }
-.ap2-opt-desc { display: block; color: var(--text-3); font-size: 11px; margin-top: 1px; }
-.ap2-opt-other label { align-items: center; }
-.ap2-opt-other input[type="text"] {
-  flex: 1; min-width: 0;
-  border: 0; background: transparent; outline: none;
-  color: var(--text); font-size: 12.5px;
-}
-.ap2-opt-other input[type="text"]::placeholder { color: var(--text-3); }
-
-/* gian.proxy/2.0 §12 generic inputs sit directly on the card — no filled
- * sub-panel, so text fields don't read as a box inside a box. Select
- * inputs reuse the `.ap2-opt` row language above. */
-.approval-inputs {
-  display: flex; flex-direction: column; gap: 10px;
-}
+/* Fields the agent sends (gian.proxy/2.0 §12): one under the other. */
+.approval-inputs { display: flex; flex-direction: column; gap: 12px; }
 .approval-input { display: flex; flex-direction: column; gap: 4px; }
-.approval-input > span { font-size: var(--fz-12); color: var(--text-2); }
-.approval-input .approval-input-desc { font-size: 11.5px; color: var(--text-3); }
+.approval-input > span { color: var(--text); font-size: var(--msg-small); font-weight: 700; }
+.approval-input .approval-input-desc { color: var(--text-2); font-weight: 400; }
 .approval-input-bool { flex-direction: row; align-items: center; gap: 8px; }
-.approval-input-bool > span { font-size: var(--fz-13); color: var(--text); }
-.approval-text-field {
-  width: 100%;
-  box-sizing: border-box;
-  font-family: var(--font-sans);
-  font-size: var(--fz-13);
-  padding: 5px 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-1);
-  background: var(--surface);
-  color: var(--text);
-}
-.approval-text-field:focus { outline: 1px solid var(--accent-text); }
-textarea.approval-text-field { min-height: 48px; resize: vertical; }
+.approval-input-bool > span { font-weight: 400; }
 
 .approval-plan-md {
   font-family: var(--font-sans);
@@ -556,29 +369,18 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 }
 .approval-plan-md th { background: var(--surface-2); font-weight: 700; }
 
-/* Resolved approval / question: compressed to a single line that mixes in
- * with the surrounding `.trow` process rows (✓ ok / ✕ danger + subject +
- * right note). Values copied from the 2026-08-05 redesign mockup. */
-.approval-line {
-  position: relative;
-  display: flex; align-items: center; gap: 8px;
-  padding: 3px 8px 3px 28px;
-  font-size: var(--fz-11);
-  color: var(--text-3);
-}
+/* An answered request: one quiet line among the steps (✓ yes, ✕ no, what was
+   asked, what was answered). */
+.approval-line { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px 4px 28px; color: var(--text-3); font-size: var(--msg-small); }
 .approval-line .al-mark { font-weight: 700; }
 .approval-line .al-mark.ok { color: var(--ok); }
 .approval-line .al-mark.no { color: var(--danger); }
-.approval-line .al-subject {
-  font-family: var(--font-mono); font-size: 11px;
-  color: var(--text-2);
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.approval-line .al-note {
-  margin-left: auto; flex-shrink: 0;
-  font-family: var(--font-sans); font-size: 11px;
-}
+.approval-line .al-subject { min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+.approval-line .al-subject[data-command] { font-family: var(--font-mono); font-size: var(--msg-meta); }
+.approval-line .al-note { flex: none; }
 .approval-line .prompt { color: var(--text-3); user-select: none; }
+/* Alone in a row, between the messages. */
+.cv-main > .approval-line { padding-left: 0; }
 
 /* ── from coding.css: context cards ─────────────────────────────────────── */
 
@@ -647,7 +449,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   margin-left: auto;
   color: var(--text-3);
   transform: rotate(0deg);
-  transition: transform 120ms var(--ease);
+  transition: transform var(--time-control);
 }
 .context-card-caret.is-open { transform: rotate(90deg); }
 .context-card-remove {
@@ -661,7 +463,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   color: var(--text-3);
   cursor: pointer;
 }
-.context-card-remove:hover { color: var(--text); background: var(--surface-3); }
+.context-card-remove:hover { color: var(--text); background: var(--row-hover); }
 .context-card-preview {
   flex: 1 0 100%;
   width: 100%;
@@ -678,10 +480,8 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   overflow-wrap: anywhere;
   border-radius: 0 0 var(--r-2) var(--r-2);
 }
-.message-context-cards {
-  justify-content: flex-end;
-  margin-bottom: 6px;
-}
+/* Wide enough for a card, no wider than a file of a message. */
+.message-context-cards { margin: 4px 0; }
 .message-context-cards .context-card { max-width: min(420px, 100%); }
 
 /* ── from events.css: transcript event rendering (.trow / .turnsum) ─────── */
@@ -782,7 +582,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   font-family: var(--font-mono);
   font-size: 11px;
 }
-.search-result:hover { background: var(--surface-3); }
+.search-result:hover { background: var(--row-hover); }
 .search-result .sr-loc {
   color: var(--text-3);
   min-width: 180px;
@@ -803,7 +603,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   display: inline-block;
   width: 7px; height: 12px;
   background: var(--accent);
-  animation: cursor-blink 1s steps(2) infinite;
+  animation: cursor-blink var(--time-dots) steps(2) infinite;
   vertical-align: text-bottom;
 }
 @keyframes cursor-blink { to { opacity: 0; } }
@@ -822,37 +622,37 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow {
   position: relative;
   display: flex; align-items: center; gap: 8px;
-  padding: 3px 8px 3px 28px;
-  border-radius: var(--r-1);
-  font-size: var(--fz-11);
+  padding: 4px 8px 4px 28px;
+  border-radius: var(--radius-control);
+  font-size: var(--msg-meta, var(--fz-11));
   color: var(--text-2);
   cursor: default;
   user-select: text;
 }
 .trow.expandable { cursor: pointer; }
-.trow.expandable:hover { background: var(--surface-2); }
+.trow.expandable:hover { background: var(--row-hover); }
 /* Clickable but not inline-expandable (e.g. a large diff that pushes the
  * detail surface, an agent row that opens the chat panel): hover affordance,
  * no caret. */
 .trow.clickable { cursor: pointer; }
-.trow.clickable:hover { background: var(--surface-2); }
+.trow.clickable:hover { background: var(--row-hover); }
+.trow:focus-visible { outline-offset: -2px; }
 .trow-caret {
   position: absolute; left: 8px; top: 50%;
   color: var(--text-3);
   transform: translateY(-50%);
-  transition: transform 120ms var(--ease);
+  transition: transform var(--time-control);
 }
 .trow.open > .trow-caret { transform: translateY(-50%) rotate(90deg); }
 .trow-verb {
   font-family: var(--font-mono);
-  font-size: 10px; font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: var(--msg-meta, 11px); font-weight: 700;
   color: var(--text-3);
   flex-shrink: 0;
 }
 .trow-subject {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--msg-meta, 11px);
   color: var(--text);
   min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -864,14 +664,14 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   margin-left: auto;
   display: flex; align-items: center; gap: 8px;
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--msg-meta, 11px);
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
   flex-shrink: 0;
 }
 .trow-meta .add { color: var(--ok); }
 .trow-meta .del { color: var(--danger); }
-.trow-meta .err { color: var(--danger); font-weight: 700; }
+.trow-meta .err { color: var(--st-danger-word); font-weight: 700; }
 /* running state: breathing dot + live timer (`running · 8s`) */
 .trow-run {
   display: inline-flex; align-items: center; gap: 4px;
@@ -880,7 +680,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow-run::before {
   content: ""; width: 5px; height: 5px; border-radius: 50%;
   background: currentColor;
-  animation: breath 1.8s ease-in-out infinite;
+  animation: breath var(--time-work) ease-in-out infinite;
 }
 
 /* Level-2 detail: in-place expansion for small content */
@@ -889,8 +689,8 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   border-radius: var(--r-2);
   background: var(--surface-2);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.65;
+  font-size: var(--msg-meta, 11.5px);
+  line-height: 1.6;
   overflow: hidden;
 }
 .trow-detail.cmd { padding: 7px 11px; color: var(--text-2); white-space: pre-wrap; }
@@ -918,30 +718,20 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow-subject .search-pattern::after { content: "/"; }
 
 /* ============================================================
-   Turn work, Codex style: one muted line per stretch of thinking
-   ("Thinking" / "Thought for 8s") and per stretch of tool work
-   ("Read files and ran a command"); after the turn, one "Worked for 2m"
-   line. Every line expands in place.
+   What an agent did: one line under its message (.cv-tl), and opened, under
+   that line, one muted line per stretch of thinking ("Thinking" / "Thought for
+   8s") and per stretch of work ("Read files and ran a command"). Every line
+   opens in its place.
    ============================================================ */
-.turn-work-block {
-  margin: 2px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
 .turn-work-steps {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-}
-/* A finished turn's steps hang under its "Worked for…" line on a guide rail. */
-.turn-work-block:not(.is-working) > .turn-work-steps {
-  margin: 2px 0 4px 5px;
-  padding-left: 12px;
+  margin: 4px 0 4px 11px;
+  padding-left: 16px;
   border-left: 1px solid var(--hairline);
 }
-.turn-work-head,
 .think-head,
 .activity-head {
   appearance: none;
@@ -951,31 +741,27 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 3px 0;
+  padding: 4px 0;
   border: 0;
   background: transparent;
   color: var(--text-3);
   font: inherit;
-  font-size: var(--fz-12);
-  line-height: 1.5;
+  font-size: var(--msg-small, var(--fz-12));
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
 }
 .think-head:disabled { cursor: default; }
-.turn-work-head:hover,
 .think-head:not(:disabled):hover,
 .activity-head:hover,
-.turn-work-block.open > .turn-work-head,
 .think.open > .think-head,
 .activity.open > .activity-head { color: var(--text-2); }
-.turn-work-head:focus-visible,
 .think-head:focus-visible,
 .activity-head:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--r-1);
 }
-.turn-work-label,
 .think-label,
 .activity-label {
   min-width: 0;
@@ -993,28 +779,23 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   white-space: nowrap;
   opacity: 0.75;
 }
-.turn-work-caret,
 .think-caret,
 .activity-caret {
   flex: none;
   opacity: 0;
-  transition: transform 120ms var(--ease), opacity 120ms var(--ease);
+  transition: transform var(--time-control), opacity var(--time-control);
 }
-.turn-work-head:hover > .turn-work-caret,
 .think-head:hover > .think-caret,
 .activity-head:hover > .activity-caret,
-.turn-work-head:focus-visible > .turn-work-caret,
 .think-head:focus-visible > .think-caret,
 .activity-head:focus-visible > .activity-caret,
-.turn-work-block.open > .turn-work-head > .turn-work-caret,
 .think.open > .think-head > .think-caret,
 .activity.open > .activity-head > .activity-caret { opacity: 1; }
-.turn-work-block.open > .turn-work-head > .turn-work-caret,
 .think.open > .think-head > .think-caret,
 .activity.open > .activity-head > .activity-caret { transform: rotate(90deg); }
 /* Touch screens have no hover: keep the affordance visible. */
 @media (hover: none) {
-  .turn-work-caret, .think-caret, .activity-caret { opacity: 0.7; }
+  .think-caret, .activity-caret { opacity: 0.7; }
 }
 
 /* The step still running: a band of light travels across its label. */
@@ -1030,7 +811,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   background-size: 250% 100%;
   -webkit-background-clip: text;
   background-clip: text;
-  animation: step-shimmer 2.2s linear infinite;
+  animation: step-shimmer var(--time-work) linear infinite;
 }
 @keyframes step-shimmer {
   from { background-position: 100% 0; }
@@ -1039,7 +820,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   .think-label.shimmer,
   .activity-label.shimmer {
-    animation: none;
     color: var(--text-2);
     background-image: none;
   }
@@ -1057,7 +837,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   overflow-y: auto;
   padding: 6px 0;
   color: var(--text-2);
-  font-size: var(--fz-12);
+  font-size: var(--msg-small, var(--fz-12));
   line-height: 1.55;
   overflow-wrap: break-word;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
@@ -1093,57 +873,23 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   border-radius: var(--r-1);
   outline: 1px solid var(--accent-ring);
   background: var(--accent-soft);
-  animation: anchor-flash 1.6s var(--ease) 2;
+  animation: anchor-flash var(--time-flash) var(--ease-control) 2;
 }
 
-/* Session meta: status as a centered plain-text line (pill removed) */
-.status-line {
-  align-self: center;
-  margin: 10px auto;
-  font-family: var(--font-sans); font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-}
-
-/* An outside event in an assistant's chat (0.7.0 mockup): a small tag,
-   the Agent's logo, and one line of what happened. */
-.event-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 2px 0 10px;
-  min-width: 0;
-  font-size: calc(12.5px * var(--zone-scale, 1));
-  color: var(--text-2);
-}
-.event-tag {
-  flex: none;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  font-size: calc(11px * var(--zone-scale, 1));
-  line-height: 1.7;
-  color: var(--text-3);
-}
+/* An outside event in a conversation: a small tag, the Agent's logo where the
+   faces stand, and one line of what happened. */
+.cv-event { color: var(--text-2); }
+.cv-event .cv-gut { justify-content: flex-end; }
+.cv-event .cv-main { display: flex; align-items: baseline; gap: 8px; font-size: var(--msg-small); line-height: var(--msg-row-line); }
+.cv-event[data-target-session] { cursor: pointer; }
+.cv-event[data-target-session]:hover .event-text { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.event-tag { flex: none; padding: 1px 4px; border-radius: 2px; background: var(--surface-2); color: var(--text-2); font-size: var(--msg-meta); line-height: 1.25; }
 .event-icon { flex: none; display: inline-flex; width: 16px; height: 16px; }
 .event-icon img { width: 16px; height: 16px; }
 .event-icon-dark { display: none; }
 [data-theme="dark"] .event-icon-light { display: none; }
 [data-theme="dark"] .event-icon-dark { display: inline; }
 .event-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* Minimal error card content (shell is the neutral .approval): a small
- * danger label + the error text, no icon/title/pill/timestamp. */
-.error-label {
-  padding: 10px 14px 0;
-  font-family: var(--font-mono); font-size: 10px; font-weight: 700;
-  letter-spacing: 0.06em; color: var(--danger);
-  text-transform: uppercase;
-}
-.error-text {
-  padding: 5px 14px 11px;
-  font-size: 11.5px; color: var(--text-2); line-height: 1.55;
-}
 
 /* ── from session.css: transcript history / empty / working indicator ───── */
 
@@ -1160,9 +906,8 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   gap: var(--sp-8);
   justify-content: center;
   margin: 0 auto var(--sp-8);
-  max-width: var(--chat-col, 760px);
-  color: var(--danger);
-  font-size: var(--fz-12);
+  color: var(--st-danger-word);
+  font-size: var(--msg-small);
 }
 
 .transcript-empty {
@@ -1177,55 +922,13 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   background: var(--surface-2);
 }
 
-/* Mascot variant — same indentation, more breathing room above/below
-   since the SVG itself is larger than the ticker text. */
-.msg-mascot {
-  padding-left: 34px;
-  padding-top: 4px;
-  display: flex; align-items: center;
-}
-.msg-mascot .gian-mascot { color: var(--text-2); }
+/* ── What a message brings along ───────────────────────────────────────── */
 
-/* A text-free/failed/stopped terminal Turn's footer actions render as a
-   right-aligned fallback (shares the terminal result footer treatment). */
-.turn-result-fallback {
-  justify-content: flex-end;
-  padding: 2px 4px;
-}
-
-/* ── from gian-v2.css: user-bubble attachments ──────────────────────────── */
-
-/* Inline image attachments in a user bubble. They sit BELOW .msg-text
- * (reading order: original bubble → thumbnails → translation); for an
- * image-only send (text empty) this block is the entire bubble. Pending
- * echo's opacity dim is inherited from `.msg.user.pending`. */
-.msg-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 88%;
-}
-.msg.user .msg-attachments { justify-content: flex-end; }
-/* Any attachments block following the bubble (regular sends after the
- * bubble-first reorder, and composer-document galleries) gets its gap from
- * the adjacency rule. */
-.msg.user .msg-text + .msg-attachments { margin-top: 6px; margin-bottom: 0; }
-.msg-att {
-  display: block;
-  position: relative;
-  border-radius: var(--r-2);
-  overflow: hidden;
-  background: var(--surface-2);
-  line-height: 0;
-  border: 1px solid var(--hairline);
-}
-.msg-att img {
-  display: block;
-  max-width: 220px;
-  max-height: 220px;
-  width: auto;
-  height: auto;
-}
+/* Under the words: pictures in their own shape, files as cards of the size a
+   file has in IM. */
+.msg-attachments { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 4px 0; }
+.msg-att { position: relative; display: block; max-width: min(360px, 100%); overflow: hidden; border: 0; border-radius: var(--radius-button); background: var(--surface-2); box-shadow: 0 0 0 1px var(--hairline); line-height: 0; }
+.msg-att img { display: block; width: auto; max-width: 100%; height: auto; max-height: 240px; }
 .msg-att.zoomable { cursor: zoom-in; }
 /* Per-message attachment number, bottom-right on the inline preview. Dark
    translucent chip reads on any image; the lightbox never shows it. */
@@ -1239,52 +942,18 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   padding: 0 4px;
   border-radius: 999px;
   box-sizing: border-box;
-  background: oklch(0 0 0 / 0.55);
-  color: oklch(1 0 0 / 0.95);
+  background: var(--pic-mark);
+  color: var(--pic-ink);
   font: 700 10px/16px var(--font-sans);
   text-align: center;
   pointer-events: none;
 }
-.msg-file-att {
-  min-width: 0;
-  max-width: 280px;
-  height: 42px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 9px;
-  color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-2);
-  text-decoration: none;
-  line-height: 1.2;
-}
-.msg-file-att:hover {
-  background: var(--surface-3);
-  border-color: var(--hairline);
-}
-.msg-file-att > svg {
-  color: var(--text-2);
-  flex-shrink: 0;
-}
-.msg-file-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.msg-file-name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-}
-.msg-file-size {
-  color: var(--text-3);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
+.msg-file-att { display: inline-flex; align-items: center; gap: 12px; box-sizing: border-box; min-width: 0; max-width: min(320px, 100%); height: 62px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-float); background: var(--surface); color: var(--text); font: inherit; line-height: 1.3; text-align: left; text-decoration: none; }
+.msg-file-att:hover { background: var(--surface-2); }
+.msg-file-att > svg { flex: none; box-sizing: border-box; width: 36px; height: 36px; padding: 9px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); }
+.msg-file-meta { display: flex; flex-direction: column; min-width: 0; }
+.msg-file-name { overflow: hidden; font-size: var(--msg); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.msg-file-size { color: var(--text-3); font-size: var(--msg-small); font-variant-numeric: tabular-nums; }
 
 /* ── from gian-v2.css: inline reference chips + reference popover ───────── */
 
@@ -1313,7 +982,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+  transition: background-color var(--time-control), border-color var(--time-control), color var(--time-control);
 }
 .message-inline-reference:hover {
   color: var(--text);
@@ -1418,7 +1087,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   border-radius: var(--r-1);
   color: var(--text-3);
 }
-.ref-pop-close:hover { color: var(--text); background: var(--surface-2); }
+.ref-pop-close:hover { color: var(--text); background: var(--row-hover); }
 .ref-pop-body {
   display: flex;
   flex-direction: column;
@@ -1563,50 +1232,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   white-space: nowrap;
 }
 
-/* ── from shell-v2.css: user-message reset + message footer ─────────────── */
-
-/* V2's `.msg.user` is `position: sticky` by default for the pin feature. We
-   removed the pin entirely — users found it more confusing than useful — so
-   override that back to `relative` and strip the gradient/shadow backdrop
-   that only existed to mask scrolling content beneath a stuck bubble. */
-.msg.user { position: relative !important; top: auto !important; }
-.msg.user::before { display: none !important; }
-
-/* `.msg-foot` is a flex row holding `.msg-time` plus small icon buttons
-   (Copy, Fork, translate). For user msgs the parent `.msg-body` is
-   `flex-direction: column; align-items: flex-end`, so the foot sits
-   flush-right under the bubble. */
-.msg-foot {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 5px;
-}
-/* Two classes so the app-level `.msg-time` rules loaded after this sheet
-   cannot pull the time back to monospace: meta text is UI sans with tabular
-   figures (0.7.0, owner 2026-12-03). */
-.msg-foot .msg-time {
-  margin-top: 0;
-  margin-right: 2px;
-  font-family: var(--font-sans);
-  font-size: calc(11px * var(--zone-scale, 1));
-  font-variant-numeric: tabular-nums;
-  letter-spacing: normal;
-}
-.msg.user .msg-foot { flex-direction: row-reverse; padding-right: 4px; }
-/* An assistant reply's action row (time + Copy / Fork / translate) shows only
-   while the pointer is over the message or focus is inside it. Opacity, not
-   display, so the row keeps its space and content never jumps; touch screens
-   have no hover, so it stays visible there (0.7.0, owner 2026-12-03). */
-.msg:not(.user) > .msg-body > .msg-foot {
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
-}
-.msg:not(.user):hover > .msg-body > .msg-foot,
-.msg:not(.user):focus-within > .msg-body > .msg-foot { opacity: 1; }
-@media (hover: none) {
-  .msg:not(.user) > .msg-body > .msg-foot { opacity: 1; }
-}
+/* ── Copy, on a message and on code ────────────────────────────────────── */
 .msg-copy {
   display: inline-flex;
   align-items: center;
@@ -1619,9 +1245,9 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   color: var(--text-2);
   border-radius: var(--r-1);
   cursor: pointer;
-  transition: background 120ms var(--ease);
+  transition: background-color var(--time-control);
 }
-.msg-copy:hover { background: var(--surface-2); color: var(--text); }
+.msg-copy:hover { background: var(--row-hover); color: var(--text); }
 .msg-copy.copied { color: var(--ok); }
 
 /* ── Conversation translation (shared by Gian Web and Remote Web) ─────── */
@@ -1643,44 +1269,38 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   cursor: pointer;
 }
 .translation-auto svg { display: block; flex: none; }
-.translation-auto:hover { background: var(--surface-3, var(--row-hover, var(--surface-2))); color: var(--text-2); }
-.translation-auto:disabled { opacity: 0.45; cursor: default; }
+.translation-auto:hover { background: var(--row-hover); color: var(--text-2); }
+.translation-auto:disabled { color: var(--text-disabled); cursor: default; }
 .translation-auto.on,
 .translation-auto.on:hover {
   background: var(--accent-soft);
   color: var(--accent-text, var(--text));
 }
-/* A zero-width portal span can sit between the chip and the nav buttons,
-   so this must be a general-sibling override, not adjacent (+). */
-.translation-auto ~ .transcript-navbtns { margin-left: 0; flex-shrink: 0; }
 /* The reading translation is 90% of the transcript body size — expressed
    off --fz-13 so the chat font-size setting (--chat-zone-scale) reaches it;
    a bare em never saw the zone scale and pinned the bubble at 12.6px
    (2026-10-18 fix). */
-.translation-block { margin-top: 12px; min-width: 0; font-size: calc(var(--fz-13) * 0.9); color: var(--text); }
+.translation-block { margin-top: 8px; min-width: 0; font-size: calc(var(--fz-13) * 0.9); color: var(--text); }
 .translation-heading { display: flex; align-items: center; gap: 6px; color: var(--muted, var(--text-2)); padding: 4px 0; }
 .translation-label { color: var(--muted, var(--text-2)); margin-bottom: 6px; font-size: var(--fz-11); }
 .translation-bubble { border-left: 2px solid var(--hairline); padding: 8px 12px; overflow-wrap: anywhere; min-width: 0; }
 .translation-bubble pre { overflow: auto; max-width: 100%; }
 .translation-bubble > :first-child { margin-top: 0; }
 .translation-bubble > :last-child { margin-bottom: 0; }
-/* The sent-translation block hangs right-aligned under the user bubble and
-   matches the bubble's width cap (`.msg.user .msg-text`). */
-.translation-sent { max-width: 88%; }
+/* What was really sent, under what you wrote. */
 .translation-sent .translation-bubble { background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; }
 .translation-action { width: 24px; height: 24px; padding: 0; flex: 0 0 24px; border: 0; border-radius: var(--r-1); background: transparent; color: var(--muted, var(--text-2)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .translation-action svg { display: block; }
-.translation-action:hover { color: var(--text); background: var(--surface); }
-.translation-action:disabled { opacity: .5; cursor: default; }
+.translation-action:hover { color: var(--text); background: var(--row-hover); }
+.translation-action:disabled { color: var(--text-disabled); cursor: default; }
 /* Globe toggle's expanded state gets the accent highlight (it owns the
    translation block's expand/collapse now). */
 .translation-action.on,
 .translation-action.on:hover { color: var(--accent-text); background: var(--accent-soft); }
-/* Inline progress row under a pending send echo while its translation runs:
-   quiet, right-aligned with the bubble column. */
+/* Inline progress row under a pending send echo while its translation runs. */
 .translation-send-row {
-  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
-  gap: 8px; max-width: 88%; margin-top: 6px;
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 8px; margin-top: 4px;
   font-size: var(--fz-11); color: var(--muted, var(--text-2));
 }
 /* "Translating" + three permanent dots running a staggered wave (delays
@@ -1690,16 +1310,13 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .translation-dots > span {
   width: 4px; height: 4px; border-radius: 50%;
   background: currentColor;
-  animation: translation-dot-wave 1.2s ease-in-out infinite;
+  animation: translation-dot-wave var(--time-dots) ease-in-out infinite;
 }
-.translation-dots > span:nth-child(2) { animation-delay: 0.15s; }
-.translation-dots > span:nth-child(3) { animation-delay: 0.3s; }
+.translation-dots > span:nth-child(2) { animation-delay: calc(var(--time-dots) / 8); }
+.translation-dots > span:nth-child(3) { animation-delay: calc(var(--time-dots) / 4); }
 @keyframes translation-dot-wave {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
   30% { transform: translateY(-3px); opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .translation-dots > span { animation: none; opacity: 0.6; }
 }
 /* Small text-link affordances inside translation rows (Send original /
    Retry) — quieter than `.btn`. */
@@ -1708,7 +1325,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   color: var(--accent-text); font: inherit; cursor: pointer;
 }
 .translation-link:hover { text-decoration: underline; }
-.translation-error { color: var(--danger, #b94141); overflow-wrap: anywhere; font-size: var(--fz-11); }
+.translation-error { color: var(--st-danger-word); overflow-wrap: anywhere; font-size: var(--msg-small, var(--fz-12)); }
 .translation-error button { margin-left: 8px; }
 @media (max-width: 600px) {
   .translation-action { min-width: 36px; min-height: 36px; }

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { getV08Prefs, type StartView } from '../settings/prefs-adapter.js';
+import { RIGHT_PANEL_WIDTH, ROOMY, fitWindow, type Fit, type Wanted } from './fit.js';
 import { SIDEBAR_WIDTH, defaultSidebarWidth } from './frame.js';
-import { isPage, type OpenOptions, type PageRef, type TabRef, type WorkbenchState } from './model.js';
+import { activeTab, isPage, type OpenOptions, type PageRef, type TabRef, type WorkbenchState } from './model.js';
 import { openHow, type OpenHow } from './open-gesture.js';
+import { pageZoom } from '../ui/place.js';
 import {
   changeView,
   changeViews,
@@ -10,6 +12,7 @@ import {
   isElsewhere,
   leavePage,
   openRef,
+  panesOnScreen,
   parseScreens,
   reopenIn,
   serializeScreens,
@@ -45,9 +48,9 @@ export interface IdeLayout extends Screens {
 export const IDE_LAYOUT_STORAGE_KEY = 'gian.ide.layout.v1';
 /** The sidebar's default until v0.8.4, when it became a share of the window. */
 const FIXED_SIDEBAR_WIDTH = 280;
-/** The window sets Panel 2's widest (IdeShell `panel2MaxWidth`); `max` only
- *  keeps a stored number sane. */
-export const RIGHT_PANEL_WIDTH = { min: 300, max: 4000, initial: 410 };
+
+/** The window's width as the layout has it: page zoom without the desktop app is CSS zoom. */
+export const windowWidth = (): number => Math.round(window.innerWidth / pageZoom());
 
 function clamp(value: unknown, range: { min: number; max: number; initial: number }): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -141,13 +144,31 @@ export interface IdeLayoutController {
   open: (ref: TabRef | PageRef, options?: OpenOptions, how?: OpenHow) => void;
   /** Opens the last closed tab of the view that is there. */
   reopen: (exists: (ref: TabRef) => boolean) => void;
-  /** The rail: the view with the tab that was in front there, and its list. */
-  showView: (view: ViewId) => void;
+  /** The rail: the view with the tab that was in front there, and its list;
+   *  Back and Forward (`quiet`) leave the list of a narrow window closed. */
+  showView: (view: ViewId, options?: { quiet?: boolean }) => void;
   /** A page where it was left, or at a place in it. */
   showPage: (page: PageKind | PageRef) => void;
   /** Back to what is under the page. */
   leavePage: () => void;
-  setSidebarCollapsed: (collapsed: boolean) => void;
+  /** What fits in the window now (fit.ts). */
+  fit: Fit;
+  /** What the layout asks of the window, for the widths on the screen. */
+  wanted: () => Wanted;
+  /** The sidebar is there, beside the main pane or over what is on the screen. */
+  sidebarOpen: boolean;
+  /** Where it opens: over the main pane where the window has no room for both,
+   *  and over Panel 2 while that has the whole width. */
+  sidebarOver: boolean;
+  /** Opens or closes it. Beside, that is kept; over, it is for now. */
+  setSidebarOpen: (open: boolean) => void;
+  /** Panel 2 has the whole width beside the rail, until something opens in the
+   *  main pane. The sidebar is away for that time; whether it is open, and how
+   *  wide, isn't touched. */
+  panel2Full: boolean;
+  setPanel2Full: (full: boolean) => void;
+  /** A separator is being dragged: nothing steps aside or comes back. */
+  setResizing: (resizing: boolean) => void;
   /** The width of a drag; the default width goes on following the window. */
   setSidebarWidth: (width: number) => void;
   setRightView: (view: RightPanelView | null) => void;
@@ -155,8 +176,9 @@ export interface IdeLayoutController {
 }
 
 /** The views, the sidebar and the right panel, persisted across restarts.
- *  `onWaiting`: a click opened `ref` behind, in a view that is not on screen. */
-export function useIdeLayout(onWaiting?: (ref: TabRef) => void): IdeLayoutController {
+ *  `onWaiting`: a click opened `ref` behind, in a view that is not on screen.
+ *  `hasSidePane`: a session shows its Status, Files or Git beside it. */
+export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (sessionId: string) => boolean): IdeLayoutController {
   const [layout, setLayout] = useState<IdeLayout>(readStoredLayout);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -177,6 +199,57 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void): IdeLayoutContro
       return next;
     });
   }, []);
+  // What fits: from the layout and the window's width, and what fitted before.
+  const [, drawAgain] = useReducer((count: number) => count + 1, 0);
+  const [resizing, setResizing] = useState(false);
+  const wantedOf = (layout: IdeLayout): Wanted => {
+    const shown = panesOnScreen(layout);
+    return {
+      window: windowWidth(),
+      sidebar: layout.sidebar.width,
+      panel2: layout.right.view === null ? null : layout.right.width,
+      panes: Math.max(1, shown.length),
+      sidePane: shown.some(pane => { const ref = activeTab(pane)?.ref; return ref?.kind === 'chat' && !!hasSidePane?.(ref.sessionId); }),
+    };
+  };
+  const fitRef = useRef<Fit>(ROOMY);
+  const fit = resizing ? fitRef.current : fitWindow(wantedOf(layout), fitRef.current);
+  fitRef.current = fit;
+  const now = useRef({ wantedOf, resizing });
+  now.current = { wantedOf, resizing };
+  const wanted = useCallback(() => now.current.wantedOf(layoutRef.current), []);
+  useEffect(() => {
+    const onResize = () => { if (!now.current.resizing && fitWindow(wanted(), fitRef.current) !== fitRef.current) drawAgain(); };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [wanted]);
+  // Over what is on the screen the sidebar is open for a moment, whatever is stored.
+  const [overOpen, setOverOpen] = useState(false);
+  useEffect(() => setOverOpen(false), [fit.sidebar]);
+  const panel2Open = layout.right.view !== null;
+  const [full, setFull] = useState(false);
+  const panel2Full = full && panel2Open;
+  useEffect(() => { if (!panel2Open) setFull(false); }, [panel2Open]);
+  // Right after a call as well: who ends fullscreen and opens the sidebar in one
+  // go means the one beside the main pane.
+  const fullRef = useRef(panel2Full);
+  fullRef.current = panel2Full;
+  const setPanel2Full = useCallback((next: boolean) => {
+    if (next !== fullRef.current) setOverOpen(false);
+    fullRef.current = next;
+    setFull(next);
+  }, []);
+  const isOver = () => fitRef.current.sidebar === 'over' || fullRef.current;
+  const setSidebarOpen = useCallback((open: boolean) => {
+    if (isOver()) { setOverOpen(open); return; }
+    setLayout(previous => previous.sidebar.collapsed === !open ? previous : { ...previous, sidebar: { ...previous.sidebar, collapsed: !open } });
+  }, []);
+  /** Something opens in the main pane: what lies over it goes. */
+  const toFront = useCallback(() => {
+    setOverOpen(false);
+    setPanel2Full(false);
+    if (fitRef.current.panel2 === 'over') setLayout(previous => (previous.right.view === null ? previous : { ...previous, right: { ...previous.right, view: null } }));
+  }, [setPanel2Full]);
   const updateWorkbench = useCallback((update: (state: WorkbenchState) => WorkbenchState, view?: ViewId) => {
     change(layout => changeView(layout, view ?? layout.view, update));
   }, [change]);
@@ -194,25 +267,26 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void): IdeLayoutContro
     const { target: _target, relativeTo: _relativeTo, ...rest } = options;
     if (how.background && !how.byItself && !isPage(ref) && isElsewhere(layoutRef.current, ref)) waiting.current?.(ref);
     go(layout => openRef(layout, ref, how.background || how.target ? { ...rest, ...how } : options));
+    if (!how.background || isPage(ref)) toFront();
+  }, [go, toFront]);
+  const reopen = useCallback((exists: (ref: TabRef) => boolean) => { go(layout => reopenIn(layout, exists)); toFront(); }, [go, toFront]);
+  const toView = useCallback((view: ViewId, { quiet = false }: { quiet?: boolean } = {}) => {
+    const over = isOver();
+    go(layout => {
+      const next = showView(layout, view);
+      return !over && layout.sidebar.collapsed ? { ...next, sidebar: { ...layout.sidebar, collapsed: false } } : next;
+    });
+    setOverOpen(over && !quiet);
   }, [go]);
-  const reopen = useCallback((exists: (ref: TabRef) => boolean) => go(layout => reopenIn(layout, exists)), [go]);
-  const toView = useCallback((view: ViewId) => go(layout => {
-    const next = showView(layout, view);
-    return layout.sidebar.collapsed ? { ...next, sidebar: { ...layout.sidebar, collapsed: false } } : next;
-  }), [go]);
-  const toPage = useCallback((page: Parameters<IdeLayoutController['showPage']>[0]) => go(layout => showPage(layout, page)), [go]);
-  const fromPage = useCallback(() => go(leavePage), [go]);
-  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
-    setLayout(previous => previous.sidebar.collapsed === collapsed
-      ? previous
-      : { ...previous, sidebar: { ...previous.sidebar, collapsed } });
-  }, []);
+  const toPage = useCallback((page: Parameters<IdeLayoutController['showPage']>[0]) => { go(layout => showPage(layout, page)); toFront(); }, [go, toFront]);
+  const fromPage = useCallback(() => { go(leavePage); toFront(); }, [go, toFront]);
   const setSidebarWidth = useCallback((width: number) => {
     const px = Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, Math.round(width)));
-    const next = px === defaultSidebarWidth(window.innerWidth) ? null : px;
+    const next = px === defaultSidebarWidth(windowWidth()) ? null : px;
     setLayout(previous => previous.sidebar.width === next ? previous : { ...previous, sidebar: { ...previous.sidebar, width: next } });
   }, []);
   const setRightView = useCallback((view: RightPanelView | null) => {
+    if (view !== null) setOverOpen(false);
     setLayout(previous => previous.right.view === view
       ? previous
       : { ...previous, right: { ...previous.right, view } });
@@ -232,7 +306,14 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void): IdeLayoutContro
     showView: toView,
     showPage: toPage,
     leavePage: fromPage,
-    setSidebarCollapsed,
+    fit,
+    wanted,
+    sidebarOpen: fit.sidebar === 'over' || panel2Full ? overOpen : !layout.sidebar.collapsed,
+    sidebarOver: fit.sidebar === 'over' || panel2Full,
+    setSidebarOpen,
+    panel2Full,
+    setPanel2Full,
+    setResizing,
     setSidebarWidth,
     setRightView,
     setRightWidth,

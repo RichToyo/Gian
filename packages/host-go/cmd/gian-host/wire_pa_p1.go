@@ -68,7 +68,7 @@ func (a *sessionRouteAdvisor) RouteQuota(ctx context.Context, agent storage.Agen
 			if w.UsedRatio == nil || (w.ResetAt != nil && *w.ResetAt <= now.UnixMilli()) {
 				continue
 			}
-			window := pa.RouteQuotaWindow{UsedRatio: w.UsedRatio, ResetAt: w.ResetAt}
+			window := pa.RouteQuotaWindow{ID: w.ID, Label: w.Label, UsedRatio: w.UsedRatio, ResetAt: w.ResetAt}
 			if w.ResetAt != nil {
 				minutes := int(max(0, *w.ResetAt-now.UnixMilli()+59999) / 60000)
 				window.ResetsInMinutes = &minutes

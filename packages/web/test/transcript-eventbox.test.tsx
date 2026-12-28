@@ -3,7 +3,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   AgentSpawnItem,
@@ -90,19 +90,27 @@ function workOf(container: HTMLElement): HTMLElement {
   return work as HTMLElement;
 }
 
+/** The steps are one line at first (v0.8.5); this opens them. */
+function openWork(container: HTMLElement): HTMLElement {
+  const work = workOf(container);
+  fireEvent.click(within(work).getByTestId('turn-work-bar'));
+  return work;
+}
+
 // ---------------------------------------------------------------------------
 // In-flight folding — in-flight turns collect process rows into ONE box
 // ---------------------------------------------------------------------------
 
 describe('turn work boundary: live steps and terminal handoff', () => {
-  it('shows a live turn as one line per stretch of work and of thinking', () => {
+  it('a live turn is one line; opened, one line per stretch of work and of thinking', () => {
     const view = renderTranscript([
       userMsg(), assistantMsg(), tool({ name: 'Bash' }), command(), fileRead(), diff(), reasoning(),
     ]);
-    const work = workOf(view.container);
-    expect(work).toHaveAttribute('data-state', 'working');
-    // Nothing of the turn's work sits loose in the transcript.
-    expect(view.container.querySelectorAll('.transcript > .trow')).toHaveLength(0);
+    expect(workOf(view.container)).toHaveAttribute('data-state', 'working');
+    // The line says what happens now; nothing of the work lies loose.
+    expect(workOf(view.container)).toHaveTextContent('Thinking: checking the reducer');
+    expect(view.container.querySelectorAll('.trow, .activity, .think')).toHaveLength(0);
+    const work = openWork(view.container);
     expect(screen.getByText('working on it')).toBeInTheDocument();
 
     // Four tool steps fold into ONE summary line, in the order they happened.
@@ -126,7 +134,8 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     const view = renderTranscript([
       userMsg(), reasoning({ ts: 1_000 }), command({ status: 'running', stdout: '', ts: 2_000 }),
     ]);
-    const work = workOf(view.container);
+    expect(workOf(view.container)).toHaveTextContent('Running pnpm test');
+    const work = openWork(view.container);
     // The earlier thinking is finished: it reports how long it took.
     expect(within(work).getByTestId('thinking-line')).toHaveTextContent('Thought for 1s');
     expect(within(work).getByTestId('thinking-line').querySelector('.think-label')).not.toHaveClass('shimmer');
@@ -138,7 +147,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
   it('a thinking line expands in place to a short scrollable trace and folds again', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
-    render(
+    const view = render(
       <ChatPanelOpenContext.Provider value={open}>
         <Transcript
           items={[userMsg(), reasoning({ text: '**Plan**\n\nread the reducer first' }), tool({ ts: 6_000 })]}
@@ -147,6 +156,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
         />
       </ChatPanelOpenContext.Provider>,
     );
+    openWork(view.container);
     const line = screen.getByTestId('thinking-line');
     expect(screen.queryByTestId('thinking-body')).toBeNull();
     await user.click(within(line).getByRole('button'));
@@ -178,7 +188,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
   it('keeps resolved approvals among the rows of their stretch', async () => {
     const user = userEvent.setup();
     const view = renderTranscript([userMsg(), tool(), approval({ status: 'approved-once' })]);
-    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    const fold = within(openWork(view.container)).getByTestId('activity-fold');
     expect(fold).toHaveTextContent('Called a tool and asked you once');
     await user.click(within(fold).getByRole('button'));
     const rows = within(fold).getByTestId('activity-rows');
@@ -195,9 +205,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     ]);
     expect(workOf(view.container)).not.toHaveTextContent(/boom|stopped/i);
     expect(screen.getByText(/boom/)).toBeInTheDocument();
-    expect(Array.from(view.container.querySelectorAll('.error-label')).some(
-      label => /stopped/i.test(label.textContent ?? ''),
-    )).toBe(true);
+    expect(screen.getAllByRole('alert').map(card => card.textContent)).toContainEqual(expect.stringMatching(/stopped/i));
   });
 
   it('puts every live process message above the steps', () => {
@@ -213,7 +221,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     const user = userEvent.setup();
     const items = [userMsg(), tool({ id: 'tool-1', name: 'Read', ts: 1_000 })];
     const view = renderTranscript(items);
-    const before = workOf(view.container);
+    const before = openWork(view.container);
     await user.click(within(before).getByTestId('activity-fold').querySelector('button')!);
     expect(within(before).getByTestId('activity-rows').querySelectorAll('.trow')).toHaveLength(1);
     view.rerender(<Transcript items={[...items, command({ ts: 2_000 })]} pending onApprove={vi.fn()} />);
@@ -233,7 +241,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
         ts: index + 1_000,
       })),
     ]);
-    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    const fold = within(openWork(view.container)).getByTestId('activity-fold');
     await user.click(within(fold).getByRole('button'));
     const rows = within(fold).getByTestId('activity-rows');
     expect(rows.querySelectorAll('.trow')).toHaveLength(7);
@@ -247,19 +255,19 @@ describe('turn work boundary: live steps and terminal handoff', () => {
       vi.setSystemTime(6_000);
       const items = [userMsg(), tool({ ts: 1_000 })];
       const view = renderTranscript(items);
-      expect(workOf(view.container)).toHaveAttribute('aria-label', expect.stringContaining('Working 5s'));
+      expect(workOf(view.container)).toHaveTextContent('Working for 5s');
       act(() => vi.advanceTimersByTime(2_000));
-      expect(workOf(view.container)).toHaveAttribute('aria-label', expect.stringContaining('Working 7s'));
+      expect(workOf(view.container)).toHaveTextContent('Working for 7s');
       view.rerender(<Transcript items={[...items, turnEnd({ ts: 9_000 })]} pending={false} onApprove={vi.fn()} />);
-      expect(workOf(view.container).querySelector('.turn-work-label')).toHaveTextContent('Worked for 8s');
+      expect(workOf(view.container)).toHaveTextContent('Worked for 8s');
       act(() => vi.advanceTimersByTime(5_000));
-      expect(workOf(view.container).querySelector('.turn-work-label')).toHaveTextContent('Worked for 8s');
+      expect(workOf(view.container)).toHaveTextContent('Worked for 8s');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('morphs in place before the final result when the Provider emits turn-end afterwards', () => {
+  it('stays the same line, under the final answer, when the turn ends after it', () => {
     const liveItems = [
       userMsg(), tool({ ts: 1_000 }), assistantMsg({ id: 'a-mid', text: 'process note', ts: 2_000 }),
     ];
@@ -274,7 +282,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     expect(after).toBe(before);
     expect(after).toHaveAttribute('data-state', 'worked');
     expect(screen.getByText('process note').compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(after.compareDocumentPosition(screen.getByText('final summary')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('final summary').compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('shows Failed and Stopped terminal variants', () => {
@@ -285,13 +293,10 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     expect(workOf(stopped.container)).toHaveTextContent('Stopped after');
   });
 
-  it('folds the steps away at turn-end; the "Worked for…" line brings them back', async () => {
+  it('steps left closed stay closed at the end; the line opens them', async () => {
     const user = userEvent.setup();
     const items = [userMsg(), reasoning({ ts: 900 }), tool({ ts: 1_000 })];
     const view = renderTranscript(items);
-    // Live: the steps are on screen.
-    expect(within(workOf(view.container)).getByTestId('thinking-line')).toBeInTheDocument();
-    expect(within(workOf(view.container)).getByTestId('activity-fold')).toBeInTheDocument();
 
     view.rerender(<Transcript items={[...items, turnEnd({ ts: 3_000 })]} pending={false} onApprove={vi.fn()} />);
     const done = workOf(view.container);
@@ -313,7 +318,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     const user = userEvent.setup();
     const items = [userMsg(), command({ status: 'running', stdout: 'chunk 1\n', ts: 1_500 })];
     const view = renderTranscript(items);
-    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    const fold = within(openWork(view.container)).getByTestId('activity-fold');
     await user.click(within(fold).getByRole('button'));
     const stream = fold.querySelector('.turn-work-live-stream .cmd-stream');
     expect(stream).not.toBeNull();
@@ -333,7 +338,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
   it('a row expands to its detail in place and never opens a side panel', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
-    render(
+    const view = render(
       <ChatPanelOpenContext.Provider value={open}>
         <Transcript
           items={[userMsg(), tool(), command()]}
@@ -342,6 +347,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
         />
       </ChatPanelOpenContext.Provider>,
     );
+    openWork(view.container);
     const fold = screen.getByTestId('activity-fold');
     await user.click(within(fold).getByRole('button'));
     await user.click(screen.getByText('pnpm test'));
@@ -357,7 +363,7 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     messages.unmount();
     const dangling = render(<Transcript items={[userMsg(), reasoning(), tool()]} pending={false} onApprove={vi.fn()} />);
     expect(dangling.container.querySelector('[data-testid="turn-work"]')).toBeNull();
-    expect(dangling.container.querySelectorAll('.transcript > .trow')).toHaveLength(2);
+    expect(dangling.container.querySelectorAll('.cv-msg .trow')).toHaveLength(2);
   });
 });
 

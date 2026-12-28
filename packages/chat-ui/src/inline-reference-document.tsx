@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { ComposerDocument, ComposerReferenceSegment, MessageContextItem } from '@gian/shared';
+import type { ComposerDocument, ComposerReferenceSegment, MessageContextItem, MessageAttachment } from '@gian/shared';
 import {
   ContextReferencePopover,
   ReferencePopover,
@@ -37,12 +37,15 @@ export function InlineReferenceDocument({
   contextItems = [],
   className,
   onAttachmentActivate,
+  onFileOpen,
 }: {
   document: ComposerDocument;
   attachments?: InlineReferenceAttachment[];
   contextItems?: MessageContextItem[];
   className?: string;
   onAttachmentActivate?: (attachment: InlineReferenceAttachment) => boolean;
+  /** Opens a file that is no picture, where the app can show it (v0.8.5). */
+  onFileOpen?: ((attachment: MessageAttachment, pin: boolean) => void) | undefined;
 }) {
   const t = useChatUiT();
   // Chips preview on hover AND click (2026-09-09 owner call): hover opens
@@ -135,10 +138,11 @@ export function InlineReferenceDocument({
         if (attachment?.url) {
           const key = `${segment.id}-${index}`;
           // Image chips (2026-09-10 owner call): hover shows the preview
-          // popover; a CLICK goes straight to the lightbox. Non-image chips
-          // preview on hover/focus only — a plain click does nothing (the
-          // download link lives inside the hover popover).
+          // popover; a CLICK goes straight to the lightbox. Any other file
+          // opens with `onFileOpen`; without it a plain click does nothing
+          // (the download link lives inside the hover popover).
           const image = isNativeImageMime(attachment.mime ?? '');
+          const openFile = !image && onFileOpen ? (pin: boolean) => onFileOpen({ ...attachment, mime: attachment.mime ?? '', url: attachment.url! }, pin) : null;
           return (
             <button
               key={key}
@@ -157,9 +161,11 @@ export function InlineReferenceDocument({
                 hover.scheduleOpen(() => setAttachmentPreview({ key, attachment, label: segment.label, index: attachmentIndex, anchor: el.getBoundingClientRect(), anchorEl: el }));
               }}
               onBlur={() => hover.scheduleClose(() => setAttachmentPreview(null))}
-              onClick={() => {
+              onClick={event => {
                 if (image && onAttachmentActivate?.(attachment)) return;
+                openFile?.(event.metaKey || event.ctrlKey);
               }}
+              onDoubleClick={openFile ? () => openFile(true) : undefined}
             >
               {glyph}
               <span className="mir-label">{segment.label}</span>

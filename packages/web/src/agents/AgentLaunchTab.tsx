@@ -14,15 +14,14 @@ import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { agentIdEntityKey, type CreateAgentOperationResult } from '../operations/agents.js';
 import { useOperationDispatch, useOperationStore, usePendingOperations, waitForRunSettle } from '../operations/use-operations.js';
-import { Button, Card, Chip, Dialog } from '../ui/index.js';
-import '../styles/agents-launch.css';
+import { Button, Chip, Dialog, PageBody, Row, SaveBar, Section, Status } from '../ui/index.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { AgentLaunchSummary } from './AgentLaunchSummary.js';
 import { AgentsConfirmDialog, type AgentsConfirmRequest } from './AgentsConfirmDialog.js';
 import { ArgsEditor } from './ArgsEditor.js';
 import { CommandPreview, type PreviewState } from './CommandPreview.js';
 import { EnvEditor } from './EnvEditor.js';
-import { StatusWord, fill } from './ProxyProgress.js';
+import { fill } from './ProxyProgress.js';
 import { RuntimeCard, absolutePath, runtimeDirty, runtimeLine, savedRuntime, type RuntimeDraft, type RuntimeProbe } from './RuntimeCard.js';
 import { launchEditable, type AgentLaunchTabProps } from './launch-seam.js';
 import {
@@ -70,12 +69,12 @@ const isLaunchConfig = (value: unknown): value is AgentLaunchConfig =>
 /**
  * The Launch tab (v0.8.2 WS-4c, agents-page.md §4–7): Runtime, Startup
  * arguments, Environment and the Command preview, edited locally until Save
- * in the sticky bar. Save asks before it stops running sessions (V13, the
+ * in the bar under them. Save asks before it stops running sessions (V13, the
  * Host's count), maps the Host's validation onto rows, then re-probes.
  *
  * Gates: V15 (no `features.agentLaunch`) shows the arguments and environment
  * read-only; V16–V18 keep the user's part editable while Gian's part waits for
- * the proxy; V19 makes both cards read-only. Agents outside Claude Code and
+ * the proxy; V19 makes both sections read-only. Agents outside Claude Code and
  * Codex keep step 4a's summary unless the Host's catalog supports them (Q11).
  *
  * Secret values: typed into write-only fields, held in this component's state
@@ -83,7 +82,7 @@ const isLaunchConfig = (value: unknown): value is AgentLaunchConfig =>
  */
 export function AgentLaunchTab(props: AgentLaunchTabProps) {
   const {
-    agent, proxy, item, gate, hostLaunch, checking,
+    agent, proxy, item, gate, hostLaunch, checking, top,
     onSaveRuntime, onRecheckRuntime, onPickRuntime, onUpdateProxy, onCheckForUpdate, onInstallRuntime,
     onAgentsChanged, onDirtyChange,
   } = props;
@@ -431,7 +430,7 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
   }
 
   async function pick() {
-    const picked = await onPickRuntime();
+    const picked = await onPickRuntime(draftRt.path);
     if (picked) {
       setDraftRt({ kind: 'custom', path: picked });
       setProbe(null);
@@ -440,31 +439,6 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
   }
 
   if (!providerSupported) return <AgentLaunchSummary {...props} />;
-
-  const runtimeCard = (
-    <RuntimeCard
-      agent={agent}
-      proxy={proxy}
-      item={item}
-      gate={gate}
-      draft={draftRt}
-      saved={savedRt}
-      line={line}
-      acknowledged={acknowledged === `${draftRt.kind}:${draftRt.path}`}
-      busy={busy || saving}
-      probing={probing}
-      onDraft={next => { setDraftRt(next); setProbe(null); }}
-      onCheck={() => { void check(); }}
-      onCancelCheck={cancelCheck}
-      onPick={() => { void pick(); }}
-      onLookOnPath={() => { void lookOnPath(); }}
-      onUseAnyway={() => setAcknowledged(`${draftRt.kind}:${draftRt.path}`)}
-      onUpdateProxy={onUpdateProxy}
-      onCheckForUpdate={onCheckForUpdate}
-      {...(onInstallRuntime ? { onInstallRuntime } : {})}
-      installedAt={host.agentId === agent.id ? host.installedAt : null}
-    />
-  );
 
   const changes = draftChanges(draft, saved, catalog);
   const summary = [
@@ -479,82 +453,100 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
   const removal = resetSummary(saved, catalog);
 
   return (
-    <div className="agp-launch agl-launch" data-testid="agent-launch-tab" data-dirty={dirty || undefined}>
-      {dirty && <HoldTab />}
-      {runtimeCard}
+    <>
+      <PageBody label={t('agents.tab.launch')} testId="agent-launch-tab" data-dirty={dirty || undefined}>
+        {dirty && <HoldTab />}
+        {top}
+        <RuntimeCard
+          agent={agent}
+          proxy={proxy}
+          item={item}
+          gate={gate}
+          draft={draftRt}
+          saved={savedRt}
+          line={line}
+          acknowledged={acknowledged === `${draftRt.kind}:${draftRt.path}`}
+          busy={busy || saving}
+          probing={probing}
+          onDraft={next => { setDraftRt(next); setProbe(null); }}
+          onCheck={() => { void check(); }}
+          onCancelCheck={cancelCheck}
+          onPick={() => { void pick(); }}
+          onLookOnPath={() => { void lookOnPath(); }}
+          onUseAnyway={() => setAcknowledged(`${draftRt.kind}:${draftRt.path}`)}
+          onUpdateProxy={onUpdateProxy}
+          onCheckForUpdate={onCheckForUpdate}
+          {...(onInstallRuntime ? { onInstallRuntime } : {})}
+          installedAt={host.agentId === agent.id ? host.installedAt : null}
+        />
 
-      {!hostLaunch ? (
-        <Card variant="padded" className="agp-card agl-card" aria-readonly data-testid="agent-launch-v15">
-          <div className="agp-card-head">
-            <strong>{t('agents.launch.v15.title')}</strong>
-            <Chip>{t('agents.launch.v15.badge')}</Chip>
-          </div>
-          <p className="agl-v15 agp-muted">{t('agents.launch.v15.body')}</p>
-        </Card>
-      ) : (
-        <>
-          <ArgsEditor
-            catalog={catalog}
-            preview={proxyGated ? null : preview}
-            providerLabel={providerLabel}
-            args={draft.args}
-            savedArgs={saved.args}
-            issues={issues}
-            editable={editable}
-            pending={proxyGated}
-            readOnlyNote={readOnlyNote}
-            keptFlags={keptFlags}
-            onKeepFlag={flag => setKeptFlags(current => new Set(current).add(flag))}
-            onChange={args => edit({ ...draft, args })}
-          />
-          <EnvEditor
-            rows={draft.env}
-            issues={issues}
-            editable={editable}
-            readOnlyNote={readOnlyNote}
-            gianEnv={proxyGated ? [] : gianEnvLine(preview, catalog)}
-            onChange={env => edit({ ...draft, env })}
-          />
-          {proxyGated ? (
-            <CommandPreview state={{ kind: 'pending' }} stale={false} />
-          ) : showPreview && !hasBlockingIssue(issues) && !runtimeUnusable ? (
-            <CommandPreview
-              state={previewState}
-              stale={previewState.kind === 'ready' && !previewCurrent}
-              pendingSecrets={pendingSecretKeys(draft)}
-              notSet={notSetKeys(draft)}
+        {!hostLaunch ? (
+          <Section title={t('agents.launch.v15.title')} about={t('agents.launch.v15.body')} aside={<Chip>{t('agents.launch.v15.badge')}</Chip>} aria-readonly data-testid="agent-launch-v15" />
+        ) : (
+          <>
+            <ArgsEditor
+              catalog={catalog}
+              preview={proxyGated ? null : preview}
+              providerLabel={providerLabel}
+              args={draft.args}
+              savedArgs={saved.args}
+              issues={issues}
+              editable={editable}
+              pending={proxyGated}
+              readOnlyNote={readOnlyNote}
+              keptFlags={keptFlags}
+              onKeepFlag={flag => setKeptFlags(current => new Set(current).add(flag))}
+              onChange={args => edit({ ...draft, args })}
             />
-          ) : null}
-          {(editable || saving) && (
-            <div className="agl-foot" data-testid="agent-launch-foot">
-              {!isDefaultLaunch(saved) && (
-                <Button variant="ghost" size="sm" icon={<RotateCcw />} data-testid="agent-launch-reset" disabled={saving || busy} onClick={() => { void openReset(); }}>
-                  {t('agents.launch.reset')}
-                </Button>
-              )}
-              <Button variant="ghost" size="sm" icon={<Copy />} data-testid="agent-launch-duplicate" disabled={saving} onClick={() => { void duplicate(); }}>
-                {t('agents.launch.duplicate')}
-              </Button>
-            </div>
-          )}
-        </>
-      )}
+            <EnvEditor
+              rows={draft.env}
+              issues={issues}
+              editable={editable}
+              readOnlyNote={readOnlyNote}
+              gianEnv={proxyGated ? [] : gianEnvLine(preview, catalog)}
+              onChange={env => edit({ ...draft, env })}
+            />
+            {proxyGated ? (
+              <CommandPreview state={{ kind: 'pending' }} stale={false} />
+            ) : showPreview && !hasBlockingIssue(issues) && !runtimeUnusable ? (
+              <CommandPreview
+                state={previewState}
+                stale={previewState.kind === 'ready' && !previewCurrent}
+                pendingSecrets={pendingSecretKeys(draft)}
+                notSet={notSetKeys(draft)}
+              />
+            ) : null}
+            {(editable || saving) && (
+              <Section data-testid="agent-launch-foot">
+                <div className="ui-section-acts">
+                  {!isDefaultLaunch(saved) && (
+                    <Button size="sm" icon={<RotateCcw />} data-testid="agent-launch-reset" disabled={saving || busy} onClick={() => { void openReset(); }}>
+                      {t('agents.launch.reset')}
+                    </Button>
+                  )}
+                  <Button size="sm" icon={<Copy />} data-testid="agent-launch-duplicate" disabled={saving} onClick={() => { void duplicate(); }}>
+                    {t('agents.launch.duplicate')}
+                  </Button>
+                </div>
+              </Section>
+            )}
+          </>
+        )}
+      </PageBody>
 
       {dirty && (
-        <div className="agl-sticky" role="region" aria-label={t('agents.launch.dirty')} data-testid="agent-launch-dirty">
-          <StatusWord tone="warning">{t('agents.launch.dirty')}</StatusWord>
-          <span className="agp-muted agp-small" data-testid="agent-launch-dirty-summary">{summary}</span>
-          {(saveError || blockedHere) && (
-            <span className="agl-sticky-error agp-small" role="alert" data-testid="agent-launch-save-error">
-              {saveError ?? t('agents.launch.blocked')}
-            </span>
-          )}
-          <span className="agp-spacer" />
-          <Button variant="ghost" size="sm" data-testid="agent-launch-discard" disabled={saving} onClick={discard}>{t('agents.launch.discard')}</Button>
-          <Button variant="primary" size="sm" data-testid="agent-launch-save" disabled={saving || busy || blockedHere} onClick={() => { void save(); }}>
-            {saving && !asking ? t('agents.launch.saving') : t('agents.launch.save')}
-          </Button>
-        </div>
+        <SaveBar label={t('agents.launch.dirty')} testId="agent-launch-dirty" actions={(
+          <>
+            <Button size="sm" data-testid="agent-launch-discard" disabled={saving} onClick={discard}>{t('agents.launch.discard')}</Button>
+            <Button variant="primary" size="sm" data-testid="agent-launch-save" disabled={saving || busy || blockedHere} onClick={() => { void save(); }}>
+              {saving && !asking ? t('agents.launch.saving') : t('agents.launch.save')}
+            </Button>
+          </>
+        )}>
+          <Status state="changed">{t('agents.launch.dirty')}</Status>
+          <span data-testid="agent-launch-dirty-summary">{summary}</span>
+          {(saveError || blockedHere) && <Status state="failed" role="alert" data-testid="agent-launch-save-error">{saveError ?? t('agents.launch.blocked')}</Status>}
+        </SaveBar>
       )}
 
       <AgentsConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
@@ -563,7 +555,6 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
         onClose={() => setResetOpen(null)}
         role="alertdialog"
         size="sm"
-        className="agp-dialog"
         title={t('agents.launch.reset.title')}
         description={fill(t('agents.launch.reset.body'), { name: agent.name })}
         data-testid="agent-launch-reset-dialog"
@@ -574,27 +565,19 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
           </>
         )}
       >
-        <div className="agl-reset">
-          {removal.chips.length > 0 && (
-            <div className="agl-reset-group">
-              <span className="agp-lbl">{t('agents.launch.reset.args')}</span>
-              <span className="agp-args">{removal.chips.map((chip, index) => <span key={index} className="agl-arg is-user">{chip}</span>)}</span>
-            </div>
-          )}
-          {removal.keys.length > 0 && (
-            <div className="agl-reset-group">
-              <span className="agp-lbl">{t('agents.launch.reset.env')}</span>
-              <span className="agp-mono agp-small">{removal.keys.join(' · ')}</span>
-            </div>
-          )}
-          {resetOpen?.running ? (
-            <p className="agp-small agp-muted">
-              {fill(t(resetOpen.running === 1 ? 'agents.launch.reset.running.one' : 'agents.launch.reset.running.many'), { n: resetOpen.running })}
-            </p>
-          ) : null}
-        </div>
+        {removal.chips.length > 0 && (
+          <Row label={t('agents.launch.reset.args')}>
+            <div className="agent-args">{removal.chips.map((chip, index) => <span key={index} className="agent-arg">{chip}</span>)}</div>
+          </Row>
+        )}
+        {removal.keys.length > 0 && <Row label={t('agents.launch.reset.env')} help={<span className="mono">{removal.keys.join(' · ')}</span>} />}
+        {resetOpen?.running ? (
+          <p className="ui-section-foot">
+            {fill(t(resetOpen.running === 1 ? 'agents.launch.reset.running.one' : 'agents.launch.reset.running.many'), { n: resetOpen.running })}
+          </p>
+        ) : null}
       </Dialog>
-    </div>
+    </>
   );
 }
 

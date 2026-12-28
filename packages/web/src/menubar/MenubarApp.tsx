@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Settings } from 'lucide-react';
 import type {
   MenubarPreferences,
   OfficialQuotaSnapshot,
@@ -7,11 +8,11 @@ import type {
 import { DetailView } from './DetailView.js';
 import { PERIOD_LABELS } from './format.js';
 import { GianMark } from './GianMark.js';
-import { ICON, SvgIcon } from './icons.js';
 import { QuotaSection, type QuotaLoadState } from './QuotaSection.js';
-import { ConfirmClearDialog, SettingsMenu } from './SettingsMenu.js';
+import { ConfirmClearDialog } from './SettingsMenu.js';
 import { TokensSection } from './TokensSection.js';
 import type { MenubarBridgeVersion, MenubarUsageView, UsageSummaryV2 } from './v2-types.js';
+import { Alert, cx, IconButton, useMenuButton } from '../ui/index.js';
 
 export interface MenubarAppProps {
   /** Today plus the selected range; null until the first load. */
@@ -51,15 +52,24 @@ function matches(summary: UsageSummaryV2 | undefined, selection: UsageSelection)
  * is MenubarRoot; this component never talks to the Host itself. */
 export function MenubarApp(props: MenubarAppProps) {
   const [view, setView] = useState<'main' | 'detail'>('main');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const { preferences } = props;
+  /** The token toggle and the destructive clear action. The panel's look follows
+   *  the main window, and Quit is in the native menu of the menu bar icon. */
+  const settings = useMenuButton(() => (preferences ? [
+    { id: 'tokens', label: 'Today’s tokens in the menu bar', checked: preferences.showTokens, keepOpen: true,
+      onSelect: () => props.onPreferencesChange({ ...preferences, showTokens: !preferences.showTokens }) },
+    { kind: 'separator', id: 'sep' },
+    { id: 'clear', label: 'Clear token stats…', danger: true, onSelect: () => setConfirmClear(true) },
+  ] : []), { label: 'Menu bar settings', align: 'end' });
+  const { close: closeMenu } = settings;
 
   const { openedTick } = props;
   useEffect(() => {
     setView('main');
-    setMenuOpen(false);
+    closeMenu();
     setConfirmClear(false);
     panelRef.current?.focus({ preventScroll: true });
   }, [openedTick]);
@@ -69,24 +79,13 @@ export function MenubarApp(props: MenubarAppProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (confirmClear) setConfirmClear(false);
-      else if (menuOpen) setMenuOpen(false);
       else onHide();
     };
-    const onPointerDown = (event: PointerEvent) => {
-      if (!menuOpen) return;
-      const target = event.target as Node | null;
-      const menu = document.querySelector('.mb-menu');
-      if (target && !menu?.contains(target) && !settingsButtonRef.current?.contains(target)) {
-        setMenuOpen(false);
-      }
-    };
     document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [menuOpen, confirmClear, onHide]);
+  }, [confirmClear, onHide]);
 
   const periodLabel = PERIOD_LABELS[props.selection.mode][props.selection.period];
   // A summary whose selection no longer matches is stale: show loading
@@ -103,41 +102,27 @@ export function MenubarApp(props: MenubarAppProps) {
   }, [today, props.usage]);
 
   return (
-    <div className="mb-panel" ref={panelRef} tabIndex={-1}>
+    // Its question lies over the panel, which is never lower than that.
+    <div className={cx('mb-panel', confirmClear && 'is-asked')} ref={panelRef} tabIndex={-1}>
       {view === 'main' ? (
-        <div className="mb-view">
-          <div className="mb-p-head">
-            <span className="mb-p-brand">
-              <GianMark size={18} />
-              <span className="mb-p-name">Gian</span>
-            </span>
-            <span className="mb-p-head-r">
-              <button
-                ref={settingsButtonRef}
-                type="button"
-                className="mb-iconbtn"
-                title="Settings"
-                aria-label="Settings"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen(open => !open)}
-              >
-                <SvgIcon d={ICON.settings} size={15} />
-              </button>
-            </span>
+        <>
+          <div className="mb-head">
+            <GianMark size={18} />
+            <span className="mb-title">Gian</span>
+            <IconButton className="mb-head-end" icon={<Settings />} label="Settings" {...settings.button} />
           </div>
-
-          <div className="mb-p-body">
+          <div className="mb-sheet ui-compact">
             {props.disconnected && (
-              <div className="mb-state-note mb-disconnected">
-                <SvgIcon d={ICON.info} size={13} />
-                <span>Can’t reach the Gian Host — showing the last known data</span>
-              </div>
+              <Alert small tone="warning" data-testid="mb-disconnected">
+                {props.usage ? 'Can’t reach the Gian Host — showing the last known data' : 'Can’t reach the Gian Host'}
+              </Alert>
             )}
             <TokensSection
               summary={summary}
               today={today}
               selection={props.selection}
               source={props.source}
+              unreachable={props.disconnected}
               onSelectSelection={props.onSelectSelection}
               onOpenDetail={() => setView('detail')}
             />
@@ -154,18 +139,8 @@ export function MenubarApp(props: MenubarAppProps) {
               onRetry={props.onQuotaRetry}
             />
           </div>
-
-          {menuOpen && props.preferences && (
-            <SettingsMenu
-              preferences={props.preferences}
-              onPreferencesChange={props.onPreferencesChange}
-              onRequestClear={() => {
-                setMenuOpen(false);
-                setConfirmClear(true);
-              }}
-            />
-          )}
-        </div>
+          {settings.menu}
+        </>
       ) : (
         <DetailView
           summary={summary}

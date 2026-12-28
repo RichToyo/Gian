@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { LocaleProvider } from '../src/i18n/index.js';
 import {
-  Badge, Button, Card, Chip, Dialog, EmptyState, FilterChip, IconButton, ListDetail, ListRow,
-  PageHeader, Row, Section, Segmented, Select, Separator, StatusDot, Switch, ToastCard, ToastRegion,
+  Button, Chip, Dialog, EmptyState, FilterChip, IconButton,
+  PageHeader, Row, Section, Segmented, Select, Switch, ToastCard,
 } from '../src/ui/index.js';
 
 afterEach(() => cleanup());
@@ -23,46 +23,66 @@ describe('Button and IconButton', () => {
     expect(screen.getByRole('button', { name: 'Cancel' }).className).toBe('ui-btn ui-btn-secondary');
   });
 
+  it('busy, it shows a ring for its icon and takes no second click, and is not greyed', () => {
+    const press = vi.fn();
+    render(<Button variant="primary" busy icon={<svg data-testid="icon" />} onClick={press}>Saving…</Button>);
+    const button = screen.getByRole('button', { name: 'Saving…' });
+    fireEvent.click(button);
+    expect(press).not.toHaveBeenCalled();
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button.querySelector('.ui-spin')).not.toBeNull();
+    expect(screen.queryByTestId('icon')).toBeNull();
+  });
+
   it('gives icon-only buttons an accessible name and a tooltip', () => {
     render(<IconButton label="Search" icon={<svg />} />);
     const button = screen.getByRole('button', { name: 'Search' });
-    expect(button.getAttribute('title')).toBe('Search');
+    expect(button.getAttribute('data-tip')).toBe('Search');
+    // 500 messages have 3,500 of them: one element each.
+    expect(button.children).toHaveLength(1);
+    expect(button.firstElementChild!.tagName).toBe('svg');
   });
 });
 
-describe('PageHeader, Section, Card, Row, Separator', () => {
+describe('PageHeader, Section, Row', () => {
   it('renders one Display title with description and actions', () => {
     render(<PageHeader title="Agents" description="Your coding agents." actions={<Button>Add</Button>} />);
     expect(screen.getByRole('heading', { level: 1, name: 'Agents' })).toBeTruthy();
     expect(screen.getByText('Your coding agents.').className).toBe('ui-page-description');
   });
 
-  it('labels a section by its title and lays rows inside a card', () => {
+  it('labels a section by its title and lays its rows straight in it', () => {
     render(
-      <Section title="Notifications">
-        <Card>
-          <Row label="Sounds" help="Off by default." labelId="sounds" control={<Switch checked={false} aria-labelledby="sounds" />} />
-          <Row label="Banner" control={<Switch checked label="Banner" />} />
-        </Card>
+      <Section title="Notifications" about="What tells you." aside={<Button size="sm">Test</Button>} foot="On this Mac.">
+        <Row label="Sounds" help="Off by default." labelId="sounds" control={<Switch checked={false} aria-labelledby="sounds" />} />
+        <Row label="Banner" control={<Switch checked label="Banner" />} />
       </Section>,
     );
-    expect(screen.getByRole('region', { name: 'Notifications' })).toBeTruthy();
+    const section = screen.getByRole('region', { name: 'Notifications' });
     expect(screen.getByRole('switch', { name: 'Sounds' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Banner' })).toBeTruthy();
-    expect(document.querySelectorAll('.ui-card > .ui-row')).toHaveLength(2);
+    expect([...section.children].map(part => part.className)).toEqual(['ui-section-head', 'ui-section-about', 'ui-row', 'ui-row', 'ui-section-foot']);
+    expect(section.querySelector('.ui-section-head')).toHaveTextContent('NotificationsTest');
+  });
+
+  it('a row says when it can’t be used or its control is small, and without a control holds a part of its own under its words', () => {
+    render(<><Row label="Opacity" off inline leading={<svg />} control="80%" /><Row label="Avatar"><p>Own part</p></Row></>);
+    const row = screen.getByText('Opacity').closest('.ui-row')!;
+    expect(row.className).toBe('ui-row is-off is-inline');
+    expect([...row.children].map(part => part.className)).toEqual(['ui-row-leading', 'ui-row-text', 'ui-row-control']);
+    expect(screen.getByText('Avatar').closest('.ui-row-text')).toContainElement(screen.getByText('Own part'));
+  });
+
+  it('what a choice brings with it stands after the control, not between the words and it', () => {
+    render(<Row label="Agent" help="Who it runs on" control={<button type="button">Codex</button>}><p>From the next turn</p></Row>);
+    const row = screen.getByText('Agent').closest('.ui-row')!;
+    expect([...row.children].map(child => child.className)).toEqual(['ui-row-text', 'ui-row-control', 'ui-row-under']);
+    expect(row.lastElementChild).toContainElement(screen.getByText('From the next turn'));
   });
 
   it('links a native control to its row label', () => {
     render(<Row label="Open at launch" htmlFor="launch" control={<Select id="launch" options={[{ value: 'im', label: 'IM' }]} />} />);
     expect(screen.getByRole('combobox', { name: 'Open at launch' })).toBeTruthy();
-  });
-
-  it('renders an inset separator, optionally labelled', () => {
-    render(<><Separator /><Separator inset="menu" label="3 replies" /></>);
-    const [plain, labelled] = screen.getAllByRole('separator');
-    expect(plain!.className).toBe('ui-sep');
-    expect(labelled!.className).toBe('ui-sep ui-sep-menu ui-sep-labelled');
-    expect(labelled!.textContent).toBe('3 replies');
   });
 });
 
@@ -147,10 +167,10 @@ describe('Segmented', () => {
   });
 });
 
-describe('Chip, FilterChip, Badge, StatusDot', () => {
+describe('Chip, FilterChip', () => {
   it('maps tones to classes', () => {
-    render(<Chip tone="warning" dot>Needs you</Chip>);
-    expect(screen.getByText('Needs you').className).toBe('ui-chip ui-tone-warning');
+    render(<Chip tone="warning">Beta</Chip>);
+    expect(screen.getByText('Beta').className).toBe('ui-chip ui-tone-warning');
   });
 
   it('toggles a filter chip through aria-pressed', () => {
@@ -160,17 +180,6 @@ describe('Chip, FilterChip, Badge, StatusDot', () => {
     expect(chip.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(chip);
     expect(onPressedChange).toHaveBeenCalledWith(true);
-  });
-
-  it('caps badge counts', () => {
-    render(<Badge count={128} />);
-    expect(screen.getByText('99+')).toBeTruthy();
-  });
-
-  it('labels a status dot only when it carries meaning', () => {
-    render(<><StatusDot tone="success" label="Online" /><StatusDot tone="danger" /></>);
-    expect(screen.getByRole('img', { name: 'Online' })).toBeTruthy();
-    expect(document.querySelectorAll('.ui-dot[aria-hidden="true"]')).toHaveLength(1);
   });
 });
 
@@ -193,7 +202,7 @@ describe('Dialog', () => {
           onClose={onClose}
           title="Delete schedule?"
           description="This can’t be undone."
-          footer={<><Button>Cancel</Button><Button variant="danger">Delete</Button></>}
+          footer={<><Button onClick={onClose}>Cancel</Button><Button variant="danger">Delete</Button></>}
         />
       </LocaleProvider>
     );
@@ -205,8 +214,8 @@ describe('Dialog', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
     expect(dialog.closest('.ui-scrim')!.parentElement).toBe(document.body);
-    // Without a body or [autofocus], focus goes to the footer's first button.
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+    // Without a field, the focus is on the button Enter would press.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete' }));
   });
 
   it('focuses the first body control when there is one', () => {
@@ -220,13 +229,16 @@ describe('Dialog', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Name' }));
   });
 
-  it('closes on Escape, the close button and the scrim', () => {
+  it('closes on Escape, the close button and a click beside it', () => {
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);
     const dialog = screen.getByRole('dialog');
     fireEvent.keyDown(dialog, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    fireEvent.pointerDown(dialog.closest('.ui-scrim')!);
+    const beside = dialog.closest('.ui-scrim')!;
+    fireEvent.pointerDown(beside);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    fireEvent.click(beside);
     expect(onClose).toHaveBeenCalledTimes(3);
   });
 
@@ -262,34 +274,20 @@ describe('Dialog', () => {
   });
 });
 
-describe('ListDetail and ListRow', () => {
-  it('lays out a labelled list and a detail with the selected row marked', () => {
-    render(
-      <ListDetail
-        listLabel="Agents"
-        listWidth={300}
-        header={<PageHeader title="Agents" />}
-        list={<><ListRow title="Claude Code" subtitle="Ready" selected /><ListRow title="Codex" /></>}
-        detail={<p>Detail</p>}
-      />,
-    );
-    expect(screen.getByRole('navigation', { name: 'Agents' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Claude Code Ready' }).getAttribute('aria-current')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Codex' }).getAttribute('aria-current')).toBeNull();
-    expect((document.querySelector('.ui-ld') as HTMLElement).style.getPropertyValue('--ui-ld-list-w')).toBe('300px');
-  });
-});
-
 describe('Toast primitives', () => {
   it('renders an inverse toast card with one action and a dismiss button', () => {
     const onDismiss = vi.fn();
+    const onUndo = vi.fn();
     render(
-      <ToastRegion>
-        <ToastCard tone="success" message="Saved" action={<Button size="sm">Undo</Button>} dismissLabel="Dismiss" onDismiss={onDismiss} />
-      </ToastRegion>,
+      <LocaleProvider>
+        <ToastCard tone="success" message="Saved" action={{ label: 'Undo', run: onUndo }} onDismiss={onDismiss} data-testid="card" />
+      </LocaleProvider>,
     );
-    expect(document.querySelector('.ui-toast-region')!.getAttribute('aria-live')).toBe('polite');
-    expect(screen.getByRole('status').className).toBe('ui-toast ui-toast-success');
+    expect(screen.getByTestId('card')).toHaveClass('ui-toast', 'ui-toast-success', 'has-action');
+    // The place it stands in is the live region: with one of its own it would be read twice.
+    expect(screen.getByTestId('card')).not.toHaveAttribute('role');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(onUndo).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });

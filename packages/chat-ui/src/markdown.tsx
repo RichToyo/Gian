@@ -1,4 +1,4 @@
-import { isValidElement, useContext, useEffect, useMemo, useRef } from 'react';
+import { isValidElement, useContext, useMemo } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -92,31 +92,20 @@ function MarkdownPre({ children }: { node?: unknown; children?: React.ReactNode 
   );
 }
 
-/** Custom <table> for rendered markdown: wraps the table in a horizontally
- *  scrolling container so a wide table scrolls on its own (touch-friendly on
- *  narrow viewports) instead of widening the whole transcript. */
+/** A table scrolls inside itself, so a wide one never widens its message
+ *  (chat-ui.css). */
 function MarkdownTable({ children }: { node?: unknown; children?: React.ReactNode }) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    const table = wrap?.querySelector('table');
-    const prose = wrap?.parentElement;
-    if (!wrap || !table || !prose) return;
-    const measure = () => {
-      wrap.dataset.wide = String(table.scrollWidth > prose.clientWidth + 1);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(prose);
-    observer.observe(table);
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <div ref={wrapRef} className="md-table-scroll md-table-wrap" data-wide="false">
-      <table>{children}</table>
-    </div>
-  );
+  return <div className="md-table-scroll"><table>{children}</table></div>;
+}
+
+/** rehype-highlight registers every language it knows when it is set up, and
+ *  ReactMarkdown sets its plugins up again at each draw: for a short message
+ *  that costs more than reading it. What it sets up keeps nothing of a
+ *  message, so once is enough. */
+let highlight: ReturnType<typeof rehypeHighlight> | null = null;
+function rehypeHighlightOnce() {
+  highlight ??= rehypeHighlight({ detect: false, plainText: ['mermaid'] });
+  return highlight;
 }
 
 interface MarkdownBoundaryNode {
@@ -266,7 +255,7 @@ export function MarkdownText({ children, preserveBoundarySpaces = false, softBre
       rehypeKatex,
       // Tagged languages only (`detect: false`); mermaid stays unhighlighted
       // so the `code` override sees the raw diagram source.
-      [rehypeHighlight, { detect: false, plainText: ['mermaid'] }],
+      rehypeHighlightOnce,
       ...(makeRehype ? [makeRehype] : []),
       rehypeLinkifyTargets,
       ...(renderSlot ? [rehypeInlineSlots] : []),

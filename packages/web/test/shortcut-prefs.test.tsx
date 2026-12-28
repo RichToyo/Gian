@@ -117,11 +117,11 @@ describe('remapped app keymap', () => {
     expect(view.setPaletteOpen).toHaveBeenCalledOnce();
   });
 
-  it('maps Later to the Later list but never fires a bare binding while typing', () => {
-    const session = sessionContractFixture({ id: 'later' });
+  it('fires a bare binding, but never while typing', () => {
+    const session = sessionContractFixture({ id: 'bare' });
     const view = renderKeymap(session);
     act(() => setKeymapPreferences({
-      preset: 'default', bindings: { 'session.later': 'u' },
+      preset: 'default', bindings: { 'session.archive': 'u' },
     }));
     view.rerender();
     const input = document.createElement('input');
@@ -129,27 +129,23 @@ describe('remapped app keymap', () => {
     act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true })));
     expect(view.dispatch).not.toHaveBeenCalled();
     act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true })));
-    expect(view.dispatch).toHaveBeenCalledWith('session.setLater', {
-      sessionId: session.id,
-      later: true,
-    });
+    expect(view.dispatch).toHaveBeenCalledWith('session.archive', { sessionId: session.id, archived: true });
     input.remove();
   });
 
-  it('takes a conversation already in Later out of it, and leaves one that is not Done alone', () => {
-    const inLater = sessionContractFixture({ id: 'in-later', later_at: '2026-12-05T08:00:00.000Z' });
-    const view = renderKeymap(inLater);
-    act(() => setKeymapPreferences({
-      preset: 'default', bindings: { 'session.later': 'u' },
-    }));
-    view.rerender();
-    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true })));
-    expect(view.dispatch).toHaveBeenCalledWith('session.setLater', { sessionId: 'in-later', later: false });
-
-    const running = renderKeymap(sessionContractFixture({ id: 'running', status: 'running' }));
-    running.rerender();
-    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true })));
-    expect(running.dispatch).not.toHaveBeenCalled();
+  it('a key stored for "Later", which Gian no longer has for sessions, does nothing and is left to the page', () => {
+    for (const binding of ['u', null, undefined] as const) {
+      const view = renderKeymap(sessionContractFixture({ id: 'aside', later_at: '2026-12-05T08:00:00.000Z' }));
+      act(() => setKeymapPreferences({ preset: 'default', bindings: binding === undefined ? {} : { 'session.later': binding } }));
+      view.rerender();
+      for (const keys of [{ key: 'u' }, { key: 'l', metaKey: true, shiftKey: true }]) {
+        const event = new KeyboardEvent('keydown', { ...keys, bubbles: true, cancelable: true });
+        act(() => document.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(view.dispatch).not.toHaveBeenCalled();
+      expect(view.onCommand).not.toHaveBeenCalled();
+    }
   });
 
   it('routes tool commands to the App command handler', () => {

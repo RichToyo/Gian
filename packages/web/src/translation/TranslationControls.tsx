@@ -7,40 +7,20 @@
  */
 
 import {
-  AutoTranslationChip,
   TranslationEchoPendingRow,
   TranslationResultBlock,
   TranslationSendRow as SharedTranslationSendRow,
-  TranslationToggleButton,
   TranslatingIndicator,
   languageName,
-  type MsgItem,
 } from '@gian/chat-ui';
-import { useT } from '../i18n/index.js';
 import { SEND_TRANSLATE_TIMEOUT_MS } from './send-timeout.js';
 import type { ReadingTranslation, TranslationController } from './use-translation.js';
 
-export { AutoTranslationChip, TranslationEchoPendingRow, TranslatingIndicator, languageName };
-
-export function TranslationButton({ item, controller }: { item: MsgItem; controller: TranslationController }) {
-  const t = useT();
-  const key = `turn:${item.turn}`;
-  const expanded = controller.isReadExpanded(key);
-  const title = t('translation.to').replace('{language}', languageName(controller.state.preferences.reading_language));
-  // Not disabled while pending: the toggle must stay clickable so the user can
-  // collapse a slow translation; toggleRead already no-ops the read when one
-  // is in flight.
-  return <TranslationToggleButton
-    expanded={expanded}
-    ready={controller.ready}
-    title={title}
-    onClick={() => controller.toggleRead(item.text, key)}
-  />;
-}
+export { TranslationEchoPendingRow, TranslatingIndicator, languageName };
 
 /**
- * The assistant message's translation block. Rendering is owned by the globe
- * toggle (`expanded`): collapsed renders nothing — even when the Host already
+ * The assistant message's translation block. Rendering is owned by
+ * Translate among its actions (`expanded`): collapsed renders nothing — even when the Host already
  * has a cached record.
  */
 export function TranslationResult({ value, expanded, onRetry }: { value: ReadingTranslation; expanded: boolean; onRetry: () => void }) {

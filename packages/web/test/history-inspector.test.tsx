@@ -122,11 +122,13 @@ describe('history row CSS', () => {
     // Regression (2026-09-06): subject was flex 0 1 auto and refs flex none,
     // so wide branch badges truncated the commit subject even when the row
     // had free width.
-    const css = readFileSync('src/styles/gian-v2.css', 'utf8');
-    const subject = css.match(/\.h-row \.subject\s*\{([^}]*)\}/)?.[1] ?? '';
+    const css = readFileSync('src/styles/documents.css', 'utf8');
+    const subject = css.match(/^\.h-row \.subject\s*\{([^}]*)\}/m)?.[1] ?? '';
     const refs = css.match(/\.h-row \.refs\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(subject).toMatch(/flex:\s*1 1 auto/);
-    expect(refs).toMatch(/flex:\s*0 1 auto/);
+    // The branches keep what they need, up to a bit over half of the row.
+    expect(refs).toMatch(/flex:\s*0 0 auto/);
+    expect(refs).toMatch(/max-width:\s*55%/);
   });
 });
 
@@ -154,7 +156,7 @@ describe('HistoryInspector', () => {
     expect(line.querySelector('.desc')?.textContent).toBe('more detail here');
     // rows without a body preview render no description span
     expect(screen.getByText('merge commit').closest('.h-row')!.querySelector('.desc')).toBeNull();
-    expect(tipRow.getAttribute('title')).toContain('aaa111 · Rich');
+    expect(tipRow.getAttribute('data-tip')).toContain('aaa111 · Rich');
     expect(screen.queryByText('MERGE')).toBeNull();
   });
 
@@ -244,17 +246,13 @@ describe('HistoryInspector', () => {
     renderInspector(wt);
     await screen.findByText('seed commit');
     // branch filter
-    fireEvent.click(document.querySelector('.h-filters .h-chip')!);
-    const menu = document.querySelector('.h-menu')!;
-    const tagItem = Array.from(menu.querySelectorAll('button')).find(b => b.textContent?.includes('v0.3.0'))!;
-    fireEvent.click(tagItem);
+    fireEvent.click(document.querySelector('.insp-pick')!);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /v0\.3\.0/ }));
     await waitFor(() => expect(loadGitHistory).toHaveBeenLastCalledWith(wt, expect.objectContaining({ ref: 'refs/tags/v0.3.0' })));
     // author filter
-    const chips = document.querySelectorAll('.h-filters .h-chip');
+    const chips = document.querySelectorAll('.insp-pick');
     fireEvent.click(chips[1]!);
-    const authorMenu = document.querySelector('.h-menu')!;
-    const codex = Array.from(authorMenu.querySelectorAll('button')).find(b => b.textContent?.includes('Codex'))!;
-    fireEvent.click(codex);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Codex/ }));
     await waitFor(() => expect(loadGitHistory).toHaveBeenLastCalledWith(wt, expect.objectContaining({ author: 'codex@example.com' })));
   });
 
@@ -318,7 +316,7 @@ describe('HistoryInspector', () => {
     await screen.findByText('fresh page');
     expect(document.querySelector('.h-moved')).toBeTruthy();
     // dismiss
-    fireEvent.click(document.querySelector('.h-moved .lnk')!);
+    fireEvent.click(document.querySelector('.h-moved .ui-btn')!);
     expect(document.querySelector('.h-moved')).toBeNull();
   });
 
@@ -330,7 +328,7 @@ describe('HistoryInspector', () => {
     await screen.findByText('remote commit');
     const sync = screen.getByTestId('history-sync');
     expect(sync).toBeDisabled();
-    expect(sync).toHaveAttribute('title', 'Remote Git is read-only');
+    expect(sync).toHaveAttribute('data-tip', 'Remote Git is read-only');
     fireEvent.click(sync);
     expect(fetchGitHistory).not.toHaveBeenCalled();
   });
@@ -345,6 +343,28 @@ describe('HistoryInspector', () => {
     fireEvent.click(screen.getByTestId('history-sync'));
     await waitFor(() => expect(loadGitHistory.mock.calls.length).toBeGreaterThan(callsBefore));
     expect(document.querySelector('.h-moved')).toBeTruthy();
+  });
+
+  it('finds out by itself what a Fetch changed when the Host only says it worked', async () => {
+    const wt = nextTree();
+    const first = page({ items: [commit({ sha: 'aaa111', subject: 'before fetch' })] });
+    loadGitHistory.mockResolvedValue(first);
+    fetchGitHistory.mockResolvedValue({ ok: true });
+    renderInspector(wt);
+    await screen.findByText('before fetch');
+    const revision = getHistoryState(wt).movementRevision;
+    fireEvent.click(screen.getByTestId('history-sync'));
+    expect(await screen.findByText(/already up to date/)).toBeTruthy();
+    expect(document.querySelector('.h-moved')).toBeNull();
+    // An open commit is asked about all the same: its branch may not be in this list.
+    expect(getHistoryState(wt).movementRevision).toBe(revision + 1);
+    loadGitHistory.mockResolvedValueOnce(first).mockResolvedValue(page({ items: [commit({ sha: 'bbb222', subject: 'after fetch' })] }));
+    fireEvent.click(screen.getByTestId('history-sync'));
+    await screen.findByText('after fetch');
+    await waitFor(() => expect(document.querySelector('.h-moved')).toBeTruthy());
+    expect(screen.queryByText(/already up to date/)).toBeNull();
+    // Said once.
+    expect(screen.queryByText(/refs updated/)).toBeNull();
   });
 
   it('sync refreshes local history before Fetch settles, then reconciles page 1', async () => {
@@ -383,7 +403,7 @@ describe('HistoryInspector', () => {
     await screen.findByText('seed commit');
     fireEvent.click(screen.getByTestId('history-sync'));
     await screen.findByText('Authentication failed');
-    expect(document.querySelector('.h-fetchbar.err .btn')?.textContent).toBe('Retry');
+    expect(document.querySelector('.h-fetchbar.ui-notice-danger .ui-btn')?.textContent).toBe('Retry');
   });
 
   it('fetch unknown outcome renders the pending-confirmation bar (never "rolled back")', async () => {
@@ -397,7 +417,7 @@ describe('HistoryInspector', () => {
     await screen.findByText('seed commit');
     fireEvent.click(screen.getByTestId('history-sync'));
     await screen.findByText(/outcome unknown/);
-    expect(document.querySelector('.h-fetchbar.warn')).toBeTruthy();
+    expect(document.querySelector('.h-fetchbar.ui-notice-warning')).toBeTruthy();
   });
 
   it('a later generic Fetch failure does not inherit an earlier auth classification', async () => {
@@ -489,7 +509,7 @@ describe('HistoryInspector', () => {
     loadGitHistory.mockResolvedValueOnce(page({ currentRef: null, headSha: 'de7ached0abc', snapshot: 'other-ref-tip', items: [commit({ sha: 'de7ached0abc', subject: 'detached tip' })] }));
     renderInspector(wtDetached);
     await screen.findByText('detached tip');
-    expect(document.querySelector('.h-detached')?.textContent).toContain('de7ache');
+    expect(screen.getByTestId('history-detached').textContent).toContain('de7ache');
   });
 
   it('no search results shows the empty state with a clear affordance', async () => {

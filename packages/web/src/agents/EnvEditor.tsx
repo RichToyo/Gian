@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { KeyRound, Lock, Plus, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Lock, Plus, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { Button, Card, IconButton, cx } from '../ui/index.js';
+import { Button, Checkbox, cx, FieldError, IconButton, Input, Row, Section, Status } from '../ui/index.js';
 import { fill } from './ProxyProgress.js';
 import { looksSecret, newEnvRow, rowChanged, rowIssues, type EnvDraftRow, type LaunchIssue } from './launch-model.js';
 
@@ -52,10 +52,11 @@ function SecretInput({ row, label, placeholder, autoFocus, onValue }: {
     if (autoFocus) ref.current?.focus();
   }, []);
   return (
-    <input
+    <Input
       ref={ref}
+      size="sm"
+      code
       type="password"
-      className="agl-env-input agp-mono"
       aria-label={label}
       placeholder={placeholder ?? t('agents.launch.env.secretPlaceholder')}
       autoComplete="new-password"
@@ -67,12 +68,23 @@ function SecretInput({ row, label, placeholder, autoFocus, onValue }: {
 }
 
 /**
- * Environment (§6): key / value rows with a Secret switch and remove. Secret
- * values are write-only: once saved they show as a mask with "Replace…",
- * never a reveal. Reserved keys are refused (V11); Gian's own variables are
- * listed read-only under "Set by Gian".
+ * Name / value rows, each with a Secret box and remove: the environment of an
+ * agent, and of a connector that is a command. Secret values are write-only:
+ * once saved they show as a mask with "Replace…", never a reveal. `add` adds
+ * a row and puts the keyboard in it.
  */
-export function EnvEditor({ rows, issues, editable, readOnlyNote, gianEnv, onChange }: EnvEditorProps) {
+export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onChange, children }: {
+  rows: EnvDraftRow[];
+  issues: LaunchIssue[];
+  editable: boolean;
+  /** Where the rows would be while there is none. */
+  none?: ReactNode;
+  /** A secret can't be saved without a value ("Not set"). */
+  valueNeeded?: boolean;
+  onChange: (rows: EnvDraftRow[]) => void;
+  /** All of it, with the "Add variable" button where it belongs. */
+  children: (rows: ReactNode, add: () => void) => ReactNode;
+}) {
   const t = useT();
   const [touchedSecret, setTouchedSecret] = useState<ReadonlySet<string>>(() => new Set());
   const [focusRow, setFocusRow] = useState<string | null>(null);
@@ -109,158 +121,153 @@ export function EnvEditor({ rows, issues, editable, readOnlyNote, gianEnv, onCha
     }
   }
 
-  return (
-    <Card
-      variant="padded"
-      className={cx('agp-card agl-card', !editable && 'is-dim')}
-      data-testid="agent-env-card"
-      aria-readonly={!editable || undefined}
-    >
-      <div className="agp-card-head">
-        <strong>{t('agents.launch.env')}</strong>
-        <span className="agp-muted agp-small agp-note">
-          {readOnlyNote && <Lock aria-hidden className="agp-inline-ic" />}
-          {readOnlyNote ?? t('agents.launch.env.note')}
-        </span>
-        <span className="agp-spacer" />
-        {editable && rows.length > 0 && (
-          <Button variant="ghost" size="sm" data-testid="agent-env-reset" onClick={() => onChange([])}>{t('agents.launch.env.resetCard')}</Button>
-        )}
-        {editable && (
-          <Button variant="ghost" size="sm" icon={<Plus />} data-testid="agent-env-add" onClick={add}>{t('agents.launch.env.add')}</Button>
-        )}
-      </div>
-
-      <div className="agl-envs" data-testid="agent-env-rows">
-        {rows.length === 0 && <p className="agp-muted agp-small agl-env-none">{t('agents.launch.env.none')}</p>}
-        {rows.map(row => {
-          const own = rowIssues(issues, row.id);
-          const bad = own.some(issue => issue.severity === 'error');
-          const changed = rowChanged(row);
-          const name = row.key.trim() || t('agents.launch.env.keyLabel');
-          const keyLocked = !editable || (row.secret && row.stored);
-          // Saved as "Not set" (a secret key with no value) and still without one.
-          const savedNotSet = row.secret && !row.stored && row.saved?.secret === true && !row.saved.stored;
-          return (
-            <div
-              key={row.id}
-              className={cx('agl-env', changed && 'is-changed', bad && 'is-bad')}
-              data-testid="agent-env-row"
-              data-key={row.key}
-              data-state={bad ? 'error' : changed ? 'changed' : undefined}
-            >
-              <input
-                ref={node => { if (node) keyRefs.current.set(row.id, node); else keyRefs.current.delete(row.id); }}
-                className={cx('agl-env-key agp-mono', bad && 'is-invalid')}
-                aria-label={t('agents.launch.env.keyLabel')}
-                aria-invalid={bad || undefined}
-                data-testid="agent-env-key"
-                value={row.key}
-                placeholder="NAME"
-                spellCheck={false}
-                autoComplete="off"
-                readOnly={keyLocked}
-                onChange={event => setKey(row, event.target.value)}
-              />
-              <span className="agl-env-value">
-                {row.secret && row.stored && !row.replace ? (
-                  <>
-                    <span className="agl-mask agp-mono" aria-label={t('agents.launch.env.stored')} data-testid="agent-env-masked">••••••••••••</span>
-                    {editable && (
-                      <button type="button" className="agp-link agl-env-link" data-testid="agent-env-replace" onClick={() => update(row.id, { replace: true, value: '' })}>
-                        {t('agents.launch.env.replace')}
-                      </button>
-                    )}
-                  </>
-                ) : row.secret && savedNotSet && !row.replace && row.value === '' ? (
-                  <>
-                    <span className="agl-notset" data-testid="agent-env-not-set">{t('agents.launch.env.notSet')}</span>
-                    {editable && (
-                      <button type="button" className="agp-link agl-env-link" data-testid="agent-env-add-value" onClick={() => update(row.id, { replace: true, value: '' })}>
-                        {t('agents.launch.env.addValue')}
-                      </button>
-                    )}
-                  </>
-                ) : row.secret ? (
-                  <>
-                    {editable
-                      ? (
-                        <SecretInput
-                          row={row}
-                          label={fill(t('agents.launch.env.valueLabel'), { key: name })}
-                          // A secret row without a value saves as "Not set".
-                          placeholder={row.stored ? undefined : t('agents.launch.env.notSetPlaceholder')}
-                          autoFocus={savedNotSet && row.replace}
-                          onValue={value => update(row.id, { value })}
-                        />
-                      )
-                      : <span className="agl-mask agp-mono">{row.stored ? '••••••••••••' : t('agents.launch.env.notSet')}</span>}
-                    {editable && row.stored && (
-                      <button type="button" className="agp-link agl-env-link" data-testid="agent-env-keep" onClick={() => update(row.id, { replace: false, value: '' })}>
-                        {t('agents.launch.env.keepStored')}
-                      </button>
-                    )}
-                    {editable && savedNotSet && row.replace && (
-                      <button type="button" className="agp-link agl-env-link" data-testid="agent-env-leave-unset" onClick={() => update(row.id, { replace: false, value: '' })}>
-                        {t('agents.launch.env.leaveNotSet')}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <input
-                    className="agl-env-input agp-mono"
-                    aria-label={fill(t('agents.launch.env.valueLabel'), { key: name })}
-                    data-testid="agent-env-value"
-                    value={row.value}
-                    placeholder={t('agents.launch.env.valuePlaceholder')}
-                    spellCheck={false}
-                    autoComplete="off"
-                    readOnly={!editable}
-                    onChange={event => update(row.id, { value: event.target.value })}
-                  />
-                )}
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={row.secret}
-                aria-label={fill(t('agents.launch.env.secretLabel'), { key: name })}
-                className={cx('agl-sec', row.secret && 'is-on')}
-                data-testid="agent-env-secret"
-                disabled={!editable}
-                onClick={() => toggleSecret(row)}
-              >
-                {row.secret ? <><KeyRound aria-hidden />{t('agents.launch.env.secret')}</> : t('agents.launch.env.plain')}
-              </button>
-              {editable ? (
-                <IconButton
+  return children(
+    <div data-testid="agent-env-rows">
+      {rows.length === 0 && none}
+      {rows.map(row => {
+        const own = rowIssues(issues, row.id);
+        const bad = own.some(issue => issue.severity === 'error');
+        const changed = rowChanged(row);
+        const name = row.key.trim() || t('agents.launch.env.keyLabel');
+        const keyLocked = !editable || (row.secret && row.stored);
+        // Saved as "Not set" (a secret key with no value) and still without one.
+        const savedNotSet = row.secret && !row.stored && row.saved?.secret === true && !row.saved.stored;
+        return (
+          <div
+            key={row.id}
+            className={cx('agent-env', changed && 'is-changed', bad && 'is-bad')}
+            data-testid="agent-env-row"
+            data-key={row.key}
+            data-state={bad ? 'error' : changed ? 'changed' : undefined}
+          >
+            <Input
+              size="sm"
+              code
+              ref={node => { if (node) keyRefs.current.set(row.id, node); else keyRefs.current.delete(row.id); }}
+              className="agent-env-key"
+              aria-label={t('agents.launch.env.keyLabel')}
+              aria-invalid={bad || undefined}
+              data-testid="agent-env-key"
+              value={row.key}
+              placeholder="NAME"
+              spellCheck={false}
+              autoComplete="off"
+              readOnly={keyLocked}
+              onChange={event => setKey(row, event.target.value)}
+            />
+            <span className="agent-env-value">
+              {row.secret && row.stored && !row.replace ? (
+                <>
+                  <span className="mono" aria-label={t('agents.launch.env.stored')} data-testid="agent-env-masked">••••••••••••</span>
+                  {editable && (
+                    <Button variant="ghost" size="sm" data-testid="agent-env-replace" onClick={() => update(row.id, { replace: true, value: '' })}>
+                      {t('agents.launch.env.replace')}
+                    </Button>
+                  )}
+                </>
+              ) : row.secret && savedNotSet && !row.replace && row.value === '' ? (
+                <>
+                  <span className="ui-row-help" data-testid="agent-env-not-set">{t('agents.launch.env.notSet')}</span>
+                  {editable && (
+                    <Button variant="ghost" size="sm" data-testid="agent-env-add-value" onClick={() => update(row.id, { replace: true, value: '' })}>
+                      {t('agents.launch.env.addValue')}
+                    </Button>
+                  )}
+                </>
+              ) : row.secret ? (
+                <>
+                  {editable
+                    ? (
+                      <SecretInput
+                        row={row}
+                        label={fill(t('agents.launch.env.valueLabel'), { key: name })}
+                        // A secret row without a value saves as "Not set".
+                        placeholder={row.stored || valueNeeded ? undefined : t('agents.launch.env.notSetPlaceholder')}
+                        autoFocus={savedNotSet && row.replace}
+                        onValue={value => update(row.id, { value })}
+                      />
+                    )
+                    : <span className="mono">{row.stored ? '••••••••••••' : t('agents.launch.env.notSet')}</span>}
+                  {editable && row.stored && (
+                    <Button variant="ghost" size="sm" data-testid="agent-env-keep" onClick={() => update(row.id, { replace: false, value: '' })}>
+                      {t('agents.launch.env.keepStored')}
+                    </Button>
+                  )}
+                  {editable && savedNotSet && row.replace && (
+                    <Button variant="ghost" size="sm" data-testid="agent-env-leave-unset" onClick={() => update(row.id, { replace: false, value: '' })}>
+                      {t('agents.launch.env.leaveNotSet')}
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <Input
                   size="sm"
-                  className="agl-env-rm"
-                  label={fill(t('agents.launch.env.remove'), { key: name })}
-                  icon={<X />}
-                  data-testid="agent-env-remove"
-                  onClick={() => onChange(rows.filter(candidate => candidate.id !== row.id))}
+                  code
+                  aria-label={fill(t('agents.launch.env.valueLabel'), { key: name })}
+                  data-testid="agent-env-value"
+                  value={row.value}
+                  placeholder={t('agents.launch.env.valuePlaceholder')}
+                  spellCheck={false}
+                  autoComplete="off"
+                  readOnly={!editable}
+                  onChange={event => update(row.id, { value: event.target.value })}
                 />
-              ) : <span />}
-              {own.length > 0 && (
-                <span className={cx('agl-enote', !bad && 'is-warning')} role={bad ? 'alert' : undefined} data-testid="agent-env-error">
-                  {own.map(issue => envIssueText(t, issue)).join(' ')}
-                </span>
               )}
-            </div>
-          );
-        })}
-        {envLevel.length > 0 && (
-          <p className="agl-enote" role="alert" data-testid="agent-env-errors">{envLevel.map(issue => envIssueText(t, issue)).join(' ')}</p>
-        )}
-      </div>
+            </span>
+            <Checkbox rowClass="agent-env-secret" checked={row.secret} disabled={!editable} aria-label={fill(t('agents.launch.env.secretLabel'), { key: name })}
+                      data-testid="agent-env-secret" onCheckedChange={() => toggleSecret(row)}>{t('agents.launch.env.secret')}</Checkbox>
+            {editable ? (
+              <IconButton
+                label={fill(t('agents.launch.env.remove'), { key: name })}
+                icon={<X />}
+                data-testid="agent-env-remove"
+                onClick={() => onChange(rows.filter(candidate => candidate.id !== row.id))}
+              />
+            ) : null}
+            {own.length > 0 && (
+              <div className="agent-env-says">
+                {bad
+                  ? <FieldError data-testid="agent-env-error">{own.map(issue => envIssueText(t, issue)).join(' ')}</FieldError>
+                  : <Status state="setup" data-testid="agent-env-error">{own.map(issue => envIssueText(t, issue)).join(' ')}</Status>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {envLevel.length > 0 && <FieldError data-testid="agent-env-errors">{envLevel.map(issue => envIssueText(t, issue)).join(' ')}</FieldError>}
+    </div>,
+    add,
+  );
+}
 
-      {gianEnv.length > 0 && (
-        <div className="agl-gianenv" data-testid="agent-env-gian">
-          <span className="agp-lbl">{t('agents.launch.env.gian')}</span>
-          <span className="agp-mono agp-muted">{gianEnv.join(' · ')}</span>
-        </div>
+/**
+ * Environment (§6) of an agent. Reserved keys are refused (V11); Gian's own
+ * variables are listed read-only under "Set by Gian".
+ */
+export function EnvEditor({ rows, issues, editable, readOnlyNote, gianEnv, onChange }: EnvEditorProps) {
+  const t = useT();
+  return (
+    <EnvRows rows={rows} issues={issues} editable={editable} onChange={onChange}
+             none={<Row label={<span className="ui-row-help">{t('agents.launch.env.none')}</span>} />}>
+      {(list, add) => (
+        <Section
+          title={t('agents.launch.env')}
+          about={readOnlyNote ? <><Lock aria-hidden className="agent-lock" />{readOnlyNote}</> : t('agents.launch.env.note')}
+          aside={editable && (
+            <>
+              {rows.length > 0 && <Button variant="ghost" size="sm" data-testid="agent-env-reset" onClick={() => onChange([])}>{t('agents.launch.env.resetCard')}</Button>}
+              <Button size="sm" icon={<Plus />} data-testid="agent-env-add" onClick={add}>{t('agents.launch.env.add')}</Button>
+            </>
+          )}
+          data-testid="agent-env-card"
+          aria-readonly={!editable || undefined}
+        >
+          {list}
+          {gianEnv.length > 0 && (
+            <Row label={t('agents.launch.env.gian')} help={<span className="mono">{gianEnv.join(' · ')}</span>} data-testid="agent-env-gian" />
+          )}
+        </Section>
       )}
-    </Card>
+    </EnvRows>
   );
 }

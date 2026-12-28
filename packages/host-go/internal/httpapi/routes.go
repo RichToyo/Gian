@@ -66,6 +66,8 @@ type SlackBridgeCapability struct {
 
 // HostFeatures advertises optional host capabilities on /health and /api/capabilities.
 type HostFeatures struct {
+	AgentSwitch       bool                  `json:"agentSwitch"`
+	StdioMCPGateway   bool                  `json:"stdioMcpGateway"`
 	AgentLaunch       bool                  `json:"agentLaunch"`
 	ThemeSkins        bool                  `json:"themeSkins"`
 	SlackBridge       bool                  `json:"slackBridge"`
@@ -103,6 +105,8 @@ func resolveHostFeatures(deps ServerDeps) HostFeatures {
 		}
 	}
 	return HostFeatures{
+		AgentSwitch:       true,
+		StdioMCPGateway:   deps.RegisterExtraRoutes != nil && config.IsLoopbackHost(deps.Config.Host),
 		AgentLaunch:       true,
 		ThemeSkins:        true,
 		SlackBridge:       sbCap.Available,

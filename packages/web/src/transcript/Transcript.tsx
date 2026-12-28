@@ -5,8 +5,9 @@
  *
  * - the send-echo lifecycle and approval resolving state (Operation Layer)
  *   via the `renderItem` override;
+ * - who writes, with a face (`authors`);
+ * - what can be done with a message (message-acts.tsx), its translation;
  * - the Gian working mascot;
- * - the per-turn Fork control (gian.proxy/2.0 §10.6) on terminal results;
  * - the selection-actions overlay.
  *
  * Local Web and Remote Web render the same components — this file only maps
@@ -19,24 +20,26 @@ import {
   transcriptItemIdentity,
   Transcript as ChatTranscript,
   type RenderItemContext,
+  type TranscriptAuthors,
   type TranscriptExtra,
 } from '@gian/chat-ui';
 import type { TranscriptHistoryError } from '../controllers/use-transcript-hydration.js';
 import { useT } from '../i18n/index.js';
-import type { ApprovalActionContext, StatusItem, TranscriptItem } from '../types.js';
+import type { ApprovalActionContext, MsgItem, TranscriptItem } from '../types.js';
 import { ApprovalCard, UserMessage } from './items.js';
 import { TurnOriginContext } from '../botsv8/turn-origins.js';
 import { TurnOriginLabel } from '../botsv8/TurnOriginLabel.js';
 import { GianMascot } from '../components/GianMascot.js';
-import { ForkFromTurnControl } from '../components/ForkControls.js';
 import type { ActionControlState } from '../components/action-gating.js';
 import {
   TranscriptSelectionActions,
   type TranscriptSelectionActionsConfig,
+  type VisibleSelection,
 } from './TranscriptSelectionActions.js';
 import { EventFeedRow } from './EventFeed.js';
+import { translationKey, useMessageActs } from './message-acts.js';
 import type { TranslationController } from '../translation/use-translation.js';
-import { TranslationButton, TranslationEchoPendingRow, TranslationResult, TranslationSendRow } from '../translation/TranslationControls.js';
+import { TranslationEchoPendingRow, TranslationResult, TranslationSendRow } from '../translation/TranslationControls.js';
 
 // Pure transcript machinery re-exported for existing import paths.
 export {
@@ -50,27 +53,33 @@ export {
   type TurnWorkState,
 } from '@gian/chat-ui';
 
-/** Web renderItem: the two operation-aware cards (user echo, approval) go
- *  through the adapters in `./items.tsx`; everything else renders through
- *  chat-ui's default renderer. */
+/** Web renderItem: the two operation-aware cards (the owner's message, a
+ *  request) go through the adapters in `./items.tsx`; everything else renders
+ *  through chat-ui's default renderer. */
 export function renderItem(item: TranscriptItem, ctx: RenderItemContext): ReactNode {
   const identity = transcriptItemIdentity(item);
   switch (item.kind) {
-    case 'user': {
-      if (ctx.isCurrentUser && ctx.currentUserRef) {
-        return (
-          <div key={identity} ref={ctx.currentUserRef} data-current-user="true">
-            <UserMessage item={item} />
-          </div>
-        );
-      }
-      return <UserMessage key={identity} item={item} />;
-    }
+    case 'user':
+      return <UserMessage key={identity} item={item} continued={ctx.continued} via={ctx.via} translation={ctx.translation} />;
     case 'approval':
       return <ApprovalCard key={identity} item={item} onApprove={ctx.onApprove} />;
     default:
       return renderChatItem(item, ctx);
   }
+}
+
+/** Keeps what was drawn for a row while what it was drawn from is the same:
+ *  a row draws itself again only for something new, and while an answer
+ *  streams that is the last one. */
+function useKept(): (key: string, from: readonly unknown[], draw: () => ReactNode) => ReactNode {
+  const kept = useRef(new Map<string, { from: readonly unknown[]; node: ReactNode }>());
+  return useCallback((key, from, draw) => {
+    const last = kept.current.get(key);
+    if (last && last.from.length === from.length && last.from.every((part, i) => Object.is(part, from[i]))) return last.node;
+    const node = draw();
+    kept.current.set(key, { from, node });
+    return node;
+  }, []);
 }
 
 function focusRequestKeyOf(focus: {
@@ -100,13 +109,17 @@ export function Transcript({
   forkAtTurn, selectionActions, inlineEventDetails = false,
   scheduleFocus = null, onConsumeScheduleFocus,
   messageFocus = null, onConsumeMessageFocus, onLoadMessageContext, findActive = false,
+  newTurn = null,
   scrollerSelector,
   returnToLatestGeneration = 0,
   approvalsLockedReason = null,
   approvalsForOwner = null,
   translation,
   userMessageStatus = null,
+  authors,
 }: {
+  /** Who writes here: the owner, and the agent or bot (`useAuthors`). */
+  authors?: TranscriptAuthors;
   /** A quiet line under one user message (a bot's chat: "Seen 14:02",
    *  "Working on it…"). */
   userMessageStatus?: { id: string; node: ReactNode } | null;
@@ -132,17 +145,15 @@ export function Transcript({
   onLoadOlder?: () => void;
   historyError?: TranscriptHistoryError | null;
   onRetryHistory?: () => void;
-  /** Per-turn Fork affordance (gian.proxy/2.0 §10.6): when present, every
-   *  Terminal Turn result footer renders the standard control beside Copy,
-   *  greyed per `state` and the item's Host-flowed turn identity. Text-free,
-   *  failed, and stopped turns use a compact fallback footer. Absent on
-   *  surfaces that can never be a fork source (Side Chat panels). */
+  /** "Fork from here" among a message's actions (gian.proxy/2.0 §10.6), at the
+   *  end of its turn and by the ids the Host sent for it. Absent on surfaces
+   *  that can never be a fork source (a side chat, an automation's run). */
   forkAtTurn?: {
     sourceSessionId: string;
     state: ActionControlState;
   } | null;
-  /** Context actions exposed only for selections contained in one visible
-   *  user/assistant message. Side Chat transcripts omit this prop. */
+  /** What can be done with words picked in one message, and with a whole one:
+   *  quote it, ask about it in a side chat. A side chat has neither. */
   selectionActions?: TranscriptSelectionActionsConfig;
   /** Side Chat already owns Panel 2, so process rows expand in place. */
   inlineEventDetails?: boolean;
@@ -174,6 +185,9 @@ export function Transcript({
   returnToLatestGeneration?: number;
   /** Conversation find owns the scroll position — suppress re-pinning. */
   findActive?: boolean;
+  /** The turn whose answer the owner had not seen when this came onto the
+   *  screen: "New" stands over it. */
+  newTurn?: number | null;
   /** Scrolling-ancestor selector forwarded to chat-ui (e.g. the Side Chat
    *  dock's `.sidechat-scroll`; the session view keeps `.main-scroll`). */
   scrollerSelector?: string;
@@ -276,53 +290,40 @@ export function Transcript({
       .map(transcriptItemIdentity)),
     [items],
   );
-  // The send-echo's inline translation progress row needs the per-session
-  // TranslationController, so the item renderer is a closure over it: a
-  // `sendTranslation`-marked echo (appended by beginTranslationEcho before
-  // its dispatch exists) renders the row under its bubble. Composer sends
-  // carry controller send state (error/retry affordances); flows without it
-  // (the new-session first message) still get the bare Translating row.
+  const translatePicked = useRef<((selection: VisibleSelection) => void) | null>(null);
+  const acts = useMessageActs({ forkAtTurn: forkAtTurn ?? null, selectionActions, translation, translatePicked });
+  const kept = useKept();
+  const translationRef = useRef(translation);
+  translationRef.current = translation;
   // A bot's stream labels each user turn with where it came from (PRD §5.3,
   // M5.5); the bot page provides the resolver, every other transcript has none.
   const originOf = useContext(TurnOriginContext);
-  const renderUserTurn = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
-    const statusRow = item.kind === 'user' && userMessageStatus
-      && transcriptItemIdentity(item) === userMessageStatus.id ? userMessageStatus.node : null;
-    if (item.kind !== 'user' || ((!translation || !item.sendTranslation) && !statusRow)) return renderItem(item, ctx);
-    const identity = transcriptItemIdentity(item);
-    const row = translation && item.sendTranslation
-      ? (translation.sending
-        ? <TranslationSendRow controller={translation} />
-        : <TranslationEchoPendingRow />)
-      : statusRow;
-    const message = <UserMessage item={item} sendStatus={row} />;
-    if (ctx.isCurrentUser && ctx.currentUserRef) {
-      return (
-        <div key={identity} ref={ctx.currentUserRef} data-current-user="true">
-          {message}
-        </div>
-      );
-    }
-    return <UserMessage key={identity} item={item} sendStatus={row} />;
-  }, [translation, userMessageStatus]);
-  const renderWithTranslation = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
-    const node = renderUserTurn(item, ctx);
-    if (!originOf || item.kind !== 'user') return node;
-    return (
-      <div key={`origin:${transcriptItemIdentity(item)}`} className="src8-turnwrap">
-        <TurnOriginLabel resolved={originOf(item)} />
-        {node}
-      </div>
-    );
-  }, [originOf, renderUserTurn]);
-  // Read-only transcripts (archived): approval/question cards render their
-  // state but cannot submit — the lock replaces the live onApprove path.
-  const renderWithLock = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
+  const renderRow = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
+    // Read-only transcripts (archived): approval/question cards render their
+    // state but cannot submit — the lock replaces the live onApprove path.
     if (item.kind === 'approval' && approvalsLockedReason && !approvalsForOwner?.has(item.approvalId)) {
       return <ApprovalCard key={transcriptItemIdentity(item)} item={item} onApprove={ctx.onApprove} lockedReason={approvalsLockedReason} />;
     }
-    return renderWithTranslation(item, ctx);
-  }, [approvalsForOwner, approvalsLockedReason, renderWithTranslation]);
+    if (item.kind !== 'user') return renderItem(item, ctx);
+    const identity = transcriptItemIdentity(item);
+    // A message that is translated before it is sent (`sendTranslation`, put
+    // there by beginTranslationEcho before its dispatch exists) says so under
+    // it. Composer sends carry the controller's send state (error, retry); the
+    // new-session first message, sent without it, gets the bare row.
+    const status = translation && item.sendTranslation
+      ? (translation.sending ? <TranslationSendRow controller={translation} /> : <TranslationEchoPendingRow />)
+      : userMessageStatus?.id === identity ? userMessageStatus.node : undefined;
+    return <UserMessage key={identity} item={item} sendStatus={status} continued={ctx.continued} via={ctx.via} translation={ctx.translation} />;
+  }, [approvalsForOwner, approvalsLockedReason, translation, userMessageStatus]);
+  const renderTranslation = translation && ((item: MsgItem, answer: boolean) => {
+    const key = translationKey(item, answer);
+    if (!translation.isReadExpanded(key)) return null;
+    const value = translation.result(key, item.text);
+    return kept(`translation:${key}`, [item.text, value.pending, value.error, value.record], () => (
+      <TranslationResult value={value} expanded onRetry={() => void translationRef.current?.read(item.text, key)} />
+    ));
+  });
+  const renderVia = originOf && ((item: MsgItem) => kept(`via:${transcriptItemIdentity(item)}`, [originOf, item], () => <TurnOriginLabel resolved={originOf(item)} />));
   return (
     <ChatTranscript
       items={items}
@@ -336,39 +337,20 @@ export function Transcript({
       onLoadOlder={onLoadOlder}
       historyError={historyError}
       onRetryHistory={onRetryHistory}
-      renderItem={renderWithLock}
-      workingIndicator={<GianMascot size={36} state="working" title={t('transcript.workingEllipsis')} />}
-      renderAssistantFooterActions={(item, turnEnd: StatusItem | undefined) => <>
-          {forkAtTurn && <ForkFromTurnControl
-            sourceSessionId={forkAtTurn.sourceSessionId}
-            turn={item.turn}
-            turnId={turnEnd?.turn_id}
-            sourceTurnId={turnEnd?.source_turn_id}
-            state={forkAtTurn.state}
-          />}
-          {translation && <TranslationButton item={item} controller={translation} />}
-        </>}
-      renderAssistantTranslation={translation ? item => <TranslationResult
-        value={translation.result(`turn:${item.turn}`, item.text)}
-        expanded={translation.isReadExpanded(`turn:${item.turn}`)}
-        onRetry={() => void translation.read(item.text, `turn:${item.turn}`)} /> : undefined}
-      renderTurnEndFooter={forkAtTurn
-        ? (item: StatusItem) => (
-          <ForkFromTurnControl
-            sourceSessionId={forkAtTurn.sourceSessionId}
-            turn={item.turn}
-            turnId={item.turn_id}
-            sourceTurnId={item.source_turn_id}
-            state={forkAtTurn.state}
-          />
-        )
-        : undefined}
+      renderItem={renderRow}
+      authors={authors ?? null}
+      workingIndicator={<GianMascot size={28} state="working" title={t('transcript.workingEllipsis')} />}
+      renderActs={acts.render}
+      onRowMenu={acts.onRowMenu}
+      {...(renderTranslation ? { renderTranslation } : {})}
+      {...(renderVia ? { renderVia } : {})}
       renderOverlay={selectionActions
         ? rootRef => (
           <TranscriptSelectionActions
             rootRef={rootRef}
             actions={selectionActions}
             validSourceIds={selectionSourceIds}
+            translatePicked={translatePicked}
           />
         )
         : undefined}
@@ -380,6 +362,7 @@ export function Transcript({
       messageFocus={chatMessageFocus}
       onConsumeMessageFocus={onConsumeMessageFocus}
       findActive={findActive}
+      newFrom={newTurn === null ? null : { turn: newTurn, label: t('channel.newDivider') }}
       scrollerSelector={scrollerSelector}
     />
   );

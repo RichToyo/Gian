@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
-import { composerDocumentUserText, type ComposerDocument } from '@gian/shared';
+import { composerDocumentUserText, type ComposerDocument, type FolderContextItem, type MessageContextItem } from '@gian/shared';
 import { useLatestState } from '../../utils/use-latest-state.js';
 import type { InlineComposerEditorHandle } from './InlineComposerEditor.js';
+import { composerReferenceIds } from './draft-document.js';
 
 /**
  * The draft document of a composer (the session composer, the New Session
@@ -25,6 +26,16 @@ export interface ComposerDraft {
   /** Another document, in the draft and in the editor. */
   replace: (document: ComposerDocument) => void;
 }
+
+/** The files and context whose chip stands in the words. The others were taken out: undo may want them back, nothing else does. */
+export function inWords<Item extends { id: string }>(document: ComposerDocument, items: readonly Item[]): Item[] {
+  const ids = composerReferenceIds(document);
+  return items.filter(item => ids.has(item.id));
+}
+
+/** The folders among them: each has a card under the words, as a file has. */
+export const foldersInWords = (document: ComposerDocument, items: readonly MessageContextItem[]): FolderContextItem[] =>
+  inWords(document, items).filter(item => item.type === 'folder');
 
 export function useComposerDraft(initial: ComposerDocument): ComposerDraft {
   const editorRef = useRef<InlineComposerEditorHandle>(null);

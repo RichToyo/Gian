@@ -51,7 +51,9 @@ describe('WorkspaceDialog — create mode', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(document.querySelector('.ws-dialog-backdrop')!);
+    const beside = document.querySelector('.ui-scrim')!;
+    fireEvent.pointerDown(beside);
+    fireEvent.click(beside);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 

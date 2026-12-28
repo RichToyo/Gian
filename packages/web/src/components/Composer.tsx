@@ -1,17 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  ArrowUp,
-  ChevronRight,
-  Crop,
-  MessageSquare,
-  Paperclip,
-  Plus,
-  ShieldPlus,
-  Square,
-  TriangleAlert,
-} from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import { Crop, MessageSquare, Paperclip } from 'lucide-react';
 import type { ApprovalMode, ComposerDocument, ComposerReferenceSegment, ConfigOption, ConfigValue, Executor, MessageContextItem, PickComposerResourcesResult, NativeConfigValue, ProductExecutor, ProxyModeCapabilities, Session, SlashCommand, ThinkingEffort } from '@gian/shared';
 import { MAX_MESSAGE_CONTEXT_ITEMS, MAX_PASTED_TEXT_BYTES, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, fmtBytes, isNativeImageMime, servedAttachmentUrl } from '../attachments.js';
@@ -23,6 +11,7 @@ import {
 } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
+import { comboDisplayParts } from '../shortcut-prefs.js';
 // Runtime import (not `import type`): registering message.uploadAttachment
 // on the product registry is a module side effect.
 import { type UploadAttachmentInput } from '../operations/message.js';
@@ -39,10 +28,6 @@ import { publishScreenshotTarget, startScreenshotCapture } from '../screenshot-t
 import { AgentLogo } from './AgentLogo.js';
 import { ContextUsageIndicator } from './composer/context-usage-indicator.js';
 import {
-  CatalogOptionsMenu,
-  catalogOptionSummary,
-} from './composer/catalog-options-menu.js';
-import {
   ContextReferencePopover,
   REFERENCE_ICONS,
   ReferencePopover,
@@ -51,6 +36,7 @@ import {
 } from './composer/reference-popover.js';
 import type { ReferenceAnchor } from './composer/reference-popover.js';
 import {
+  asAttachments,
   composerReferenceIds,
   contextReferenceKind,
   contextReferenceLabel,
@@ -58,14 +44,19 @@ import {
   EMPTY_DOCUMENT,
   legacyDocument,
 } from './composer/draft-document.js';
+import { forgetDraft, readStoredDraft, storeDraft } from './composer/draft-store.js';
 import { InlineComposerEditor } from './composer/InlineComposerEditor.js';
-import { useComposerDraft, useStoredDraft } from './composer/use-composer-draft.js';
+import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from './composer/use-composer-draft.js';
 import {
   SessionReferencePicker,
-  SESSION_PICKER_WIDTH,
   type SessionReferenceChoice,
 } from './composer/session-reference-picker.js';
-import { SlashCommandMenu } from './composer/slash-menu.js';
+import { useCommandSource } from './composer/suggest-sources.js';
+import { ComposerBox } from './composer/ComposerBox.js';
+import { canAsk, kindsOf, pathOf, useLongWait, type DroppedFile } from './composer/local-things.js';
+import { pastedFiles } from './composer/paste.js';
+import { AddButton, SendGroup, useFormatting, WriteTools, type AddItem, type SendWay } from './composer/write-tools.js';
+import { catalogEntries, catalogSummary, ComposerOptions, nativeOption, type ComposerOption, type OptionChoice } from './composer/composer-options.js';
 import {
   applyResolvedDefaults,
   applySpecialCatalogRoles,
@@ -83,7 +74,6 @@ import {
   fetchSlashCached,
   fetchWorkingTreeFilesCached,
   filterFileOptions,
-  flatFiltered,
   getCatalogCached,
   getModelsCached,
   getModesCached,
@@ -97,12 +87,12 @@ import {
   SLASH_CACHE_INVALIDATED_EVENT,
   modelLabel,
   nativeOptionRole,
-  slashFilterGrouped,
   supportedEfforts,
 } from './composer/capabilities.js';
 import type { ProxyModel } from './composer/capabilities.js';
-import { NativeOptionDrop, OptionChipCaret, OptionChipIcon, useUpDrop } from './composer/option-drops.js';
-import { rightAlignedPopoverLeft } from './composer/upward-popover.js';
+import { FileChip, ImageTile } from '../im-composer/ImChips.js';
+import { Alert, tip } from '../ui/index.js';
+import { cx } from '../ui/cx.js';
 export { ContextUsageIndicator } from './composer/context-usage-indicator.js';
 
 /** v4 adds an ordered text/reference document to v3 resources. */
@@ -156,11 +146,10 @@ function appendReference(
 
 function readDraft(sessionId: string): ComposerDraft {
   try {
-    const raw = localStorage.getItem(draftKey(sessionId))
-      ?? localStorage.getItem(v3DraftKey(sessionId))
-      ?? localStorage.getItem(v2DraftKey(sessionId));
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ComposerDraft>;
+    const parsed = (readStoredDraft(draftKey(sessionId))
+      ?? readStoredDraft(v3DraftKey(sessionId))
+      ?? readStoredDraft(v2DraftKey(sessionId))) as Partial<ComposerDraft> | null;
+    if (parsed) {
       const contextItems = draftContextItems(parsed.contextItems);
       const attachments = Array.isArray(parsed.attachments)
         ? parsed.attachments.flatMap((attachment): DraftAttachment[] => {
@@ -200,9 +189,9 @@ function readDraft(sessionId: string): ComposerDraft {
 function writeDraft(sessionId: string, draft: ComposerDraft): void {
   try {
     if (draft.document.segments.length > 0 || draft.attachments.length > 0 || draft.contextItems.length > 0) {
-      localStorage.setItem(draftKey(sessionId), JSON.stringify(draft));
+      storeDraft(draftKey(sessionId), draft);
     } else {
-      localStorage.removeItem(draftKey(sessionId));
+      forgetDraft(draftKey(sessionId));
     }
     localStorage.removeItem(legacyDraftKey(sessionId));
     localStorage.removeItem(v2DraftKey(sessionId));
@@ -366,7 +355,7 @@ export function injectComposerDocumentDraft(
 /** Delete an unsent draft owned by a newly-created transient route. */
 export function discardComposerDraft(sessionId: string): void {
   try {
-    localStorage.removeItem(draftKey(sessionId));
+    forgetDraft(draftKey(sessionId));
     localStorage.removeItem(v2DraftKey(sessionId));
     localStorage.removeItem(v3DraftKey(sessionId));
     localStorage.removeItem(legacyDraftKey(sessionId));
@@ -396,6 +385,8 @@ interface PendingFile {
   uploading: boolean;
   /** Set when the upload fails so the chip can show the error state. */
   error?: string;
+  /** The desktop still looks whether it is a file or a folder: not on its way anywhere yet. */
+  waiting?: true;
 }
 
 /** Rebuild composer chips from a persisted draft. The upload already happened
@@ -449,7 +440,7 @@ export function Composer({
   variant = 'full',
   hideContextUsage = false,
   contextPercent = false,
-  trailing,
+  tools,
   placeholder,
   busyPlaceholder,
   readOnly = false,
@@ -516,7 +507,9 @@ export function Composer({
   /** A turn is actually in flight — drives the Send→Stop toggle. Distinct
    *  from `disabled`, which also covers lock-out / pending-question. */
   running: boolean;
-  disabledSubmitBehavior?: 'queue' | 'block';
+  /** What Enter does while it can't start a turn: the queue keeps it, the
+   *  place takes it at once (a bot), or nothing goes. */
+  disabledSubmitBehavior?: 'queue' | 'message' | 'block';
   executor: Executor;
   /** Owning Agent of the session — scopes capability caches to its CLI
    *  path; undefined resolves through the kind default. */
@@ -535,9 +528,8 @@ export function Composer({
   hideContextUsage?: boolean;
   /** The context ring also shows its percentage (0.7.0 IDE shell). */
   contextPercent?: boolean;
-  /** Controls that lead the right side of the control row, before the
-   *  mode (0.7.0 IDE shell: the auto-translate toggle). */
-  trailing?: React.ReactNode;
+  /** One more tool, after the ones for writing (the translate toggle). */
+  tools?: React.ReactNode;
   /** Override the idle placeholder text (defaults to `composer.placeholder.idle`). */
   placeholder?: string;
   /** Override the DISABLED placeholder (defaults to `composer.placeholder.busy`,
@@ -556,8 +548,8 @@ export function Composer({
   const [preparingSend, setPreparingSend] = useState(false);
   const preparingSendRef = useRef(false);
   const hardDisabled = readOnly || preparingSend || (disabled && disabledSubmitBehavior === 'block');
-  /** WS-6b (B-03): the option chips never act in a read-only composer. */
-  const optionChipsDisabled = disabled || readOnly;
+  /** What an agent offers never acts in a read-only composer (B-03). */
+  const optionsDisabled = disabled || readOnly;
   const cliExecutor = usesCliCapabilitySurface(executor) ? executor : null;
   const zoomImage = useContext(ImageZoomContext);
   // Restore text AND already-uploaded attachments from the per-session draft —
@@ -571,6 +563,7 @@ export function Composer({
   );
   const [contextItems, setContextItems, latestContextItems] = useLatestState<MessageContextItem[]>(initialDraft.contextItems);
   const latestParts = (): DraftParts => [draft.latest(), latestFiles(), latestContextItems()];
+  const shownItems = (): MessageContextItem[] => inWords(draft.latest(), latestContextItems());
 
   // Session swap: snapshot current draft under the OUTGOING session's key,
   // then load the INCOMING session's draft. We use the React-blessed
@@ -595,8 +588,7 @@ export function Composer({
   // Single-turn bypass: ⚡ button toggles. Cleared automatically after the
   // next send so it never persists across turns.
   const [oneShotBypass, setOneShotBypass] = useState(false);
-  const addDrop = useUpDrop(220, { align: 'right' });
-  const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ left: number; bottom: number } | null>(null);
+  const [sessionPickerAnchor, setSessionPickerAnchor] = useState<Element | null>(null);
   const [activeReference, setActiveReference] = useState<{
     id: string;
     anchor: ReferenceAnchor;
@@ -607,12 +599,6 @@ export function Composer({
   const referenceHover = useHoverPreview();
   const [resourcePicking, setResourcePicking] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
-  const [slashOpen, setSlashOpen, latestSlashOpen] = useLatestState(false);
-  const [slashDismissedInput, setSlashDismissedInput] = useState<{
-    sessionId: string;
-    text: string;
-  } | null>(null);
-  const [slashIdx, setSlashIdx, latestSlashIdx] = useLatestState(0);
   const [slashLoading, setSlashLoading] = useState(false);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>(
     () => cliExecutor
@@ -620,30 +606,6 @@ export function Composer({
       : [],
   );
   const [slashRefreshVersion, setSlashRefreshVersion] = useState(0);
-  const [slashPopPos, setSlashPopPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
-  // Approval stays independent; every other catalog option lives in the
-  // single Cursor-style options menu rendered in the composer bar.
-  const approvalDrop = useUpDrop(340, { align: 'right' });
-  const modelDrop = useUpDrop(320);
-  const thinkDrop = useUpDrop(210);
-  // Narrow bar (2026-09-15 owner): below the threshold the model/thinking/
-  // fast text chips collapse — the Proxy icon opens one combined up-drop
-  // (Model row, Thinking row, Fast toggle) and approval goes icon-only.
-  const NARROW_BAR_PX = 620;
-  const barRef = useRef<HTMLDivElement>(null);
-  const [narrowBar, setNarrowBar] = useState(false);
-  const proxyDrop = useUpDrop(300);
-  const [proxySection, setProxySection] = useState<'model' | 'effort' | null>(null);
-  useEffect(() => {
-    const bar = barRef.current;
-    if (!bar || typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.contentRect.width ?? 0;
-      setNarrowBar(width > 0 && width < NARROW_BAR_PX);
-    });
-    observer.observe(bar);
-    return () => observer.disconnect();
-  }, []);
   const [models, setModels] = useState<ProxyModel[]>(
     cliExecutor ? (getModelsCached(cliExecutor, agentId) ?? []) : [],
   );
@@ -663,7 +625,6 @@ export function Composer({
   } | null>(null);
 
   function handleDocumentChange(nextDocument: ComposerDocument): void {
-    setSlashDismissedInput(null);
     draft.record(nextDocument);
     const referenceIds = composerReferenceIds(nextDocument);
     if (activeReference && !referenceIds.has(activeReference.id)) setActiveReference(null);
@@ -677,7 +638,7 @@ export function Composer({
   const workingTreePath = workingTree?.path ?? null;
   const fileMentionEnabled = !fixed && !hardDisabled
     && workingTreeId !== null && workingTreePath !== null
-    && contextItems.length < MAX_MESSAGE_CONTEXT_ITEMS;
+    && inWords(composerDocument, contextItems).length < MAX_MESSAGE_CONTEXT_ITEMS;
   const handleFileQuery = useCallback(async (query: string) => {
     if (!workingTreeId || !workingTreePath) return [];
     const files = await fetchWorkingTreeFilesCached(workingTreeId);
@@ -955,13 +916,8 @@ export function Composer({
     && !specialTurnOptionIds.has(option.id)
     && optionVisible(option, configValues)
   ));
-  const extraTurnSummary = catalogOptionSummary(extraTurnOptions, configValues);
-  // The full variant hides the menu only in the narrow bar (the Proxy drop
-  // owns config there); a sidechat composer shows it when its turn-bound
-  // options are actually settable through onSetTurnConfig.
-  const catalogOptionsMenuVisible = extraTurnOptions.length > 0 && (fixed
-    ? configurableSidechat && Boolean(onSetTurnConfig)
-    : !narrowBar);
+  // A side chat has them where they can be set.
+  const extraOptionsVisible = extraTurnOptions.length > 0 && (!fixed || (configurableSidechat && Boolean(onSetTurnConfig)));
   const showFast = (fixed || Boolean(onSetServiceTier)) && (
     fastOption
       ? optionVisible(fastOption, configValues)
@@ -976,7 +932,8 @@ export function Composer({
   // send, so queued turns and restored sessions never depend on the original.
   // (pendingFiles itself is declared up top — the session-swap block needs it.)
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const formatting = useFormatting();
 
   // Persist the draft on every text / attachment change so refreshes,
   // accidental closes and session switches don't lose unsent input. The
@@ -1003,7 +960,7 @@ export function Composer({
   useLayoutEffect(() => {
     if (shownSessionRef.current === session.id) return;
     shownSessionRef.current = session.id;
-    editorRef.current?.setDocument(composerDocument);
+    editorRef.current?.setDocument(composerDocument, { place: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
@@ -1137,129 +1094,19 @@ export function Composer({
     : Boolean((showNativeFallback && nativeEffortOption) || showEffortChip);
   const fastControlVisible = fixed ? showFast : Boolean(showFast && onSetServiceTier);
 
-  function replaceEditorText(nextText: string): void {
-    draft.replace(normalizeComposerDocument({
-      version: 1,
-      segments: nextText ? [{ type: 'text', text: nextText }] : [],
-    }) ?? EMPTY_DOCUMENT);
-  }
-
-  const hasReferences = composerDocument.segments.some(segment => segment.type === 'reference');
   const liveReferenceIds = composerReferenceIds(composerDocument);
 
-  const slashPrefix = !hasReferences && text.startsWith('/') ? text : '';
-  const filteredGroups = slashOpen ? slashFilterGrouped(slashCommands, slashPrefix) : [];
-  const filtered = flatFiltered(filteredGroups);
-  const opensSlashMenu = (value: string) => value === '/'
-    || (value.startsWith('/') && slashFilterGrouped(slashCommands, value).length > 0);
-
-  /** The text the menu's state was last worked out for. */
-  const slashTextRef = useRef('');
-  useEffect(() => {
-    slashTextRef.current = text;
-    // Fixed variant has no slash UI — never auto-open the popover.
-    if (fixed || hardDisabled) {
-      setSlashOpen(false);
-      return;
-    }
-    // Escape/outside-click explicitly dismisses this exact input. Discovery
-    // can finish after the dismissal and update `slashCommands`; do not let
-    // that asynchronous update reopen the popover until the user edits.
-    if (slashDismissedInput?.sessionId === session.id
-      && slashDismissedInput.text === text) return;
-    // Auto-open / auto-filter the popover based on what the user types.
-    // Empty input is a no-op. Typing `/` is the only entry point; the visible
-    // slash button was intentionally removed from the composer.
-    if (opensSlashMenu(text)) {
-      setSlashOpen(true);
-      setSlashIdx(0);
-    } else if (text.length > 0) {
-      // Other text → close. Empty text is a no-op (button-controlled).
-      setSlashOpen(false);
-    }
-  }, [text, slashCommands, fixed, hardDisabled, session.id, slashDismissedInput]);
-
-  useEffect(() => {
-    if (!slashOpen) return;
-    function onPointerDown(e: PointerEvent) {
-      if (
-        popRef.current && !popRef.current.contains(e.target as Node) &&
-        editorRef.current?.rootElement()
-        && !editorRef.current.rootElement()!.contains(e.target as Node)
-      ) {
-        setSlashDismissedInput({ sessionId: session.id, text });
-        setSlashOpen(false);
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [slashOpen, session.id, text]);
-
-  // Keep the keyboard-active row in view while the popover scrolls.
-  useEffect(() => {
-    if (!slashOpen) return;
-    const active = popRef.current?.querySelector('.cmp-file-row.active');
-    (active as HTMLElement | null | undefined)?.scrollIntoView?.({ block: 'nearest' });
-  }, [slashIdx, slashOpen, filteredGroups]);
-
-  // Position the slash popover relative to the composer's bounding rect.
-  // Portaled to body so it escapes `.composer { overflow: hidden }`.
-  useLayoutEffect(() => {
-    if (!slashOpen) { setSlashPopPos(null); return; }
-    const composer = editorRef.current?.rootElement()?.closest('.composer') as HTMLElement | null;
-    if (!composer) return;
-    const rect = composer.getBoundingClientRect();
-    setSlashPopPos({
-      left: rect.left,
-      bottom: window.innerHeight - rect.top + 4,
-      width: rect.width,
-    });
-  }, [slashOpen]);
-
-  /** The command Enter or Tab takes, for the text on screen: undefined with an
-   *  empty menu, null without a menu. The menu opens and filters one render
-   *  after the text; a key that comes first gets the menu this text will have. */
-  function slashCommandNow(): SlashCommand | undefined | null {
-    const document = draft.latest();
-    const newest = composerDocumentUserText(document);
-    const settled = !newest || newest === slashTextRef.current;
-    if (settled ? !latestSlashOpen() : fixed || !opensSlashMenu(newest)) return null;
-    const prefix = newest.startsWith('/') && composerReferenceIds(document).size === 0 ? newest : '';
-    return flatFiltered(slashFilterGrouped(slashCommands, prefix))[settled ? latestSlashIdx() : 0];
-  }
-
-  function pickCommand(cmd: SlashCommand) {
-    // Disabled entries (e.g. a configured-but-disabled Codex skill) are
-    // visible for parity with the Custom inventory but never dispatch:
-    // keep the popover open and the input untouched.
-    if (cmd.disabled) return;
-    // Codex typed skills bypass submit(), so a popup that was open when the
-    // session became completed needs an explicit fail-closed guard.
-    if (hardDisabled) {
-      setSlashOpen(false);
-      return;
-    }
-    // Codex user/project skills dispatch as a typed input item directly —
-    // codex resolves the skill markdown and runs it. Native commands and cc
-    // commands fall back to the text-into-input path so the user can edit
-    // args before sending.
-    const skillAdvertised = catalog.input.length === 0
-      ? executor === 'codex'
-      : inputTypeAdvertised(catalog, 'skill', configValues);
-    const isCodexSkill = skillAdvertised
-      && (cmd.source === 'user' || cmd.source === 'project')
-      && !!cmd.filePath;
-    if (isCodexSkill) {
-      setSlashOpen(false);
+  /** Codex skills go out as they are, and Codex runs them; other commands go into the box, for their words. */
+  const skillAdvertised = catalog.input.length === 0
+    ? executor === 'codex'
+    : inputTypeAdvertised(catalog, 'skill', configValues);
+  const commands = useCommandSource(fixed || hardDisabled ? null : slashCommands, slashLoading, {
+    is: command => skillAdvertised && (command.source === 'user' || command.source === 'project') && !!command.filePath,
+    start: command => {
       draft.replace(EMPTY_DOCUMENT);
-      onSendSkill(cmd.name.replace(/^\//, ''), cmd.filePath!);
-      return;
-    }
-
-    replaceEditorText(cmd.name + ' ');
-    setSlashOpen(false);
-    requestAnimationFrame(() => editorRef.current?.focus());
-  }
+      onSendSkill(command.name.replace(/^\//, ''), command.filePath!);
+    },
+  });
 
   /** The draft as it goes out, or null while it can't go: nothing in it, or an
    *  upload still running or failed (its chip shows that). Always the newest
@@ -1285,7 +1132,7 @@ export function Composer({
       attachments,
       ...(referencedItems.length > 0 ? { contextItems: referencedItems } : {}),
       ...(referenceIds.size > 0
-        ? { composerDocument: numberImageAttachmentLabels(document, id => imageIds.has(id)) }
+        ? { composerDocument: numberImageAttachmentLabels(asAttachments(document, referencedFiles), id => imageIds.has(id)) }
         : {}),
     };
   }
@@ -1505,23 +1352,14 @@ export function Composer({
     e.target.value = '';
   }
 
-  function removeFile(id: string) {
+  /** A file and its chip are one: what has no chip in the words is not shown,
+   *  kept or sent. It stays at hand, so undo brings back both. */
+  function removeResource(id: string) {
     editorRef.current?.removeReference(id);
-    setPendingFiles(prev => {
-      const target = prev.find(f => f.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter(f => f.id !== id);
-    });
-  }
-
-  function removeContextItem(id: string) {
-    editorRef.current?.removeReference(id);
-    setContextItems(previous => previous.filter(item => item.id !== id));
     setContextError(null);
   }
 
   async function startComposerScreenshot() {
-    addDrop.setOpen(false);
     setContextError(null);
     const result = await startScreenshotCapture();
     if (result.ok) return;
@@ -1531,29 +1369,12 @@ export function Composer({
     else if (!result.error) setContextError(t('screenshot.startFailed'));
   }
 
-  function openSessionReferencePicker() {
-    const rect = addDrop.btnRef.current?.getBoundingClientRect();
-    addDrop.setOpen(false);
-    if (!rect) return;
-    setSessionPickerAnchor({
-      // Right-align to the + button's right edge — the same anchor the + menu
-      // itself gets from useUpDrop(align: 'right'), so the picker reads as the
-      // same anchored sheet instead of opening shifted right.
-      left: rightAlignedPopoverLeft({
-        anchorRight: rect.right,
-        popoverWidth: SESSION_PICKER_WIDTH,
-        viewportWidth: window.innerWidth,
-      }),
-      bottom: window.innerHeight - rect.top + 6,
-    });
-  }
-
   function handleSessionReference(choice: SessionReferenceChoice) {
     setSessionPickerAnchor(null);
     // The menu row disables at the context cap; the picker itself closes on
     // selection. Referencing the same conversation twice is a no-op.
-    if (latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (latestContextItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
+    if (shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
+    if (shownItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
     const item: MessageContextItem = {
       type: 'session',
       id: crypto.randomUUID(),
@@ -1572,8 +1393,72 @@ export function Composer({
     setContextError(null);
   }
 
+  const takesFile = (file: File) => canAttachLocalFile || (canAttachLocalImage && isNativeImageMime(file.type));
+
+  /** Files dropped on the chat or pasted: uploaded, as from "+". A folder goes by its place on disk, which only the app knows. */
+  function addThings(things: readonly DroppedFile[], upload: (file: File) => File = file => file, words = ''): void {
+    setContextError(null);
+    for (const { file, folder } of things) {
+      if (canAsk(file)) continue;
+      if (folder) addFolder(file);
+      else if (takesFile(file)) uploadOne(upload(file));
+      else setContextError(t('composer.context.filesRejected'));
+    }
+    // The desktop says what each of the others is. Until then a card and a chip with the name wait, and sending with them.
+    const asked = things.filter(({ file }) => canAsk(file)).map(thing => ({ ...thing, id: crypto.randomUUID() }));
+    if (asked.length > 0) {
+      setPendingFiles(previous => [...previous, ...asked.map(({ id, file }): PendingFile => (
+        { id, name: file.name, mime: '', size: 0, sizeLabel: '', previewUrl: '', path: null, uploading: true, waiting: true }))]);
+      for (const { id, file } of asked) editorRef.current?.insertReference({ id, referenceType: 'context', label: file.name });
+      void kindsOf(asked).then(kinds => {
+        const gone: string[] = [];
+        let refused = 0;
+        const drop = (id: string) => { editorRef.current?.removeReference(id); setPendingFiles(previous => previous.filter(file => file.id !== id)); };
+        asked.forEach(({ id, file }, at) => {
+          // Taken out meanwhile, or this is another session's box by now.
+          if (!latestFiles().some(item => item.id === id)) return;
+          if (kinds[at] === 'folder') { if (addFolder(file, id)) setPendingFiles(previous => previous.filter(item => item.id !== id)); else drop(id); }
+          else if (kinds[at] === 'file' && takesFile(file)) uploadOne(upload(file), id);
+          else { drop(id); if (kinds[at] === 'file') refused += 1; else gone.push(file.name); }
+        });
+        // An agent that takes no files gets the paste's words, as ever.
+        if (refused === asked.length && words) editorRef.current?.insertText(words);
+        else if (refused > 0) setContextError(t('composer.context.filesRejected'));
+        if (gone.length > 0) setContextError(t('imComposer.pickRejected').replace('{names}', gone.join(', ')));
+      });
+    }
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }
+
+  /** A folder's card and chip. `id`: its chip waits in the words. False: it is there already, or there is no room for it. */
+  function addFolder(file: File, id?: string): boolean {
+    const path = pathOf(file), known = shownItems();
+    if (!path) setContextError(t('composer.context.foldersDesktopOnly'));
+    else if (known.length >= MAX_MESSAGE_CONTEXT_ITEMS) setContextError(t('composer.context.limitReached'));
+    else if (!known.some(item => item.type === 'folder' && item.path === path)) {
+      const item: MessageContextItem = { type: 'folder', id: id ?? crypto.randomUUID(), path, name: file.name };
+      setContextItems(previous => [...previous, item]);
+      if (!id) editorRef.current?.insertReference({ id: item.id, referenceType: 'context', label: item.name });
+      return true;
+    }
+    return false;
+  }
+
+  /** A file of the session's own Files, dropped on the chat: the chip `@` makes. The Host reads no other. */
+  function addFileRow(path: string): void {
+    setContextError(null);
+    const known = shownItems();
+    if (!workingTreePath || !path.startsWith(`${workingTreePath.replace(/\/+$/, '')}/`)) setContextError(t('composer.context.otherFolder'));
+    else if (known.length >= MAX_MESSAGE_CONTEXT_ITEMS) setContextError(t('composer.context.limitReached'));
+    else if (!known.some(item => item.type === 'file' && item.path === path)) {
+      const file = { id: crypto.randomUUID(), path, name: path.slice(path.lastIndexOf('/') + 1) };
+      handleFileReference(file);
+      editorRef.current?.insertReference({ id: file.id, referenceType: 'context', label: file.name, kind: 'file' });
+    }
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }
+
   async function pickComposerResources() {
-    addDrop.setOpen(false);
     setResourcePicking(true);
     setContextError(null);
     try {
@@ -1592,7 +1477,7 @@ export function Composer({
       if (result.rejectedFiles.length > 0) {
         setContextError(t('composer.context.filesRejected'));
       }
-      const paths = new Set(latestContextItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
+      const paths = new Set(shownItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
       const additions = result.resources
         .filter(resource => resource.type === 'folder')
         .flatMap(folder => {
@@ -1605,7 +1490,7 @@ export function Composer({
             name: folder.name,
           }];
         })
-        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - latestContextItems().length));
+        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - shownItems().length));
       if (additions.length > 0) {
         setContextItems(previous => [...previous, ...additions]);
         for (const item of additions) {
@@ -1632,8 +1517,9 @@ export function Composer({
     }
   }
 
-  function uploadOne(file: File): void {
-    const id = crypto.randomUUID();
+  /** `waiting`: the chip that is in the words for it. */
+  function uploadOne(file: File, waiting?: string): void {
+    const id = waiting ?? crypto.randomUUID();
     const previewUrl = URL.createObjectURL(file);
     const entry: PendingFile = {
       id,
@@ -1648,13 +1534,13 @@ export function Composer({
         ? { error: t('composer.attachment.tooLarge') }
         : {}),
     };
-    setPendingFiles(prev => [...prev, entry]);
-    editorRef.current?.insertReference({
-      id,
-      referenceType: 'attachment',
-      label: file.name,
-    });
-    requestAnimationFrame(() => editorRef.current?.focus());
+    setPendingFiles(prev => (waiting ? prev.map(known => (known.id === id ? entry : known)) : [...prev, entry]));
+    const chip = { id, referenceType: 'attachment' as const, label: file.name };
+    if (waiting) editorRef.current?.turnReference(chip);
+    else {
+      editorRef.current?.insertReference(chip);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    }
     if (file.size > MAX_FILE_BYTES) return;
     if (!dispatch) {
       // No operation provider (standalone render) — fail the chip visibly
@@ -1685,22 +1571,16 @@ export function Composer({
   }
 
   function handlePaste(e: ClipboardEvent): boolean {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const images = items.filter(it => it.kind === 'file' && it.type.startsWith('image/'));
-    if (images.length > 0) {
-      if (fixed) return false;
-      if (catalog.input.length > 0 && !inputTypeAdvertised(catalog, 'localImage', configValues)) {
-        return false;
-      }
+    // What this agent takes: folders, and pictures or any file. For the rest, the paste's words.
+    const files = fixed ? [] : pastedFiles(e.clipboardData).filter(file => canAsk(file) || canAttachLocalFile || (canAttachLocalImage && file.type.startsWith('image/')));
+    if (files.length > 0) {
       e.preventDefault();
-      const takenNames = new Set(latestFiles().map(file => file.name));
-      for (const it of images) {
-        const file = it.getAsFile();
-        if (!file || file.size > MAX_FILE_BYTES) continue;
+      const takenNames = new Set(latestFiles().filter(file => !file.waiting).map(file => file.name));
+      addThings(files.map(file => ({ file, folder: false })), file => {
         const name = dedupeAttachmentName(file.name || `paste-${Date.now()}.png`, takenNames);
         takenNames.add(name);
-        void uploadOne(new File([file], name, { type: file.type }));
-      }
+        return new File([file], name, { type: file.type });
+      }, e.clipboardData?.getData?.('text/plain') ?? '');
       return true;
     }
 
@@ -1711,7 +1591,7 @@ export function Composer({
     if (
       !pastedText
       || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
+      || shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
     ) return false;
 
     const byteSize = new Blob([pastedText]).size;
@@ -1741,38 +1621,7 @@ export function Composer({
   }
 
   function handleEditorKeyDown(e: KeyboardEvent): boolean {
-    if (hardDisabled) {
-      e.preventDefault();
-      setSlashOpen(false);
-      return true;
-    }
-    if (slashOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIdx(i => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
-        return true;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashIdx(i => (filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0));
-        return true;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSlashDismissedInput({ sessionId: session.id, text: composerDocumentUserText(draft.latest()) });
-        setSlashOpen(false);
-        return true;
-      }
-    }
-    // Tab accepts like Enter; swallowing it keeps focus inside the editor.
-    if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') {
-      const command = slashCommandNow();
-      if (command !== null) {
-        e.preventDefault();
-        if (command && !e.shiftKey) pickCommand(command);
-        return true;
-      }
-    }
+    if (hardDisabled) { e.preventDefault(); return true; }
     // ⌘/Ctrl+Enter: with a draft it steers the draft into the ACTIVE turn
     // (codex `turn/steer`) instead of queueing it; on other executors or when
     // idle it submits like plain Enter. With no draft it bubbles to the
@@ -1808,36 +1657,121 @@ export function Composer({
     ? attachmentReferenceNumbers(composerDocument).get(activeFileReference.id)
     : undefined;
 
+  const modelName = modelLabel(displayModels, activeModel) || activeModel;
+  const modelChoices: OptionChoice[] = displayModels.filter(model => !model.hidden).map(model => ({
+    id: model.model,
+    label: model.displayName,
+    detail: executor !== 'codex' ? model.description : null,
+    checked: model.model === activeModel || claudeModelFamily(activeModel) === model.model,
+    onSelect: () => { if (catalogModelOption) setCatalogOption(catalogModelOption, model.model); else onSetModel(model.model); },
+  }));
+  const effortOptions: OptionChoice[] = effortChoices.map(level => ({
+    id: level,
+    label: effortLabel(executor, level),
+    checked: thinkLevel === level,
+    onSelect: () => { if (catalogEffortOption) setCatalogOption(catalogEffortOption, level); else onSetEffort(level); },
+  }));
+  const bypassing = executor === 'claude' && oneShotBypass;
+  const setFast = () => {
+    const on = session.service_tier !== 'fast';
+    if (fastOption) setCatalogOption(fastOption, on);
+    else onSetServiceTier?.(on ? 'fast' : null);
+  };
+  const agentLogo = <AgentLogo proxy={session.executor as ProductExecutor | null} fallback={session.agent_name || session.executor} size={16} />;
+  const agentName = session.agent_name || session.executor;
+  const about = {
+    model: t('composer.model.section'), effort: t('composer.reasoning.effort'), fast: fastOption?.description ?? t('composer.fast.title'), mode: t('composer.approval.title'),
+  };
+  /** In the row's order. A restricted place shows what is set as plain words, unless it can be set there. */
+  const options: ComposerOption[] = [];
+  const nativeModel = !fixed && showNativeFallback ? nativeModelOption : undefined;
+  const nativeEffort = !fixed && showNativeFallback ? nativeEffortOption : undefined;
+  const nativeMode = !fixed && showNativeFallback ? nativeModeOption : undefined;
+  if (nativeModel) {
+    options.push({ id: 'native-model', leaves: 4, picture: agentLogo, testId: 'composer-native-model', disabled: optionsDisabled || !onSetNativeConfig,
+      ...nativeOption(nativeModel, 'model', value => setNativeConfigValue(nativeModel.id, value)) });
+  }
+  if (modelControlInteractive && showModelChip) {
+    options.push({ id: 'model', leaves: 4, about: fixed ? about.model : `${about.model} · ${agentName}`, label: modelName || about.model, testId: 'composer-model-chip', disabled: optionsDisabled, choices: modelChoices,
+      ...(!fixed && { picture: agentLogo }) });
+  } else if (fixed && modelControlVisible) options.push({ id: 'model', leaves: 4, about: about.model, label: modelName || about.model, testId: 'fixed-composer-model-chip', still: true });
+  if (nativeEffort) {
+    options.push({ id: 'native-effort', leaves: 2, testId: 'composer-native-effort', disabled: optionsDisabled || !onSetNativeConfig,
+      ...nativeOption(nativeEffort, 'effort', value => setNativeConfigValue(nativeEffort.id, value)) });
+  }
+  if (effortControlInteractive && showEffortChip) {
+    options.push({ id: 'effort', leaves: 2, about: about.effort, label: effortLabel(executor, thinkLevel) || about.effort, testId: 'composer-thinking-chip', disabled: optionsDisabled, choices: effortOptions });
+  } else if (fixed && effortControlVisible) options.push({ id: 'effort', leaves: 2, about: about.effort, label: effortLabel(executor, thinkLevel) || about.effort, testId: 'fixed-composer-thinking-chip', still: true });
+  if (fastControlInteractive && showFast && onSetServiceTier) {
+    options.push({ id: 'fast', leaves: 1, about: about.fast, label: fastOption?.displayName ?? t('composer.fast.button'), testId: 'composer-fast-chip', disabled: optionsDisabled || !fastEnabled,
+      on: session.service_tier === 'fast', onSwitch: setFast });
+  } else if (fixed && fastControlVisible) {
+    options.push({ id: 'fast', leaves: 1, about: about.fast, testId: 'fixed-composer-fast-chip', still: true,
+      label: `${fastOption?.displayName ?? t('composer.fast.button')}: ${t(session.service_tier === 'fast' ? 'composer.fast.on' : 'composer.fast.off')}` });
+  }
+  if (approvalControlInteractive && showApprovalChip) {
+    options.push({
+      id: 'mode', leaves: 3, about: about.mode, testId: 'composer-mode-chip', disabled: optionsDisabled,
+      label: bypassing ? t('composer.bypass.button') : composerModeLabel(executor, approvalValue || 'ask', catalogModeList ?? proxyModes, t),
+      choices: [
+        ...modeOptions.map(option => ({
+          id: option.key,
+          label: option.titleKey ? t(option.titleKey) : (option.label ?? option.key),
+          detail: option.descKey ? t(option.descKey) : (!option.titleKey ? option.description : null),
+          checked: !oneShotBypass && (approvalValue === option.mode || approvalValue === option.key),
+          onSelect: () => { setOneShotBypass(false); setMode(option.mode); },
+        })),
+        ...(!fixed && executor === 'claude' ? [{
+          id: 'bypass', label: t('composer.bypass.button'), detail: t('composer.bypass.title'), checked: oneShotBypass,
+          onSelect: () => setOneShotBypass(active => !active),
+        }] : []),
+      ],
+    });
+  } else if (fixed && (showApprovalChip || Boolean(approvalValue))) {
+    options.push({ id: 'mode', leaves: 3, about: about.mode, label: composerModeLabel(executor, approvalValue || 'ask', catalogModeList ?? proxyModes, t), testId: 'fixed-composer-approval-chip', still: true });
+  }
+  if (nativeMode) {
+    options.push({ id: 'native-mode', leaves: 3, testId: 'composer-native-mode', disabled: optionsDisabled || !onSetNativeConfig,
+      ...nativeOption(nativeMode, 'mode', value => setNativeConfigValue(nativeMode.id, value)) });
+  }
+
+  const contextFull = inWords(composerDocument, contextItems).length >= MAX_MESSAGE_CONTEXT_ITEMS;
+  const adds: AddItem[] = [
+    {
+      id: 'add-files', label: t(resourcePickerAvailable ? 'composer.context.filesAndFolders' : 'composer.context.files'), icon: Paperclip,
+      ...(!resourcePickerAvailable && { detail: t('composer.context.foldersDesktopOnly') }),
+      onSelect: () => { if (resourcePickerAvailable) void pickComposerResources(); else fileInputRef.current?.click(); },
+    },
+    {
+      id: 'add-conversation', label: t('composer.context.referenceSession'), icon: MessageSquare, disabled: contextFull, ...(contextFull && { tip: t('composer.context.limitReached') }),
+      onSelect: () => setSessionPickerAnchor(addRef.current),
+    },
+    ...(screenshotAvailable ? [{ id: 'add-screenshot', label: t('screenshot.capture'), icon: Crop, onSelect: () => { void startComposerScreenshot(); } }] : []),
+  ];
+
+  // While an agent works, the message waits in the queue, or goes into the turn.
+  const queues = running && disabled && disabledSubmitBehavior === 'queue';
+  const ways: SendWay[] = queues && onSteer && steerEnabled ? [
+    { id: 'queue', label: t('composer.send.queue'), detail: t('composer.send.queue.detail'), keys: comboDisplayParts('enter').join(''), onSelect: () => { void submit(); } },
+    { id: 'steer', label: t('composer.send.steer'), detail: t('composer.send.steer.detail'), keys: comboDisplayParts('mod+enter').join(''), onSelect: steerSubmit },
+  ] : [];
+  const showWaiting = useLongWait(pendingFiles.some(file => file.waiting));
+  const shownFiles = inWords(composerDocument, pendingFiles).filter(file => showWaiting || !file.waiting);
+  const shownFolders = foldersInWords(composerDocument, contextItems);
+  const canSend = !hardDisabled && (Boolean(text.trim()) || canSendAttachmentOnly || canSendContextOnly);
+
   return (
-    <div
-      className={`composer-wrap${oneShotBypass ? ' is-bypass' : ''}${readOnly ? ' is-readonly' : ''}`}
-      data-readonly={readOnly ? 'true' : undefined}
-      data-testid={wrapTestId}
-    >
-      <div
-        className="composer"
-        style={{ position: 'relative' }}
-      >
-        {/* Hidden file input — triggered by the plus button */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          style={{ display: 'none' }}
-          onChange={handleFileChange}
-          aria-hidden="true"
-          tabIndex={-1}
-        />
+    <div className={cx('composer-wrap', readOnly && 'is-readonly')} data-readonly={readOnly ? 'true' : undefined} data-testid={wrapTestId}>
+      <ComposerBox className={cx(oneShotBypass && 'is-bypass', hardDisabled && 'is-off')} onSubmit={() => { void submit(); }} onFiles={fixed || hardDisabled ? null : addThings} onFileRow={fixed || !workingTreePath ? null : addFileRow}
+                   typing={text !== ''} hint={t('composer.hint.newLine')}>
+        <input ref={fileInputRef} type="file" multiple style={{ display: 'none' }} onChange={handleFileChange} aria-hidden="true" tabIndex={-1} />
 
         {oneShotBypass && (
-          <div className="composer-bypass-banner" role="status">
-            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-            <span>{t('composer.bypass.banner')}</span>
-          </div>
+          <Alert small tone="warning" className="composer-notice">{t('composer.bypass.banner')}</Alert>
         )}
 
         <div
-          className="composer-input-wrap"
+          className="composer-text"
           onMouseOver={event => {
             const chip = (event.target as HTMLElement).closest?.('.composer-inline-reference') as HTMLElement | null;
             if (chip?.dataset.referenceId && !(event.relatedTarget instanceof Node && chip.contains(event.relatedTarget))) {
@@ -1859,6 +1793,7 @@ export function Composer({
           <InlineComposerEditor
             ref={editorRef}
             initialDocument={initialDraft.document}
+            place={session.id}
             disabled={hardDisabled}
             placeholder={disabled
               ? (busyPlaceholder ?? t('composer.placeholder.busy'))
@@ -1866,6 +1801,8 @@ export function Composer({
             onChange={handleDocumentChange}
             onKeyDown={handleEditorKeyDown}
             onPaste={handlePaste}
+            commands={commands}
+            formatRow={formatting ? 'composer-formatting' : null}
             {...(fileMentionEnabled
               ? { onFileQuery: handleFileQuery, onFileReference: handleFileReference }
               : {})}
@@ -1881,7 +1818,22 @@ export function Composer({
           />
         </div>
 
-        {contextError && <div className="composer-context-error" role="status">{contextError}</div>}
+        {shownFiles.length + shownFolders.length > 0 && (
+          <div className="composer-files" data-testid="composer-files">
+            {shownFiles.map(file => {
+              const state = file.uploading ? 'uploading' as const : file.error ? 'failed' as const : 'ready' as const;
+              return isNativeImageMime(file.mime) ? (
+                <ImageTile key={file.id} name={file.name} src={file.previewUrl} state={state} error={file.error ?? null} onOpen={() => zoomImage?.(file.previewUrl, file.name)}
+                           onRemove={() => removeResource(file.id)} testId={`composer-file-${file.id}`} />
+              ) : (
+                <FileChip key={file.id} name={file.name} size={file.size} state={state} waiting={file.waiting === true} error={file.error ?? null} onRemove={() => removeResource(file.id)} testId={`composer-file-${file.id}`} />
+              );
+            })}
+            {shownFolders.map(folder => <FileChip key={folder.id} name={folder.name} path={folder.path} folder onRemove={() => removeResource(folder.id)} testId={`composer-folder-${folder.id}`} />)}
+          </div>
+        )}
+        {contextError && <div className="composer-error" role="status">{contextError}</div>}
+        {resolvedOverlay?.error && <div className="composer-error" role="status" data-testid="composer-resolve-error">{resolvedOverlay.error}</div>}
 
         {activeReference && activeContextReference && (
           <ContextReferencePopover
@@ -1889,7 +1841,7 @@ export function Composer({
             anchor={activeReference.anchor}
             anchorEl={activeReference.anchorEl}
             onClose={() => setActiveReference(null)}
-            onRemove={removeContextItem}
+            onRemove={removeResource}
             onMouseEnter={referenceHover.cancelClose}
             onMouseLeave={() => referenceHover.scheduleClose(() => setActiveReference(null))}
           />
@@ -1907,7 +1859,7 @@ export function Composer({
               title={activeFileNumber !== undefined
                 ? `image${activeFileNumber} · ${activeFileReference.name}`
                 : activeFileReference.name}
-              onRemove={() => removeFile(activeFileReference.id)}
+              onRemove={() => removeResource(activeFileReference.id)}
               removeLabel={t('composer.attachment.remove')}
               onClose={() => setActiveReference(null)}
             />
@@ -1933,632 +1885,29 @@ export function Composer({
             </div>
           </ReferencePopover>
         )}
-
-        {!fixed && !hardDisabled && slashOpen && slashPopPos && createPortal(
-          <div
-            ref={popRef}
-            className="cmp-slash-pop"
-            role="listbox"
-            style={{ left: slashPopPos.left, bottom: slashPopPos.bottom, width: slashPopPos.width }}
-          >
-            <SlashCommandMenu
-              groups={filteredGroups}
-              loading={slashLoading && filtered.length === 0}
-              query={slashPrefix === '/' ? '' : slashPrefix}
-              activeIndex={slashIdx}
-              onHover={setSlashIdx}
-              onPick={pickCommand}
-            />
-          </div>,
-          document.body,
+        {sessionPickerAnchor && !fixed && (
+          <SessionReferencePicker
+            anchor={sessionPickerAnchor}
+            excludeSessionId={session.id}
+            onSelect={handleSessionReference}
+            onClose={() => setSessionPickerAnchor(null)}
+          />
         )}
 
-          <div className={`composer-bar${narrowBar ? ' narrow' : ''}`} ref={barRef}>
-            {resolvedOverlay?.error && (
-            <span className="composer-resolve-error" data-testid="composer-resolve-error">
-              {resolvedOverlay.error}
-            </span>
+        <div className="composer-bar">
+          {!fixed && <AddButton items={adds} busy={resourcePicking} disabled={hardDisabled} testId="composer-add" buttonRef={addRef} />}
+          <WriteTools box={editorRef} testId="composer" disabled={hardDisabled} mention={fileMentionEnabled ? t('composer.mention.file') : null} />
+          {tools}
+          {!fixed && options[0]?.picture === undefined && (
+            <span className="composer-agent" data-testid="composer-agent-icon" {...tip(agentName)}>{agentLogo}</span>
           )}
-            {/* Agent identity leads the bar; the context-usage ring moved
-                after the model/thinking/fast chips (2026-09-10 owner call).
-                Hidden in the narrow bar, where the same logo is the Proxy
-                drop's button. */}
-            {!fixed && !narrowBar && (
-              <span
-                className="composer-agent"
-                data-testid="composer-agent-icon"
-                title={session.agent_name || session.executor}
-              >
-                <AgentLogo
-                  proxy={session.executor as ProductExecutor | null}
-                  fallback={session.agent_name || session.executor}
-                  size={17}
-                />
-              </span>
-            )}
-
-            {/* Narrow bar: the Proxy icon opens the combined
-                Model/Thinking/Fast up-drop (2026-09-15 owner). */}
-            {!fixed && narrowBar && (
-              <>
-                <button
-                  ref={proxyDrop.btnRef}
-                  type="button"
-                  className={`composer-opt cmp-proxy-btn${proxyDrop.open ? ' open' : ''}`}
-                  data-testid="composer-proxy-btn"
-                  title={t('composer.model.section')}
-                  disabled={optionChipsDisabled}
-                  onClick={() => {
-                    setProxySection(null);
-                    proxyDrop.setOpen(open => !open);
-                  }}
-                >
-                  <AgentLogo
-                    proxy={session.executor as ProductExecutor | null}
-                    fallback={session.agent_name || session.executor}
-                    size={17}
-                  />
-                </button>
-                {proxyDrop.open && proxyDrop.pos && createPortal(
-                  <div
-                    ref={proxyDrop.popRef}
-                    className="popover proxy-pop"
-                    role="dialog"
-                    style={{ left: proxyDrop.pos.left, bottom: proxyDrop.pos.bottom }}
-                  >
-                    {modelControlInteractive && showModelChip && (
-                      <div className="proxy-pop-section">
-                        <button
-                          type="button"
-                          className="proxy-pop-row"
-                          data-testid="proxy-pop-model"
-                          aria-expanded={proxySection === 'model'}
-                          onClick={() => setProxySection(s => (s === 'model' ? null : 'model'))}
-                        >
-                          <span className="proxy-pop-label">{t('composer.model.section')}</span>
-                          <span className="proxy-pop-value">
-                            {modelLabel(displayModels, activeModel) || activeModel}
-                          </span>
-                          <ChevronRight className={`proxy-pop-caret${proxySection === 'model' ? ' open' : ''}`} size={ICON_SIZE_SMALL} aria-hidden />
-                        </button>
-                        {proxySection === 'model' && (
-                          <div className="mp-list">
-                            {displayModels.filter(model => !model.hidden).map(model => {
-                              const active = model.model === activeModel
-                                || claudeModelFamily(activeModel) === model.model;
-                              return (
-                                <button
-                                  key={model.model}
-                                  type="button"
-                                  className={`mp-row${active ? ' active' : ''}`}
-                                  onClick={() => {
-                                    if (catalogModelOption) setCatalogOption(catalogModelOption, model.model);
-                                    else onSetModel(model.model);
-                                    proxyDrop.setOpen(false);
-                                  }}
-                                >
-                                  <span className="mp-check">{active ? '✓' : ''}</span>
-                                  <span className="mp-row-body">
-                                    <span className="mp-row-title">{model.displayName}</span>
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {effortControlInteractive && showEffortChip && (
-                      <div className="proxy-pop-section">
-                        <button
-                          type="button"
-                          className="proxy-pop-row"
-                          data-testid="proxy-pop-effort"
-                          aria-expanded={proxySection === 'effort'}
-                          onClick={() => setProxySection(s => (s === 'effort' ? null : 'effort'))}
-                        >
-                          <span className="proxy-pop-label">{t('composer.reasoning.effort')}</span>
-                          <span className="proxy-pop-value">{effortLabel(executor, thinkLevel)}</span>
-                          <ChevronRight className={`proxy-pop-caret${proxySection === 'effort' ? ' open' : ''}`} size={ICON_SIZE_SMALL} aria-hidden />
-                        </button>
-                        {proxySection === 'effort' && (
-                          <div className="mp-list">
-                            {effortChoices.map(level => (
-                              <button
-                                key={level}
-                                type="button"
-                                className={`mp-row${thinkLevel === level ? ' active' : ''}`}
-                                onClick={() => {
-                                  if (catalogEffortOption) setCatalogOption(catalogEffortOption, level);
-                                  else onSetEffort(level);
-                                  proxyDrop.setOpen(false);
-                                }}
-                              >
-                                <span className="mp-check">{thinkLevel === level ? '✓' : ''}</span>
-                                <span className="mp-row-body">
-                                  <span className="mp-row-title">{effortLabel(executor, level)}</span>
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {showFast && (
-                      <div className="proxy-pop-row proxy-pop-fast">
-                        <span className="proxy-pop-label">
-                          {fastOption?.displayName ?? t('composer.fast.button')}
-                        </span>
-                        <label className="cmp-switch" data-testid="proxy-pop-fast">
-                          <input
-                            type="checkbox"
-                            checked={session.service_tier === 'fast'}
-                            disabled={disabled || !fastEnabled}
-                            onChange={event => {
-                              const checked = event.target.checked;
-                              if (fastOption) setCatalogOption(fastOption, checked);
-                              else onSetServiceTier?.(checked ? 'fast' : null);
-                            }}
-                          />
-                          <span />
-                        </label>
-                      </div>
-                    )}
-                  </div>,
-                  document.body,
-                )}
-              </>
-            )}
-
-          {catalogOptionsMenuVisible && (
-            <CatalogOptionsMenu
-              summary={extraTurnSummary}
-              options={extraTurnOptions}
-              values={configValues}
-              optionDisabled={option => optionChipsDisabled || !optionEnabled(option, configValues)}
-              onOptionChange={setCatalogOption}
-              testId="composer-catalog-options"
-            />
-          )}
-
-          {fixed && modelControlVisible && !modelControlInteractive && (
-            <span
-              className="composer-opt cmp-static cmp-model-btn"
-              data-testid="fixed-composer-model-chip"
-              title={t('composer.model.section')}
-            >
-              <span className="name cmp-model">
-                {modelLabel(displayModels, activeModel) || activeModel}
-              </span>
-            </span>
-          )}
-
-          {!fixed && !narrowBar && showNativeFallback && nativeModelOption && (
-            <NativeOptionDrop
-              option={nativeModelOption}
-              role="model"
-              disabled={optionChipsDisabled || !onSetNativeConfig}
-              onChange={value => setNativeConfigValue(nativeModelOption.id, value)}
-            />
-          )}
-
-          {!narrowBar && modelControlInteractive && showModelChip && (
-            <>
-              <button
-                ref={modelDrop.btnRef}
-                type="button"
-                className={`composer-opt cmp-chip cmp-model-btn${modelDrop.open ? ' open' : ''}`}
-                data-testid="composer-model-chip"
-                title={t('composer.model.section')}
-                aria-haspopup="dialog"
-                aria-expanded={modelDrop.open}
-                disabled={optionChipsDisabled}
-                onClick={() => modelDrop.setOpen(open => !open)}
-              >
-                <OptionChipIcon role="model" />
-                <span className="name cmp-model">{modelLabel(displayModels, activeModel) || activeModel}</span>
-                <OptionChipCaret />
-              </button>
-              {modelDrop.open && modelDrop.pos && createPortal(
-                <div
-                  ref={modelDrop.popRef}
-                  className="popover model-pop"
-                  role="dialog"
-                  style={{ left: modelDrop.pos.left, bottom: modelDrop.pos.bottom }}
-                >
-                  <div className="mp-section-head">
-                    <span className="mp-section-title">{t('composer.model.section')}</span>
-                  </div>
-                  <div className="mp-list">
-                    {displayModels.filter(model => !model.hidden).map(model => {
-                      const active = model.model === activeModel
-                        || claudeModelFamily(activeModel) === model.model;
-                      return (
-                        <button
-                          key={model.model}
-                          type="button"
-                          className={`mp-row${active ? ' active' : ''}`}
-                          onClick={() => {
-                            if (catalogModelOption) setCatalogOption(catalogModelOption, model.model);
-                            else onSetModel(model.model);
-                            modelDrop.setOpen(false);
-                          }}
-                        >
-                          <span className="mp-check">{active ? '✓' : ''}</span>
-                          <span className="mp-row-body">
-                            <span className="mp-row-title">{model.displayName}</span>
-                            {model.description && executor !== 'codex' && (
-                              <span className="mp-row-hint">{model.description}</span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>,
-                document.body,
-              )}
-            </>
-          )}
-
-          {fixed && effortControlVisible && !effortControlInteractive && (
-            <span
-              className="composer-opt cmp-static cmp-think-btn"
-              data-testid="fixed-composer-thinking-chip"
-              title={t('composer.reasoning.effort')}
-            >
-              <span className="name">{effortLabel(executor, thinkLevel)}</span>
-            </span>
-          )}
-
-          {!fixed && !narrowBar && showNativeFallback && nativeEffortOption && (
-            <NativeOptionDrop
-              option={nativeEffortOption}
-              role="effort"
-              disabled={optionChipsDisabled || !onSetNativeConfig}
-              onChange={value => setNativeConfigValue(nativeEffortOption.id, value)}
-            />
-          )}
-
-          {!narrowBar && effortControlInteractive && showEffortChip && (
-            <>
-              <button
-                ref={thinkDrop.btnRef}
-                type="button"
-                className={`composer-opt cmp-chip cmp-think-btn${thinkDrop.open ? ' open' : ''}`}
-                data-testid="composer-thinking-chip"
-                title={t('composer.reasoning.effort')}
-                aria-haspopup="dialog"
-                aria-expanded={thinkDrop.open}
-                disabled={optionChipsDisabled}
-                onClick={() => thinkDrop.setOpen(open => !open)}
-              >
-                <OptionChipIcon role="effort" />
-                <span className="name">{effortLabel(executor, thinkLevel)}</span>
-                <OptionChipCaret />
-              </button>
-              {thinkDrop.open && thinkDrop.pos && createPortal(
-                <div
-                  ref={thinkDrop.popRef}
-                  className="popover think-pop"
-                  role="dialog"
-                  style={{ left: thinkDrop.pos.left, bottom: thinkDrop.pos.bottom }}
-                >
-                  <div className="mp-section-head">
-                    <span className="mp-section-title">{t('composer.reasoning.effort')}</span>
-                  </div>
-                  <div className="mp-list">
-                    {effortChoices.map(level => (
-                      <button
-                        key={level}
-                        type="button"
-                        className={`mp-row${thinkLevel === level ? ' active' : ''}`}
-                        onClick={() => {
-                          if (catalogEffortOption) setCatalogOption(catalogEffortOption, level);
-                          else onSetEffort(level);
-                          thinkDrop.setOpen(false);
-                        }}
-                      >
-                        <span className="mp-check">{thinkLevel === level ? '✓' : ''}</span>
-                        <span className="mp-row-body">
-                          <span className="mp-row-title">{effortLabel(executor, level)}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>,
-                document.body,
-              )}
-            </>
-          )}
-
-          {fixed && fastControlVisible && !fastControlInteractive && (
-            <span
-              className={`composer-opt cmp-static cmp-fast${session.service_tier === 'fast' ? ' on' : ''}`}
-              data-testid="fixed-composer-fast-chip"
-              title={fastOption?.description ?? t('composer.fast.title')}
-            >
-              {fastOption?.displayName ?? t('composer.fast.button')}
-            </span>
-          )}
-
-          {!narrowBar && fastControlInteractive && showFast && onSetServiceTier && (
-            <button
-              type="button"
-              className={`composer-opt cmp-chip cmp-fast${session.service_tier === 'fast' ? ' on' : ''}`}
-              data-testid="composer-fast-chip"
-              title={fastOption?.description ?? t('composer.fast.title')}
-              aria-pressed={session.service_tier === 'fast'}
-              disabled={optionChipsDisabled || !fastEnabled}
-              onClick={() => {
-                const checked = session.service_tier !== 'fast';
-                if (fastOption) setCatalogOption(fastOption, checked);
-                else onSetServiceTier(checked ? 'fast' : null);
-              }}
-            >
-              {fastOption?.displayName ?? t('composer.fast.button')}
-            </button>
-          )}
-
-          {/* The context-usage ring (and its percentage) trails the LAST
-              left-cluster control — after fast, or after thinking when the
-              Agent offers no speed option. Spacing only, no separators
-              (owner 2026-12-05): Agent · effort · fast · ring | Translate ·
-              mode · + · Send. */}
-          {!fixed && !hideContextUsage && <ContextUsageIndicator session={session} withPercent={contextPercent} />}
-
-          <span className="spacer" />
-
-          {trailing}
-
-          {/* Permission mode leads the right-side cluster for Claude and Codex. */}
-          {approvalControlInteractive && showApprovalChip && (
-            <>
-              <button
-                ref={approvalDrop.btnRef}
-                type="button"
-                className={`composer-opt cmp-chip cmp-approval-btn${approvalDrop.open ? ' open' : ''}`}
-                title={t('composer.approval.title')}
-                aria-haspopup="dialog"
-                aria-expanded={approvalDrop.open}
-                disabled={optionChipsDisabled}
-                onClick={() => approvalDrop.setOpen(o => !o)}
-              >
-                {/* shield-plus leads the mode label (2026-09-10 owner call). */}
-                <span className="cmp-approval-ico" aria-hidden="true">
-                  <ShieldPlus />
-                </span>
-                {/* Icon-only in the narrow bar (2026-09-15 owner). */}
-                {!narrowBar && (
-                <span className="name">
-                  {executor === 'claude' && oneShotBypass
-                    ? t('composer.bypass.button')
-                    : composerModeLabel(
-                      executor,
-                      approvalValue || 'ask',
-                      catalogModeList ?? proxyModes,
-                      t,
-                    )}
-                </span>
-                )}
-                {!narrowBar && <OptionChipCaret />}
-              </button>
-              {approvalDrop.open && approvalDrop.pos && createPortal(
-                <div
-                  ref={approvalDrop.popRef}
-                  className="popover approval-pop"
-                  role="dialog"
-                  style={{ left: approvalDrop.pos.left, bottom: approvalDrop.pos.bottom }}
-                >
-                  <div className="mp-section-head">
-                    <span className="mp-section-title">
-                      {executor === 'codex'
-                        ? t('composer.approval.section')
-                        : t('composer.mode.title')}
-                    </span>
-                  </div>
-                  <div className="mp-list">
-                    {modeOptions.map(opt => {
-                      const active = !oneShotBypass && (
-                        approvalValue === opt.mode || approvalValue === opt.key
-                      );
-                      const title = opt.titleKey ? t(opt.titleKey) : (opt.label ?? opt.key);
-                      const hint = opt.descKey
-                        ? t(opt.descKey)
-                        : (!opt.titleKey && opt.description ? opt.description : null);
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          className={`mp-row${active ? ' active' : ''}`}
-                          onClick={() => {
-                            setOneShotBypass(false);
-                            setMode(opt.mode);
-                            approvalDrop.setOpen(false);
-                          }}
-                        >
-                          <span className="mp-check">{active ? '✓' : ''}</span>
-                          <span className="mp-row-body">
-                            <span className="mp-row-title">{title}</span>
-                            {hint && (
-                              <span className="mp-row-hint">{hint}</span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {!fixed && executor === 'claude' && (
-                      <button
-                        type="button"
-                        className={`mp-row${oneShotBypass ? ' active' : ''}`}
-                        onClick={() => {
-                          setOneShotBypass(active => !active);
-                          approvalDrop.setOpen(false);
-                        }}
-                      >
-                        <span className="mp-check">{oneShotBypass ? '✓' : ''}</span>
-                        <span className="mp-row-body">
-                          <span className="mp-row-title">{t('composer.bypass.button')}</span>
-                          <span className="mp-row-hint">{t('composer.bypass.title')}</span>
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>,
-                document.body
-              )}
-            </>
-          )}
-
-          {fixed && !approvalControlInteractive && (showApprovalChip || Boolean(approvalValue)) && (
-            <span
-              className="composer-opt cmp-static cmp-approval-btn"
-              data-testid="fixed-composer-approval-chip"
-              title={t('composer.approval.title')}
-            >
-              <span className="name">
-                {composerModeLabel(
-                  executor,
-                  approvalValue || 'ask',
-                  catalogModeList ?? proxyModes,
-                  t,
-                )}
-              </span>
-            </span>
-          )}
-
-          {!fixed && showNativeFallback && nativeModeOption && (
-            <NativeOptionDrop
-              option={nativeModeOption}
-              role="mode"
-              disabled={optionChipsDisabled || !onSetNativeConfig}
-              onChange={value => setNativeConfigValue(nativeModeOption.id, value)}
-            />
-          )}
-
-          {/* Attach files — plus glyph (VS Code style). Hidden in fixed
-              (bare textarea variant, no attachment pipeline). */}
-          {!fixed && (
-            <>
-              <button
-                ref={addDrop.btnRef}
-                type="button"
-                className={`composer-act${addDrop.open ? ' active' : ''}`}
-                disabled={hardDisabled || resourcePicking}
-                title={t('composer.context.add')}
-                onClick={() => addDrop.setOpen(open => !open)}
-                aria-label={t('composer.context.add')}
-              >
-                {resourcePicking ? (
-                  <span className="spinner" aria-hidden="true" />
-                ) : (
-                  <Plus aria-hidden />
-                )}
-              </button>
-              {addDrop.open && addDrop.pos && createPortal(
-                <div
-                  ref={addDrop.popRef}
-                  className="popover composer-add-pop"
-                  style={{ left: addDrop.pos.left, bottom: addDrop.pos.bottom }}
-                >
-                  <div className="mp-list">
-                    <button
-                      type="button"
-                      className="mp-row"
-                      onClick={() => {
-                        if (resourcePickerAvailable) void pickComposerResources();
-                        else {
-                          addDrop.setOpen(false);
-                          fileInputRef.current?.click();
-                        }
-                      }}
-                    >
-                      <span className="composer-add-icon" aria-hidden="true">
-                        <Paperclip size={ICON_SIZE_SMALL} />
-                      </span>
-                      <span className="mp-row-body">
-                        <span className="mp-row-title">
-                          {resourcePickerAvailable
-                            ? t('composer.context.filesAndFolders')
-                            : t('composer.context.files')}
-                        </span>
-                        {!resourcePickerAvailable && (
-                          <span className="mp-row-hint">{t('composer.context.foldersDesktopOnly')}</span>
-                        )}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="mp-row"
-                      disabled={contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS}
-                      onClick={openSessionReferencePicker}
-                    >
-                      <span className="composer-add-icon" aria-hidden="true">
-                        <MessageSquare size={ICON_SIZE_SMALL} />
-                      </span>
-                      <span className="mp-row-body">
-                        <span className="mp-row-title">{t('composer.context.referenceSession')}</span>
-                      </span>
-                    </button>
-                    {screenshotAvailable && (
-                      <button
-                        type="button"
-                        className="mp-row"
-                        onClick={() => { void startComposerScreenshot(); }}
-                      >
-                        <span className="composer-add-icon" aria-hidden="true">
-                          <Crop size={ICON_SIZE_SMALL} />
-                        </span>
-                        <span className="mp-row-body">
-                          <span className="mp-row-title">{t('screenshot.capture')}</span>
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>,
-                document.body,
-              )}
-              {sessionPickerAnchor && (
-                <SessionReferencePicker
-                  anchor={sessionPickerAnchor}
-                  excludeSessionId={session.id}
-                  onSelect={handleSessionReference}
-                  onClose={() => setSessionPickerAnchor(null)}
-                />
-              )}
-            </>
-          )}
-
-          {/* Send / Stop */}
-          {running && !readOnly ? (
-            <button
-              type="button"
-              className="composer-act primary danger"
-              onClick={onStop}
-              disabled={stopping}
-              title={stopping ? t('composer.stopping') : t('composer.stop.title')}
-              aria-label={stopping ? t('composer.stopping') : t('composer.stop.button')}
-            >
-              {stopping ? (
-                <span className="spinner" aria-hidden="true" />
-              ) : (
-                <Square size={ICON_SIZE_SMALL} fill="currentColor" aria-hidden />
-              )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="composer-act primary"
-              disabled={hardDisabled || (!text.trim() && !canSendAttachmentOnly && !canSendContextOnly)}
-              onClick={submit}
-              title={t('composer.send.button')}
-              aria-label={t('composer.send.button')}
-            >
-              <ArrowUp aria-hidden />
-            </button>
-          )}
+          {/* The owner wants no percentage here (2026-12-05): it is in the ring's tooltip. */}
+          <ComposerOptions options={options} after={!fixed && !hideContextUsage ? <ContextUsageIndicator session={session} withPercent={contextPercent} /> : null}
+            more={extraOptionsVisible ? () => catalogEntries(extraTurnOptions, configValues, option => optionsDisabled || !optionEnabled(option, configValues), setCatalogOption) : null}
+            moreHint={extraOptionsVisible ? catalogSummary(extraTurnOptions, configValues) : undefined} />
+          <SendGroup label={t(queues ? 'composer.send.queue' : 'composer.send.button')} ready={canSend} busy={preparingSend} ways={ways} stop={running && !readOnly ? { stopping, onStop } : null} />
         </div>
-      </div>
+      </ComposerBox>
       {footer}
     </div>
   );

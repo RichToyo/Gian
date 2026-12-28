@@ -6,6 +6,7 @@
  * Optional `&accent=<preset>` (default: the page's, plum) and `&dialog=1`
  * (opens the modal Dialog over the gallery). Nothing leaves the browser.
  */
+import './clock.js';
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -13,22 +14,21 @@ import {
 } from 'lucide-react';
 import { LocaleProvider } from '../src/i18n/index.js';
 import {
-  Badge, Button, Card, Chip, Dialog, DialogPanel, EmptyState, FilterChip, IconButton, ListDetail, ListRow,
-  Page, PageHeader, Row, Section, Segmented, Select, Separator, StatusDot, Switch, ToastCard,
+  Button, Chip, Count, Dialog, DialogPanel, EmptyState, FilterChip, ContentHead, IconButton, ListPage,
+  OpenRow, Page, PageBody, PageHeader, Row, Section, Segmented, Select, SideRow, SideSection, Status, Switch, ToastCard, useListPage,
 } from '../src/ui/index.js';
 import { SKIN_CATALOG } from '@gian/shared';
 import '../src/styles/index.css';
 
 const TYPE_ROLES = [
-  ['Display', '--type-display', '--fw-display', '--lh-display', '24 / 1.2 / 680'],
-  ['Title', '--type-title', '--fw-title', '--lh-title', '17 / 1.3 / 680'],
-  ['Heading', '--type-heading', '--fw-heading', '--lh-heading', '15 / 1.35 / 650'],
-  ['Body', '--type-body', '--fw-body', '--lh-body', '14 / 1.5 / 450'],
-  ['Body small', '--type-small', '--fw-small', '--lh-small', '13 / 1.45 / 450'],
-  ['Caption', '--type-caption', '--fw-caption', '--lh-caption', '12 / 1.35 / 550'],
-  ['Micro', '--type-micro', '--fw-micro', '--lh-micro', '11 / 1.3 / 650'],
+  ['Dialog', '--fs-dialog', '--fw-black', '--lh-dialog', '22 / 1.25 / 900'],
+  ['Head', '--fs-head', '--fw-black', '--lh-head', '18 / 1.33 / 900'],
+  ['Text', '--fs-text', '--fw-regular', '--lh-text', '15 / 1.5 / 400'],
+  ['Small', '--fs-small', '--fw-regular', '--lh-small-text', '13 / 1.25 / 400'],
+  ['Meta', '--fs-meta', '--fw-regular', '--lh-meta', '12 / 1.5 / 400'],
+  ['Label', '--fs-label', '--fw-bold', '--lh-label', '11 / 12 / 700'],
 ] as const;
-const RADII = ['--r-xs', '--r-sm', '--r-md', '--r-lg', '--r-xl', '--r-pill'] as const;
+const RADII = ['--r-xs', '--r-sm', '--r-md', '--r-lg', '--r-pill'] as const;
 const SURFACES = [
   ['bg', '--bg'], ['surface', '--surface'], ['raised', '--surface-raised'], ['inset', '--surface-inset'],
   ['overlay', '--surface-overlay'], ['fill subtle', '--surface-2'], ['fill strong', '--surface-3'],
@@ -50,6 +50,8 @@ function Gallery() {
   const [tab, setTab] = useState<'overview' | 'launch' | 'usage'>('overview');
   const [filters, setFilters] = useState({ running: true, unread: false, needs: false });
   const [selected, setSelected] = useState('claude');
+  const [open, setOpen] = useState(true);
+  const listFrame = useListPage(false, () => undefined);
   const [dialogOpen, setDialogOpen] = useState(new URLSearchParams(window.location.search).get('dialog') === '1');
   const skin = document.body.getAttribute('data-skin');
 
@@ -64,7 +66,6 @@ function Gallery() {
           />
 
           <Section title="Grouped rows">
-            <Card>
               <Row
                 label="Desktop notifications"
                 help="Show a banner when a bot needs you."
@@ -99,11 +100,9 @@ function Gallery() {
                 )}
               />
               <Row label="Disabled switch" help="Uses --text-disabled, not opacity." control={<Switch checked label="Disabled switch" disabled />} />
-            </Card>
           </Section>
 
-          <Section title="Buttons" aside="32 / 26 px">
-            <Card variant="padded">
+          <Section title="Buttons" aside="36 / 28 px">
               <div className="gal-wrap">
                 <Button variant="primary">Primary</Button>
                 <Button variant="secondary">Secondary</Button>
@@ -120,11 +119,9 @@ function Gallery() {
                 <IconButton label="Notifications" icon={<Bell />} />
                 <IconButton label="Settings" size="sm" icon={<Settings />} />
               </div>
-            </Card>
           </Section>
 
           <Section title="Segmented, chips, badges and status">
-            <Card variant="padded">
               <div className="gal-wrap">
                 <Segmented
                   role="tablist"
@@ -142,97 +139,75 @@ function Gallery() {
                 />
               </div>
               <div className="gal-wrap">
-                <Chip tone="neutral">Idle</Chip>
+                <Chip tone="neutral">Local bot</Chip>
                 <Chip tone="accent">Default</Chip>
-                <Chip tone="success" dot>Running</Chip>
-                <Chip tone="warning" dot>Needs you</Chip>
-                <Chip tone="danger" dot>Failed</Chip>
-                <Chip tone="info" dot>Scheduled</Chip>
+                {(['running', 'needs', 'failed', 'done', 'paused'] as const).map(state => <Status key={state} state={state} as="chip" />)}
               </div>
               <div className="gal-wrap">
                 <FilterChip pressed={filters.running} onPressedChange={running => setFilters(f => ({ ...f, running }))} count={3}>Running</FilterChip>
                 <FilterChip pressed={filters.unread} onPressedChange={unread => setFilters(f => ({ ...f, unread }))} count={12}>Unread</FilterChip>
                 <FilterChip pressed={filters.needs} onPressedChange={needs => setFilters(f => ({ ...f, needs }))}>Needs you</FilterChip>
-                <Badge count={3} />
-                <Badge count={128} />
+                <Count n={3} />
+                <Count n={128} />
                 <span className="gal-dots">
-                  <StatusDot tone="success" label="Online" />
-                  <StatusDot tone="warning" label="Needs you" />
-                  <StatusDot tone="danger" label="Error" />
-                  <StatusDot tone="info" label="Scheduled" />
-                  <StatusDot tone="neutral" label="Offline" />
-                  <StatusDot tone="accent" label="Working" pulse />
-                  <StatusDot tone="success" size="sm" />
+                  {(['running', 'needs', 'failed', 'done', 'offline', 'busy'] as const).map(state => <Status key={state} state={state} as="dot" />)}
+                  <Status state="ready" as="dot" small />
                 </span>
               </div>
-            </Card>
           </Section>
 
-          <Section title="Separators">
-            <Card variant="padded">
-              <p className="gal-note">Card rows above use the inset separator. Standalone:</p>
-              <Separator />
-              <p className="gal-note">Menu inset (10 px):</p>
-              <Separator inset="menu" />
-              <Separator label="3 replies" inset="menu" />
-            </Card>
+          <Section title="Rows that open" aside="one line each">
+            <OpenRow label="Get the release ready" help="1/3 workers · 1 running · 4m" end={<Status as="dot" state="running" />} open={open} onOpen={() => setOpen(now => !now)}
+                     control={<Button size="sm" variant="ghost">Cancel</Button>}>
+              <OpenRow label="Fix the relay test" help="Codex · high · 2m" end={<Status state="needs" />} onOpen={() => undefined} current />
+              <OpenRow label="Write the notes" help="Codex · 1m" end={<Status as="dot" state="done" />} onOpen={() => undefined} />
+            </OpenRow>
+            <OpenRow label="Bump the lockfile" help="0 workers · 1m" end={<Status as="dot" state="running" />} open={false} onOpen={() => undefined} />
           </Section>
         </Page>
       </div>
 
       <div className="gal-island gal-ld" data-testid="ui-gallery-list-detail">
-        <ListDetail
-          listLabel="Agents"
-          header={<PageHeader title="List-detail" description="Shared title row, list column, detail well." actions={<Button size="sm" variant="primary" icon={<Plus />}>Add</Button>} />}
+        <ListPage
+          frame={listFrame} title="Agents" listLabel="Agents" add={{ name: 'Add Agent', testId: 'gal-add', onClick: () => undefined }}
           list={(
-            <>
+            <SideSection id="gal" label="Your agents" icon={<Bot />}>
               {[
-                { id: 'claude', title: 'Claude Code', subtitle: 'Ready · 2.1.40', tone: 'success' as const, chip: 'Ready', icon: <Sparkles /> },
-                { id: 'codex', title: 'Codex (work)', subtitle: 'Runtime not found', tone: 'warning' as const, chip: 'Fix', icon: <Zap /> },
-                { id: 'agy', title: 'Antigravity', subtitle: 'Turned off', tone: 'neutral' as const, chip: 'Off', icon: <Bot /> },
+                { id: 'claude', title: 'Claude Code', state: 'ready' as const, icon: <Sparkles /> },
+                { id: 'codex', title: 'Codex (work)', state: 'setup' as const, icon: <Zap /> },
+                { id: 'agy', title: 'Antigravity', state: 'off' as const, icon: <Bot /> },
               ].map(item => (
-                <ListRow
-                  key={item.id}
-                  title={item.title}
-                  subtitle={item.subtitle}
-                  selected={selected === item.id}
-                  onClick={() => setSelected(item.id)}
-                  leading={<span className="gal-tile">{item.icon}</span>}
-                  trailing={<Chip tone={item.tone} dot>{item.chip}</Chip>}
-                />
+                <SideRow key={item.id} icon={item.icon} name={item.title} current={selected === item.id} end={<Status as="dot" state={item.state} />} onClick={() => setSelected(item.id)} />
               ))}
-              <ListRow compact title="Compact row" subtitle="48 px" leading={<span className="gal-tile gal-tile-sm"><Plug /></span>} trailing={<time>2m</time>} />
-            </>
+            </SideSection>
           )}
-          detail={(
-            <>
+        >
+          <div className="page-entry">
+            <ContentHead back={listFrame.back} mark={<Sparkles />} title="Claude Code"><Status as="chip" state="ready" /></ContentHead>
+            <PageBody label="Claude Code">
               <Section title="Defaults">
-                <Card>
-                  <Row label="Model" control={<Select size="sm" defaultValue="opus" options={[{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }]} />} />
-                  <Row label="Thinking" control={<Select size="sm" defaultValue="high" options={[{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }]} />} />
-                </Card>
+                <Row label="Model" control={<Select size="sm" defaultValue="opus" options={[{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }]} />} />
+                <Row label="Thinking" control={<Select size="sm" defaultValue="high" options={[{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }]} />} />
               </Section>
-              <Section title="Launch command">
-                <pre className="gal-well">claude --model opus --permission-mode default</pre>
-              </Section>
-            </>
-          )}
-        />
+              <Section title="Command"><pre className="ui-code">claude --model opus --permission-mode default</pre></Section>
+            </PageBody>
+          </div>
+        </ListPage>
       </div>
 
       <div className="gal-island gal-grid2">
-        <Card variant="padded">
+        <div>
           <EmptyState kind="empty" icon={<Bot />} title="No bots yet" description="Create a bot to give an Agent a name, a channel and its own workspace." action={<Button variant="primary" icon={<Plus />}>New bot</Button>} />
-        </Card>
-        <Card variant="padded">
+        </div>
+        <div>
           <EmptyState kind="cleared" icon={<Inbox />} title="All caught up" description="Nothing needs you right now." />
-        </Card>
-        <Card variant="padded">
+        </div>
+        <div>
           <EmptyState kind="no-results" icon={<Search />} title="No matches" description="No agent matches “gemini” with these filters." action={<Button>Clear filters</Button>} />
-        </Card>
-        <Card variant="padded">
+        </div>
+        <div>
           <EmptyState kind="unavailable" icon={<MessageSquare />} title="IM is unavailable" description="This Host does not serve conversations yet. Update Gian to use IM." />
-        </Card>
+        </div>
       </div>
 
       <div className="gal-island gal-grid2">
@@ -255,7 +230,6 @@ function Gallery() {
       <div className="gal-island">
         <Page variant="list">
           <Section title="Type roles">
-            <Card variant="padded">
               {TYPE_ROLES.map(([name, size, weight, lh, spec]) => (
                 <div key={name} className="gal-type">
                   <span style={{ fontSize: `var(${size})`, fontWeight: `var(${weight})` as unknown as number, lineHeight: `var(${lh})` }}>{name} — Bots, Agents and Settings</span>
@@ -267,14 +241,13 @@ function Gallery() {
                 <code>--type-mono · 13 / 1.55</code>
               </div>
               <div className="gal-type">
-                <span style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--type-display)' }}>Instrument Serif <em>italic</em></span>
+                <span style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--fs-dialog)' }}>Instrument Serif <em>italic</em></span>
                 <code>--font-serif</code>
               </div>
               <div className="gal-type">
-                <span style={{ fontFamily: '"Manrope"', fontSize: 'var(--type-body)' }}>Manrope (chat font option)</span>
+                <span style={{ fontFamily: '"Manrope"', fontSize: 'var(--fs-text)' }}>Manrope (chat font option)</span>
                 <code>Manrope</code>
               </div>
-            </Card>
           </Section>
           <Section title="Radii">
             <div className="gal-wrap">
@@ -302,7 +275,7 @@ function Gallery() {
         <Card>
           <Row label="Name" htmlFor="gal-name" control={<input id="gal-name" className="gal-input" defaultValue="Claude Code" />} />
           <Row label="Proxy" control={<Select size="sm" defaultValue="claude" options={[{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }]} />} />
-        </Card>
+        </div>
       </Dialog>
     </div>
   );
@@ -313,17 +286,12 @@ html, body { overflow: auto !important; height: auto !important; }
 #root { height: auto !important; }
 .gal { display: flex; flex-direction: column; gap: 8px; padding: 8px; min-height: 100vh; }
 .gal-island { background: var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1); padding-bottom: var(--space-4); }
-.gal-ld { height: 460px; padding: 0; }
+.gal-ld { display: flex; height: 460px; padding: 0; }
 .gal-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); padding: var(--space-4); }
-.gal-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.gal-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gal-wrap + .gal-wrap { margin-top: var(--space-3); }
-.gal-dots { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: var(--space-2); }
-.gal-note { color: var(--text-2); font-size: var(--type-small); margin: var(--space-2) 0; }
-.gal-tile { width: 40px; height: 40px; border-radius: var(--r-md); display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
-.gal-tile svg { width: 20px; height: 20px; }
-.gal-tile-sm { width: 32px; height: 32px; border-radius: var(--r-sm); }
-.gal-tile-sm svg { width: 16px; height: 16px; }
-.gal-well { margin: 0; padding: 10px 12px; border-radius: var(--r-sm); background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--hairline-2); font: var(--type-mono)/var(--lh-mono) var(--font-mono); color: var(--text); white-space: pre-wrap; }
+.gal-dots { display: inline-flex; align-items: center; gap: 8px; margin-left: 8px; }
+.gal-note { color: var(--text-2); font-size: var(--type-small); margin: 8px 0; }
 .gal-stage { position: relative; min-height: 260px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--scrim); padding: var(--space-4); }
 .gal-stage-toasts { background: var(--surface-inset); align-content: center; gap: var(--space-3); }
 .gal-type { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); padding: 6px 0; color: var(--text); }
@@ -332,7 +300,7 @@ html, body { overflow: auto !important; height: auto !important; }
 .gal-swatch { display: grid; gap: 4px; width: 112px; }
 .gal-swatch span { height: 40px; border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--hairline); }
 .gal-swatch small { display: grid; color: var(--text-2); font-size: var(--type-caption); }
-.gal-input { height: var(--ctl-h-sm); padding: 0 10px; border: 0; border-radius: var(--r-sm); background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--line-control); }
+.gal-input { height: 26px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--line-control); }
 `;
 
 /** Mounts the gallery in place of the app harness (called for `?gallery=1`). */

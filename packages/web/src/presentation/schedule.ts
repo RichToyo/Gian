@@ -6,6 +6,9 @@
  * can assert exact strings.
  */
 import {
+  formatClock,
+  formatDayTime,
+  formatTime,
   MAX_NAME_CODEPOINTS,
   MAX_PROMPT_BYTES,
   MIN_INTERVAL_MS,
@@ -19,14 +22,10 @@ import {
 
 type Translate = (key: string) => string;
 
-/** `YYYY-MM-DD HH:mm` in the viewer's local timezone — deterministic across
- *  locales (unlike toLocaleString), matching the compact management UI. */
+/** The moment of a run, as every time in the app; what can't be read stays as it is. */
 export function formatScheduleDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
-    + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? iso : formatDayTime(at);
 }
 
 /** Relative future label for next_run_at ("in 5m" style); past/invalid
@@ -66,13 +65,13 @@ export function frequencySummary(
 ): string {
   const at = (when: string, time: string) => t(options.compact ? 'schedule.words.atCompact' : 'schedule.words.at')
     .replace('{when}', when)
-    .replace('{time}', time);
+    .replace('{time}', formatClock(time));
   switch (trigger.kind) {
     case 'once': {
       const date = new Date(trigger.at);
       if (Number.isNaN(date.getTime())) return `${t('schedule.trigger.once')} · ${trigger.at}`;
       return t(options.compact ? 'schedule.words.onceCompact' : 'schedule.words.once')
-        .replace('{when}', at(dayWords(date, t, options.now ?? Date.now()), clock(date)));
+        .replace('{when}', at(dayWords(date, t, options.now ?? Date.now()), formatTime(date)));
     }
     case 'interval': {
       const parts = intervalToParts(trigger.every_ms);
@@ -141,10 +140,6 @@ function cronWeekdays(expression: string): { time: string; weekdays: number[] } 
   return { time: `${pad2(Number(hour))}:${pad2(Number(minute))}`, weekdays };
 }
 
-function clock(date: Date): string {
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
 function startOfDay(at: number): number {
   const date = new Date(at);
   date.setHours(0, 0, 0, 0);
@@ -171,6 +166,14 @@ function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** When an automation in a bot's Activity runs: words, or the cron line or the
+ *  moment as the Go Host sends them. */
+export function watchWords(detail: string, t: Translate): string {
+  if (/^[\d*/,-]+ [\d*/,-]+( \S+){3}$/.test(detail)) return frequencySummary({ kind: 'cron', expression: detail }, t);
+  if (/^\d{4}-\d\d-\d\dT/.test(detail)) return frequencySummary({ kind: 'once', at: detail }, t);
+  return detail;
+}
+
 /** A list row's next run: "in 16m", "today 15:00", "tomorrow 07:30",
  *  "Mon 09:00", "Mon 7 Dec 09:00". */
 export function nextRunWords(iso: string | null, t: Translate, now: number = Date.now()): string {
@@ -178,7 +181,15 @@ export function nextRunWords(iso: string | null, t: Translate, now: number = Dat
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   if (date.getTime() - now < 3_600_000) return formatNextRun(iso, t, now);
-  return `${dayWords(date, t, now)} ${clock(date)}`;
+  return `${dayWords(date, t, now)} ${formatTime(date)}`;
+}
+
+/** The next run in a list: "in 14h", as short as the ages there. */
+export function nextRunIn(iso: string | null, t: Translate, now: number = Date.now()): string {
+  const minutes = iso ? Math.max(1, Math.round((Date.parse(iso) - now) / 60_000)) : NaN;
+  if (!Number.isFinite(minutes)) return '';
+  const time = minutes < 60 ? `${minutes}m` : minutes < 24 * 60 ? `${Math.round(minutes / 60)}h` : minutes < 14 * 24 * 60 ? `${Math.round(minutes / 60 / 24)}d` : `${Math.round(minutes / 60 / 24 / 7)}w`;
+  return t('schedule.words.in').replace('{time}', time);
 }
 
 /** The detail's next run: "Mon 7 Dec at 09:00", "Today at 14:30 (in 16 min)"
@@ -197,7 +208,7 @@ export function nextRunLong(
   const day = days === 0 || days === 1
     ? (options.inSentence ? relative : capitalized(relative))
     : dateWords(date, t, now);
-  const text = t('schedule.words.at').replace('{when}', day).replace('{time}', clock(date));
+  const text = t('schedule.words.at').replace('{when}', day).replace('{time}', formatTime(date));
   const minutes = Math.round((date.getTime() - now) / 60_000);
   return minutes > 0 && minutes < 60 ? `${text} (${t('schedule.words.inMinutes').replace('{n}', String(minutes))})` : text;
 }
@@ -208,7 +219,7 @@ export function runTimeWords(iso: string, t: Translate, now: number = Date.now()
   if (Number.isNaN(date.getTime())) return iso;
   const days = Math.round((startOfDay(date.getTime()) - startOfDay(now)) / 86_400_000);
   const day = days === 0 || days === -1 ? capitalized(dayWords(date, t, now)) : dateWords(date, t, now);
-  return `${day} ${clock(date)}`;
+  return `${day} ${formatTime(date)}`;
 }
 
 /** The day a thing was made: "28 Nov" (with the year when it differs). */
@@ -272,14 +283,6 @@ export function runDurationLabel(run: ScheduleRun): string | null {
   return minutes > 0
     ? `${minutes}m ${String(seconds).padStart(2, '0')}s`
     : `${seconds}s`;
-}
-
-/** Runs that still own the Schedule's single active-execution slot. */
-export function isLiveRunStatus(status: ScheduleRunStatus): boolean {
-  return status === 'scheduled'
-    || status === 'starting'
-    || status === 'running'
-    || status === 'waiting_interaction';
 }
 
 // ── Definition form helpers ────────────────────────────────────────────────

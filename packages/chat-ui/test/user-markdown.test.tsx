@@ -71,7 +71,7 @@ describe('UserMessage markdown', () => {
     const { container } = render(
       <UserMessage item={userMsg('**bold** *italic* `code`\n\n- one\n- two\n\n## plan')} />,
     );
-    const text = container.querySelector('.msg-text.user-text.user-md')!;
+    const text = container.querySelector('.msg-text.user-text.md')!;
     expect(text.querySelector('strong')!.textContent).toBe('bold');
     expect(text.querySelector('em')!.textContent).toBe('italic');
     expect(text.querySelector('code')!.textContent).toBe('code');

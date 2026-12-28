@@ -100,6 +100,12 @@ export function activeActivityLabel(item: TranscriptItem, t: ChatUiTranslate): s
   }
 }
 
+/** The newest line of a trace that is still being written, as plain words. */
+export function latestThought(items: readonly ReasoningItem[]): string {
+  const lines = (items[items.length - 1]?.text ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+  return (lines[lines.length - 1] ?? '').replace(/^[#>*\-\s]+|\*\*/g, '');
+}
+
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -128,8 +134,7 @@ export function ThinkingLine({
   const now = useNow(live);
   const text = segment.items.map(item => item.text.trim()).filter(Boolean).join('\n\n');
   const expandable = text.length > 0;
-  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
-  const preview = (lines[lines.length - 1] ?? '').replace(/^[#>*\-\s]+|\*\*/g, '');
+  const preview = live ? latestThought(segment.items) : '';
   const elapsed = formatElapsed(Math.max(0, (segment.endTs ?? now) - segment.startTs));
   const bodyRef = useRef<HTMLDivElement>(null);
   // While the trace is still being written, keep its newest line in view.

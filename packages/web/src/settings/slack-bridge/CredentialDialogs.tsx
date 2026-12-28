@@ -1,7 +1,8 @@
 /**
  * 0.8.3 credential dialogs for Settings › Slack Bridge: the optional owner
  * `xoxp-` token (`PUT /config` `{ userToken }`), the app management token
- * pair (`PUT /apps/tokens`, both fields) and the confirm that clears either.
+ * pair (both fields; the page knows which route the Host takes them on) and the
+ * confirm that clears either.
  *
  * Secrets: the fields are the write-only `TokenField` (uncontrolled, never
  * in React state, cleared on close). The page only ever sees the Host's
@@ -9,17 +10,15 @@
  * `hasRefreshToken`), never a value or a masked value.
  */
 import { useEffect, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
-import type { SlackBridgeStatus } from '../../api.js';
+import type { SlackBridgeAppTokens, SlackBridgeStatus } from '../../api.js';
 import {
-  saveSlackBridgeManagementTokens,
   saveSlackBridgeOwnerToken,
   type SlackBridgeDispatch,
 } from '../../operations/slack-bridge.js';
 import { Button, Dialog } from '../../ui/index.js';
 import { errorText, type Translate } from './copy.js';
-import { Note, Spinner, TokenField } from './parts.js';
-import { secretNoteKey, tokenValid } from './status-model.js';
+import { SecretNote, TokenField } from './parts.js';
+import { tokenValid } from './status-model.js';
 
 /** Set or replace the owner token. */
 export function OwnerTokenDialog({ t, replacing, secretBackend, dispatch, onClose, onSaved }: {
@@ -54,58 +53,50 @@ export function OwnerTokenDialog({ t, replacing, secretBackend, dispatch, onClos
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'ownerToken')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
 
   return (
     <Dialog
-      open
-      size="md"
       title={t(replacing ? 'slackBridge.ownerToken.replaceTitle' : 'slackBridge.ownerToken.setTitle')}
-      onClose={close}
-      hideClose
-      dismissOnScrim={false}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={save}
+      description={t('slackBridge.ownerToken.explain')}
+      error={failure}
+      errorTestId="sb-owner-token-error"
       data-testid="sb-owner-token-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-testid="sb-owner-token-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" onClick={save} disabled={!valid || busy} data-testid="sb-owner-token-save">
-            {busy ? <><Spinner inverse />{t('slackBridge.replace.saving')}</> : t('slackBridge.ownerToken.save')}
+          <Button onClick={onClose} data-testid="sb-owner-token-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!valid} data-testid="sb-owner-token-save">
+            {busy ? t('slackBridge.replace.saving') : t('slackBridge.ownerToken.save')}
           </Button>
         </>
       )}
     >
-      <div className="slb-dialog-body" onKeyDown={event => {
-        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); save(); }
-      }}>
-        <p className="slb-dialog-text">{t('slackBridge.ownerToken.explain')}</p>
-        <TokenField
-          ref={ref}
-          label={t('slackBridge.ownerToken.field')}
-          hint={t('slackBridge.ownerToken.fieldHint')}
-          error={fieldError}
-          placeholder="xoxp-"
-          testId="sb-owner-token-input"
-          onInput={read}
-          onBlur={blur}
-          disabled={busy}
-          autoFocus
-        />
-        {failure && <Note tone="err" alert title={failure} testId="sb-owner-token-error" />}
-        <p className="slb-secret"><ShieldCheck aria-hidden />{t(secretNoteKey(secretBackend))}</p>
-      </div>
+      <TokenField
+        ref={ref}
+        label={t('slackBridge.ownerToken.field')}
+        hint={t('slackBridge.ownerToken.fieldHint')}
+        error={fieldError}
+        placeholder="xoxp-"
+        testId="sb-owner-token-input"
+        onInput={read}
+        onBlur={blur}
+        autoFocus
+      />
+      <SecretNote t={t} backend={secretBackend} />
     </Dialog>
   );
 }
 
 /** Set or replace the app management pair: both fields are required. */
-export function AppTokensDialog({ t, replacing, secretBackend, dispatch, onClose, onSaved }: {
+export function AppTokensDialog({ t, replacing, secretBackend, save: request, onClose, onSaved }: {
   t: Translate;
   replacing: boolean;
   secretBackend: string;
-  dispatch: SlackBridgeDispatch | null;
+  save: (tokens: SlackBridgeAppTokens) => Promise<void>;
   onClose: () => void;
-  onSaved: (status: SlackBridgeStatus) => void;
+  onSaved: () => void;
 }) {
   const configRef = useRef<HTMLInputElement>(null);
   const refreshRef = useRef<HTMLInputElement>(null);
@@ -135,77 +126,67 @@ export function AppTokensDialog({ t, replacing, secretBackend, dispatch, onClose
     if (!canSave) return;
     setBusy(true);
     setFailure(null);
-    saveSlackBridgeManagementTokens(dispatch, {
+    request({
       configurationToken: configRef.current?.value.trim() ?? '',
       refreshToken: refreshRef.current?.value.trim() ?? '',
     }).then(
-      status => onSaved(status),
+      onSaved,
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'appTokens')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
 
   return (
     <Dialog
-      open
-      size="md"
-      className="slb-dialog-wide"
       title={t(replacing ? 'slackBridge.apps.replaceTitle' : 'slackBridge.apps.setTitle')}
-      onClose={close}
-      hideClose
-      dismissOnScrim={false}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={save}
+      description={t('slackBridge.apps.explain')}
+      error={failure}
+      errorTestId="sb-app-tokens-error"
       data-testid="sb-app-tokens-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-testid="sb-app-tokens-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" onClick={save} disabled={!canSave} data-testid="sb-app-tokens-save">
-            {busy ? <><Spinner inverse />{t('slackBridge.replace.saving')}</> : t('slackBridge.apps.save')}
+          <Button onClick={onClose} data-testid="sb-app-tokens-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!canSave} data-testid="sb-app-tokens-save">
+            {busy ? t('slackBridge.replace.saving') : t('slackBridge.apps.save')}
           </Button>
         </>
       )}
     >
-      <div className="slb-dialog-body" onKeyDown={event => {
-        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); save(); }
-      }}>
-        <p className="slb-dialog-text">{t('slackBridge.apps.explain')}</p>
-        <TokenField
-          ref={configRef}
-          label={t('slackBridge.apps.configurationToken')}
-          hint={t('slackBridge.apps.configurationHint')}
-          error={errors.configuration}
-          placeholder="xoxe.xoxp-"
-          testId="sb-app-tokens-configuration"
-          onInput={read}
-          onBlur={() => blur('configuration')}
-          disabled={busy}
-          autoFocus
-        />
-        <TokenField
-          ref={refreshRef}
-          label={t('slackBridge.apps.refreshToken')}
-          hint={t('slackBridge.apps.refreshHint')}
-          error={errors.refresh}
-          placeholder="xoxe-"
-          testId="sb-app-tokens-refresh"
-          onInput={read}
-          onBlur={() => blur('refresh')}
-          disabled={busy}
-        />
-        {failure && <Note tone="err" alert title={failure} testId="sb-app-tokens-error" />}
-        <p className="slb-secret"><ShieldCheck aria-hidden />{t(secretNoteKey(secretBackend))}</p>
-      </div>
+      <TokenField
+        ref={configRef}
+        label={t('slackBridge.apps.configurationToken')}
+        hint={t('slackBridge.apps.configurationHint')}
+        error={errors.configuration}
+        placeholder="xoxe.xoxp-"
+        testId="sb-app-tokens-configuration"
+        onInput={read}
+        onBlur={() => blur('configuration')}
+        autoFocus
+      />
+      <TokenField
+        ref={refreshRef}
+        label={t('slackBridge.apps.refreshToken')}
+        hint={t('slackBridge.apps.refreshHint')}
+        error={errors.refresh}
+        placeholder="xoxe-"
+        testId="sb-app-tokens-refresh"
+        onInput={read}
+        onBlur={() => blur('refresh')}
+      />
+      <SecretNote t={t} backend={secretBackend} />
     </Dialog>
   );
 }
 
-/** Clears the owner token (`userToken: ""`) or the pair (two `""`). */
-export function ClearCredentialDialog({ t, kind, dispatch, onClose, onCleared }: {
+/** Asks, then clears the owner token or the pair. */
+export function ClearCredentialDialog({ t, kind, clear: request, onClose, onCleared }: {
   t: Translate;
   kind: 'owner' | 'pair';
-  dispatch: SlackBridgeDispatch | null;
+  clear: () => Promise<void>;
   onClose: () => void;
-  onCleared: (status: SlackBridgeStatus) => void;
+  onCleared: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -213,37 +194,32 @@ export function ClearCredentialDialog({ t, kind, dispatch, onClose, onCleared }:
     if (busy) return;
     setBusy(true);
     setFailure(null);
-    const request = kind === 'owner'
-      ? saveSlackBridgeOwnerToken(dispatch, '')
-      : saveSlackBridgeManagementTokens(dispatch, { configurationToken: '', refreshToken: '' });
-    request.then(
-      status => onCleared(status),
+    request().then(
+      onCleared,
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, kind === 'owner' ? 'ownerToken' : 'appTokens')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
   const prefix = kind === 'owner' ? 'slackBridge.ownerToken' : 'slackBridge.apps';
   return (
     <Dialog
-      open
       role="alertdialog"
       size="sm"
       title={t(`${prefix}.clearTitle`)}
       description={t(`${prefix}.clearBody`)}
-      onClose={close}
+      onClose={onClose}
+      busy={busy}
       hideClose
+      error={failure}
+      errorTestId={`sb-clear-${kind}-error`}
       data-testid={`sb-clear-${kind}-dialog`}
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-autofocus="" data-testid={`sb-clear-${kind}-cancel`}>{t('slackBridge.common.cancel')}</Button>
-          <Button variant="danger" onClick={clear} disabled={busy} data-testid={`sb-clear-${kind}-confirm`}>
-            {busy ? <><Spinner inverse />{t('slackBridge.replace.saving')}</> : t(`${prefix}.clearConfirm`)}
+          <Button onClick={onClose} data-testid={`sb-clear-${kind}-cancel`}>{t('slackBridge.common.cancel')}</Button>
+          <Button variant="danger" busy={busy} onClick={clear} data-testid={`sb-clear-${kind}-confirm`}>
+            {busy ? t('slackBridge.replace.saving') : t(`${prefix}.clearConfirm`)}
           </Button>
         </>
       )}
-    >
-      {failure && <Note tone="err" alert title={failure} testId={`sb-clear-${kind}-error`} />}
-    </Dialog>
+    />
   );
 }

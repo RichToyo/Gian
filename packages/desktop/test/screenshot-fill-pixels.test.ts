@@ -69,9 +69,9 @@ describe('filled rectangle pixels', { ...options, concurrency: true }, () => {
         const secrets = [plain, image(() => [255, 255, 255]), image((x, y) => noise(y + 7, x))];
         const brush = async (key: string, y: number) => {
           await page.press(key);
-          await page.page.click('[data-width="8"]');
+          await page.choose('width="8"');
           await page.drag(60, y, 420, y);
-          await page.page.click('[data-width="2"]');
+          await page.choose('width="2"');
         };
         const cover = async () => { await page.press('f'); await page.drag(120, 80, 260, 160); };
         const orders: [string, () => Promise<void>][] = [
@@ -111,7 +111,7 @@ describe('filled rectangle pixels', { ...options, concurrency: true }, () => {
         await page.drag(120, 60, 260, 200);
         for (const key of ['m', 'b']) {
           await page.press(key);
-          await page.page.click('[data-width="8"]');
+          await page.choose('width="8"');
           await page.drag(60, 130, 420, 130);
           const image = await page.export();
           let mixed = 0;
@@ -125,7 +125,7 @@ describe('filled rectangle pixels', { ...options, concurrency: true }, () => {
           assert.ok(mixed > 100, `${key} reached the pixels next to the rectangle`);
           await page.press('Meta+z');
         }
-        await page.page.click('[data-width="2"]');
+        await page.choose('width="2"');
       });
 
       it('hides what was drawn before it, and shows what is drawn on top', async () => {
@@ -209,14 +209,14 @@ describe('filled rectangle pixels', { ...options, concurrency: true }, () => {
         await start();
         const pressed = () => page.page.getAttribute('[data-color][aria-pressed="true"]', 'aria-label');
         assert.equal(await pressed(), 'Black');
-        await page.page.click('[data-color="#3895ff"]');
+        await page.choose('color="#3895ff"');
         await page.drag(100, 80, 200, 120);
         await page.press('r');
         assert.equal(await pressed(), 'Red');
         await page.press('f');
         assert.equal(await pressed(), 'Blue');
         assertCovered(await page.export(), [box(100, 80, 200, 120)], BLUE);
-        await page.page.click('[data-color="#111111"]');
+        await page.choose('color="#111111"');
       });
 
       it('ignores a click without a drag, and a double click does not finish the screenshot', async () => {

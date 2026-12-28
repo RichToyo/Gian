@@ -17,7 +17,8 @@ const background = z.strictObject({ scope: z.literal('background'), botId: id })
 export const destinationSchema = z.discriminatedUnion('scope', [channel, thread, background]);
 export type MessageDestination = z.infer<typeof destinationSchema>;
 export const reactionEmojiSchema = z.enum(['👍', '👎', '✅', '❌', '👀', '🙏', '🎉', '❤️', '😂', '🚀', '⏸️', '🔁', '❓']);
-export const reactionSchema = z.strictObject({ emoji: reactionEmojiSchema, actorId: id });
+/** A reaction as it is read: some Hosts take any emoji (`features.agentSwitch`, v0.8.5), so a page has to take one it doesn't know. Never words. */
+export const reactionSchema = z.strictObject({ emoji: z.string().regex(/^[^\p{L}\s<>&"']{1,36}$/u), actorId: id });
 export type ChannelReaction = z.infer<typeof reactionSchema>;
 const agentKind = id.refine(isProxyPluginId, 'Expected a Catalog plugin ID');
 const worker = z.strictObject({ kind: z.literal('worker'), agentKind, name: label });

@@ -17,6 +17,7 @@ import type { BotView } from '../src/bots/bots-client.js';
 import type { BotsSidebarActions } from '../src/botsv8/BotsSidebar.js';
 import type { SidebarFilter } from '../src/conversations/sidebar-model.js';
 import type { ChatRowActions } from '../src/components/chat-row-menu.js';
+import { ShowsSession, useScreen } from '../src/workbench/on-screen.js';
 
 vi.mock('../src/bots/bots-store.js', () => ({
   useBotAgentName: () => 'Claude Code',
@@ -27,11 +28,10 @@ vi.mock('../src/bots/bots-store.js', () => ({
 }));
 
 const { LocaleProvider } = await import('../src/i18n/index.js');
-const { BotsSidebar, BOT_AVATAR, botsNeedsYouCount } = await import('../src/botsv8/BotsSidebar.js');
+const { BotsSidebar, botsNeedsYouCount } = await import('../src/botsv8/BotsSidebar.js');
 const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
 const { ChatRowActionsContext } = await import('../src/components/chat-row-menu.js');
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
-const { RemindAtDialog } = await import('../src/components/RemindAtDialog.js');
+const { MenuProvider } = await import('../src/ui/index.js');
 const { __resetScheduleBadgeForTest } = await import('../src/controllers/use-schedules.js');
 const { __resetPendingApprovals, upsertPendingApproval } = await import('../src/controllers/pending-approvals.js');
 const { __resetSessionRevealForTest, peekSessionReveal, requestBotReveal, requestSessionReveal, retireSessionReveal } = await import('../src/presentation/session-reveal.js');
@@ -82,7 +82,7 @@ function Sidebar({ props, actions }: { props: ListProps; actions: BotsSidebarAct
   const history = props.history ?? [];
   const model = buildSidebar({
     bots: props.bots ?? [], sessions: props.sessions ?? [], workspaces: props.workspaces ?? [workspace, otherRepo],
-    botHistory: history, activeKey: props.activeKey ?? null,
+    botHistory: history, shown: useScreen(),
   });
   return <BotsSidebar model={model} filter={filter} onFilter={setFilter} activeKey={props.activeKey ?? null} history={history} actions={actions}
                       delegatedCallers={delegatedCallerIds(props.sessions ?? [])} />;
@@ -92,9 +92,9 @@ function tree(props: ListProps, actions: BotsSidebarActions): ReactNode {
   const sidebar = <Sidebar props={props} actions={actions} />;
   return (
     <LocaleProvider locale="en">
-      <ContextMenuProvider>
+      <MenuProvider>
         {props.rowActions ? <ChatRowActionsContext.Provider value={props.rowActions}>{sidebar}</ChatRowActionsContext.Provider> : sidebar}
-      </ContextMenuProvider>
+      </MenuProvider>
     </LocaleProvider>
   );
 }
@@ -113,9 +113,19 @@ function renderList(props: ListProps) {
 /** Row test ids top to bottom (bots, repos, sessions). */
 function rowOrder(): string[] {
   return [...screen.getByTestId('bots8-sidebar').querySelectorAll(
-    '[data-testid^="session-row-"], [data-testid^="bots8-bot:"][data-testid$=":open"], [data-testid^="bots8-flat-bot:"]:not([data-testid$=":fold"]), .b8-repo',
+    '[data-testid^="session-row-"], [data-testid^="bots8-bot:"][data-testid$=":open"], [data-testid^="bots8-flat-bot:"]:not([data-testid$=":fold"]), [data-testid^="bots8-repo:"]',
   )].map(node => node.getAttribute('data-testid')!);
 }
+
+/** The repo folders on show. */
+const folders = () => document.querySelectorAll('[data-testid^="bots8-repo:"]');
+/** What a row says beyond its name: its tooltip after the first line, and the
+ *  same words for a screen reader. */
+const more = (row: HTMLElement) => {
+  expect(row.getAttribute('data-tip')!.split('\n')[1]).toBe(row.getAttribute('aria-description'));
+  return row.getAttribute('aria-description');
+};
+const signOf = (row: HTMLElement) => within(row).queryByTestId('row-sign');
 
 const pick = (filter: SidebarFilter) => fireEvent.click(screen.getByTestId(`bots8-filter-${filter}`));
 const unfold = (...keys: string[]) => localStorage.setItem('gian.v08.botsOpen', JSON.stringify(keys));
@@ -130,13 +140,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('All (PRD §5.2)', () => {
-  it('shows a chat under its repo as the 0.7.2 row: Agent logo, title, "Agent · branch", state', () => {
+  it('shows a chat under its repo as one line: Agent logo, title, state, age; "Agent · branch" is in the tooltip', () => {
     unfold('repo:ws-1');
     renderList({ sessions: [session({ id: 'a', name: 'Fix login', branch: 'fix/login', status: 'error' })] });
-    expect(screen.getByTestId('session-row-a')).toHaveTextContent('Fix login');
-    expect(screen.getByTestId('session-sub-a')).toHaveTextContent('Codex · fix/login');
-    expect(screen.getByTestId('session-state-a')).toHaveTextContent('Failed');
-    expect(screen.getByTestId('session-agent-a')).toBeInTheDocument();
+    const row = screen.getByTestId('session-row-a');
+    expect(row.querySelector('.side-name')).toHaveTextContent(/^Fix login$/);
+    expect(row).not.toHaveTextContent('Codex');
+    expect(more(row)).toBe('Failed · Codex · fix/login');
+    expect(within(row).getByRole('img', { name: 'Failed' })).toBe(screen.getByTestId('session-state-a'));
+    expect(row.querySelector('.side-ic > *')).not.toBeNull();
+    expect(row.querySelector('.side-end')).toHaveTextContent(/^\d+[mhdw]$/);
   });
 
   it('lists the Bots group, then one folder per repo, each folded by default; the fold state is kept', () => {
@@ -156,7 +169,13 @@ describe('All (PRD §5.2)', () => {
     expect(screen.queryByTestId('session-row-a')).toBeNull();
   });
 
-  it("shows a repo's most pressing state and an unread dot, never Idle", () => {
+  it('calls a session without a name what its tab and its page call it', () => {
+    renderList({ sessions: [session({ id: 'a1b2c3d4', name: '' })] });
+    fireEvent.click(repoToggle('ws-1'));
+    expect(screen.getByTestId('session-row-a1b2c3d4')).toHaveTextContent(/^Untitled/);
+  });
+
+  it("shows a repo's most pressing state once, and its name bold while a chat is unread, never Idle", () => {
     renderList({ sessions: [
       session({ id: 'run', status: 'running' }),
       session({ id: 'ask', status: 'pending' }),
@@ -164,10 +183,13 @@ describe('All (PRD §5.2)', () => {
       session({ id: 'idle', workspace_id: 'ws-2' }),
     ] });
     const repo = screen.getByTestId('bots8-repo:ws-1');
-    expect(within(repo).getByTestId('status-pill')).toHaveTextContent('Needs you');
-    expect(within(repo).getByRole('img', { name: 'Unread' })).toBeInTheDocument();
-    expect(repo).toHaveTextContent('Repo · 3 chats');
-    expect(within(screen.getByTestId('bots8-repo:ws-2')).queryByTestId('status-pill')).toBeNull();
+    // One sign: how many wait. That something runs or is new is not said next to it.
+    expect(within(repo).getAllByRole('img').map(sign => sign.getAttribute('aria-label'))).toEqual(['1 waiting for you']);
+    expect(signOf(repo)).toHaveAttribute('data-kind', 'needs');
+    expect(repoToggle('ws-1')).toHaveAttribute('data-unread', 'true');
+    expect(more(repoToggle('ws-1'))).toBe('Repo · 3 chats');
+    expect(signOf(screen.getByTestId('bots8-repo:ws-2'))).toBeNull();
+    expect(repoToggle('ws-2')).not.toHaveAttribute('data-unread');
     expect(screen.getByTestId('bots8-sidebar')).not.toHaveTextContent('Idle');
   });
 
@@ -187,17 +209,17 @@ describe('All (PRD §5.2)', () => {
   it('caps the top level at 50 folders and adds 50 per Show more', () => {
     const repos = Array.from({ length: 60 }, (_, i) => ({ id: `r${i}`, name: `repo-${i}` }));
     renderList({ workspaces: repos, sessions: repos.map((repo, i) => session({ id: `s${i}`, workspace_id: repo.id })) });
-    expect(document.querySelectorAll('.b8-repo')).toHaveLength(50);
+    expect(folders()).toHaveLength(50);
     expect(screen.getByTestId('bots8-more')).toHaveTextContent('Show more (10 more)');
     fireEvent.click(screen.getByTestId('bots8-more'));
-    expect(document.querySelectorAll('.b8-repo')).toHaveLength(60);
+    expect(folders()).toHaveLength(60);
   });
 
-  it('uses 20 px bot avatars and the five status words, never Idle (M5.1)', () => {
+  it("says a bot's state once at its end: a count or a dot, never a word (M5.1)", () => {
     renderList({
       bots: [
         bot({ id: 'p', name: 'Paused one', pausedAt: 5 }),
-        bot({ id: 'n', name: 'Asking', openAsks: 1 }),
+        bot({ id: 'n', name: 'Asking', openAsks: 2 }),
         bot({ id: 'r', name: 'Busy', activity: 'working' }),
         bot({ id: 'f', name: 'Broken' }),
         bot({ id: 'd', name: 'Answered' }),
@@ -205,19 +227,55 @@ describe('All (PRD §5.2)', () => {
       ],
       sessions: [session({ id: 'f-chat', status: 'error' }), session({ id: 'd-chat', unread: 1 }), session({ id: 'i-chat' })],
     });
-    const pill = (id: string) => within(screen.getByTestId(`bots8-bot:${id}:open`)).queryByTestId('status-pill')?.textContent ?? null;
-    expect(['p', 'n', 'r', 'f', 'd', 'i'].map(pill)).toEqual(['Paused', 'Needs you', 'Running', 'Failed', 'Done', null]);
-    expect(BOT_AVATAR).toBe(20);
-    const avatar = screen.getByTestId('bots8-bot:i:open').querySelector('.b8-av > :first-child') as HTMLElement;
-    expect(avatar.outerHTML).toMatch(/20px|width="20"/);
+    const row = (id: string) => screen.getByTestId(`bots8-bot:${id}:open`);
+    const signs = (id: string) => within(row(id)).queryAllByRole('img').filter(sign => !sign.closest('.ui-av > :first-child')).map(sign => sign.getAttribute('aria-label'));
+    expect(signs('p')).toEqual(['Paused']);
+    expect(signs('n')).toEqual(['2 waiting for you']);
+    expect(signs('r')).toEqual(['Running']);
+    expect(signs('f')).toEqual(['Failed']);
+    expect(signs('d')).toEqual(['1 unread']);
+    expect(signs('i')).toEqual([]);
+    expect(['p', 'n', 'r', 'f', 'd', 'i'].map(id => more(row(id))!.split(' · ')[0])).toEqual(['Paused', 'Claude Code', 'Running', 'Failed', 'Claude Code', 'Claude Code']);
+    expect(row('d')).toHaveAttribute('data-unread', 'true');
+    expect(row('i').querySelector('.ui-av > :first-child')!.outerHTML).toMatch(/16px|width="16"/);
+    for (const id of ['p', 'n', 'r', 'f', 'd', 'i']) expect(row(id).querySelector('.side-end')?.textContent ?? '').toBe({ n: '2', d: '1' }[id] ?? '');
     expect(screen.getByTestId('bots8-sidebar')).not.toHaveTextContent('Idle');
+  });
+
+  // v0.8.5: the corner is green for a bot that works and for one that rests, and
+  // a ring for one that is paused, away or cannot talk. The end says which.
+  it('gives a bot the most urgent sign: what waits, failed, paused, running, why it cannot talk, unread', () => {
+    const paused = { pausedAt: 5 }, working = { activity: 'working' as const }, mute = { sessionId: null, conversationError: 'No key' };
+    renderList({
+      bots: [
+        bot({ id: 'wait', name: 'Wait', ...paused }), bot({ id: 'fail', name: 'Fail', ...paused }), bot({ id: 'pause', name: 'Pause', ...paused, ...mute }),
+        bot({ id: 'run', name: 'Run', ...working, ...mute }), bot({ id: 'mute', name: 'Mute', ...mute }), bot({ id: 'news', name: 'News' }),
+        bot({ id: 'turn', name: 'Turn' }), bot({ id: 'lead', name: 'Lead', activeWorkers: 1 }),
+      ],
+      sessions: [session({ id: 'wait-chat', status: 'pending' }), session({ id: 'fail-chat', status: 'error' }), session({ id: 'news-chat', unread: 1 }), session({ id: 'turn-chat', status: 'running' })],
+    });
+    const row = (id: string) => screen.getByTestId(`bots8-bot:${id}:open`);
+    const said = (id: string) => within(row(id)).getAllByRole('img').filter(sign => !sign.closest('.ui-av > :first-child')).map(sign => sign.getAttribute('aria-label'));
+    expect(Object.fromEntries(['wait', 'fail', 'pause', 'run', 'mute', 'news', 'turn', 'lead'].map(id => [id, said(id)]))).toEqual({
+      wait: ['1 waiting for you'], fail: ['Failed'], pause: ['Paused'], run: ['Running'], mute: ['No key'], news: ['1 unread'], turn: ['Running'], lead: ['Running'],
+    });
+    // The same dot as a Worker or a folder has; the corner is silent beside it.
+    expect(signOf(row('run'))).toHaveClass('ui-dot', 'ui-tone-success', 'is-moving');
+    expect(signOf(row('pause'))).toHaveClass('ui-dot', 'ui-tone-neutral');
+    const corner = (id: string) => row(id).querySelector('.ui-presence')!;
+    for (const id of ['wait', 'fail', 'pause', 'mute']) expect(corner(id)).toHaveAttribute('data-presence', 'away');
+    for (const id of ['news', 'turn', 'lead']) expect(corner(id)).toHaveAttribute('data-presence', 'here');
+    expect(corner('turn')).toHaveAttribute('aria-hidden', 'true');
+    // What the one sign leaves out is in the tooltip.
+    expect(more(row('wait'))!.split(' · ')[0]).toBe('Paused');
+    expect(more(row('fail'))!.split(' · ').slice(0, 2)).toEqual(['Failed', 'Paused']);
   });
 
   it("folds a bot's Workers under it (5, then +10) and never lists them under a repo", () => {
     const workers = Array.from({ length: 7 }, (_, i) => session({ id: `w${i}`, name: `Worker ${i}`, type: 'subtask', task_id: 'task-1', updated_at: `2026-12-01T08:0${i}:00.000Z` }));
     renderList({ bots: [bot({ id: 'b1', name: 'Lead', taskId: 'task-1' })], sessions: [session({ id: 'b1-chat' }), ...workers] });
-    expect(document.querySelector('.b8-repo')).toBeNull();
-    expect(screen.getByTestId('bots8-bot:b1:open')).toHaveTextContent('7 Workers');
+    expect(folders()).toHaveLength(0);
+    expect(more(screen.getByTestId('bots8-bot:b1:open'))).toBe('Claude Code · 7 Workers');
     fireEvent.click(screen.getByTestId('bots8-bot:b1:fold'));
     expect(JSON.parse(localStorage.getItem('gian.v08.botsOpen')!)).toEqual(['bot:b1']);
     expect(screen.getAllByTestId(/^bots8-worker:/)).toHaveLength(5);
@@ -225,7 +283,7 @@ describe('All (PRD §5.2)', () => {
     expect(screen.getAllByTestId(/^bots8-worker:/)).toHaveLength(7);
   });
 
-  it('makes the entire "N Workers" label and chevron a single toggle button without selecting the bot row', () => {
+  it("the caret before a bot shows and hides its Workers without opening the bot", () => {
     const workers = [
       session({ id: 'w1', name: 'Worker 1', type: 'subtask', task_id: 'task-1', updated_at: '2026-12-01T08:01:00.000Z' }),
       session({ id: 'w2', name: 'Worker 2', type: 'subtask', task_id: 'task-1', updated_at: '2026-12-01T08:02:00.000Z' }),
@@ -236,34 +294,25 @@ describe('All (PRD §5.2)', () => {
     });
     const row = screen.getByTestId('bots8-bot:b1:open');
     const fold = screen.getByTestId('bots8-bot:b1:fold');
-    const label = within(fold).getByText('2 Workers');
-    const chevron = fold.querySelector('svg');
     expect(fold.tagName).toBe('BUTTON');
     expect(fold).toHaveAttribute('type', 'button');
+    expect(fold).toHaveAccessibleName('Show Lead’s Workers');
     expect(fold).toHaveAttribute('aria-expanded', 'false');
-    expect(chevron).not.toBeNull();
-    expect(row).toHaveTextContent('Claude Code · 2 Workers');
+    // It stands first in the row, in the space before the avatar.
+    expect(row.firstElementChild).toBe(fold);
+    expect(more(row)).toBe('Claude Code · 2 Workers');
 
-    // Clicking the "2 Workers" text expands workers without opening the bot.
-    fireEvent.click(label);
+    fireEvent.click(fold);
     expect(fold).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('bots8-worker:w1')).toBeInTheDocument();
-    expect(actions.openBot).not.toHaveBeenCalled();
-
-    // Clicking the "2 Workers" text again collapses workers without opening the bot.
-    fireEvent.click(label);
+    fireEvent.click(fold.querySelector('svg')!);
     expect(fold).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('bots8-worker:w1')).toBeNull();
+    fireEvent.click(fold);
     expect(actions.openBot).not.toHaveBeenCalled();
 
-    // Clicking the chevron inside the same button toggles expansion too.
-    fireEvent.click(fold.querySelector('svg')!);
-    expect(fold).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('bots8-worker:w1')).toBeInTheDocument();
-    expect(actions.openBot).not.toHaveBeenCalled();
-
-    // Clicking the agent prefix outside the fold button opens the bot without folding.
-    fireEvent.click(within(row).getByText('Claude Code'));
+    // Its name opens the bot and leaves the Workers as they are.
+    fireEvent.click(within(row).getByText('Lead'));
     expect(actions.openBot).toHaveBeenCalledTimes(1);
     expect(actions.openBot).toHaveBeenCalledWith('b1');
     expect(fold).toHaveAttribute('aria-expanded', 'true');
@@ -288,7 +337,7 @@ describe('All (PRD §5.2)', () => {
     unfold('bot:b1');
     const { actions } = renderList({ bots: [bot({ id: 'b1', name: 'Lead' })], sessions: [session({ id: 'b1-chat' }), session({ id: 'old', name: 'Old job' })],
       history: [{ botId: 'b1', sessionId: 'old', title: 'Old job' }] });
-    expect(document.querySelector('.b8-repo')).toBeNull();
+    expect(folders()).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Earlier chats' }));
     fireEvent.click(screen.getByTestId('bots8-earlier:old'));
     expect(actions.openSession).toHaveBeenCalledWith('old');
@@ -297,8 +346,12 @@ describe('All (PRD §5.2)', () => {
   it('says why a bot has no conversation yet', () => {
     renderList({ bots: [bot({ id: 'b1', name: 'Scout', sessionId: null, conversationError: 'Choose a workspace first' })] });
     const row = screen.getByTestId('bots8-bot:b1:open');
-    expect(row).toHaveTextContent('Choose a workspace first');
-    expect(row).toHaveAttribute('title', 'Choose a workspace first');
+    expect(more(row)).toBe('Choose a workspace first');
+    // Seen without the pointer: a ring for not there, and one sign that says it.
+    expect(signOf(row)).toHaveAccessibleName('Choose a workspace first');
+    expect(signOf(row)).toHaveAttribute('data-state', 'setup');
+    expect(row.querySelector('.ui-presence')).toHaveAttribute('data-presence', 'away');
+    expect(within(row).queryByTestId('bots8-bot:b1:fold')).toBeNull();
   });
 
   it('opens a bot and a chat from their rows', () => {
@@ -318,14 +371,15 @@ describe('All (PRD §5.2)', () => {
     renderList({ sessions: [session({ id: 'timed' }), session({ id: 'plain' })] });
     const badge = await screen.findByTestId('session-schedule-timed');
     expect(badge.querySelector('svg')).not.toBeNull();
-    expect(badge.parentElement).toHaveClass('ri-row1');
+    expect(badge).toHaveAttribute('aria-label', 'Has scheduled tasks');
+    expect(badge.parentElement).toBe(screen.getByTestId('session-row-timed').querySelector('.side-end'));
     expect(screen.queryByTestId('session-schedule-plain')).toBeNull();
   });
 
   it('marks a chat that started another through Gian MCP with the compass badge, the child without', () => {
     unfold('repo:ws-1');
     renderList({ sessions: [session({ id: 'caller' }), session({ id: 'child', created_by_session_id: 'caller' }), session({ id: 'plain' })] });
-    expect(screen.getByTestId('session-delegated-caller')).toHaveClass('ri-delegate-badge');
+    expect(screen.getByTestId('session-delegated-caller').parentElement).toBe(screen.getByTestId('session-row-caller').querySelector('.side-end'));
     expect(screen.queryByTestId('session-delegated-child')).toBeNull();
     expect(screen.queryByTestId('session-delegated-plain')).toBeNull();
   });
@@ -336,8 +390,8 @@ describe('All (PRD §5.2)', () => {
     const row = screen.getByTestId('session-row-a');
     fireEvent.mouseEnter(row);
     expect(document.querySelector('.session-hover-card')).toBeNull();
-    expect(row.querySelector('.ri-acts')).toBeNull();
-    expect(row).toHaveAttribute('title', 'Another chat');
+    expect(row.querySelector('button')).toBeNull();
+    expect(row).toHaveAttribute('data-tip', 'Another chat\nCodex');
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByTestId('ctx-pin'));
     expect(actions.pinSession).toHaveBeenCalledWith('a', true);
@@ -346,30 +400,15 @@ describe('All (PRD §5.2)', () => {
     expect(actions.archiveSession).toHaveBeenCalledWith('a');
   });
 
-  it('an open chat does not count as unread', () => {
+  it('a chat that shows does not count as unread; one under its side pane does', () => {
     unfold('repo:ws-1');
     renderList({ sessions: [session({ id: 'a', unread: 1 })], activeKey: 'session:a' });
+    const row = () => screen.getByTestId('session-row-a');
+    expect(row()).toHaveAttribute('data-unread', 'true');
+    expect(screen.getByTestId('bots8-filter-unread')).toHaveTextContent('1');
+    render(<ShowsSession sessionId="a" />);
+    expect(row()).not.toHaveAttribute('data-unread');
     expect(screen.getByTestId('bots8-filter-unread')).toHaveTextContent(/^Unread$/);
-  });
-
-  it('puts a Done chat in Later from its row menu, with a reminder, and offers nothing for one still running', async () => {
-    const setLater = vi.fn();
-    unfold('repo:ws-1');
-    renderList({
-      sessions: [session({ id: 'done', name: 'Finished' }), session({ id: 'busy', name: 'Busy', status: 'running' })],
-      rowActions: { open: vi.fn(), splitSide: () => 'right', rename: vi.fn(), markUnread: vi.fn(), setLater, pickRemindTime: vi.fn() },
-    });
-    fireEvent.contextMenu(screen.getByTestId('session-row-busy'));
-    expect(screen.queryByTestId('ctx-later-add')).toBeNull();
-    fireEvent.keyDown(document, { key: 'Escape' });
-    fireEvent.contextMenu(screen.getByTestId('session-row-done'));
-    fireEvent.click(await screen.findByTestId('ctx-later-add'));
-    expect(setLater).toHaveBeenCalledWith('done', { later: true, remindAt: null, since: null });
-    fireEvent.contextMenu(screen.getByTestId('session-row-done'));
-    fireEvent.mouseEnter(await screen.findByTestId('ctx-later-remind'));
-    const submenu = await screen.findByTestId('context-submenu');
-    fireEvent.click(within(submenu).getByTestId('ctx-remind-tomorrow'));
-    expect(new Date(setLater.mock.calls.at(-1)![1].remindAt).getHours()).toBe(9);
   });
 });
 
@@ -393,7 +432,7 @@ describe('Needs you, Unread and Running: flat lists', () => {
     pick('unread');
     expect(screen.getByTestId('bots8-flat')).toBeInTheDocument();
     expect(rowOrder()).toEqual(['session-row-fresher', 'session-row-fresh']);
-    expect(screen.getByTestId('session-sub-fresher')).toHaveTextContent('Codex · pa-repo');
+    expect(more(screen.getByTestId('session-row-fresher'))).toBe('Done · Codex · pa-repo');
     view.update({ sessions: sessions.map(entry => entry.id === 'fresh' ? { ...entry, unread: 0 as const } : entry) });
     expect(rowOrder()).toEqual(['session-row-fresher', 'session-row-fresh']);
     pick('all');
@@ -422,13 +461,13 @@ describe('Needs you, Unread and Running: flat lists', () => {
     expect(screen.queryByTestId('bots8-worker:done-worker')).toBeNull();
     const flatFold = screen.getByTestId('bots8-flat-bot:b:fold');
     expect(flatFold.tagName).toBe('BUTTON');
-    expect(flatFold).toHaveAttribute('type', 'button');
+    expect(more(screen.getByTestId('bots8-flat-bot:b'))).toBe('Running · Local bot · Claude Code · 1 Worker');
     expect(flatFold).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(within(flatFold).getByText('1 Worker'));
+    fireEvent.click(flatFold);
     expect(flatFold).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('bots8-worker:worker')).toBeNull();
     expect(actions.openBot).not.toHaveBeenCalled();
-    fireEvent.click(within(flatFold).getByText('1 Worker'));
+    fireEvent.click(flatFold);
     expect(flatFold).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('bots8-worker:worker')).toBeInTheDocument();
     expect(actions.openBot).not.toHaveBeenCalled();
@@ -445,9 +484,9 @@ describe('Needs you, Unread and Running: flat lists', () => {
       ],
     });
     const botBtn = screen.getByTestId('bots8-bot:b1:open');
-    expect(within(botBtn).getByTestId('status-pill')).toHaveTextContent('Running');
+    expect(within(botBtn).getByRole('img', { name: 'Running' })).toHaveClass('ui-dot');
     expect(screen.getByTestId('bots8-filter-running')).toHaveTextContent('Running1');
-    expect(document.querySelector('.b8-repo')).toBeNull();
+    expect(folders()).toHaveLength(0);
     expect(screen.queryByTestId('bots8-worker:w-act')).toBeNull();
     fireEvent.keyDown(botBtn, { key: 'ArrowRight' });
     expect(screen.getByTestId('bots8-worker:w-act')).toBeInTheDocument();
@@ -464,16 +503,6 @@ describe('Needs you, Unread and Running: flat lists', () => {
     expect(botsNeedsYouCount(bots, [session({ id: 'b-chat', status: 'pending' })])).toBe(1);
   });
 
-  it('still offers Remove from Later on a saved row in All', async () => {
-    unfold('repo:ws-1');
-    const setLater = vi.fn();
-    renderList({ sessions: [session({ id: 'aside', later_at: '2026-12-01T08:00:00.000Z' })],
-      rowActions: { open: vi.fn(), splitSide: () => 'right', rename: vi.fn(), markUnread: vi.fn(), setLater } });
-    fireEvent.contextMenu(screen.getByTestId('session-row-aside'));
-    fireEvent.click(await screen.findByTestId('ctx-later-remove'));
-    expect(setLater).toHaveBeenCalledWith('aside', { later: false });
-  });
-
   it('lists pending chats and bots asking something in Needs you, with Allow / Deny on a decidable row', () => {
     __resetPendingApprovals();
     upsertPendingApproval({ id: 'apr-1', session_id: 'ask', status: 'pending', category: 'command', title: 'Bash', command: 'git push origin main' } as Approval);
@@ -485,11 +514,13 @@ describe('Needs you, Unread and Running: flat lists', () => {
     pick('needs');
     expect(rowOrder()).toEqual(['bots8-flat-bot:b1', 'session-row-ask']);
     expect(screen.getByTestId('session-sub-ask')).toHaveTextContent('Kimi Code · git push origin main');
+    // The way "Needs you" leads here, so the count is here as well.
+    expect(screen.getByTestId('session-state-ask')).toHaveAccessibleName('1 waiting for you');
     fireEvent.click(screen.getByTestId('session-allow-ask'));
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'approval:resolve', session_id: 'ask', approval_id: 'apr-1', decision: 'allow_once' }));
     act(() => upsertPendingApproval({ id: 'apr-1', session_id: 'ask', status: 'pending', category: 'question', title: 'Which?', command: '' } as Approval));
     expect(screen.queryByTestId('session-allow-ask')).toBeNull();
-    expect(screen.getByTestId('session-state-ask')).toHaveTextContent('Needs you');
+    expect(screen.getByTestId('session-state-ask')).toHaveAttribute('data-kind', 'needs');
     __resetPendingApprovals();
   });
 
@@ -497,19 +528,6 @@ describe('Needs you, Unread and Running: flat lists', () => {
     renderList({ sessions: [session({ id: 'a' })] });
     pick('running');
     expect(screen.getByTestId('bots8-empty')).toHaveTextContent('No bot or session is working right now.');
-  });
-
-  it('picks a reminder time in the future only', () => {
-    const now = () => new Date(2026, 11, 5, 10, 0);
-    const onSet = vi.fn();
-    render(<LocaleProvider locale="en"><RemindAtDialog now={now} onSet={onSet} onClose={vi.fn()} /></LocaleProvider>);
-    const input = screen.getByTestId('remind-at-input') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: '2026-12-05T09:00' } });
-    fireEvent.click(screen.getByTestId('remind-at-set'));
-    expect(screen.getByRole('alert')).toHaveTextContent('Pick a time in the future.');
-    fireEvent.change(input, { target: { value: '2026-12-07T08:30' } });
-    fireEvent.click(screen.getByTestId('remind-at-set'));
-    expect(onSet).toHaveBeenCalledWith(new Date(2026, 11, 7, 8, 30).toISOString());
   });
 });
 
@@ -522,12 +540,12 @@ function stubGeometry(rows: Record<string, number>) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const key = this.getAttribute('data-b8-key');
     if (key && rows[key] !== undefined) return rect(rows[key], rows[key] + 30);
-    if (this.classList.contains('b8-scroll')) return rect(0, 100);
+    if (this.classList.contains('side-scroll')) return rect(0, 100);
     return rect(0, 0);
   });
 }
 function captureScrollTop(): () => number {
-  const box = document.querySelector('.b8-scroll') as HTMLElement;
+  const box = document.querySelector('.side-scroll') as HTMLElement;
   let value = 0;
   Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => value, set: next => { value = next; } });
   return () => value;
@@ -581,7 +599,7 @@ describe('Reveal / locate (PRD §5.2)', () => {
     expect(peekSessionReveal()).toBeNull();
   });
 
-  it('reveals a bot from another view (Open in Bots & Sessions)', () => {
+  it('reveals a bot from another view (Open in Bot)', () => {
     renderList({ bots: [bot({ id: 'b1', name: 'Lead' })], sessions: [session({ id: 'b1-chat' })] });
     fireEvent.click(screen.getByTestId('bots8-bots-toggle'));
     expect(screen.queryByTestId('bots8-bot:b1:open')).toBeNull();
@@ -626,7 +644,7 @@ describe('Reveal / locate (PRD §5.2)', () => {
   it("raises the top level's cap for a chat in the 51st folder", () => {
     const repos = Array.from({ length: 55 }, (_, i) => ({ id: `r${i}`, name: `repo-${i}` }));
     const view = renderList({ workspaces: repos, sessions: repos.map((repo, i) => session({ id: `s${i}`, workspace_id: repo.id, updated_at: `2026-12-01T08:${String(59 - i).padStart(2, '0')}:00.000Z` })) });
-    expect(document.querySelectorAll('.b8-repo')).toHaveLength(50);
+    expect(folders()).toHaveLength(50);
     view.update({ activeKey: 'session:s52' });
     expect(screen.getByTestId('session-row-s52')).toBeInTheDocument();
   });
@@ -659,13 +677,131 @@ describe('Reveal / locate (PRD §5.2)', () => {
   });
 });
 
+describe('what waits for the owner, as the first row', () => {
+  const sessions = [session({ id: 'ask', status: 'pending', updated_at: '2026-12-02T08:00:00.000Z' }), session({ id: 'late', status: 'pending', workspace_id: 'ws-2' }), session({ id: 'b1-chat' }), session({ id: 'new', unread: 1 })];
+  const bots = [bot({ id: 'b1', name: 'Lead', openAsks: 1 })];
+
+  it('opens the next of them, bots first, as Needs you lists them; the filter stays as it is', () => {
+    const view = renderList({ bots, sessions });
+    const go = () => fireEvent.click(screen.getByTestId('side-needs'));
+    expect(screen.getByTestId('side-needs-count')).toHaveTextContent('3');
+    go();
+    expect(view.actions.openBot).toHaveBeenLastCalledWith('b1');
+    view.update({ activeKey: 'bot:b1' });
+    go();
+    const first = vi.mocked(view.actions.openSession).mock.lastCall![0];
+    view.update({ activeKey: `session:${first}` });
+    go();
+    const second = vi.mocked(view.actions.openSession).mock.lastCall![0];
+    expect([first, second].sort()).toEqual(['ask', 'late']);
+    view.update({ activeKey: `session:${second}` });
+    go();
+    expect(view.actions.openBot).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('bots8-filter-all')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('leads only to rows that show their count, a paused bot too; from Running or Unread it goes back to All for that', () => {
+    const paused = [bot({ id: 'b1', name: 'Lead', pausedAt: 5 })];
+    const chats = sessions.map(chat => (chat.id === 'b1-chat' ? session({ id: 'b1-chat', status: 'pending' }) : chat));
+    const view = renderList({ bots: paused, sessions: chats });
+    const rows: Record<string, () => HTMLElement> = { 'bot:b1': () => screen.getByTestId('bots8-bot:b1:open'), 'session:ask': () => screen.getByTestId('session-row-ask'), 'session:late': () => screen.getByTestId('session-row-late') };
+    const seen = new Set<string>();
+    for (const filter of ['all', 'running', 'unread'] as const) {
+      pick(filter);
+      vi.mocked(view.actions.openBot).mockClear(); vi.mocked(view.actions.openSession).mockClear();
+      fireEvent.click(screen.getByTestId('side-needs'));
+      const bot = vi.mocked(view.actions.openBot).mock.lastCall?.[0];
+      const activeKey = bot ? `bot:${bot}` : `session:${vi.mocked(view.actions.openSession).mock.lastCall![0]}`;
+      view.update({ activeKey });
+      seen.add(activeKey);
+      expect(screen.getByTestId('bots8-filter-all')).toHaveAttribute('aria-selected', 'true');
+      expect(rows[activeKey]!()).toHaveAttribute('aria-current', 'page');
+      expect(rows[activeKey]!().querySelector('.ui-count[data-kind="needs"]')).toHaveTextContent('1');
+    }
+    expect([...seen].sort()).toEqual(['bot:b1', 'session:ask', 'session:late']);
+    // In the list of what waits too, beside Allow and Deny.
+    pick('needs');
+    for (const chat of screen.getAllByTestId(/^session-row-/)) expect(chat.querySelector('.ui-count[data-kind="needs"]')).not.toBeNull();
+  });
+
+  it('is not above the list of them, and goes when nothing waits', () => {
+    const view = renderList({ bots, sessions });
+    pick('needs');
+    expect(screen.queryByTestId('side-needs')).toBeNull();
+    pick('unread');
+    expect(screen.getByTestId('side-needs')).toBeInTheDocument();
+    view.update({ bots: [], sessions: [session({ id: 'new', unread: 1 })] });
+    expect(screen.queryByTestId('side-needs')).toBeNull();
+  });
+});
+
+describe('a closed section', () => {
+  it('Bots keeps the open one and those with news, counts these, and ends with how many it left out', () => {
+    renderList({ bots: [bot({ id: 'a', name: 'Asks', openAsks: 1 }), bot({ id: 'n', name: 'New' }), bot({ id: 'o', name: 'Open' }), bot({ id: 'q', name: 'Quiet' }), bot({ id: 'r', name: 'Rests' })],
+      sessions: [session({ id: 'n-chat', unread: 1 })], activeKey: 'bot:o' });
+    fireEvent.click(screen.getByTestId('bots8-bots-toggle'));
+    expect(rowOrder()).toEqual(['bots8-bot:a:open', 'bots8-bot:n:open', 'bots8-bot:o:open']);
+    expect(within(screen.getByTestId('bots8-bots-toggle')).getByRole('img', { name: '2 unread conversations' })).toHaveTextContent('2');
+    expect(screen.queryByTestId('bots8-add-row')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2 more' }));
+    expect(rowOrder()).toHaveLength(5);
+  });
+
+  it('Sessions does the same with its folders', () => {
+    const repos = ['one', 'two', 'three'].map(id => ({ id, name: id }));
+    renderList({ workspaces: repos, sessions: [session({ id: 'u', unread: 1, workspace_id: 'two' }), session({ id: 'x', workspace_id: 'one' }), session({ id: 'y', workspace_id: 'three' })] });
+    fireEvent.click(screen.getByTestId('bots8-sessions-toggle'));
+    expect(rowOrder()).toEqual(['bots8-repo:two']);
+    expect(within(screen.getByTestId('bots8-sessions-toggle')).getByRole('img', { name: '1 unread conversation' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bots8-sessions-more'));
+    expect(rowOrder()).toHaveLength(3);
+  });
+});
+
+describe('a folder of sessions', () => {
+  it('open, it leaves state, news and age to its rows, and speaks for those it does not show', () => {
+    unfold('repo:ws-1', 'repo:ws-2');
+    renderList({ sessions: [session({ id: 'ask', status: 'pending' }), session({ id: 'new', unread: 1 }), ...Array.from({ length: 6 }, (_, i) => session({ id: `c${i}`, workspace_id: 'ws-2', updated_at: `2026-12-01T08:0${9 - i}:00.000Z`, ...(i === 5 ? { status: 'pending' } : {}) }))] });
+    expect(repoToggle('ws-1').querySelector('.side-end')).toHaveTextContent('');
+    expect(signOf(repoToggle('ws-1'))).toBeNull();
+    expect(repoToggle('ws-1')).not.toHaveAttribute('data-unread');
+    // The sixth waits, and only five are on show.
+    expect(signOf(repoToggle('ws-2'))).toHaveTextContent('1');
+    fireEvent.click(repoToggle('ws-1'));
+    expect(signOf(repoToggle('ws-1'))).toHaveTextContent('1');
+    expect(repoToggle('ws-1')).toHaveAttribute('data-unread', 'true');
+  });
+});
+
+describe('the last row of a section', () => {
+  it('adds one more of what it lists', () => {
+    const { actions } = renderList({ bots: [bot({ id: 'b1', name: 'Lead' })], sessions: [session({ id: 'a' })] });
+    fireEvent.click(screen.getByTestId('bots8-add-row'));
+    fireEvent.click(screen.getByTestId('bots8-add-session-row'));
+    expect(actions.addBot).toHaveBeenCalledTimes(1);
+    expect(actions.newSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('bots8-sessions-section').lastElementChild).toBe(screen.getByTestId('bots8-add-session-row'));
+  });
+});
+
+describe('a menu without the mouse', () => {
+  it.each([['a session', 'session-row-a', 'ctx-pin'], ['a bot', 'bots8-bot:b1:open', 'ctx-new-tab'], ['a Worker', 'bots8-worker:w1', 'ctx-new-tab']])('⇧F10 on %s opens it', async (_what, id, entry) => {
+    unfold('repo:ws-1', 'bot:b1');
+    renderList({ bots: [bot({ id: 'b1', name: 'Lead', taskId: 't' })], sessions: [session({ id: 'a' }), session({ id: 'b1-chat' }), session({ id: 'w1', type: 'subtask', task_id: 't' })] });
+    const row = screen.getByTestId(id);
+    expect(row).toHaveAttribute('aria-keyshortcuts', 'Shift+F10');
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    expect(await screen.findByTestId(entry)).toBeInTheDocument();
+  });
+});
+
 describe('the "+" at Sessions', () => {
   const plus = () => screen.getByTestId('bots8-add-session');
 
   it('looks like the one at Bots, says New session and opens the page', () => {
     const { actions } = renderList({ sessions: [session({ id: 'a' })] });
     expect(plus()).toHaveAccessibleName('New session');
-    expect(plus()).toHaveAttribute('title', 'New session');
+    expect(plus()).toHaveAttribute('data-tip', 'New session');
     expect(plus().className).toBe(screen.getByTestId('bots8-add').className);
     expect(plus().parentElement!.className).toBe(screen.getByTestId('bots8-add').parentElement!.className);
     fireEvent.click(plus());

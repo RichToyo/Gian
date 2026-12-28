@@ -1,5 +1,4 @@
 :root {
-  color-scheme: dark;
   user-select: none;
 }
 
@@ -44,75 +43,57 @@ button {
 .capture-status,
 .selection-size,
 .toolbar,
+.options,
 .loupe,
 .text-editor {
   position: fixed;
   z-index: 2;
 }
 
+/* What the page says is dark on any picture, like a tooltip. */
+.target-label,
+.capture-status,
+.selection-size,
+.loupe {
+  color: var(--tip-text);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-small-text);
+  text-align: center;
+  background: var(--tip-bg);
+  border-radius: var(--radius-button);
+  filter: var(--tip-edge);
+  pointer-events: none;
+}
+
 .target-label {
   top: 18px;
   left: 50%;
   max-width: min(520px, calc(100vw - 40px));
-  padding: 8px 13px;
+  padding: var(--tip-pad-y) var(--tip-pad-x);
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.92);
-  font-size: 12px;
-  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: rgba(25, 27, 32, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 999px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
   transform: translateX(-50%);
-  backdrop-filter: blur(16px);
-  pointer-events: none;
-}
-
-.target-label::before {
-  width: 7px;
-  height: 7px;
-  margin-right: 7px;
-  display: inline-block;
-  content: "";
-  background: #48d79c;
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px rgba(53, 199, 89, 0.18);
 }
 
 .capture-status {
   top: 50%;
   left: 50%;
   max-width: min(440px, calc(100vw - 48px));
-  padding: 14px 18px;
-  color: #fff;
-  font-size: 13px;
-  line-height: 20px;
-  text-align: center;
-  background: rgba(24, 26, 31, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  box-shadow: 0 16px 46px rgba(0, 0, 0, 0.4);
+  padding: 12px 16px;
+  font-size: var(--fs-text);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-text);
   transform: translate(-50%, -50%);
   /* Readable over the toolbar on a display too small for both. */
   z-index: 3;
-  pointer-events: none;
 }
 
 .selection-size {
   min-width: 64px;
-  padding: 4px 7px;
-  color: rgba(255, 255, 255, 0.95);
+  padding: 4px 8px;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  line-height: 15px;
-  text-align: center;
-  background: rgba(15, 17, 21, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 5px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-  pointer-events: none;
 }
 
 .loupe {
@@ -120,23 +101,14 @@ button {
   top: 0;
   left: 0;
   width: max-content;
-  padding-bottom: 4px;
+  padding-bottom: 6px;
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.95);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  background: #1e2025;
-  border: 1px solid #ffffff59;
-  border-radius: 7px;
-  box-shadow: 0 0 0 1px #0008, 0 8px 24px #0007;
-  pointer-events: none;
 }
 
 .loupe canvas {
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
   image-rendering: pixelated;
 }
 
@@ -154,22 +126,24 @@ button {
   border-radius: 3px;
 }
 
-[hidden] {
-  display: none !important;
-}
-
-.toolbar {
+/* The bar over a message, as .ui-toolbar in styles/controls.css. */
+.toolbar,
+.options {
+  box-sizing: border-box;
   width: max-content;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
-  padding: 5px;
+  padding: 4px;
   overflow: auto;
-  color: #f7f8fa;
-  background: rgba(30, 32, 37, 0.97);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  box-shadow: 0 3px 9px #0003, 0 10px 32px #0004;
+  color: var(--text);
+  background: var(--surface-overlay);
+  border-radius: var(--radius-float);
+  box-shadow: 0 0 0 1px var(--border), 0 1px 3px rgb(0 0 0 / 0.08);
   cursor: default;
+}
+
+.options {
+  box-shadow: 0 0 0 1px var(--border), 0 4px 6px -4px rgb(0 0 0 / 0.1), 0 10px 15px -3px rgb(0 0 0 / 0.1);
 }
 
 .tools,
@@ -177,98 +151,111 @@ button {
 .widths,
 .fonts,
 .covers,
-.selected,
 .colors {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 2px;
 }
 
-.options {
-  margin: 5px 4px 0;
-  padding-top: 5px;
-  border-top: 1px solid #ffffff24;
-  gap: 14px;
-}
-
-.divider {
+.divider,
+.options > :not([hidden]) ~ :is(.covers, .colors)::before {
+  flex: none;
   width: 1px;
-  height: 21px;
-  margin: 0 5px;
-  background: #ffffff30;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+}
+
+.options > :not([hidden]) ~ :is(.covers, .colors)::before {
+  content: "";
 }
 
 button {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  box-sizing: border-box;
+  width: var(--tool-button);
+  height: var(--tool-button);
   padding: 0;
-  color: #e5e7eb;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-bold);
+  font-variant-numeric: tabular-nums;
   background: transparent;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-button);
   cursor: pointer;
+  transition: var(--time-control) var(--ease-control);
+  transition-property: color, background-color;
 }
 
 button svg {
-  width: 19px;
-  height: 19px;
+  width: var(--tool-icon);
+  height: var(--tool-icon);
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-line-18);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
-button:hover:not(:disabled) {
-  background: #ffffff20;
+button:hover {
+  color: var(--text);
+  background: var(--row-hover);
+}
+
+button:active {
+  background: color-mix(in oklab, transparent, var(--text) 12%);
 }
 
 button[aria-pressed="true"] {
-  color: #50e7a1;
-  background: #3cd69524;
+  color: var(--text);
+  background: var(--row-active);
 }
 
 button:disabled {
-  opacity: 0.3;
+  color: var(--text-disabled);
+  background: transparent;
   cursor: default;
 }
 
 button:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
-#cancel-button:hover {
-  color: #ff8183;
+/* The color the tool in use draws in, while its menu is shut. */
+button[data-tool][aria-expanded]:not([data-tool="cover"])::after {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 8px;
+  height: 8px;
+  content: "";
+  background: var(--now);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--text-3), 0 0 0 2px var(--surface-overlay);
 }
 
 #complete-button {
-  margin-left: 3px;
-  background: #27d885;
-  color: #0c291d;
+  margin-left: 4px;
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 #complete-button:hover {
-  background: #51e99d;
+  background: var(--accent-hover);
 }
 
-#complete-button svg {
-  stroke-width: 2.6;
-}
-
-.options button {
-  width: 30px;
-  height: 28px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+#complete-button:focus-visible {
+  outline-offset: 2px;
 }
 
 .covers button {
   width: auto;
-  padding: 0 9px;
+  padding: 0 10px;
 }
 
 .widths i {
@@ -279,8 +266,9 @@ button:focus-visible {
 
 .colors button,
 .custom-color {
-  width: 24px;
-  height: 28px;
+  position: relative;
+  width: 26px;
+  height: var(--tool-button);
   background: none;
   display: grid;
   place-items: center;
@@ -290,18 +278,27 @@ button:focus-visible {
 .colors button::before,
 .custom-color::before {
   content: "";
-  width: 15px;
-  height: 15px;
-  border: 1px solid #ffffff48;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--swatch, conic-gradient(red, #ff0, #0f0, #0ff, #00f, #f0f, red));
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.colors button:hover::before,
+.custom-color:hover::before {
+  box-shadow: 0 0 0 1px var(--surface-overlay), 0 0 0 2px var(--text-3);
 }
 
 .colors button[aria-pressed="true"]::before,
-.custom-color.active::before,
-.custom-color:focus-within::before {
-  outline: 1.5px solid white;
-  outline-offset: 2px;
+.custom-color.active::before {
+  box-shadow: 0 0 0 2px var(--surface-overlay), 0 0 0 4px var(--text);
+}
+
+.custom-color:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-button);
 }
 
 .custom-color input {
@@ -331,8 +328,12 @@ button:focus-visible {
   cursor: text;
 }
 
-@media (max-width: 667px) {
-  .divider { display: none; }
-  .tools button { width: 30px; }
-  .options { gap: 4px; }
+/* Too narrow for one row: the tools, and below them what is done with the picture. */
+@media (max-width: 619px) {
+  .toolbar { --tool: min(var(--tool-button), calc((100vw - 28px) / 10)); }
+  .tools { width: calc(10 * var(--tool)); }
+  .tools > button { width: var(--tool); }
+  .divider { width: 100%; height: 0; margin: 0; }
+  .divider ~ .divider { display: none; }
+  #complete-button { margin-left: 0; }
 }

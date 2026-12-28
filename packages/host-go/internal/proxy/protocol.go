@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -329,7 +330,7 @@ var (
 // redactEmbeddedJSONFragments scans arbitrary log/diagnostic text for embedded JSON objects or
 // arrays (even after plain-text log prefixes like "[proxy] err: {...}") and recursively redacts
 // all secret keys and nested JSON strings (P1-07, P1-10).
-func redactEmbeddedJSONFragments(s string, depth int) (string, bool) {
+func redactEmbeddedJSONFragments(s string, depth int, approval bool) (string, bool) {
 	if depth >= 6 || (!strings.ContainsRune(s, '{') && !strings.ContainsRune(s, '[')) {
 		return s, false
 	}
@@ -345,7 +346,12 @@ func redactEmbeddedJSONFragments(s string, depth int) (string, bool) {
 			if err := dec.Decode(&parsed); err == nil {
 				consumed := int(dec.InputOffset())
 				if consumed > 0 && i+consumed <= len(s) {
-					redacted := redactDiagnosticValueDepth(parsed, depth+1)
+					redacted := redactDiagnosticValueDepth(parsed, depth+1, approval)
+					if approval && reflect.DeepEqual(parsed, redacted) {
+						out.WriteString(s[i : i+consumed])
+						i += consumed
+						continue
+					}
 					if b, mErr := json.Marshal(redacted); mErr == nil {
 						out.Write(b)
 						i += consumed
@@ -367,7 +373,38 @@ func redactEmbeddedJSONFragments(s string, depth int) (string, bool) {
 }
 
 func redactDiagnosticTextDepth(raw string, depth int) string {
+	s := redactText(raw, depth, false)
+	if len(s) > 1024 {
+		return truncateUTF8Bytes(s, 1024) + "..."
+	}
+	return s
+}
+
+// A diagnostic can be abbreviated. A command awaiting permission cannot:
+// a second command after the first kilobyte is just as important as the first.
+func RedactApprovalText(raw string) string {
+	return redactText(raw, 0, true)
+}
+
+var approvalHeader = regexp.MustCompile(`(?i)'((?:proxy-)?authorization)\s*:\s*[^'\r\n]*'|"((?:proxy-)?authorization)\s*:\s*(?:[^"\\\r\n]|\\.)*"`)
+var approvalUserinfo = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
+var approvalJWT = regexp.MustCompile(`\beyJ[\w-]+\.[\w-]+\.[\w-]+\b`)
+var approvalFlag = regexp.MustCompile(`(?i)(--[\w-]*(?:token|secret|password|passwd|api[-_]?key|credential|cookie|auth)(?:\s+|=))(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;]+)`)
+var approvalAssignment = regexp.MustCompile(`(?i)\b([\w-]*` + secretKeyNameCore + `[\w-]*=)(?:"(?:[^"\\]|\\.)*"|'[^']*')`)
+
+func redactText(raw string, depth int, approval bool) string {
 	s := ansiControlPattern.ReplaceAllString(raw, "")
+	if approval {
+		// A quoted header ends at the matching quote. Keep subsequent
+		// arguments and shell operators visible, including on a single line.
+		s = approvalHeader.ReplaceAllStringFunc(s, func(header string) string {
+			return header[:strings.IndexByte(header, ':')] + " [REDACTED]" + header[len(header)-1:]
+		})
+		s = approvalUserinfo.ReplaceAllString(s, "${1}[REDACTED]@")
+		s = approvalJWT.ReplaceAllString(s, "[REDACTED]")
+		s = approvalFlag.ReplaceAllString(s, "${1}[REDACTED]")
+		s = approvalAssignment.ReplaceAllString(s, "${1}[REDACTED]")
+	}
 	// P1-07 + P1-10: Recursively parse & redact BOTH whole-string JSON and log-prefixed embedded
 	// JSON fragments (including nested JSON inside string fields).
 	hadUnparseableJSON := false
@@ -377,17 +414,16 @@ func redactDiagnosticTextDepth(raw string, depth int) string {
 			(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
 			var parsed any
 			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
-				redacted := redactDiagnosticValueDepth(parsed, depth+1)
+				redacted := redactDiagnosticValueDepth(parsed, depth+1, approval)
 				if b, err := json.Marshal(redacted); err == nil {
-					s = string(b)
-					if len(s) > 1024 {
-						s = truncateUTF8Bytes(s, 1024) + "..."
+					if approval && reflect.DeepEqual(parsed, redacted) {
+						return s
 					}
-					return s
+					return string(b)
 				}
 			}
 		}
-		s, hadUnparseableJSON = redactEmbeddedJSONFragments(s, depth)
+		s, hadUnparseableJSON = redactEmbeddedJSONFragments(s, depth, approval)
 	}
 	s = secretJSONPattern.ReplaceAllString(s, `"$1":"[REDACTED]"`)
 	s = genericJSONKVPattern.ReplaceAllStringFunc(s, func(match string) string {
@@ -426,9 +462,6 @@ func redactDiagnosticTextDepth(raw string, depth int) string {
 				s = "[REDACTED STRUCTURED DIAGNOSTIC]"
 			}
 		}
-	}
-	if len(s) > 1024 {
-		s = truncateUTF8Bytes(s, 1024) + "..."
 	}
 	return s
 }
@@ -469,6 +502,11 @@ func redactTextualKVPairs(s string) string {
 		key := s[pos+loc[2] : pos+loc[3]]
 		sep := s[pos+loc[4] : pos+loc[5]]
 		if isSensitiveDiagnosticKey(key) {
+			if strings.HasPrefix(s[matchEnd:], "[REDACTED]") {
+				out.WriteString(s[pos:matchEnd])
+				pos = matchEnd
+				continue
+			}
 			if valLoc := textualKVValPattern.FindStringIndex(s[matchEnd:]); valLoc != nil {
 				out.WriteString(s[pos:matchStart])
 				out.WriteString(key)
@@ -493,9 +531,12 @@ func isSensitiveDiagnosticKey(k string) bool {
 	return secretCamelKeyNamePattern.MatchString(k)
 }
 
-func redactDiagnosticValueDepth(v any, depth int) any {
+func redactDiagnosticValueDepth(v any, depth int, approval bool) any {
 	switch tv := v.(type) {
 	case string:
+		if approval {
+			return redactText(tv, depth, true)
+		}
 		return redactDiagnosticTextDepth(tv, depth)
 	case map[string]any:
 		out := make(map[string]any, len(tv))
@@ -504,13 +545,13 @@ func redactDiagnosticValueDepth(v any, depth int) any {
 				out[k] = "[REDACTED]"
 				continue
 			}
-			out[k] = redactDiagnosticValueDepth(val, depth)
+			out[k] = redactDiagnosticValueDepth(val, depth, approval)
 		}
 		return out
 	case []any:
 		out := make([]any, len(tv))
 		for i, item := range tv {
-			out[i] = redactDiagnosticValueDepth(item, depth)
+			out[i] = redactDiagnosticValueDepth(item, depth, approval)
 		}
 		return out
 	default:
@@ -521,7 +562,7 @@ func redactDiagnosticValueDepth(v any, depth int) any {
 // RedactDiagnosticValue recursively redacts secret keys and string values (including nested JSON
 // strings) in structured diagnostic/error payloads before emitting them over WS or logs (P1-10, P1-13).
 func RedactDiagnosticValue(v any) any {
-	return redactDiagnosticValueDepth(v, 0)
+	return redactDiagnosticValueDepth(v, 0, false)
 }
 
 // RPCErrorData holds the structured data payload of a -32000 domain error.

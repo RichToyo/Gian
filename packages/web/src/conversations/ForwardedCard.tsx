@@ -13,7 +13,7 @@
  */
 import { useId, useState } from 'react';
 import { Hash, MessageSquare } from 'lucide-react';
-import { formatTime } from '@gian/chat-ui';
+import { formatDayTime, MESSAGE_FACE, MessageRow } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar } from '../bots/channel/avatars.js';
 import { useT } from '../i18n/index.js';
@@ -75,7 +75,7 @@ function ForwardedItem({ message, bots }: { message: ForwardedMessage; bots: Rea
         </span>
         <b className="cv-fwd-name">{name}</b>
         {message.author.remote && <span className="cv-fwd-host">· {message.author.remote.environmentName}</span>}
-        {message.at > 0 && Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatTime(message.at)}</time>}
+        {message.at > 0 && Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatDayTime(message.at)}</time>}
       </div>
       <div className="cv-fwd-body msg-text md"><MentionMarkdown text={message.text} /></div>
     </li>
@@ -123,18 +123,11 @@ export function ForwardedCardBody({ card, bots }: { card: ForwardCard; bots: Rea
 export function ForwardedRow({ card, bots }: { card: ForwardCard; bots: ReadonlyMap<string, BotLook> }) {
   const t = useT();
   const note = forwardNote(card.note);
-  const at = new Date(card.at);
   return (
-    <article className="cv-msg cv-fwd-row" data-entry-id={card.id} data-testid={`forwarded-${card.id}`} data-author="owner">
-      <div className="cv-gut"><OwnerAvatar size={32} /></div>
-      <div className="cv-main">
-        <header className="cv-hd">
-          <b>{t('channel.you')}</b>
-          {card.at > 0 && Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{formatTime(card.at)}</time>}
-        </header>
-        {note && <div className="cv-bd msg-text md" data-testid={`forwarded-note-${card.id}`}><MentionMarkdown text={note} /></div>}
-        <ForwardedCardBody card={card} bots={bots} />
-      </div>
-    </article>
+    <MessageRow className="cv-fwd-row" data-entry-id={card.id} data-testid={`forwarded-${card.id}`} data-author="owner"
+                face={<OwnerAvatar size={MESSAGE_FACE} />} name={<b>{t('channel.you')}</b>} spoken={t('channel.you')} at={card.at > 0 ? card.at : null}>
+      {note && <div className="cv-bd msg-text md" data-testid={`forwarded-note-${card.id}`}><MentionMarkdown text={note} /></div>}
+      <ForwardedCardBody card={card} bots={bots} />
+    </MessageRow>
   );
 }

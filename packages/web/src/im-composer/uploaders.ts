@@ -9,6 +9,7 @@
  * forwards that path (never a copy of a file on disk).
  */
 import { useMemo } from 'react';
+import { servedAttachmentUrl } from '../attachments.js';
 import { dispatchAttachmentUpload } from '../operations/message.js';
 import { nextClientKey } from '../conversations/scope-memory.js';
 import { runUploadChannelAttachment } from '../operations/groups.js';
@@ -18,7 +19,9 @@ import type { ImUploader } from './ImComposer.js';
 export function useSessionUploader(sessionId: string | null | undefined): ImUploader | null {
   const dispatch = useOperationDispatchOptional();
   return useMemo(() => (dispatch && sessionId
-    ? (file: File) => dispatchAttachmentUpload(dispatch, { sessionId, blob: file, filename: file.name })
+    ? Object.assign((file: File) => dispatchAttachmentUpload(dispatch, { sessionId, blob: file, filename: file.name }), {
+        urlOf: (path: string) => servedAttachmentUrl(sessionId, path),
+      })
     : null), [dispatch, sessionId]);
 }
 

@@ -21,13 +21,14 @@ import { MarkdownText } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { markdownMentionSlots, mentionTargets, splitMentions, type MentionMember, type MentionTarget } from './mentions.js';
 import type { ConversationDirectoryEntry } from './shared-types.js';
+import { tip } from '../ui/index.js';
 
 export const MentionTargetsContext = createContext<readonly MentionTarget[]>([]);
 
 export function MentionPill({ text, target }: { text: string; target: MentionTarget }) {
   return (
     <span className="cv-mention" data-self={target.self ? 'true' : undefined} data-kind={target.kind}
-          data-testid="mention-pill" title={target.self ? undefined : `@${target.name}`}>
+          data-testid="mention-pill" {...tip(target.self ? undefined : `@${target.name}`)}>
       {text}
     </span>
   );

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { arrive, clearNav, depart, initialNav, nextEntry, sameLocation, type NavLocation, type NavState } from './nav-model.js';
+import { arrive, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, sameLocation, type NavLocation, type NavState } from './nav-model.js';
 import { recentKey, recentTargets, touch, updateRecent, type RecentPlace, type RecentTarget } from './recent-places.js';
 
 /**
@@ -39,6 +39,12 @@ export function useNavigation({ location, exists, open, describe }: {
     setState(next);
   }, []);
 
+  /** The bot whose page the owner is led to, and the gesture that does it. */
+  const leading = useRef<{ botId: string; gesture: number } | null>(null);
+  /** Before a bot's page opens: "Open in Bot" leads there, anything else just opens it. */
+  const led = useCallback((botId: string) => { leading.current = { botId, gesture: gesture.current }; commit(lead(stateRef.current, botId)); }, [commit]);
+  const opened = useCallback((botId: string) => commit(openedByItself(stateRef.current, botId)), [commit]);
+
   /** List rows for what `from` shows and `other` does not. */
   const rows = useCallback((from: NavLocation | null, other: NavLocation | null): RecentPlace[] => {
     const still = new Set(other ? recentTargets(other).map(recentKey) : []);
@@ -51,23 +57,24 @@ export function useNavigation({ location, exists, open, describe }: {
   // render, so its key says when it changed.
   const settle = useCallback(() => {
     const { location: now, exists: can } = latest.current;
-    commit(arrive(stateRef.current, now, { gesture: gesture.current, exists: can, closed: closing.current === gesture.current }));
+    const led = now.place.kind === 'bot' && leading.current?.botId === now.place.botId && leading.current.gesture === gesture.current;
+    if (led) leading.current = null;
+    commit(arrive(stateRef.current, now, { gesture: gesture.current, exists: can, closed: closing.current === gesture.current, led }));
+    return led;
   }, [commit]);
   const key = JSON.stringify(location);
   useLayoutEffect(() => {
     const before = stateRef.current;
-    settle();
+    const led = settle();
     const next = stateRef.current;
     // A visit (not a restore, not a change on its own) joins the list, after
     // what it left.
-    if (before.pending === null && next.gesture !== before.gesture && !sameLocation(before.here, next.here)) {
+    if (before.pending === null && (led || next.gesture !== before.gesture) && !sameLocation(before.here, next.here)) {
       updateRecent(list => touch(list, [...rows(before.here, next.here), ...rows(next.here, before.here)]));
     }
   }, [key, settle, rows]);
 
-  const go = useCallback((delta: -1 | 1) => {
-    const index = nextEntry(stateRef.current, delta, latest.current.exists);
-    if (index === null) return;
+  const jump = useCallback((index: number) => {
     gesture.current += 1;
     const target = stateRef.current.entries[index]!;
     commit(depart(stateRef.current, index, gesture.current));
@@ -75,6 +82,18 @@ export function useNavigation({ location, exists, open, describe }: {
     // Forward right after a Back that still loads: we never left.
     if (sameLocation(target, latest.current.location)) settle();
   }, [commit, settle]);
+  const go = useCallback((delta: -1 | 1) => {
+    const index = nextEntry(stateRef.current, delta, latest.current.exists);
+    if (index !== null) jump(index);
+  }, [jump]);
+  /** Back to where a bot's page was led to from: that visit, so › leads to the bot again. */
+  const back = useCallback((botId: string) => {
+    const index = originEntry(stateRef.current, botId, latest.current.exists);
+    if (index !== null) { jump(index); return; }
+    const place = stateRef.current.origins[botId];
+    // Its visit fell off the end: a new one.
+    if (place) { gesture.current += 1; latest.current.open({ place, file: latest.current.location.file }); }
+  }, [jump]);
 
   const clear = useCallback(() => {
     commit(clearNav(stateRef.current));
@@ -90,11 +109,19 @@ export function useNavigation({ location, exists, open, describe }: {
   return useMemo(() => ({
     canGoBack: nextEntry(state, -1, exists) !== null,
     canGoForward: nextEntry(state, 1, exists) !== null,
+    /** Where a bot's page leads back to; null: nowhere, or that is gone. */
+    origin: (botId: string) => {
+      const place = state.origins[botId];
+      return place && exists({ place, file: null }) ? place : null;
+    },
     go,
+    back,
     clear,
     intent,
     closed,
-  }), [state, exists, go, clear, intent, closed]);
+    led,
+    opened,
+  }), [state, exists, go, back, clear, intent, closed, led, opened]);
 }
 
 export type Navigation = ReturnType<typeof useNavigation>;

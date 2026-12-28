@@ -5,9 +5,9 @@
 // clipped by the panel. A thread now sits in its conversation's right
 // sidebar (R-UI1). Guarded here: the height chain (tab → view → pane →
 // reply list) lets the reply list
-// scroll on its own, and the composer is the list's sticky last row (as in
-// Slack: under the last reply while short, docked at the bottom once the
-// replies overflow). The rendered check (40 replies and 2–3, small and
+// scroll on its own, and the composer is the list's sticky last row (under
+// the last reply while short, docked at the bottom once the replies
+// overflow). The rendered check (40 replies and 2–3, small and
 // large windows) is harness/probe-thread-scroll.mjs.
 import { readFileSync } from 'node:fs';
 import { act, render, screen, within } from '@testing-library/react';
@@ -36,23 +36,26 @@ const decl = (body: string, property: string) => new RegExp(`(^|;)\\s*${property
 
 describe('the thread pane fills its container, and its replies scroll', () => {
   const conversations = read('src/styles/conversations.css');
+  const rightPane = read('src/styles/right-pane.css');
 
   it('the reply list is the scroller: flex 1, min-height 0, overflow auto', () => {
     const body = ruleFor(conversations, '.cv-pane-body')!;
     expect(decl(body.body, 'flex')).toBe('1');
     expect(decl(body.body, 'min-height')).toBe('0');
-    expect(decl(body.body, 'overflow')).toBe('auto');
-    const pane = ruleFor(conversations, '.cv-pane')!;
+    expect(decl(body.body, 'overflow')).toBe('hidden auto');
+    const pane = ruleFor(rightPane, '.right-pane')!;
     expect(decl(pane.body, 'display')).toBe('flex');
     expect(decl(pane.body, 'flex-direction')).toBe('column');
     expect(decl(pane.body, 'min-height')).toBe('0');
   });
 
   it('in the right sidebar the pane fills the conversation’s height (a bounded chain down from the tab)', () => {
-    const view = ruleFor(conversations, '.cv-view')!;
+    const view = ruleFor(rightPane, '.right-pane-page')!;
     expect(decl(view.body, 'display')).toBe('flex');
     expect(decl(view.body, 'height')).toBe('100%');
     expect(decl(view.body, 'min-height')).toBe('0');
+    const cols = ruleFor(rightPane, '.right-pane-host')!;
+    expect([decl(cols.body, 'display'), decl(cols.body, 'flex'), decl(cols.body, 'min-height')]).toEqual(['flex', '1', '0']);
     const host = ruleFor(conversations, '.cv-host-tab')!;
     expect(decl(host.body, 'height')).toBe('100%');
     expect(decl(host.body, 'min-height')).toBe('0');
@@ -66,8 +69,8 @@ describe('the thread pane fills its container, and its replies scroll', () => {
   });
 
   it('gives the thread scroller enough top padding to clear the root row’s floating hover toolbar', () => {
-    const body = ruleFor(conversations, '.cv-thread-drawer .cv-pane-body')!;
-    const acts = ruleFor(conversations, '.cv-acts')!;
+    const body = ruleFor(conversations, '.cv-pane-body')!;
+    const acts = ruleFor(read('../chat-ui/styles/message-row.css'), '.cv-acts')!;
     const topPadding = Number.parseFloat(decl(body.body, 'padding-top') ?? decl(body.body, 'padding')?.split(/\s+/)[0] ?? 'NaN');
     const actsTop = Number.parseFloat(decl(acts.body, 'top') ?? 'NaN');
     expect(Number.isFinite(topPadding)).toBe(true);
@@ -86,7 +89,7 @@ describe('the thread composer is the reply list’s last row', () => {
     const thread = await act(async () => store.loadThread('build', 'question')) as ConversationThread;
     render(
       <LocaleProvider>
-        <ConversationThreadPane thread={thread} kind="group" bots={new Map()} onClose={() => {}} onSend={async () => undefined} />
+        <ConversationThreadPane thread={thread} kind="group" bots={new Map()} onSend={async () => undefined} />
       </LocaleProvider>,
     );
     const scroller = screen.getByTestId('thread-scroll');

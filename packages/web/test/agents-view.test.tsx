@@ -11,6 +11,7 @@ import type {
   UserAgentStatus,
 } from '@gian/shared';
 import { AgentDefaultsTab } from '../src/agents/AgentDefaultsTab.js';
+import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
 import { AgentsView } from '../src/views/AgentsView.js';
 import { AgentDialog } from '../src/views/agent-dialog.js';
 import { renderWithOperations } from './operation-test-utils.js';
@@ -20,6 +21,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import * as api from '../src/api.js';
 import type { GianWs } from '../src/ws.js';
 import { projectedCatalog } from '../../proxies/antigravity-proxy/test/fixtures/config-options.js';
+import { choose, optionsOf } from './select.js';
 
 // Agents page = My Agents + shared Agent Integrations, driven by the
 // Host catalog projection (catalog.items) and the open pluginId contract.
@@ -376,6 +378,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     seq = 0;
+    configureProxiesApi(null);
     __resetFeedback();
     delete (window as { gianDesktop?: unknown }).gianDesktop;
     delete (window as { matchMedia?: unknown }).matchMedia;
@@ -402,8 +405,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     // 0.8.2 WS-4a: "Your agents" rows and one Integrations row per item.
     await screen.findByTestId('agent-row-agent-1');
-    expect(screen.getByTestId('agent-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
-    await waitFor(() => expect(screen.getByTestId('agent-integrations-list').querySelectorAll('[data-agp-row]')).toHaveLength(5));
+    expect(screen.getByTestId('agent-list').querySelectorAll('.side-row')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByTestId('agent-integrations-list').querySelectorAll('.side-row')).toHaveLength(5));
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
     expect(screen.queryByRole('searchbox')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
@@ -412,11 +415,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
     expect(screen.queryByTestId('agent-draft-panel')).toBeNull();
     const integration = within(dialog).getByRole('combobox', { name: 'Agent Integration' });
-    expect(within(integration).getByRole('option', { name: 'Acme Ready' })).toBeTruthy();
-    expect(within(integration).getByRole('option', { name: 'Custom' })).toBeTruthy();
+    const offered = optionsOf(integration).map(option => option.label);
+    expect(offered).toEqual(expect.arrayContaining(['Acme Ready', 'Custom']));
     // 0.8.2 WS-4a (Q29): a not-installed Proxy is offered under "Downloads
     // when you create", and installs right after the Agent is created.
-    expect(within(integration).getByRole('option', { name: 'Acme Installable' })).toBeTruthy();
+    expect(offered).toContain('Acme Installable');
   });
 
   it('opens a My Agent Integration on the home management surface', async () => {
@@ -449,12 +452,13 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([bystander()], catalogList([READY, orphan]));
     renderAgents();
     await screen.findByTestId('catalog-item-io.acme.ready');
-    expect(screen.getByTestId('agent-integrations-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
+    expect(screen.getByTestId('agent-integrations-list').querySelectorAll('.side-row')).toHaveLength(1);
     expect(screen.queryByTestId('catalog-item-grok')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(within(dialog).getByRole('option', { name: 'Acme Ready' })).toBeTruthy();
-    expect(within(dialog).queryByRole('option', { name: 'grok' })).toBeNull();
+    const offered = optionsOf(within(dialog).getByRole('combobox', { name: 'Agent Integration' })).map(option => option.label);
+    expect(offered).toContain('Acme Ready');
+    expect(offered).not.toContain('grok');
   });
 
   it('uninstalls an Integration after a confirm that names the linked Agent count', async () => {
@@ -662,9 +666,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.click(save);
     expect(api.createAgent).not.toHaveBeenCalled();
 
-    fireEvent.change(within(dialog).getByLabelText('Agent Integration'), {
-      target: { value: 'io.acme.second' },
-    });
+    choose(within(dialog).getByLabelText('Agent Integration'), 'io.acme.second');
     expect(await within(dialog).findByText('/Users/test/.second')).toBeTruthy();
     await act(async () => {
       resolveFirst({
@@ -847,7 +849,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       (within(dialog).getByLabelText('Use an existing HOME') as HTMLInputElement).disabled,
     ).toBe(false));
     fireEvent.click(within(dialog).getByLabelText('Use an existing HOME'));
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/custom-home' },
     });
 
@@ -857,7 +859,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       </LocaleProvider>,
     );
     await waitFor(() => expect(api.loadAgentDraftDefaults).toHaveBeenCalledTimes(2));
-    expect((within(dialog).getByLabelText('HOME Path') as HTMLInputElement).value)
+    expect((within(dialog).getByRole('textbox', { name: 'HOME Path' }) as HTMLInputElement).value)
       .toBe('/Users/test/custom-home');
     expect(within(dialog).getByLabelText('Create a new Gian-managed HOME')).not.toBeChecked();
     await waitFor(() => expect(
@@ -943,17 +945,15 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       (within(dialog).getByLabelText('Use an existing HOME') as HTMLInputElement).disabled,
     ).toBe(false));
     fireEvent.click(within(dialog).getByLabelText('Use an existing HOME'));
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/typed-home' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Agent Integration'), {
-      target: { value: 'io.acme.second' },
-    });
+    choose(within(dialog).getByLabelText('Agent Integration'), 'io.acme.second');
     expect(await within(dialog).findByText('/Users/test/.second')).toBeTruthy();
     expect(within(dialog).queryByDisplayValue('/Users/test/typed-home')).toBeNull();
     expect(within(dialog).getByLabelText(/Use default HOME/)).toBeChecked();
     fireEvent.click(within(dialog).getByLabelText('Use an existing HOME'));
-    expect((within(dialog).getByLabelText('HOME Path') as HTMLInputElement).value).toBe('');
+    expect((within(dialog).getByRole('textbox', { name: 'HOME Path' }) as HTMLInputElement).value).toBe('');
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -994,7 +994,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       (within(dialog).getByLabelText('Use an existing HOME') as HTMLInputElement).disabled,
     ).toBe(false));
     fireEvent.click(within(dialog).getByLabelText('Use an existing HOME'));
-    const home = within(dialog).getByLabelText('HOME Path') as HTMLInputElement;
+    const home = within(dialog).getByRole('textbox', { name: 'HOME Path' }) as HTMLInputElement;
     expect(home.value).toBe('');
     fireEvent.click(within(dialog).getByRole('button', { name: /Browse/ }));
     await waitFor(() => expect(home.value).toBe('/Users/test/custom-home'));
@@ -1011,7 +1011,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await screen.findByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    fireEvent.change(within(dialog).getByLabelText('Agent Integration'), { target: { value: '__custom__' } });
+    choose(within(dialog).getByLabelText('Agent Integration'), '__custom__');
 
     // Custom mode: Proxy picker plus required Runtime/HOME path fields; the
     // managed/default HOME radios are replaced by a required HOME input.
@@ -1023,7 +1023,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.change(within(dialog).getByLabelText('Runtime Path'), {
       target: { value: '/Users/test/bin/acme-runtime' },
     });
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/custom-home' },
     });
     expect(save.disabled).toBe(false);
@@ -1049,7 +1049,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(within(dialog).getByLabelText('Agent Integration')).toHaveValue('__custom__');
     expect(within(dialog).getByLabelText('Proxy')).toHaveValue('io.acme.company');
     fireEvent.change(within(dialog).getByLabelText('Runtime Path'), { target: { value: '/test/bin/runtime' } });
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), { target: { value: '/test/home' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), { target: { value: '/test/home' } });
     fireEvent.click(within(dialog).getByTestId('agent-create-save'));
     await waitFor(() => expect(api.createAgent).toHaveBeenCalledWith(expect.objectContaining({
       pluginId: 'io.acme.company', runtime: { kind: 'custom', path: '/test/bin/runtime' },
@@ -1067,17 +1067,17 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await screen.findByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    fireEvent.change(within(dialog).getByLabelText('Agent Integration'), { target: { value: '__custom__' } });
+    choose(within(dialog).getByLabelText('Agent Integration'), '__custom__');
     fireEvent.change(within(dialog).getByLabelText('Runtime Path'), {
       target: { value: '/Users/test/bin/acme-runtime' },
     });
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/custom-home' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Proxy'), { target: { value: 'io.acme.second' } });
+    choose(within(dialog).getByLabelText('Proxy'), 'io.acme.second');
     expect((within(dialog).getByLabelText('Runtime Path') as HTMLInputElement).value)
       .toBe('/Users/test/bin/acme-runtime');
-    expect((within(dialog).getByLabelText('HOME Path') as HTMLInputElement).value)
+    expect((within(dialog).getByRole('textbox', { name: 'HOME Path' }) as HTMLInputElement).value)
       .toBe('/Users/test/custom-home');
     fireEvent.click(within(dialog).getByTestId('agent-create-save'));
     await waitFor(() => expect(api.createAgent).toHaveBeenCalledWith(
@@ -1093,11 +1093,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await screen.findByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    fireEvent.change(within(dialog).getByLabelText('Agent Integration'), { target: { value: '__custom__' } });
+    choose(within(dialog).getByLabelText('Agent Integration'), '__custom__');
     fireEvent.change(within(dialog).getByLabelText('Runtime Path'), {
       target: { value: '/Users/test/bin/acme-runtime' },
     });
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/custom-home' },
     });
     fireEvent.click(within(dialog).getByTestId('agent-create-save'));
@@ -1119,6 +1119,67 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     // Launch tab (saved through PATCH runtime with the restart warning).
     expect((within(panel).getByTestId('agent-runtime-input') as HTMLInputElement).value)
       .toBe('/Users/test/bin/claude-company');
+  });
+
+  describe('the program chooser of the desktop app', () => {
+    afterEach(() => { delete (window as { gianDesktop?: unknown }).gianDesktop; });
+    const custom = () => agent({ name: 'Company Claude', runtime: { kind: 'custom', path: '/Users/test/bin/claude-company' } });
+    const openPath = async () => {
+      renderAgents();
+      fireEvent.click(await screen.findByTestId(/^agent-row-/));
+      return await screen.findByTestId('agent-runtime-input') as HTMLInputElement;
+    };
+
+    it('opens where the program is now and puts the chosen one in the field', async () => {
+      const pickProgram = vi.fn().mockResolvedValue('/Users/test/bin/claude-next');
+      (window as { gianDesktop?: unknown }).gianDesktop = { files: { pickProgram } };
+      mockApi([custom()]);
+      const field = await openPath();
+      fireEvent.click(screen.getByTestId('agent-runtime-choose'));
+      await waitFor(() => expect(field.value).toBe('/Users/test/bin/claude-next'));
+      expect(pickProgram.mock.calls).toEqual([[{ defaultPath: '/Users/test/bin/claude-company' }]]);
+      expect(api.pickAgentRuntime).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('changes nothing when it is cancelled, and asks nobody else', async () => {
+      const pickProgram = vi.fn().mockResolvedValue(null);
+      (window as { gianDesktop?: unknown }).gianDesktop = { files: { pickProgram } };
+      mockApi([custom()]);
+      const field = await openPath();
+      fireEvent.click(screen.getByTestId('agent-runtime-choose'));
+      await waitFor(() => expect(pickProgram).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect((screen.getByTestId('agent-runtime-choose') as HTMLButtonElement).disabled).toBe(false));
+      expect(field.value).toBe('/Users/test/bin/claude-company');
+      expect(api.pickAgentRuntime).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('is there for a new agent as well', async () => {
+      const pickProgram = vi.fn().mockResolvedValue('/Users/test/bin/acme');
+      (window as { gianDesktop?: unknown }).gianDesktop = { files: { pickProgram } };
+      mockApi([], catalogList([EXTERNAL_READY]));
+      renderAgents();
+      fireEvent.click(await screen.findByTestId('agents-add'));
+      const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
+      choose(within(dialog).getByLabelText('Agent Integration'), '__custom__');
+      const path = within(dialog).getByLabelText('Runtime Path') as HTMLInputElement;
+      fireEvent.click(within(path.closest('.wsn-row') as HTMLElement).getByRole('button', { name: 'Browse…' }));
+      await waitFor(() => expect(path.value).toBe('/Users/test/bin/acme'));
+      expect(pickProgram.mock.calls).toEqual([[{}]]);
+      expect(api.pickAgentRuntime).not.toHaveBeenCalled();
+    });
+
+    it.each([['a browser', undefined], ['an older desktop app', { files: { pathForFile: () => null } }]])('asks the Host in %s, as before', async (_where, bridge) => {
+      if (bridge) (window as { gianDesktop?: unknown }).gianDesktop = bridge;
+      mockApi([custom()]);
+      vi.mocked(api.pickAgentRuntime).mockRejectedValue(new Error('Type or paste the path instead.'));
+      const field = await openPath();
+      fireEvent.click(screen.getByTestId('agent-runtime-choose'));
+      expect(await screen.findByText('Type or paste the path instead.')).toBeTruthy();
+      expect(api.pickAgentRuntime).toHaveBeenCalledTimes(1);
+      expect(field.value).toBe('/Users/test/bin/claude-company');
+    });
   });
 
   it('offers Check again when a custom Runtime changed on disk', async () => {
@@ -1295,9 +1356,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       agent({ id: 'a-on', name: 'On Duty' }),
     ]);
     renderAgents();
-    // 0.8.2 WS-4a: the row's status word is "Off" (agents-page.md §3).
-    expect((await screen.findByTestId('agent-status-a-off')).textContent).toBe('Off');
-    expect(screen.getByTestId('agent-status-a-on').textContent).not.toBe('Off');
+    expect(await screen.findByTestId('agent-status-a-off')).toHaveAccessibleName('Off');
+    expect(screen.getByTestId('agent-status-a-on')).not.toHaveAccessibleName('Off');
     const row = screen.getByTestId('agent-row-a-off');
     expect(row.className).not.toContain('disabled');
   });
@@ -1334,7 +1394,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('home'); // 0.8.2 WS-4a: HOME is on the Home & login tab.
     fireEvent.click(within(panel).getByTestId('agent-home-change'));
-    await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledWith('a-home'));
+    await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-home', {
       home: { kind: 'custom', path: '/Users/test/new-home' },
     }));
@@ -1348,7 +1408,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('home'); // 0.8.2 WS-4a: HOME is on the Home & login tab.
     fireEvent.click(within(panel).getByTestId('agent-home-change'));
-    await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledWith('a-home-cancel'));
+    await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledTimes(1));
     expect(api.updateAgent).not.toHaveBeenCalled();
   });
 
@@ -1366,7 +1426,10 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
-    const nameInput = within(panel).getByLabelText('Name');
+    // Its name is its menu's button; "Rename" turns it into a field.
+    fireEvent.click(within(panel).getByTestId('agent-more'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    const nameInput = within(panel).getByRole('textbox', { name: 'Name' });
     fireEvent.change(nameInput, { target: { value: 'Renamed' } });
     fireEvent.blur(nameInput);
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-1', { name: 'Renamed' }));
@@ -1484,18 +1547,19 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
-    await within(panel).findByRole('option', { name: 'Workspace Write' });
-    const mode = within(panel).getByLabelText('Mode') as HTMLSelectElement;
-    const preset = within(panel).getByTestId('agent-default-option-agent_preset') as HTMLSelectElement;
-    fireEvent.change(within(panel).getByLabelText('Model'), { target: { value: 'deepseek-reasoner' } });
+    const mode = within(panel).getByLabelText('Mode') as HTMLButtonElement;
+    await waitFor(() => expect(mode).toBeEnabled());
+    expect(optionsOf(mode).map(option => option.label)).toContain('Workspace Write');
+    const preset = within(panel).getByTestId('agent-default-option-agent_preset') as HTMLButtonElement;
+    choose(within(panel).getByLabelText('Model'), 'deepseek-reasoner');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-dsh', {
       defaults: { model: 'deepseek-reasoner' },
     }));
     await waitFor(() => expect(mode.disabled).toBe(false));
-    fireEvent.change(mode, { target: { value: 'workspace-write' } });
+    choose(mode, 'workspace-write');
     await waitFor(() => expect(mode.value).toBe('workspace-write'));
     await waitFor(() => expect(preset.disabled).toBe(false));
-    fireEvent.change(preset, { target: { value: 'minimal' } });
+    choose(preset, 'minimal');
     await waitFor(() => expect(preset.value).toBe('minimal'));
     expect(within(panel).getByTestId('agent-default-option-provider')).toBeTruthy();
     await openTab('home');
@@ -1544,7 +1608,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     // A role-less option gated by enabledWhen stays disabled while the stored
     // provider does not satisfy the condition.
     expect(
-      (within(dshPanel).getByTestId('agent-default-option-region') as HTMLSelectElement).disabled,
+      (within(dshPanel).getByTestId('agent-default-option-region') as HTMLButtonElement).disabled,
     ).toBe(true);
 
     fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Claude Agent/ }));
@@ -1564,7 +1628,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     const provider = await waitFor(() => {
-      const select = within(panel).getByTestId('agent-default-option-provider') as HTMLSelectElement;
+      const select = within(panel).getByTestId('agent-default-option-provider') as HTMLButtonElement;
       expect(select.disabled).toBe(false);
       return select;
     });
@@ -1573,7 +1637,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(api.updateAgent).not.toHaveBeenCalled();
 
     const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
-    fireEvent.change(provider, { target: { value: 'vendor-b' } });
+    choose(provider, 'vendor-b');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledTimes(1));
     expect(api.updateAgent).toHaveBeenCalledWith('a-dsh', {
       defaults: { options: { provider: 'vendor-b' } },
@@ -1584,7 +1648,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(provider).toHaveValue('vendor-b'));
     expect(within(panel).getByRole('combobox', { name: 'Model' })).toHaveValue('deepseek-chat');
-    fireEvent.change(provider, { target: { value: 'deepseek-official' } });
+    choose(provider, 'deepseek-official');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledTimes(2));
     expect(api.loadAgents).toHaveBeenCalledTimes(1);
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
@@ -1620,26 +1684,26 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     const permission = await waitFor(() => {
-      const select = within(panel).getByTestId('agent-default-option-agy_tool_permission') as HTMLSelectElement;
+      const select = within(panel).getByTestId('agent-default-option-agy_tool_permission') as HTMLButtonElement;
       expect(select.disabled).toBe(false);
       return select;
     });
-    expect([...permission.options].map(option => option.textContent)).toEqual([
+    expect(optionsOf(permission).map(option => option.label)).toEqual([
       'Use my agy settings', 'Ask', 'Run sandboxed without asking', 'Never ask',
     ]);
     expect(permission.value).toBe('agy-settings');
     // 0.8.2 WS-4a: the option's description is visible help on its row.
     expect(within(panel).getByText(/asks you before it runs a command/)).toBeTruthy();
-    const outside = within(panel).getByTestId('agent-default-option-agy_outside_files') as HTMLSelectElement;
+    const outside = within(panel).getByTestId('agent-default-option-agy_outside_files') as HTMLButtonElement;
     expect(outside.value).toBe('allow');
-    expect([...outside.options].map(option => option.textContent)).toEqual(['Use my agy settings', 'Ask', 'Allow']);
+    expect(optionsOf(outside).map(option => option.label)).toEqual(['Use my agy settings', 'Ask', 'Allow']);
 
-    fireEvent.change(permission, { target: { value: 'always-proceed' } });
+    choose(permission, 'always-proceed');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-agy', {
       defaults: { options: { agy_tool_permission: 'always-proceed' } },
     }));
     // Back to the user's own agy settings: nothing stays stored.
-    fireEvent.change(outside, { target: { value: 'agy-settings' } });
+    choose(outside, 'agy-settings');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-agy', {
       defaults: { options: { agy_outside_files: null } },
     }));
@@ -1655,7 +1719,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(
-      (within(panel).getByTestId('agent-default-option-region') as HTMLSelectElement).disabled,
+      (within(panel).getByTestId('agent-default-option-region') as HTMLButtonElement).disabled,
     ).toBe(false));
   });
 
@@ -1755,7 +1819,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(await screen.findByTestId('catalog-item-io.acme.ready')).toBeTruthy();
     // My Agents recovers its legacy display data too.
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(within(screen.getByTestId('agent-list')).getByRole('button', { name: /Writer/ }).textContent).toContain('Claude Code');
+    expect(within(screen.getByTestId('agent-list')).getByRole('button', { name: /Writer/ })).toHaveAccessibleDescription(/Claude Code/);
   });
 
   it('keyboard activation keeps Integration selection on its detail surface', async () => {
@@ -1878,13 +1942,13 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       (within(dialog).getByLabelText('Use an existing HOME') as HTMLInputElement).disabled,
     ).toBe(false));
     fireEvent.click(within(dialog).getByLabelText('Use an existing HOME'));
-    fireEvent.change(within(dialog).getByLabelText('HOME Path'), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'HOME Path' }), {
       target: { value: '/Users/test/missing-home' },
     });
     fireEvent.click(within(dialog).getByTestId('agent-create-save'));
     const home = await within(dialog).findByTestId('agent-home-error');
     expect(home.textContent).toMatch(/does not exist/);
-    expect((within(dialog).getByLabelText('HOME Path') as HTMLInputElement).value)
+    expect((within(dialog).getByRole('textbox', { name: 'HOME Path' }) as HTMLInputElement).value)
       .toBe('/Users/test/missing-home');
     expect((within(dialog).getByTestId('agent-create-save') as HTMLButtonElement).disabled).toBe(false);
     expect(within(dialog).queryByText('Agent creation failed')).toBeNull();
@@ -1981,15 +2045,21 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
 
   function defaultDropdowns() {
     const fields = {
-      model: screen.getByRole('combobox', { name: 'Model' }) as HTMLSelectElement,
-      thinking: screen.getByRole('combobox', { name: /^(Thinking|Effort)$/ }) as HTMLSelectElement,
-      mode: screen.getByRole('combobox', { name: 'Mode' }) as HTMLSelectElement,
+      model: screen.getByRole('combobox', { name: 'Model' }) as HTMLButtonElement,
+      thinking: screen.getByRole('combobox', { name: /^(Thinking|Effort)$/ }) as HTMLButtonElement,
+      mode: screen.getByRole('combobox', { name: 'Mode' }) as HTMLButtonElement,
     };
-    for (const field of Object.values(fields)) expect(field.tagName).toBe('SELECT');
+    for (const field of Object.values(fields)) expect(field).toHaveAttribute('role', 'combobox');
     for (const name of ['Model', /^(Thinking|Effort)$/, 'Mode']) {
       expect(screen.queryByRole('textbox', { name })).toBeNull();
     }
     return fields;
+  }
+
+  /** What Model offers; nothing while it can't be opened. */
+  function modelNames(): string[] {
+    const model = screen.getByRole<HTMLButtonElement>('combobox', { name: 'Model' });
+    return model.disabled ? [] : optionsOf(model).map(option => option.label);
   }
 
   function renderDetail(
@@ -2043,11 +2113,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(model).toHaveValue('gemini-3.8-flash');
     expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveValue('high');
     expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveValue('default');
-    expect(within(model).queryByRole('option', { name: 'Gemini 3.8 Flash (High)' })).toBeNull();
+    expect(modelNames()).not.toContain('Gemini 3.8 Flash (High)');
     expect(view.onSetDefaults).not.toHaveBeenCalled();
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Effort' }), 'low');
+    choose(screen.getByRole('combobox', { name: 'Effort' }), 'low');
     expect(view.onSetDefaults).toHaveBeenLastCalledWith({ thinking: 'low' });
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'accept-edits');
+    choose(screen.getByRole('combobox', { name: 'Mode' }), 'accept-edits');
     expect(view.onSetDefaults).toHaveBeenLastCalledWith({ mode: 'accept-edits' });
     const stored = { ...initial, defaults: { model: 'gemini-3.8-flash', thinking: 'low', mode: 'accept-edits' } };
     view.unmount();
@@ -2094,17 +2164,17 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
-    const mode = await screen.findByRole('combobox', { name: 'Mode' }) as HTMLSelectElement;
+    const mode = await screen.findByRole('combobox', { name: 'Mode' }) as HTMLButtonElement;
     await waitFor(() => expect(mode).toBeEnabled());
     expect(mode).toHaveValue(scenario.savedMode);
-    expect(Array.from(mode.options, option => option.value)).toEqual([
+    expect(optionsOf(mode).map(option => option.value)).toEqual([
       '',
       ...(scenario.savedMode ? [scenario.savedMode] : []),
       'default', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk',
     ]);
-    expect(Array.from(mode.options, option => option.value)).not.toContain('plan');
+    expect(optionsOf(mode).map(option => option.value)).not.toContain('plan');
     const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
-    fireEvent.change(mode, { target: { value: scenario.selected } });
+    choose(mode, scenario.selected);
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith(scenario.id, {
       defaults: { mode: scenario.selected },
     }));
@@ -2129,7 +2199,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     for (const [key, field] of Object.entries(initial)) {
       expect(field).toBeDisabled();
       expect(field).toHaveValue(saved.defaults[key as keyof typeof initial]);
-      expect(Array.from(field.options, option => option.value)).toEqual(['', field.value]);
     }
     expect(onSetDefaults).not.toHaveBeenCalled();
     pending.resolve(defaultsCatalog(['model', 'thinking', 'mode']));
@@ -2141,11 +2210,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(loaded.model).toHaveValue('stored-model');
     expect(loaded.thinking).toHaveValue('stored-effort');
     expect(loaded.mode).toHaveValue('stored-mode');
-    expect(within(loaded.model).getByRole('option', { name: 'Kept Model' })).toHaveValue('kept-model');
-    expect(within(loaded.thinking).getByRole('option', { name: 'low' })).toHaveValue('low');
-    expect(within(loaded.mode).getByRole('option', { name: 'auto' })).toHaveValue('auto');
+    expect(optionsOf(loaded.model)).toContainEqual({ value: 'kept-model', label: 'Kept Model', disabled: false });
+    expect(optionsOf(loaded.thinking)).toContainEqual({ value: 'low', label: 'low', disabled: false });
+    expect(optionsOf(loaded.mode)).toContainEqual({ value: 'auto', label: 'auto', disabled: false });
     expect(onSetDefaults).not.toHaveBeenCalled();
-    fireEvent.change(loaded.thinking, { target: { value: 'low' } });
+    choose(loaded.thinking, 'low');
     expect(onSetDefaults).toHaveBeenLastCalledWith({ thinking: 'low' });
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
@@ -2171,7 +2240,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       if (fields.includes(name)) expect(field).toBeEnabled();
       else {
         expect(field).toBeDisabled();
-        expect(Array.from(field.options, option => option.value)).toEqual(['', field.value]);
       }
     }
     expect(onSetDefaults).not.toHaveBeenCalled();
@@ -2243,14 +2311,14 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     vi.mocked(api.loadResolvedProxyCatalog).mockRejectedValue(new Error('must not resolve'));
     const original = detailAgent('local-agent', 'stale');
     const { onSetDefaults, rerenderAgent } = renderDetail(original);
-    await screen.findByRole('option', { name: 'Kept Model' });
+    await waitFor(() => expect(modelNames()).toContain('Kept Model'));
     expect(onSetDefaults).not.toHaveBeenCalled();
     const model = screen.getByRole('combobox', { name: 'Model' });
     expect(model).toHaveValue('stale');
-    fireEvent.change(model, { target: { value: 'kept-model' } });
+    choose(model, 'kept-model');
     expect(onSetDefaults).toHaveBeenLastCalledWith({ model: 'kept-model' });
     rerenderAgent({ ...original, defaults: { model: 'kept-model', thinking: 'future-effort', mode: 'future-mode', options: {} } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Mode' }), { target: { value: 'ask' } });
+    choose(screen.getByRole('combobox', { name: 'Mode' }), 'ask');
     expect(onSetDefaults).toHaveBeenLastCalledWith({ mode: 'ask' });
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
@@ -2267,7 +2335,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(defaultDropdowns().model).toBeEnabled());
     const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
-    fireEvent.change(defaultDropdowns().model, { target: { value: 'kept-model' } });
+    choose(defaultDropdowns().model, 'kept-model');
     expect(await within(screen.getByTestId('agents-detail-panel')).findByText('disk unavailable')).toBeTruthy();
     await waitFor(() => expect(defaultDropdowns().model).toHaveValue('stored-model'));
     expect(api.updateAgent).toHaveBeenCalledWith('failed-save', { defaults: { model: 'kept-model' } });
@@ -2290,14 +2358,14 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
 
     rerenderAgent(detailAgent('agent-b', ''));
     expect(pending.has('agent-b')).toBe(true);
-    expect(screen.queryByRole('option', { name: 'Alpha Model' })).toBeNull();
+    expect(modelNames()).not.toContain('Alpha Model');
     await act(async () => {
       pending.get('agent-a')!.resolve(agentCatalog('Alpha Model'));
       await pending.get('agent-a')!.promise;
     });
-    expect(screen.queryByRole('option', { name: 'Alpha Model' })).toBeNull();
+    expect(modelNames()).not.toContain('Alpha Model');
     pending.get('agent-b')!.resolve(agentCatalog('Bee Model'));
-    expect(await screen.findByRole('option', { name: 'Bee Model' })).toBeTruthy();
+    await waitFor(() => expect(modelNames()).toContain('Bee Model'));
     expect(onSetDefaults).not.toHaveBeenCalled();
 
     unmount();
@@ -2311,7 +2379,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(screen.queryByTestId('agent-defaults-error')).toBeNull();
     expect(document.body.textContent).not.toContain(LEAKED);
     pending.get('agent-d')!.resolve(agentCatalog('Next Model'));
-    expect(await screen.findByRole('option', { name: 'Next Model' })).toBeTruthy();
+    await waitFor(() => expect(modelNames()).toContain('Next Model'));
     expect(onSetDefaults).not.toHaveBeenCalled();
     expect(next.onSetDefaults).not.toHaveBeenCalled();
   });
@@ -2337,7 +2405,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       else old.reject(timeoutError('timeout'));
       await old.promise.catch(() => undefined);
     });
-    expect(screen.queryByRole('option', { name: 'Stale Model' })).toBeNull();
+    expect(modelNames()).not.toContain('Stale Model');
     expect(screen.queryByTestId('agent-defaults-error')).toBeNull();
     for (const field of Object.values(defaultDropdowns())) expect(field).toBeDisabled();
     current.resolve(defaultsCatalog(['model', 'thinking', 'mode']));
@@ -2354,7 +2422,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     vi.mocked(api.loadProxyCapabilities).mockResolvedValue(agentCatalog('Kept Model'));
     vi.mocked(api.loadResolvedProxyCatalog).mockRejectedValue(new Error(`resolve failed ${LEAKED}`));
     const { onSetDefaults } = renderDetail(detailAgent('local-only', 'stale'));
-    await screen.findByRole('option', { name: 'Kept Model' });
+    await waitFor(() => expect(modelNames()).toContain('Kept Model'));
     expect(screen.queryByTestId('agent-defaults-error')).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('stale');
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();

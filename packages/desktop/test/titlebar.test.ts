@@ -51,6 +51,14 @@ describe('the title bar', () => {
     assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /env\(|padding|margin/);
   });
 
+  it('is a place to drag the window by only where nothing lies over it', () => {
+    // The page's own layer comes first there, whatever it lies under: an
+    // overlay gets a click on the bar only if it says so.
+    const css = readFileSync(join(root, 'renderer', 'titlebar.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const over = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /(?:^|\s)app-region: no-drag/.test(body!)).flatMap(([, selector]) => selector!.split(',').map(one => one.trim()));
+    for (const part of ['.pal-overlay', '.pal-modal', '.ui-scrim', '.ui-menu', '.ui-toast']) assert.ok(over.includes(part), part);
+  });
+
   it('reports a page that is gone and goes on', async () => {
     const window = fakeWindow();
     window.state.fail = true;

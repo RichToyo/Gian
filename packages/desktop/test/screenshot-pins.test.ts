@@ -262,11 +262,11 @@ describe('pinned screenshot page', () => {
     ]);
   });
 
-  it('allows its own script and style, and nothing from the network or inline', async () => {
+  it('allows its own script, style and picture, and nothing from the network or inline', async () => {
     const html = await readFile(new URL('../renderer/screenshot-pin.html', import.meta.url), 'utf8');
     const policy = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html)![1]!;
     assert.deepEqual(policy.split(';').map(rule => rule.trim()).sort(), [
-      "base-uri 'none'", "default-src 'none'", "form-action 'none'", "script-src 'self'", "style-src 'self'",
+      "base-uri 'none'", "default-src 'none'", "form-action 'none'", 'img-src blob:', "script-src 'self'", "style-src 'self'",
     ]);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)|\sstyle=|\son\w+=|https?:/);
   });

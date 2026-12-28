@@ -1,9 +1,14 @@
 /**
- * One channel or DM, keyed by channel ID (no bot session needed): header,
- * timeline (posts and also-sent replies), main composer for a new post, and
- * the right sidebar beside it: the open thread (its header names this
- * conversation; R-UI1, 0.7.6) or Status › Tasks. Reads are
- * acknowledged only for the scope on screen: the top level while the
+ * One channel or DM, keyed by channel ID (no bot session needed). From top to
+ * bottom, over the whole pane (v0.8.5): the header (its title with the ▾ menu;
+ * at the far end what waits for you, the members, Search and ⋮), the tabs of
+ * this conversation, then the timeline (posts and also-sent replies) with the
+ * main composer for a new post, and beside it ONE right pane
+ * (components/RightPane.tsx): a thread, the threads, the members, the search,
+ * the details, tasks, or a Worker. One at a time; opened
+ * from another, Back returns to that one.
+ *
+ * Reads are acknowledged only for the scope on screen: the top level while the
  * timeline shows, a thread's root while that thread is open.
  *
  * Per scope (scope-memory.ts): the main composer's draft and unconfirmed
@@ -12,34 +17,23 @@
  * messages" pages back and keeps the rows on screen where they were.
  * Closing the thread pane returns focus to the thread link it came from.
  *
- * v0.8.2 head (im.md §5, change #7): `#` or avatar, the title with a ▾
- * conversation menu, then on the right the Members pill and labelled ghost
- * buttons Search and Threads (icons only under 720 px), and the "N need you"
- * pill. No divider under the head.
+ * A bot's question is a message with buttons. While its buttons are not on the
+ * screen a pill over the composer says so and leads to it (questions.tsx).
  *
- * v0.8.4 WS-B2: one Members control (the avatar-stack pill, MembersPanel.tsx)
- * replaces the member summary, the group track's Members popover and the
- * Members button; it opens the Members drawer (the membership slot inside it
- * when the Host has channels, else a read-only list). Search is SearchPanel;
- * a result opens where it lives and flashes for a moment (jump-flash.ts).
- *
- * v0.8.2 WS-5c (im.md §9–11): the main composer is `ImComposer` below and
- * the thread's is in ConversationThreadPane; inline edit is the same
- * composer in edit mode (`ImEditComposer` in the row). In IM, a send shows at
- * once in the outbox rows at the end of the timeline and a failed one stays
- * there ("Not sent": Retry · Edit · Delete); undoable actions raise a pane
- * toast. Keys: ↑ in the empty composer edits your last message; on a focused
- * row R replies in thread and E edits your own; Esc (when nothing else took
- * it) closes the thread.
+ * In IM, a send shows at once in the outbox rows at the end of the timeline
+ * and a failed one stays there ("Not sent": Retry · Edit · Delete); undoable
+ * actions raise a pane toast. Keys: ↑ in the empty composer edits your last
+ * message; on a focused row R replies in thread and E edits your own; Esc (when
+ * nothing else took it) closes the right pane.
  */
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MailCheck, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ArrowUpRight, Bookmark, EllipsisVertical, Forward, Hash, Info, Languages, LogOut, MailCheck, MessagesSquare, Search, Shield } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, ImActionMenu, MessageActionsContext, type ImMenuEntry, type MessageMenuItem, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, MessageWorkersContext, type MessageWorkers, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
-import { ConversationThreadPane, ThreadHead, ThreadPageHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
+import { ConversationThreadPane, ThreadFollowButton, ThreadParent, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { memberBots } from '../bots/groups/group-model.js';
@@ -49,12 +43,15 @@ import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibl
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
 import { TabInFrontContext } from '../workbench/dirty-tabs.js';
-import { keepScroll, nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, type ScopeSend } from './scope-memory.js';
+import { useOnScreen } from '../workbench/on-screen.js';
+import { keepScroll, nextClientKey, readScroll, scopeKey, sentMentions, type ScopeSend } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
 import { imRequest } from '../api.js';
 import { runRetryChannelMessage } from '../operations/conversations.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
-import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
+import type { ImUploader } from '../im-composer/ImComposer.js';
+import { DraftComposer } from '../im-composer/DraftComposer.js';
+import { toBoxIn } from '../components/composer/box-caret.js';
 import { holdInComposer, useImOutbox } from '../im-composer/outbox.js';
 import { ImOutboxRows } from '../im-composer/ImOutbox.js';
 import { ImPaneToast } from '../im-composer/ImPaneToast.js';
@@ -67,58 +64,69 @@ import type { ConversationStore } from './conversation-store.js';
 import type { ConversationActor, ConversationMessage, ConversationRoot, ConversationThread } from './shared-types.js';
 import { BotProfilePopover, type BotProfileData } from './BotProfile.js';
 import { HostBadge } from './ConversationSidebar.js';
-import { decisionPane } from './decision-actions.js';
+import { askedIn, askedInMessages, NeedsPill, needsWords, NewPill, nextQuestion, openQuestions, questionIds, QuestionsContext, useQuestionsWatch } from './questions.js';
+import { useNewMessages } from './new-messages.js';
 import { useLocalImExtras, type ForwardCard, type ForwardedMessage, type LocalEdit, type LocalPhase } from './local-im-extras.js';
 import { useLater } from './later-model.js';
 import { ForwardDialog, MAX_FORWARD, type ForwardTarget } from './ForwardDialog.js';
 import { ForwardedCardBody, ForwardedRow, forwardNote as cleanForwardNote } from './ForwardedCard.js';
-import { phaseKey } from './receipts-model.js';
+import { phaseKey, scopeActivity, type PhaseMap } from './receipts-model.js';
+import { useHeldMessages } from './use-held-messages.js';
 import { SendTranslateToggle, TranslationBlock, translateWithin, useImTranslation } from './ImTranslation.js';
-import { formatTime } from '@gian/chat-ui';
+import { formatDayTime } from '@gian/chat-ui';
 import type { TranslationPreferences } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { PeerAvatar } from '../bots/channel/avatars.js';
 import { isSecurityConversation } from './im-sidebar-model.js';
-import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
-import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_SIDE_MIN_WIDTH } from '../components/PanelSideDrawer.js';
-import { PanelSideTabs } from '../components/PanelSideTabs.js';
-import { ConversationSidebarContent } from './ConversationSidebars.js';
-import { ImSidePanel, MembersPanel, MembersPill, type PanelMember } from './MembersPanel.js';
+import { RightPane as SidePane, useRightPaneForm } from '../components/RightPane.js';
+import { WorkerPaneActions } from '../components/SessionHead.js';
+import { messagesTab } from '../botsv8/bot-tabs.js';
+import type { BotPlace } from '../botsv8/bot-side.js';
+import { ConversationInfo } from './ConversationSidebars.js';
+import { MembersPanel, MembersPill, PanelKeys, type PanelMember } from './MembersPanel.js';
 import { SearchPanel } from './SearchPanel.js';
-import { closeKeptSearch, type HistoryItem } from './history-client.js';
+import { closeKeptSearch } from './history-client.js';
 import { flashRow } from './jump-flash.js';
 import { usePageWindow, type JumpResult } from './page-window.js';
 import { LaterRow, OlderNote } from './OlderMessages.js';
 import { roomOf, useStayAtEnd } from '../utils/stay-at-end.js';
+import { Alert, Button, ContentHead, ContentTabs, Count, EmptyLine, IconButton, Status, tip, tipIfCut, useMenuButton, type ContentTab, type MenuEntry, type MenuItem } from '../ui/index.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
 
-export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | { kind: 'info' } | { kind: 'search' } | { kind: 'members' } | { kind: 'threads' } | null;
+/** What the right pane shows (null: it is closed). */
+export type OpenPane = (
+  | { kind: 'thread'; rootId: string; focusEntryId?: string;
+      /** Asked for again, the same reply is shown again. */
+      nonce?: number }
+  | { kind: 'threads' } | { kind: 'members' } | { kind: 'search' } | { kind: 'info' }
+  /** The tasks of this conversation, or those one message started. */
+  | { kind: 'tasks'; rootId?: string }
+  | { kind: 'worker'; sessionId: string; title: string }
+) & {
+  /** What it was opened from, in this pane: Back returns there. */
+  from?: OpenPane;
+};
+export type RightPane = OpenPane | null;
 /** The open thread: its root, and the reply to show. */
 export interface ThreadRef { rootId: string; focusEntryId?: string }
 /** One top-level entry to show in the timeline (R-UI4: a notification about
  *  a post); `nonce` makes the same entry asked for again count again. */
 export interface FocusRequest { entryId: string; nonce: number }
 const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
+/** Whether the pane shows this, or was opened from it. */
+const within = (pane: RightPane | undefined, kind: OpenPane['kind']): boolean => Boolean(pane && (pane.kind === kind || within(pane.from, kind)));
 
-/** The thread pane's default width (im.md §8: 400 px). */
-export const THREAD_PANE_DEFAULT_WIDTH = 400;
-/** The IM thread pane's narrowest width (im.md §8); other side panes keep PANEL_SIDE_MIN_WIDTH. */
-export const THREAD_PANE_MIN_WIDTH = 320;
-
-/** Bounds for the IM right-hand thread / status sidebar. */
-export const CONVERSATION_PANE_WIDTH = 380;
-export const CONVERSATION_PANE_MIN_WIDTH = PANEL_SIDE_MIN_WIDTH;
-export const CONVERSATION_PANE_MAX_WIDTH = PANEL_SIDE_MAX_WIDTH;
-
-/** The IM surface (0.8 PRD §4.1–4.3): no Status pane or Worker navigation;
- *  bot profiles jump to Bots & Sessions (this Gian's bots only). */
+/** The IM surface (0.8 PRD §4.1–4.3). A DM is a chat; its bot's tabs are on
+ *  the bot's page (v0.8.5), which only this Gian's bots have. */
 export interface ImSurface {
   /** A bot author's profile (null: not a bot this view knows). */
   profileOf(author: Pick<ConversationActor, 'id' | 'name' | 'remote'>): BotProfileData | null;
-  /** Shows a local bot in Bots & Sessions (an entity-level view switch). */
-  openInBots?(botId: string): void;
+  /** "Open in Bot": a local bot's page, as it was left or at one of its tabs. */
+  openInBot?(botId: string, at?: BotPlace): void;
+  /** What a local bot has waiting for the owner (waiting.ts). */
+  waits?(botId: string): number;
   /** Opens a DM with a bot (made first for a local bot without one). */
   message?(botId: string): void;
   /** Where a forward can go: DMs, channels and active threads (M4.1). */
@@ -131,17 +139,22 @@ export interface ImSurface {
   markRead?(channelId: string): void;
   /** Looks for these words in every conversation (Cmd+K). */
   searchEverywhere?(words: string): void;
+  /** A Worker's conversation, for the right pane; absent: it opens in a tab. */
+  worker?(sessionId: string): ReactNode;
 }
+
+type PaneTab = 'messages' | 'threads';
+/** The tab a pane belongs to: its own, or that of the pane it was opened from; the messages' without one. */
+const tabOf = (pane: RightPane): PaneTab => (!pane ? 'messages' : pane.kind === 'threads' ? 'threads' : tabOf(pane.from ?? null));
 
 /** A message in this conversation: in the thread of `rootId`, or in the timeline. */
 export interface MessagePlace { entryId: string; rootId: string | null }
 
-export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
+export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, question = null, agentOf, upload = null, im = null, translation = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
-  /** The right sidebar beside the conversation: a thread (named after its
-   *  parent conversation) or Status. */
+  /** The right pane beside the conversation. */
   pane: RightPane;
   onPane: (pane: RightPane) => void;
   /** A top-level entry to bring into view and mark (R-UI4). */
@@ -156,14 +169,13 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   /** The open thread's Follow control (absent without followed threads). */
   follow?: (thread: ConversationThread) => FollowControl | null;
   followedThreads?: readonly FollowedThread[];
-  /** More Status sections (e.g. Background) under Tasks. */
-  extraStatus?: ReactNode;
-  mode?: 'side' | 'float';
+  /** Asked to show the question that waits here; another number asks again. */
+  question?: number | null;
   /** A Worker session's Agent plugin, for its logo. */
   agentOf?: (sessionId: string) => string | null;
   /** Puts the composer's images and files in the Host store; none: they can't be attached here. */
   upload?: ImUploader | null;
-  /** The 0.8 IM surface; absent: the 0.7 conversation with its Status pane. */
+  /** The 0.8 IM surface; absent: a plain conversation (tests, a read-only view). */
   im?: ImSurface | null;
   /** Settings › Chat language pair (IM translation, I7). */
   translation?: TranslationPreferences | null;
@@ -222,12 +234,18 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     void extras.phases(channelId, controller.signal).then(list => { if (!controller.signal.aborted) setPhaseList(list); }, () => undefined);
     return () => controller.abort();
   }, [extras, channelId, phaseRevision, state.revoked]);
-  const phases = useMemo(() => new Map(phaseList.map(item => {
-    // IM receipts use member IDs, while PA projects local actors with bare bot IDs.
-    const bare = item.botId.replace(/^bot_/, '');
-    const id = !receiptMembers.has(item.botId) && receiptMembers.has(bare) ? bare : item.botId;
-    return [phaseKey(item.entryId, id), item.phase] as const;
-  })), [phaseList, receiptMembers]);
+  // Taken by a bot whose agent changes first: its Host keeps them until then.
+  const held = useHeldMessages(useMemo(() => [...state.history?.items ?? [], ...[...state.threads.values()].flatMap(open => [open.root, ...open.items])], [state.history, state.threads]), botLooks);
+  const phases = useMemo<PhaseMap>(() => {
+    const said = new Map<string, LocalPhase['phase'] | 'held'>(phaseList.map(item => {
+      // IM receipts use member IDs, while PA projects local actors with bare bot IDs.
+      const bare = item.botId.replace(/^bot_/, '');
+      const id = !receiptMembers.has(item.botId) && receiptMembers.has(bare) ? bare : item.botId;
+      return [phaseKey(item.entryId, id), item.phase] as const;
+    }));
+    for (const key of held) if ((said.get(key) ?? 'picked_up') === 'picked_up') said.set(key, 'held');
+    return said;
+  }, [phaseList, receiptMembers, held]);
   // Edits and deletes of the owner's messages (M1.7 / IM V2): read, kept as saved, and refreshed live on WS push.
   const canEdit = Boolean(im) && extras.supports('edit');
   const canDelete = Boolean(im) && extras.supports('delete');
@@ -344,7 +362,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     menu: (message, text) => {
       const saved = canSave ? later.savedFor(channelId, message.id) : null;
       const reading = tr.readings.get(message.id);
-      const items: MessageMenuItem[] = [];
+      const items: MenuItem[] = [];
       if (tr.available) items.push({ id: 'translate', label: t('im.translate.read'), icon: Languages, checked: Boolean(reading && !reading.hidden),
         onSelect: () => tr.toggleRead(message, text) });
       if (canSave) items.push({ id: 'save', label: t(saved ? 'im.saved.unsave' : 'im.saved.save'), icon: Bookmark, checked: Boolean(saved),
@@ -395,36 +413,25 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const scope = scopeKey(channelId, null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  const statusOpen = pane?.kind === 'status';
+  /** The timeline and the right pane, in a row under the header. */
+  const colsRef = useRef<HTMLDivElement>(null);
+  const form = useRightPaneForm(colsRef);
   const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
   // A DM has no Members control and no Members panel, however one was asked for
   // (a pane kept from before, or handed over from a channel): it is closed.
   const strayMembers = pane?.kind === 'members' && entry !== null && kind !== 'group';
   useEffect(() => { if (strayMembers) onPane(null); }, [strayMembers, onPane]);
-  const sideKind = pane?.kind === 'info' || pane?.kind === 'search' || (pane?.kind === 'members' && kind === 'group') ? pane.kind : null;
+  const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
+  /** The DM's bot, when it is one of this Gian: it has a page of its own. */
+  const localBot = dmBot && im?.openInBot && !dmBot.remote && im.profileOf(dmBot)?.local ? dmBot : null;
   // The head's Members pill and Search button get focus back when their panel closes.
   const membersRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLButtonElement>(null);
   const threadsOpen = pane?.kind === 'threads';
-  // v0.8.4: too narrow for both, an open thread is a page over the timeline
-  // (PanelSideDrawer `page`), which stays mounted, in its place, unseen.
-  const [threadCovers, setThreadCovers] = useState(false);
   const pageTitleRef = useRef<HTMLHeadingElement>(null);
   const colRef = useRef<HTMLDivElement>(null);
-  const [titleMenu, setTitleMenu] = useState(false);
-  const titleRef = useRef<HTMLButtonElement>(null);
   const [headNote, setHeadNote] = useState<string | null>(null);
-  const showStatus = (open: boolean) => onPane(open ? { kind: 'status' } : null);
-  const showThread = useCallback((next: ThreadRef | null) => onPane(next ? { kind: 'thread', ...next } : null), [onPane]);
-  // Legacy 0.7 Status pane width (only used when `!im && statusOpen`).
-  const paneWidth = usePaneWidth({
-    id: 'conversation-status',
-    min: CONVERSATION_PANE_WIDTH,
-    max: () => paneMaxWidth(CONVERSATION_PANE_WIDTH, viewRef.current?.clientWidth ?? null),
-    target: viewRef,
-    cssVar: '--cv-pane-width',
-    enabled: statusOpen && !im,
-  });
+  const closePane = useCallback(() => onPane(null), [onPane]);
   const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle');
   /** Height and position before an older page, to keep the rows in place. */
   const anchor = useRef<{ height: number; top: number; first: string | null } | null>(null);
@@ -518,16 +525,23 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const reactions = useReactionsState({ botId: reactionBot, channelId: reactionChannel, reactable: Boolean(im), viewerId, messages: reactionMessages,
     revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
 
-  const openThread = useCallback((rootId: string, focusEntryId?: string) => showThread({ rootId, ...(focusEntryId ? { focusEntryId } : {}) }), [showThread]);
+  const openThread = useCallback((rootId: string, focusEntryId?: string, from?: OpenPane) => onPane({ kind: 'thread', rootId, ...(focusEntryId ? { focusEntryId } : {}), ...(from ? { from } : {}) }), [onPane]);
+  /** A Worker beside the conversation, or in a tab where it can't be shown here. */
+  const openWorker = useCallback((sessionId: string, task: TaskView | null) => {
+    if (!im?.worker) { onOpenWorker(sessionId, task); return; }
+    const title = task?.workers.find(worker => worker.sessionId === sessionId)?.title ?? t('bots8.worker');
+    onPane({ kind: 'worker', sessionId, title, ...(pane ? { from: pane } : {}) });
+  }, [im, onOpenWorker, onPane, pane, t]);
   const taskActions: TaskActions = {
-    openOrigin: task => { if (task.origin) openThread(task.origin.rootId); },
+    openOrigin: task => { if (task.origin) openThread(task.origin.rootId, undefined, pane ?? undefined); },
     openDecision: task => {
       const target = task.decision?.target;
-      if (!target) { if (task.origin) openThread(task.origin.rootId); return; }
-      if (onTarget) onTarget(target);
-      else if (target.channelId === channelId) openThread(target.rootId, target.entryId);
+      if (!target) { if (task.origin) openThread(task.origin.rootId, undefined, pane ?? undefined); return; }
+      if (target.channelId !== channelId) onTarget?.(target);
+      else if (target.entryId === target.rootId) showInTimeline(target.entryId);
+      else openThread(target.rootId, target.entryId, pane ?? undefined);
     },
-    openWorker: sessionId => onOpenWorker(sessionId, tasks.find(task => task.workers.some(worker => worker.sessionId === sessionId)) ?? null),
+    openWorker: sessionId => openWorker(sessionId, tasks.find(task => task.workers.some(worker => worker.sessionId === sessionId)) ?? null),
     loadMoreActivity: task => store.loadMoreActivity(channelId, task.id),
     // A channel task whose origin is gone: cancel or hand to another member (0.7.7).
     ...(kind === 'group' ? {
@@ -625,7 +639,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [store, channelId, epoch, memberName, tr, scope, showLatest]);
   // IM (im.md §10): the send shows at once; a failure stays in the timeline.
   const outbox = useImOutbox(scope, deliverPost, Boolean(im));
-  const composer = useScopeComposer(scope, outbox.deliver);
   const outboxCount = outbox.items.length;
   useLayoutEffect(() => {
     if (outboxCount > 0 && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -657,7 +670,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || !shown) return;
-    element.scrollTop = readScroll(scope, roomOf(element)) ?? element.scrollHeight;
+    element.scrollTop = readScroll(scope, roomOf(element, news.endRef.current), element) ?? element.scrollHeight;
   }, [scope, shown]);
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -729,10 +742,18 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   // (the latest page is about to go) or older messages show: that would mark
   // the ones it skips as read too.
   const atLatest = !timeline.detached && (!requestedFocus || focusSought === requestedFocus.nonce);
-  const covered = threadCovers && Boolean(threadRef && thread);
+  // New messages: below, while the owner is further up; above, while the
+  // first unread one is.
+  const news = useNewMessages(scrollRef, atLatest ? history : null, scope);
+  // In place of the messages, on a page too narrow for both. They stay
+  // mounted, in their place, unseen.
+  const paneShown = pane !== null && !strayMembers && (pane.kind !== 'thread' || thread !== null);
+  const covered = paneShown && form !== 'beside';
   const inFront = useContext(TabInFrontContext);
+  useOnScreen(covered ? null : { kind: 'conversation', channelId, threadRootId: null });
+  useOnScreen(thread ? { kind: 'conversation', channelId, threadRootId: thread.root.id } : null);
   // At its end, it follows the messages it marks as read.
-  useStayAtEnd(scrollRef, `${scope} ${shown}`, undefined, atLatest && !covered && inFront ? history?.items.at(-1)?.id : null);
+  useStayAtEnd(scrollRef, `${scope} ${shown}`, news.endRef, atLatest && !covered && inFront ? history?.items.at(-1)?.id : null);
   useEffect(() => {
     if (!history || !atLatest || covered || !inFront) return;
     const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
@@ -769,10 +790,10 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       lentFocus.current = colRef.current?.contains(now) ? now as HTMLElement : null;
       pageTitleRef.current?.focus({ preventScroll: true });
     } else if (lentFocus.current) {
-      if (threadRoot && now === document.body) lentFocus.current.focus({ preventScroll: true });
+      if (paneShown && (now === document.body || now === pageTitleRef.current)) lentFocus.current.focus({ preventScroll: true });
       lentFocus.current = null;
     }
-  }, [covered, threadRoot]);
+  }, [covered, paneShown]);
   // Back from a thread: focus returns to its link in the timeline.
   const lastRoot = useRef<string | null>(null);
   useEffect(() => {
@@ -790,190 +811,301 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     }
   }, [threadRoot]);
 
-  if (state.revoked) {
-    return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
-  }
   const securityDm = isSecurityConversation(entry);
-  const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
   const dmPeer = kind === 'dm' && !dmBot && !securityDm ? entry?.members.find(member => member.kind !== 'owner') ?? null : null;
+  const title = entry?.title ?? channelId;
   const threadTitle = thread ? `${t('channel.thread.title')}: ${(thread.root.deletedAt ? t('im.timeline.deleted') : thread.root.text) || t('channel.thread.title')}` : t('channel.thread.title');
-  const threadParent = kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId;
+  const threadParent = kind === 'group' ? `#${title}` : title;
   // Messages picked to forward: at the bottom of what shows, the timeline or the thread page.
   const selectBar = selecting && (
     <div className="cv-selbar" role="toolbar" aria-label={t('im.forward.selecting')} data-testid="forward-selbar">
       <b>{fill(t('im.forward.selected'), { n: selecting.size })}</b>
       {selecting.size >= MAX_FORWARD && <span className="cv-composer-note">{fill(t('im.forward.max'), { n: MAX_FORWARD })}</span>}
       <span className="cv-tr-fill" />
-      <button type="button" className="cv-li-btn" data-testid="forward-cancel" onClick={() => setSelecting(null)}>{t('im.edit.cancel')}</button>
-      <button type="button" className="cv-li-btn primary" data-testid="forward-merge" disabled={selecting.size === 0}
-              onClick={() => {
+      <Button size="sm" data-testid="forward-cancel" onClick={() => setSelecting(null)}>{t('im.edit.cancel')}</Button>
+      <Button size="sm" variant="primary" icon={<Forward />}
+        data-testid="forward-merge"
+        disabled={selecting.size === 0}
+        onClick={() => {
                 const order = new Map([...(history?.items ?? []), ...(thread ? [thread.root, ...thread.items] : [])].map((item, index) => [item.id, index]));
                 setForwarding({ messages: [...selecting.values()].sort((a, b) => (order.get(a.entryId) ?? a.at) - (order.get(b.entryId) ?? b.at)), single: false });
-              }}>
-        <Forward aria-hidden />{t('im.forward.merge')}
-      </button>
+              }}>{t('im.forward.merge')}
+      </Button>
     </div>
   );
-  const threadPane = threadRef && thread ? (
-    <PanelSideDrawer
-      hostRef={viewRef}
-      storageId="conversation-thread"
-      scope="conversation-thread"
-      defaultWidth={im ? THREAD_PANE_DEFAULT_WIDTH : PANEL_SIDE_DEFAULT_WIDTH}
-      {...(im ? { minWidth: THREAD_PANE_MIN_WIDTH } : {})}
-      ariaLabel={threadTitle}
-      testId="thread-pane"
-      className="cv-thread-drawer"
-      title={t('channel.thread.title')}
-      titleTestId="thread-title"
-      headerActions={<ThreadHead parent={threadParent} title={threadTitle} follow={follow?.(thread) ?? null} />}
-      closeLabel={t('channel.thread.close')}
-      closeTestId="thread-close"
-      page={<ThreadPageHead parent={entry?.title ?? channelId} kind={kind} title={threadTitle} follow={follow?.(thread) ?? null}
-                            onBack={() => showThread(null)} headingRef={pageTitleRef} />}
-      onPage={setThreadCovers}
-      onClose={() => showThread(null)}
-    >
-      <ConversationThreadPane
-        key={`${channelId}:${thread.root.id}`}
-        thread={thread}
-        kind={kind}
-        bots={bots}
-        mode={mode}
-        embedded
-        parent={threadParent}
-        {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
-        follow={follow?.(thread) ?? null}
-        onEarlier={() => {
-          if (replies.open) void replies.readEarlier().catch(() => undefined);
-          else if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined);
-        }}
-        older={replies.detached ? replies : null}
-        last={atLatestReplies && inFront ? thread.items.at(-1)?.id ?? thread.root.id : null}
-        onClose={() => showThread(null)}
-        onSend={reply}
-        upload={composerUpload}
-        extraRows={cards.filter(card => card.target.rootId === thread.root.id && !threadIds.has(card.id)).map(card => <ForwardedRow key={card.id} card={card} bots={bots} />)}
-        {...(im ? { composerOptions: { rich: true, mentionBots, capture: captureFor(thread.root.id),
-          tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
-          failure: translateFailure(scopeKey(channelId, thread.root.id)) } } : {})}
-      />
-      {covered && im && <ImPaneToast where={channelId} />}
-      {covered && selectBar}
-    </PanelSideDrawer>
-  ) : null;
-
+  /** Brings a message of the timeline into view, out from under a pane. */
+  const showInTimeline = (entryId: string) => {
+    if (covered) onPane(null);
+    setSearchFocus({ request: { entryId, nonce: Date.now() }, over: focus });
+  };
   const openSearchResult = (result: MessagePlace) => {
-    if (result.rootId && result.rootId !== result.entryId) openThread(result.rootId, result.entryId);
-    else if (result.rootId) openThread(result.rootId);
-    else setSearchFocus({ request: { entryId: result.entryId, nonce: Date.now() }, over: focus });
+    if (result.rootId) openThread(result.rootId, result.rootId !== result.entryId ? result.entryId : undefined, pane ?? undefined);
+    else showInTimeline(result.entryId);
   };
-  // Closed here, a search is over; left with the conversation, it carries on.
-  const searching = pane?.kind === 'search';
+  // Closed here, a search is over; left with the conversation, or while a
+  // thread it found is open, it carries on.
+  const searching = within(pane, 'search');
   useEffect(() => { if (!searching) closeKeptSearch(channelId); }, [channelId, searching]);
-  const openFound = (item: HistoryItem, covered: boolean) => {
-    // Over a narrow conversation the panel would hide the row it opens.
-    if (covered && !item.rootId) onPane(null);
-    openSearchResult(item);
-  };
-  const infoPane = sideKind === 'info' ? (
-    <ConversationSidebarContent channelId={channelId} kind={kind} entry={entry} bots={bots} hostRef={viewRef} tab="info"
-                                onClose={() => onPane(null)} onOpenMessage={openSearchResult}
-                                {...(im?.openInBots ? { onOpenBot: im.openInBots } : {})}
-                                {...(kind === 'group' ? { onManageMembers: () => onPane({ kind: 'members' }) } : {})}
-                                onChanged={() => { void store.loadDirectory(); void store.loadHistory(channelId); }} />
-  ) : null;
-  const searchPane = sideKind === 'search' ? (
-    <ImSidePanel hostRef={viewRef} panel="search" title={t('im.search.title')} onClose={() => onPane(null)} returnTo={searchRef}>
-      <SearchPanel key={channelId} channelId={channelId} entry={entry} bots={bots} onOpen={openFound} onEverywhere={im?.searchEverywhere} />
-    </ImSidePanel>
-  ) : null;
-  const membersPane = sideKind === 'members' ? (
-    <ImSidePanel hostRef={viewRef} panel="members" title={t('im.members.title')} onClose={() => onPane(null)} returnTo={membersRef}>
-      {slots.membership
-        ? <Slot component={slots.membership} channelId={channelId} />
-        : <MembersPanel members={panelMembers} readOnlyNote={t('im.members.readOnly')} />}
-    </ImSidePanel>
-  ) : null;
 
-  // This conversation's threads (the head's Threads button): roots with
+  // This conversation's threads (the Threads tab): roots with
   // replies in the loaded history, latest reply first.
   const threadRoots = useMemo(() => {
     if (!threadsOpen) return [];
     return [...roots.values()].filter(root => rootSummary(root) !== null && !(root.deletedAt != null && root.deletedAt > 0))
       .sort((a, b) => (b.summary.latestReply?.at ?? b.createdAt) - (a.summary.latestReply?.at ?? a.createdAt));
   }, [threadsOpen, roots]);
-  const threadsPane = threadsOpen ? (
-    <PanelSideDrawer hostRef={viewRef} storageId="conversation-threads" scope="conversation-threads" defaultWidth={THREAD_PANE_DEFAULT_WIDTH} minWidth={THREAD_PANE_MIN_WIDTH}
-                     ariaLabel={t('im.head.threads')} testId="threads-pane" className="cv-thread-drawer" title={t('im.head.threads')}
-                     closeLabel={t('common.close')} onClose={() => onPane(null)}>
-      <div className="cv-pane-body cv-threads-list-pane" data-testid="conversation-threads">
-        {threadRoots.length === 0 ? <p className="cv-side-empty cv-threads-none">{t('im.head.threadsNone')}</p> : threadRoots.map(root => {
-          const summary = rootSummary(root)!;
-          return (
-            <button key={root.id} type="button" className="cv-thread-item" data-unread={summary.unread ? 'true' : undefined}
-                    data-testid={`conversation-thread-${root.id}`} onClick={() => openThread(root.id)}>
-              <AuthorAvatar author={root.author} bots={bots} size={24} />
-              <span className="cv-thread-item-main">
-                <span className="cv-thread-item-title">{messageTitle(root, t('channel.thread.title'))}</span>
-                <span className="cv-thread-item-sub">
-                  {fill(t(summary.replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: summary.replyCount })}
-                  {summary.latest && ` · ${fill(t('channel.lastReply'), { time: formatTime(summary.latest.at) })}`}
-                </span>
-              </span>
-              {summary.unread && <i className="cv-dot" data-tone="unread" role="img" aria-label={t('conversations.thread.unread')} />}
-            </button>
-          );
-        })}
-      </div>
-    </PanelSideDrawer>
-  ) : null;
-
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
     : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? entry?.title ?? '' });
-  const needs = entry?.needsYou ?? 0;
-  const jumpToDecision = () => {
-    const where = decisionPane(state.tasks);
-    if (where?.kind === 'thread') {
-      const { channelId: at = channelId, ...thread } = where;
-      if (at === channelId) onPane(thread);
-      else onTarget?.({ kind: 'channel_entry', channelId: at, epoch: entry?.epoch ?? '', rootId: thread.rootId, entryId: thread.focusEntryId ?? thread.rootId });
-    } else if (dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local) im.openInBots(dmBot.id);
+
+  // What waits for the owner here (questions.tsx): in the conversation, with its
+  // bot, or by what the bots say, and of that what they don't have in front of them.
+  const { watch: questionsWatch, seen: seenQuestions } = useQuestionsWatch();
+  const waitingBots = useMemo(() => {
+    const held = [state.history?.items ?? [], thread ? [thread.root, ...thread.items] : []];
+    const known = new Set(held.flat().map(message => message.id));
+    return [...new Set([...held.flatMap(messages => scopeActivity(messages, phases).waiting),
+      ...phaseList.filter(item => item.phase === 'needs_you' && !known.has(item.entryId)).map(item => item.botId)])];
+  }, [state.history, thread, phases, phaseList]);
+  const seen = useMemo(() => (covered ? seenQuestions.pane : new Set([...seenQuestions.messages, ...seenQuestions.pane])), [covered, seenQuestions]);
+  const isAnswered = (id: string) => decided.get(id)?.status === 'answered';
+  const botWaits = localBot ? im?.waits?.(localBot.id) ?? 0 : 0;
+  const questions = useMemo(() => [...state.tasks, ...askedInMessages([...state.history?.items ?? [], ...(thread ? [thread.root, ...thread.items] : [])], state.tasks)],
+    [state.tasks, state.history, thread]);
+  const asking = useMemo(() => askedIn(channelId, questions), [channelId, questions]);
+  const { waiting: needs, hidden: needsHidden } = openQuestions({
+    needsYou: entry?.needsYou ?? 0, tasks: asking, seen, answered: isAnswered, bot: botWaits, phases: waitingBots.length });
+  /** To the bot itself, when no message holds what it asks: to its card in the tab "Tasks" of its page. */
+  const goToWaitingBot = () => {
+    const bot = localBot ?? waitingBots.map(id => entry?.members.find(member => member.kind === 'bot' && member.id.replace(/^bot_/, '') === id.replace(/^bot_/, ''))).find(member => member && !member.remote);
+    if (bot && im?.profileOf(bot)?.local) im.openInBot?.(bot.id, { tab: 'task', card: true });
   };
+  const goToQuestion = (again = false): void => {
+    const place = nextQuestion({ channelId, tasks: [...store.channel(channelId).tasks, ...questions.filter(item => item.taskId === item.ownerDecision?.occurrenceId)], seen, answered: isAnswered, bot: botWaits });
+    if (!place) {
+      // Not read yet, or only the bot itself knows.
+      if (again || !entry?.needsYou) goToWaitingBot();
+      else void store.loadTasks(channelId).catch(() => undefined).then(() => latestGo.current(true));
+      return;
+    }
+    if (place.kind === 'worker') { openWorker(place.sessionId, null); return; }
+    if (place.kind === 'thread') { openThread(place.rootId); return; }
+    const { target } = place;
+    if (target.channelId !== channelId) onTarget?.(target);
+    else if (target.entryId === target.rootId) showInTimeline(target.entryId);
+    else onPane({ kind: 'thread', rootId: target.rootId, focusEntryId: target.entryId, nonce: Date.now() });
+  };
+  const latestGo = useRef(goToQuestion);
+  latestGo.current = goToQuestion;
+  // Asked from elsewhere (the sidebar's "Needs you"): once the tasks are read.
+  const questionDone = useRef<number | null>(null);
+  const known = entry !== null;
+  useEffect(() => {
+    if (question === null || !known || questionDone.current === question) return;
+    let live = true;
+    void store.loadTasks(channelId).catch(() => undefined).then(() => {
+      if (!live) return;
+      questionDone.current = question;
+      latestGo.current(true);
+    });
+    return () => { live = false; };
+  }, [store, channelId, question, known]);
+
+  // The Workers a message started: a bar under it, like that of its thread.
+  const showTasks = useCallback((rootId: string) => onPane({ kind: 'tasks', rootId }), [onPane]);
+  const workersOf = useMemo(() => {
+    const of = new Map<string, MessageWorkers>();
+    for (const task of tasks) {
+      const { origin } = task;
+      if (!origin || origin.channelId !== channelId || task.workers.length === 0) continue;
+      const now = of.get(origin.rootId) ?? { total: 0, running: 0, needs: 0, lastAt: null };
+      const lastAt = Math.max(now.lastAt ?? 0, ...task.activity.map(row => row.at));
+      of.set(origin.rootId, {
+        total: now.total + task.workers.length,
+        running: now.running + task.workers.filter(worker => worker.state === 'working').length,
+        needs: now.needs + (task.decision && !questionIds(task).some(id => decided.get(id)?.status === 'answered') ? 1 : 0),
+        lastAt: lastAt || null,
+      });
+    }
+    return { of, open: showTasks };
+  }, [tasks, channelId, showTasks, decided]);
 
   // The head's one Members control (v0.8.4 WS-B2), in channels only: a DM's
   // title already says who is in it.
   const botCount = panelMembers.filter(member => member.kind === 'bot').length;
+  const openedKind = strayMembers ? null : pane?.kind ?? null;
   const membersPill = entry && kind === 'group' ? (
-    <MembersPill members={panelMembers} pressed={sideKind === 'members'} buttonRef={membersRef}
+    <MembersPill members={panelMembers} pressed={openedKind === 'members'} buttonRef={membersRef}
                  summary={botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })}
-                 onClick={() => onPane(sideKind === 'members' ? null : { kind: 'members' })} />
+                 onClick={() => onPane(openedKind === 'members' ? null : { kind: 'members' })} />
   ) : null;
 
-  // The title's ▾ menu (im.md §5): all that the menu of its row in the sidebar
-  // has, but "Open in new tab": the conversation is in one already. Copy link and
-  // Mute wait for Host support (no message or conversation link format, no mute
-  // field).
-  const localBot = dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local ? dmBot : null;
-  const headMenu: ImMenuEntry[] = im ? [
-    { id: 'details', label: t('im.head.details'), icon: Info, testId: 'head-menu-details', onSelect: () => { setTitleMenu(false); onPane({ kind: 'info' }); } },
-    ...(localBot ? [{ id: 'bots', label: t('im.head.openInBots'), icon: ArrowUpRight, testId: 'head-menu-open-in-bots',
-      onSelect: () => { setTitleMenu(false); im!.openInBots!(localBot.id); } }] : []),
-    ...(im.markRead && entry && entry.unread > 0 ? [{ id: 'read', label: t('im.sidebar.row.markRead'), icon: MailCheck, testId: 'head-menu-read',
-      onSelect: () => { setTitleMenu(false); im!.markRead!(channelId); } }] : []),
-    ...(kind === 'group' && im.leave ? [{ separator: true as const, id: 'sep-leave' }, {
+  // The title's ▾ menu, and the same behind the ⋮ at the far end (im.md §5):
+  // all that the menu of its row in the sidebar has, but "Open in new tab": the
+  // conversation is in one already. Copy link and Mute wait for Host support
+  // (no message or conversation link format, no mute field).
+  const headEntries: MenuEntry[] = im ? [
+    { id: 'details', label: t('im.head.details'), icon: Info, testId: 'head-menu-details', onSelect: () => onPane({ kind: 'info' }) },
+    ...(localBot ? [{ id: 'bot', label: t('im.openInBot'), icon: ArrowUpRight, testId: 'head-menu-open-in-bot', onSelect: () => im.openInBot!(localBot.id) }] : []),
+    ...(im.markRead && entry && entry.unread > 0 ? [{ id: 'read', label: t('im.sidebar.row.markRead'), icon: MailCheck, testId: 'head-menu-read', onSelect: () => im.markRead!(channelId) }] : []),
+    { kind: 'separator', id: 'sep-leave' },
+    ...(kind === 'group' && im.leave ? [{
       id: 'leave', label: t('im.sidebar.row.leave'), icon: LogOut, danger: true, testId: 'head-menu-leave',
       onSelect: () => {
-        setTitleMenu(false);
         void im.leave!(channelId).catch(error => setHeadNote(fill(t('im.head.leaveFailed'), { reason: error instanceof Error ? error.message : String(error) })));
       },
     }] : []),
   ] : [];
+  const menuLabel = fill(t('im.head.menu'), { title });
+  const headMenu = useMenuButton(() => headEntries, { label: menuLabel, testId: 'head-menu' });
+  const moreMenu = useMenuButton(() => headEntries, { label: menuLabel, align: 'end', testId: 'head-more-menu' });
 
+  const tab = tabOf(pane);
+  const tabs: ContentTab<PaneTab>[] = [
+    messagesTab(t, 'head-messages'),
+    { key: 'threads', label: t('im.head.threads'), icon: MessagesSquare, testId: 'head-threads' },
+  ];
+  const showTab = (key: PaneTab) => {
+    // The open one again closes it, as the button of any pane does.
+    if (key === 'messages' || (key === tab && !pane?.from)) onPane(null);
+    else onPane({ kind: key });
+  };
+
+  const pills = (needsHidden > 0 || news.below) && !(form !== 'beside' && !covered && paneShown) ? (
+    <div className="cv-pills">
+      {needsHidden > 0 && <NeedsPill n={needsHidden} onGo={() => goToQuestion()} />}
+      {news.below && !covered && <NewPill onGo={news.toBelow} />}
+    </div>
+  ) : null;
+  const toast = im ? <ImPaneToast where={channelId} /> : null;
+
+  const paneName = (open: OpenPane): string => {
+    switch (open.kind) {
+      case 'thread': return t('channel.thread.title');
+      case 'threads': return t('im.head.threads');
+      case 'members': return t('im.members.title');
+      case 'search': return t('im.search.title');
+      case 'info': return t('im.sidebars.info.title');
+      case 'tasks': return t('conversations.tasks.title');
+      case 'worker': return open.title;
+    }
+  };
+  /** The one right pane: its head's own things, and what it shows. */
+  const paneParts = (open: OpenPane): { testId: string; label?: string; sub?: ReactNode; actions?: ReactNode; className?: string; closeTestId?: string; titleTestId?: string; body: ReactNode } | null => {
+    switch (open.kind) {
+      case 'thread': {
+        if (!thread) return null;
+        const control = follow?.(thread) ?? null;
+        return {
+          testId: 'thread-pane', titleTestId: 'thread-title', closeTestId: 'thread-close', className: 'cv-thread-drawer', label: threadTitle,
+          sub: <ThreadParent kind={kind} parent={title} title={threadTitle} onGo={() => showInTimeline(thread.root.id)} />,
+          actions: control && <ThreadFollowButton follow={control} />,
+          body: (
+            <ConversationThreadPane
+              key={`${channelId}:${thread.root.id}`}
+              thread={thread}
+              kind={kind}
+              bots={bots}
+              parent={threadParent}
+              {...(open.focusEntryId ? { focusEntryId: open.focusEntryId, focusNonce: open.nonce ?? 0 } : {})}
+              onEarlier={() => {
+                if (replies.open) void replies.readEarlier().catch(() => undefined);
+                else if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined);
+              }}
+              older={replies.detached ? replies : null}
+              last={atLatestReplies && inFront ? thread.items.at(-1)?.id ?? thread.root.id : null}
+              onSend={reply}
+              upload={composerUpload}
+              extraRows={cards.filter(card => card.target.rootId === thread.root.id && !threadIds.has(card.id)).map(card => <ForwardedRow key={card.id} card={card} bots={bots} />)}
+              notice={covered ? <>{toast}{pills}{selectBar}</> : null}
+              mentionBots={mentionBots}
+              {...(im ? { composerOptions: { capture: captureFor(thread.root.id),
+                tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
+                failure: translateFailure(scopeKey(channelId, thread.root.id)) } } : {})}
+            />
+          ),
+        };
+      }
+      case 'threads': return {
+        testId: 'threads-pane', className: 'cv-thread-drawer',
+        body: (
+          <div className="right-pane-body cv-threads-list-pane" data-testid="conversation-threads">
+            {threadRoots.length === 0 ? <EmptyLine>{t('im.head.threadsNone')}</EmptyLine> : threadRoots.map(root => {
+              const summary = rootSummary(root)!;
+              return (
+                <button key={root.id} type="button" className="cv-thread-item" data-unread={summary.unread ? 'true' : undefined}
+                        data-testid={`conversation-thread-${root.id}`} onClick={() => openThread(root.id, undefined, { kind: 'threads' })}>
+                  <AuthorAvatar author={root.author} bots={bots} size={36} />
+                  <span className="cv-thread-item-main">
+                    <span className="cv-thread-item-title">{messageTitle(root, t('channel.thread.title'))}</span>
+                    <span className="cv-thread-item-sub">
+                      {fill(t(summary.replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: summary.replyCount })}
+                      {summary.latest && ` · ${fill(t('channel.lastReply'), { time: formatDayTime(summary.latest.at) })}`}
+                    </span>
+                  </span>
+                  {summary.unread && <Status state="unread" as="dot" small>{t('conversations.thread.unread')}</Status>}
+                </button>
+              );
+            })}
+          </div>
+        ),
+      };
+      case 'members': return kind !== 'group' ? null : {
+        testId: 'conversation-members-pane',
+        body: (
+          <PanelKeys onClose={closePane} returnTo={membersRef}>
+            {slots.membership
+              ? <Slot component={slots.membership} channelId={channelId} />
+              : <MembersPanel members={panelMembers} readOnlyNote={t('im.members.readOnly')} />}
+          </PanelKeys>
+        ),
+      };
+      case 'search': return {
+        testId: 'conversation-search-pane',
+        body: (
+          <PanelKeys onClose={closePane} returnTo={searchRef}>
+            <SearchPanel key={channelId} channelId={channelId} entry={entry} bots={bots} onOpen={openSearchResult} onEverywhere={im?.searchEverywhere} />
+          </PanelKeys>
+        ),
+      };
+      case 'info': return {
+        testId: 'conversation-info-pane',
+        body: (
+          <div className="right-pane-body">
+            <ConversationInfo channelId={channelId} kind={kind} entry={entry} bots={bots} onOpenMessage={openSearchResult}
+                              {...(localBot ? { onOpenInBot: () => im!.openInBot!(localBot.id) } : {})}
+                              {...(kind === 'group' ? { onManageMembers: () => onPane({ kind: 'members', from: { kind: 'info' } }) } : {})}
+                              onChanged={() => { void store.loadDirectory(); void store.loadHistory(channelId); }} />
+          </div>
+        ),
+      };
+      case 'tasks': {
+        const shownTasks = open.rootId ? tasks.filter(task => task.origin?.rootId === open.rootId && task.origin?.channelId === channelId) : tasks;
+        return {
+          testId: 'tasks-pane', sub: <Count n={shownTasks.length} kind="bare" />,
+          body: (
+            <div className="right-pane-body">
+              <TasksSection key={open.rootId ?? 'all'} tasks={shownTasks} actions={taskActions} originLabel={originLabel} initiallyOpen={shownTasks.slice(0, 1).map(task => task.id)} />
+            </div>
+          ),
+        };
+      }
+      case 'worker': return {
+        testId: 'worker-pane', className: 'cv-worker-pane',
+        actions: <WorkerPaneActions sessionId={open.sessionId} onOpenTab={() => onOpenWorker(open.sessionId, null)} />,
+        body: im?.worker?.(open.sessionId) ?? null,
+      };
+    }
+  };
+  const parts = pane && paneShown ? paneParts(pane) : null;
+  const tabsInert = covered && form === 'page';
+
+  if (state.revoked) {
+    return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
+  }
   return (
     <MentionTargetsContext.Provider value={mentionTargetList}>
     <ReactionsContext.Provider value={reactions}>
-    <AuthorProfileContext.Provider value={im && kind === 'group' ? openProfile : null}>
+    <AuthorProfileContext.Provider value={im && (kind === 'group' || (dmBot && !securityDm)) ? openProfile : null}>
     <ReceiptMembersContext.Provider value={receiptMembers}>
     <ReceiptPhasesContext.Provider value={phases}>
     <MessageActionsContext.Provider value={messageActions}>
@@ -984,110 +1116,90 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <MessageRetryContext.Provider value={retryMessage}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
-      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef || sideKind || threadsOpen ? mode : undefined} data-testid={`conversation-${channelId}`}
-           style={{ '--cv-pane-width': `${paneWidth.width}px` } as CSSProperties}>
-        <div className="cv-col" ref={colRef} inert={covered} data-covered={covered ? 'true' : undefined}>
-          <header className="cv-head" data-im={im ? 'true' : undefined}>
-            {kind === 'group' ? <Hash className="cv-head-hash" aria-hidden />
-              : securityDm ? <Shield className="cv-head-hash" aria-hidden />
+    <QuestionsContext.Provider value={questionsWatch}>
+    <MessageWorkersContext.Provider value={workersOf}>
+      <div className="cv-view right-pane-page" ref={viewRef} data-kind={kind} data-pane={parts ? form : undefined} data-testid={`conversation-${channelId}`}>
+        <ContentHead title={title} menu={im ? headMenu : null} titleTestId="head-title-menu" inert={tabsInert} actionsLabel={t('im.head.actions')} testId="conversation-head"
+          mark={kind === 'group' ? <Hash />
+            : securityDm ? <Shield />
               : dmBot ? <BotAvatar bot={botLookFor(bots, dmBot.id) ?? { id: dmBot.id, name: dmBot.name }} size={20} />
-              : dmPeer ? <PeerAvatar id={dmPeer.id} name={dmPeer.name} size={20} />
-              : null}
-            {im && headMenu.length > 0 ? (
-              <span className="cv-head-title-wrap">
-                <button ref={titleRef} type="button" className="cv-head-title" aria-haspopup="menu" aria-expanded={titleMenu}
-                        data-testid="head-title-menu" onClick={() => setTitleMenu(open => !open)}>
-                  <h2>{entry?.title ?? channelId}</h2>
-                  <ChevronDown className="cv-head-caret" aria-hidden />
-                </button>
-                {titleMenu && (
-                  <ImActionMenu label={fill(t('im.head.menu'), { title: entry?.title ?? channelId })} entries={headMenu} testId="head-menu"
-                                className="cv-head-menu" returnTo={titleRef} onClose={refocus => { setTitleMenu(false); if (refocus) titleRef.current?.focus(); }} />
-                )}
-              </span>
-            ) : <h2>{entry?.title ?? channelId}</h2>}
-            {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
-            <span className="cv-head-fill" />
+                : dmPeer ? <PeerAvatar id={dmPeer.id} name={dmPeer.name} size={20} /> : null}
+          face={im && dmBot && !securityDm ? { label: fill(t('im.profile.label'), { bot: botLookFor(bots, dmBot.id)?.name ?? dmBot.name }), onOpen: anchor => openProfile(dmBot, anchor), testId: 'head-face' } : undefined}
+          actions={<>
             {headNote && <span className="cv-head-note" role="status" data-testid="head-note">{headNote}</span>}
-            {im ? (
-              <span className="cv-head-actions" role="group" aria-label={t('im.head.actions')}>
-                {membersPill}
-                <HeadButton icon={Search} label={t('im.head.search')} pressed={sideKind === 'search'} testId="head-search" buttonRef={searchRef}
-                            onClick={() => onPane(sideKind === 'search' ? null : { kind: 'search' })} />
-                <HeadButton icon={MessagesSquare} label={t('im.head.threads')} pressed={threadsOpen} testId="head-threads"
-                            onClick={() => onPane(threadsOpen ? null : { kind: 'threads' })} />
-              </span>
-            ) : (
-              membersPill
-            )}
-            {!im && threadPane && (
-              <PanelSideTabs<'thread'>
-                className="cv-side-tabs"
-                label={t('im.sidebars.info.title')}
-                testId="conversation-side-tabs"
-                active={threadRef ? 'thread' : null}
-                onSelect={next => { if (next === null) onPane(null); }}
-                items={[{ key: 'thread' as const, label: t('channel.thread.title'), icon: MessagesSquare, title: t('channel.thread.close'), testId: 'conversation-side-tab-thread' }]}
-              />
-            )}
-            {im ? (needs > 0 && (
-              // IM keeps no Status pane (PRD §4.1): Needs you goes to the waiting card.
-              <button type="button" className="cv-pill" data-testid="needs-jump" onClick={jumpToDecision}>
-                <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>
-              </button>
-            )) : (
-              <button type="button" className="cv-pill" aria-pressed={statusOpen} data-testid="status-toggle"
-                      onClick={() => showStatus(!statusOpen)}>
-                {entry?.busy && <span className="cv-pill-busy"><i className="cv-dot" data-tone="busy" aria-hidden />{t('conversations.status.busy')}</span>}
-                {needs > 0 && <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>}
-                <PanelRight aria-hidden />
+            {needs > 0 && (
+              <button type="button" className="content-head-needs" aria-label={needsWords(t, needs)} {...tip(t('side.needs.hint'))} data-testid="needs-jump" onClick={() => goToQuestion()}>
+                <span aria-hidden>{t('status.needs')}</span><Count n={needs} kind="needs" />
               </button>
             )}
-          </header>
+            {membersPill}
+            {localBot && (
+              <Button size="head" className="content-head-open" icon={<ArrowUpRight />} aria-label={t('im.openInBot')} {...tipIfCut(t('im.openInBot'))}
+                      data-testid="head-open-in-bot" onClick={() => im!.openInBot!(localBot.id)}><span>{t('im.openInBot')}</span></Button>
+            )}
+            {im && <IconButton ref={searchRef} icon={<Search />} label={t('im.head.search')} aria-pressed={openedKind === 'search'} data-testid="head-search"
+                               onClick={() => onPane(openedKind === 'search' ? null : { kind: 'search' })} />}
+            {im && <IconButton icon={<EllipsisVertical />} label={t('im.head.more')} data-testid="head-more" {...moreMenu.button} />}
+            {im && moreMenu.menu}
+          </>}>
+          {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
+        </ContentHead>
+        {im && <ContentTabs<PaneTab> label={t('im.head.tabs')} items={tabs} active={tab} onSelect={showTab} inert={tabsInert} testId="conversation-tabs" />}
+        <div className="cv-cols right-pane-host" ref={colsRef}>
+        <div className={`cv-col${covered ? ' right-pane-covered' : ''}`} ref={colRef} inert={covered} data-covered={covered ? 'true' : undefined}>
+          {news.above && <div className="cv-pills-top"><NewPill up onGo={news.toAbove} /></div>}
           {/* Coming back shows the latest page again: a place among older messages isn't kept. */}
-          <div className="cv-scroll" ref={scrollRef} onScroll={event => { if (!timeline.open) keepScroll(scope, event.currentTarget); }}
+          <div className="cv-scroll cv-rests" ref={scrollRef} data-asked={needsHidden > 0 ? 'true' : undefined} onScroll={event => { if (!timeline.open) keepScroll(scope, event.currentTarget, news.endRef.current); }}
                onKeyDown={im ? event => rowKey(event, { canEdit, onReply: openThread, onEdit: id => setEditRequest({ id, nonce: Date.now() }) }) : undefined}>
             {history?.nextCursor && (
               <div className="cv-earlier-row">
-                <button type="button" className="cv-earlier" data-testid="history-earlier" disabled={earlier === 'loading'} onClick={showEarlier}>
+                <Button size="sm" data-testid="history-earlier" busy={earlier === 'loading'} onClick={showEarlier}>
                   {t(earlier === 'loading' ? 'conversations.history.loading' : 'conversations.history.earlier')}
-                </button>
-                {earlier === 'failed' && <p className="cv-fail" role="alert">{t('conversations.history.earlierFailed')}</p>}
+                </Button>
+                {earlier === 'failed' && <Alert small tone="danger">{t('conversations.history.earlierFailed')}</Alert>}
               </div>
             )}
             {!history && !state.error && <p className="cv-loading">{t('channel.loading')}</p>}
-            {state.error != null && <p className="cv-fail" role="alert">{t('channel.loadFailed')}</p>}
+            {state.error != null && <Alert tone="danger" className="cv-load-failed">{t('channel.loadFailed')}</Alert>}
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
+            {history && !history.nextCursor && !history.historyTruncated && !timeline.detached && (
+              <p className="cv-beginning" data-testid="conversation-beginning">{fill(t(kind === 'group' ? 'conversations.beginning.channel' : 'conversations.beginning.dm'), { title })}</p>
+            )}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} extra={forwardRows} />}
             {timeline.detached && <LaterRow window={timeline} />}
-            {history && im && !timeline.detached && <ImOutboxRows outbox={outbox} composer={composer} where={channelId} nameOf={memberName} className="cv-rows"
+            {history && im && !timeline.detached && <ImOutboxRows outbox={outbox} scope={scope} where={channelId} className="cv-rows"
                                             continues={ownRunEnd(history.items)} />}
+            <i className="cv-end" ref={news.endRef} aria-hidden />
           </div>
-          {im && !covered && <ImPaneToast where={channelId} />}
-          {/* The ephemeral working bar above the composer (PRD §4.5 B). */}
-          {state.history && <LiveDeliveryIndicator messages={state.history.items} bots={bots} testId="timeline-live-status" />}
+          {!covered && toast}
+          {!covered && pills}
           {timeline.detached && <OlderNote onLatest={backToLatest} />}
           {selecting && !covered ? selectBar : (
-            <>
-              <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
-                          className="cv-main-composer" disabled={!history}
-                      {...(im ? { rich: true, mentionBots, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker), onEditLast: editLast,
-                        tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
-                        failure: translateFailure(scope) } : {})}
-                      failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
-                      extra={<>
-                        {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
-                                                       text={composer.text} onPick={composer.mention} />}
-                      </>} />
-            </>
+            <DraftComposer scope={scope} deliver={outbox.deliver} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
+                           className="cv-main-composer" disabled={!history} mentionBots={mentionBots}
+                           {...(im ? { capture: captureFor(null), onEditLast: editLast,
+                             tools: <SendTranslateToggle translation={tr} testId="main-composer" disabled={!history} />,
+                             failure: translateFailure(scope) } : {})}
+                           failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')} />
           )}
+          {/* What the bots do, under the composer: its band is always there. */}
+          <div className="cv-under">
+            {state.history && <LiveDeliveryIndicator messages={state.history.items} bots={bots} testId="timeline-live-status"
+              {...(localBot ? { onDetails: () => im!.openInBot!(localBot.id, { tab: 'task' }) } : tasks.length > 0 ? { onDetails: () => onPane({ kind: 'tasks' }) } : {})} />}
+          </div>
         </div>
-        {threadPane}
-        {threadsPane}
-        {infoPane}
-        {searchPane}
-        {membersPane}
+        {pane && parts && (
+          <SidePane hostRef={colsRef} form={form} widthId="conversation-thread" title={paneName(pane)} label={parts.label} sub={parts.sub} actions={parts.actions}
+                    testId={parts.testId} titleTestId={parts.titleTestId} closeTestId={parts.closeTestId} className={parts.className} headingRef={pageTitleRef}
+                    escape={pane.kind === 'thread' ? 'always' : 'outside-fields'} closeCommand="layer.close" closeLabel={pane.kind === 'thread' ? t('channel.thread.close') : undefined}
+                    coverLabel={fill(t('im.thread.backTo'), { parent: threadParent })}
+                    back={pane.from ? { label: fill(t('rightPane.backTo'), { name: paneName(pane.from) }), onBack: () => onPane(pane.from!) } : null} onClose={closePane}>
+            {parts.body}
+            {covered && pane.kind !== 'thread' && <div className="cv-pane-over">{toast}{pills}{selectBar}</div>}
+          </SidePane>
+        )}
+        </div>
         {forwarding && im?.forwardTargets && (
           <ForwardDialog extras={extras} bots={bots} messages={forwarding.messages}
                          source={{ channelId, title: entry?.title ?? channelId, kind }}
@@ -1106,28 +1218,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                            im.onForwarded?.(target);
                          }} />
         )}
-        {mode === 'side' && statusOpen && !im && (
-          <PaneResizeHandle control={paneWidth} scope="conversation-status" />
-        )}
         {profile && (
           <BotProfilePopover profile={profile.data} anchor={profile.anchor} onClose={() => setProfile(null)}
-                             {...(im?.openInBots ? { onOpenInBots: () => { setProfile(null); im.openInBots!(profile.data.id); } } : {})}
-                             {...(im?.message ? { onMessage: () => { setProfile(null); im.message!(profile.data.id); } } : {})} />
-        )}
-        {statusOpen && !im && (
-          <aside className="cv-pane" data-mode={mode} aria-label={t('conversations.status.title')} data-testid="status-pane">
-            <header className="cv-pane-hd">
-              <b>{t('conversations.status.title')}</b>
-              <span className="cv-pane-sub">{kind === 'group' ? `#${entry?.title ?? ''}` : entry?.title}</span>
-              <button type="button" className="cv-x" aria-label={t('conversations.status.close')} onClick={() => showStatus(false)}><X aria-hidden /></button>
-            </header>
-            <div className="cv-pane-body">
-              <TasksSection tasks={tasks} actions={taskActions} originLabel={originLabel} initiallyOpen={tasks.slice(0, 1).map(task => task.id)} />
-              {extraStatus}
-            </div>
-          </aside>
+                             {...(im?.openInBot ? { onOpenInBot: () => { setProfile(null); im.openInBot!(profile.data.id); } } : {})}
+                             {...(im?.message ? { onMessage: () => { setProfile(null); if (kind === 'group') im.message!(profile.data.id); else toBoxIn(colRef.current); } } : {})} />
         )}
       </div>
+    </MessageWorkersContext.Provider>
+    </QuestionsContext.Provider>
     </DecidedContext.Provider>
     </DecideContext.Provider>
     </MessageRetryContext.Provider>
@@ -1141,18 +1239,5 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </AuthorProfileContext.Provider>
     </ReactionsContext.Provider>
     </MentionTargetsContext.Provider>
-  );
-}
-
-/** A labelled ghost button in the conversation head; under 720 px of main
- *  column it shows its icon only, with the label as its tooltip (im.md §5). */
-function HeadButton({ icon: Icon, label, pressed, testId, onClick, buttonRef }: {
-  icon: ComponentType<{ 'aria-hidden'?: boolean }>; label: string; pressed: boolean; testId: string; onClick: () => void;
-  buttonRef?: React.RefObject<HTMLButtonElement | null>;
-}) {
-  return (
-    <button ref={buttonRef} type="button" className="cv-head-btn" aria-pressed={pressed} aria-label={label} title={label} data-testid={testId} onClick={onClick}>
-      <Icon aria-hidden /><span className="cv-head-btn-label">{label}</span>
-    </button>
   );
 }

@@ -726,6 +726,14 @@ export class BrowserController {
     return true;
   }
 
+  /** The page that places the views is gone: none may lie over what comes instead. */
+  hideViews(): void {
+    for (const tab of this.tabs.values()) {
+      tab.requestedVisible = false;
+      this.applyVisibility(tab);
+    }
+  }
+
   async captureFrame(tabId: string): Promise<string | null> {
     const tab = this.tabs.get(tabId);
     const { window } = this.options;

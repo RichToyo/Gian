@@ -14,25 +14,21 @@
  * - every error code mapped to plain copy.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { createSlackBridgeFakeHost, type SlackFakeHostOptions } from '../harness/acceptance/slack-bridge-seed.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlackBridgeRequestError } from '../src/api.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
-import { getSnapshot as feedbackSnapshot } from '../src/feedback.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { EN } from '../src/i18n/en.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { availableSettingEntries, SETTINGS_SEARCH_REGISTRY, settingAnchorId } from '../src/search/registry.js';
-import { SlackBridgePage } from '../src/settings/pages/SlackBridgePage.js';
 import { SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
 import type { SettingsHost } from '../src/settings/host.js';
-import { connectSlackBridgeApp } from '../src/settings/slack-bridge/app-bridge.js';
+import { BRIDGE_PART, connectSlackBridgeApp, showBridgeSetting } from '../src/settings/slack-bridge/app-bridge.js';
 import { resetSlackBridgeCapability, slackBridgeCapability } from '../src/settings/slack-bridge/capability.js';
 import { requestErrorText, syncErrorLeadKey, undeliveredReasonKey } from '../src/settings/slack-bridge/error-copy.js';
 import { undeliveredLines } from '../src/settings/slack-bridge/status-model.js';
 import { SYNC_POLL_MS } from '../src/settings/slack-bridge/use-slack-bridge-status.js';
-import { createOperationHarness } from './operation-test-utils.js';
-import { mockFetch } from './setup.js';
+import { __resetKeptStateForTests, keepState } from '../src/workbench/kept-state.js';
+import { expectNowhere, installHost, json, lastToast, page, setup, unwatchConsole, watchConsole } from './fixtures/slack-bridge-page.js';
 
 const OWNER_TOKEN = 'xoxp-EXAMPLE-TEST-OWNER-3b9d';
 const CONFIG_TOKEN = 'xoxe.xoxp-EXAMPLE-TEST-CONFIG-6a1e';
@@ -42,84 +38,22 @@ const APP_TOKEN = 'xapp-EXAMPLE-TEST-APP-33bb';
 
 const t = (key: string) => EN[key] ?? key;
 
-type Override = (method: string, path: string, body: unknown) => Response | null;
-
-let consoleSpies: MockInstance[] = [];
 let disconnectApp: (() => void) | null = null;
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   resetSlackBridgeCapability();
-  consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(name => vi.spyOn(console, name));
+  watchConsole();
 });
 
 afterEach(() => {
   disconnectApp?.();
   disconnectApp = null;
   resetSlackBridgeCapability();
-  for (const spy of consoleSpies) spy.mockRestore();
+  __resetKeptStateForTests();
+  unwatchConsole();
 });
-
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-}
-
-function installHost(options: SlackFakeHostOptions & { override?: Override } = {}) {
-  const host = createSlackBridgeFakeHost(options);
-  mockFetch(async (input, init) => {
-    const url = String(input);
-    const method = (init?.method ?? 'GET').toUpperCase();
-    const path = new URL(url, 'http://test.invalid').pathname;
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : null;
-    const forced = options.override?.(method, path, body);
-    if (forced) {
-      host.requests.push({ method, path, body });
-      return forced;
-    }
-    const answer = host.handle(url, init);
-    if (!answer) return json({ error: 'not found' }, 404);
-    const result = await answer;
-    return json(result.body, result.status);
-  });
-  const sent = (method: string, path: string) => host.requests.filter(request => request.method === method && request.path === path);
-  return { host, sent };
-}
-
-function setup(options: SlackFakeHostOptions & { override?: Override } = {}) {
-  const { host, sent } = installHost(options);
-  const harness = createOperationHarness();
-  const storeSpies = (['startRun', 'writeOverlays', 'applyResult', 'markTimedOut'] as const).map(name => vi.spyOn(harness.store, name));
-  const Wrapper = harness.wrapper;
-  render(
-    <Wrapper>
-      <LocaleProvider locale="en">
-        <ContextMenuProvider>
-          <SlackBridgePage item="slack-bridge" config={null} patch={vi.fn()} navigate={vi.fn()} />
-        </ContextMenuProvider>
-      </LocaleProvider>
-    </Wrapper>,
-  );
-  return { host, sent, storeSpies, user: userEvent.setup() };
-}
-
-/** No trace of a secret anywhere the page or the app could keep it. */
-function expectNowhere(secret: string, storeSpies: MockInstance[]) {
-  expect(document.body.innerHTML).not.toContain(secret);
-  for (const input of document.querySelectorAll('input')) expect(input.value).not.toContain(secret);
-  for (const storage of [localStorage, sessionStorage]) {
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index) ?? '';
-      expect(`${key}=${storage.getItem(key)}`).not.toContain(secret);
-    }
-  }
-  for (const spy of consoleSpies) expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
-  for (const spy of storeSpies) expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
-  expect(JSON.stringify(feedbackSnapshot())).not.toContain(secret);
-}
-
-const page = () => screen.findByTestId('slack-bridge-page');
-const lastToast = () => feedbackSnapshot().toasts.at(-1)?.message;
 
 // ── The capability gate: nav, search, deep links ─────────────────────────
 
@@ -132,10 +66,10 @@ const settingsHost: SettingsHost = {
 function renderSettings(section: 'general' | 'slack-bridge', onNavigate = vi.fn()) {
   const view = render(
     <LocaleProvider locale="en">
-      <ContextMenuProvider>
+      <MenuProvider>
         <SettingsNav active={section} onSelect={() => {}} />
         <SettingsView location={{ section }} config={null} patch={vi.fn()} onNavigate={onNavigate} host={settingsHost} />
-      </ContextMenuProvider>
+      </MenuProvider>
     </LocaleProvider>,
   );
   return { ...view, onNavigate };
@@ -150,7 +84,7 @@ describe('the capability gate (features.slackBridge)', () => {
     expect(within(nav).queryByTestId('settings8-nav-slack-bridge')).toBeNull();
     const item = await within(nav).findByTestId('settings8-nav-slack-bridge');
     expect(item).toHaveTextContent('Slack Bridge');
-    const group = within(nav).getByRole('group', { name: 'Conversations' });
+    const group = within(nav).getByRole('region', { name: 'Conversations' });
     expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['Chat', 'Translation', 'Slack Bridge']);
   });
 
@@ -177,6 +111,7 @@ describe('the capability gate (features.slackBridge)', () => {
     await page();
     for (const entry of SETTINGS_SEARCH_REGISTRY.filter(item => item.capability === 'slackBridge')) {
       const anchor = settingAnchorId(entry);
+      act(() => showBridgeSetting(anchor ?? ''));
       expect(anchor && document.getElementById(anchor), entry.id).not.toBeNull();
     }
   });
@@ -187,7 +122,7 @@ describe('the capability gate (features.slackBridge)', () => {
 describe('channel discovery', () => {
   it('lists discovered channels with Slack and Gian ids and their relay state, never a DM', async () => {
     setup({ scenario: 'discovery' });
-    await page();
+    await page('channels');
     const row = screen.getByTestId('sb-channel-ch-launch-plan');
     expect(row).toHaveTextContent('launch-plan');
     expect(row).toHaveTextContent('Slack C0EXAMPLE04');
@@ -200,7 +135,7 @@ describe('channel discovery', () => {
 
   it('shows channels as Paused and Sync now disabled while the bridge is stopped', async () => {
     setup({ scenario: 'stopped' });
-    await page();
+    await page('channels');
     expect(screen.getByTestId('sb-channel-state-ch-design-review')).toHaveTextContent('Paused');
     expect(screen.getByTestId('sb-sync-now')).toBeDisabled();
     expect(screen.getByTestId('sb-sync-summary')).toHaveTextContent('Turn on the bridge to sync again.');
@@ -208,7 +143,7 @@ describe('channel discovery', () => {
 
   it('shows a failed pass with its plain lead and keeps the synced channels', async () => {
     setup({ scenario: 'sync-error' });
-    await page();
+    await page('channels');
     const note = screen.getByTestId('sb-sync-error');
     expect(note).toHaveTextContent('A bot’s Slack app is missing a permission. Update the app, then sync again.');
     expect(note).toHaveTextContent('Channels that already synced are kept.');
@@ -217,6 +152,7 @@ describe('channel discovery', () => {
 
   it('Sync now posts /sync, polls every 2 s while syncing, and stops polling once the pass is over', async () => {
     disconnectApp = connectSlackBridgeApp({ events: { onMessage: () => () => {}, onState: listener => { listener('open', 0); return () => {}; } } });
+    keepState(BRIDGE_PART, 'channels');
     vi.useFakeTimers();
     try {
       const { sent } = setup({ scenario: 'discovery' });
@@ -242,6 +178,7 @@ describe('channel discovery', () => {
   });
 
   it('keeps polling while the Host still reports syncing', async () => {
+    keepState(BRIDGE_PART, 'channels');
     vi.useFakeTimers();
     try {
       const { sent } = setup({ scenario: 'syncing' });
@@ -260,7 +197,7 @@ describe('channel discovery', () => {
       scenario: 'discovery',
       override: (method, path) => (method === 'POST' && path === '/api/slack-bridge/sync' ? json({ code: 'BRIDGE_STOPPED', error: 'enable the Slack bridge first' }, 409) : null),
     });
-    await page();
+    await page('channels');
     await user.click(screen.getByTestId('sb-sync-now'));
     await waitFor(() => expect(lastToast()).toBe('Couldn’t start a sync. Turn on the bridge first, then try again.'));
   });
@@ -306,7 +243,7 @@ describe('credentials are write-only', () => {
 
   it('app management pair: both fields required, both sent, values nowhere; Remove sends two ""', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'connected' });
-    await page();
+    await page('bots');
     expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Not set');
     expect(screen.getByTestId('sb-apps-manual')).toHaveTextContent('Without these tokens, use Connect manually');
     await user.click(screen.getByTestId('sb-app-tokens-set'));
@@ -334,8 +271,10 @@ describe('credentials are write-only', () => {
     setup({ scenario: 'discovery' });
     await page();
     expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Saved');
-    expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Saved');
     expect(screen.getByTestId('sb-owner-token-row').textContent).not.toMatch(/xox[pe]/);
+    await page('bots');
+    expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Saved');
+    expect(screen.getByTestId('sb-app-tokens-row').textContent).not.toMatch(/xox[pe]/);
   });
 });
 
@@ -344,13 +283,13 @@ describe('credentials are write-only', () => {
 describe('Slack app management', () => {
   it('says plainly that apps use the traditional Messages tab', async () => {
     setup({ scenario: 'connected' });
-    await page();
+    await page('bots');
     expect(screen.getByTestId('sb-messages-mode')).toHaveTextContent('Each bot’s Slack app uses the traditional Messages tab. There is no AI assistant view in Slack.');
   });
 
   it('without the pair, keeps the manual manifest path only', async () => {
     const { user, sent } = setup({ scenario: 'connected' });
-    await page();
+    await page('bots');
     expect(screen.queryByTestId('sb-bot-create-app-bot-03')).toBeNull();
     expect(screen.getByTestId('sb-bot-connect-bot-03')).toHaveTextContent('Connect…');
     await user.click(screen.getByTestId('sb-bot-connect-bot-03'));
@@ -359,7 +298,7 @@ describe('Slack app management', () => {
 
   it('Create Slack app: POST { botId }, then Install / app token links, then bind with verify:true', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'apps' });
-    await page();
+    await page('bots');
     await user.click(screen.getByTestId('sb-bot-create-app-bot-03'));
     const panel = await screen.findByTestId('sb-app-created-bot-03');
     expect(sent('POST', '/api/slack-bridge/apps/create').map(request => request.body)).toEqual([{ botId: 'bot-03' }]);
@@ -392,7 +331,7 @@ describe('Slack app management', () => {
       scenario: 'apps',
       override: (method, path) => (method === 'POST' && path === '/api/slack-bridge/apps/create' ? json({ code: 'INVALID_ARGUMENT', error: 'configuration token required' }, 400) : null),
     });
-    await page();
+    await page('bots');
     await user.click(screen.getByTestId('sb-bot-create-app-bot-03'));
     await waitFor(() => expect(lastToast()).toBe('Couldn’t create a Slack app for Release Captain. Add the app configuration tokens under App management first.'));
     expect(screen.queryByTestId('sb-app-created-bot-03')).toBeNull();
@@ -400,12 +339,12 @@ describe('Slack app management', () => {
 
   it('Update app warns that the manifest is replaced, then posts { botId, appId }', async () => {
     const { user, sent } = setup({ scenario: 'apps' });
-    await page();
+    await page('bots');
     await user.click(screen.getByTestId('sb-bot-more-bot-01'));
     await user.click(await screen.findByRole('menuitem', { name: 'Update Slack app…' }));
     const dialog = await screen.findByTestId('sb-app-update-dialog');
     expect(within(dialog).getByTestId('sb-app-update-warning')).toHaveTextContent('replaces everything in the app’s manifest in Slack, including any features or settings you added there by hand');
-    expect(screen.getByTestId('sb-app-update-cancel')).toHaveFocus();
+    expect(screen.getByTestId('sb-app-update-confirm')).toHaveFocus();
     expect(sent('POST', '/api/slack-bridge/apps/update')).toHaveLength(0);
     await user.click(screen.getByTestId('sb-app-update-confirm'));
     expect(await screen.findByTestId('sb-app-created-bot-01')).toHaveTextContent('Slack app A0EXAMPLE01 updated');
@@ -414,7 +353,7 @@ describe('Slack app management', () => {
 
   it('Delete Slack app needs the exact app ID, deletes only the Slack app, and says how to unbind', async () => {
     const { user, sent } = setup({ scenario: 'apps' });
-    await page();
+    await page('bots');
     await user.click(screen.getByTestId('sb-bot-more-bot-01'));
     await user.click(await screen.findByRole('menuitem', { name: 'Delete Slack app…' }));
     const dialog = await screen.findByTestId('sb-app-delete-dialog');
@@ -444,7 +383,7 @@ describe('Slack app management', () => {
 
   it('Disconnect never calls the Slack app delete', async () => {
     const { user, sent } = setup({ scenario: 'apps' });
-    await page();
+    await page('bots');
     await user.click(screen.getByTestId('sb-bot-more-bot-01'));
     await user.click(await screen.findByRole('menuitem', { name: 'Disconnect from Slack…' }));
     await user.click(await screen.findByTestId('sb-unbind-confirm'));
@@ -519,7 +458,7 @@ describe('messages that never reached Slack', () => {
     const openConversation = vi.fn();
     disconnectApp = connectSlackBridgeApp({ openConversation });
     const { user } = setup({ scenario: 'undelivered' });
-    await page();
+    await page('channels');
     const note = screen.getByTestId('sb-undelivered');
     expect(within(note).getAllByRole('listitem').map(item => item.textContent)).toEqual([
       expect.stringMatching(/^#design-review.*09:38 · The Slack channel is archived\.Open$/),
@@ -536,14 +475,14 @@ describe('messages that never reached Slack', () => {
 
   it('Sync now clears it', async () => {
     const { user } = setup({ scenario: 'undelivered' });
-    await page();
+    await page('channels');
     await user.click(screen.getByTestId('sb-sync-now'));
     await waitFor(() => expect(screen.queryByTestId('sb-undelivered')).toBeNull(), { timeout: 5_000 });
   });
 
   it('shows what it always showed for a Host without the new fields', async () => {
     setup({ scenario: 'sync-error' });
-    await page();
+    await page('channels');
     expect(screen.getByTestId('sb-sync-error')).toHaveTextContent('missing_scope');
     expect(screen.queryByTestId('sb-undelivered')).toBeNull();
   });

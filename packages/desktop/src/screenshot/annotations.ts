@@ -195,30 +195,47 @@ export function resizeSelection(rect: Rect, handle: string, point: Point, min: n
   };
 }
 
+const FREE = 8;
+const GAP = 12;
+
+const overlap = (a: Rect, b: Rect) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+/** Where the tools go: below the selection, above it, or beside it, whichever
+ * the display has room for. Only a selection with no such place has them on it. */
 export function toolbarPosition(rect: Rect, bar: Size, viewport: Size): Point {
-  const margin = 8;
-  const gap = 12;
-  const below = rect.y + rect.height + gap;
-  const above = rect.y - gap - bar.height;
-  const inside = rect.y + rect.height - gap - bar.height;
-  const maxY = viewport.height - bar.height - margin;
-  const y = below <= maxY ? below : above >= margin ? above : inside;
-  return {
-    x: clamp(rect.x + rect.width - bar.width, margin, viewport.width - bar.width - margin),
-    y: clamp(y, margin, maxY),
-  };
+  const maxX = viewport.width - bar.width - FREE;
+  const maxY = viewport.height - bar.height - FREE;
+  const bottom = rect.y + rect.height;
+  const x = clamp(rect.x + rect.width - bar.width, FREE, maxX);
+  if (bottom + GAP <= maxY) return { x, y: bottom + GAP };
+  if (rect.y - GAP - bar.height >= FREE) return { x, y: rect.y - GAP - bar.height };
+  const beside = clamp(bottom - bar.height, FREE, maxY);
+  if (rect.x + rect.width + GAP <= maxX) return { x: rect.x + rect.width + GAP, y: beside };
+  if (rect.x - GAP - bar.width >= FREE) return { x: rect.x - GAP - bar.width, y: beside };
+  return { x, y: clamp(bottom - GAP - bar.height, FREE, maxY) };
+}
+
+/** The menu of the tool in use: centred on its button at `middle`, over the bar
+ * or under it. It goes where there is room, and rather not onto the selection. */
+export function optionsPosition(middle: number, menu: Size, bar: Rect, selection: Rect, viewport: Size): Point & { side: 'above' | 'below' } {
+  const maxY = viewport.height - menu.height - FREE;
+  const x = clamp(Math.round(middle - menu.width / 2), FREE, viewport.width - menu.width - FREE);
+  const above = { x, y: bar.y - 6 - menu.height, side: 'above' as const };
+  const below = { x, y: bar.y + bar.height + 6, side: 'below' as const };
+  const cost = (at: Point) => (at.y < FREE || at.y > maxY ? 2 : 0) + (overlap({ ...at, ...menu }, selection) ? 1 : 0);
+  const best = cost(below) < cost(above) ? below : above;
+  return { ...best, y: clamp(best.y, FREE, maxY) };
 }
 
 /** Top of a message: in the middle of the display, or next to the toolbar if
  * it would overlap that. A display too small for both keeps it on screen. */
 export function statusTop(height: number, bar: { y: number; height: number } | null, viewportHeight: number): number {
-  const margin = 8;
-  const gap = 12;
   const middle = (viewportHeight - height) / 2;
-  if (!bar || middle + height + gap <= bar.y || middle >= bar.y + bar.height + gap) return middle;
-  const above = bar.y - gap - height;
-  return above >= margin ? above
-    : Math.max(margin, Math.min(bar.y + bar.height + gap, viewportHeight - height - margin));
+  if (!bar || middle + height + GAP <= bar.y || middle >= bar.y + bar.height + GAP) return middle;
+  const above = bar.y - GAP - height;
+  return above >= FREE ? above
+    : Math.max(FREE, Math.min(bar.y + bar.height + GAP, viewportHeight - height - FREE));
 }
 
 // Downsample the full frame once, then expand each sample into a hard-edged

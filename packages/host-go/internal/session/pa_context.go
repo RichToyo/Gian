@@ -17,6 +17,7 @@ type PADispatch struct {
 	QuietCompletion     bool
 	Origin              any
 	DisplayOrigin       map[string]any
+	DisplayText         string
 	InternalEventKind   string
 	TriggerKind         string
 	TriggerMsgID        string
@@ -58,6 +59,8 @@ const QueueOrderSQL = queueHeldSQL + `, COALESCE((SELECT CASE
  AND td.state='queued' AND json_valid(config_snapshot_json)),2), position ASC`
 
 type queueSnapshot struct {
+	SendID       string         `json:"send_id,omitempty"`
+	IMFiles      *imAttachments `json:"im_files,omitempty"`
 	Quiet        bool           `json:"quiet_completion,omitempty"`
 	Owner        bool           `json:"owner_im,omitempty"`
 	Kind         string         `json:"internal_event_kind,omitempty"`
@@ -65,6 +68,7 @@ type queueSnapshot struct {
 	TriggerMsgID string         `json:"trigger_msg_id,omitempty"`
 	Origin       any            `json:"turn_origin,omitempty"`
 	Display      map[string]any `json:"display_origin,omitempty"`
+	DisplayText  string         `json:"display_text,omitempty"`
 }
 
 func WithPADispatch(ctx context.Context, d PADispatch) context.Context {

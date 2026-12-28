@@ -196,7 +196,7 @@ describe('ConversationView threads', () => {
     expect(pill.querySelector('b')).toHaveTextContent('View thread · 1 reply');
     const cue = within(timeline).getByTestId('broadcast-offpage-one');
     const plain = 'iOS APNs Push test now old docs code send_it_now';
-    expect(cue).toHaveAttribute('title', plain);
+    expect(cue).toHaveAttribute('data-tip', plain);
     expect(cue.querySelector('.cv-broadcast-excerpt')).toHaveTextContent(plain);
     expect(within(timeline).getByTestId('view-thread-offpage-one')).toHaveTextContent(/^View thread · 1 reply$/);
     expect(within(timeline).getByTestId('view-thread-offpage-five')).toHaveTextContent(/^View thread · 5 replies$/);

@@ -351,10 +351,11 @@ func (r *Runtime) openOrCreateDM(ctx context.Context, peerMemberID string, joinO
 }
 
 func (r *Runtime) setReactionAs(ctx context.Context, actor contract.Actor, convID, msgID, emoji string, on bool) ([]im.Reaction, error) {
-	emoji = NormalizeReactionEmoji(emoji)
+	emoji = im.ReactionInput(emoji)
 	if emoji == "" {
-		return nil, &contract.Error{Code: contract.Invalid, Message: "emoji required"}
+		return nil, &contract.Error{Code: contract.Invalid, Message: "one emoji required"}
 	}
+	emoji = NormalizeReactionEmoji(emoji)
 	// The SDK only offers a toggle. Serialize the read and toggle for one
 	// reaction so duplicate setters cannot undo each other.
 	key := [4]string{convID, msgID, actor.ID, emoji}
@@ -554,7 +555,9 @@ func (r *Runtime) listAllDrafts(ctx context.Context, filterConvID string) ([]im.
 		cid := convIDs[idx]
 		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
 		defer cancel()
-		drafts, err := snap.client.ListDrafts(callCtx, cid, snap.owner.ID)
+		unlock := r.lockDrafts(cid)
+		defer unlock()
+		drafts, err := snap.readDrafts(callCtx, cid)
 		if err != nil {
 			mu.Lock()
 			if firstErr == nil {
@@ -563,25 +566,8 @@ func (r *Runtime) listAllDrafts(ctx context.Context, filterConvID string) ([]im.
 			mu.Unlock()
 			return
 		}
-		if len(drafts) == 0 {
-			return
-		}
-		localDrafts := make([]im.Draft, 0, len(drafts))
-		for _, d := range drafts {
-			var rootPtr *string
-			if d.RootID != "" {
-				rt := d.RootID
-				rootPtr = &rt
-			}
-			localDrafts = append(localDrafts, im.Draft{
-				ConversationID: d.ConversationID,
-				RootID:         rootPtr,
-				Body:           d.Body,
-				UpdatedAt:      im.FormatTimestamp(d.UpdatedAt),
-			})
-		}
 		mu.Lock()
-		out = append(out, localDrafts...)
+		out = append(out, drafts...)
 		mu.Unlock()
 	})
 	if firstErr != nil && len(out) == 0 {
@@ -3297,6 +3283,7 @@ func (r *Runtime) handleListDrafts(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runtime) handleSaveDraft(w http.ResponseWriter, req *http.Request) {
 	var body struct {
+		im.DraftCondition
 		ConversationID string  `json:"conversation_id"`
 		RootID         *string `json:"root_id,omitempty"`
 		Body           *string `json:"body"`
@@ -3314,13 +3301,18 @@ func (r *Runtime) handleSaveDraft(w http.ResponseWriter, req *http.Request) {
 		rootID = strings.TrimSpace(*body.RootID)
 	}
 	snap := r.snapshot()
-	if err := snap.client.SaveDraft(req.Context(), contract.SaveDraftCmd{
+	revision, err := r.saveDraft(req.Context(), snap, contract.SaveDraftCmd{
 		OpID:           uuid.NewString(),
 		Actor:          snap.owner,
 		ConversationID: body.ConversationID,
 		RootID:         rootID,
 		Body:           *body.Body,
-	}); err != nil {
+	}, body.DraftCondition)
+	if conflict, ok := err.(*im.DraftConflict); ok {
+		writeJSON(w, http.StatusConflict, conflict)
+		return
+	}
+	if err != nil {
 		writeSDKError(w, err)
 		return
 	}
@@ -3329,7 +3321,7 @@ func (r *Runtime) handleSaveDraft(w http.ResponseWriter, req *http.Request) {
 		writeSDKError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts, "revision": revision})
 }
 
 func (r *Runtime) handleForward(w http.ResponseWriter, req *http.Request) {

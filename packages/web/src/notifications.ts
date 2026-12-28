@@ -5,7 +5,6 @@ import {
   type AttentionMessage,
   type VisibleNotificationSurface,
 } from '@gian/shared';
-import type { Pane } from './workbench/model.js';
 import { desktopBridge } from './desktop-bridge.js';
 
 // v2 stores device-level fields only. The user-level master/kind switches
@@ -27,39 +26,18 @@ export const DEFAULT_DEVICE_NOTIFICATION_PREFS: DeviceNotificationPrefs = {
 
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 
-/**
- * What is actually on screen (R-UI4), for notification suppression: the
- * front tab of each workbench pane (the focused pane first) — a chat tab's
- * session, or a conversation tab with the thread open in its right sidebar.
- * A tab behind another one, or the last-selected session while a
- * conversation, Settings or anything else is in front, is not visible.
- */
-export function visibleNotificationSurfaces(
-  workbench: { panes: readonly Pane[]; focusedPaneId: string },
-  threadRootOf: (channelId: string) => string | null,
-): VisibleNotificationSurface[] {
-  const panes = [...workbench.panes].sort((a, b) => Number(b.id === workbench.focusedPaneId) - Number(a.id === workbench.focusedPaneId));
-  const surfaces: VisibleNotificationSurface[] = [];
-  for (const pane of panes) {
-    const ref = pane.tabs.find(tab => tab.id === pane.activeTabId)?.ref;
-    if (ref?.kind === 'chat') surfaces.push({ kind: 'session', sessionId: ref.sessionId });
-    if (ref?.kind === 'conversation') surfaces.push({ kind: 'conversation', channelId: ref.channelId, threadRootId: threadRootOf(ref.channelId) });
-  }
-  return surfaces;
-}
-
-/** The session on screen (the focused pane's first), for a desktop main
- *  process that matches suppression by session id only. */
+/** The session on screen, for a desktop main process that matches suppression
+ *  by session id only. */
 export function visibleSessionOf(surfaces: readonly VisibleNotificationSurface[]): string | null {
   for (const surface of surfaces) if (surface.kind === 'session') return surface.sessionId;
   return null;
 }
 
 /**
- * Whether the notification's subject is on screen: its session in a chat
- * tab; or, for a `channel_entry` target, its conversation — a top-level post
- * when the conversation shows, a thread reply only while that thread is
- * open in the right sidebar.
+ * Whether the notification's subject is on screen (R-UI4;
+ * workbench/on-screen.ts): its session, or, for a `channel_entry` target, the
+ * messages of its conversation for a top-level post and that thread for a
+ * reply in one. The desktop app has the same rule for its own notifications.
  */
 export function surfaceShowsAttention(
   surfaces: readonly VisibleNotificationSurface[],
@@ -68,9 +46,10 @@ export function surfaceShowsAttention(
   const target = message.target;
   if (target?.type === 'channel_entry') {
     return surfaces.some(surface => surface.kind === 'conversation' && surface.channelId === target.channel_id
-      && (target.root_id === null || surface.threadRootId === target.root_id));
+      && surface.threadRootId === target.root_id);
   }
-  return surfaces.some(surface => surface.kind === 'session' && surface.sessionId === message.session_id);
+  return surfaces.some(surface => surface.kind === 'session'
+    && (surface.sessionId === message.session_id || (target?.type === 'side_chat' && surface.sessionId === target.sidechat_id)));
 }
 
 function storage(): Storage | null {
@@ -167,7 +146,7 @@ export function resetAttentionBurstState(): void {
 export function maybeNotifyForAttention(
   message: AttentionMessage,
   options: {
-    /** What is on screen (`visibleNotificationSurfaces`). */
+    /** What is on screen (workbench/on-screen.ts). */
     visible: readonly VisibleNotificationSurface[];
     onClick?: () => void;
     /** Semantic-event rendering (0.6.7): the client localizes the event and

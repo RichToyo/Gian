@@ -19,6 +19,7 @@ import { __resetPreviewForTests, openPreview, updatePreview } from '../src/panel
 import { EN } from '../src/i18n/en.js';
 import type { PageRef, TabRef } from '../src/workbench/model.js';
 import { initialScreens, openRef, pageOf, showView, tabOnScreen, type ViewId } from '../src/workbench/views.js';
+import { chosenItem } from './ui.js';
 
 const EMPTY: NavLocation = { place: { kind: 'empty', view: 'im' }, file: null };
 const session = (id: string): NavLocation => ({ place: { kind: 'session', sessionId: id }, file: null });
@@ -198,7 +199,7 @@ describe('places in the app', () => {
     // Preview stays beside Settings too.
     expect(at({ kind: 'settings' }, 'preview')).toMatchObject({ place: { kind: 'settings', section: 'appearance' }, file: { path: 'a.ts' } });
     expect(at({ kind: 'automations' })).toMatchObject({ place: { kind: 'page', ref: { kind: 'automations' } } });
-    writePane('build', { kind: 'status' } as never);
+    writePane('build', { kind: 'tasks' });
     expect(at({ kind: 'conversation', channelId: 'build' })).toMatchObject({ place: { rootId: null } });
   });
 
@@ -257,12 +258,12 @@ describe('places in the app', () => {
     expect(shown()).toBe('im');
   });
 
-  it('keeps another pane open in the channel (Status), closes the file, and leaves Settings in one step', () => {
-    writePane('build', { kind: 'status' } as never);
+  it('keeps another pane open in the channel (Tasks), closes the file, and leaves Settings in one step', () => {
+    writePane('build', { kind: 'tasks' });
     updatePreview(state => openPreview(state, { kind: 'file', workingTreeId: 'tree', path: 'a.ts' }));
     const { app, calls, shown } = lend({ kind: 'chat', sessionId: 's' }, { kind: 'settings' });
     openLocation({ ...app, rightView: 'preview' }, { place: { kind: 'conversation', channelId: 'build', rootId: null }, file: null });
-    expect([readPane('build'), calls, shown()]).toEqual([{ kind: 'status' }, ['close file'], { kind: 'conversation', channelId: 'build' }]);
+    expect([readPane('build'), calls, shown()]).toEqual([{ kind: 'tasks' }, ['close file'], { kind: 'conversation', channelId: 'build' }]);
   });
 
   it('an archived session opens through the app, read-only; Settings through its page', () => {
@@ -326,10 +327,10 @@ describe('the History popover', () => {
 
   it('lists places newest first with name, context and time, by their names now', async () => {
     const { button } = menu();
-    expect([button.getAttribute('aria-expanded'), button.getAttribute('aria-haspopup')]).toEqual(['false', 'dialog']);
+    expect([button.getAttribute('aria-expanded'), button.getAttribute('aria-haspopup')]).toEqual(['false', 'menu']);
     await userEvent.click(button);
-    const dialog = screen.getByRole('dialog', { name: 'History' });
-    expect(within(dialog).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Check the buildThread in #Buildnow', 'cart.tsshop/src5m', 'BuildChannel3h']);
+    const list = screen.getByRole('menu', { name: 'History' });
+    expect(within(list).getAllByTestId('history-row').map(item => item.textContent)).toEqual(['Check the buildThread in #Buildnow', 'cart.tsshop/src5m', 'BuildChannel3h']);
   });
 
   it('is all keyboard: opens on the last place, moves, wraps, opens it, closes back to the button', async () => {
@@ -337,20 +338,22 @@ describe('the History popover', () => {
     const { button, onOpen } = menu();
     button.focus();
     await user.keyboard('{Enter}');
-    const focus = () => (document.activeElement as HTMLElement).dataset.key ?? document.activeElement;
+    const focus = () => chosenItem()?.dataset.entry ?? document.activeElement;
     expect(focus()).toBe('conversation:build:m1');
     await user.keyboard('{ArrowDown}');
     expect(focus()).toBe('file:tree:src/cart.ts');
     await user.keyboard('{End}{ArrowDown}');
     expect(focus()).toBe('conversation:build:m1');
     await user.keyboard('{ArrowUp}');
+    expect(focus()).toBe('clear');
+    await user.keyboard('{ArrowUp}');
     expect(focus()).toBe('conversation:build');
     await user.keyboard('{Home}{Escape}');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
     expect(focus()).toBe(button);
     await user.keyboard('{Enter}{ArrowDown}{Enter}');
     expect(onOpen.mock.calls).toEqual([[CART]]);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('leaves out where you are and what cannot open; what is gone for good leaves the device too', async () => {
@@ -360,21 +363,21 @@ describe('the History popover', () => {
     expect((JSON.parse(localStorage.getItem(RECENT_KEY)!) as RecentPlace[]).map(item => recentKey(item.target))).toEqual(['conversation:build:m1', 'file:tree:src/cart.ts']);
   });
 
-  it('Clear empties it and says so; focus stays in the popover', async () => {
+  it('Clear empties it and says so; the focus stays in the menu', async () => {
     const { button, onClear } = menu();
     await userEvent.click(button);
-    await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Clear' }));
     expect(onClear).toHaveBeenCalledOnce();
-    expect(screen.getByTestId('history-empty')).toHaveTextContent('Places you visit show up here.');
-    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
-    expect(screen.getByRole('dialog')).toHaveFocus();
+    expect(screen.getByRole('status')).toHaveTextContent('Places you visit show up here.');
+    expect(screen.queryByRole('menuitem')).toBeNull();
+    expect(screen.getByRole('menu')).toHaveFocus();
   });
 
   it('closes on a click elsewhere', async () => {
     const { button } = menu();
     await userEvent.click(button);
     fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 });
 

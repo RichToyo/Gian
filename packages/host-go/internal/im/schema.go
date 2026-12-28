@@ -134,6 +134,15 @@ CREATE TABLE IF NOT EXISTS im_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_im_drafts_updated ON im_drafts(updated_at DESC);
 
+-- Keep the counter across draft removal so a recreated draft never reuses
+-- a revision still held by another window. Existing drafts start at one.
+CREATE TABLE IF NOT EXISTS im_draft_revisions (
+  conversation_id TEXT NOT NULL REFERENCES im_conversations(id) ON DELETE CASCADE,
+  root_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, root_id)
+);
+
 CREATE TABLE IF NOT EXISTS im_home_done (
   item_id    TEXT PRIMARY KEY,
   done       INTEGER NOT NULL DEFAULT 0,

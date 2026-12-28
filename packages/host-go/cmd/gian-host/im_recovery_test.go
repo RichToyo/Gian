@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +78,11 @@ func TestIMStubAgent(t *testing.T) {
 	got := func(kind, turnID string, input []proxy.InputItem) string {
 		var text strings.Builder
 		for _, item := range input {
+			// A fresh agent gets a separate history primer. Questions in
+			// that history are not new turn inputs or stub commands.
+			if strings.HasSuffix(item.Text, "[End Gian context]") {
+				continue
+			}
 			text.WriteString(item.Text + "\n")
 		}
 		questions := question.FindAllString(text.String(), -1)
@@ -107,10 +114,13 @@ func TestIMStubAgent(t *testing.T) {
 		switch req.Method {
 		case "initialize":
 			reply(req.ID, proxy.InitializeResult{
-				Protocol:     proxy.InitializeProtocolRes{Name: proxy.ProtocolName, Version: "2.3"},
-				Plugin:       proxy.InitializePluginRes{ID: "claude", Name: "Stub", Version: "1.0.0"},
-				Process:      proxy.InitializeProcessRes{Scope: proxy.ProcessScopeShared},
-				Capabilities: map[string]int{proxy.CapTurnSteer: 1, proxy.CapIntegrationMCPStreamHTTP: 1},
+				Protocol: proxy.InitializeProtocolRes{Name: proxy.ProtocolName, Version: "2.3"},
+				Plugin:   proxy.InitializePluginRes{ID: "claude", Name: "Stub", Version: "1.0.0"},
+				Process:  proxy.InitializeProcessRes{Scope: proxy.ProcessScopeShared},
+				Capabilities: map[string]int{
+					proxy.CapTurnSteer: 1, proxy.CapIntegrationMCPStreamHTTP: 1,
+					proxy.CapInputLocalFile: 1, proxy.CapInputLocalImage: 1,
+				},
 			})
 		case "catalog.list":
 			reply(req.ID, proxy.CatalogResult{CatalogRevision: "r1", Input: []proxy.InputDesc{{Type: "text"}}, ConfigOptions: []proxy.ConfigOption{}, SlashCommands: []proxy.SlashCommand{}})
@@ -675,6 +685,102 @@ func TestInterruptedTurnIsMarked(t *testing.T) {
 			h.release()
 			h.say(conv, "q-2", "")
 			h.answered(conv, "", "answer q-2")
+		})
+	}
+}
+
+func TestIMPendingAgentSwitch(t *testing.T) {
+	for _, scenario := range []string{"finish", "failed turn", "switch back", "restart"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newIMHost(t)
+			ctx := t.Context()
+			if _, err := h.db.Agents().Create(ctx, storage.Agent{ID: "agent-2", Name: "Second", PluginID: "claude", Executor: "claude", Enabled: true,
+				ConfigJSON: `{"model":"m-1","models":["m-1"],"efforts":["medium"]}`}); err != nil {
+				t.Fatal(err)
+			}
+			bot, dm := h.assistant("Ada")
+			work := h.channel("work", bot)
+			first := "q-hold"
+			if scenario == "failed turn" {
+				first += " q-fails q-silent"
+			}
+			old := h.say(dm, first, "")
+			h.agentGets("turn " + first)
+			h.eventually("old turn accepted", func() bool { return h.state(old) == "accepted" })
+
+			mux := http.NewServeMux()
+			h.m45.PA.RegisterRoutes(mux)
+			patch := func(agent, pending string) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest("PATCH", "/api/pa/bots/"+bot.ID, strings.NewReader(`{"agentId":"`+agent+`"}`)))
+				b, err := h.m45.PA.GetBot(ctx, bot.ID)
+				if rec.Code != 200 || err != nil || b.SessionID != bot.SessionID || b.PendingAgentID != pending {
+					t.Fatalf("PATCH %d: %s, bot %+v: %v", rec.Code, rec.Body, b, err)
+				}
+			}
+			patch("agent-2", "agent-2")
+			// Use the local IM reader, callAssistant and the real PA wake adapter.
+			held := func(conv, text string) contract.Message {
+				t.Helper()
+				m := h.say(conv, text, "")
+				h.marked(m, "picked_up")
+				if state := h.state(m); state != "accepted" {
+					t.Fatalf("%s: wake %s", text, state)
+				}
+				var n int
+				err := h.db.Reader().QueryRow(`SELECT COUNT(*) FROM im_wakes w JOIN pa_events e
+					ON e.bot_id=w.bot_id AND json_extract(e.payload_json,'$.delivery_id')=w.delivery_id
+					WHERE w.message_id=? AND w.attempts=1 AND json_extract(e.payload_json,'$.delivery_state')='held_retry'
+					AND NOT EXISTS (SELECT 1 FROM tool_deliveries WHERE id=w.delivery_id)`, m.ID).Scan(&n)
+				if err != nil || n != 1 {
+					t.Fatalf("%s: held %d times: %v", text, n, err)
+				}
+				return m
+			}
+			one := held(dm, "q-one")
+			two := held(work, "q-two")
+			wantAgent := "agent-2"
+			if scenario == "switch back" {
+				wantAgent = "agent-1"
+				patch(wantAgent, "")
+			}
+			three := held(dm, "q-three")
+			if got := h.got(); got != "turn "+first {
+				t.Fatalf("old turn received a held message: %s", got)
+			}
+			if scenario == "restart" {
+				h.crash()
+				h.start()
+				h.marked(old, "failed Gian was closed")
+			} else {
+				h.release()
+			}
+			h.agentGets("turn "+first, "turn q-one", "turn q-two", "turn q-three")
+			for _, m := range []contract.Message{one, two, three} {
+				h.marked(m, "done")
+				var agent string
+				err := h.db.Reader().QueryRow(`SELECT s.agent_id FROM im_wakes w
+					JOIN tool_deliveries d ON d.id=w.delivery_id JOIN sessions s ON s.id=d.session_id
+					JOIN turns t ON t.id=d.turn_id AND t.trigger_msg_id=w.message_id
+					WHERE w.message_id=? AND w.attempts=1`, m.ID).Scan(&agent)
+				if err != nil || agent != wantAgent {
+					t.Fatalf("%s: agent %s, want %s: %v", m.ID, agent, wantAgent, err)
+				}
+			}
+			b, err := h.m45.PA.GetBot(ctx, bot.ID)
+			if err != nil || b.PendingAgentID != "" || b.AgentID != wantAgent || (b.SessionID == bot.SessionID) != (scenario == "switch back") {
+				t.Fatalf("final binding %+v: %v", b, err)
+			}
+			want := []string{"answer q-one", "answer q-three"}
+			if scenario == "finish" || scenario == "switch back" {
+				want = append([]string{"answer q-hold"}, want...)
+			} else if scenario == "failed turn" {
+				h.marked(old, "failed the agent broke down")
+			}
+			h.answered(dm, "", want...)
+			h.answered(work, "", "answer q-two")
+			h.nothingMore("turn "+first, "turn q-one", "turn q-two", "turn q-three")
 		})
 	}
 }

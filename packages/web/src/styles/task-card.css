@@ -1,0 +1,40 @@
+/* The card of a task in the bot's conversation (bots/TaskCard.tsx). */
+.taskc { width: 100%; margin: 4px 0 12px; }
+.taskc-in {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: center;
+  padding: 9px 12px 9px 10px;
+  border: 0;
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-1);
+  font: 400 var(--fz-13)/1.4 var(--font-sans);
+  color: var(--text);
+  text-align: left;
+}
+button.taskc-in { cursor: pointer; }
+button.taskc-in:hover { box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--hairline), var(--shadow-1); }
+.tk-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.tk-b { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tk-l { font-size: var(--fz-10); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.tk-b b { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-p { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fz-12); color: var(--text-2); }
+.tk-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-bar { display: inline-flex; gap: 3px; flex: none; }
+.tk-bar i { width: 14px; height: 4px; border-radius: 2px; background: var(--hairline); }
+.tk-bar i.done { background: var(--ok); }
+.tk-bar i.current { background: var(--accent); }
+.tk-r { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.tk-open { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fz-12); font-weight: 700; color: var(--accent-text); }

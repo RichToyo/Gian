@@ -107,6 +107,8 @@ describe('parseApprovalRequested', () => {
 
     const withoutSubject = parseApprovalRequested(envelope({}));
     expect(withoutSubject && 'hasSubject' in withoutSubject).toBe(false);
+
+    expect(parseApprovalRequested(envelope({ payload: { command: 'npm install' } }))).toMatchObject({ cmd: 'npm install', hasSubject: true });
   });
 });
 

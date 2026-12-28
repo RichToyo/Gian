@@ -14,15 +14,19 @@
  * /api/pa/channels/:channel/entries/:entry/reactions/:emoji), which wakes no bot.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { reactionSchema, type ChannelReaction } from '@gian/shared/bot-channel';
+import { reactionEmojiSchema, reactionSchema, type ChannelReaction } from '@gian/shared/bot-channel';
 import { runSetBotReaction } from '../operations/bots.js';
 import { runSetChannelReaction } from '../operations/groups.js';
 import type { ConversationMessage } from './shared-types.js';
 
 export type ReactionEmoji = ChannelReaction['emoji'];
 
-/** The picker's fixed set: the owner's eight quick-access reactions. */
-export const PICKER_EMOJI: readonly ReactionEmoji[] = ['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏'];
+/** The thirteen every Host takes: the owner's eight, then the others. An older Host takes no other; with a newer one they come first in the picker (`takesAnyEmoji`). */
+const FIRST: readonly ReactionEmoji[] = ['👍', '👎', '❤️', '😂', '🎉', '👀', '✅', '🙏'];
+export const PICKER_EMOJI: readonly ReactionEmoji[] = [...FIRST, ...reactionEmojiSchema.options.filter(emoji => !FIRST.includes(emoji))];
+
+/** The same emoji in another skin tone, or written with or without its variation mark, is the same reaction: one chip, given once. */
+export const reactionKey = (emoji: string): string => normalizeReactionEmoji(emoji).replace(/[\u{1f3fb}-\u{1f3ff}\ufe0f]/gu, '');
 
 const REACTION_SHORTCODE_TO_EMOJI: Readonly<Record<string, string>> = {
   '+1': '👍',
@@ -130,12 +134,12 @@ const reactionList = reactionSchema.array();
 
 export const httpReactions: ReactionSource = {
   async set(botId, entryId, emoji, on) {
-    const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
+    const canonical = normalizeReactionEmoji(emoji);
     const result = await runSetBotReaction({ botId, entryId, emoji: canonical, on }) as { reactions?: unknown } | null;
     return reactionList.parse(normalizeReactionRecords(result?.reactions));
   },
   async setInChannel(channelId, entryId, emoji, on) {
-    const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
+    const canonical = normalizeReactionEmoji(emoji);
     const result = await runSetChannelReaction({ channelId, entryId, emoji: canonical, on }) as { reactions?: unknown } | null;
     return reactionList.parse(normalizeReactionRecords(result?.reactions));
   },
@@ -161,28 +165,31 @@ export function reactionChipViews(reactions: readonly RawReaction[], viewerId: s
   for (const reaction of reactions) {
     const emoji = normalizeReactionEmoji(reaction.emoji);
     if (!emoji) continue;
-    let actors = seenActors.get(emoji);
+    const key = reactionKey(emoji);
+    let actors = seenActors.get(key);
     if (!actors) {
       actors = new Set<string>();
-      seenActors.set(emoji, actors);
+      seenActors.set(key, actors);
     }
     if (actors.has(reaction.actorId)) continue;
     actors.add(reaction.actorId);
-    const chip = chips.get(emoji) ?? { emoji, count: 0, mine: false, names: [] };
+    const chip = chips.get(key) ?? { emoji, count: 0, mine: false, names: [] };
     chip.count += 1;
     if (reaction.actorId === viewerId) chip.mine = true;
     chip.names.push(nameOf(reaction.actorId));
-    chips.set(emoji, chip);
+    chips.set(key, chip);
   }
   return [...chips.values()];
 }
 
-export function toggled(reactions: readonly ChannelReaction[], viewerId: string, emoji: ReactionEmoji): { next: ChannelReaction[]; on: boolean } {
-  const canonical = normalizeReactionEmoji(emoji) as ReactionEmoji;
-  const mine = reactions.some(reaction => reaction.actorId === viewerId && normalizeReactionEmoji(reaction.emoji) === canonical);
+/** `emoji` is what the Host is told: to take one back, the one that was given (maybe in another skin tone). */
+export function toggled(reactions: readonly ChannelReaction[], viewerId: string, emoji: ReactionEmoji): { next: ChannelReaction[]; on: boolean; emoji: ReactionEmoji } {
+  const canonical = normalizeReactionEmoji(emoji);
+  const isMine = (reaction: ChannelReaction) => reaction.actorId === viewerId && reactionKey(reaction.emoji) === reactionKey(canonical);
+  const mine = reactions.find(isMine);
   return mine
-    ? { on: false, next: reactions.filter(reaction => !(reaction.actorId === viewerId && normalizeReactionEmoji(reaction.emoji) === canonical)) }
-    : { on: true, next: [...reactions, { emoji: canonical, actorId: viewerId }] };
+    ? { on: false, emoji: normalizeReactionEmoji(mine.emoji), next: reactions.filter(reaction => !isMine(reaction)) }
+    : { on: true, emoji: canonical, next: [...reactions, { emoji: canonical, actorId: viewerId }] };
 }
 
 export interface ConversationReactions {
@@ -240,10 +247,10 @@ export function useReactionsState({ botId, channelId = null, reactable = false, 
   const current = useRef(of);
   current.current = of;
 
-  const toggle = useCallback((entryId: string, emoji: ReactionEmoji) => {
+  const toggle = useCallback((entryId: string, picked: ReactionEmoji) => {
     const before = current.current(entryId);
     if ((!botId && !channelId) || !before?.reactable) return;
-    const { next, on } = toggled(before.reactions, viewerId, emoji);
+    const { next, on, emoji } = toggled(before.reactions, viewerId, picked);
     const put = (reactions: ChannelReaction[]) => setLocal(previous => new Map(previous).set(entryId, reactions));
     put(next);
     pending.current.set(entryId, (pending.current.get(entryId) ?? 0) + 1);

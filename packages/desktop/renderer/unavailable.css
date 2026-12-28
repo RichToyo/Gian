@@ -1,9 +1,6 @@
-:root {
-  color-scheme: light dark;
-  background: #f6f5f1;
-  color: #20201d;
-}
-
+/* The look of the app's empty and failed states (.ui-empty in
+   packages/web/src/styles/overlays.css), on the page for a Host that is away
+   and on the start page (v0.8.5). Colors and sizes: look.css. */
 * {
   box-sizing: border-box;
 }
@@ -14,11 +11,10 @@ body {
   margin: 0;
   display: grid;
   place-items: center;
-  background:
-    linear-gradient(#deddd7 1px, transparent 1px),
-    linear-gradient(90deg, #deddd7 1px, transparent 1px),
-    #f6f5f1;
-  background-size: 32px 32px;
+  color: var(--text);
+  font-size: var(--fs-text);
+  line-height: var(--lh-text);
+  background: var(--surface);
 }
 
 .window-drag-region {
@@ -34,122 +30,115 @@ body {
 }
 
 main {
-  width: min(560px, calc(100vw - 48px));
+  width: min(360px, calc(100vw - 48px));
   padding: 48px 0;
+  text-align: center;
 }
 
 .logo {
   display: block;
-  margin-bottom: 28px;
+  margin: 0 auto 16px;
 }
 
 .eyebrow {
-  margin: 0 0 10px;
-  color: #6c6b65;
-  font: 700 11px/1.2 ui-monospace, "SFMono-Regular", Menlo, monospace;
-  letter-spacing: 0;
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
 }
 
 h1 {
   margin: 0;
-  max-width: 520px;
-  font-size: 32px;
-  line-height: 1.15;
-  letter-spacing: 0;
+  font-size: var(--fs-head);
+  font-weight: var(--fw-black);
+  line-height: var(--lh-head);
 }
 
 .message {
-  max-width: 520px;
-  margin: 16px 0 10px;
-  color: #585751;
-  font-size: 15px;
-  line-height: 1.55;
+  margin: 4px 0 0;
+  color: var(--text-2);
 }
 
 code {
   display: block;
   min-height: 20px;
-  color: #2f6552;
-  font: 500 12px/1.5 ui-monospace, "SFMono-Regular", Menlo, monospace;
+  margin-top: 4px;
+  color: var(--text-2);
+  font: var(--fs-meta)/var(--lh-meta) ui-monospace, "SFMono-Regular", Menlo, monospace;
   overflow-wrap: anywhere;
 }
 
 .actions {
   display: flex;
-  gap: 10px;
-  margin-top: 28px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
 }
 
+/* As .ui-btn, secondary and primary, in styles/controls.css. */
 button {
-  min-width: 96px;
-  min-height: 38px;
-  padding: 0 16px;
-  border: 1px solid #20201d;
-  border-radius: 6px;
-  background: #20201d;
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--button-h);
+  min-width: 80px;
+  padding: 0 var(--button-pad) 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-button);
+  background: var(--surface);
+  color: var(--text);
   font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: inherit;
+  font-weight: var(--fw-bold);
   line-height: 1;
   cursor: pointer;
+  transition: var(--time-control) var(--ease-control);
+  transition-property: color, background-color, border-color;
 }
 
-button.secondary {
-  border-color: #aaa8a0;
-  background: #eeede8;
-  color: #20201d;
+button:hover {
+  background: color-mix(in oklab, var(--surface), var(--text) 4%);
+}
+
+button:active {
+  background: color-mix(in oklab, var(--surface), var(--text) 9%);
+}
+
+button.primary {
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+button.primary:hover {
+  background: var(--accent-hover);
+}
+
+button.primary:active {
+  background: color-mix(in oklab, var(--accent-hover), var(--accent-text) 30%);
 }
 
 button:focus-visible {
-  outline: 2px solid #2f8064;
-  outline-offset: 3px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 button:disabled {
+  border-color: var(--hairline);
+  background: var(--surface);
+  color: var(--text-disabled);
   cursor: progress;
-  opacity: 0.55;
+}
+
+button.primary:disabled {
+  background: var(--surface-2);
+  color: var(--text-3);
 }
 
 .status {
   min-height: 20px;
-  margin: 14px 0 0;
-  color: #6c6b65;
-  font-size: 13px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    background: #181917;
-    color: #efeee9;
-  }
-
-  body {
-    background:
-      linear-gradient(#2a2b28 1px, transparent 1px),
-      linear-gradient(90deg, #2a2b28 1px, transparent 1px),
-      #181917;
-  }
-
-  .eyebrow,
-  .message,
-  .status {
-    color: #aaa9a3;
-  }
-
-  code {
-    color: #79bfa4;
-  }
-
-  button {
-    border-color: #efeee9;
-    background: #efeee9;
-    color: #181917;
-  }
-
-  button.secondary {
-    border-color: #53544f;
-    background: #272825;
-    color: #efeee9;
-  }
+  margin: 12px 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-small);
 }

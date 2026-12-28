@@ -2,11 +2,12 @@
  * The form of an automation (Issue #51 / ADR-0053): name, prompt, how often
  * (once, interval or custom, never a raw cron), time zone and what happens to
  * a missed run. The conversation it is bound to is shown and can't be changed.
- * A save dispatches `schedule.update` with the row's expected_revision; on a
- * 409 the canonical state is loaded again and a notice says so. The sheets of
- * automations8/AutomationsV8.tsx show it, whole (Edit) or its frequency (New).
+ * A save dispatches `schedule.update` with the revision the draft started from;
+ * on a 409 the canonical state is loaded again, a notice says so and what was
+ * typed stays. `EditAutomationDialog` is all of it; New (automations8/AutomationsV8.tsx)
+ * takes its frequency.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type {
   Schedule,
   ScheduleMisfirePolicy,
@@ -31,7 +32,8 @@ import {
   type IntervalUnit,
 } from '../presentation/schedule.js';
 import { TimeZoneSelect } from '../automations8/TimeZoneSelect.js';
-import { HoldTab } from '../workbench/dirty-tabs.js';
+import { HoldTab, TabInFrontContext } from '../workbench/dirty-tabs.js';
+import { Alert, Button, Dialog, Field, Input, Select, TextArea, TimeInput } from '../ui/index.js';
 
 export interface Draft {
   name: string;
@@ -101,7 +103,7 @@ export function draftTrigger(draft: Draft): ScheduleTrigger | null {
 
 export type { Draft as ScheduleDraft };
 
-/** A blank draft for a new automation (0.8 New automation sheet). */
+/** A blank draft for a new automation. */
 export function emptyScheduleDraft(): Draft {
   return {
     name: '',
@@ -117,22 +119,45 @@ export function emptyScheduleDraft(): Draft {
   };
 }
 
+/** What the form shows of an automation. A run moves its revision and changes
+ *  none of this. */
+const shownOf = (schedule: Schedule): string =>
+  JSON.stringify([schedule.id, schedule.name, schedule.prompt, schedule.trigger, schedule.timezone, schedule.misfire_policy]);
+
+/** What was typed over `from`, put onto `to`: a field nobody touched takes what
+ *  it is now, so a save changes nothing but what somebody typed. */
+const FIELDS: readonly (readonly (keyof Draft)[])[] = [
+  ['name'], ['prompt'], ['misfirePolicy'],
+  ['repeat', 'onceLocal', 'intervalValue', 'intervalUnit', 'intervalAnchorAt', 'custom', 'rawCron'],
+];
+function draftOnto(draft: Draft, from: Schedule, to: Schedule): Draft {
+  const was = draftFromSchedule(from);
+  const now = draftFromSchedule(to);
+  const untouched = FIELDS.filter(keys => keys.every(key => JSON.stringify(draft[key]) === JSON.stringify(was[key]))).flat();
+  return { ...draft, ...Object.fromEntries(untouched.map(key => [key, now[key]])) };
+}
+
 function systemTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
-export function DefinitionForm({
+export function EditAutomationDialog({
   schedule,
   controlSession,
   onOpenConversation,
-  onSaved,
+  onReload,
+  onClose,
 }: {
   schedule: Schedule;
   controlSession: Session | null;
   onOpenConversation: (sessionId: string) => void;
-  onSaved: () => void;
+  /** Somebody else changed it, or nobody knows whether it was saved. */
+  onReload: () => void;
+  onClose: () => void;
 }) {
   const t = useT();
+  // Behind another view it stays as it is (HoldTab), and no key is for it.
+  const inFront = useContext(TabInFrontContext);
   const dispatch = useOperationDispatch();
   const [zone, setZone] = useState(schedule.timezone || systemTimezone());
   const readOnly = schedule.status === 'archived' || schedule.status === 'completed';
@@ -144,18 +169,40 @@ export function DefinitionForm({
   const saveRun = useOperationRun(saveRunId);
   const saving = saveRun?.phase === 'pending';
 
-  // Re-seed the draft when a different schedule opens, or when canonical
-  // state changes underneath an untouched form. Never clobber local edits,
-  // nor the first ones: what the form started with isn't seeded again.
+  // The automation the draft started from; a save is one over this. An
+  // untouched form follows what changes elsewhere. A touched one stays, and so
+  // does its start: the Host refuses the save, the notice says why, and only
+  // the next one goes over what the notice was about.
+  const start = useRef(schedule);
+  /** Refused, and the newer automation isn't here yet. */
+  const refused = useRef(false);
   const version = `${schedule.id}:${schedule.revision}`;
-  const seeded = useRef(version);
   useEffect(() => {
-    if (dirty || seeded.current === version) return;
-    seeded.current = version;
-    setDraft(draftFromSchedule(schedule));
-    setZone(schedule.timezone || systemTimezone());
+    if (version === `${start.current.id}:${start.current.revision}`) return;
+    const same = shownOf(schedule) === shownOf(start.current);
+    const again = refused.current;
+    if (dirty && !same && !again) return;
+    refused.current = false;
+    if (dirty && !same) return takeOver();
+    start.current = schedule;
+    if (!dirty) {
+      setDraft(draftFromSchedule(schedule));
+      setZone(schedule.timezone || systemTimezone());
+    } else if (again && same) {
+      // Only a run came between: nobody has to know.
+      setConflict(false);
+      save();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, dirty]);
+
+  /** The newer automation under what is typed: the next save goes over it. */
+  function takeOver() {
+    const from = start.current;
+    start.current = schedule;
+    setDraft(typed => draftOnto(typed, from, schedule));
+    setZone(typed => (typed === (from.timezone || systemTimezone()) ? schedule.timezone || systemTimezone() : typed));
+  }
 
   useEffect(() => {
     if (!saveRun) return;
@@ -164,18 +211,20 @@ export function DefinitionForm({
       setDirty(false);
       setFormError(null);
       setConflict(false);
-      onSaved();
+      onClose();
     } else if (saveRun.phase === 'failed' || saveRun.phase === 'timed-out') {
       const message = saveRun.error ?? '';
       if (message === SCHEDULE_REVISION_CONFLICT_MESSAGE) {
-        // 409: reload canonical state and surface the conflict notice; the
-        // user's draft stays intact so they can re-apply deliberately.
+        // 409: reload canonical state and surface the conflict notice; what
+        // was typed stays, so that somebody can save it again deliberately.
         setConflict(true);
+        if (schedule.revision === start.current.revision) refused.current = true;
+        else takeOver();
         setFormError(null);
-        onSaved();
+        onReload();
       } else {
         setFormError(message || t('schedule.form.error.saveFailed'));
-        if (saveRun.phase === 'timed-out') onSaved();
+        if (saveRun.phase === 'timed-out') onReload();
       }
       setSaveRunId(undefined);
     }
@@ -206,7 +255,7 @@ export function DefinitionForm({
     setFormError(null);
     const run = dispatch('schedule.update', {
       scheduleId: schedule.id,
-      expectedRevision: schedule.revision,
+      expectedRevision: start.current.revision,
       name: draft.name.trim(),
       prompt: draft.prompt,
       trigger,
@@ -222,93 +271,83 @@ export function DefinitionForm({
   ].filter(Boolean);
 
   return (
-    <div className="schedule-form" data-testid="schedule-definition">
-      {dirty && <HoldTab />}
-      {conflict && (
-        <div className="schedule-conflict" role="alert" data-testid="schedule-conflict">
-          {t('schedule.form.conflict')}
-        </div>
-      )}
-      <div className="schedule-field">
-        <span className="schedule-label">{t('schedule.form.runsIn')}</span>
-        <div className="schedule-runsin">
-          <span className="schedule-static ellip" data-testid="schedule-conversation">
-            {ownerLine.join(' — ')}
-          </span>
-          <button
-            type="button"
-            className="btn sm ghost schedule-openchat"
-            data-testid="schedule-open-chat"
-            disabled={!controlSession}
-            title={t('schedule.form.openChat')}
-            onClick={() => {
-              if (controlSession) onOpenConversation(controlSession.id);
-            }}
-          >
-            {t('schedule.form.openChat')}
-          </button>
-        </div>
-      </div>
-      <label className="schedule-field">
-        <span className="schedule-label">{t('schedule.form.name')}</span>
-        <input
-          type="text"
-          className="schedule-input"
-          data-testid="schedule-field-name"
-          value={draft.name}
-          disabled={readOnly}
-          onChange={event => patch({ name: event.target.value })}
-        />
-      </label>
-      <label className="schedule-field">
-        <span className="schedule-label">{t('schedule.form.prompt')}</span>
-        <textarea
-          className="schedule-input schedule-prompt"
-          data-testid="schedule-field-prompt"
-          value={draft.prompt}
-          disabled={readOnly}
-          rows={5}
-          onChange={event => patch({ prompt: event.target.value })}
-        />
-      </label>
-      <FrequencyEditor draft={draft} readOnly={readOnly} onChange={patch} />
-      <label className="schedule-field">
-        <span className="schedule-label">{t('auto8.timeZone')}</span>
-        <TimeZoneSelect value={zone} disabled={readOnly} testId="schedule-field-timezone"
-                        onChange={next => { setZone(next); setDirty(true); }} />
-      </label>
-      <label className="schedule-field">
-        <span className="schedule-label">{t('schedule.form.misfire')}</span>
-        <select
-          className="schedule-input"
-          data-testid="schedule-field-misfire"
-          value={draft.misfirePolicy}
-          disabled={readOnly}
-          onChange={event => patch({ misfirePolicy: event.target.value as ScheduleMisfirePolicy })}
-        >
-          <option value="skip">{t(misfirePolicyLabelKey('skip'))}</option>
-          <option value="run_once">{t(misfirePolicyLabelKey('run_once'))}</option>
-        </select>
-      </label>
-      {formError && (
-        <div className="schedule-form-error" role="alert" data-testid="schedule-form-error">
-          {formError}
-        </div>
-      )}
-      {!readOnly && (
-        <div className="schedule-form-actions">
-          <button
-            type="button"
-            className="btn sm primary"
-            data-testid="schedule-save"
-            disabled={!dirty || saving}
-            onClick={save}
-          >
-            {saving ? t('schedule.form.saving') : t('schedule.form.save')}
-          </button>
-        </div>
-      )}
-    </div>
+    <>
+      <HoldTab />
+      <Dialog
+        open={inFront}
+        title={t('auto8.edit.title').replace('{name}', schedule.name)}
+        unsaved={dirty}
+        busy={saving}
+        error={formError}
+        errorTestId="schedule-form-error"
+        onClose={onClose}
+        {...(!readOnly && { onSubmit: save })}
+        data-testid="auto8-edit"
+        footer={(
+          <>
+            <Button onClick={onClose}>{t(readOnly ? 'common.close' : 'common.cancel')}</Button>
+            {!readOnly && (
+              <Button variant="primary" type="submit" data-testid="schedule-save" disabled={!dirty} busy={saving}>
+                {saving ? t('schedule.form.saving') : t('schedule.form.save')}
+              </Button>
+            )}
+          </>
+        )}
+      >
+        {conflict && (
+          <Alert tone="warning" role="alert" data-testid="schedule-conflict">{t('schedule.form.conflict')}</Alert>
+        )}
+        <Field group label={t('schedule.form.runsIn')}>
+          <div className="schedule-runsin">
+            <span className="schedule-static ellip" data-testid="schedule-conversation">
+              {ownerLine.join(' — ')}
+            </span>
+            <Button size="sm" variant="ghost"
+              className="schedule-openchat"
+              data-testid="schedule-open-chat"
+              disabled={!controlSession}
+              onClick={() => {
+                if (!controlSession) return;
+                if (!dirty) onClose();
+                onOpenConversation(controlSession.id);
+              }}>
+              {t('schedule.form.openChat')}
+            </Button>
+          </div>
+        </Field>
+        <Field label={t('schedule.form.name')}>
+          <Input
+            data-testid="schedule-field-name"
+            value={draft.name}
+            disabled={readOnly}
+            onChange={event => patch({ name: event.target.value })}
+          />
+        </Field>
+        <Field label={t('schedule.form.prompt')}>
+          <TextArea
+            data-testid="schedule-field-prompt"
+            value={draft.prompt}
+            disabled={readOnly}
+            rows={5}
+            onChange={event => patch({ prompt: event.target.value })}
+          />
+        </Field>
+        <FrequencyEditor draft={draft} readOnly={readOnly} onChange={patch} />
+        <Field label={t('auto8.timeZone')}>
+          <TimeZoneSelect value={zone} disabled={readOnly} testId="schedule-field-timezone"
+                          onChange={next => { setZone(next); setDirty(true); }} />
+        </Field>
+        <Field label={t('schedule.form.misfire')}>
+          <Select
+            data-testid="schedule-field-misfire"
+            value={draft.misfirePolicy}
+            disabled={readOnly}
+            onValueChange={policy => patch({ misfirePolicy: policy as ScheduleMisfirePolicy })}
+            options={(['skip', 'run_once'] as const).map(policy => ({ value: policy, label: t(misfirePolicyLabelKey(policy)) }))}
+          />
+        </Field>
+      </Dialog>
+    </>
   );
 }
 
@@ -334,38 +373,47 @@ export function FrequencyEditor({
     : custom.repeats === 'monthly'
       ? 'schedule.freq.unit.months'
       : 'schedule.interval.days';
+  const [onceDay = '', onceTime = ''] = draft.onceLocal.split('T');
+  const once = (day: string, time: string) => onChange({ onceLocal: day || time ? `${day}T${time}` : '' });
   const showEvery = custom.repeats === 'hourly' || custom.repeats === 'daily' || custom.repeats === 'monthly';
 
   return (
-    <div className="schedule-field">
-      <span className="schedule-label">{t('schedule.form.trigger')}</span>
+    <Field group label={t('schedule.form.trigger')}>
       <div className="schedule-freq" data-testid="schedule-frequency">
         <div className="schedule-freq-row">
           <span className="schedule-freq-label">{t('schedule.freq.repeat')}</span>
-          <select
-            className="schedule-input schedule-freq-select"
+          <Select
+            aria-label={t('schedule.freq.repeat')}
             data-testid="schedule-repeat"
             value={draft.repeat}
             disabled={readOnly}
-            onChange={event => onChange({ repeat: event.target.value as Draft['repeat'] })}
-          >
-            <option value="once">{t('schedule.repeat.once')}</option>
-            <option value="interval">{t('schedule.repeat.interval')}</option>
-            <option value="custom">{t('schedule.repeat.custom')}</option>
-          </select>
+            onValueChange={repeat => onChange({ repeat: repeat as Draft['repeat'] })}
+            options={(['once', 'interval', 'custom'] as const).map(repeat => ({ value: repeat, label: t(`schedule.repeat.${repeat}`) }))}
+          />
         </div>
 
         {draft.repeat === 'once' && (
           <div className="schedule-freq-row">
             <span className="schedule-freq-label">{t('schedule.freq.at')}</span>
-            <input
-              type="datetime-local"
-              className="schedule-input"
-              data-testid="schedule-trigger-once-at"
-              value={draft.onceLocal}
-              disabled={readOnly}
-              onChange={event => onChange({ onceLocal: event.target.value })}
-            />
+            <span className="schedule-freq-controls">
+              <Input
+                type="date"
+                className="schedule-freq-date"
+                aria-label={t('schedule.freq.date')}
+                data-testid="schedule-trigger-once-date"
+                value={onceDay}
+                disabled={readOnly}
+                onChange={event => once(event.target.value, onceTime)}
+              />
+              <TimeInput
+                className="schedule-freq-time"
+                aria-label={t('schedule.freq.time')}
+                data-testid="schedule-trigger-once-time"
+                value={onceTime}
+                disabled={readOnly}
+                onValueChange={time => once(onceDay, time)}
+              />
+            </span>
           </div>
         )}
 
@@ -373,26 +421,24 @@ export function FrequencyEditor({
           <div className="schedule-freq-row">
             <span className="schedule-freq-label">{t('schedule.freq.every')}</span>
             <span className="schedule-freq-controls">
-              <input
+              <Input
                 type="number"
                 min={1}
-                className="schedule-input schedule-freq-number"
+                className="schedule-freq-number"
+                aria-label={t('schedule.freq.every')}
                 data-testid="schedule-trigger-interval-value"
                 value={draft.intervalValue}
                 disabled={readOnly}
                 onChange={event => onChange({ intervalValue: Number(event.target.value) })}
               />
-              <select
-                className="schedule-input schedule-freq-select"
+              <Select
+                aria-label={t('schedule.freq.every')}
                 data-testid="schedule-trigger-interval-unit"
                 value={draft.intervalUnit}
                 disabled={readOnly}
-                onChange={event => onChange({ intervalUnit: event.target.value as IntervalUnit })}
-              >
-                <option value="minutes">{t('schedule.interval.minutes')}</option>
-                <option value="hours">{t('schedule.interval.hours')}</option>
-                <option value="days">{t('schedule.interval.days')}</option>
-              </select>
+                onValueChange={unit => onChange({ intervalUnit: unit as IntervalUnit })}
+                options={(['minutes', 'hours', 'days'] as const).map(unit => ({ value: unit, label: t(`schedule.interval.${unit}`) }))}
+              />
             </span>
           </div>
         )}
@@ -403,14 +449,9 @@ export function FrequencyEditor({
             <span className="schedule-freq-controls">
               <code className="schedule-freq-raw" data-testid="schedule-cron-raw">{draft.rawCron}</code>
               {!readOnly && (
-                <button
-                  type="button"
-                  className="btn xs ghost"
-                  data-testid="schedule-cron-convert"
-                  onClick={() => onChange({ rawCron: null })}
-                >
+                <Button size="sm" variant="ghost" data-testid="schedule-cron-convert" onClick={() => onChange({ rawCron: null })}>
                   {t('schedule.form.cronConvert')}
-                </button>
+                </Button>
               )}
             </span>
           </div>
@@ -420,28 +461,24 @@ export function FrequencyEditor({
           <>
             <div className="schedule-freq-row">
               <span className="schedule-freq-label">{t('schedule.freq.repeats')}</span>
-              <select
-                className="schedule-input schedule-freq-select"
+              <Select
+                aria-label={t('schedule.freq.repeats')}
                 data-testid="schedule-repeats"
                 value={custom.repeats}
                 disabled={readOnly}
-                onChange={event => patchCustom({ repeats: event.target.value as CustomFrequencySpec['repeats'] })}
-              >
-                <option value="hourly">{t('schedule.repeats.hourly')}</option>
-                <option value="daily">{t('schedule.repeats.daily')}</option>
-                <option value="weekly">{t('schedule.repeats.weekly')}</option>
-                <option value="monthly">{t('schedule.repeats.monthly')}</option>
-                <option value="yearly">{t('schedule.repeats.yearly')}</option>
-              </select>
+                onValueChange={repeats => patchCustom({ repeats: repeats as CustomFrequencySpec['repeats'] })}
+                options={(['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const).map(repeats => ({ value: repeats, label: t(`schedule.repeats.${repeats}`) }))}
+              />
             </div>
             {showEvery && (
               <div className="schedule-freq-row">
                 <span className="schedule-freq-label">{t('schedule.freq.every')}</span>
                 <span className="schedule-freq-controls">
-                  <input
+                  <Input
                     type="number"
                     min={1}
-                    className="schedule-input schedule-freq-number"
+                    className="schedule-freq-number"
+                    aria-label={t('schedule.freq.every')}
                     data-testid="schedule-custom-every"
                     value={custom.every}
                     disabled={readOnly}
@@ -454,11 +491,12 @@ export function FrequencyEditor({
             {custom.repeats === 'hourly' && (
               <div className="schedule-freq-row">
                 <span className="schedule-freq-label">{t('schedule.freq.atMinute')}</span>
-                <input
+                <Input
                   type="number"
                   min={0}
                   max={59}
-                  className="schedule-input schedule-freq-number"
+                  className="schedule-freq-number"
+                  aria-label={t('schedule.freq.atMinute')}
                   data-testid="schedule-custom-minute"
                   value={custom.minute}
                   disabled={readOnly}
@@ -475,10 +513,9 @@ export function FrequencyEditor({
                   {[0, 1, 2, 3, 4, 5, 6].map(day => {
                     const on = custom.weekdays.includes(day);
                     return (
-                      <button
+                      <Button
                         key={day}
-                        type="button"
-                        className={`timer-filter${on ? ' on' : ''}`}
+                        size="sm"
                         data-testid={`schedule-weekday-${day}`}
                         aria-pressed={on}
                         disabled={readOnly}
@@ -492,7 +529,7 @@ export function FrequencyEditor({
                         }}
                       >
                         {t(`schedule.weekday.short.${day}`)}
-                      </button>
+                      </Button>
                     );
                   })}
                 </span>
@@ -502,11 +539,12 @@ export function FrequencyEditor({
               <div className="schedule-freq-row">
                 <span className="schedule-freq-label">{t('schedule.freq.onDays')}</span>
                 <span className="schedule-freq-controls">
-                  <input
+                  <Input
                     type="number"
                     min={1}
                     max={31}
-                    className="schedule-input schedule-freq-number"
+                    className="schedule-freq-number"
+                    aria-label={t('schedule.freq.onDays')}
                     data-testid="schedule-custom-monthday"
                     value={custom.monthDay}
                     disabled={readOnly}
@@ -525,33 +563,25 @@ export function FrequencyEditor({
             {custom.repeats === 'yearly' && (
               <div className="schedule-freq-row">
                 <span className="schedule-freq-label">{t('schedule.freq.in')}</span>
-                <select
-                  className="schedule-input schedule-freq-select"
+                <Select
+                  aria-label={t('schedule.freq.in')}
                   data-testid="schedule-custom-month"
-                  value={custom.month}
+                  value={String(custom.month)}
                   disabled={readOnly}
-                  onChange={event => patchCustom({ month: Number(event.target.value) })}
-                >
-                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(month => (
-                    <option key={month} value={month}>{t(`schedule.month.short.${month}`)}</option>
-                  ))}
-                </select>
+                  onValueChange={month => patchCustom({ month: Number(month) })}
+                  options={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(month => ({ value: String(month), label: t(`schedule.month.short.${month}`) }))}
+                />
               </div>
             )}
             {custom.repeats !== 'hourly' && (
               <div className="schedule-freq-row">
                 <span className="schedule-freq-label">{t('schedule.freq.at')}</span>
-                <input
-                  type="time"
-                  className="schedule-input"
+                <TimeInput
+                  aria-label={t('schedule.freq.at')}
                   data-testid="schedule-custom-time"
                   value={custom.time}
                   disabled={readOnly}
-                  onChange={event => {
-                    if (/^\d{2}:\d{2}$/.test(event.target.value)) {
-                      patchCustom({ time: event.target.value });
-                    }
-                  }}
+                  onValueChange={time => patchCustom({ time })}
                 />
               </div>
             )}
@@ -564,6 +594,6 @@ export function FrequencyEditor({
           {t('schedule.form.error.intervalTooShort')}
         </span>
       )}
-    </div>
+    </Field>
   );
 }

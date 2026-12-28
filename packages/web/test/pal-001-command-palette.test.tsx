@@ -6,7 +6,7 @@
  * coverage is labelled; filters scope the query.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { SearchResult, Session, Workspace } from '@gian/shared';
 import { findLiteralRanges } from '@gian/shared';
@@ -113,7 +113,7 @@ function openPalette(options: {
   return { onClose, onNavigate, onOpenSetting, onCommand };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('PAL-001: global search palette', () => {
   it('empty query shows recent active sessions and common commands', () => {
@@ -124,11 +124,11 @@ describe('PAL-001: global search palette', () => {
         makeSession({ id: 'archived', name: 'Archived', archived: 1 }),
       ],
     });
-    expect(screen.getByText('Recent')).toBeTruthy();
+    expect(screen.getByText('Recent sessions')).toBeTruthy();
     expect(screen.getByText('Newer')).toBeTruthy();
     expect(screen.getByText('Older')).toBeTruthy();
     expect(screen.queryByText('Archived', { selector: '.pal-row-label' })).toBeNull();
-    expect(screen.getByText('Commands', { selector: '.pal-section-head' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Commands' })).toBeTruthy();
     expect(screen.getByText('New session')).toBeTruthy();
   });
 
@@ -140,8 +140,8 @@ describe('PAL-001: global search palette', () => {
     const { onNavigate } = openPalette();
     await userEvent.setup().type(screen.getByPlaceholderText(/Search sessions, messages/), 'release');
     expect(await screen.findByText('Release planning')).toBeTruthy();
-    expect(screen.getByText('Sessions', { selector: '.pal-section-head' })).toBeTruthy();
-    expect(screen.getByText('Inbox', { selector: '.pal-section-head' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Sessions' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Inbox' })).toBeTruthy();
     // The snippet range is a <mark>, not injected HTML.
     const mark = document.querySelector('.pal-snippet mark');
     expect(mark?.textContent).toBe('release');
@@ -368,9 +368,9 @@ describe('PAL-001: global search palette', () => {
     );
     const view = render(palette(false));
     const user = userEvent.setup();
-    expect(groups()).toEqual(['Recent', 'Commands']);
+    expect(groups()).toEqual(['Recent sessions', 'Commands']);
     view.rerender(palette(true));
-    expect(groups()).toEqual(['Channels and direct messages', 'Recent', 'Commands']);
+    expect(groups()).toEqual(['Channels and direct messages', 'Recent sessions', 'Commands']);
     await user.type(screen.getByPlaceholderText(/Search sessions, messages/), 'rel');
     await screen.findByText('Release planning');
     expect(groups().slice(0, 2)).toEqual(['Channels and direct messages', 'Sessions']);
@@ -378,7 +378,7 @@ describe('PAL-001: global search palette', () => {
     expect([...document.querySelectorAll('.pal-row-label')].slice(0, 2).map(row => row.textContent)).toEqual(['release', 'Prerelease']);
     view.rerender(palette(false));
     expect(groups().slice(0, 2)).toEqual(['Sessions', 'Channels and direct messages']);
-    await user.click(screen.getByRole('button', { name: /Prerelease/ }));
+    await user.click(screen.getByRole('option', { name: /Prerelease/ }));
     expect(onOpenConversation).toHaveBeenCalledWith('Prerelease');
   });
 });

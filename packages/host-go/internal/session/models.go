@@ -80,6 +80,9 @@ type Interaction struct {
 
 // ApprovalWire matches @gian/shared runtime-contracts.ts isApproval verbatim (P1-22).
 type ApprovalWire struct {
+	Description     string `json:"description"`
+	InteractionKind string `json:"interactionKind,omitempty"`
+
 	ID            string                    `json:"id"`
 	SessionID     string                    `json:"session_id"`
 	TurnID        string                    `json:"turn_id"`
@@ -173,7 +176,11 @@ func (i Interaction) ToApprovalWire() ApprovalWire {
 			}
 		}
 	}
+	kind, _ := i.Subject["interactionKind"].(string)
 	return ApprovalWire{
+		Description:     i.Description,
+		InteractionKind: interactionKind(kind),
+
 		ID:            i.ID,
 		SessionID:     i.SessionID,
 		TurnID:        turnID,

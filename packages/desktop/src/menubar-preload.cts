@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
-import type { MenubarBridgeV2, MenubarChange } from '@gian/shared';
+import type { GianClockBridge, MenubarBridgeV2, MenubarChange } from '@gian/shared';
 
 const bridge: MenubarBridgeV2 = {
   getSnapshotV2: selection => ipcRenderer.invoke('menubar:snapshot-v2', selection),
@@ -20,3 +20,14 @@ const bridge: MenubarBridgeV2 = {
   },
 };
 contextBridge.exposeInMainWorld('gianMenubar', Object.freeze(bridge));
+
+// 12 or 24 hours, as the Mac is set. The same in menubar-preload.cts and preload.cts:
+// a sandboxed preload can't share a file.
+contextBridge.exposeInMainWorld('gianClock', Object.freeze({
+  hours: () => ipcRenderer.sendSync('desktop:clock'),
+  onChanged: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, hours: Parameters<typeof listener>[0]) => listener(hours);
+    ipcRenderer.on('desktop:clock-changed', handler);
+    return () => ipcRenderer.removeListener('desktop:clock-changed', handler);
+  },
+} satisfies GianClockBridge));

@@ -20,7 +20,10 @@ const (
 
 var allowedComputerMethods = map[string]bool{
 	"computer.status": true, "computer.lease": true, "computer.watch": true,
-	"computer.configure": true,
+	"computer.configure":      true,
+	"computer.install":        true,
+	"computer.install.status": true,
+	"computer.uninstall":      true,
 }
 
 type ComputerActor struct {
@@ -76,6 +79,12 @@ func (c *ComputerBrokerClient) Call(ctx context.Context, method string, params a
 	}
 	if err := ValidateComputerActor(actor); err != nil {
 		return nil, err
+	}
+	switch method {
+	case "computer.install", "computer.install.status", "computer.uninstall":
+		if actor.SessionID != "settings-computer-use" {
+			return nil, fmt.Errorf("%w: installer requires the settings actor", errInvalidArgument)
+		}
 	}
 	if params == nil {
 		params = map[string]any{}

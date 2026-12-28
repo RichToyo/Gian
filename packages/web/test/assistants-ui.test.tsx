@@ -10,12 +10,13 @@ import { BotLookDialog, NewAssistantDialog } from '../src/assistants/AssistantDi
 import { __resetBotLooksForTest, botLookOf, seedColor } from '../src/identity/looks.js';
 import { configureIdentityApi, createMockIdentityApi } from '../src/identity/identity-api.js';
 import { BotsSidebarHost } from '../src/botsv8/BotsSidebar.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
-import { StatusHarness } from './status-harness.js';
+import { MenuProvider } from '../src/ui/index.js';
+import { SessionStatusBody } from '../src/components/SessionStatus.js';
 import { __resetScheduleBadgeForTest } from '../src/controllers/use-schedules.js';
 import { __resetFeedback, getSnapshot, resolveConfirm } from '../src/feedback.js';
 import { mockFetch } from './setup.js';
 import { renderWithOperations } from './operation-test-utils.js';
+import { choose } from './select.js';
 
 const BOT = { id: 'bot-1', name: 'Release bot', agentId: 'agent-claude', instructions: 'Prefer Codex for code.' };
 const workspace = { id: 'ws-1', name: 'Gian-Dev', hidden: 0, pinned_at: null, sort_order: null } as Workspace;
@@ -88,7 +89,7 @@ describe('Bot avatar: creation and the conversation menu (R5-D4)', () => {
     expect(within(form).getByTestId('avatar-saved-note')).toHaveTextContent('Saved on this device');
     await user.click(within(form).getByTestId('avatar-color-azure'));
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
-    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    await user.click(within(form).getByRole('button', { name: 'Create bot' }));
     await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(true));
     const body = calls.find(call => call.url === '/api/pa/bots')!.body as Record<string, unknown>;
     expect(body).toMatchObject({ name: 'Inbox' });
@@ -110,10 +111,14 @@ describe('Bot avatar: creation and the conversation menu (R5-D4)', () => {
       </LocaleProvider>,
     );
     const form = await screen.findByTestId('new-assistant-form');
-    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Alpha Bot');
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
-    await user.selectOptions(within(form).getByTestId('new-assistant-workspace'), 'ws-alpha');
-    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    // A Bot has a name: neither the button nor Enter sends one without.
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), '  {Enter}');
+    expect(within(form).getByRole('button', { name: 'Create bot' })).toBeDisabled();
+    expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(false);
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Alpha Bot');
+    choose(within(form).getByTestId('new-assistant-workspace'), 'ws-alpha');
+    await user.click(within(form).getByRole('button', { name: 'Create bot' }));
     await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(true));
     const body = calls.find(call => call.url === '/api/pa/bots')!.body as Record<string, unknown>;
     expect(body).toMatchObject({ name: 'Alpha Bot', workspaceId: 'ws-alpha' });
@@ -153,10 +158,10 @@ describe('Bots & Sessions: a new local bot from the Bots group (ported from Mess
       modelId: null, effort: null, createdAt: 1 } as const;
     renderWithOperations(
       <LocaleProvider locale="en">
-        <ContextMenuProvider>
+        <MenuProvider>
           <BotsSidebarHost runtime={null} bots={[bot]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
                            actions={{ openBot, openWorker: vi.fn(), openSession: vi.fn() }} />
-        </ContextMenuProvider>
+        </MenuProvider>
       </LocaleProvider>,
     );
     // The bot's row shows the bot, not the Agent logo.
@@ -166,7 +171,7 @@ describe('Bots & Sessions: a new local bot from the Bots group (ported from Mess
     const form = await screen.findByTestId('new-assistant-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Docs bot');
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
-    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    await user.click(within(form).getByRole('button', { name: 'Create bot' }));
     await waitFor(() => expect(openBot).toHaveBeenCalledWith('bot-2'));
     expect(calls.find(call => call.url === '/api/pa/bots' && call.method === 'POST')!.body)
       .toMatchObject({ name: 'Docs bot', agentId: 'agent-claude' });
@@ -174,7 +179,7 @@ describe('Bots & Sessions: a new local bot from the Bots group (ported from Mess
   });
 });
 
-describe('Summary: stop an assistant\'s work', () => {
+describe('Status: stop an older assistant\'s work', () => {
   beforeEach(() => __resetFeedback());
 
   it('asks first, then stops the job', async () => {
@@ -183,11 +188,10 @@ describe('Summary: stop an assistant\'s work', () => {
     const user = userEvent.setup();
     render(
       <LocaleProvider locale="en">
-        <StatusHarness session={{ id: 'bot-chat' } as Session} items={[]} onShowLastTurn={vi.fn()} />
+        <SessionStatusBody session={{ id: 'bot-chat' } as Session} items={[]} onShowLastTurn={vi.fn()} />
       </LocaleProvider>,
     );
-    await user.click(await screen.findByTestId('chat-status'));
-    await user.click(screen.getByTestId('cs-stop-job'));
+    await user.click(await screen.findByTestId('cs-stop-job'));
     await waitFor(() => expect(getSnapshot().confirms).toHaveLength(1));
     expect(calls).toHaveLength(0);
     resolveConfirm(getSnapshot().confirms[0]!.id, true);

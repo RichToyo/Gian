@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe('Host draft persistence', () => {
-  it('hydrates Host drafts without replacing edits made while loading', async () => {
+  it('hydrates Host drafts and keeps edits made while loading', async () => {
     let answer!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = resolve; })));
     const loading = loadHostDrafts();
@@ -26,7 +26,8 @@ describe('Host draft persistence', () => {
       { conversation_id: 'c2', root_id: 'root', body: 'saved thread', updated_at: '2026-01-01T00:00:00.000Z' },
     ] }), { status: 200 }));
     await loading;
-    expect(readDraft('c1').text).toBe('new local edit');
+    // Both stay (v0.8.5): the words the Host had were nowhere in this window, and would be gone.
+    expect(readDraft('c1').text).toBe('stale Host text\n\nnew local edit');
     expect(readDraft(scopeKey('c2', 'root')).text).toBe('saved thread');
   });
 

@@ -6,16 +6,16 @@
  * its Summary show.
  */
 import type { ComposerSendFields } from '../im-composer/model.js';
-import type { BotAgentSupport, PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
-import type { BotChannelCapabilities } from '@gian/shared/bot-channel';
+import type { BotAgentSupport, PaBotActivityView, Schedule } from '@gian/shared';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
 import type { IdentityLook } from '../identity/looks.js';
 import { loadPaResource } from '../api.js';
 import {
-  runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation, runOpenBotWork,
-  runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
+  runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation,
+  runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSendBotMessage, runSwitchBotAgent,
   runUpdateBotConnector, runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
 } from '../operations/bots.js';
+import { hostTime } from '../utils/host-time.js';
 
 export type BotActivity = 'idle' | 'working' | 'needs_you' | 'paused';
 export type BotDelivery = 'sent' | 'seen' | 'failed' | 'cancelled';
@@ -25,6 +25,9 @@ export interface BotView {
   name: string;
   instructions: string;
   agentId: string;
+  /** Its next turn runs on another agent (`agentId` already), its conversation
+   *  is still the one before's. A Host that can't switch omits it. */
+  pendingAgentId?: string;
   modelId: string | null;
   effort: string | null;
   createdAt: number;
@@ -58,7 +61,6 @@ export interface BotView {
   reviewScheduleId?: string | null;
   /** The bot's memory folder (MEMORY.md, journal/, notes/). */
   memoryDir?: string | null;
-  memoryUpdatedAt?: number | null;
   /** The owner's pick for its tile (`@gian/shared` bot-appearance sets). */
   icon?: string;
   color?: string;
@@ -82,6 +84,7 @@ export interface BotEvent {
   delivery: BotDelivery;
 }
 
+/** What a bot asks the owner. A Host says it in its own words: `hostAsk` reads them. */
 export interface BotAsk {
   id: string;
   botId: string;
@@ -126,9 +129,6 @@ export interface BotDetail {
   automations: Schedule[];
   /** Pre-0.7 job chats, read-only. */
   history: Array<{ jobId: string; title: string; sessionId: string }>;
-  /** `channelVersion: 1` once the Host projects this bot's conversation as
-   *  a channel with threads (0.7.3). Absent: the flat conversation. */
-  capabilities?: BotChannelCapabilities;
 }
 
 /** An event a connector sent, without what was in it. */
@@ -218,21 +218,45 @@ export async function ensureBotConversation(botId: string): Promise<BotView> {
   return (await runEnsureBotConversation({ botId })).bot;
 }
 
+/** A question on its way from a Host: one that still waits is `pending` or
+ *  `open`, one nobody needs an answer to any more `cancelled` or `closed`; what
+ *  is empty may be missing, and a moment is a number or a date in words. */
+export type HostAsk = Pick<BotAsk, 'id' | 'botId' | 'question'> & { status: string; createdAt: number | string }
+  & { [K in 'jobId' | 'sessionId' | 'interactionId' | 'answer']?: string | null } & { options?: string[] | null; answeredAt?: number | string | null };
+
+export function hostAsk(raw: HostAsk): BotAsk {
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    jobId: raw.jobId || null,
+    question: raw.question ?? '',
+    options: list<string>(raw.options),
+    sessionId: raw.sessionId || null,
+    interactionId: raw.interactionId || null,
+    status: raw.status === 'open' || raw.status === 'pending' ? 'open' : raw.status === 'answered' ? 'answered' : 'closed',
+    answer: raw.answer || null,
+    createdAt: hostTime(raw.createdAt),
+    answeredAt: hostTime(raw.answeredAt) || null,
+  };
+}
+
+/** A bot's Worker on its way from a Host, with its moments as they come. */
+type HostWorker = Omit<BotWorker, 'createdAt' | 'updatedAt'> & { createdAt: number | string; updatedAt: number | string };
+
 export async function loadBot(botId: string, signal?: AbortSignal): Promise<BotDetail> {
-  const body = await getJson<Partial<BotDetail>>(botUrl(botId), signal);
+  const body = await getJson<Omit<Partial<BotDetail>, 'asks' | 'workers'> & { asks?: HostAsk[]; workers?: HostWorker[] }>(botUrl(botId), signal);
   if (!body.bot) throw new Error('Bot not found');
   return {
     bot: body.bot,
     ...(body.executor ? { executor: body.executor } : {}),
     workItems: list<BotWorkItem>(body.workItems),
-    workers: list<BotWorker>(body.workers),
+    workers: list<HostWorker>(body.workers).map(worker => ({ ...worker, createdAt: hostTime(worker.createdAt), updatedAt: hostTime(worker.updatedAt) })),
     followups: list<PaTimer>(body.followups),
-    asks: list<BotAsk>(body.asks),
+    asks: list<HostAsk>(body.asks).map(hostAsk),
     interactions: list<PaInteraction>(body.interactions),
     events: list<BotEvent>(body.events),
     automations: list<Schedule>(body.automations),
     history: list<BotDetail['history'][number]>(body.history),
-    ...(body.capabilities?.channelVersion === 1 ? { capabilities: { channelVersion: 1 as const } } : {}),
   };
 }
 
@@ -257,25 +281,25 @@ export async function loadBotActivity(botId: string, signal?: AbortSignal): Prom
   };
 }
 
-/** One task of the bot: its summary, the bot Agent's plan and its timeline. */
-export async function loadBotTask(botId: string, taskId: string, signal?: AbortSignal): Promise<PaTaskDetail> {
-  const body = await getJson<Partial<PaTaskDetail>>(`${botUrl(botId)}/tasks/${encodeURIComponent(taskId)}`, signal);
-  if (!body.task) throw new Error('Task not found');
-  return { task: body.task, plan: body.plan ?? null, entries: list(body.entries) };
-}
-
 /** The owner's message, accepted at once (202) and delivered by the Host. */
 export async function sendBotMessage(botId: string, text: string, key: string, fields: ComposerSendFields = {}): Promise<BotEvent> {
   const response: BotEvent | { event: BotEvent } = await runSendBotMessage({ botId, text, key, ...(Object.keys(fields).length ? { fields } : {}) });
   return 'event' in response ? response.event : response;
 }
 
+/** The Go Host answers with the question itself, the older one with `{ ask }`. */
 export async function answerBotAsk(botId: string, askId: string, answer: string): Promise<BotAsk> {
-  return (await runAnswerBotAsk({ botId, askId, answer })).ask;
+  const response = await runAnswerBotAsk({ botId, askId, answer });
+  return hostAsk('ask' in response ? response.ask : response);
 }
 
 export async function updateBotName(botId: string, name: string): Promise<BotView> {
   return (await runUpdateBotName({ botId, name })).bot;
+}
+
+/** From the bot's next turn on; a running one goes on with the agent it has. */
+export async function switchBotAgent(botId: string, agentId: string): Promise<BotView> {
+  return (await runSwitchBotAgent({ botId, agentId })).bot;
 }
 
 export async function updateBotInstructions(botId: string, instructions: string): Promise<BotView> {
@@ -342,11 +366,6 @@ export async function revokeBotConnector(botId: string, bindingId: string): Prom
   return (await runRevokeBotConnector({ botId, bindingId })).revoked === true;
 }
 
-/** Opens a work item in the bot. */
-export async function openBotWork(botId: string, input: { title: string; goal: string; key: string }): Promise<BotWorkItem> {
-  return (await runOpenBotWork({ botId, ...input })).job;
-}
-
 /** Deletes a bot. Its Task, conversation and Workers stay as history. */
 export async function deleteBot(botId: string): Promise<void> {
   await runDeleteBot({ botId });
@@ -365,19 +384,24 @@ export async function loadBotMemory(botId: string, signal?: AbortSignal): Promis
   return { dir: body.dir ?? '', files: list<BotMemoryFile>(body.files) };
 }
 
-export async function loadBotMemoryFile(botId: string, path: string, signal?: AbortSignal): Promise<{ path: string; content: string; modifiedAt: number }> {
-  return await getJson(`${botUrl(botId)}/memory/file?path=${encodeURIComponent(path)}`, signal);
+/** Where the Host stopped reading a file: a long one comes in parts. */
+type MemoryNext = { line: number; column: number } | null;
+
+/** A memory file, whole: what is shown here is also what a save writes. */
+export async function loadBotMemoryFile(botId: string, path: string, signal?: AbortSignal): Promise<{ content: string }> {
+  const url = `${botUrl(botId)}/memory/file?path=${encodeURIComponent(path)}`;
+  let content = '';
+  let from: MemoryNext = null;
+  do {
+    const part: { content: string; next?: MemoryNext } = await getJson(from ? `${url}&line=${from.line}&column=${from.column}` : url, signal);
+    const next = part.next ?? null;
+    if (next && from && (next.line < from.line || (next.line === from.line && next.column <= from.column))) throw new Error(`${path} could not be read to its end`);
+    content += part.content;
+    from = next;
+  } while (from);
+  return { content };
 }
 
-export async function saveBotMemoryFile(botId: string, path: string, content: string): Promise<BotMemoryFile> {
-  return await runSaveBotMemoryFile({ botId, path, content });
-}
-
-/** Bot settings: minutes without Worker output before its bot is told. */
-export async function loadBotSettings(signal?: AbortSignal): Promise<{ workerStallMinutes: number }> {
-  return await getJson<{ workerStallMinutes: number }>('/api/pa/settings', signal);
-}
-
-export async function saveBotSettings(input: { workerStallMinutes: number }): Promise<{ workerStallMinutes: number }> {
-  return await runSaveBotSettings(input);
+export async function saveBotMemoryFile(botId: string, path: string, content: string): Promise<void> {
+  await runSaveBotMemoryFile({ botId, path, content });
 }

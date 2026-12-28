@@ -15,8 +15,8 @@ export interface AgentsConfirmRequest {
 }
 
 /**
- * The Agents page's confirms (agents-page.md §4.5, §11.4): focus starts on
- * Cancel, Escape closes, focus returns to the opener (the Dialog primitive).
+ * The Agents page's confirms (agents-page.md §4.5, §11.4). The keys are the
+ * shared dialog's: Enter does what the main button says (question 67).
  * Destructive ones are `alertdialog`.
  */
 export function AgentsConfirmDialog({ request, onClose }: { request: AgentsConfirmRequest | null; onClose: () => void }) {
@@ -31,7 +31,6 @@ export function AgentsConfirmDialog({ request, onClose }: { request: AgentsConfi
       onClose={dismiss}
       role={request?.danger || request?.kind === 'rollback' ? 'alertdialog' : 'dialog'}
       size="sm"
-      className="agp-dialog"
       title={request?.title ?? ''}
       description={request?.body}
       data-testid={request ? `agents-confirm-${request.kind}` : undefined}

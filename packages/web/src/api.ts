@@ -32,6 +32,7 @@ import {
   parseSessionList,
   isInboxItemPublic,
 } from '@gian/shared';
+import { agoOf } from './utils/host-time.js';
 
 export type { ProxyStatusEvent, SlackBridgeStatusEvent, SlackConnectionState } from '@gian/shared';
 
@@ -85,11 +86,13 @@ export async function rebindDeletedSessionAgent(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ agent_id: agentId }),
   });
-  const body = await response.json() as { session?: Session; error?: string };
-  if (!response.ok || !body.session) {
+  // The Go Host answers with the session itself, the older one with `{ session }`.
+  const body = await response.json() as Partial<Session> & { session?: Session; error?: string };
+  const session = body.session ?? body;
+  if (!response.ok || !isSession(session)) {
     throw new Error(body.error ?? `Session Agent repair failed (${response.status})`);
   }
-  return body.session;
+  return session;
 }
 
 // NOTE: the REST archive/delete session helpers were removed in Phase 3a of
@@ -387,9 +390,10 @@ export interface GitHistoryReachability {
 
 export interface GitHistoryFetchResult {
   ok: true;
-  fetchedAt: string;
-  refsChanged: boolean;
-  coalesced: boolean;
+  fetchedAt?: string;
+  /** Not every Host says it: then the history itself is compared. */
+  refsChanged?: boolean;
+  coalesced?: boolean;
 }
 
 export class GitHistoryRequestError extends Error {
@@ -532,7 +536,9 @@ export async function loadChanged(
 export async function loadCommits(workingTreeId: string): Promise<BranchCommit[]> {
   const res = await fetch(`/api/working_trees/${encodeURIComponent(workingTreeId)}/commits`);
   if (!res.ok) return [];
-  return (await res.json()) as BranchCommit[];
+  // The Go Host sends the date itself.
+  const commits = (await res.json()) as Array<Omit<BranchCommit, 'rel'> & { rel?: string; authored_at?: string }>;
+  return commits.map(({ sha, subject, rel, authored_at }) => ({ sha, subject, rel: rel ?? agoOf(authored_at) }));
 }
 
 /** Branches for the Branch scope's compare-base picker (second row). Named
@@ -624,12 +630,13 @@ export class AgentApiError extends Error {
 }
 
 async function agentResponse<T>(response: Response): Promise<T> {
-  const body = await response.json() as T & { error?: string; code?: string; reason?: unknown };
-  if (!response.ok) {
+  // A route the Host doesn't have is answered in plain text.
+  const body = await response.json().catch(() => null) as (T & { error?: string; code?: string; reason?: unknown }) | null;
+  if (!response.ok || !body) {
     throw new AgentApiError(
-      body.error ?? `Agent request failed (${response.status})`,
-      body.code,
-      typeof body.reason === 'string' ? body.reason : undefined,
+      body?.error ?? `Agent request failed (${response.status})`,
+      body?.code,
+      typeof body?.reason === 'string' ? body.reason : undefined,
     );
   }
   return body;
@@ -691,17 +698,23 @@ export async function loadAgents(options: { refresh?: boolean } = {}): Promise<U
   return request;
 }
 
-/** Static Proxy-kind catalog metadata (no spawn, no probe). */
+let lastQuota: import('@gian/shared').OfficialQuotaSnapshot | null = null;
+
+/** What `loadOfficialQuota` read last, for a page to start from. */
+export function peekOfficialQuota(): import('@gian/shared').OfficialQuotaSnapshot | null {
+  return lastQuota;
+}
+
 /** Official-account state per Agent (the menu-bar quota snapshot): it is
  *  where the Host reports an Agent CLI that still needs `auth_required`. */
 export async function loadOfficialQuota(): Promise<import('@gian/shared').OfficialQuotaSnapshot> {
   const response = await fetch('/api/agents/official-quota');
-  return agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
+  return lastQuota = await agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
 }
 
 export async function refreshOfficialQuota(agentId: string): Promise<import('@gian/shared').OfficialQuotaSnapshot> {
   const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/official-quota/refresh`, { method: 'POST' });
-  return agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
+  return lastQuota = await agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
 }
 
 export async function loadProxies(): Promise<ProxyCatalogEntry[]> {
@@ -1025,20 +1038,20 @@ export interface UpdateAgentInput {
  *  count carried in the suffix. */
 export const AGENT_DISABLE_BLOCKED_PREFIX = 'AGENT_DISABLE_BLOCKED:';
 
-/** Open the native folder picker for a draft or saved Agent HOME. */
-export async function pickAgentHome(agentId?: string): Promise<string | null> {
-  const path = agentId
-    ? `/api/agents/${encodeURIComponent(agentId)}/pick-home`
-    : '/api/agents/pick-home';
-  const response = await fetch(path, { method: 'POST' });
-  const body = await agentResponse<{ path?: string; canceled?: boolean }>(response);
-  return body.path ?? null;
+/** Open the native folder picker for a draft or saved Agent HOME. The Go Host
+ *  has one for every folder. */
+export async function pickAgentHome(): Promise<string | null> {
+  const picked = await pickWorkspaceFolder();
+  if (picked.error) throw new AgentApiError(picked.error);
+  return picked.path ?? null;
 }
 
 /** Open the native file picker for a Custom Agent's Runtime path (ADR-0102).
  *  Picks a file (executable or launch script), unlike the HOME folder picker. */
 export async function pickAgentRuntime(): Promise<string | null> {
   const response = await fetch('/api/agents/pick-runtime', { method: 'POST' });
+  // The Go Host has none for a file yet.
+  if (response.status === 404 || response.status === 405) throw new AgentApiError('This Gian can’t open a file chooser. Type or paste the path.');
   const body = await agentResponse<{ path?: string; canceled?: boolean }>(response);
   return body.path ?? null;
 }
@@ -1375,13 +1388,19 @@ export function parseProxyStatusEvent(raw: unknown): ProxyStatusEvent | null {
   return event;
 }
 
+let lastCapabilities: HostCapabilitiesResponse | null = null;
+
+/** What `loadHostCapabilities` read last, for a page to start from. */
+export function peekHostCapabilities(): HostCapabilitiesResponse | null {
+  return lastCapabilities;
+}
+
 /** `GET /api/capabilities` (BE-1 B9). Null when the Host predates it. */
 export async function loadHostCapabilities(): Promise<HostCapabilitiesResponse | null> {
   try {
     const response = await fetch('/api/capabilities');
-    if (!response.ok) return null;
-    const body = await response.json() as Partial<HostCapabilitiesResponse>;
-    return body && typeof body === 'object' && body.features ? body as HostCapabilitiesResponse : null;
+    const body = response.ok ? await response.json() as Partial<HostCapabilitiesResponse> | null : null;
+    return lastCapabilities = body && typeof body === 'object' && body.features ? body as HostCapabilitiesResponse : null;
   } catch {
     return null;
   }
@@ -1834,20 +1853,12 @@ export async function logout(): Promise<void> {
 // Workspace Config tab — repository info + worktrees
 // ---------------------------------------------------------------------------
 
-export type PendingGitOp =
-  | { kind: 'merge'; mergeHead: string }
-  | { kind: 'rebase' }
-  | { kind: 'cherry-pick'; head: string }
-  | { kind: 'revert'; head: string };
+export interface PendingGitOp { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert' }
 
 export interface RepoInfo {
   git: {
     isRepo: boolean;
     remote: string | null;
-    defaultBranch: string | null;
-    currentBranch: string | null;
-    lastCommit: { hash: string; message: string; age: string } | null;
-    modifiedCount: number;
     /** Set when the workspace tree is mid-merge / mid-rebase / etc. — surfaces
      *  in the Git tab so the user knows why git operations are stuck. */
     pendingOp: PendingGitOp | null;
@@ -1870,7 +1881,19 @@ export interface WorkspaceTree {
 export async function loadRepoInfo(workspaceId: string): Promise<RepoInfo | null> {
   const res = await fetch(`/api/workspaces/${workspaceId}/repo-info`);
   if (!res.ok) return null;
-  return (await res.json()) as RepoInfo;
+  // The Go Host says `isGit`, and what is unfinished in one word.
+  const { git, claudeMd } = (await res.json()) as {
+    git: { isRepo?: boolean; isGit?: boolean; remote?: string | null; pendingOp?: PendingGitOp | PendingGitOp['kind'] | null };
+    claudeMd: RepoInfo['claudeMd'];
+  };
+  return {
+    git: {
+      isRepo: git.isRepo ?? git.isGit ?? false,
+      remote: git.remote ?? null,
+      pendingOp: typeof git.pendingOp === 'string' ? { kind: git.pendingOp } : git.pendingOp ?? null,
+    },
+    claudeMd,
+  };
 }
 
 export async function loadWorkspaceTrees(workspaceId: string): Promise<WorkspaceTree[]> {
@@ -1913,13 +1936,6 @@ export async function loadBranches(workspaceId: string): Promise<LocalBranch[]> 
   return (await res.json()) as LocalBranch[];
 }
 
-export async function loadRemoteBranches(workspaceId: string, search?: string): Promise<RemoteBranch[]> {
-  const qs = search ? `?search=${encodeURIComponent(search)}` : '';
-  const res = await fetch(`/api/workspaces/${workspaceId}/remote-branches${qs}`);
-  if (!res.ok) return [];
-  return (await res.json()) as RemoteBranch[];
-}
-
 export async function fetchRemotes(workspaceId: string): Promise<{ ok: boolean; fetchedAt?: string; error?: string }> {
   const res = await fetch(`/api/workspaces/${workspaceId}/fetch`, { method: 'POST' });
   const body = await res.json().catch(() => ({} as Record<string, unknown>));
@@ -1956,8 +1972,9 @@ export async function uploadAttachment(
     body: form,
   });
   if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`upload failed (${res.status}): ${detail || res.statusText}`);
+    // What the Host says, in words: the file's chip shows it.
+    const why = await readErrorMessage(res);
+    throw new Error(why === `HTTP ${res.status}` ? `upload failed (${res.status})` : why);
   }
   return (await res.json()) as UploadedAttachment;
 }
@@ -2089,14 +2106,16 @@ export class ScheduleApiError extends Error {
 
 async function scheduleResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null) as
-    | (T & { error?: { code?: import('@gian/shared').ScheduleErrorCode; message?: string; retryable?: boolean } })
+    | (T & { error?: string | { code?: import('@gian/shared').ScheduleErrorCode; message?: string; retryable?: boolean } })
     | null;
   if (!response.ok) {
+    // Some refusals of the Go Host are plain words (`{ error: "..." }`).
+    const error = typeof body?.error === 'string' ? { message: body.error } : body?.error;
     throw new ScheduleApiError({
-      code: body?.error?.code ?? 'INTERNAL_ERROR',
-      message: body?.error?.message ?? `Schedule request failed (${response.status})`,
+      code: error?.code ?? 'INTERNAL_ERROR',
+      message: error?.message || `Schedule request failed (${response.status})`,
       status: response.status,
-      retryable: body?.error?.retryable,
+      retryable: error?.retryable,
     });
   }
   return body as T;
@@ -2239,7 +2258,9 @@ export async function scheduleAction(
       body: JSON.stringify(body),
     },
   );
-  return scheduleResponse<import('@gian/shared').Schedule | import('@gian/shared').ScheduleRun>(response);
+  const done = await scheduleResponse<import('@gian/shared').Schedule | import('@gian/shared').ScheduleRun | { run: import('@gian/shared').ScheduleRun }>(response);
+  // The Go Host answers a run with `{ run }`.
+  return 'run' in done ? done.run : done;
 }
 
 export async function loadScheduleConfirmations(
@@ -2271,11 +2292,6 @@ export async function resolveScheduleConfirmation(
     },
   );
   return scheduleResponse<import('@gian/shared').ScheduleConfirmation>(response);
-}
-
-/** Same-origin link preview query; Host owns SSRF validation. */
-export function fetchLinkPreviewResponse(url: string, signal?: AbortSignal): Promise<Response> {
-  return fetch(`/api/link-preview?url=${encodeURIComponent(url)}`, { signal });
 }
 
 // ---------------------------------------------------------------------------
@@ -2569,18 +2585,6 @@ export async function loadSearchContext(
   return body as import('@gian/shared').SearchContextPage;
 }
 
-export async function loadSearchStatus(
-  signal?: AbortSignal,
-): Promise<import('@gian/shared').SearchStatus> {
-  const response = await fetch('/api/search/status', { signal });
-  const body = await searchResponse<unknown>(response);
-  if (!body || typeof body !== 'object'
-    || !isSearchCoverage((body as { coverage?: unknown }).coverage)) {
-    throw new SearchApiError({ code: 'invalid_response', message: 'Search status response had an invalid shape.', status: 200 });
-  }
-  return body as import('@gian/shared').SearchStatus;
-}
-
 // ---- Bots and assistants (`/api/pa/*`) -------------------------------------
 // Reads go through `loadPaResource`; every write is its own function below,
 // run by a registered `bot.*` operation (operations/bots.ts), never called
@@ -2588,17 +2592,15 @@ export async function loadSearchStatus(
 
 type BotView = import('./bots/bots-client.js').BotView;
 type BotEvent = import('./bots/bots-client.js').BotEvent;
-type BotAsk = import('./bots/bots-client.js').BotAsk;
-type BotWorkItem = import('./bots/bots-client.js').BotWorkItem;
+type HostAsk = import('./bots/bots-client.js').HostAsk;
 type BotConnector = import('./bots/bots-client.js').BotConnector;
-type BotMemoryFile = import('./bots/bots-client.js').BotMemoryFile;
 
 /** A read under `/api/pa/` (bots, their Activity and tasks, memory,
  *  connectors, settings, assistant jobs). */
 export async function loadPaResource<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (!path.startsWith('/api/pa/')) throw new Error('Only bot and assistant reads go through this transport.');
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
-  if (!response.ok) throw new Error(`${path} failed (${response.status})`);
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return await response.json() as T;
 }
 
@@ -2632,10 +2634,6 @@ export function paChannelAttachmentUrl(channelId: string, entryId: string, ref: 
   return `/api/pa/channels/${encodeURIComponent(channelId)}/entries/${encodeURIComponent(entryId)}/attachments/${encodeURIComponent(ref)}`;
 }
 
-export function paBotAttachmentUrl(botId: string, entryId: string, ref: string): string {
-  return `${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/attachments/${encodeURIComponent(ref)}`;
-}
-
 /** The owner's message to a bot, with the IM composer's chips (`items`,
  *  `context_items`, `composer_document`) when it has any. */
 export function sendPaBotMessage(botId: string, text: string, key: string,
@@ -2645,14 +2643,14 @@ export function sendPaBotMessage(botId: string, text: string, key: string,
 
 export type PaBotAskAnswer = string | { optionId: string };
 
-export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAnswer): Promise<{ ask: BotAsk }> {
+export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAnswer): Promise<HostAsk | { ask: HostAsk }> {
   return paWrite(`${paBotPath(botId)}/asks/${encodeURIComponent(askId)}/answer`, 'POST', typeof answer === 'string' ? { answer } : answer);
 }
 
-/** The bot's instructions, workspace, or icon and colour. */
+/** The bot's instructions, workspace, agent, or icon and colour. */
 export function updatePaBot(
   botId: string,
-  change: { name: string } | { instructions: string } | { icon: string; color: string } | { workspaceId: string | null }
+  change: { name: string } | { instructions: string } | { icon: string; color: string } | { workspaceId: string | null } | { agentId: string }
     | { look: { kind: 'letter'; color: string } | { kind: 'image'; color: string; dataUrl: string } },
 ): Promise<{ bot: BotView }> {
   return paWrite(paBotPath(botId), 'PATCH', change);
@@ -2666,27 +2664,10 @@ export function deletePaBot(botId: string): Promise<{ deleted?: boolean }> {
   return paWrite(paBotPath(botId), 'DELETE', {});
 }
 
-export function openPaBotWork(botId: string, input: { title: string; goal: string; key: string }): Promise<{ job: BotWorkItem }> {
-  return paWrite(`${paBotPath(botId)}/work`, 'POST', input);
-}
-
-/** Bot channel v1 writes (`@gian/shared/bot-channel`, BotChannelApiV1). The
- *  Host decodes and authorizes each; the caller decodes the result. */
-export function replyPaBotThread(botId: string, rootId: string, body: unknown): Promise<unknown> {
-  return paWrite(`${paBotPath(botId)}/threads/${encodeURIComponent(rootId)}/replies`, 'POST', body);
-}
-
+/** A reaction in a bot's DM (`@gian/shared/bot-channel`, BotChannelApiV1). */
 export function setPaBotReaction(botId: string, entryId: string, emoji: string, on: boolean): Promise<unknown> {
   return paWrite(`${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/reactions/${encodeURIComponent(emoji)}`,
     on ? 'PUT' : 'DELETE', {});
-}
-
-export function markPaBotChannelRead(botId: string, scopeKey: string, body: unknown): Promise<unknown> {
-  return paWrite(`${paBotPath(botId)}/reads/${encodeURIComponent(scopeKey)}`, 'PUT', body);
-}
-
-export function retryPaBotEntry(botId: string, entryId: string, body: unknown): Promise<unknown> {
-  return paWrite(`${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/retry`, 'POST', body);
 }
 
 // 0.7.4 conversations (@gian/shared conversationRoutes). The channel ID is
@@ -2740,12 +2721,8 @@ export function revokePaBotConnector(botId: string, bindingId: string): Promise<
   return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}/revoke`, 'POST', {});
 }
 
-export function savePaBotMemoryFile(botId: string, path: string, content: string): Promise<BotMemoryFile> {
+export function savePaBotMemoryFile(botId: string, path: string, content: string): Promise<{ path: string }> {
   return paWrite(`${paBotPath(botId)}/memory/file`, 'PUT', { path, content });
-}
-
-export function savePaSettings(input: { workerStallMinutes: number }): Promise<{ workerStallMinutes: number }> {
-  return paWrite('/api/pa/settings', 'PUT', input);
 }
 
 /** Stops a pre-0.7 assistant job and its Workers. */
@@ -2791,7 +2768,7 @@ export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Pro
 }
 
 export class ImRequestError extends Error {
-  constructor(readonly status: number, message?: string) {
+  constructor(readonly status: number, message?: string, /** What the Host said to a conflict (409). */ readonly answer?: unknown) {
     super(message || 'IM request failed (' + status + ')');
   }
 }
@@ -2801,7 +2778,7 @@ export async function imRequest<T>(path: string, method = 'GET', body?: unknown,
     method, cache: 'no-store', ...(signal ? { signal } : {}),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
-  if (!response.ok) throw new ImRequestError(response.status);
+  if (!response.ok) throw new ImRequestError(response.status, undefined, response.status === 409 ? await response.json().catch(() => null) : undefined);
   return response.json();
 }
 
@@ -3057,6 +3034,8 @@ export interface SlackBridgeAppResult {
   status: 'install_required' | 'deleted' | (string & {});
   installUrl?: string;
   appTokenUrl?: string;
+  /** Where the app is installed and its bot token is; newer Hosts only. */
+  oauthUrl?: string;
 }
 
 /** `PUT /apps/tokens`: both fields, always (two empty strings clear). */
@@ -3241,6 +3220,87 @@ export async function updateSlackBridgeApp(botId: string, appId: string): Promis
 export async function deleteSlackBridgeApp(appId: string, confirmAppId: string): Promise<SlackBridgeAppResult> {
   const body = JSON.stringify({ appId, confirmAppId });
   return slackBridgeJson<SlackBridgeAppResult>(() => fetch(slackBridgePath('apps/delete'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+// Onboarding (v0.8.5). A Host that has it answers `GET /config-token/status`.
+
+/** What is known of the app configuration tokens, never their values. In unix
+ *  seconds; 0 when it isn't known, or never happened. */
+export interface SlackConfigTokenStatus {
+  configured: boolean;
+  expires_at: number;
+  last_rotated_at: number;
+  team_id?: string;
+}
+
+/** What an app in Slack lacks against what Gian needs of it. */
+export interface SlackAppDiff {
+  missing_scopes: string[];
+  missing_events: string[];
+  socket_mode_enabled: boolean;
+  messages_tab_enabled: boolean;
+  messages_tab_read_only_enabled: boolean;
+  needs_update: boolean;
+}
+
+/** `ok` only when the live connection is up and every channel is bound. */
+export interface SlackBotReport {
+  ok: boolean;
+  bot_user_id: string;
+  team_id: string;
+  socket_mode_connected: boolean;
+  bound_channels: string[];
+}
+
+/** null: this Host has no onboarding. */
+export async function loadSlackConfigToken(): Promise<SlackConfigTokenStatus | null> {
+  try {
+    const body = await slackBridgeJson<Partial<SlackConfigTokenStatus> | null>(() => fetch(slackBridgePath('config-token/status'), { cache: 'no-store', credentials: 'same-origin' }));
+    return typeof body?.configured === 'boolean' ? { expires_at: 0, last_rotated_at: 0, ...body, configured: body.configured } : null;
+  } catch (error) {
+    if (error instanceof SlackBridgeRequestError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function saveSlackConfigToken(tokens: SlackBridgeAppTokens): Promise<SlackConfigTokenStatus> {
+  const body = JSON.stringify({ access_token: tokens.configurationToken, refresh_token: tokens.refreshToken });
+  return slackBridgeJson<SlackConfigTokenStatus>(() => fetch(slackBridgePath('config-token'), {
+    method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+export async function clearSlackConfigToken(): Promise<SlackConfigTokenStatus> {
+  return slackBridgeJson<SlackConfigTokenStatus>(() => fetch(slackBridgePath('config-token'), { method: 'DELETE', cache: 'no-store', credentials: 'same-origin' }));
+}
+
+/** Asks Slack for a new pair in place of the saved one. */
+export async function rotateSlackConfigToken(): Promise<SlackConfigTokenStatus> {
+  return slackBridgeJson<SlackConfigTokenStatus>(() => fetch(slackBridgePath('config-token/rotate'), { method: 'POST', cache: 'no-store', credentials: 'same-origin' }));
+}
+
+/** Compares the app in Slack with what Gian needs. It changes nothing. */
+export async function auditSlackBridgeApp(botId: string, appId: string): Promise<{ diff: SlackAppDiff }> {
+  const body = JSON.stringify({ botId, appId });
+  return slackBridgeJson<{ diff: SlackAppDiff }>(() => fetch(slackBridgePath('apps/audit'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+/** What a bot is told to connect itself: words to paste, with no secret in them.
+ *  With `appId` it goes on with that app instead of creating one. */
+export async function loadSlackOnboardingPrompt(botId: string, appId?: string): Promise<string> {
+  const query = new URLSearchParams({ bot_id: botId, ...(appId ? { app_id: appId } : {}) });
+  return (await slackBridgeJson<{ prompt: string }>(() => fetch(slackBridgePath(`onboarding/prompt?${query}`), { cache: 'no-store', credentials: 'same-origin' }))).prompt;
+}
+
+/** Checks a bot with the tokens that are saved for it: that they are this
+ *  app's, and that its live connection is up. `enable`: turn the bridge on. */
+export async function finishSlackBridgeBot(botId: string, appId: string, enable: boolean): Promise<SlackBotReport> {
+  const body = JSON.stringify({ bot_id: botId, app_id: appId, ...(enable ? { enable_bridge: true } : {}) });
+  return slackBridgeJson<SlackBotReport>(() => fetch(slackBridgePath('onboarding/configure'), {
     method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
   }));
 }

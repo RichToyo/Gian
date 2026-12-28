@@ -48,6 +48,14 @@ describe('remote discovery dialogs', () => {
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/im/dm?') || String(call[0]).endsWith('/api/im/dm'))).toHaveLength(0);
   });
 
+  it('Start DM says that there are no bots yet, and "No matching bots" only for words', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(json(url.includes('dm/search') ? { dms: [] } : { bots: [] }))));
+    render(wrap(<StartDmDialog bots={[]} onClose={() => undefined} onOpen={() => undefined} />));
+    expect(await screen.findByText('No bots yet.')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'inb' } });
+    expect(screen.getByText('No matching bots')).toBeInTheDocument();
+  });
+
   it('searches public channels and exposes create, join, and open actions', async () => {
     const onJoin = vi.fn();
     const onCreate = vi.fn();

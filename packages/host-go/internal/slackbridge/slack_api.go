@@ -83,7 +83,7 @@ type SlackAPIError struct {
 }
 
 func (e *SlackAPIError) Error() string {
-	return fmt.Sprintf("slack api %s failed: %s", e.Method, e.Code)
+	return fmt.Sprintf("slack api %s failed: %s", e.Method, SanitizeString(e.Code))
 }
 
 // SlackClient wraps Slack Web API + Socket Mode connection bootstrap.
@@ -208,7 +208,10 @@ func (c *SlackClient) doSlackAPI(req *http.Request, method string, respOut any) 
 		GetConn:      func(string) { traced.Store(true) },
 		WroteHeaders: func() { written.Store(true) },
 	}))
-	resp, err := c.http.Do(req)
+	// A 307/308 can otherwise forward the single-use refresh form to another origin.
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return &SlackRequestError{Method: method, Sent: written.Load() || !traced.Load(),
 			message: fmt.Sprintf("slack api %s transport error: %s", method, SanitizeError(err))}

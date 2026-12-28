@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
@@ -27,4 +30,40 @@ func TestRouteAdvisorReadsCachedQuota(t *testing.T) {
 	if err != nil || q.State != "fresh" || q.Source != "cli" || len(q.Windows) != 2 || q.RemainingRatio == nil || *q.RemainingRatio != .25 || q.ResetAt == nil || *q.ResetAt != reset {
 		t.Fatal(q, err)
 	}
+}
+
+// The whole way from what a proxy reports to the choice of a Worker's agent.
+func TestAnotherModelsUsedUpWindowKeepsTheAgent(t *testing.T) {
+	_, db, m2, m45, _ := setupQAR1TestStack(t)
+	ctx := t.Context()
+	ag, err := db.Agents().Create(ctx, storage.Agent{ID: "quota-claude", PluginID: "claude", Executor: "claude", Name: "Claude", Enabled: true, HomeMode: "default",
+		ConfigJSON: `{"models":["claude-sonnet-5-6","claude-opus-5-6"]}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := m45.PA.CreateBot(ctx, pa.CreateBotRequest{Name: "Routes", AgentID: ag.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	some, all := .4, 1.
+	if err := m2.Sessions.Usage().SaveOfficialQuotaSnapshot(ctx, ag.ID, proxy.AccountQuotaReadResult{Status: "ready", Windows: []proxy.QuotaWindow{
+		{ID: "seven_day", Label: "Weekly", UsedRatio: &some}, {ID: "seven_day_opus", Label: "Weekly Opus", UsedRatio: &all}, {ID: "extra_usage", Label: "Extra usage", UsedRatio: &all},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	m45.PA.SetRouteAdvisor(quotaOnly{&sessionRouteAdvisor{sessMgr: m2.Sessions}})
+	routes, err := m45.PA.SelectRoutes(ctx, bot.ID, pa.RouteRequest{Difficulty: "standard", AgentID: ag.ID, Model: "claude-sonnet-5-6"})
+	if err != nil || len(routes) != 1 || routes[0].QuotaStatus != "fresh" || *routes[0].Quota.RemainingRatio != .6 || len(routes[0].Quota.Windows) != 1 {
+		t.Fatalf("routes %+v, %v", routes, err)
+	}
+	if routes, err := m45.PA.SelectRoutes(ctx, bot.ID, pa.RouteRequest{Difficulty: "standard", AgentID: ag.ID, Model: "claude-opus-5-6"}); !errors.Is(err, pa.ErrAgentNotReady) {
+		t.Fatalf("routes %+v, %v", routes, err)
+	}
+}
+
+// quotaOnly leaves out the live catalog, which needs a running agent.
+type quotaOnly struct{ *sessionRouteAdvisor }
+
+func (quotaOnly) RouteCatalog(context.Context, storage.Agent) (pa.RouteCatalog, error) {
+	return pa.RouteCatalog{}, nil
 }

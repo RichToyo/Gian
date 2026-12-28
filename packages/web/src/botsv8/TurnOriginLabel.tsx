@@ -1,15 +1,12 @@
 import { CalendarClock, CircleHelp, Hash, MessageSquare, MessagesSquare, Plug, SquareTerminal } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { Chip, type Tone } from '../ui/index.js';
+import { tip } from '../ui/index.js';
 import type { ResolvedOrigin } from './turn-origins.js';
 
-/** WS-7: the WS-2 chip; a DM in the accent, a channel or thread in info,
- *  everything else (and Unknown source) neutral. */
-const TONE: Partial<Record<ResolvedOrigin['origin']['kind'], Tone>> = { dm: 'accent', channel: 'info', thread: 'info' };
-
-/** One turn's origin badge (PRD §5.3 Source Context Badge): DM, #channel,
+/** Where a turn came from (PRD §5.3 Source Context Badge): DM, #channel,
  *  Thread · #channel, Automation · name, Connector · name, Workbench, or
- *  Unknown source when the turn carries no origin metadata. */
+ *  Unknown source when the turn carries no origin metadata. The quiet line
+ *  over a name, as IM's "replied to a thread" (v0.8.5). */
 export function TurnOriginLabel({ resolved }: { resolved: ResolvedOrigin }) {
   const t = useT();
   const { origin } = resolved;
@@ -22,9 +19,7 @@ export function TurnOriginLabel({ resolved }: { resolved: ResolvedOrigin }) {
     : [CircleHelp, t('bots8.source.unknown')];
   return (
     <div className="src8-turn" data-testid="turn-origin" data-kind={origin.kind} data-via={resolved.via ?? undefined} data-ref={resolved.ref ?? undefined}>
-      <Chip className="src8" tone={TONE[origin.kind] ?? 'neutral'} icon={<Icon />} data-kind={origin.kind} title={origin.kind === 'unknown' ? t('bots8.source.unknownHint') : undefined}>
-        {label}
-      </Chip>
+      <span {...(origin.kind === 'unknown' && tip(t('bots8.source.unknownHint')))}><Icon aria-hidden />{label}</span>
     </div>
   );
 }

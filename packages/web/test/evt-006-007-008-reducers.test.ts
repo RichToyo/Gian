@@ -202,7 +202,7 @@ describe('EVT-006: Codex reasoning summary vs full accumulation', () => {
 // ---------------------------------------------------------------------------
 
 describe('EVT-007: plan_update reducer surface', () => {
-  it('applyEnvelope drops plan_update from the transcript list (PlanChip subscribes separately)', () => {
+  it('applyEnvelope drops plan_update from the transcript list (the status panel subscribes separately)', () => {
     const out = applyEnvelope([], planUpdate('plan body'), 'codex');
     expect(out).toEqual([]);
   });

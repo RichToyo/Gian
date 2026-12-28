@@ -50,6 +50,13 @@ describe('search registry', () => {
     }
   });
 
+  it('finds what belongs to a theme by the words on its page', () => {
+    for (const words of ['Window gradient', 'Rail scrim', 'Darker sidebar', 'light skin', 'dark skin', 'custom theme']) {
+      expect(matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, words, englishTitles)[0]?.entry.navKey, words).toBe('appearance');
+    }
+    expect(matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, 'chat font', englishTitles).map(match => match.entry.id)).toEqual(['chat.fontSize', 'chat.fontFamily']);
+  });
+
   it('matches titles case-insensitively and ranks exact > prefix > substring > alias', () => {
     const matches = matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, 'notifications', englishTitles);
     expect(matches[0]?.entry.navKey).toBe('notifications');

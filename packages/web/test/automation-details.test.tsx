@@ -1,6 +1,6 @@
 /**
  * What the details and the rows of an automation say and offer (v0.8.4), on
- * the rail's page and in Settings, and in a bot's Automations tab: why a run
+ * the rail's page and in Settings: why a run
  * didn't work, why an automation stands still, the row's menu with the mouse
  * and the keyboard, Retry, who made it, and the runs that worked in a copy of
  * the conversation. The older Automations pages had these; every request goes
@@ -22,10 +22,10 @@ vi.mock('../src/feedback.js', async importOriginal => ({
   toast: vi.fn(() => 'toast'),
 }));
 const feedback = await import('../src/feedback.js');
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
+const { MenuProvider } = await import('../src/ui/index.js');
 const { LocaleProvider } = await import('../src/i18n/index.js');
 const { notifyScheduleChanged } = await import('../src/presentation/schedule-sync.js');
-const { AutomationsSettingsPage, BotAutomationsTab } = await import('../src/automations8/AutomationsV8.js');
+const { AutomationsSettingsPage } = await import('../src/automations8/AutomationsV8.js');
 
 const dev = { id: 'b-dev', name: 'Dev Bot', sessionId: 's-dev', color: 'green', icon: null } as unknown as BotView;
 const cart = { id: 's-cart', name: 'Refactor the cart store', executor: 'codex', archived: 0, type: 'chat' } as unknown as Session;
@@ -38,7 +38,7 @@ function host({ schedules = [nightly, sweep], runs = [], on }: { schedules?: Sch
     { match: (url, method) => method === 'GET' && url.startsWith('/api/schedules?'), respond: () => jsonResponse({ schedules, next_cursor: null }) },
     { match: (url, method) => method === 'GET' && url.includes('/runs'), respond: () => jsonResponse({ runs, next_cursor: null }) },
     { match: (url, method) => method === 'GET' && /^\/api\/schedules\/[^/?]+$/.test(url), respond: call => jsonResponse(schedules.find(one => call.url.endsWith(`/${one.id}`))) },
-    { match: (url, method) => method === 'POST', respond: call => jsonResponse(call.url.endsWith('/run') ? makeRun() : schedules[0]) },
+    { match: (url, method) => method === 'POST', respond: call => jsonResponse(call.url.endsWith('/run') ? { run: makeRun() } : schedules[0]) },
   ]);
   mockFetch(async (input, init) => (await on?.(String(input), (init?.method ?? 'GET').toUpperCase())) ?? router.handler(input, init));
   return { posts: () => router.calls.filter(call => call.method === 'POST').map(call => call.url), calls: router.calls };
@@ -46,11 +46,12 @@ function host({ schedules = [nightly, sweep], runs = [], on }: { schedules?: Sch
 
 function show(node: ReactNode) {
   const Wrapper = createOperationHarness().wrapper;
-  return render(<Wrapper><LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider></Wrapper>);
+  return render(<Wrapper><LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider></Wrapper>);
 }
 const links = () => ({ openRun: vi.fn(), openTarget: vi.fn() });
 const page = (to = links()) => show(<AutomationsSettingsPage bots={[dev]} sessions={[cart]} links={to} />);
-const tab = (to = links()) => show(<BotAutomationsTab bot={dev} bots={[dev]} sessions={[cart]} links={to} onOpenAutomation={vi.fn()} onOpenSettings={vi.fn()} />);
+/** "Runs", the second part of the page. */
+const openRuns = async () => userEvent.click(await screen.findByTestId('auto8-tab-runs'));
 const menu = () => screen.getAllByRole('menuitem').map(item => item.textContent);
 
 beforeEach(() => { vi.mocked(feedback.confirm).mockReset().mockResolvedValue(true); });
@@ -65,6 +66,9 @@ describe('the runs of an automation', () => {
       makeRun({ id: 'fine', summary: '212 passed' }),
     ] });
     page();
+    // The last one is on the first part, with a way to the others.
+    expect(await screen.findByTestId('auto8-last-run')).toHaveTextContent(/Last run.*Send failed: no answer.*Failed/);
+    await userEvent.click(within(screen.getByTestId('auto8-last-run')).getByRole('button', { name: 'Runs' }));
     expect(await screen.findByTestId('auto8-run-code')).toHaveTextContent('Send failed: no answer');
     expect(screen.getByTestId('auto8-run-words')).toHaveTextContent('The Agent did not answer');
     expect(screen.getByTestId('auto8-run-short')).toHaveTextContent('Gian restarted while it ran');
@@ -76,6 +80,7 @@ describe('the runs of an automation', () => {
   it('say when one was started by hand', async () => {
     host({ runs: [makeRun({ id: 'hand', trigger_kind: 'manual' }), makeRun({ id: 'clock' })] });
     page();
+    await openRuns();
     expect(await screen.findByTestId('auto8-run-hand')).toHaveTextContent('Posted the digest. · 8s · Run by hand');
     expect(screen.getByTestId('auto8-run-clock')).not.toHaveTextContent('by hand');
   });
@@ -83,8 +88,12 @@ describe('the runs of an automation', () => {
   it('say when the first comes, while there are none and one is due', async () => {
     host();
     page();
+    await openRuns();
     await waitFor(() => expect(screen.getByTestId('auto8-runs')).toHaveTextContent(/No runs yet\. First run (tomorrow|\w{3} \d+ \w{3}) at \d\d:\d\d/));
     await userEvent.click(screen.getByTestId('auto8-row-sweep'));
+    // Another one starts at its first part.
+    await waitFor(() => expect(screen.getByTestId('auto8-tab-overview')).toHaveAttribute('aria-pressed', 'true'));
+    await openRuns();
     await waitFor(() => expect(screen.getByTestId('auto8-runs')).toHaveTextContent('No runs yet.'));
     expect(screen.getByTestId('auto8-runs')).not.toHaveTextContent('First run');
   });
@@ -93,6 +102,7 @@ describe('the runs of an automation', () => {
     let down = true;
     host({ runs: [makeRun({ id: 'r1' })], on: url => (down && url.includes('/runs') ? jsonResponse({ error: 'offline' }, 500) : null) });
     page();
+    await openRuns();
     const error = await screen.findByTestId('auto8-runs-error');
     expect(screen.getByTestId('auto8-runs')).not.toHaveTextContent('No runs yet');
     down = false;
@@ -113,13 +123,19 @@ describe('the runs of an automation', () => {
       },
     });
     page(to);
+    await openRuns();
     await userEvent.click(await screen.findByTestId('auto8-open-run-copy'));
     await screen.findByText('Summarize the overnight CI results.');
     expect(to.openRun).not.toHaveBeenCalled();
     const before = read;
     act(() => notifyScheduleChanged({ type: 'schedule:changed', reason: 'run_updated', schedule_id: 'nightly', revision: 4, run_id: 'copy' }));
     await waitFor(() => expect(read).toBeGreaterThan(before));
-    await userEvent.click(screen.getByTestId('schedule-fork-back'));
+    // The header of every page, with the way back first; the messages scroll under it.
+    const back = screen.getByTestId('schedule-fork-back');
+    expect(back.closest('.content-head')!.firstElementChild).toBe(back);
+    expect(screen.getByRole('heading', { name: /Nightly/ })).toBeInTheDocument();
+    expect(screen.getByTestId('schedule-fork-transcript')).toHaveClass('cv-scroll');
+    await userEvent.click(back);
     expect(await screen.findByTestId('auto8-run-copy')).toBeInTheDocument();
   });
 });
@@ -130,13 +146,12 @@ describe('the details of an automation', () => {
     ['unknown_run', 'Gian couldn’t tell how the last run ended.'],
     ['lifecycle_blocked', 'The conversation it sends into is not available.'],
     ['invalid_definition', 'Its times or its prompt are not valid.'],
-  ] as const)('say at the state why it is paused (%s)', async (reason, words) => {
+  ] as const)('say on the page why it is paused (%s)', async (reason, words) => {
     host({ schedules: [{ ...sweep, status_reason: reason }] });
     page();
     const line = await screen.findByTestId('auto8-reason');
-    expect(line).toHaveTextContent(words);
-    // Text in the page, right under the name and the state.
-    expect(line.previousElementSibling).toHaveTextContent('Flaky test sweepPaused');
+    expect(line).toHaveTextContent(`Paused${words}`);
+    expect(screen.getByTestId('auto8-when')).toContainElement(line);
   });
 
   it('say no reason where there is none, or once it runs again', async () => {
@@ -162,18 +177,29 @@ describe('the details of an automation', () => {
   });
 
   it('say when it was made, and by whom where the Host says so', async () => {
-    host({ schedules: [{ ...nightly, created_at: '2025-11-28T12:00:00.000Z' }, { ...sweep, creator_actor_id: null, created_at: '2025-09-02T12:00:00.000Z' }] });
+    host({ schedules: [
+      { ...nightly, creator_actor_id: 'internal:s-dev', created_at: '2025-11-28T12:00:00.000Z' }, { ...sweep, creator_actor_id: null, created_at: '2025-09-02T12:00:00.000Z' },
+      // The Go Host says it in one word: a bot, a session, or who is neither.
+      ...['b-dev', 's-cart', 'owner', 'gone'].map(created_by => ({ ...sweep, id: `by-${created_by}`, creator_actor_id: undefined, created_by, created_at: '2025-09-02T12:00:00.000Z' }) as unknown as Schedule),
+    ] });
     page();
-    expect(await screen.findByTestId('auto8-created')).toHaveTextContent('Created by Dev Bot on 28 Nov 2025');
-    await userEvent.click(screen.getByTestId('auto8-row-sweep'));
-    await waitFor(() => expect(screen.getByTestId('auto8-created')).toHaveTextContent('Created on 2 Sep 2025'));
+    const says = async (id: string, words: string) => {
+      await userEvent.click(await screen.findByTestId(`auto8-row-${id}`));
+      await waitFor(() => expect(screen.getByTestId('auto8-created')).toHaveTextContent(new RegExp(`^${words}$`)));
+    };
+    await says('nightly', 'Created by Dev Bot on 28 Nov 2025');
+    await says('sweep', 'Created on 2 Sep 2025');
+    await says('by-b-dev', 'Created by Dev Bot on 2 Sep 2025');
+    await says('by-s-cart', 'Created by Refactor the cart store on 2 Sep 2025');
+    await says('by-owner', 'Created on 2 Sep 2025');
+    await says('by-gone', 'Created on 2 Sep 2025');
   });
 
   it('name a conversation the list does not have by the title the Host sends', async () => {
     host({ schedules: [{ ...sweep, control_session_id: 'gone', control_session_title: 'Release watch' }] });
     page();
     await waitFor(() => expect(screen.getByTestId('auto8-target')).toHaveTextContent('Release watch'));
-    expect(screen.getByTestId('auto8-row-sweep')).toHaveTextContent('Release watch');
+    expect(screen.getByTestId('auto8-row-sweep')).toHaveAccessibleDescription(/Release watch/);
   });
 
   it('a second press of Run now waits for the first', async () => {
@@ -188,7 +214,7 @@ describe('the details of an automation', () => {
     fireEvent.contextMenu(screen.getByTestId('auto8-row-nightly'));
     for (const name of ['Run now', 'Pause', 'Archive']) expect(screen.getByRole('menuitem', { name })).toBeDisabled();
     expect(sent).toEqual(['/api/schedules/nightly/run']);
-    answer(jsonResponse(makeRun()));
+    answer(jsonResponse({ run: makeRun() }));
     await waitFor(() => expect(screen.getByTestId('auto8-run-now')).toBeEnabled());
   });
 });
@@ -201,7 +227,7 @@ describe('the menu of a row', () => {
     await waitFor(() => expect(screen.getByTestId('auto8-detail')).toHaveTextContent('Nightly e2e'));
     await userEvent.click(screen.getByTestId('auto8-title-menu'));
     const ofDetails = menu();
-    expect(ofDetails).toEqual(['Run now', 'Pause', 'Edit…', 'Open target in Bots & Sessions', 'Archive', 'Delete…']);
+    expect(ofDetails).toEqual(['Run now', 'Pause', 'Edit…', 'Open in Bot', 'Archive', 'Delete…']);
     await userEvent.keyboard('{Escape}');
 
     fireEvent.contextMenu(screen.getByTestId('auto8-row-nightly'));
@@ -209,12 +235,12 @@ describe('the menu of a row', () => {
     expect(menu()).toEqual(ofDetails);
     await userEvent.keyboard('{Escape}');
 
-    // Another row than the chosen one, and a paused one.
+    // Another row than the chosen one, a paused one, and with a session for its target.
     fireEvent.contextMenu(screen.getByTestId('auto8-row-sweep'));
-    expect(menu()).toEqual(ofDetails.map(label => (label === 'Pause' ? 'Resume' : label)));
+    expect(menu()).toEqual(ofDetails.map(label => ({ Pause: 'Resume', 'Open in Bot': 'Open target in Bots & Sessions' })[label] ?? label));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Resume' }));
     await waitFor(() => expect(posts()).toEqual(['/api/schedules/sweep/resume']));
-    expect(screen.getByTestId('auto8-row-nightly')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('auto8-row-nightly')).toHaveAttribute('aria-current', 'page');
 
     fireEvent.contextMenu(screen.getByTestId('auto8-row-sweep'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Edit…' }));
@@ -259,35 +285,5 @@ describe('the menu of a row', () => {
     schedules.push(sweep);
     act(() => notifyScheduleChanged({ type: 'schedule:changed', reason: 'created', schedule_id: 'sweep', revision: 1 }));
     expect(await screen.findByTestId('auto8-row-sweep')).toBeInTheDocument();
-  });
-});
-
-describe("a bot's Automations tab", () => {
-  const paused = { ...nightly, status: 'paused' as const, status_reason: 'lifecycle_blocked' as const };
-
-  it('says why one is paused, and has the same menu with the mouse and the keyboard', async () => {
-    const { posts } = host({ schedules: [paused] });
-    tab();
-    const row = await screen.findByTestId('auto8-bot-row-nightly');
-    expect(row).toHaveTextContent('The conversation it sends into is not available.');
-    fireEvent.contextMenu(row);
-    expect(menu()).toEqual(['Run now', 'Resume', 'Edit…', 'Open target in Bots & Sessions', 'Archive', 'Delete…']);
-    await userEvent.keyboard('{Escape}');
-    act(() => within(row).getByText('Nightly e2e').closest('button')!.focus());
-    await userEvent.keyboard('{Shift>}{F10}{/Shift}');
-    expect(screen.getByRole('menu', { name: 'Actions for Nightly e2e' })).toBeInTheDocument();
-    await userEvent.keyboard('{Enter}');
-    await waitFor(() => expect(posts()).toEqual(['/api/schedules/nightly/run']));
-  });
-
-  it('that could not be loaded is not "no automations yet": the error and Retry', async () => {
-    let down = true;
-    host({ on: url => (down && url.startsWith('/api/schedules?') ? jsonResponse({ error: 'offline' }, 500) : null) });
-    tab();
-    const error = await screen.findByRole('alert');
-    expect(screen.queryByTestId('auto8-bot-empty')).toBeNull();
-    down = false;
-    await userEvent.click(within(error).getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByTestId('auto8-bot-row-nightly')).toBeInTheDocument();
   });
 });

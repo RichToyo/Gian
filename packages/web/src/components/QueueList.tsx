@@ -9,6 +9,7 @@ import type { QueueEntry } from '../types.js';
 import { ContextCards } from './composer/context-cards.js';
 import { InlineReferenceDocument } from './composer/InlineReferenceDocument.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
+import { Button, IconButton, TextArea, tip, tipIfCut } from '../ui/index.js';
 
 /** Host-served URL for a queued attachment: the upload already lives in the
  *  per-session attachment store, so the queue drawer renders the same
@@ -102,14 +103,14 @@ export function QueueList({
         <span className="qd-title">{t('queue.title')}</span>
         <div className="qd-actions">
           {sendNow != null ? (
-            <button className="btn xs secondary" onClick={sendNow} disabled={sendingNow}>
+            <Button size="sm" onClick={sendNow} disabled={sendingNow}>
               {sendingNow ? t('queue.sending') : t('queue.sendNow')}
-            </button>
+            </Button>
           ) : null}
           {!readOnly ? (
-            <button className="btn xs ghost" onClick={onClear}>
+            <Button size="sm" variant="ghost" onClick={onClear}>
               {t('common.clear')}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -124,7 +125,8 @@ export function QueueList({
               <span className="qd-idx">{i + 1}</span>
               {editingId === entry.id && <HoldTab />}
               {editingId === entry.id && !readOnly ? (
-                <textarea
+                <TextArea
+                  size="sm"
                   className="qd-edit"
                   autoFocus
                   rows={Math.min(6, Math.max(1, editText.split('\n').length))}
@@ -161,7 +163,7 @@ export function QueueList({
                   ) : (
                     <>
                       <ContextCards items={entry.context_items ?? []} className="queue-context-cards" />
-                      {entry.text && <span className="qd-text" title={entry.text}>{entry.text}</span>}
+                      {entry.text && <span className="qd-text" {...tipIfCut()}>{entry.text}</span>}
                     </>
                   )}
                   {!entry.composer_document && attachments.length > 0 && (
@@ -174,13 +176,13 @@ export function QueueList({
                             key={j}
                             type="button"
                             className="qd-att-thumb"
-                            title={name}
+                            {...tip(name)}
                             onClick={() => zoomImage?.(url, name)}
                           >
                             <img src={url} alt={name} />
                           </button>
                         ) : (
-                          <span key={j} className="qd-att-file" title={name}>
+                          <span key={j} className="qd-att-file" {...tipIfCut()}>
                             <FileIcon size={ICON_SIZE_SMALL} aria-hidden />
                             {name}
                           </span>
@@ -189,7 +191,7 @@ export function QueueList({
                     </span>
                   )}
                   {entry.hold_reason && (
-                    <span className="qd-hold" title={entry.hold_reason}>
+                    <span className="qd-hold" {...tip(entry.hold_reason)}>
                       <CirclePause size={ICON_SIZE_SMALL} aria-hidden />
                       <span>{t(holdReasonKey(entry.hold_reason))}</span>
                     </span>
@@ -199,32 +201,11 @@ export function QueueList({
               {!readOnly ? (
                 <div className="qd-item-act">
                   {editingId === entry.id ? (
-                    <button
-                      className="btn xs ghost icon"
-                      onClick={commitEdit}
-                      title={t('queue.save')}
-                      aria-label={t('queue.save')}
-                    >
-                      <Check size={ICON_SIZE_SMALL} aria-hidden />
-                    </button>
+                    <IconButton size="sm" icon={<Check />} label={t('queue.save')} onClick={commitEdit} />
                   ) : !entry.composer_document ? (
-                    <button
-                      className="btn xs ghost icon"
-                      onClick={() => startEdit(entry)}
-                      title={t('queue.edit')}
-                      aria-label={t('queue.edit')}
-                    >
-                      <Pencil size={ICON_SIZE_SMALL} aria-hidden />
-                    </button>
+                    <IconButton size="sm" icon={<Pencil />} label={t('queue.edit')} onClick={() => startEdit(entry)} />
                   ) : null}
-                  <button
-                    className="btn xs ghost icon"
-                    onClick={() => onRemove?.(entry.id)}
-                    title={t('queue.remove')}
-                    aria-label={t('queue.remove')}
-                  >
-                    <X size={ICON_SIZE_SMALL} aria-hidden />
-                  </button>
+                  <IconButton size="sm" icon={<X />} label={t('queue.remove')} onClick={() => onRemove?.(entry.id)} />
                 </div>
               ) : null}
             </div>

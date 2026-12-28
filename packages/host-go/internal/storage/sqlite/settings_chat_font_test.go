@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
 // v0.8.4: "system" is what an install has that never chose a chat font (Lato,
@@ -35,5 +36,43 @@ func TestSettingsChatFontFamily(t *testing.T) {
 			t.Fatalf("patch %v: err=%v", family, err)
 		}
 		expect("rejected", "macos")
+	}
+}
+
+// v0.8.5: the default is 15; the 17.5 that older installs have written out
+// moves there once, and never again.
+func TestSettingsChatFontDefaultMovesOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, stored string
+		first        float64
+	}{
+		{"nothing stored", "", 15},
+		{"the old default", "17.5", 15},
+		{"another size", "16", 16},
+		{"a size of today", "15", 15},
+		{"not a size", "huge", 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestSkinDB(t)
+			if tc.stored != "" {
+				rows(t, db, map[string]string{"chat_font_size": tc.stored})
+			}
+			start := func(step string, want float64) {
+				t.Helper()
+				if err := sqlite.AdoptChatFontDefault(ctx, db); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				if got := load(t, db).ChatFontSize; got != want {
+					t.Fatalf("%s: got %v, want %v", step, got, want)
+				}
+			}
+			start("first start", tc.first)
+			start("second start", tc.first)
+			if _, err := db.Settings().Patch(ctx, map[string]any{"chat_font_size": 17.5}); err != nil {
+				t.Fatal(err)
+			}
+			start("17.5 chosen after the move", 17.5)
+		})
 	}
 }

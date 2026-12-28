@@ -36,7 +36,6 @@ export type OperationName =
   | 'session.archive'
   | 'session.pin'
   | 'session.setUnread'
-  | 'session.setLater'
   | 'session.setMode'
   | 'session.setModel'
   | 'session.setEffort'
@@ -74,21 +73,17 @@ export type OperationName =
   | 'bot.updateName'
   | 'bot.updateInstructions'
   | 'bot.updateLook'
+  | 'bot.switchAgent'
   | 'bot.updateWorkspace'
   | 'bot.pause'
   | 'bot.delete'
-  | 'bot.openWork'
   | 'bot.createConnector'
   | 'bot.updateConnector'
   | 'bot.rotateConnector'
   | 'bot.revokeConnector'
   | 'bot.saveMemoryFile'
-  | 'bot.saveSettings'
   | 'bot.cancelJob'
-  | 'bot.channel.reply'
   | 'bot.channel.react'
-  | 'bot.channel.read'
-  | 'bot.channel.retry'
   | 'conversation.send'
   | 'conversation.retry'
   | 'conversation.read'
@@ -198,7 +193,11 @@ export type OperationName =
   | 'slackBridge.saveAppTokens'
   | 'slackBridge.createApp'
   | 'slackBridge.updateApp'
-  | 'slackBridge.deleteApp';
+  | 'slackBridge.deleteApp'
+  // v0.8.5: onboarding.
+  | 'slackBridge.renewAppTokens'
+  | 'slackBridge.checkApp'
+  | 'slackBridge.finishBot';
 
 /**
  * The policy table — the Phase 0 source of truth. `optimistic` renders the
@@ -225,7 +224,6 @@ export const OPERATION_POLICIES = {
   'session.archive': 'optimistic',
   'session.pin': 'optimistic',
   'session.setUnread': 'optimistic',
-  'session.setLater': 'optimistic',
   'session.setMode': 'optimistic',
   'session.setModel': 'optimistic',
   'session.setEffort': 'optimistic',
@@ -265,14 +263,11 @@ export const OPERATION_POLICIES = {
   'bot.updateName': 'pending',
   'bot.updateInstructions': 'pending',
   'bot.updateLook': 'pending',
+  'bot.switchAgent': 'pending',
   'bot.updateWorkspace': 'pending',
   'bot.pause': 'pending',
   'bot.delete': 'pending',
-  'bot.openWork': 'pending',
-  'bot.channel.reply': 'pending',
   'bot.channel.react': 'pending',
-  'bot.channel.read': 'pending',
-  'bot.channel.retry': 'pending',
   'conversation.send': 'pending',
   'conversation.retry': 'pending',
   'conversation.read': 'pending',
@@ -298,7 +293,6 @@ export const OPERATION_POLICIES = {
   'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',
   'bot.saveMemoryFile': 'pending',
-  'bot.saveSettings': 'pending',
   'bot.cancelJob': 'pending',
   'task.reopenSubtask': 'pending',
   'workspace.create': 'pending',
@@ -382,6 +376,9 @@ export const OPERATION_POLICIES = {
   'slackBridge.createApp': 'pending',
   'slackBridge.updateApp': 'pending',
   'slackBridge.deleteApp': 'pending',
+  'slackBridge.renewAppTokens': 'pending',
+  'slackBridge.checkApp': 'pending',
+  'slackBridge.finishBot': 'pending',
 } satisfies Record<OperationName, OperationPolicy>;
 
 /**

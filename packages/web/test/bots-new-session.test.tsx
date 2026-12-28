@@ -79,7 +79,7 @@ async function boot() {
 async function openPlainChat(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId('topbar-scope-bots'));
   const sidebar = await screen.findByTestId('bots8-sidebar');
-  for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+  for (const fold of sidebar.querySelectorAll<HTMLElement>('[data-testid^="bots8-repo:"] > button[aria-expanded="false"]')) fireEvent.click(fold);
   await user.click(await within(sidebar).findByTestId('session-row-chat-1'));
   await waitFor(() => expect(frontTab()).toBe('chat:chat-1'));
 }
@@ -169,7 +169,7 @@ describe('New session from the Bots view', () => {
     await screen.findByTestId('bot-page');
     fireEvent.keyDown(document, { key: 'k', code: 'KeyK', metaKey: true });
     const palette = await screen.findByRole('dialog', { name: /./ });
-    await user.click(await within(palette).findByRole('button', { name: /^New session/ }));
+    await user.click(await within(palette).findByRole('option', { name: /^New session/ }));
     await expectNewSessionInFront();
   }, 20_000);
 

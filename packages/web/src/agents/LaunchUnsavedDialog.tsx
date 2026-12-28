@@ -22,13 +22,12 @@ export function LaunchUnsavedDialog({ open, agentName, onDiscard, onKeepEditing 
       onClose={onKeepEditing}
       role="alertdialog"
       size="sm"
-      className="agp-dialog"
       title={t('agents.launch.unsaved.title')}
       description={fill(t('agents.launch.unsaved.body'), { name: agentName })}
       data-testid="agent-launch-unsaved"
       footer={(
         <>
-          <Button variant="secondary" data-testid="agent-launch-unsaved-keep" onClick={onKeepEditing}>
+          <Button data-autofocus data-testid="agent-launch-unsaved-keep" onClick={onKeepEditing}>
             {t('agents.launch.unsaved.keep')}
           </Button>
           <Button variant="danger" data-testid="agent-launch-unsaved-discard" onClick={onDiscard}>

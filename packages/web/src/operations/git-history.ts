@@ -23,7 +23,7 @@ import {
   GitHistoryRequestError,
   type GitHistoryFetchResult,
 } from '../api.js';
-import { reconcileHistoryAfterFetch } from '../controllers/use-history.js';
+import { findHistoryMoves, reconcileHistoryAfterFetch } from '../controllers/use-history.js';
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
 
@@ -62,6 +62,7 @@ const gitHistoryFetch: OperationDefinition<{ workingTreeId: string }, GitHistory
       // Reconcile here (not in the view) so the timeline resets even when the
       // rail was collapsed while the fetch was in flight. Every successful
       // fetch drops its cursor; refsChanged additionally raises moved/revision.
+      if (result.refsChanged === undefined) return { ...result, refsChanged: await findHistoryMoves(input.workingTreeId) };
       reconcileHistoryAfterFetch(input.workingTreeId, result.refsChanged);
       return result;
     } catch (err) {

@@ -51,7 +51,7 @@ describe('Lexical Markdown round-trip contract', () => {
       mentionBots={[{ kind: 'bot', name: 'Remote Helper', id: remote.remoteBotId, remote, avatarUrl }]} />);
     await append(ref, 'Hey @');
     const option = await screen.findByRole('option');
-    expect(option).toHaveTextContent('@Remote Helper');
+    expect(option.querySelector('.suggest-title')).toHaveTextContent(/^Remote Helper$/);
     expect(option).toHaveTextContent('Slack');
     if (avatarUrl) {
       const image = option.querySelector('img');
@@ -164,7 +164,7 @@ describe('clear formatting', () => {
       expect(input.querySelector('a')).not.toBeNull();
       expect(input.querySelector('ul')).not.toBeNull();
       expect(input.querySelector('blockquote')).not.toBeNull();
-      expect(input.querySelector('.imc-pre')).not.toBeNull();
+      expect(input.querySelector('.composer-md-codeblock')).not.toBeNull();
     });
   });
 });

@@ -1,6 +1,6 @@
 // Back and Forward over every kind of place (v0.8.4): the pure rules.
 import { describe, expect, it } from 'vitest';
-import { NAV_LIMIT, arrive, clearNav, depart, initialNav, nextEntry, placeKey, type NavLocation, type NavPlace, type NavState } from '../src/nav/nav-model.js';
+import { NAV_LIMIT, arrive, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, placeKey, type NavLocation, type NavPlace, type NavState } from '../src/nav/nav-model.js';
 import type { PreviewRef } from '../src/panels8/preview-model.js';
 import type { ViewId } from '../src/workbench/views.js';
 
@@ -201,6 +201,97 @@ describe('places that are gone', () => {
     nav.visit(session);
     expect([nav.go(-1), nav.can()]).toEqual([PLACES.settings, [false, true]]);
     expect(app().drift(EMPTY).visit(session).state.entries).toEqual([session]);
+  });
+});
+
+describe('the way back of a bot’s page', () => {
+  const { channel, thread, dm, bot, worker, session, later, settings } = PLACES as Record<string, NavLocation>;
+  const other = at({ kind: 'bot', botId: 'bea', workerId: null });
+  /** The app: what is on screen, "Open in Bot", a bot's row, "Back to …" and the two arrows. */
+  function app(gone: string[] = []) {
+    const exists = (location: NavLocation) => !gone.includes(placeKey({ ...location.place, ...('rootId' in location.place ? { rootId: null } : {}) } as NavPlace));
+    let state = initialNav(), gesture = 0;
+    const settle = (location: NavLocation, how = {}) => { state = arrive(state, location, { gesture, exists, ...how }); };
+    const jump = (index: number | null) => { if (index !== null) { gesture += 1; state = depart(state, index, gesture); const target = state.entries[index]!; if (target.place.kind === 'bot') state = openedByItself(state, target.place.botId); settle({ place: target.place, file: target.file }); } return api; };
+    const api = {
+      gone,
+      visit: (...places: NavLocation[]) => { for (const place of places) { gesture += 1; settle(place); } return api; },
+      /** "Open in Bot". `also`: the same click opened the conversation it is in. */
+      lead: (to: NavLocation = bot!, also?: NavLocation) => {
+        gesture += 1; if (also) settle(also);
+        state = lead(state, (to.place as { botId: string }).botId); settle(to, { led: true }); return api;
+      },
+      row: (to: NavLocation = bot!) => { gesture += 1; state = openedByItself(state, (to.place as { botId: string }).botId); settle(to); return api; },
+      back: (id = 'ada') => jump(originEntry(state, id, exists)),
+      go: (delta: -1 | 1) => jump(nextEntry(state, delta, exists)),
+      /** Where the page of `id` leads back to. */
+      of: (id = 'ada') => { const origin = state.origins[id]; return origin && exists({ place: origin, file: null }) ? placeKey(origin) : null; },
+      get here() { return placeKey(state.here!.place); },
+      get entries() { return state.entries.map(entry => placeKey(entry.place)); },
+      get index() { return originEntry(state, 'ada', exists); },
+    };
+    return api;
+  }
+
+  it('leads to that conversation, once, and Forward leads to the bot again, with it', () => {
+    const nav = app().visit(channel!, dm!).lead();
+    expect([nav.here, nav.of()]).toEqual(['bot:ada', 'conversation:dm-ada']);
+    nav.back();
+    expect([nav.here, nav.of(), nav.entries]).toEqual(['conversation:dm-ada', null, ['conversation:build', 'conversation:dm-ada', 'bot:ada']]);
+    nav.go(1);
+    expect([nav.here, nav.of(), nav.entries.length]).toEqual(['bot:ada', 'conversation:dm-ada', 3]);
+    // The arrow left does the same as the button.
+    nav.go(-1);
+    expect([nav.here, nav.of(), nav.go(-1).here]).toEqual(['conversation:dm-ada', null, 'conversation:build']);
+  });
+
+  it('stays while the page shows other tabs, a Worker, a file, and while another view is in front', () => {
+    const nav = app().visit(thread!).lead().visit(worker!, bot!, { ...bot!, file: FILE }, settings!, bot!, session!, bot!);
+    expect([nav.of(), nav.back().here]).toEqual(['conversation:build:m1', 'conversation:build:m1']);
+  });
+
+  it('goes when the bot is opened from somewhere else; opened where it is, it stays', () => {
+    expect(app().visit(dm!).lead().row().of()).toBe('conversation:dm-ada');
+    expect(app().visit(dm!).lead(worker!).row().of()).toBe('conversation:dm-ada');
+    for (const from of [session!, settings!, other, channel!]) expect(app().visit(dm!).lead().visit(from).row().of()).toBeNull();
+    // From a place that is no conversation, "Open in Bot" has none to give.
+    expect(app().visit(dm!).lead().visit(settings!).lead().of()).toBeNull();
+  });
+
+  it('is the last conversation, and each visit keeps its own', () => {
+    const nav = app().visit(dm!).lead().visit(channel!).lead();
+    expect(nav.of()).toBe('conversation:build');
+    expect([nav.go(-1).here, nav.go(-1).here, nav.of()]).toEqual(['conversation:build', 'bot:ada', 'conversation:dm-ada']);
+    expect([nav.back().here, nav.go(1).of(), nav.go(1).here, nav.go(1).of()]).toEqual(['conversation:dm-ada', 'conversation:dm-ada', 'conversation:build', 'conversation:build']);
+  });
+
+  it('is of each bot by itself', () => {
+    const nav = app().visit(dm!).lead().visit(channel!).lead(other);
+    expect([nav.of('ada'), nav.of('bea')]).toEqual(['conversation:dm-ada', 'conversation:build']);
+    expect([nav.back('bea').here, nav.of('ada'), nav.of('bea')]).toEqual(['conversation:build', 'conversation:dm-ada', null]);
+  });
+
+  it('leads to Later, Threads and Drafts too', () => {
+    for (const place of ['later', 'threads', 'drafts']) expect(app().visit(PLACES[place]!).lead().back().here).toBe(`im:${place}`);
+  });
+
+  it('is a visit after its conversation, also when one click opened both', () => {
+    const nav = app().visit(later!).lead(bot!, dm!);
+    expect(nav.entries).toEqual(['im:later', 'conversation:dm-ada', 'bot:ada']);
+    expect([nav.of(), nav.back().here]).toEqual(['conversation:dm-ada', 'conversation:dm-ada']);
+  });
+
+  it('is none once that conversation is gone, and is there again with it', () => {
+    const nav = app().visit(channel!).lead();
+    nav.gone.push('conversation:build');
+    expect([nav.of(), nav.index]).toEqual([null, null]);
+    nav.gone.pop();
+    expect([nav.of(), nav.index]).toEqual(['conversation:build', 0]);
+  });
+
+  it('leads to a conversation that fell off the end as well', () => {
+    const nav = app().visit(dm!).lead().visit(...Array.from({ length: NAV_LIMIT }, (_, i) => at({ kind: 'session', sessionId: `s${i}` })), bot!);
+    expect([nav.of(), nav.index, nav.entries.includes('conversation:dm-ada')]).toEqual(['conversation:dm-ada', null, false]);
   });
 });
 

@@ -78,6 +78,6 @@ describe('interaction cards (B7)', () => {
       },
     };
     renderApp({ scenario, viewport: 'wide' });
-    expect(document.querySelectorAll('.ap2').length).toBeGreaterThanOrEqual(2);
+    expect(document.querySelectorAll('.cv-decision').length).toBeGreaterThanOrEqual(2);
   });
 });

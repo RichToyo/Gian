@@ -27,6 +27,7 @@ import {
   frequencySummary,
   misfirePolicyLabelKey,
 } from '../presentation/schedule.js';
+import { Alert, Button, Dialog } from '../ui/index.js';
 
 export function ScheduleConfirmationHost() {
   const snapshot = useSyncExternalStore(
@@ -115,107 +116,86 @@ function ScheduleConfirmationCard({
   }
 
   return (
-    <div className="schedule-confirm-overlay" data-testid="schedule-confirmation-overlay">
-      <div
-        className="schedule-confirm-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="schedule-confirm-title"
-        data-testid="schedule-confirmation"
-      >
-        <div className="schedule-confirm-head">
-          <span className="schedule-confirm-title" id="schedule-confirm-title">
-            {t('schedule.confirm.title')}
-          </span>
-          {remaining > 0 && (
-            <span className="schedule-confirm-more" data-testid="schedule-confirmation-more">
-              {t('schedule.confirm.more').replace('{n}', String(remaining))}
-            </span>
-          )}
-        </div>
-        <dl className="schedule-confirm-body">
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.confirm.name')}</dt>
-            <dd data-testid="schedule-confirmation-name">{payload.name}</dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.confirm.prompt')}</dt>
-            <dd>
-              <button
-                type="button"
-                className="schedule-confirm-prompt-toggle"
-                data-testid="schedule-confirmation-prompt-toggle"
-                aria-expanded={!promptCollapsed}
-                onClick={() => setPromptCollapsed(value => !value)}
-              >
-                {promptCollapsed ? t('schedule.confirm.expand') : t('schedule.confirm.collapse')}
-              </button>
-              <pre
-                className={`schedule-confirm-prompt${promptCollapsed ? ' collapsed' : ''}`}
-                data-testid="schedule-confirmation-prompt"
-              >
-                {promptCollapsed ? payload.prompt_summary : payload.prompt}
-              </pre>
-            </dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.form.trigger')}</dt>
-            <dd data-testid="schedule-confirmation-trigger">{frequencySummary(payload.trigger, t)}</dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.form.timezone')}</dt>
-            <dd>{payload.timezone}</dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.form.misfire')}</dt>
-            <dd>{t(misfirePolicyLabelKey(payload.misfire_policy))}</dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.confirm.nextRuns')}</dt>
-            <dd>
-              <ul className="schedule-confirm-occurrences" data-testid="schedule-confirmation-occurrences">
-                {occurrences.map(occurrence => (
-                  <li key={occurrence}>{formatScheduleDateTime(occurrence)}</li>
-                ))}
-              </ul>
-            </dd>
-          </div>
-          <div className="schedule-confirm-row">
-            <dt>{t('schedule.confirm.conversation')}</dt>
-            <dd data-testid="schedule-confirmation-conversation">
-              {owner ? `${conversation} — ${owner}` : conversation}
-            </dd>
-          </div>
-        </dl>
-        <p className="schedule-confirm-risk" data-testid="schedule-confirmation-risk">
-          {payload.risk_note}
-        </p>
-        {error && (
-          <div className="schedule-form-error" role="alert" data-testid="schedule-confirmation-error">
-            {error}
-          </div>
-        )}
-        <div className="schedule-confirm-actions">
-          <button
-            type="button"
-            className="btn sm danger-ghost"
-            data-testid="schedule-confirmation-reject"
-            disabled={submitting}
-            onClick={() => decide('reject')}
-          >
+    <Dialog
+      unasked
+      hideClose
+      title={t('schedule.confirm.title')}
+      description={remaining > 0 && (
+        <span data-testid="schedule-confirmation-more">
+          {t('schedule.confirm.more').replace('{n}', String(remaining))}
+        </span>
+      )}
+      busy={submitting}
+      error={error}
+      errorTestId="schedule-confirmation-error"
+      onClose={() => undefined}
+      data-testid="schedule-confirmation"
+      footer={(
+        <>
+          <Button variant="danger-soft" data-testid="schedule-confirmation-reject" onClick={() => decide('reject')}>
             {t('schedule.confirm.reject')}
-          </button>
-          <button
-            type="button"
-            className="btn sm primary"
-            data-testid="schedule-confirmation-approve"
-            disabled={submitting}
-            onClick={() => decide('approve')}
-          >
+          </Button>
+          <Button variant="primary" busy={submitting} data-testid="schedule-confirmation-approve" onClick={() => decide('approve')}>
             {submitting ? t('schedule.confirm.submitting') : t('schedule.confirm.approve')}
-          </button>
+          </Button>
+        </>
+      )}
+    >
+      <dl className="schedule-confirm-body">
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.confirm.name')}</dt>
+          <dd data-testid="schedule-confirmation-name">{payload.name}</dd>
         </div>
-      </div>
-    </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.confirm.prompt')}</dt>
+          <dd>
+            <button
+              type="button"
+              className="schedule-confirm-prompt-toggle"
+              data-testid="schedule-confirmation-prompt-toggle"
+              aria-expanded={!promptCollapsed}
+              onClick={() => setPromptCollapsed(value => !value)}
+            >
+              {promptCollapsed ? t('schedule.confirm.expand') : t('schedule.confirm.collapse')}
+            </button>
+            <pre
+              className={`schedule-confirm-prompt${promptCollapsed ? ' collapsed' : ''}`}
+              data-testid="schedule-confirmation-prompt"
+            >
+              {promptCollapsed ? payload.prompt_summary : payload.prompt}
+            </pre>
+          </dd>
+        </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.form.trigger')}</dt>
+          <dd data-testid="schedule-confirmation-trigger">{frequencySummary(payload.trigger, t)}</dd>
+        </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.form.timezone')}</dt>
+          <dd>{payload.timezone}</dd>
+        </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.form.misfire')}</dt>
+          <dd>{t(misfirePolicyLabelKey(payload.misfire_policy))}</dd>
+        </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.confirm.nextRuns')}</dt>
+          <dd>
+            <ul className="schedule-confirm-occurrences" data-testid="schedule-confirmation-occurrences">
+              {occurrences.map(occurrence => (
+                <li key={occurrence}>{formatScheduleDateTime(occurrence)}</li>
+              ))}
+            </ul>
+          </dd>
+        </div>
+        <div className="schedule-confirm-row">
+          <dt>{t('schedule.confirm.conversation')}</dt>
+          <dd data-testid="schedule-confirmation-conversation">
+            {owner ? `${conversation} — ${owner}` : conversation}
+          </dd>
+        </div>
+      </dl>
+      <Alert tone="warning" data-testid="schedule-confirmation-risk">{payload.risk_note}</Alert>
+    </Dialog>
   );
 }

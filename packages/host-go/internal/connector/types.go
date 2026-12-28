@@ -133,20 +133,30 @@ type RPCHandler interface {
 }
 
 // ExternalConnector represents an external MCP/connector registry entry (PR #24)
-// backed by the mcp_servers SQLite table (env var names only, never secret values).
+// backed by the mcp_servers SQLite table. Env is public configuration.
 type ExternalConnector struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Icon        string   `json:"icon,omitempty"`
-	Transport   string   `json:"transport"` // "stdio" | "streamable-http" | "sse"
-	Command     string   `json:"command,omitempty"`
-	Args        []string `json:"args"`
-	URL         string   `json:"url,omitempty"`
-	EnvKeys     []string `json:"env_keys"`
-	Enabled     bool     `json:"enabled"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description,omitempty"`
+	Icon          string            `json:"icon,omitempty"`
+	Transport     string            `json:"transport"` // "stdio" | "streamable-http" | "sse"
+	Command       string            `json:"command,omitempty"`
+	Args          []string          `json:"args"`
+	URL           string            `json:"url,omitempty"`
+	EnvKeys       []string          `json:"env_keys"`
+	Cwd           string            `json:"cwd,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	SecretEnvKeys []string          `json:"secret_env_keys,omitempty"`
+	secretRefs    map[string]string
+	Enabled       bool   `json:"enabled"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// ExternalConnectorInput is never used as a response or persisted.
+type ExternalConnectorInput struct {
+	ExternalConnector
+	SecretEnv map[string]string `json:"secret_env,omitempty"`
 }
 
 // ConnectorHealth is returned by POST /api/connectors/{id}/health.
@@ -157,7 +167,7 @@ type ConnectorHealth struct {
 	CheckedAt  string `json:"checked_at"`
 	DurationMs int64  `json:"duration_ms"`
 	// Reason names what is wrong for programs: disabled, bad_config, not_found,
-	// no_start, exited, timeout, refused, no_host, certificate, no_connection,
+	// no_start, secret_unavailable, exited, timeout, refused, no_host, certificate, no_connection,
 	// http_status, not_mcp, version or tools. Empty when it is healthy.
 	Reason     string `json:"reason,omitempty"`
 	ExitCode   *int   `json:"exit_code,omitempty"`

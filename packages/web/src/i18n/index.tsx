@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext } from 'react';
 import type { ReactNode } from 'react';
-import { ChatUiI18nContext } from '@gian/chat-ui';
+import { ChatUiI18nContext, useClock } from '@gian/chat-ui';
 import type { Locale, MessageKey } from './messages.js';
 import { EN } from './en.js';
 
@@ -23,6 +23,10 @@ export function LocaleProvider({
   children: ReactNode;
 }) {
   void _legacyLocale;
+  // A time is part of what a component says: with another clock (12 or 24
+  // hours) everything that takes its words from here is drawn again, as the
+  // value below is a new one, while `t` itself stays the same for effects.
+  useClock();
   const t = useCallback((k: MessageKey) => EN[k] ?? k, []);
   // Chat-ui reads copy through its own context. Web's MessageKey union is a
   // superset of the chat-ui keys, and both stay on the English table.

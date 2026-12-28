@@ -6,7 +6,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ServerToClientMessage } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { useBotDetail, useBotForSession, useBots } from '../src/bots/bots-store.js';
+import { useBotDetail, useBots } from '../src/bots/bots-store.js';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
@@ -91,11 +91,10 @@ function socket() {
 }
 
 describe('bots store', () => {
-  it('reads the bots once, without deleted ones, and finds a bot by its conversation', async () => {
+  it('reads the bots once, without deleted ones', async () => {
     const reads = installHost({ activity: 'idle' });
-    const { result } = renderHook(() => ({ bots: useBots(), forChat: useBotForSession('lead-chat') }));
-    await waitFor(() => expect(result.current.bots?.map(b => b.id)).toEqual(['lead']));
-    expect(result.current.forChat?.name).toBe('lead');
+    const { result } = renderHook(() => useBots());
+    await waitFor(() => expect(result.current?.map(b => b.id)).toEqual(['lead']));
     expect(reads.filter(url => url === '/api/pa/bots')).toHaveLength(1);
   });
 
@@ -129,5 +128,25 @@ describe('bots store', () => {
     } as unknown as ServerToClientMessage));
     await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(before + 2));
     expect(reads.slice(before)).toEqual(expect.arrayContaining(['/api/pa/bots', '/api/pa/bots/lead']));
+  });
+
+  it('a change that comes while the bots are being read is not lost', async () => {
+    let asks = 0;
+    const answers: (() => void)[] = [];
+    mockFetch(async input => {
+      if (String(input) !== '/api/pa/bots') return new Response('{}', { status: 404 });
+      const said = asks; // what the Host knew when it was asked
+      if (answers.length > 0 || said > 0) await new Promise<void>(resolve => { answers.push(resolve); setTimeout(resolve, 20); });
+      return new Response(JSON.stringify({ bots: [bot('lead', { openAsks: said })], agents: [] }));
+    });
+    const ws = socket();
+    const { result } = renderHook(() => useBots());
+    await waitFor(() => expect(result.current?.[0]?.openAsks).toBe(0));
+    asks = 1;
+    act(() => ws.emit({ type: 'pa:changed', bot_id: 'lead' } as ServerToClientMessage));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    asks = 2;
+    act(() => ws.emit({ type: 'pa:changed', bot_id: 'lead' } as ServerToClientMessage));
+    await waitFor(() => expect(result.current?.[0]?.openAsks).toBe(2));
   });
 });

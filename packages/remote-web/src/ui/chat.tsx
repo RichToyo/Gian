@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import {
   ChatPanelOpenContext,
+  CopyButton,
   LinkBehaviorContext,
   MessageAttachmentOpenContext,
   MessageAttachmentPreviewContext,
@@ -22,7 +23,7 @@ import {
   transcriptItemIdentity,
   UserMessage,
 } from '@gian/chat-ui';
-import type { TranscriptItem } from '@gian/chat-ui';
+import type { MsgItem, TranscriptItem } from '@gian/chat-ui';
 import type { RemoteSession } from '@gian/remote-protocol';
 import { sessionIsWorking } from '../controller/apply-control.js';
 import { mutationsEnabled, thumbnailKey } from '../controller/types.js';
@@ -187,6 +188,56 @@ function TranscriptChat({ session }: { session: RemoteSession }) {
     }]
     : undefined;
 
+  const agentName = bot?.name ?? session.agent.name;
+  const authors = useMemo(() => ({ user: { name: t('channel.you') }, agent: { name: agentName } }), [t, agentName]);
+  const answerFoot = (item: MsgItem) => {
+    const key = `turn:${item.turn}`;
+    const value = readingValue(translationUi, key);
+    const expanded = isReadExpanded(translationUi, key);
+    return (
+      <>
+        {translation && (
+          <TranslationResultBlock
+            value={{
+              pending: value.pending,
+              ...(value.error
+                ? {
+                  error: value.error === 'translation.loadFailed'
+                    ? t('translation.loadFailed')
+                    : value.error,
+                }
+                : {}),
+              ...(value.record
+                ? { text: value.record.text, targetLanguage: value.record.targetLanguage }
+                : {}),
+            }}
+            expanded={expanded}
+            onRetry={() => {
+              // A descriptor paging failure retries the fetch in
+              // place; a translation failure re-requests.
+              if (value.error === 'translation.loadFailed' && value.recordId) {
+                actions.retryTranslationText(session.id, value.recordId);
+                return;
+              }
+              actions.retryReadTranslation(session.id, key, item.text);
+            }}
+          />
+        )}
+        <div className="rw-answer-acts">
+          <CopyButton text={item.text} />
+          {translation && (
+            <TranslationToggleButton
+              expanded={expanded}
+              ready
+              title={t('translation.to', { language: languageName(translationUi.readingLanguage) })}
+              onClick={() => actions.toggleReadTranslation(session.id, key, item.text)}
+            />
+          )}
+        </div>
+      </>
+    );
+  };
+
   return (
     <div className={`rw-chat-root${stale ? ' rw-stale' : ''}`}>
       <ConnectionBanner connection={state.connection} />
@@ -249,75 +300,29 @@ function TranscriptChat({ session }: { session: RemoteSession }) {
                     if (!online || responding.has(interactionId)) return;
                     actions.respondToInteraction(interactionId, actionId, values);
                   })}
-                  renderAssistantFooterActions={translation
-                    ? (item) => {
-                      const key = `turn:${item.turn}`;
-                      const expanded = isReadExpanded(translationUi, key);
-                      const title = t('translation.to', { language: languageName(translationUi.readingLanguage) });
-                      return (
-                        <TranslationToggleButton
-                          expanded={expanded}
-                          ready
-                          title={title}
-                          onClick={() => actions.toggleReadTranslation(session.id, key, item.text)}
-                        />
-                      );
-                    }
-                    : undefined}
-                  renderAssistantTranslation={translation
-                    ? (item) => {
-                      const key = `turn:${item.turn}`;
-                      const value = readingValue(translationUi, key);
-                      return (
-                        <TranslationResultBlock
-                          value={{
-                            pending: value.pending,
-                            ...(value.error
-                              ? {
-                                error: value.error === 'translation.loadFailed'
-                                  ? t('translation.loadFailed')
-                                  : value.error,
-                              }
-                              : {}),
-                            ...(value.record
-                              ? { text: value.record.text, targetLanguage: value.record.targetLanguage }
-                              : {}),
-                          }}
-                          expanded={isReadExpanded(translationUi, key)}
-                          onRetry={() => {
-                            // A descriptor paging failure retries the fetch in
-                            // place; a translation failure re-requests.
-                            if (value.error === 'translation.loadFailed' && value.recordId) {
-                              actions.retryTranslationText(session.id, value.recordId);
-                              return;
-                            }
-                            actions.retryReadTranslation(session.id, key, item.text);
-                          }}
-                        />
-                      );
-                    }
-                    : undefined}
+                  authors={authors}
+                  // Copy and the translation of an answer are always there:
+                  // a finger has no pointer to bring a bar with.
+                  renderTranslation={(item, answer) => (answer ? answerFoot(item) : null)}
+                  renderVia={item => {
+                    const origin = (item as BotMsgItem).botOrigin ? botByIdIn(state, (item as BotMsgItem).botOrigin!) : null;
+                    return origin && (
+                      <span className="rw-bot-from" data-testid="rw-bot-from">
+                        <BotAvatar bot={origin} size={14} />
+                        {t('bots.from', { name: origin.name })}
+                      </span>
+                    );
+                  }}
                   renderItem={(item, ctx) => {
-                    if (item.kind === 'user' && (item as BotMsgItem).botOrigin) {
-                      const origin = botByIdIn(state, (item as BotMsgItem).botOrigin!);
-                      return (
-                        <div key={transcriptItemIdentity(item)} className="rw-bot-from-wrap">
-                          {origin && (
-                            <div className="rw-bot-from" data-testid="rw-bot-from">
-                              <BotAvatar bot={origin} size={14} />
-                              {t('bots.from', { name: origin.name })}
-                            </div>
-                          )}
-                          <UserMessage item={item} />
-                        </div>
-                      );
-                    }
                     if (bot && item.kind === 'user' && lastOwnerIdentity
+                      && !(item as BotMsgItem).botOrigin
                       && transcriptItemIdentity(item) === lastOwnerIdentity.identity && (botWorking || botSeenAt !== null)) {
                       return (
                         <UserMessage
                           key={transcriptItemIdentity(item)}
                           item={item}
+                          continued={ctx.continued}
+                          via={ctx.via}
                           sendStatus={<BotMessageStatus working={botWorking} seenAt={botSeenAt} />}
                         />
                       );

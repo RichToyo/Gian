@@ -24,6 +24,8 @@ import {
 } from './shared-types.js';
 import type { ConversationDirectoryEntry } from './shared-types.js';
 import type { BotView } from '../bots/bots-client.js';
+import type { OnScreen } from '../workbench/on-screen.js';
+import { botPaused, botWaiting } from './waiting.js';
 
 export const SIDEBAR_FILTERS = ['all', 'running', 'unread', 'needs'] as const;
 export type SidebarFilter = typeof SIDEBAR_FILTERS[number];
@@ -52,7 +54,7 @@ export interface WorkerRow {
   title: string;
   /** Agent plugin (logo); null when unknown. */
   agent: string | null;
-  state: 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
+  state: 'working' | 'needs' | 'waiting' | 'done' | 'failed' | 'stopped';
   updatedAt: string;
 }
 
@@ -116,8 +118,8 @@ export interface SidebarInput {
   workers?: readonly WorkerProjection[];
   /** A bot's earlier job chats ({ botId, sessionId }); never listed under Sessions. */
   botHistory?: ReadonlyArray<{ botId: string; sessionId: string }>;
-  /** The conversation open now: it does not count as unread. */
-  activeKey?: string | null;
+  /** What is on the screen (workbench/on-screen.ts): it doesn't count as unread. */
+  shown?: Pick<OnScreen, 'sessions' | 'conversations'>;
 }
 
 const ROOT_WORKSPACE_NAME = '__gian_root__';
@@ -130,11 +132,11 @@ function byActivityDesc(a: Pick<Session, 'updated_at' | 'id'>, b: Pick<Session, 
 export function workerState(status: string): WorkerRow['state'] {
   switch (status) {
     case 'running': return 'working';
-    case 'pending': return 'waiting';
+    case 'pending': case 'needs_you': return 'needs';
     case 'error': return 'failed';
     case 'stopped': case 'cancelled': return 'stopped';
     case 'working': return 'working';
-    case 'waiting': case 'needs_you': return 'waiting';
+    case 'waiting': return 'waiting';
     case 'failed': return 'failed';
     default: return 'done';
   }
@@ -146,7 +148,7 @@ export function dmForBot(directory: readonly ConversationDirectoryEntry[], botId
 }
 
 /** Whether `session` was created by `bot` (via task, session id, or internal actor id). */
-function isBotChildSession(bot: BotView, session: Session): boolean {
+export function isBotChildSession(bot: BotView, session: Session): boolean {
   if (session.id === bot.sessionId) return false;
   if (bot.taskId && session.task_id === bot.taskId) return true;
   if (bot.sessionId && session.created_by_session_id === bot.sessionId) return true;
@@ -205,7 +207,7 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       kind: 'channel' as const,
       key: `channel:${entry.channelId}`,
       entry,
-      unread: `channel:${entry.channelId}` === input.activeKey ? 0 : entry.unread,
+      unread: input.shown?.conversations.has(entry.channelId) ? 0 : entry.unread,
       needsYou: entry.needsYou,
       busy: entry.busy,
     }));
@@ -262,10 +264,9 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     const working = workers.filter(worker => worker.state === 'working').length;
     const { busy, replying } = botBusy(bot, working);
     const key = `bot:${bot.id}`;
-    const paused = !!bot.pausedAt || bot.activity === 'paused';
+    const paused = botPaused(bot);
     const primaryRunning = !paused && chat?.status === 'running';
-    const chatUnread = chat !== null && !isQuietSession(chat) && chat.status === 'done' && chat.unread === 1;
-    const chatNeedsYou = chat !== null && !isQuietSession(chat) && chat.status === 'pending';
+    const chatUnread = chat !== null && !input.shown?.sessions.has(chat.id) && !isQuietSession(chat) && chat.status === 'done' && chat.unread === 1;
     return {
       kind: 'bot' as const,
       key,
@@ -273,8 +274,8 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       dm,
       chat,
       workers,
-      unread: key !== input.activeKey && chatUnread ? 1 : 0,
-      needsYou: Math.max(paused ? 0 : (bot.openAsks ?? 0), chatNeedsYou ? 1 : 0),
+      unread: chatUnread ? 1 : 0,
+      needsYou: botWaiting(bot, chat),
       busy: busy || primaryRunning,
       replying: replying || primaryRunning,
       workingWorkers: working,
@@ -292,7 +293,7 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     group.sessions.push({
       kind: 'session', key: `session:${session.id}`, session,
       busy: session.status === 'running',
-      unread: isUnreadDone(session) && `session:${session.id}` !== input.activeKey,
+      unread: isUnreadDone(session) && !input.shown?.sessions.has(session.id),
       needsYou: isNeedsYou(session),
     });
     groups.set(key, group);
@@ -328,12 +329,4 @@ export function applySidebarFilter(model: SidebarModel, filter: SidebarFilter, k
     bots: model.bots.filter(bot).map(row => filter === 'running' ? { ...row, workers: row.workers.filter(worker => worker.state === 'working') } : row),
     sessions: model.sessions.map(group => ({ ...group, sessions: group.sessions.filter(session) })).filter(group => group.sessions.length > 0),
   };
-}
-
-/** Status words of a bot row's second line. */
-export function botSubtitle(row: BotRow): { tone: 'busy' | 'idle' | 'paused'; key: string; n?: number } {
-  if (row.paused) return { tone: 'paused', key: 'conversations.bot.paused' };
-  if (row.workingWorkers > 0) return { tone: 'busy', key: row.workingWorkers === 1 ? 'conversations.bot.workerOne' : 'conversations.bot.workerMany', n: row.workingWorkers };
-  if (row.replying) return { tone: 'busy', key: 'conversations.bot.replying' };
-  return { tone: 'idle', key: 'conversations.bot.idle' };
 }

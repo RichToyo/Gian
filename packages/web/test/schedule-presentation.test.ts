@@ -14,6 +14,7 @@ import {
   formatScheduleDateTime,
   frequencySummary,
   instantToLocalInput,
+  nextRunIn,
   nextRunLong,
   nextRunWords,
   runErrorWords,
@@ -28,6 +29,7 @@ import {
   parseCronToSpec,
   runDurationLabel,
   validateScheduleDraft,
+  watchWords,
 } from '../src/presentation/schedule.js';
 import type { ScheduleRun } from '@gian/shared';
 
@@ -89,6 +91,16 @@ describe('frequencySummary', () => {
   });
 });
 
+describe('watchWords', () => {
+  it('turns what the Go Host sends into words and leaves words alone', () => {
+    expect(watchWords('0 9 * * 1-5', t)).toBe('Weekdays at 09:00');
+    // One no wording covers stays as it is, here as everywhere.
+    expect(watchWords('*/15 * * * *', t)).toBe(frequencySummary({ kind: 'cron', expression: '*/15 * * * *' }, t));
+    expect(watchWords(new Date(2020, 0, 5, 9).toISOString(), t)).toMatch(/^Once, .*5 Jan 2020 at 09:00$/);
+    for (const words of ['Every 2h', 'Daily at 23:00', 'Every first Monday of April', '']) expect(watchWords(words, t)).toBe(words);
+  });
+});
+
 describe('time in words', () => {
   const NOW = new Date(2026, 11, 4, 14, 14).getTime(); // Fri 4 Dec 14:14
   const local = (month: number, day: number, hour: number, minute = 0, year = 2026) =>
@@ -101,6 +113,15 @@ describe('time in words', () => {
     expect(nextRunWords(local(12, 7, 9), t, NOW)).toBe('Mon 09:00');
     expect(nextRunWords(local(12, 14, 9), t, NOW)).toBe('Mon 14 Dec 09:00');
     expect(nextRunWords(null, t, NOW)).toBe('—');
+  });
+
+  it('says it in a list as short as an age', () => {
+    expect([local(12, 4, 14, 30), local(12, 4, 23), local(12, 7, 9)].map(at => nextRunIn(at, t, NOW))).toEqual(['in 16m', 'in 9h', 'in 3d']);
+    expect(nextRunIn(new Date(NOW + 60 * 86_400_000).toISOString(), t, NOW)).toBe('in 9w');
+    // From a day on in days.
+    expect([23, 24, 47].map(hours => nextRunIn(new Date(NOW + hours * 3_600_000).toISOString(), t, NOW))).toEqual(['in 23h', 'in 1d', 'in 2d']);
+    expect(nextRunIn(new Date(NOW - 5_000).toISOString(), t, NOW)).toBe('in 1m');
+    expect([nextRunIn(null, t, NOW), nextRunIn('soon', t, NOW)]).toEqual(['', '']);
   });
 
   it('says when the detail runs next, with minutes when close', () => {
@@ -211,14 +232,14 @@ describe('formatNextRun', () => {
   });
 
   it('falls back to the absolute timestamp for past/invalid values', () => {
-    expect(formatNextRun('2026-09-01T04:00:00.000Z', t, now)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(formatNextRun('2026-09-01T04:00:00.000Z', t, now)).toMatch(/^(Aug 31|Sep 1)(, \d{4})?, \d{2}:\d{2}$/);
     expect(formatNextRun('not-a-date', t, now)).toBe('not-a-date');
   });
 });
 
 describe('formatScheduleDateTime', () => {
   it('formats a deterministic local YYYY-MM-DD HH:mm', () => {
-    expect(formatScheduleDateTime('2026-09-03T04:00:00.000Z')).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(formatScheduleDateTime('2026-09-03T04:00:00.000Z')).toMatch(/^Sep [23](, \d{4})?, \d{2}:\d{2}$/);
     expect(formatScheduleDateTime('garbage')).toBe('garbage');
   });
 });

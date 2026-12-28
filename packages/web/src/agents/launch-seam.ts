@@ -1,16 +1,13 @@
-import type { ComponentType } from 'react';
+import type { ReactNode } from 'react';
 import type { UserAgentStatus } from '@gian/shared';
 import type { ProxyItem } from '../api.js';
 import type { LaunchGate, ProxyView } from './proxy-model.js';
 
-/**
- * The WS-4c seam (agents-page.md §10): what the Agent detail hands its
- * Launch tab. Step 4a renders `AgentLaunchSummary` (Runtime card, read-only
- * arguments, the V16–V19 gates); WS-4c replaces it with `AgentLaunchTab`
- * (RuntimeCard, ArgsEditor, EnvEditor, CommandPreview) by changing the one
- * assignment in `AgentDetail.tsx`. The props stay the same.
- */
+/** What the Agent's page hands its part "Launch": to the editor, and to the
+ *  summary an agent has whose provider takes no launch settings. */
 export interface AgentLaunchTabProps {
+  /** Over the sections: an error, and what the integration needs. */
+  top?: ReactNode;
   agent: UserAgentStatus;
   /** The Agent's Proxy, or null when the catalog lists none. */
   proxy: ProxyView | null;
@@ -28,7 +25,7 @@ export interface AgentLaunchTabProps {
   /** Re-checks the saved custom runtime. */
   onRecheckRuntime: () => Promise<boolean>;
   /** Native file picker for a custom runtime. */
-  onPickRuntime: () => Promise<string | null>;
+  onPickRuntime: (path?: string) => Promise<string | null>;
   /** P4 "Proxy x is available · Update" and the managed "Check for update". */
   onUpdateProxy: () => void;
   onCheckForUpdate: () => void;
@@ -39,8 +36,6 @@ export interface AgentLaunchTabProps {
   /** WS-4c follow-up: the launch editor has unsaved changes; the page guards Agent and tab switches (§4.5). */
   onDirtyChange?: (dirty: boolean) => void;
 }
-
-export type AgentLaunchTabComponent = ComponentType<AgentLaunchTabProps>;
 
 /** Whether the arguments and environment editors may be edited (V15 × V19). */
 export function launchEditable(gate: LaunchGate, hostLaunch: boolean): boolean {

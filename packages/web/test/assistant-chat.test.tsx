@@ -6,12 +6,14 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SessionMain } from '../src/views/SessionMain.js';
 import type { TranscriptItem } from '../src/types.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
 import { clearComposerCapabilityCaches } from '../src/components/composer/capabilities.js';
 import { typeInlineComposer } from './inline-composer-test-utils.js';
+import { answeredAsk } from './go-host.js';
 import { mockFetch } from './setup.js';
 
 vi.mock('../src/api.js', () => {
@@ -45,6 +47,8 @@ interface BotFixture {
   asks?: unknown[];
   activity?: string;
   workers?: unknown[];
+  /** So many of the owner's messages don't reach the Host. */
+  lost?: number;
 }
 
 function event(overrides: Record<string, unknown>) {
@@ -62,9 +66,10 @@ function installBot(sent: Array<{ url: string; body: unknown }>, fixture: BotFix
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       sent.push({ url, body });
       if (url.endsWith('/messages')) {
+        if (sent.length <= (fixture.lost ?? 0)) throw new TypeError('Failed to fetch');
         return new Response(JSON.stringify({ event: event({ key: body.key, payload: { text: body.text } }) }), { status: 202 });
       }
-      return new Response(JSON.stringify({ ask: { id: 'ask-1', status: 'answered' } }));
+      return Response.json(answeredAsk({ id: 'ask-1', botId: 'bot-1', question: 'Reply to Mara now?', options: ['Yes', 'Later'] }, String(body.answer)));
     }
     const bot = { ...BOT, activity: fixture.activity ?? 'idle' };
     if (url === '/api/pa/bots') return new Response(JSON.stringify({ bots: [bot], agents: [] }));
@@ -118,6 +123,7 @@ function renderChat(session: Session, items: TranscriptItem[] = []) {
 
 describe('a bot conversation', () => {
   beforeEach(() => {
+  __resetFeedback();
     localStorage.clear();
     clearComposerCapabilityCaches();
   });
@@ -127,8 +133,8 @@ describe('a bot conversation', () => {
     installBot(sent);
     const user = userEvent.setup();
     const { onSend } = renderChat(sessionContractFixture({ id: 'bot-chat', status: 'done' }));
-    // The status pill appears once the bot is known.
-    await screen.findByTestId('chat-status');
+    // Once the bot is known, the box is for it.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain('/api/pa/bots/bot-1'));
 
     await user.type(screen.getByRole('textbox'), 'Ship it today');
     await user.click(screen.getByRole('button', { name: 'Send' }));
@@ -140,6 +146,41 @@ describe('a bot conversation', () => {
     // The message shows at once, as sent, until the bot receives it.
     expect(await screen.findByText('Ship it today')).toBeInTheDocument();
     expect(await screen.findByTestId('bot-message-sent')).toHaveTextContent('Sent');
+  });
+
+  it('one that got lost on the way says so and goes out again under its own key: the Host takes it once', async () => {
+    const sent: Array<{ url: string; body: unknown }> = [];
+    installBot(sent, { lost: 1 });
+    const user = userEvent.setup();
+    renderChat(sessionContractFixture({ id: 'bot-chat', status: 'done' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain('/api/pa/bots/bot-1'));
+    await user.type(screen.getByRole('textbox'), 'Ship it today');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    const failed = await screen.findByTestId('bot-message-failed');
+    await user.click(within(failed).getByRole('button', { name: 'Send again' }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.body).toEqual(sent[0]!.body);
+    expect(await screen.findByTestId('bot-message-sent')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-message-failed')).toBeNull();
+    expect(screen.getAllByText('Ship it today')).toHaveLength(1);
+  });
+
+  it('one the Host could not hand over says why and goes out again as a new one; a cancelled one only says so', async () => {
+    const sent: Array<{ url: string; body: { key?: string; text?: string } }> = [];
+    installBot(sent, { events: [
+      event({ key: 'k-1', payload: { text: 'First' }, state: 'failed', delivery: 'failed', error: 'The agent is gone.' }),
+      event({ id: 'ev-2', key: 'k-2', payload: { text: 'Second' }, state: 'cancelled', delivery: 'cancelled' }),
+    ] });
+    const user = userEvent.setup();
+    renderChat(sessionContractFixture({ id: 'bot-chat', status: 'done' }));
+    const failed = await screen.findByTestId('bot-message-failed');
+    expect(failed).toHaveTextContent('The agent is gone.');
+    const cancelled = screen.getByTestId('bot-message-cancelled');
+    expect(within(cancelled).queryByRole('button')).toBeNull();
+    await user.click(within(failed).getByRole('button', { name: 'Send again' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.body.text).toBe('First');
+    expect(sent[0]!.body.key).not.toBe('k-1');
   });
 
   it('shows messages Gian holds for the bot as sent until they are delivered', async () => {
@@ -192,6 +233,8 @@ describe('a bot conversation', () => {
     await user.click(screen.getByTestId('bot-ask-option-Later'));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ url: '/api/pa/bots/bot-1/asks/ask-1/answer', body: { answer: 'Later' } });
+    expect(await screen.findByText('You answered: Later')).toBeInTheDocument();
+    expect(getSnapshot().toasts).toEqual([]);
   });
 
   it('leaves an ordinary chat on the plain session send', async () => {
@@ -203,75 +246,5 @@ describe('a bot conversation', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }));
     expect(onSend.mock.calls[0]?.[0]).toBe('hello');
     expect(sent).toHaveLength(0);
-  });
-});
-
-describe('the status pill and panel in a conversation', () => {
-  beforeEach(() => {
-    localStorage.clear();
-    clearComposerCapabilityCaches();
-  });
-
-  /** Panel 2's conversation area as wide as `width`. */
-  function areaWidth(width: number): () => void {
-    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
-      configurable: true,
-      get(this: HTMLElement) { return this.classList.contains('main-row') ? width : 0; },
-    });
-    return () => { if (original) Object.defineProperty(HTMLElement.prototype, 'clientWidth', original); };
-  }
-
-  it('a chat at rest still has the pill; wide, the panel opens beside the conversation and covers nothing', async () => {
-    installBot([]);
-    const restore = areaWidth(1400);
-    try {
-      const user = userEvent.setup();
-      renderChat(sessionContractFixture({ id: 'plain', status: 'done' }));
-      const pill = screen.getByTestId('chat-status');
-      expect(pill).toHaveAttribute('data-kind', 'chat');
-      expect(pill).toHaveAccessibleName('Show status');
-      await user.click(pill);
-      const panel = screen.getByTestId('status-panel');
-      expect(panel).toHaveAttribute('data-mode', 'side');
-      // The panel sits beside the conversation, which keeps the transcript
-      // and the composer (the chat column moves aside with them).
-      const row = panel.parentElement!;
-      expect(row).toHaveClass('main-row');
-      expect(row).toHaveAttribute('data-status-panel', 'side');
-      const body = row.querySelector(':scope > .main-body')!;
-      expect(body.querySelector('.main-scroll')).not.toBeNull();
-      expect(within(body as HTMLElement).getByRole('textbox')).toBeInTheDocument();
-      // Beside the chat, a click in the conversation leaves it open.
-      await user.click(body.querySelector('.main-scroll')!);
-      expect(screen.getByTestId('status-panel')).toBeInTheDocument();
-      await user.click(pill);
-      expect(screen.queryByTestId('status-panel')).toBeNull();
-    } finally {
-      restore();
-    }
-  });
-
-  it("narrow, a bot's panel floats over the conversation and shows its Workers", async () => {
-    installBot([], {
-      activity: 'working',
-      workers: [{ id: 'as-1', jobId: null, sessionId: 'w-1', title: 'Fix relay', agentId: 'claude', modelId: null,
-        effort: null, reason: null, status: 'active', createdAt: Date.now() - 60_000, updatedAt: Date.now() }],
-    });
-    const restore = areaWidth(900);
-    try {
-      const user = userEvent.setup();
-      renderChat(sessionContractFixture({ id: 'bot-chat', status: 'running' }));
-      await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveAttribute('data-kind', 'bot'));
-      await user.click(screen.getByTestId('chat-status'));
-      const panel = screen.getByTestId('status-panel');
-      expect(panel).toHaveAttribute('data-mode', 'overlay');
-      expect(within(panel).getByTestId('status-overview')).toHaveTextContent('Lead');
-      expect(await within(panel).findByTestId('cs-workers')).toHaveTextContent('Fix relay');
-      await user.keyboard('{Escape}');
-      expect(screen.queryByTestId('status-panel')).toBeNull();
-    } finally {
-      restore();
-    }
   });
 });

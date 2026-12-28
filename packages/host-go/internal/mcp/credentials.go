@@ -316,9 +316,9 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 			}
 			// Dynamic desktop tools are not canonical methods and must not
 			// leak into explicitly narrowed session credentials.
-			grants = append(PABotToolGrants(epochReady), cuaGrant)
+			grants = append(PABotToolGrants(epochReady), cuaGrant, stdioGrant)
 		default:
-			grants = append(DefaultInternalSessionGrants(), cuaGrant)
+			grants = append(DefaultInternalSessionGrants(), cuaGrant, stdioGrant)
 		}
 	} else {
 		for _, g := range grants {

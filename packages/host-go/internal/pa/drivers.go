@@ -588,6 +588,10 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 			}
 			var cfgSnap sql.NullString
 			snapMap := map[string]any{}
+			if text := session.PADispatchFromContext(ctx, req.SessionID).DisplayText; text != "" {
+				snapMap["display_text"] = text
+				snapMap["display_origin"] = req.DisplayOrigin
+			}
 			if req.Origin != nil {
 				snapMap["turn_origin"] = req.Origin
 				snapMap["owner_im"] = req.OwnerIM
@@ -1022,6 +1026,7 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 	}
 	// R13-P0-1 & R13-P1-2: Strictly validate queued delivery origin JSON — NEVER silently discard malformed origin!
 	var queuedOrigin *TurnOrigin
+	var displayOrigin map[string]any
 	var queuedTrigKind, queuedTrigMsgID string
 	if delivCfgNull.Valid && strings.TrimSpace(delivCfgNull.String) != "" {
 		parsedOrig, hasOrig, pErr := ExtractTurnOriginFromConfigStrict(delivCfgNull.String)
@@ -1035,11 +1040,15 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 			queuedOrigin = parsedOrig
 		}
 		var snapMeta struct {
-			TriggerKind       string `json:"trigger_kind"`
-			TriggerMsgID      string `json:"trigger_msg_id"`
-			InternalEventKind string `json:"internal_event_kind"`
+			TriggerKind       string         `json:"trigger_kind"`
+			TriggerMsgID      string         `json:"trigger_msg_id"`
+			InternalEventKind string         `json:"internal_event_kind"`
+			DisplayText       string         `json:"display_text"`
+			DisplayOrigin     map[string]any `json:"display_origin"`
 		}
 		if json.Unmarshal([]byte(delivCfgNull.String), &snapMeta) == nil {
+			displayOrigin = snapMeta.DisplayOrigin
+			ctx = session.WithPADispatch(ctx, session.PADispatch{SessionID: sessionID, DisplayText: snapMeta.DisplayText})
 			queuedTrigKind = resolveSQLiteDriverTriggerKind(snapMeta.TriggerKind, "", snapMeta.InternalEventKind, queuedOrigin, nil)
 			queuedTrigMsgID = strings.TrimSpace(snapMeta.TriggerMsgID)
 		}
@@ -1072,7 +1081,7 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 	if delivID == "" {
 		delivID = uuid.NewString()
 	}
-	if err := d.appendOwnerEvent(ctx, tx, sessionID, turnID, qText, items, ctxItems, doc, false, delivID, nil); err != nil {
+	if err := d.appendOwnerEvent(ctx, tx, sessionID, turnID, qText, items, ctxItems, doc, false, delivID, displayOrigin); err != nil {
 		return nil, err
 	}
 	var delivRes sql.Result

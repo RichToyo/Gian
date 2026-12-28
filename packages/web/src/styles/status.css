@@ -1,0 +1,182 @@
+/* ============================================================
+   status.css: every status, presence and count (v0.8.5), drawn by
+   src/ui/Status.tsx. A state has one look (src/ui/states.ts); a page draws no
+   dot, chip or status word of its own (test/ui-one-status.test.ts).
+
+   The colours are the skin's. Each place a sign can stand says once which
+   ones it has there: the panes, the sidebar, a selected row, the rail. A
+   `--st-pane-`, `--st-side-` or `--st-on-` name exists only where the skin's
+   own colour does not read there (theme-engine/status-ink.ts).
+   ============================================================ */
+
+/* ---------- Where it stands ---------- */
+/* The panes, and what floats over the frame. With light text on the sidebar in
+   light mode no tint of the content reads there, and the custom theme's tints
+   are opaque: a chip and an amber count are a piece of the pane (see below).
+   So is the amber count of an open row in a Slack theme (v0.8.5), whose own
+   tint is the colour of that row. */
+body,
+body:is([data-skin="custom"], [data-sidebar-ink~="rows"]:not([data-skin^="slack-"])) .ide-sidebar .ui-chip,
+body:is([data-skin="custom"], [data-sidebar-ink~="rows"]:not([data-skin^="slack-"])) .ide-sidebar .ui-count[data-kind="needs"],
+body[data-skin^="slack-"] .ide-sidebar :is([aria-current="page"], .is-selected) .ui-count[data-kind="needs"],
+body [role="menu"], body [role="dialog"], body [role="listbox"], body [role="tooltip"] {
+  --st-neutral: var(--st-pane-neutral, var(--text-3)); --st-neutral-word: var(--st-pane-neutral-word, var(--text-2)); --st-neutral-fill: var(--surface-2);
+  --st-accent: var(--st-pane-accent, var(--accent)); --st-accent-word: var(--st-pane-accent-word, var(--accent-text)); --st-accent-fill: var(--accent-soft);
+  --st-ok: var(--st-pane-ok, var(--ok)); --st-ok-word: var(--st-pane-ok-word, var(--ok)); --st-ok-fill: var(--ok-soft);
+  --st-warn: var(--st-pane-warn, var(--warn-text)); --st-warn-word: var(--st-pane-warn-word, var(--warn-text)); --st-warn-fill: var(--warn-soft);
+  --st-danger: var(--st-pane-danger, var(--danger)); --st-danger-word: var(--st-pane-danger-word, var(--danger)); --st-danger-fill: var(--danger-soft);
+  --st-info: var(--st-pane-info, var(--info)); --st-info-word: var(--st-pane-info-word, var(--info)); --st-info-fill: var(--info-soft);
+  --st-unread: var(--st-pane-unread, var(--badge-bg)); --st-here: var(--st-ok);
+  --st-count: var(--text-2); --st-count-fill: var(--surface-3); --st-count-line: transparent; --st-chip-line: transparent;
+}
+/* An added line is the green of "fine". In a theme of one's own that is the
+   colour somebody chose, which may be orange and would read as removed: there
+   it's brought to a green, dark enough to read on a light page. */
+body { --st-added: var(--st-ok); --st-added-word: var(--st-ok-word); }
+body[data-skin="custom"] { --st-added: oklch(from var(--st-ok) l max(c, 0.09) clamp(140, h, 170)); --st-added-word: oklch(from var(--st-ok-word) l max(c, 0.09) clamp(140, h, 170)); }
+body[data-skin="custom"][data-theme="light"] { --st-added-word: oklch(from var(--st-ok-word) min(l, 0.47) max(c, 0.09) clamp(140, h, 170)); }
+body .ide-sidebar {
+  --st-neutral: var(--st-side-neutral, var(--sb-muted)); --st-neutral-word: var(--st-side-neutral-word, var(--sb-muted)); --st-neutral-fill: var(--st-side-neutral-fill, var(--surface-2));
+  --st-accent: var(--st-side-accent, var(--accent)); --st-accent-word: var(--st-side-accent-word, var(--accent-text)); --st-accent-fill: var(--st-side-accent-fill, var(--accent-soft));
+  --st-ok: var(--st-side-ok, var(--ok)); --st-ok-word: var(--st-side-ok-word, var(--ok)); --st-ok-fill: var(--st-side-ok-fill, var(--ok-soft));
+  --st-warn: var(--st-side-warn, var(--warn-text)); --st-warn-word: var(--st-side-warn-word, var(--warn-text)); --st-warn-fill: var(--st-side-warn-fill, var(--warn-soft));
+  --st-danger: var(--st-side-danger, var(--danger)); --st-danger-word: var(--st-side-danger-word, var(--danger)); --st-danger-fill: var(--st-side-danger-fill, var(--danger-soft));
+  --st-info: var(--st-side-info, var(--info)); --st-info-word: var(--st-side-info-word, var(--info)); --st-info-fill: var(--st-side-info-fill, var(--info-soft));
+  --st-unread: var(--st-side-unread, var(--sb-badge-bg)); --st-here: var(--st-ok);
+  --st-count: var(--st-side-count, var(--sb-muted)); --st-count-fill: var(--st-side-count-fill, var(--surface-3)); --st-count-line: var(--st-side-count-line, transparent); --st-chip-line: var(--st-side-chip-line, transparent);
+}
+body .ide-sidebar [aria-current="page"], body .ide-sidebar .is-selected {
+  --st-neutral: var(--st-on-neutral, color-mix(in srgb, var(--sb-active-fg) 66%, transparent)); --st-neutral-word: var(--st-on-neutral-word, color-mix(in srgb, var(--sb-active-fg) 80%, transparent)); --st-neutral-fill: var(--st-on-neutral-fill, var(--surface-2));
+  --st-accent: var(--st-on-accent, var(--accent)); --st-accent-word: var(--st-on-accent-word, var(--accent-text)); --st-accent-fill: var(--st-on-accent-fill, var(--accent-soft));
+  --st-ok: var(--st-on-ok, var(--ok)); --st-ok-word: var(--st-on-ok-word, var(--ok)); --st-ok-fill: var(--st-on-ok-fill, var(--ok-soft));
+  --st-warn: var(--st-on-warn, var(--warn-text)); --st-warn-word: var(--st-on-warn-word, var(--warn-text)); --st-warn-fill: var(--st-on-warn-fill, var(--warn-soft));
+  --st-danger: var(--st-on-danger, var(--danger)); --st-danger-word: var(--st-on-danger-word, var(--danger)); --st-danger-fill: var(--st-on-danger-fill, var(--danger-soft));
+  --st-info: var(--st-on-info, var(--info)); --st-info-word: var(--st-on-info-word, var(--info)); --st-info-fill: var(--st-on-info-fill, var(--info-soft));
+  --st-unread: var(--st-on-unread, var(--sb-badge-bg)); --st-here: var(--st-ok);
+  --st-count: var(--st-on-count, var(--sb-muted)); --st-count-fill: var(--st-on-count-fill, var(--surface-3)); --st-count-line: var(--st-on-count-line, transparent); --st-chip-line: var(--st-on-chip-line, transparent);
+}
+body:is([data-skin="custom"], [data-sidebar-ink~="rows"]:not([data-skin^="slack-"])) .ide-sidebar .ui-chip,
+body:is([data-skin="custom"], [data-sidebar-ink~="rows"]:not([data-skin^="slack-"])) .ide-sidebar .ui-count[data-kind="needs"],
+body[data-skin^="slack-"] .ide-sidebar :is([aria-current="page"], .is-selected) .ui-count[data-kind="needs"] {
+  --text: var(--content-text); --text-2: var(--content-text-2); --text-3: var(--content-text-3); --surface-2: var(--content-surface-2);
+  background: linear-gradient(var(--tone-fill) 0 0), var(--surface);
+}
+/* The green of who is there is Slack's own, on every row. */
+body[data-skin^="slack-"] .ide-sidebar .ui-presence { --st-here: var(--slk-presence); }
+/* The rail is the window itself, whatever is painted there: light or dark like
+   its own words. */
+body .ide-rail {
+  --rail-l: clamp(0.4, (l - 0.6) * 100, 0.88);
+  --st-neutral: var(--text-2); --st-accent: var(--st-rail-unread, var(--badge-bg)); --st-unread: var(--st-rail-unread, var(--badge-bg));
+  --st-ok: var(--st-rail-ok, oklch(from var(--text) var(--rail-l) 0.14 152)); --st-here: var(--st-ok);
+  --st-warn: oklch(from var(--text) var(--rail-l) 0.14 82);
+  --st-danger: oklch(from var(--text) clamp(0.41, (l - 0.6) * 100, 0.78) 0.16 22);
+}
+body .ide-rail .rail-go.on { --st-unread: var(--st-rail-on-unread, var(--badge-bg)); }
+/* The row under the pointer in a menu is filled: every mark has its text. */
+.ui-menu-item.is-now {
+  --st-neutral: var(--on-accent); --st-accent: var(--on-accent); --st-ok: var(--on-accent); --st-warn: var(--on-accent); --st-danger: var(--on-accent); --st-info: var(--on-accent); --st-unread: var(--on-accent);
+  --badge-bg: var(--on-accent); --badge-fg: var(--accent);
+}
+
+/* ---------- The colour of a state ---------- */
+/* The colour itself, not a custom property on each sign: that alone made a
+   list of 500 rows a third slower to paint anew. A mark is painted in its own
+   `color`. */
+.ui-tone-neutral { color: var(--st-neutral-word); }
+.ui-tone-accent { color: var(--st-accent-word); }
+.ui-tone-success { color: var(--st-ok-word); }
+.ui-tone-warning { color: var(--st-warn-word); }
+.ui-tone-danger { color: var(--st-danger-word); }
+.ui-tone-info { color: var(--st-info-word); }
+/* Unread is the theme's count colour, as a count and as a dot. */
+.ui-tone-unread { color: var(--text); }
+.ui-dot.ui-tone-neutral, .ui-spin.ui-tone-neutral, .ui-tone-neutral::before { color: var(--st-neutral); }
+.ui-dot.ui-tone-accent, .ui-spin.ui-tone-accent, .ui-tone-accent::before { color: var(--st-accent); }
+.ui-dot.ui-tone-success, .ui-spin.ui-tone-success, .ui-tone-success::before { color: var(--st-ok); }
+.ui-dot.ui-tone-warning, .ui-spin.ui-tone-warning, .ui-tone-warning::before { color: var(--st-warn); }
+.ui-dot.ui-tone-danger, .ui-spin.ui-tone-danger, .ui-tone-danger::before { color: var(--st-danger); }
+.ui-dot.ui-tone-info, .ui-spin.ui-tone-info, .ui-tone-info::before { color: var(--st-info); }
+.ui-dot.ui-tone-unread, .ui-spin.ui-tone-unread, .ui-tone-unread::before { color: var(--st-unread); }
+/* The tint is for a chip and a count. */
+.ui-tone-neutral:not(.ui-word) { --tone-fill: var(--st-neutral-fill); }
+.ui-tone-accent:not(.ui-word) { --tone-fill: var(--st-accent-fill); }
+.ui-tone-success:not(.ui-word) { --tone-fill: var(--st-ok-fill); }
+.ui-tone-warning:not(.ui-word) { --tone-fill: var(--st-warn-fill); }
+.ui-tone-danger:not(.ui-word) { --tone-fill: var(--st-danger-fill); }
+.ui-tone-info:not(.ui-word) { --tone-fill: var(--st-info-fill); }
+.ui-tone-unread:not(.ui-word) { --tone-fill: var(--st-neutral-fill); }
+
+/* ---------- A dot, a word, a chip ---------- */
+.ui-dot, .ui-word::before, .ui-chip[data-state]::before { content: ""; display: inline-block; flex: none; width: var(--dot); height: var(--dot); border-radius: 50%; background: currentColor; }
+.ui-dot-sm, .ui-word::before, .ui-chip[data-state]::before { width: var(--dot-sm); height: var(--dot-sm); }
+.ui-dot.is-ring, .ui-word.is-ring::before, .ui-chip.is-ring::before { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
+.ui-word { display: inline-block; box-sizing: border-box; min-width: 0; max-width: 100%; overflow: hidden; vertical-align: middle; font: 400 var(--type-caption)/1.3 var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+.ui-word::before { margin-right: 5px; vertical-align: 0.13em; }
+.ui-word.is-calm { color: var(--st-neutral-word); }
+.ui-word.is-loud { font-weight: 700; }
+.ui-chip {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 22px; padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--tone-fill); box-shadow: inset 0 0 0 1px var(--st-chip-line);
+  font: 700 var(--type-caption)/1 var(--font-sans);
+  white-space: nowrap;
+}
+/* In a header too narrow for its word the dot stays, and the word in its tooltip and for a screen reader. */
+@container content-head (max-width: 320px) { .ui-chip[data-state] { gap: 0; padding: 0 4px; background: none; box-shadow: none; font-size: 0; } }
+@container content-head (max-width: 200px) { .ui-chip[data-state] { padding: 0; } }
+@container content-head (max-width: 320px) { .content-head-actions > .ui-chip { gap: 0; padding: 0 5px; font-size: 0; } }
+.ui-chip-icon { display: inline-flex; }
+.ui-chip-icon svg { width: 12px; height: 12px; }
+
+/* Work: the dot breathes, or a ring turns. The dot stands with Reduce Motion
+   and while another window has the keyboard (ui/still.ts). The ring never
+   stands, for a ring at rest looks as if Gian hangs; with Reduce Motion it
+   turns slowly. */
+.ui-spin, .ui-word.is-turning::before, .ui-chip.is-turning::before {
+  display: inline-block; flex: none; box-sizing: border-box; width: 16px; height: 16px;
+  border: 2px solid color-mix(in oklab, currentColor 30%, transparent); border-top-color: currentColor; border-radius: 50%;
+  background: none; animation: ui-spin var(--time-spin) linear infinite;
+}
+.ui-spin[class*="ui-tone-"], .ui-word.is-turning::before, .ui-chip.is-turning::before { width: 10px; height: 10px; border-width: 1.5px; }
+.ui-word.is-turning::before { vertical-align: -0.05em; }
+.ui-dot.is-moving, .ui-word.is-moving::before, .ui-chip.is-moving::before { animation: ui-breathe var(--time-work) ease-in-out infinite; }
+@keyframes ui-spin { to { transform: rotate(1turn); } }
+/* Both ends are written: an open one is worked out anew for each dot. */
+@keyframes ui-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+:root[data-still] .ui-dot.is-moving, :root[data-still] .ui-word.is-moving::before, :root[data-still] .ui-chip.is-moving::before { animation: none; }
+
+/* ---------- How much ---------- */
+.ui-meter { display: block; flex: none; box-sizing: border-box; height: 4px; overflow: hidden; border-radius: var(--r-pill); background: var(--surface-3); }
+.ui-meter.ui-tone-accent { color: var(--st-accent); }
+.ui-meter > i { display: block; height: 100%; border-radius: inherit; background: currentColor; transition: width var(--time-field) ease; }
+.ui-meter.is-unknown > i { background: repeating-linear-gradient(90deg, currentColor 0 18px, var(--tone-fill) 18px 36px); background-size: 36px 100%; animation: ui-stripes var(--time-work) linear infinite; }
+@keyframes ui-stripes { to { background-position: 36px 0; } }
+
+/* ---------- The corner of an avatar ---------- */
+/* The avatar has a hole there, so the ring is the ground itself. */
+.ui-av { position: relative; display: inline-flex; flex: none; }
+.ui-av > :first-child {
+  -webkit-mask: radial-gradient(circle at calc(100% - var(--presence-x, var(--presence-in))) calc(100% - var(--presence-y, var(--presence-in))), transparent calc(var(--presence) / 2 - 0.25px), #000 calc(var(--presence) / 2 + 0.25px));
+  mask: radial-gradient(circle at calc(100% - var(--presence-x, var(--presence-in))) calc(100% - var(--presence-y, var(--presence-in))), transparent calc(var(--presence) / 2 - 0.25px), #000 calc(var(--presence) / 2 + 0.25px));
+}
+.ui-presence { position: absolute; right: calc(var(--presence-x, var(--presence-in)) - var(--presence-dot) / 2); bottom: calc(var(--presence-y, var(--presence-in)) - var(--presence-dot) / 2); width: var(--presence-dot); height: var(--presence-dot); border-radius: 50%; background: var(--st-here); }
+.ui-presence[data-presence="needs"] { background: var(--st-warn); }
+.ui-presence[data-presence="failed"] { background: var(--st-danger); }
+.ui-presence[data-presence="away"] { background: none; box-shadow: inset 0 0 0 1.5px var(--st-neutral); }
+
+/* ---------- A count ---------- */
+.ui-count {
+  display: inline-grid; place-items: center; flex: none; box-sizing: border-box;
+  height: var(--count-h); padding: 0 var(--count-pad);
+  border-radius: var(--r-pill);
+  background: var(--badge-bg); color: var(--badge-fg);
+  font: 700 var(--fs-meta)/1 var(--font-sans);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ui-count[data-kind="plain"] { background: var(--st-count-fill); box-shadow: inset 0 0 0 1px var(--st-count-line); color: var(--st-count); }
+.ui-count[data-kind="needs"] { background: var(--tone-fill); color: var(--st-warn-word); }
+.ui-count[data-kind="bare"] { height: auto; padding: 0; background: none; color: var(--st-neutral-word); font-weight: 400; }
+/* In a tab or a filter, which is as wide as its words. */
+.ui-count-sm { height: 16px; padding: 0 5px; font-size: 11px; }

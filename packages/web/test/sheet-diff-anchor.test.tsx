@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
-import { DiffBody } from '../src/components/Sheet.js';
+import { DiffBody } from '../src/components/DiffBody.js';
 
 // Each stacked file block in a diff body is tagged with data-path — the
 // Changes inspector's row click anchors into panel 2's multi-diff view via

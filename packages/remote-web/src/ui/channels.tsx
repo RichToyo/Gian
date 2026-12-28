@@ -16,6 +16,7 @@
  *   wire has no channel write for paired devices.
  */
 
+import { formatTime } from '@gian/shared';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CornerDownRight, Hash } from 'lucide-react';
 import { MarkdownText } from '@gian/chat-ui';
@@ -32,7 +33,6 @@ import { useT } from '../i18n/index.js';
 import { ConnectionBanner } from './banners.js';
 import { BotAvatar } from './bots.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
-import { formatClock } from './format.js';
 import { HeaderButton, PageHeader } from './page.js';
 import { ActorAvatar, ThreadPane } from './threads.js';
 import { useViewportMode } from './viewport.js';
@@ -158,7 +158,7 @@ function Message({ message, bots, via, children }: {
         <div className="rw-tp-hd">
           <b>{remoteAuthorName(message.author, t('channel.you'))}</b>
           {message.author.kind === 'bot' && <span className="rw-cv-tag">{t('channels.botTag')}</span>}
-          <time dateTime={new Date(message.created_at).toISOString()}>{formatClock(message.created_at)}</time>
+          <time dateTime={new Date(message.created_at).toISOString()}>{formatTime(message.created_at)}</time>
         </div>
         <div className="rw-tp-text msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
         {children}

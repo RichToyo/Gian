@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { useState, type ReactNode } from 'react';
 import type { SystemConfig } from '@gian/shared';
 import { AvatarQuickPopover } from '../src/components/shell/AvatarQuickPopover.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SettingsHeaderActions, SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
@@ -24,7 +24,7 @@ import { useIdeLayout, type IdeLayoutController } from '../src/workbench/use-ide
 import { pageOf } from '../src/workbench/views.js';
 
 function inApp(node: ReactNode) {
-  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+  return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 }
 
 const config = { workspace_root: '/Users/owner/Workspace', theme: 'warm', accent: 'ember' } as unknown as SystemConfig;
@@ -66,7 +66,7 @@ const NAV_ORDER = [
 
 /** The sidebar read top to bottom: title, profile row, group labels and items. */
 function navOutline(nav: HTMLElement): string[] {
-  return [...nav.querySelectorAll('.set-nav-title, [data-testid="settings8-nav-profile"], .set-nav-label, .set-nav-item')]
+  return [...nav.querySelectorAll('h2, h3, .side-row')]
     .map(node => (node.getAttribute('data-testid') === 'settings8-nav-profile' ? 'Profile & Account' : node.textContent ?? ''));
 }
 
@@ -88,7 +88,7 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
     render(inApp(<Settings />));
     const nav = screen.getByTestId('settings8-nav');
     expect(navOutline(nav)).toEqual(NAV_ORDER);
-    expect(within(nav).getAllByRole('group').map(group => group.getAttribute('aria-labelledby'))).toHaveLength(5);
+    expect(within(nav).getAllByRole('region').map(group => group.getAttribute('aria-labelledby'))).toHaveLength(5);
     // jsdom is a browser session: the row says who is signed in.
     expect(screen.getByTestId('settings8-nav-profile')).toHaveTextContent('Signed in');
     expect(screen.getByTestId('settings8-nav-general')).toHaveAttribute('aria-current', 'page');
@@ -166,9 +166,9 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
     render(inApp(<Settings />));
     await user.click(screen.getByTestId('settings8-nav-automations'));
     expect(screen.getByTestId('automations-page')).toBeInTheDocument();
-    // v0.8.2 WS-3c: the shell draws the title row (no `ownHeader` any more).
-    expect(screen.getByRole('heading', { level: 1, name: 'Automations' })).toBeInTheDocument();
-    expect(screen.getByTestId('settings-page')).toHaveAttribute('data-header', 'list-detail');
+    // v0.8.5: a page with a list brings its own header (list-page.test.tsx).
+    expect(screen.queryByRole('heading', { name: 'Automations' })).toBeNull();
+    expect(screen.getByTestId('settings-page')).toHaveAttribute('data-header', 'own');
     await user.click(screen.getByTestId('settings8-nav-connectors'));
     expect(screen.getByTestId('connectors-page')).toHaveTextContent('MCP servers');
     expect(screen.queryByTestId('settings8-nav-slack-bridge')).toBeNull();
@@ -182,13 +182,13 @@ describe('Settings full view (v0.8.2 flat sidebar)', () => {
     render(inApp(<Settings initial={{ section: 'profile' }} />));
     const picker = screen.getByTestId('avatar-picker');
     expect(within(picker).getByTestId('avatar-mode-letter')).toHaveAttribute('aria-checked', 'true');
-    expect(within(picker).getAllByRole('radio').filter(node => node.classList.contains('sw8'))).toHaveLength(8);
+    expect(within(within(picker).getByRole('radiogroup', { name: /colou?r/i })).getAllByRole('radio')).toHaveLength(8);
     await user.click(screen.getByTestId('avatar-color-teal'));
     expect(getV08Prefs().owner.avatar).toEqual({ kind: 'letter', color: 'teal' });
     await user.type(screen.getByTestId('owner-name'), 'Toyo');
     expect(getV08Prefs().owner.name).toBe('Toyo');
     await user.click(screen.getByTestId('avatar-mode-upload'));
-    expect(screen.getByTestId('avatar-choose')).toHaveAttribute('title', 'PNG, JPG or WebP · 5 MB max · saved at 256 × 256');
+    expect(screen.getByTestId('avatar-choose')).toHaveAttribute('data-tip', 'PNG, JPG or WebP · 5 MB max · saved at 256 × 256');
     const big = new File([new Uint8Array(6 * 1024 * 1024)], 'big.png', { type: 'image/png' });
     await user.upload(screen.getByTestId('avatar-file'), big);
     expect(screen.getByTestId('avatar-picker')).toHaveTextContent('That image is over 5 MB.');
@@ -352,7 +352,7 @@ describe('Avatar popover items (mock 1 --avatar)', () => {
 
     // Editing display name in Settings › Profile updates the topbar avatar immediately.
     await user.type(within(screen.getByTestId('settings8-profile')).getByTestId('owner-name'), 'Rin');
-    expect(screen.getByTestId('topbar-avatar')).toHaveAttribute('title', 'Rin');
+    expect(screen.getByTestId('topbar-avatar')).toHaveAttribute('data-tip', 'Rin');
 
     // Switch to another Settings tab, then use avatar Edit again -> switches back to Profile.
     await user.click(screen.getByTestId('settings8-nav-appearance'));

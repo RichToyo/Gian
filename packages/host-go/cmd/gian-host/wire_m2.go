@@ -372,7 +372,7 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 		// Guard against stale 0.7 TS (.mjs/.js) catalog installs or lower-version catalog
 		// plugins silently downgrading a newer bundled native Go proxy.
 		bundledEntry := bundledEntries[pluginID]
-		if pl, err := catMgr.ActivePlugin(pluginID); err == nil && pl != nil && pl.EntryPath != "" {
+		if pl, err := catMgr.VerifyActivePlugin(pluginID); err == nil && pl != nil && pl.EntryPath != "" {
 			if preferBundled, reason := catalog.ShouldPreferBundledProxy(pl, bundledEntry, pluginID); preferBundled {
 				slog.Warn("preferring bundled Go proxy over active catalog plugin",
 					"pluginId", pluginID,
@@ -417,7 +417,7 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 		if customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON); customPath != "" && proxy.IsExecutableFile(customPath) {
 			runtimeBin = customPath
 		} else {
-			gen, rtErr := catMgr.ActiveRuntimeForPlugin(pluginID)
+			gen, rtErr := catMgr.VerifyActiveRuntimeForPlugin(pluginID)
 			if rtErr != nil {
 				if !errors.Is(rtErr, catalog.ErrNoActiveRuntime) {
 					return proxy.SpawnSpec{}, fmt.Errorf("verified managed runtime integrity check failed for %q: %w", pluginID, rtErr)

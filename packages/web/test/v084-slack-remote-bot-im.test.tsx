@@ -18,6 +18,7 @@ import type { ConversationActor, ConversationOwnerSend } from '../src/conversati
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import { __resetBotLooksForTest } from '../src/identity/looks.js';
+import { typeInlineComposer } from './inline-composer-test-utils.js';
 
 const SLACK_BOT_ID = 'slack_U_DEPLOY';
 const SLACK_AVATAR = 'https://avatars.example.test/deploy-bot.png';
@@ -132,12 +133,12 @@ describe('v0.8.4: a Slack remote bot in a local IM channel', () => {
 
     // @mention: the picker offers it, and a send carries its member id.
     const form = screen.getByTestId('main-composer');
-    await user.click(within(form).getByTestId('mention-open'));
+    await user.click(within(form).getByTestId('main-composer-at'));
     const option = screen.getByTestId(`mention-option-${SLACK_BOT_ID}`);
-    expect(within(option).getByText('@Deploy Bot')).toBeInTheDocument();
+    expect(within(option).getByText('Deploy Bot')).toBeInTheDocument();
     expect(within(option).getByText('Slack')).toBeInTheDocument();
     await user.click(option);
-    await user.type(within(form).getByRole('textbox'), 'ship it');
+    typeInlineComposer(within(form).getByRole('textbox'), 'ship it');
     await user.click(within(form).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(adapter.writes.filter(write => write.op === 'send')).toHaveLength(1));
     const sent = adapter.writes.find(write => write.op === 'send')!.input as ConversationOwnerSend;

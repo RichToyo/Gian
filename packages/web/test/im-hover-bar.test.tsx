@@ -6,7 +6,7 @@
 // The sidebar row ⋯ actions (WS-5a seam) mark a conversation read through the
 // existing reads route and leave a channel through the members route.
 import { readFileSync } from 'node:fs';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -14,10 +14,12 @@ import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
 import { leaveConversation, markConversationRead } from '../src/conversations/HostConversations.js';
-import { PANEL_SIDE_MIN_WIDTH } from '../src/components/PanelSideDrawer.js';
+import { RIGHT_PANE_MIN } from '../src/components/RightPane.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
+import { MenuProvider } from '../src/ui/index.js';
+import { chosenItem } from './ui.js';
 
 beforeAll(() => { Element.prototype.scrollIntoView ??= function scrollIntoView() {}; });
 afterEach(() => { clearScopeMemory(); vi.unstubAllGlobals(); });
@@ -33,8 +35,10 @@ async function mount(options: { pane?: { kind: 'thread'; rootId: string }; im?: 
   render(
     <LocaleProvider>
       <LocalImExtrasContext.Provider value={createMockLocalImExtras()}>
-        <ConversationView store={store} channelId="build" bots={bots} pane={options.pane ?? null} onPane={onPane} onOpenWorker={() => undefined}
-                          im={options.im === false ? null : surface} />
+        <MenuProvider>
+          <ConversationView store={store} channelId="build" bots={bots} pane={options.pane ?? null} onPane={onPane} onOpenWorker={() => undefined}
+                            im={options.im === false ? null : surface} />
+        </MenuProvider>
       </LocalImExtrasContext.Provider>
     </LocaleProvider>,
   );
@@ -47,6 +51,25 @@ const menuItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLElement>(
 const labels = (menu: HTMLElement) => menuItems(menu).map(item => item.textContent);
 
 describe('the hover bar (im.md §7)', () => {
+  it('a right click opens the menu of ⋯ at the pointer; with words picked in the row, Copy takes those', async () => {
+    const { root, user } = await mount();
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
+    const row = within(root).getByTestId('post-question');
+    await user.click(within(row).getByTestId('act-more-question'));
+    const fromButton = labels(await screen.findByRole('menu'));
+    await user.keyboard('{Escape}');
+    const words = within(row).getByText('Check the build');
+    await user.pointer({ keys: '[MouseRight]', target: words });
+    expect(labels(await screen.findByRole('menu'))).toEqual(fromButton);
+    expect(fromButton).toContain('Edit');
+    await user.click(screen.getByRole('menuitem', { name: 'Copy text' }));
+    window.getSelection()!.setBaseAndExtent(words.firstChild!, 0, words.firstChild!, 5);
+    fireEvent.contextMenu(words);
+    await user.click(screen.getByRole('menuitem', { name: 'Copy text' }));
+    expect(copied).toEqual(['Check the build', 'Check']);
+  });
+
   it('keeps quick reactions, Add reaction, Reply in thread and ⋯ More on the bar', async () => {
     const { root } = await mount();
     const bar = within(root).getByTestId('acts-question');
@@ -57,7 +80,7 @@ describe('the hover bar (im.md §7)', () => {
     expect(more).toHaveAttribute('aria-haspopup', 'menu');
     expect(more).toHaveAttribute('aria-expanded', 'false');
     // Copy, Edit, Translate, Save, Forward and Delete live in the menu, not on the bar.
-    for (const id of ['copy', 'edit', 'translate', 'save', 'forward', 'delete']) expect(within(bar).queryByTestId(`act-${id}-question`)).toBeNull();
+    for (const id of ['copy', 'edit', 'translate', 'save', 'forward', 'delete']) expect(screen.queryByTestId(`act-${id}-question`)).toBeNull();
   });
 
   it('toggles 👎 directly from the hover quick-reaction bar', async () => {
@@ -91,21 +114,21 @@ describe('the hover bar (im.md §7)', () => {
   it('offers Edit and Delete… on your own message, Delete last after a separator', async () => {
     const { root, user } = await mount();
     await user.click(within(root).getByTestId('act-more-question'));
-    const menu = within(root).getByTestId('more-menu-question');
+    const menu = screen.getByTestId('more-menu-question');
     expect(menu).toHaveAccessibleName('More actions');
     const items = labels(menu);
     // Translate is for others' messages; Forward needs a surface that serves it.
     expect(items).toEqual(['Copy text', 'Edit', 'Save for later', 'Delete…']);
-    const del = within(menu).getByTestId('act-delete-question');
+    const del = screen.getByTestId('act-delete-question');
     expect(del.previousElementSibling).toHaveAttribute('role', 'separator');
-    expect(within(menu).getByTestId('act-save-question')).toHaveAttribute('role', 'menuitemcheckbox');
+    expect(screen.getByTestId('act-save-question')).toHaveAttribute('role', 'menuitemcheckbox');
     expect(within(root).getByTestId('act-more-question')).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('offers neither Edit nor Delete on a bot\'s message', async () => {
     const { root, user } = await mount();
     await user.click(within(root).getByTestId('act-more-public'));
-    const menu = within(root).getByTestId('more-menu-public');
+    const menu = screen.getByTestId('more-menu-public');
     const items = labels(menu);
     expect(items[0]).toBe('Copy text');
     expect(items).not.toContain('Edit');
@@ -113,22 +136,22 @@ describe('the hover bar (im.md §7)', () => {
     expect(within(menu).queryByRole('separator')).toBeNull();
   });
 
-  it('works from the keyboard: the first item takes focus, arrows move, Esc returns to ⋯', async () => {
+  it('works from the keyboard: the first item is chosen, arrows move, Esc returns to ⋯', async () => {
     const { root, user } = await mount();
     const more = within(root).getByTestId('act-more-question');
     more.focus();
     await user.keyboard('{Enter}');
-    const menu = within(root).getByTestId('more-menu-question');
+    const menu = screen.getByTestId('more-menu-question');
     const items = menuItems(menu);
-    expect(items[0]).toHaveFocus();
+    expect(chosenItem()).toBe(items[0]);
     await user.keyboard('{ArrowDown}');
-    expect(items[1]).toHaveFocus();
+    expect(chosenItem()).toBe(items[1]);
     await user.keyboard('{ArrowUp}{ArrowUp}');
-    expect(items.at(-1)).toHaveFocus();
+    expect(chosenItem()).toBe(items.at(-1));
     await user.keyboard('{Home}');
-    expect(items[0]).toHaveFocus();
+    expect(chosenItem()).toBe(items[0]);
     await user.keyboard('{Escape}');
-    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
+    expect(screen.queryByTestId('more-menu-question')).toBeNull();
     expect(more).toHaveFocus();
   });
 
@@ -148,11 +171,14 @@ describe('the hover bar (im.md §7)', () => {
     const { root, user } = await mount();
     await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('also-sent-public'));
-    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
+    expect(screen.queryByTestId('more-menu-question')).toBeNull();
     await user.click(within(root).getByTestId('act-more-question'));
-    await user.click(within(root).getByTestId('act-edit-question'));
-    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
-    expect(await within(root).findByTestId('edit-box-question-input')).toBeInTheDocument();
+    await user.click(screen.getByTestId('act-edit-question'));
+    expect(screen.queryByTestId('more-menu-question')).toBeNull();
+    const box = await within(root).findByTestId('edit-box-question-input');
+    // A right click in it is for the text: the browser's own menu, not the message's.
+    expect(fireEvent.contextMenu(box)).toBe(true);
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 });
 
@@ -160,15 +186,23 @@ describe('the hover bar (im.md §7)', () => {
 // The rendered check (every row's top and height, hovered and with the menu
 // open, light and dark) is harness/check-im-hover-height.mjs.
 describe('hovering an IM row never changes its height (CSS contract)', () => {
-  const css = readFileSync('src/styles/conversations.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = ['src/styles/message-row.css', '../chat-ui/styles/message-row.css'].map(sheet => readFileSync(sheet, 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .map(([, selector, body]) => ({ selectors: selector!.trim().replace(/\s+/g, ' ').split(',').map(part => part.trim()), body: body! }));
   const bodyOf = (selector: string) => rules.filter(rule => rule.selectors.includes(selector)).map(rule => rule.body).join(';');
 
-  it('positions the hover bar and its menu over the row, out of its flow', () => {
+  it('positions the hover bar over the row, out of its flow', () => {
     expect(bodyOf('.cv-acts')).toMatch(/position:\s*absolute/);
-    expect(bodyOf('.cv-more-menu')).toMatch(/position:\s*absolute/);
     expect(bodyOf('.cv-saved-mark')).toMatch(/position:\s*absolute/);
+  });
+
+  // v0.8.5: a click in the row puts the focus there too. It showed the bar
+  // until the next click somewhere else; the keyboard still has it. The steps
+  // under an agent's answer belong to it, so they show the answer's.
+  it('shows the bar under the pointer and for the keyboard, not because somebody clicked in the row', () => {
+    const shows = rules.filter(rule => rule.selectors.some(part => /> \.cv-acts$/.test(part)) && /opacity:\s*1/.test(rule.body)).flatMap(rule => rule.selectors);
+    expect(shows).toEqual(['.cv-msg:hover > .cv-acts', '.cv-msg:focus-visible > .cv-acts', '.cv-msg:has(:focus-visible) > .cv-acts',
+      '.cv-msg:has(+ .cv-work[data-continued="true"]:hover) > .cv-acts', '.cv-acts[data-open="true"]']);
   });
 
   it('keeps a continuation row\'s gutter time in place at rest (hidden, not removed)', () => {
@@ -185,18 +219,13 @@ describe('hovering an IM row never changes its height (CSS contract)', () => {
   });
 });
 
-describe('the IM thread pane width (im.md §8)', () => {
-  it('resizes down to 320 px in IM; other side panes keep the shared minimum', async () => {
-    await mount({ pane: { kind: 'thread', rootId: 'question' } });
+// v0.8.5: every pane of a conversation is the one right pane, with one least width.
+describe('the right pane’s least width', () => {
+  it.each([['in IM', true], ['without IM', false]])('is 300 for a thread %s', async (_name, im) => {
+    await mount({ pane: { kind: 'thread', rootId: 'question' }, im });
     const grip = await screen.findByTestId('pane-resize-conversation-thread');
-    expect(grip).toHaveAttribute('aria-valuemin', '320');
-    expect(PANEL_SIDE_MIN_WIDTH).toBe(260);
-  });
-
-  it('keeps the shared minimum for a non-IM conversation\'s thread pane', async () => {
-    await mount({ pane: { kind: 'thread', rootId: 'question' }, im: false });
-    const grip = await screen.findByTestId('pane-resize-conversation-thread');
-    expect(grip).toHaveAttribute('aria-valuemin', String(PANEL_SIDE_MIN_WIDTH));
+    expect(grip).toHaveAttribute('aria-valuemin', String(RIGHT_PANE_MIN));
+    expect(RIGHT_PANE_MIN).toBe(300);
   });
 });
 

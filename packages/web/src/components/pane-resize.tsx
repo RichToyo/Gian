@@ -1,12 +1,9 @@
 /**
- * Drag-resizable right panes (0.7.4 owner review): the conversation's Status
- * and Thread pane, and a channel bot's right pane (its Status and threads).
+ * Drag-resizable right panes (0.7.4 owner review): the one right pane of a
+ * page (RightPane.tsx), which says how narrow and how wide it may be.
  *
  * - The handle sits on the pane's left edge: drag it, or focus it and use
  *   ←/→ (Shift for bigger steps), Home (narrowest) and End (widest).
- * - Narrowest = the pane's width before this change (its default); widest ≈
- *   60% of the window, and never so wide that the conversation beside it
- *   gets narrower than `MAIN_MIN_PX`.
  * - The owner's width persists on this device per pane kind
  *   (`gian.pane.width.<id>`); a smaller window shows it narrower without
  *   forgetting it. Double-click resets to the default.
@@ -16,12 +13,9 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useT } from '../i18n/index.js';
+import { tip } from '../ui/index.js';
 import '../styles/pane-resize.css';
 
-/** The conversation beside a widened pane keeps at least this much room. */
-export const MAIN_MIN_PX = 380;
-/** Widest a pane gets, as a share of the window. */
-export const MAX_WINDOW_SHARE = 0.6;
 const STEP = 16;
 const BIG_STEP = 64;
 const KEY_PREFIX = 'gian.pane.width.';
@@ -48,22 +42,14 @@ function writeStored(id: string, value: number | null): void {
 
 const clamp = (value: number, min: number, max: number) => Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
 
-/** The widest a pane may be: ≈60% of the window, leaving the conversation
- *  `MAIN_MIN_PX` of the container (`container` = the pane and the
- *  conversation together). Never below `min`. */
-export function paneMaxWidth(min: number, container: number | null, windowWidth = typeof window === 'undefined' ? 0 : window.innerWidth): number {
-  const byWindow = Math.floor(windowWidth * MAX_WINDOW_SHARE);
-  const byContainer = container && container > 0 ? container - MAIN_MIN_PX : byWindow;
-  return Math.max(min, Math.min(byWindow, byContainer));
-}
-
 export interface PaneWidthOptions {
   /** The pane kind; its width is stored as `gian.pane.width.<id>`. */
   id: string;
   /** Narrowest width allowed. */
   min: number;
-  /** Initial / reset width when nothing is stored; defaults to `min`. */
-  defaultWidth?: number;
+  /** Initial / reset width when nothing is stored; defaults to `min`. As a
+   *  function (v0.8.5) it follows the container, until the owner drags. */
+  defaultWidth?: number | (() => number);
   /** The widest for the current layout. */
   max: () => number;
   /** The container whose CSS property carries the width while dragging. */
@@ -94,20 +80,27 @@ export interface PaneWidth {
 export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar, enabled = true }: PaneWidthOptions): PaneWidth {
   const maxRef = useRef(max);
   maxRef.current = max;
-  const fallback = Math.max(min, defaultWidth);
+  const fallbackRef = useRef(defaultWidth);
+  fallbackRef.current = defaultWidth;
+  const fallbackNow = useCallback(() => {
+    const wide = fallbackRef.current;
+    return Math.max(min, Math.round(typeof wide === 'function' ? wide() : wide));
+  }, [min]);
   const bounds = useCallback(() => ({ min, max: Math.max(min, Math.round(maxRef.current())) }), [min]);
-  // The owner's width (remembered), and what fits now.
+  // The owner's width (remembered; null: none yet), the default and what fits now.
   const [state, setState] = useState(() => {
-    const preferred = readStored(id) ?? fallback;
-    return { id, preferred, max: fallback };
+    const fallback = fallbackNow();
+    return { id, preferred: readStored(id), fallback, max: fallback };
   });
-  const current = state.id === id ? state : { id, preferred: readStored(id) ?? fallback, max: state.max };
+  const current = state.id === id ? state : { ...state, id, preferred: readStored(id) };
   if (current !== state) setState(current);
+  const fallback = typeof defaultWidth === 'function' ? current.fallback : Math.max(min, defaultWidth);
 
   const refit = useCallback(() => {
-    const next = bounds().max;
-    setState(previous => (previous.max === next ? previous : { ...previous, max: next }));
-  }, [bounds]);
+    const max = bounds().max;
+    const wide = fallbackNow();
+    setState(previous => (previous.max === max && previous.fallback === wide ? previous : { ...previous, max, fallback: wide }));
+  }, [bounds, fallbackNow]);
 
   useLayoutEffect(() => { if (enabled) refit(); }, [refit, id, enabled]);
   useEffect(() => {
@@ -122,7 +115,7 @@ export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar,
     };
   }, [refit, target, enabled]);
 
-  const width = enabled ? clamp(current.preferred, min, current.max) : fallback;
+  const width = enabled ? clamp(current.preferred ?? fallback, min, current.max) : fallback;
   const preview = useCallback((px: number) => {
     const element = target?.current;
     if (element && cssVar) element.style.setProperty(cssVar, `${px}px`);
@@ -131,14 +124,15 @@ export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar,
     const { min: low, max: high } = bounds();
     const next = clamp(px, low, high);
     writeStored(id, next);
-    setState({ id, preferred: next, max: high });
+    setState(previous => ({ ...previous, id, preferred: next, max: high }));
     preview(next);
   }, [bounds, id, preview]);
   const reset = useCallback(() => {
     writeStored(id, null);
-    setState(previous => ({ ...previous, id, preferred: fallback }));
-    preview(clamp(fallback, min, bounds().max));
-  }, [bounds, id, min, fallback, preview]);
+    const wide = fallbackNow();
+    setState(previous => ({ ...previous, id, preferred: null, fallback: wide }));
+    preview(clamp(wide, min, bounds().max));
+  }, [bounds, id, min, fallbackNow, preview]);
   return { id, ...(cssVar ? { cssVar } : {}), width, min, max: Math.max(min, current.max), preview, commit, reset, bounds };
 }
 
@@ -205,7 +199,7 @@ export function PaneResizeHandle({ control, scope }: { control: PaneWidth; scope
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={width}
-      title={t('pane.resize.hint')}
+      {...tip(t('pane.resize.hint'))}
       tabIndex={0}
       data-dragging={dragging ? 'true' : undefined}
       data-testid={`pane-resize-${scope}`}

@@ -3,7 +3,8 @@
  * (docs/releases/0.8.3/slack-bridge-contract.md, Desktop flow and HTTP):
  *
  * - `UpdateAppDialog`: warns that Update REPLACES the app's manifest in
- *   Slack, custom features included, before `POST /apps/update`.
+ *   Slack, custom features included, before `POST /apps/update`. A Host with
+ *   onboarding adds what is missing and keeps the rest, and the dialog says so.
  * - `DeleteAppDialog`: deletes the Slack app itself (`POST /apps/delete`)
  *   only after the owner types the exact app ID. The local binding stays;
  *   the dialog says how to unbind. Never used for a local disconnect.
@@ -13,7 +14,7 @@
  *   not verification.
  * - `StopRelayDialog`: the short confirm before `DELETE /channels/{id}`.
  */
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { ExternalLink, Plug, X } from 'lucide-react';
 import type { SlackBridgeAppResult, SlackBridgeBot } from '../../api.js';
 import {
@@ -22,9 +23,11 @@ import {
   updateSlackBridgeBotApp,
   type SlackBridgeDispatch,
 } from '../../operations/slack-bridge.js';
-import { Button, Dialog, IconButton, cx } from '../../ui/index.js';
+import { Alert, Button, ButtonLink, Dialog, Field, IconButton, Input } from '../../ui/index.js';
+import { toast } from '../../feedback.js';
 import { errorText, fmt, type Translate } from './copy.js';
-import { Note, Spinner } from './parts.js';
+import { CopyPrompt } from './onboarding.js';
+import { Note } from './parts.js';
 import { botName, slackLink } from './status-model.js';
 
 /** What the page remembers about a bot's app after create or update (the
@@ -33,13 +36,15 @@ export interface CreatedApp extends SlackBridgeAppResult {
   action: 'create' | 'update';
 }
 
-export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone }: {
+export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone, adds = false }: {
   t: Translate;
   bot: SlackBridgeBot;
   appId: string;
   dispatch: SlackBridgeDispatch | null;
   onClose: () => void;
   onDone: (result: SlackBridgeAppResult) => void;
+  /** This Host keeps what the app has, and adds what it lacks. */
+  adds?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -53,33 +58,32 @@ export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone }: {
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'apps')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
   return (
     <Dialog
-      open
       role="alertdialog"
       size="sm"
       title={fmt(t, 'slackBridge.appUpdate.title', { bot: name })}
-      onClose={close}
+      onClose={onClose}
+      busy={busy}
       hideClose
+      error={failure}
+      errorTestId="sb-app-update-error"
       data-testid="sb-app-update-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-autofocus="" data-testid="sb-app-update-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" onClick={confirm} disabled={busy} data-testid="sb-app-update-confirm">
-            {busy ? <><Spinner inverse />{t('slackBridge.appUpdate.busy')}</> : t('slackBridge.appUpdate.confirm')}
+          <Button onClick={onClose} data-testid="sb-app-update-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" busy={busy} onClick={confirm} data-testid="sb-app-update-confirm">
+            {t(busy ? 'slackBridge.appUpdate.busy' : adds ? 'slackBridge.appUpdate.adds' : 'slackBridge.appUpdate.confirm')}
           </Button>
         </>
       )}
     >
-      <div className="slb-dialog-body">
+      {adds ? <p data-testid="sb-app-update-adds">{fmt(t, 'slackBridge.appUpdate.addsBody', { app: appId })}</p> : (
         <Note tone="warn" title={t('slackBridge.appUpdate.warnTitle')} testId="sb-app-update-warning">
           <span>{fmt(t, 'slackBridge.appUpdate.warnBody', { app: appId })}</span>
         </Note>
-        <p className="slb-quiet">{t('slackBridge.appUpdate.after')}</p>
-        {failure && <Note tone="err" alert title={failure} testId="sb-app-update-error" />}
-      </div>
+      )}
+      <p className="slb-quiet">{t('slackBridge.appUpdate.after')}</p>
     </Dialog>
   );
 }
@@ -92,7 +96,6 @@ export function DeleteAppDialog({ t, bot, appId, dispatch, onClose, onDone }: {
   onClose: () => void;
   onDone: (result: SlackBridgeAppResult) => void;
 }) {
-  const inputId = useId();
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -108,50 +111,40 @@ export function DeleteAppDialog({ t, bot, appId, dispatch, onClose, onDone }: {
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'apps')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
   return (
     <Dialog
-      open
       role="alertdialog"
       size="sm"
       title={fmt(t, 'slackBridge.appDelete.title', { bot: name })}
-      onClose={close}
+      onClose={onClose}
+      busy={busy}
       hideClose
-      dismissOnScrim={false}
+      description={fmt(t, 'slackBridge.appDelete.body', { app: appId })}
+      error={failure}
+      errorTestId="sb-app-delete-error"
       data-testid="sb-app-delete-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-autofocus="" data-testid="sb-app-delete-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="danger" onClick={confirm} disabled={!matches || busy} data-testid="sb-app-delete-confirm">
-            {busy ? <><Spinner inverse />{t('slackBridge.appDelete.busy')}</> : t('slackBridge.appDelete.confirm')}
+          <Button onClick={onClose} data-testid="sb-app-delete-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="danger" busy={busy} onClick={confirm} disabled={!matches} data-testid="sb-app-delete-confirm">
+            {busy ? t('slackBridge.appDelete.busy') : t('slackBridge.appDelete.confirm')}
           </Button>
         </>
       )}
     >
-      <div className="slb-dialog-body">
-        <p className="slb-dialog-text">{fmt(t, 'slackBridge.appDelete.body', { app: appId })}</p>
-        <p className="slb-quiet" data-testid="sb-app-delete-local">{t('slackBridge.appDelete.local')}</p>
-        <div className="slb-field">
-          <label className="slb-field-label" htmlFor={inputId}>{fmt(t, 'slackBridge.appDelete.typeLabel', { app: appId })}</label>
-          <span className={cx('slb-input-wrap', typed !== '' && !matches && 'is-invalid')}>
-            <input
-              id={inputId}
-              className="slb-input slb-mono"
-              value={typed}
-              placeholder={appId}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              aria-invalid={typed !== '' && !matches ? true : undefined}
-              onChange={event => { setTyped(event.target.value); setFailure(null); }}
-              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); confirm(); } }}
-              data-testid="sb-app-delete-input"
-            />
-          </span>
-        </div>
-        {failure && <Note tone="err" alert title={failure} testId="sb-app-delete-error" />}
-      </div>
+      <p className="slb-quiet" data-testid="sb-app-delete-local">{t('slackBridge.appDelete.local')}</p>
+      <Field label={fmt(t, 'slackBridge.appDelete.typeLabel', { app: appId })}>
+        <Input
+          code
+          value={typed}
+          placeholder={appId}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={(typed !== '' && !matches) || undefined}
+          onChange={event => { setTyped(event.target.value); setFailure(null); }}
+          data-testid="sb-app-delete-input"
+        />
+      </Field>
     </Dialog>
   );
 }
@@ -175,44 +168,41 @@ export function StopRelayDialog({ t, gianConvId, name, dispatch, onClose, onDone
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'channel')); },
     );
   };
-  const close = () => { if (!busy) onClose(); };
   return (
     <Dialog
-      open
       role="alertdialog"
       size="sm"
       title={fmt(t, 'slackBridge.stop.title', { channel: name })}
       description={t('slackBridge.stop.body')}
-      onClose={close}
+      onClose={onClose}
+      busy={busy}
       hideClose
+      error={failure}
+      errorTestId="sb-stop-error"
       data-testid="sb-stop-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={close} disabled={busy} data-autofocus="" data-testid="sb-stop-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="danger" onClick={confirm} disabled={busy} data-testid="sb-stop-confirm">
-            {busy && <Spinner inverse />}{t('slackBridge.stop.confirm')}
+          <Button onClick={onClose} data-testid="sb-stop-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="danger" busy={busy} onClick={confirm} data-testid="sb-stop-confirm">
+            {t('slackBridge.stop.confirm')}
           </Button>
         </>
       )}
-    >
-      {failure && <Note tone="err" alert title={failure} testId="sb-stop-error" />}
-    </Dialog>
+    />
   );
 }
 
 /** A link that looks like a small secondary button and opens in the browser. */
 function SlackLinkButton({ href, children, testId }: { href: string; children: string; testId: string }) {
   return (
-    <a className="ui-btn ui-btn-secondary ui-btn-sm slb-link-btn" href={href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
-      <span className="ui-btn-icon" aria-hidden><ExternalLink /></span>
+    <ButtonLink size="sm" icon={<ExternalLink />} href={href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
       {children}
-    </a>
+    </ButtonLink>
   );
 }
 
 /** Under a bot row after Create Slack app or Update app. */
-export function AppCreatedPanel({ t, bot, app, bound, onConnect, onDismiss, onDelete }: {
+export function AppCreatedPanel({ t, bot, app, bound, onConnect, onDismiss, onDelete, onboarding = false }: {
   t: Translate;
   bot: SlackBridgeBot;
   app: CreatedApp;
@@ -222,17 +212,27 @@ export function AppCreatedPanel({ t, bot, app, bound, onConnect, onDismiss, onDe
   onDismiss: () => void;
   /** An unbound bot's new app can be deleted from here. */
   onDelete?: () => void;
+  /** The bot can do the rest itself. */
+  onboarding?: boolean;
 }) {
-  const install = slackLink(app.installUrl);
+  const [copied, setCopied] = useState(false);
+  const install = slackLink(app.oauthUrl ?? app.installUrl);
   const appToken = slackLink(app.appTokenUrl);
   const name = botName(bot);
   const title = app.action === 'create'
     ? fmt(t, 'slackBridge.appCreated.titleCreated', { app: app.appId })
     : fmt(t, 'slackBridge.appCreated.titleUpdated', { app: app.appId });
   return (
-    <div className="slb-note slb-note-info slb-app-created" role="status" data-testid={`sb-app-created-${bot.botId}`} data-status={app.status}>
-      <div className="slb-note-text">
-        <strong>{title}</strong>
+    <Alert
+      small
+      tone="neutral"
+      icon={null}
+      title={title}
+      className="slb-note"
+      data-testid={`sb-app-created-${bot.botId}`}
+      data-status={app.status}
+      action={<IconButton size="sm" label={t('slackBridge.common.dismiss')} icon={<X />} onClick={onDismiss} />}
+    >
         <span>{t(app.status === 'install_required' ? 'slackBridge.appCreated.installRequired' : 'slackBridge.appCreated.statusOther')}</span>
         <ol className="slb-app-steps">
           <li>
@@ -240,7 +240,7 @@ export function AppCreatedPanel({ t, bot, app, bound, onConnect, onDismiss, onDe
             {install && <SlackLinkButton href={install} testId={`sb-app-install-${bot.botId}`}>{t('slackBridge.appCreated.install')}</SlackLinkButton>}
           </li>
           <li>
-            <span>{t('slackBridge.appCreated.step2Before')}<span className="slb-mono">connections:write</span>{t('slackBridge.appCreated.step2After')}</span>
+            <span>{t('slackBridge.appCreated.step2Before')}<span className="mono">connections:write</span>{t('slackBridge.appCreated.step2After')}</span>
             {appToken && <SlackLinkButton href={appToken} testId={`sb-app-token-link-${bot.botId}`}>{t('slackBridge.appCreated.appToken')}</SlackLinkButton>}
           </li>
           <li>
@@ -250,16 +250,20 @@ export function AppCreatedPanel({ t, bot, app, bound, onConnect, onDismiss, onDe
             </Button>
           </li>
         </ol>
-        <span className="slb-quiet-inline">{t('slackBridge.appCreated.notVerified')}</span>
+        {onboarding && !bound && (
+          <div className="slb-or" aria-live="polite">
+            <span>{fmt(t, copied ? 'slackBridge.setUp.bot.next' : 'slackBridge.appCreated.orBot', { bot: name })}</span>
+            <CopyPrompt t={t} bot={bot} appId={app.appId} onCopied={() => setCopied(true)} onError={message => toast({ kind: 'error', message })} />
+          </div>
+        )}
+        <span className="slb-quiet">{t('slackBridge.appCreated.notVerified')}</span>
         {onDelete && (
           <span>
-            <Button size="sm" variant="ghost" className="slb-danger-text" onClick={onDelete} data-testid={`sb-app-created-delete-${bot.botId}`}>
+            <Button size="sm" variant="danger-soft" onClick={onDelete} data-testid={`sb-app-created-delete-${bot.botId}`}>
               {t('slackBridge.menu.deleteApp')}
             </Button>
           </span>
         )}
-      </div>
-      <IconButton size="sm" className="slb-note-dismiss" label={t('slackBridge.common.dismiss')} icon={<X />} onClick={onDismiss} />
-    </div>
+    </Alert>
   );
 }

@@ -387,6 +387,9 @@ func (e *Engine) afterAssignmentsEnded(ctx context.Context, end endedAssignments
 	e.CloseAnsweredRequests(ctx)
 	e.deliverSoon(ctx, end.botID)
 	e.publishChanged(end.botID)
+	for _, id := range end.ids {
+		e.taskChanged(ctx, end.botID, paAssignOriginPrefix+id)
+	}
 }
 
 // undoUnsentAssignment removes an assignment whose message surely did not reach the Worker. It

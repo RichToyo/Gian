@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo } from 'react';
 import { resolvePluginIdInput, type Session, type UserAgentStatus } from '@gian/shared';
 import { AgentLogo } from './AgentLogo.js';
 import { useT } from '../i18n/index.js';
+import { Alert, Button, Dialog, EmptyLine, PickList, PickRow } from '../ui/index.js';
 
 export function sameProxyAgents(
   session: Pick<Session, 'executor' | 'proxy_plugin_id'>,
@@ -34,127 +34,52 @@ export function DeletedAgentDialog({
   onLater: () => void;
 }) {
   const t = useT();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const candidates = useMemo(() => sameProxyAgents(session, agents), [agents, session]);
   const proxyName = resolvePluginIdInput(session.proxy_plugin_id ?? session.executor)
     ?? session.proxy_plugin_id
     ?? session.executor;
 
-  useEffect(() => {
-    const previousFocus = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    const first = dialogRef.current?.querySelector<HTMLElement>('button:not([disabled])');
-    (first ?? dialogRef.current)?.focus();
-    return () => {
-      if (previousFocus?.isConnected) previousFocus.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !busy) {
-        event.preventDefault();
-        onLater();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const focusable = Array.from(
-        dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [],
-      );
-      if (focusable.length === 0) {
-        event.preventDefault();
-        dialogRef.current?.focus();
-        return;
-      }
-      const first = focusable[0]!;
-      const last = focusable.at(-1)!;
-      if (event.shiftKey && (document.activeElement === first || !dialogRef.current?.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current?.contains(document.activeElement))) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [busy, onLater]);
-
-  return createPortal(
-    <div
-      className="confirm-overlay"
-      role="dialog"
-      aria-modal="true"
+  return (
+    <Dialog
+      role="alertdialog"
+      title={t('session.agentDeleted.title')}
+      description={t('session.agentDeleted.description')
+        .replace('{name}', session.agent_name ?? session.agent_id ?? '')
+        .replace('{proxy}', proxyName)}
+      busy={busy}
+      error={error}
+      onClose={onLater}
       data-testid="deleted-agent-overlay"
-    >
-      <div
-        ref={dialogRef}
-        className="confirm-modal deleted-agent-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-busy={busy}
-        aria-labelledby="deleted-agent-title"
-        aria-describedby="deleted-agent-description"
-        tabIndex={-1}
-      >
-        <h2 className="confirm-title" id="deleted-agent-title">
-          {t('session.agentDeleted.title')}
-        </h2>
-        <p className="confirm-msg" id="deleted-agent-description">
-          {t('session.agentDeleted.description')
-            .replace('{name}', session.agent_name ?? session.agent_id ?? '')
-            .replace('{proxy}', proxyName)}
-        </p>
-
-        {candidates.length > 0 ? (
-          <div className="deleted-agent-list" data-testid="deleted-agent-list">
-            {candidates.map(agent => (
-              <button
-                key={agent.id}
-                type="button"
-                className="mp-row deleted-agent-option"
-                data-testid={`deleted-agent-option-${agent.id}`}
-                disabled={busy || sessionBusy}
-                onClick={() => onSelect(agent.id)}
-              >
-                <AgentLogo
-                  proxy={agent.proxy}
-                  fallback={agent.name}
-                  size={28}
-                />
-                <span className="mp-row-body">
-                  <span className="mp-row-title">{agent.name}</span>
-                  <span className="mp-row-sub mono">{agent.home?.path ?? proxyName}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="deleted-agent-empty" data-testid="deleted-agent-empty">
-            {t('session.agentDeleted.empty').replace('{proxy}', proxyName)}
-          </p>
-        )}
-
-        {sessionBusy && (
-          <p className="deleted-agent-busy" role="status">
-            {t('session.agentDeleted.busy')}
-          </p>
-        )}
-        {error && <p className="spaces-error" role="alert">{error}</p>}
-
-        <div className="confirm-actions">
-          <button type="button" className="btn ghost" disabled={busy} onClick={onLater}>
-            {t('session.agentDeleted.later')}
-          </button>
+      footer={(
+        <>
+          <Button onClick={onLater}>{t('session.agentDeleted.later')}</Button>
           {candidates.length === 0 && onOpenAgents && (
-            <button type="button" className="btn primary" disabled={busy} onClick={onOpenAgents}>
-              {t('session.agentDeleted.openAgents')}
-            </button>
+            <Button variant="primary" onClick={onOpenAgents}>{t('session.agentDeleted.openAgents')}</Button>
           )}
-        </div>
-      </div>
-    </div>,
-    document.body,
+        </>
+      )}
+    >
+      {candidates.length > 0 ? (
+        <PickList data-testid="deleted-agent-list">
+          {candidates.map((agent, index) => (
+            <PickRow
+              key={agent.id}
+              icon={<AgentLogo proxy={agent.proxy} fallback={agent.name} size={28} />}
+              name={agent.name}
+              sub={<span className="mono">{agent.home?.path ?? proxyName}</span>}
+              disabled={sessionBusy}
+              {...(index === 0 && { 'data-autofocus': true })}
+              data-testid={`deleted-agent-option-${agent.id}`}
+              onClick={() => onSelect(agent.id)}
+            />
+          ))}
+        </PickList>
+      ) : (
+        <EmptyLine data-testid="deleted-agent-empty">
+          {t('session.agentDeleted.empty').replace('{proxy}', proxyName)}
+        </EmptyLine>
+      )}
+      {sessionBusy && <Alert tone="warning" small>{t('session.agentDeleted.busy')}</Alert>}
+    </Dialog>
   );
 }

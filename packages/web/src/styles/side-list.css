@@ -1,0 +1,114 @@
+/* ============================================================
+   side-list.css: the list of every sidebar (v0.8.5), drawn by
+   src/ui/SideList.tsx. IM, Bots & Sessions, Files, Agents, Automate and
+   Connect have the same rows; a page has no row of its own. Sizes: sizes.css.
+
+   The colours are the skin's --sb-*: a row's text is the sidebar's quiet one,
+   its full one with news, and on the open row the selection's. Icons and times
+   have the colour of their row.
+   ============================================================ */
+
+/* The corner of an avatar of 16, a little to the side of the usual one. */
+.side-list { --presence-x: 0.8px; --presence-y: 3.2px; padding: 0 var(--row-inset) 16px; }
+.side-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
+.side-list ul { margin: 0; padding: 0; list-style: none; }
+
+/* ---------- A row ---------- */
+.side-row, .side-head-go {
+  display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+  width: 100%; min-width: 0; height: var(--row-h); margin: 0; padding: 0 8px;
+  border: 0; border-radius: var(--row-radius); background: none;
+  color: var(--sb-muted); font: var(--fw-regular) var(--fs-text)/1.2 var(--font-sans); text-align: left; cursor: pointer;
+}
+.side-row { transition: background-color var(--time-field) var(--ease-control); }
+.side-row:hover { background: var(--sb-hover); }
+.side-row[data-unread] { color: var(--sb-fg); font-weight: var(--fw-black); }
+.side-row:is([aria-current], [aria-selected="true"]), .side-row:is([aria-current], [aria-selected="true"]):hover { background: var(--sb-active); color: var(--sb-active-fg); }
+.side-row[aria-current] { font-weight: var(--fw-regular); }
+:is(.side-row, .side-head-go):focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; }
+/* In some skins the open row is filled with that very color. */
+.side-row:is([aria-current], [aria-selected="true"]):focus-visible { outline-color: var(--sb-active-fg); }
+.side-row.ctx-on { box-shadow: inset 0 0 0 1.5px var(--sb-focus) !important; }
+/* What goes away, and who cannot be reached now: their corner still says so. */
+.side-row[aria-busy="true"] > :not(.side-end), .side-row[data-offline] > .side-name, .side-row[data-offline] .ui-av > :first-child { opacity: 0.55; }
+
+.side-ic { flex: none; display: grid; place-items: center; width: 16px; height: 16px; }
+.side-ic svg { width: 16px; height: 16px; }
+.side-ic svg.lucide, .side-caret svg { stroke-width: var(--icon-line-16); }
+/* An agent without a logo: its letter in a tile that is only a line, in the text of the row. */
+.side-ic .agent-logo { border-radius: var(--radius-control); }
+.side-ic .agent-logo-fallback { border-color: color-mix(in srgb, currentColor 30%, transparent); background: none; color: inherit; }
+.side-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Where it is narrow this gives way before the name does: at a small ratio the name would lose a part of a pixel, and with it its last letters. */
+.side-after { flex: 0 99999 auto; min-width: 2em; margin-left: -2px; overflow: hidden; font: var(--fw-regular) var(--fs-small)/1.2 var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+.side-row[data-unread]:not([aria-current]) .side-end { color: var(--sb-muted); }
+/* A Slack theme has a colour of its own for it. */
+.side-row:not([aria-current]) .side-after { color: var(--sb-after, var(--sb-muted)); }
+/* What a person reads there, no more note than the name: who is signed in. */
+.side-row:not([aria-current]) .side-after.is-read { color: inherit; }
+.side-end { flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto; font: var(--fw-regular) var(--fs-small)/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.side-end:empty { display: none; }
+.side-mark { display: inline-flex; }
+.side-mark svg { width: 14px; height: 14px; }
+/* A count ends where it does in Slack's list. */
+.side-row .ui-count:last-child { margin-right: -2px; }
+.side-row .ui-count[data-kind="bare"]:last-child { margin-right: 0; }
+.side-add .side-ic { border-radius: var(--radius-control); background: var(--surface-2); }
+.side-add .side-ic svg { width: 12px; height: 12px; }
+
+/* ---------- Under a head, and under a row ---------- */
+/* Each level is one icon further in; the caret stands before the icon. */
+.side-sec .side-row { padding-left: 24px; }
+.side-sec .side-kids .side-row { padding-left: 40px; }
+.side-sec .side-kids .side-kids .side-row { padding-left: 56px; }
+.side-caret { flex: none; display: grid; place-items: center; width: 16px; height: 100%; margin: 0 -8px 0 -16px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.side-caret svg { width: 12px; height: 12px; transition: rotate var(--time-control); }
+.side-caret[aria-expanded="true"] svg, .side-row[aria-expanded="true"] > .side-caret svg { rotate: 90deg; }
+button.side-caret:hover { color: var(--sb-fg); }
+.side-row[aria-current] button.side-caret:hover { color: inherit; }
+button.side-caret:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; border-radius: var(--radius-control); }
+
+/* ---------- A section ---------- */
+.side-sec { margin-top: 10px; }
+.side-sec:first-child { margin-top: 0; }
+.side-head { position: relative; display: flex; align-items: center; }
+.side-head h3 { flex: 1; min-width: 0; margin: 0; }
+.side-head-go { border-radius: var(--radius-control); }
+span.side-head-go { cursor: default; }
+.side-head .ui-count { margin-left: auto; }
+/* The icon turns into the caret; a closed section keeps it. */
+.side-turn { grid-area: 1 / 1; opacity: 0; transition: rotate var(--time-control); }
+.side-head [aria-expanded="true"] .side-turn { rotate: 90deg; }
+.side-head .side-ic > :first-child:not(.side-turn) { grid-area: 1 / 1; }
+.side-head:is(:hover, .is-bare, [data-closed]) .side-turn, .side-head-go:focus-visible .side-turn { opacity: 1; }
+.side-head:is(:hover, [data-closed]) .side-head-go[aria-expanded] .side-ic > :not(.side-turn), .side-head-go[aria-expanded]:focus-visible .side-ic > :not(.side-turn) { opacity: 0; }
+.side-head-acts { position: absolute; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity var(--time-control); }
+.side-head:is(:hover, :focus-within, .acts-stay) > .side-head-acts { opacity: 1; }
+.side-head.acts-stay .side-head-go, .side-head.has-acts:is(:hover, :focus-within) .side-head-go { padding-right: 36px; }
+
+/* ---------- Rows of two lines ---------- */
+/* Only where something is answered or found in the list. */
+.side-row.is-tall { height: auto; align-items: flex-start; padding-block: 4px; }
+.side-row.is-tall > :is(.side-ic, .side-caret) { height: 20px; }
+.side-lines { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.side-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
+.side-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; color: var(--sb-muted); font: var(--fw-regular) var(--fs-small)/1.3 var(--font-sans); }
+.side-row:is([aria-current], [aria-selected="true"]) .side-sub { color: inherit; }
+
+/* What a chat asks, and the answer: beside it where there is room. */
+.side-ask { flex: 1 1 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-ask code { font: 12px/1.3 var(--font-mono); }
+.side-decide { display: flex; gap: 6px; }
+
+/* ---------- A list of pages ---------- */
+/* Settings: an icon and a name, a little apart, under a head without a caret. */
+.side-list.is-pages .side-row { height: var(--nav-item-h); margin-bottom: var(--nav-item-gap); border-radius: var(--nav-item-radius); }
+.side-list.is-pages .side-sec .side-row { padding-left: 8px; }
+.side-list.is-pages .side-head .side-ic { display: none; }
+
+/* What the list says itself: nothing here, still loading. */
+.side-note { margin: 4px 8px 8px; color: var(--sb-muted); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); }
+.side-sec .side-note { margin-left: 48px; }
+.side-list .ui-alert { margin-bottom: 8px; }
+
+@media (hover: none) { .side-head-acts { opacity: 1; } }

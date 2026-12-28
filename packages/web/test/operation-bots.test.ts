@@ -11,6 +11,7 @@ import { createOperationDispatcher } from '../src/operations/dispatcher.js';
 import { registry } from '../src/operations/registry.js';
 import { wireBotOperations } from '../src/operations/bots.js';
 import { OPERATION_POLICIES } from '../src/operations/types.js';
+import { answeredAsk } from './go-host.js';
 import { mockFetch } from './setup.js';
 
 describe('bot operations', () => {
@@ -31,22 +32,31 @@ describe('bot operations', () => {
     mockFetch(async (input, init) => {
       posts.push(`${init?.method} ${String(input)} ${String(init?.body)}`);
       await new Promise(resolve => setTimeout(resolve, 5));
-      return Response.json({ ask: { id: 'ask-1', status: 'answered', answer: 'Yes' } });
+      return Response.json(answeredAsk({ id: 'ask-1', botId: 'lead', question: 'Ship it?', options: ['Yes', 'No'] }, 'Yes'));
     });
     const [first, second] = await Promise.all([
       answerBotAsk('lead', 'ask-1', 'Yes'),
       answerBotAsk('lead', 'ask-1', 'Yes'),
     ]);
     expect(posts).toEqual(['POST /api/pa/bots/lead/asks/ask-1/answer {"answer":"Yes"}']);
-    expect(first).toEqual({ id: 'ask-1', status: 'answered', answer: 'Yes' });
+    // In the app's words: the Host sends times as text and leaves out what is empty.
+    expect(first).toEqual({
+      id: 'ask-1', botId: 'lead', jobId: null, sessionId: null, interactionId: null, question: 'Ship it?', options: ['Yes', 'No'],
+      status: 'answered', answer: 'Yes', createdAt: Date.parse('2026-12-26T20:01:00.000Z'), answeredAt: Date.parse('2026-12-26T20:05:00.000Z'),
+    });
     expect(second).toEqual(first);
+  });
+
+  it('reads the answer of the older Host, too, which has a name around it', async () => {
+    mockFetch(async () => Response.json({ ask: answeredAsk({ id: 'ask-1', botId: 'lead', question: 'Ship it?' }, 'Yes') }));
+    expect(await answerBotAsk('lead', 'ask-1', 'Yes')).toMatchObject({ id: 'ask-1', status: 'answered', answer: 'Yes' });
   });
 
   it('runs two different saves of one file on their own', async () => {
     const bodies: unknown[] = [];
     mockFetch(async (_input, init) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ path: 'MEMORY.md', size: 1, modifiedAt: 1 });
+      return Response.json({ ok: true, path: 'MEMORY.md' });
     });
     await Promise.all([
       saveBotMemoryFile('lead', 'MEMORY.md', 'one'),

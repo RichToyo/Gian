@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { before, it, type TestContext } from 'node:test';
-import type { BrowserWindowConstructorOptions, Rectangle } from 'electron';
+import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions, Rectangle } from 'electron';
 
 // Resolve only the controller's Electron import to these in-process doubles.
 let MenubarController: typeof import('../src/menubar-controller.js').MenubarController;
@@ -31,7 +34,7 @@ export const screen = Object.assign(new EventEmitter(), {
   }),
 });
 export const app = { isPackaged: true };
-export const dialog = {}, Menu = {};
+export const Menu = { buildFromTemplate: (items: MenuItemConstructorOptions[]) => items };
 export const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false }), powerMonitor = new EventEmitter();
 export const nativeImage = { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) };
 const handlers = new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>();
@@ -49,7 +52,10 @@ export class Tray extends EventEmitter {
   setIgnoreDoubleClickEvents() {}
   tooltip = '';
   setToolTip(value: string) { this.tooltip = value; }
-  setTitle() {}
+  title = '';
+  setTitle(value: string) { this.title = value; }
+  menu: MenuItemConstructorOptions[] = [];
+  popUpContextMenu(menu: unknown) { this.menu = menu as MenuItemConstructorOptions[]; }
   destroy() {}
 }
 
@@ -83,14 +89,14 @@ export class BrowserWindow extends EventEmitter {
   destroy() { this.emit('closed'); }
 }
 
-function setup(t: TestContext, request: (path: string) => Promise<unknown> = async () => null) {
+function setup(t: TestContext, request: (path: string, body?: unknown) => Promise<unknown> = async () => null, options = {}) {
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   t.after(() => Object.defineProperty(process, 'platform', { value: platform }));
   const controller = new MenubarController({
     webUrl: 'http://example.test', hostUrl: 'http://example.test', preloadPath: '', iconPath: '',
     preferencesPath: '', desktopToken: null, tokenHeader: '',
-    request, navigate: async () => {}, quit() {},
+    request, navigate: async () => {}, quit() {}, ...options,
   });
   t.after(() => controller.dispose());
   return Object.assign((bounds: Rectangle) => {
@@ -212,4 +218,57 @@ it('sends an open panel each change of the theme, the mode, the gradient and the
   const fallback = await update({ custom_theme: { ...custom, colors: ['red'] } });
   assert.deepEqual([fallback.skin, fallback.glass, 'theme' in fallback], ['default-light', true, false]);
   assert.notEqual(panel.vibrancy.at(-1), null);
+});
+
+it('has the native menu on a right click: the number beside the icon, and Quit', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'gian-menubar-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const today = { ...usage, totalTokens: 1_500, cacheReadTokens: 300, coverage: 'complete',
+    buckets: [{ from: 1, to: 2, tokens: 1_500, coverage: 'complete' }] };
+  let quits = 0;
+  setup(t, async path => (path === '/api/settings' ? {} : { asOf: 2, today, selectedRange: today, pendingTotal: 0, pending: [] }),
+    { preferencesPath: join(folder, 'preferences.json'), quit: () => { quits++; } });
+  await settle();
+  assert.equal(tray.tooltip, 'Gian: 1,200 active tokens today, 300 cache reads');
+  assert.equal(tray.title, '1.2K');
+
+  tray.emit('right-click');
+  assert.deepEqual(tray.menu.map(item => item.label ?? item.type), ['Show Today Tokens', 'separator', 'Quit Gian']);
+  assert.equal(tray.menu[0]!.checked, true);
+  const press = (item: MenuItemConstructorOptions, checked = false) =>
+    item.click!({ checked } as Electron.MenuItem, undefined, {} as KeyboardEvent);
+  press(tray.menu[0]!, false);
+  await settle();
+  assert.equal(tray.title, '');
+  tray.emit('right-click');
+  assert.equal(tray.menu[0]!.checked, false);
+  press(tray.menu[2]!);
+  assert.equal(quits, 1);
+});
+
+it('clears when its panel asks, without a question of its own, and takes the Host’s word for the generation', async t => {
+  const asked: unknown[] = [];
+  let fails = false;
+  const click = setup(t, async (path, body) => {
+    if (path !== '/api/usage/clear') return null;
+    asked.push(body);
+    if (fails) throw new Error('GENERATION_CONFLICT');
+    return { generation: 2 };
+  });
+  click(primary);
+  panel.loaded.resolve();
+  await settle();
+  const request = { idempotencyKey: 'key-1', generation: 1 };
+  const own = { sender: panel.webContents, senderFrame: panel.webContents.mainFrame };
+  const clear = (event: unknown = own, value: unknown = request) => handlers.get('menubar:clear')!(event, value);
+  assert.deepEqual(await clear(), { generation: 2 });
+  assert.deepEqual(asked, [request]);
+  // Another page, another frame of this one, a request without a generation: nothing reaches the Host.
+  await assert.rejects(clear({ ...own, sender: new EventEmitter() }), /rejected/);
+  await assert.rejects(clear({ ...own, senderFrame: { url: panel.webContents.mainFrame.url } }), /rejected/);
+  await assert.rejects(clear(own, { idempotencyKey: 'key-1' }), /Invalid clear request/);
+  assert.equal(asked.length, 1);
+  // The numbers were cleared elsewhere meanwhile: the Host says no, and so does the app.
+  fails = true;
+  await assert.rejects(clear(), /GENERATION_CONFLICT/);
 });

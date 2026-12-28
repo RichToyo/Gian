@@ -36,8 +36,7 @@ describe('agent.create operation identity', () => {
     vi.mocked(pickAgentHome).mockResolvedValue('/Users/test/home');
     const operation = registry.get('agent.pickHome');
     await expect(operation.execute({})).resolves.toBe('/Users/test/home');
-    expect(pickAgentHome).toHaveBeenLastCalledWith(undefined);
     await expect(operation.execute({ agentId: 'agent-1' })).resolves.toBe('/Users/test/home');
-    expect(pickAgentHome).toHaveBeenLastCalledWith('agent-1');
+    expect(vi.mocked(pickAgentHome).mock.calls).toEqual([[], []]);
   });
 });

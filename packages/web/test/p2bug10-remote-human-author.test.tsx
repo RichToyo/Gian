@@ -109,7 +109,7 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(within(selfRow).queryByText('BOT')).toBeNull();
     // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
     fireEvent.click(within(selfRow).getByTestId('act-more-msg-self'));
-    expect(within(selfRow).getByTestId('act-edit-msg-self')).toBeTruthy();
+    expect(screen.getByTestId('act-edit-msg-self')).toBeTruthy();
 
     // 2. Remote human peer (Alice R2) renders real display name & "A" avatar, NOT "You", NO BOT tag, NOT editable.
     const aliceRow = screen.getByTestId('post-msg-alice');
@@ -120,7 +120,7 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(within(aliceRow).getByTestId('identity-face').textContent).toBe('A');
     // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
     fireEvent.click(within(aliceRow).getByTestId('act-more-msg-alice'));
-    expect(within(aliceRow).queryByTestId('act-edit-msg-alice')).toBeNull();
+    expect(screen.queryByTestId('act-edit-msg-alice')).toBeNull();
 
     // 3. Handle-only remote human peer renders "@bob_r2", NOT "You", NO BOT tag.
     const bobRow = screen.getByTestId('post-msg-bob');
@@ -130,7 +130,7 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(within(bobRow).queryByText('BOT')).toBeNull();
     // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
     fireEvent.click(within(bobRow).getByTestId('act-more-msg-bob'));
-    expect(within(bobRow).queryByTestId('act-edit-msg-bob')).toBeNull();
+    expect(screen.queryByTestId('act-edit-msg-bob')).toBeNull();
 
     // 4. Remote bot renders bot name + host label + BOT badge.
     const botRow = screen.getByTestId('post-msg-rbot');

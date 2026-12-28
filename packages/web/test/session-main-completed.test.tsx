@@ -124,6 +124,30 @@ describe('Session transcript isolation', () => {
     expect(view.container.querySelector('.trow-detail')).toBeNull();
   });
 
+  it('a transcript at its end stays there when a picture in the last answer arrives, but not what is unfolded by hand or searched', async () => {
+    const { paint } = fakeResizeObserver();
+    try {
+      const thought: TranscriptItem = { kind: 'reasoning', id: 'r1', variant: 'full', text: 'a thought', ts: 1_000, turn: 1 };
+      const answer: TranscriptItem = { kind: 'assistant', id: 'a1', text: 'Here it is.', exec: 'codex', ts: 2_000, turn: 1 };
+      render(sessionMainElement(sessionContractFixture({ id: 'session-a', status: 'done' }), [thought, answer], [], sessionCallbacks()));
+      const scroller = document.querySelector<HTMLElement>('.main-scroll')!;
+      const box = sized(scroller, { view: 309, width: 600, all: 1408 });
+      const list = scroller.firstElementChild!;
+      const at = (top: number) => { scroller.scrollTop = top; fireEvent.scroll(scroller); };
+      paint(scroller);
+      at(1099);
+      box.all += 240;
+      paint(list);
+      expect(scroller.scrollTop).toBe(1099 + 240);
+      await userEvent.click(screen.getByText('a thought'));
+      box.all += 60;
+      paint(list);
+      expect(scroller.scrollTop).toBe(1099 + 240);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a transcript left at its end stays there when the composer grows, one further up keeps its place', () => {
     const { paint } = fakeResizeObserver();
     try {
@@ -162,7 +186,7 @@ describe('SES-COMPLETE-001: completed Session composer', () => {
     expect(screen.getByRole('textbox'))
       .toHaveAttribute('aria-placeholder', 'Reopen this conversation to send a message');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Add context' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add files and more' })).toBeDisabled();
     expectReadOnlyQueue();
 
     await userEvent.click(screen.getByRole('button', { name: 'Reopen' }));

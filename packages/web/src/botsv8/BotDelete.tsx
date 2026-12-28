@@ -10,13 +10,11 @@
  */
 import { forgetBotLook } from '../identity/looks.js';
 import { useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
-import { CircleAlert } from 'lucide-react';
 import { deleteBot } from '../bots/bots-client.js';
 import { refreshBots } from '../bots/bots-store.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
-import { DialogShell } from '../views/workspace-dialog.js';
+import { Button, Dialog } from '../ui/index.js';
 
 interface DeleteRequest { bot: { id: string; name: string }; resolve: (result: { ok: boolean }) => void }
 let request: DeleteRequest | null = null;
@@ -58,18 +56,22 @@ function BotDeleteDialog({ request: current }: { request: DeleteRequest }) {
   const { bot } = current;
   const close = (ok: boolean) => { setRequest(null); current.resolve({ ok }); };
   const title = t('bot.delete.title').replace('{name}', bot.name);
-  return createPortal(
-    <DialogShell title={title} busy={false} onClose={() => close(false)}>
-      <div className="b8-del-dialog" data-testid="bot-delete-dialog">
-        <p className="b8-del-message" data-testid="bot-delete-message"><CircleAlert aria-hidden className="b8-del-ic" />{t('bot.delete.message')}</p>
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" onClick={() => close(false)} data-testid="bot-delete-cancel">{t('common.cancel')}</button>
-          <button type="button" className="btn sm b8-del-confirm" onClick={() => close(true)} data-testid="bot-delete-confirm">
+  return (
+    <Dialog
+      size="sm"
+      role="alertdialog"
+      title={title}
+      description={<span data-testid="bot-delete-message">{t('bot.delete.message')}</span>}
+      onClose={() => close(false)}
+      data-testid="bot-delete-dialog"
+      footer={(
+        <>
+          <Button onClick={() => close(false)} data-testid="bot-delete-cancel">{t('common.cancel')}</Button>
+          <Button variant="danger" onClick={() => close(true)} data-testid="bot-delete-confirm">
             {t('bot.delete.confirm')}
-          </button>
-        </div>
-      </div>
-    </DialogShell>,
-    document.body,
+          </Button>
+        </>
+      )}
+    />
   );
 }

@@ -21,6 +21,7 @@ func (e *Engine) notifyAskLifecycle(ctx context.Context, event AskLifecycleEvent
 	e.writeMu.Lock()
 	hook := e.askLifecycleHook
 	e.writeMu.Unlock()
+	e.askChanged(ctx, event.BotID, event.AskID)
 	if hook != nil {
 		hook(ctx, event)
 	}

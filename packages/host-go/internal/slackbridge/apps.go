@@ -7,19 +7,27 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var appIDPattern = regexp.MustCompile(`^A[A-Z0-9_]{2,31}$`)
 
 type appTokens struct {
-	Configuration string `json:"configurationToken"`
-	Refresh       string `json:"refreshToken"`
+	Configuration string `json:"access_token"`
+	Refresh       string `json:"refresh_token"`
+	ExpiresAt     int64  `json:"expires_at"`
+	TeamID        string `json:"team_id,omitempty"`
 }
 
-func (m *Manager) saveAppTokens(pair appTokens) error {
+// All writers, including the legacy /apps/tokens route, hold writeMu until
+// both the sealed bundle and the in-memory snapshot have been replaced.
+func (m *Manager) saveAppTokens(pair appTokens, rotatedAt int64) error {
 	bundle, err := m.secrets.Update(func(b *TokenBundle) error {
 		b.ConfigurationToken = pair.Configuration
 		b.RefreshToken = pair.Refresh
+		b.ConfigExpiresAt = pair.ExpiresAt
+		b.ConfigTeamID = pair.TeamID
+		b.ConfigRotatedAt = rotatedAt
 		return nil
 	})
 	if err == nil {
@@ -39,57 +47,49 @@ func (m *Manager) handleAppTokens(w http.ResponseWriter, r *http.Request) {
 		m.writeAPIError(w, &ValidationError{Message: "supply both configurationToken and refreshToken"})
 		return
 	}
-	pair := appTokens{strings.TrimSpace(*p.Configuration), strings.TrimSpace(*p.Refresh)}
-	if (pair.Configuration != "" || pair.Refresh != "") && (!strings.HasPrefix(pair.Configuration, "xoxe.xoxp-") || !strings.HasPrefix(pair.Refresh, "xoxe-")) {
+	pair := appTokens{Configuration: strings.TrimSpace(*p.Configuration), Refresh: strings.TrimSpace(*p.Refresh)}
+	if pair != (appTokens{}) && !pair.valid() {
 		m.writeAPIError(w, &ValidationError{Message: "invalid Slack configuration token pair"})
 		return
 	}
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	if err := m.saveAppTokens(pair); err != nil {
+	if err := m.saveAppTokens(pair, 0); err != nil {
 		m.writeAPIError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, m.Status(r.Context()))
 }
 
-// Rotate once, and persist both replacements before retrying a rejected request.
-// Never retry ambiguous transport failures, especially on create or delete.
-func (m *Manager) callManifest(ctx context.Context, action string, form url.Values, out any) error {
+// Callers hold writeMu across the complete operation, including preflight,
+// rotation and the single retry. Never replay an ambiguous transport failure.
+func (m *Manager) callManifestLocked(ctx context.Context, action string, form url.Values, out any) error {
 	m.mu.RLock()
-	token, refresh := m.tokens.ConfigurationToken, m.tokens.RefreshToken
+	token, expires := m.tokens.ConfigurationToken, m.tokens.ConfigExpiresAt
 	m.mu.RUnlock()
 	if token == "" {
 		return &ValidationError{Message: "configuration token required"}
+	}
+	nearExpiry := expires > 0 && expires <= time.Now().Add(15*time.Minute).Unix()
+	if nearExpiry {
+		var err error
+		token, err = m.rotateLocked(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	client := m.primaryClient()
 	method := "apps.manifest." + action
 	err := client.callForm(ctx, method, token, form, out)
 	var api *SlackAPIError
-	if !errors.As(err, &api) || refresh == "" || (api.Code != "token_expired" && api.Code != "invalid_auth" && api.Code != "expired_token") {
+	if nearExpiry || !errors.As(err, &api) || (api.Code != "token_expired" && api.Code != "invalid_auth" && api.Code != "expired_token") {
 		return err
 	}
-	const rotate = "tooling.tokens.rotate"
-	body := url.Values{"refresh_token": {refresh}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.apiBase+"/"+rotate, strings.NewReader(body.Encode()))
+	token, err = m.rotateLocked(ctx)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var result struct {
-		Token   string `json:"token"`
-		Refresh string `json:"refresh_token"`
-	}
-	if err = client.doSlackAPI(req, rotate, &result); err != nil {
-		return err
-	}
-	if result.Token == "" || result.Refresh == "" {
-		return errors.New("incomplete Slack rotation response")
-	}
-	if err = m.saveAppTokens(appTokens{result.Token, result.Refresh}); err != nil {
-		return err
-	}
-	return client.callForm(ctx, method, result.Token, form, out)
+	return client.callForm(ctx, method, token, form, out)
 }
 
 func (m *Manager) handleManifestAction(w http.ResponseWriter, r *http.Request, action string) {
@@ -98,52 +98,46 @@ func (m *Manager) handleManifestAction(w http.ResponseWriter, r *http.Request, a
 		AppID   string `json:"appId"`
 		Confirm string `json:"confirmAppId"`
 	}
-	if decodeJSONBody(r, false, &body) != nil || (action != "create" && !appIDPattern.MatchString(body.AppID)) || (action == "create" && body.AppID != "") || (action == "delete" && body.Confirm != body.AppID) {
-		m.writeAPIError(w, &ValidationError{Message: "invalid app request; deletion requires confirmAppId equal to appId"})
+	if decodeJSONBody(r, false, &body) != nil {
+		m.writeAPIError(w, &ValidationError{Message: "invalid Slack app request"})
 		return
 	}
-	form := url.Values{}
-	if action != "create" {
-		form.Set("app_id", body.AppID)
-	}
-	if action != "delete" {
-		manifest, err := m.GenerateManifest(body.BotID)
-		if err != nil {
-			m.writeAPIError(w, err)
+	if action == "delete" {
+		if !appIDPattern.MatchString(body.AppID) || body.Confirm != body.AppID {
+			m.writeAPIError(w, &ValidationError{Message: "deletion requires confirmAppId equal to appId"})
 			return
 		}
-		form.Set("manifest", manifest.ManifestJSON)
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		if err := m.callManifestLocked(r.Context(), action, url.Values{"app_id": {body.AppID}}, nil); err != nil {
+			m.onboardingError(w, err)
+			return
+		}
+		writeJSONResponse(w, 200, map[string]any{"ok": true, "appId": body.AppID, "status": "deleted"})
+		return
 	}
-	// Deliberately ignore credentials returned by Slack on creation.
-	var result struct {
-		AppID string `json:"app_id"`
+	report, err := m.OnboardApp(r.Context(), action, body.BotID, body.AppID)
+	if err != nil {
+		m.onboardingError(w, err)
+		return
 	}
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
-	err := m.callManifest(r.Context(), action, form, &result)
+	if action == "validate" || action == "audit" {
+		writeJSONResponse(w, 200, report)
+		return
+	}
+	// Preserve the existing installUrl contract while exposing the precise OAuth page.
+	writeJSONResponse(w, 200, map[string]any{
+		"ok": true, "appId": report.AppID, "status": "install_required",
+		"installUrl":  "https://api.slack.com/apps/" + report.AppID + "/install-on-team",
+		"appTokenUrl": report.GeneralURL, "oauthUrl": report.OAuthURL, "nextSteps": report.NextSteps, "summary": report.Summary,
+	})
+}
+
+func (m *Manager) onboardingError(w http.ResponseWriter, err error) {
 	var invalid *ValidationError
 	if errors.As(err, &invalid) {
-		m.writeAPIError(w, err)
+		m.writeAPIError(w, invalid)
 		return
 	}
-	if action == "create" {
-		body.AppID = result.AppID
-	}
-	if err != nil || !appIDPattern.MatchString(body.AppID) {
-		code := ClassifyErrorCode(err)
-		if code == "" {
-			code = ErrCodeSlackError
-		}
-		writeJSONResponse(w, 502, map[string]string{"code": "SLACK_API_ERROR", "error": "Slack app operation failed", "errorCode": code})
-		return
-	}
-	response := map[string]any{"ok": true, "appId": body.AppID, "status": "deleted"}
-	if action != "delete" {
-		settings := "https://api.slack.com/apps/" + body.AppID
-		// Socket Mode manifests do not register an OAuth redirect URL.
-		response["installUrl"] = settings + "/install-on-team"
-		response["appTokenUrl"] = settings + "/general"
-		response["status"] = "install_required"
-	}
-	writeJSONResponse(w, 200, response)
+	writeJSONResponse(w, 502, map[string]string{"code": "SLACK_API_ERROR", "error": "Slack onboarding failed", "errorCode": ClassifyErrorCode(err)})
 }

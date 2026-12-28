@@ -13,12 +13,14 @@
  * - Reads are acknowledged only for the visible scope with the page's
  *   issued fence (see `visibleReadAck`).
  */
+import { answeredHere } from './answered-text.js';
 import {
   conversationDirectorySchema,
   conversationEventSchema,
   conversationHistorySchema,
   conversationReceiptSchema,
   conversationThreadSchema,
+  onClockChange,
   taskActivityPageSchema,
   taskProjectionSchema,
 } from '@gian/shared';
@@ -36,6 +38,10 @@ import type {
   ConversationThread,
   TaskProjection,
 } from './shared-types.js';
+
+/** The directory as the adapter joins it. The shared schema is for one page and
+ *  ends at 100: with more channels and direct messages than that, none showed. */
+const wholeDirectorySchema = conversationDirectorySchema.extend({ items: conversationDirectorySchema.shape.items.element.array() });
 
 export interface PageQuery { cursor?: string; around?: string; limit?: number }
 
@@ -104,7 +110,18 @@ export class ConversationStore {
   start(): void {
     if (this.unsubscribe) return;
     if (this.readSignal.aborted) this.readSession = new AbortController();
-    this.unsubscribe = this.adapter.subscribe(event => { void this.handleEvent(event); });
+    const offEvents = this.adapter.subscribe(event => { void this.handleEvent(event); });
+    const offClock = onClockChange(() => this.rewriteTimes());
+    this.unsubscribe = () => { offEvents(); offClock(); };
+  }
+
+  /** The times that stand in the words of a message, in the clock of now (answered-text.ts). */
+  private rewriteTimes(): void {
+    this.emit({ channels: new Map([...this.snapshot.channels].map(([id, state]) => [id, {
+      ...state,
+      history: state.history && answeredHere(state.history),
+      threads: new Map([...state.threads].map(([root, thread]) => [root, answeredHere(thread)])),
+    }])) });
   }
 
   stop(): void {
@@ -171,7 +188,7 @@ export class ConversationStore {
   async loadDirectory(): Promise<ConversationDirectory | null> {
     const load = this.begin('\u0000directory');
     try {
-      const page = conversationDirectorySchema.parse(await this.adapter.directory(load.signal));
+      const page = wholeDirectorySchema.parse(await this.adapter.directory(load.signal));
       if (!load.current()) return null;
       const revoked = new Set([...this.snapshot.channels].filter(([, state]) => state.revoked).map(([id]) => id));
       this.emit({ directory: page.items.filter(entry => !revoked.has(entry.channelId)), directoryLoaded: true });

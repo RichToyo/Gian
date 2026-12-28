@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useT } from '../i18n/index.js';
-import { DialogShell } from '../views/workspace-dialog.js';
+import { Button, Dialog } from '../ui/index.js';
 
 /**
  * Closing unsaved files asks first (VS Code style): "Save changes to
@@ -29,41 +28,42 @@ export function UnsavedChangesDialog({ names, onSave, onDontSave, onCancel }: {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (busy) return;
-      if (event.key === 'Enter') { event.preventDefault(); void save(); }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') { event.preventDefault(); onDontSave(); }
+      if (busy || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'd') return;
+      event.preventDefault();
+      onDontSave();
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
   });
-  return createPortal(
-    <DialogShell
+  return (
+    <Dialog
+      size="sm"
+      role="alertdialog"
+      hideClose
       title={many ? t('editor.unsaved.titleMany').replace('{n}', String(names.length)) : t('editor.unsaved.title').replace('{name}', names[0] ?? '')}
+      description={t('editor.unsaved.message')}
       busy={busy}
       onClose={onCancel}
-    >
-      <div className="unsaved-dialog" data-testid="unsaved-dialog">
-        {many && (
-          <ul className="unsaved-list">
-            {names.map(name => <li key={name}>{name}</li>)}
-          </ul>
-        )}
-        <p className="unsaved-note">{t('editor.unsaved.message')}</p>
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" disabled={busy} data-testid="unsaved-dont-save" onClick={onDontSave}>
+      data-testid="unsaved-dialog"
+      footer={(
+        <>
+          <Button className="is-apart" data-testid="unsaved-dont-save" onClick={onDontSave}>
             {t('editor.unsaved.dontSave')}
-          </button>
-          <span className="sp" />
-          <button type="button" className="btn sm secondary" disabled={busy} data-testid="unsaved-cancel" onClick={onCancel}>
+          </Button>
+          <Button data-testid="unsaved-cancel" onClick={onCancel}>
             {t('editor.unsaved.cancel')}
-          </button>
-          <button type="button" className="btn sm primary" disabled={busy} data-testid="unsaved-save" autoFocus
-                  onClick={() => { void save(); }}>
+          </Button>
+          <Button variant="primary" busy={busy} data-testid="unsaved-save" data-autofocus onClick={() => { void save(); }}>
             {t(many ? 'editor.unsaved.saveAll' : 'editor.unsaved.save')}
-          </button>
-        </div>
-      </div>
-    </DialogShell>,
-    document.body,
+          </Button>
+        </>
+      )}
+    >
+      {many && (
+        <ul className="unsaved-list">
+          {names.map(name => <li key={name}>{name}</li>)}
+        </ul>
+      )}
+    </Dialog>
   );
 }

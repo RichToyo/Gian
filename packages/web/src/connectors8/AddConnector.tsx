@@ -1,14 +1,18 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { LoaderCircle, Play, RotateCcw } from 'lucide-react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Play, Plus, RotateCcw } from 'lucide-react';
+import { EnvRows } from '../agents/EnvEditor.js';
+import { draftFromConfig, validateDraft, type EnvDraftRow, type LaunchIssue } from '../agents/launch-model.js';
 import { createBotConnector, type BotConnector, type BotView } from '../bots/bots-client.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
-import { Button, Dialog, Segmented, Switch, cx } from '../ui/index.js';
+import { Alert, Button, Checkbox, Dialog, Field, Input, Row, Segmented, Status, Switch, TextArea } from '../ui/index.js';
+import { useHostFeatures } from '../utils/host-features.js';
+import { canPickFolder, pickFolder } from '../utils/pick-folder.js';
 import { HoldTab, TabInFrontContext } from '../workbench/dirty-tabs.js';
-import { EntryIcon, Field, HealthChip, IconPicker, TokenField, errorWords, healthReason, say, usualIcon } from './connector-parts.js';
+import { EntryIcon, HealthStatus, IconPicker, TokenField, errorWords, healthReason, say, usualIcon } from './connector-parts.js';
 import {
   addMcpServer, checkConnector, inboundId, isBuiltinName, joinCommand, nameKey, splitCommand, testConnector, useProbe,
-  type ConnectorEntry, type McpConfig, type McpTransport,
+  type ConnectorEntry, type McpConfig, type McpTransport, type Secrets,
 } from './connectors-adapter.js';
 import { LIMITS, refreshInbound, type Inbound } from './inbound.js';
 import { SendEvents } from './SendEvents.js';
@@ -41,38 +45,38 @@ export function AboutFields({ value, usual, error, hint, onChange }: {
   const t = useT();
   return (
     <>
-      <Field label={t('conn8.add.name')} error={error} hint={hint}>
-        {control => (
-          <input {...control} className="input8" data-autofocus data-testid="conn8-add-name" value={value.name} maxLength={120}
-                 placeholder={t('conn8.add.namePlaceholder')} onChange={event => onChange({ ...value, name: event.target.value })} />
-        )}
+      <Field label={t('conn8.add.name')} error={error} errorTestId="conn8-add-error" help={!error && hint}>
+        <Input data-autofocus data-testid="conn8-add-name" value={value.name} maxLength={120}
+               placeholder={t('conn8.add.namePlaceholder')} onChange={event => onChange({ ...value, name: event.target.value })} />
       </Field>
       <Field label={t('conn8.add.description')}>
-        {control => (
-          <textarea {...control} className="input8 c8-area" rows={2} maxLength={1000} data-testid="conn8-add-description" value={value.description}
-                    placeholder={t('conn8.add.descriptionPlaceholder')} onChange={event => onChange({ ...value, description: event.target.value })} />
-        )}
+        <TextArea rows={2} maxLength={1000} data-testid="conn8-add-description" value={value.description}
+                  placeholder={t('conn8.add.descriptionPlaceholder')} onChange={event => onChange({ ...value, description: event.target.value })} />
       </Field>
-      <div className="field8">
-        <span className="cap8" aria-hidden>{t('conn8.add.icon')}</span>
+      <Field group label={t('conn8.add.icon')}>
         <IconPicker value={value.icon} usual={usual} onPick={icon => onChange({ ...value, icon })} />
-      </div>
+      </Field>
     </>
   );
 }
 
-export interface ServerDraft { transport: McpTransport; command: string; url: string; env: string }
-/** At an address: that is what agents can use. */
-export const emptyServer: ServerDraft = { transport: 'streamable-http', command: '', url: '', env: '' };
+export interface ServerDraft { transport: McpTransport; command: string; url: string; env: string; cwd: string; vars: EnvDraftRow[] }
+/** At an address: that is what agents can use with every Host. */
+export const emptyServer: ServerDraft = { transport: 'streamable-http', command: '', url: '', env: '', cwd: '', vars: [] };
 export const serverDraft = (mcp: McpConfig): ServerDraft => ({
   transport: mcp.transport, command: mcp.command ? joinCommand(mcp.command, mcp.args) : '', url: mcp.url ?? '', env: mcp.envKeys.join('\n'),
+  cwd: mcp.cwd ?? '', vars: draftFromConfig({ supported: true, env: [], customArgs: [], customEnv: mcp.env ?? {}, secretEnvKeys: mcp.secretKeys ?? [] }).env,
 });
 
-export interface ServerProblem { field: 'target' | 'env'; text: string }
+/** `vars` says at the row what is wrong with it (`issues`). */
+export interface ServerProblem { field: 'target' | 'env' | 'cwd' | 'vars'; text: string; issues?: LaunchIssue[] }
+/** What the Host takes only as a secret (connector/stdio_config.go `sensitiveEnv`). */
+const SENSITIVE = /(^|_)(token|secret|password|passwd|api_?key|private_?key|credentials?)($|_)/i;
 
-/** The settings of a server, or what is wrong with what was typed. */
-export function readServer(draft: ServerDraft, t: T): { mcp: McpConfig } | { problem: ServerProblem } {
-  const wrong = (field: ServerProblem['field'], text: string) => ({ problem: { field, text } });
+/** The settings of a server, or what is wrong with what was typed. `commands`:
+ *  this Host runs a command for agents and takes all of its settings. */
+export function readServer(draft: ServerDraft, t: T, commands: boolean): { mcp: McpConfig; secrets: Secrets } | { problem: ServerProblem } {
+  const wrong = (field: ServerProblem['field'], text: string, issues?: LaunchIssue[]) => ({ problem: { field, text, ...(issues ? { issues } : {}) } });
   const envKeys = [...new Set(draft.env.split(/[\s,]+/).map(word => word.split('=')[0]!).filter(Boolean))];
   let mcp: McpConfig;
   if (draft.transport === 'stdio') {
@@ -82,6 +86,7 @@ export function readServer(draft: ServerDraft, t: T): { mcp: McpConfig } | { pro
     if (!command) return wrong('target', t('conn8.add.commandRequired'));
     if (command.startsWith('~')) return wrong('target', t('conn8.add.commandTilde'));
     if (/^[A-Za-z_]\w*=/.test(command)) return wrong('target', t('conn8.add.commandAssign'));
+    if (commands && !command.startsWith('/') && /[\s/]/.test(command)) return wrong('target', t('conn8.add.commandPath'));
     mcp = { transport: 'stdio', command, args, envKeys };
   } else {
     const url = draft.url.trim();
@@ -90,39 +95,85 @@ export function readServer(draft: ServerDraft, t: T): { mcp: McpConfig } | { pro
     if (new URL(url).username || new URL(url).password) return wrong('target', t('conn8.add.urlSecret'));
     mcp = { transport: draft.transport, url, envKeys: [] };
   }
+  const secrets: Secrets = {};
+  // A server that becomes one at an address leaves none of this behind.
+  if (commands) Object.assign(mcp, { cwd: '', env: {}, secretKeys: [] });
+  if (commands && mcp.transport === 'stdio') {
+    const cwd = draft.cwd.trim();
+    if (cwd && !cwd.startsWith('/')) return wrong('cwd', t('conn8.add.cwdPath'));
+    const vars = draft.vars.filter(row => row.key.trim() || row.value || row.stored).map(row => ({ ...row, key: row.key.trim() }));
+    const issues = validateDraft({ args: [], env: vars }, null);
+    for (const { id, key, secret, stored, value } of vars) {
+      const at = { target: { kind: 'env' as const, rowId: id }, key, severity: 'error' as const, source: 'client' as const };
+      if (issues.some(issue => issue.target.kind === 'env' && issue.target.rowId === id)) continue;
+      if (secret && !stored && !value) issues.push({ ...at, code: 'SECRET_VALUE_REQUIRED' });
+      else if (!secret && SENSITIVE.test(key)) issues.push({ ...at, code: 'SENSITIVE', message: say(t, 'conn8.add.envSecret', { name: key }) });
+    }
+    if (issues.length > 0) return wrong('vars', '', issues);
+    const twice = envKeys.find(key => vars.some(row => row.key === key));
+    if (twice) return wrong('env', say(t, 'conn8.add.envTwice', { name: twice }));
+    for (const row of vars) if (row.secret && row.value) secrets[row.key] = row.value;
+    Object.assign(mcp, {
+      cwd, env: Object.fromEntries(vars.filter(row => !row.secret).map(row => [row.key, row.value])), secretKeys: vars.filter(row => row.secret).map(row => row.key),
+    });
+  }
   const bad = mcp.envKeys.find(key => !/^[A-Za-z_]\w*$/.test(key));
-  return bad ? wrong('env', say(t, 'conn8.add.envWrong', { name: bad })) : { mcp };
+  return bad ? wrong('env', say(t, 'conn8.add.envWrong', { name: bad })) : { mcp, secrets };
 }
 
-export function ServerFields({ value, problem, onChange, focus }: {
-  value: ServerDraft; problem: ServerProblem | null; onChange: (value: ServerDraft) => void; focus?: boolean;
+/** What the Host said about these settings, at the field it is about. */
+export function serverRefusal(failure: unknown, t: T): ServerProblem {
+  const text = errorWords(failure);
+  return /\bcwd must be\b/.test(text) ? { field: 'cwd', text: t('conn8.add.cwdMissing') }
+    : { field: 'target', text: /\bsecret unavailable\b/.test(text) ? t('conn8.add.secretNotKept') : text };
+}
+
+export function ServerFields({ value, problem, commands, onChange, focus }: {
+  value: ServerDraft; problem: ServerProblem | null; commands: boolean; onChange: (value: ServerDraft) => void; focus?: boolean;
 }) {
   const t = useT();
   const command = value.transport === 'stdio';
+  const pick = async () => {
+    const cwd = await pickFolder().catch(() => null);
+    if (cwd) onChange({ ...value, cwd });
+  };
   const wrong = (field: ServerProblem['field']) => (problem?.field === field ? problem.text : null);
   return (
     <>
-      <div className="field8">
-        <span className="cap8" aria-hidden>{t('conn8.add.where')}</span>
-        <Segmented<'stdio' | 'http'> size="sm" label={t('conn8.add.where')} value={command ? 'stdio' : 'http'} testIdPrefix="conn8-add-transport"
+      <Field group label={t('conn8.add.where')}>
+        <Segmented<'stdio' | 'http'> label={t('conn8.add.where')} value={command ? 'stdio' : 'http'} testIdPrefix="conn8-add-transport"
                                      options={[{ value: 'http', label: t('conn8.config.url') }, { value: 'stdio', label: t('conn8.config.command') }]}
                                      onValueChange={kind => onChange({ ...value, transport: kind === 'stdio' ? 'stdio' : 'streamable-http' })} />
-        <div role="status" data-testid="conn8-add-not-yet">{command && <span className="c8-near">{t('conn8.agents.command')}</span>}</div>
-      </div>
-      <Field label={t(command ? 'conn8.config.command' : 'conn8.config.url')} error={wrong('target')} hint={t(command ? 'conn8.add.commandHint' : 'conn8.add.urlHint')}>
-        {control => (
-          <input {...control} className="input8 c8-mono" data-testid="conn8-add-target" {...(focus ? { 'data-autofocus': true } : {})}
-                 spellCheck={false} autoCapitalize="off" autoComplete="off" value={command ? value.command : value.url}
-                 placeholder={command ? '/opt/tools/search-mcp --stdio' : 'https://tools.example.test/mcp'}
-                 onChange={event => onChange(command ? { ...value, command: event.target.value } : { ...value, url: event.target.value })} />
-        )}
+        <div role="status" data-testid="conn8-add-not-yet">{command && !commands && <Status state="setup">{t('conn8.agents.command')}</Status>}</div>
       </Field>
+      <Field label={t(command ? 'conn8.config.command' : 'conn8.config.url')} error={wrong('target')} errorTestId="conn8-add-error"
+             help={t(command ? 'conn8.add.commandHint' : 'conn8.add.urlHint')}>
+        <Input code data-testid="conn8-add-target" {...(focus ? { 'data-autofocus': true } : {})}
+               spellCheck={false} autoCapitalize="off" autoComplete="off" value={command ? value.command : value.url}
+               placeholder={command ? '/opt/tools/search-mcp --stdio' : 'https://tools.example.test/mcp'}
+               onChange={event => onChange(command ? { ...value, command: event.target.value } : { ...value, url: event.target.value })} />
+      </Field>
+      {command && commands && (
+        <>
+          <Field label={t('conn8.add.cwd')} error={wrong('cwd')} errorTestId="conn8-add-error" help={t('conn8.add.cwdHint')}>
+            <Input code data-testid="conn8-add-cwd" spellCheck={false} autoCapitalize="off" autoComplete="off" value={value.cwd} placeholder="/opt/tools"
+                   onChange={event => onChange({ ...value, cwd: event.target.value })}
+                   end={canPickFolder() ? <Button size="sm" data-testid="conn8-add-cwd-pick" onClick={() => void pick()}>{t('conn8.add.cwdPick')}</Button> : undefined} />
+          </Field>
+          <EnvRows rows={value.vars} issues={problem?.issues ?? []} editable valueNeeded onChange={vars => onChange({ ...value, vars })}>
+            {(rows, add) => (
+              <Field group label={t('conn8.config.env')} help={t('conn8.add.varsHint')}>
+                {rows}
+                <span><Button size="sm" icon={<Plus />} data-testid="conn8-add-var" onClick={add}>{t('agents.launch.env.add')}</Button></span>
+              </Field>
+            )}
+          </EnvRows>
+        </>
+      )}
       {command && (
-        <Field label={t('conn8.config.env')} error={wrong('env')} hint={t('conn8.add.envHint')}>
-          {control => (
-            <textarea {...control} className="input8 c8-area c8-mono" rows={2} spellCheck={false} value={value.env} placeholder="SEARCH_TOKEN"
-                      data-testid="conn8-add-env" onChange={event => onChange({ ...value, env: event.target.value })} />
-          )}
+        <Field label={t(commands ? 'conn8.config.envNames' : 'conn8.config.env')} error={wrong('env')} errorTestId="conn8-add-error" help={t('conn8.add.envHint')}>
+          <TextArea code rows={2} spellCheck={false} value={value.env} placeholder="SEARCH_TOKEN"
+                    data-testid="conn8-add-env" onChange={event => onChange({ ...value, env: event.target.value })} />
         </Field>
       )}
     </>
@@ -150,15 +201,15 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
 }) {
   const t = useT();
   const inFront = useContext(TabInFrontContext);
-  const formId = useId();
   const [about, setAbout] = useState<About>({ name: to?.entry.name ?? '', description: to?.entry.description ?? '', icon: to?.entry.icon ?? '' });
   const [caps, setCaps] = useState({ inbound: to ? to.kind === 'bots' : true, mcp: to?.kind === 'server' });
   const [server, setServer] = useState(emptyServer);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [wake, setWake] = useState(true);
   const [step, setStep] = useState<Step>(to?.kind ?? 'about');
-  const [problem, setProblem] = useState<{ step: Step; text: string; field?: ServerProblem['field'] } | null>(null);
+  const [problem, setProblem] = useState<{ step: Step; text: string; field?: ServerProblem['field']; issues?: LaunchIssue[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const commands = useHostFeatures().stdioMcpGateway === true;
   const [recordId, setRecordId] = useState<string | null>(null);
   const [issued, setIssued] = useState<Issued[]>([]);
   const body = useRef<HTMLDivElement>(null);
@@ -168,7 +219,7 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
   ], [to, caps]);
   const at = steps.indexOf(step);
   const last = steps[at + 1] === 'done';
-  const typed = !!about.name.trim() || !!about.description.trim() || !!server.command || !!server.url || picked.size > 0;
+  const typed = (!to && (!!about.name.trim() || !!about.description.trim())) || !!server.command || !!server.url || !!server.env || !!server.cwd || server.vars.length > 0 || picked.size > 0;
   const done = step === 'done';
   const name = about.name.trim();
   const joins = !to && entries.find(entry => entry.group === 'registered' && nameKey(entry.name) === nameKey(name));
@@ -202,14 +253,14 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
     try {
       let id: string | null = null;
       if (caps.mcp) {
-        const read = readServer(server, t);
+        const read = readServer(server, t, commands);
         if ('problem' in read) { setProblem({ step: 'server', ...read.problem }); setStep('server'); return; }
         try {
-          id = (await addMcpServer({ name, description: about.description.trim(), icon: about.icon, mcp: read.mcp })).id;
+          id = (await addMcpServer({ name, description: about.description.trim(), icon: about.icon, mcp: read.mcp }, read.secrets)).id;
           setRecordId(id);
           void checkConnector(id);
         } catch (failure) {
-          setProblem({ step: 'server', field: 'target', text: errorWords(failure) });
+          setProblem({ step: 'server', ...serverRefusal(failure, t) });
           setStep('server');
           return;
         }
@@ -228,9 +279,7 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
     }
   };
 
-  const next = (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
+  const next = () => {
     if (done) { onClose(); return; }
     setProblem(null);
     if (step === 'about') {
@@ -239,7 +288,7 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
       if (text) { setProblem({ step: 'about', text, ...(wrong ? {} : { field: 'target' }) }); return; }
     }
     if (step === 'server') {
-      const read = readServer(server, t);
+      const read = readServer(server, t, commands);
       if ('problem' in read) { setProblem({ step, ...read.problem }); return; }
     }
     if (step === 'bots' && picked.size === 0) { setProblem({ step, text: t('conn8.add.botRequired') }); return; }
@@ -258,56 +307,52 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
     <>
       {(typed || done) && <HoldTab />}
       <Dialog
-        open={inFront} onClose={onClose} size="md" title={title} data-testid="conn8-add" data-step={step} className="c8-add"
-        dismissOnScrim={!typed && !done}
+        open={inFront} onClose={onClose} onSubmit={next} busy={busy} title={title} data-testid="conn8-add" data-step={step}
+        // Its tokens are shown once, so only its own buttons close it then.
+        stays={done} unsaved={typed && !done}
         footer={(
           <>
-            {!done && at > 0 && <Button disabled={busy} data-testid="conn8-add-back" onClick={() => { setProblem(null); setStep(steps[at - 1]!); }}>{t('conn8.add.back')}</Button>}
+            {!done && at > 0 && <Button data-testid="conn8-add-back" onClick={() => { setProblem(null); setStep(steps[at - 1]!); }}>{t('conn8.add.back')}</Button>}
             {!done && at === 0 && <Button onClick={onClose}>{t('common.cancel')}</Button>}
-            {/* Not `disabled`: it would drop the focus out of the dialog. */}
-            <Button variant="primary" type="submit" form={formId} aria-disabled={busy || undefined} data-testid="conn8-add-next"
-                    icon={busy ? <LoaderCircle className="c8-spin" /> : undefined}>
+            <Button variant="primary" type="submit" busy={busy} data-testid="conn8-add-next">
               {t(done ? 'conn8.add.done' : busy ? 'conn8.add.busy' : last ? (to?.kind === 'bots' ? 'conn8.inbound.addBot' : 'conn8.add.save') : 'conn8.add.next')}
             </Button>
           </>
         )}
       >
-        <form id={formId} noValidate onSubmit={next}>
-          <div ref={body} className="c8-form">
-            <p className="c8-step" role="status" data-testid="conn8-add-step">
-              {say(t, 'conn8.add.step', { n: at + 1, of: steps.length, what: t(`conn8.add.step.${step}`) })}
-            </p>
-            {step === 'about' && (
-              <>
-                <fieldset className="c8-kinds" aria-describedby={wrongHere && !wrongHere.field ? `${formId}-kind` : undefined}>
-                  <legend className="cap8">{t('conn8.add.kind')}</legend>
+        <div ref={body} className="conn-form">
+          <p className="conn-line" role="status" data-testid="conn8-add-step">
+            {say(t, 'conn8.add.step', { n: at + 1, of: steps.length, what: t(`conn8.add.step.${step}`) })}
+          </p>
+          {step === 'about' && (
+            <>
+              <Field group label={t('conn8.add.kind')} error={wrongHere && !wrongHere.field && wrongHere.text} errorTestId="conn8-add-error">
+                <div className="conn-kinds">
                   {(['inbound', 'mcp'] as const).map(kind => (
-                    <label key={kind} className="c8-kind-pick">
-                      <input type="checkbox" checked={caps[kind]} data-testid={`conn8-add-kind-${kind}`}
-                             onChange={event => { setCaps({ ...caps, [kind]: event.target.checked }); setProblem(null); }} />
-                      <span><strong>{t(`conn8.add.kind.${kind}`)}</strong><span>{t(`conn8.add.kind.${kind}.line`)}</span></span>
-                    </label>
+                    <Checkbox key={kind} rowClass="conn-kind-pick" checked={caps[kind]} data-testid={`conn8-add-kind-${kind}`}
+                              help={t(`conn8.add.kind.${kind}.line`)} onCheckedChange={on => { setCaps({ ...caps, [kind]: on }); setProblem(null); }}>
+                      <strong>{t(`conn8.add.kind.${kind}`)}</strong>
+                    </Checkbox>
                   ))}
-                  {wrongHere && !wrongHere.field && <span className="c8-field-error" id={`${formId}-kind`} role="alert" data-testid="conn8-add-error">{wrongHere.text}</span>}
-                </fieldset>
-                <AboutFields value={about} usual={usualIcon(caps)} error={wrongHere?.field ? wrongHere.text : null}
-                             hint={joins && say(t, 'conn8.add.joins', { name: joins.name })}
-                             onChange={value => { setAbout(value); setProblem(null); }} />
-              </>
-            )}
-            {step === 'server' && (
-              <ServerFields value={server} focus problem={wrongHere?.field ? { field: wrongHere.field, text: wrongHere.text } : null}
-                            onChange={value => { setServer(value); setProblem(null); }} />
-            )}
-            {step === 'bots' && (
-              <PickBots bots={bots} inbound={inbound} taken={to?.entry} picked={picked} onPick={next => { setPicked(next); setProblem(null); }}
-                        wake={wake} onWake={setWake} error={wrongHere?.text ?? null} />
-            )}
-            {done && (
-              <Finished name={name} issued={issued} serverId={recordId} entries={entries} busy={busy} onRetry={() => void retry()} />
-            )}
-          </div>
-        </form>
+                </div>
+              </Field>
+              <AboutFields value={about} usual={usualIcon(caps)} error={wrongHere?.field ? wrongHere.text : null}
+                           hint={joins && say(t, 'conn8.add.joins', { name: joins.name })}
+                           onChange={value => { setAbout(value); setProblem(null); }} />
+            </>
+          )}
+          {step === 'server' && (
+            <ServerFields value={server} focus commands={commands} problem={wrongHere?.field ? { ...wrongHere, field: wrongHere.field } : null}
+                          onChange={value => { setServer(value); setProblem(null); }} />
+          )}
+          {step === 'bots' && (
+            <PickBots bots={bots} inbound={inbound} taken={to?.entry} picked={picked} onPick={next => { setPicked(next); setProblem(null); }}
+                      wake={wake} onWake={setWake} error={wrongHere?.text ?? null} />
+          )}
+          {done && (
+            <Finished name={name} issued={issued} serverId={recordId} entries={entries} busy={busy} onRetry={() => void retry()} />
+          )}
+        </div>
       </Dialog>
     </>
   );
@@ -327,37 +372,31 @@ function PickBots({ bots, inbound, taken, picked, onPick, wake, onWake, error }:
   const full = picked.size >= room;
   return (
     <>
-      <fieldset className="c8-bots" aria-describedby={error ? `${id}-error` : undefined}>
-        <legend className="cap8">{t('conn8.add.bots')}</legend>
-        {free.length === 0 && <p className="c8-lead">{t(bots.length === 0 ? 'conn8.add.noBots' : 'conn8.add.allBots')}</p>}
+      <Field group label={t('conn8.add.bots')} error={error} errorTestId="conn8-add-error"
+             help={full && free.length > picked.size && <span data-testid="conn8-add-room">{say(t, room === 0 ? 'conn8.add.noRoom' : 'conn8.add.room', { n: room, max: limits.connectors })}</span>}>
+        {free.length === 0 && <p className="conn-line">{t(bots.length === 0 ? 'conn8.add.noBots' : 'conn8.add.allBots')}</p>}
         {free.map((bot, index) => {
           const used = counts[index]?.bindings.length ?? 0;
           const none = used >= limits.connectors_per_bot;
           return (
-            <label key={bot.id} className={cx('c8-bot-pick', none && 'is-off')}>
-              <input type="checkbox" checked={picked.has(bot.id)} disabled={none || (full && !picked.has(bot.id))} data-testid={`conn8-add-bot-${bot.id}`}
-                     {...(index === 0 ? { 'data-autofocus': true } : {})}
-                     onChange={event => {
-                       const next = new Set(picked);
-                       if (event.target.checked) next.add(bot.id); else next.delete(bot.id);
-                       onPick(next);
-                     }} />
-              <span className="c8-face" aria-hidden><BotAvatar bot={bot} size={22} /></span>
-              <span className="c8-bot-name">{bot.name}</span>
-              <span className="c8-kind">{say(t, none ? 'conn8.add.botFull' : 'conn8.add.botUsed', { n: used, max: limits.connectors_per_bot })}</span>
-            </label>
+            <Checkbox key={bot.id} rowClass="conn-bot-pick" checked={picked.has(bot.id)} disabled={none || (full && !picked.has(bot.id))}
+                      data-testid={`conn8-add-bot-${bot.id}`} {...(index === 0 ? { 'data-autofocus': true } : {})}
+                      onCheckedChange={on => {
+                        const next = new Set(picked);
+                        if (on) next.add(bot.id); else next.delete(bot.id);
+                        onPick(next);
+                      }}>
+              <span className="conn-bot-words">
+                <span aria-hidden><BotAvatar bot={bot} size={20} /></span>
+                <span className="conn-bot-name">{bot.name}</span>
+                <span className="conn-line">{say(t, none ? 'conn8.add.botFull' : 'conn8.add.botUsed', { n: used, max: limits.connectors_per_bot })}</span>
+              </span>
+            </Checkbox>
           );
         })}
-        {full && free.length > picked.size && <p className="c8-lead" data-testid="conn8-add-room">{say(t, room === 0 ? 'conn8.add.noRoom' : 'conn8.add.room', { n: room, max: limits.connectors })}</p>}
-        {error && <span className="c8-field-error" id={`${id}-error`} role="alert" data-testid="conn8-add-error">{error}</span>}
-      </fieldset>
-      <div className="c8-wake-row">
-        <span>
-          <strong id={`${id}-wake`}>{t('conn8.wake.may')}</strong>
-          <span id={`${id}-wake-help`}>{say(t, wake ? 'conn8.wake.on' : 'conn8.wake.off', { n: limits.events_per_minute })}</span>
-        </span>
-        <Switch checked={wake} aria-labelledby={`${id}-wake`} aria-describedby={`${id}-wake-help`} data-testid="conn8-add-wake" onCheckedChange={onWake} />
-      </div>
+      </Field>
+      <Row label={t('conn8.wake.may')} labelId={`${id}-wake`} helpId={`${id}-wake-help`} help={say(t, wake ? 'conn8.wake.on' : 'conn8.wake.off', { n: limits.events_per_minute })}
+           control={<Switch checked={wake} aria-labelledby={`${id}-wake`} aria-describedby={`${id}-wake-help`} data-testid="conn8-add-wake" onCheckedChange={onWake} />} />
     </>
   );
 }
@@ -367,16 +406,13 @@ export function Tokens({ issued }: { issued: ReadonlyArray<{ bot: BotView; bindi
   const t = useT();
   return (
     <>
-      <div className="c8-tokens">
+      <div>
         {issued.map(({ bot, token }) => (
-          <div key={bot.id} className="c8-token-row">
-            <span className="c8-face" aria-hidden><BotAvatar bot={bot} size={22} /></span>
-            <strong>{bot.name}</strong>
-            {token ? <TokenField token={token} label={say(t, 'conn8.token.of', { bot: bot.name })} testId={`conn8-token-${bot.id}`} />
-              : <span className="c8-kind">{t('conn8.token.none')}</span>}
-          </div>
+          <Row key={bot.id} leading={<span aria-hidden><BotAvatar bot={bot} size={20} /></span>} label={bot.name}
+               control={token ? <TokenField token={token} label={say(t, 'conn8.token.of', { bot: bot.name })} testId={`conn8-token-${bot.id}`} />
+                 : <span className="ui-row-value">{t('conn8.token.none')}</span>} />
         ))}
-        <p className="c8-lead" data-testid="conn8-token-once">{t(issued.length === 1 ? 'conn8.token.once' : 'conn8.token.onceMany')}</p>
+        <p className="conn-line" data-testid="conn8-token-once">{t(issued.length === 1 ? 'conn8.token.once' : 'conn8.token.onceMany')}</p>
       </div>
       <SendEvents links={issued} />
     </>
@@ -391,13 +427,13 @@ function Finished({ name, issued, serverId, entries, busy, onRetry }: {
   const failed = issued.filter(entry => entry.error);
   const server = serverId ? entries.find(entry => entry.id === serverId) : undefined;
   return (
-    <div className="c8-finished" data-testid="conn8-finished">
-      <h3 tabIndex={-1} data-autofocus>{say(t, server?.mcp?.transport === 'stdio' ? 'conn8.add.added' : 'conn8.add.ready', { name })}</h3>
+    <div className="conn-form" data-testid="conn8-finished">
+      <h3 tabIndex={-1} data-autofocus>{say(t, server && !server.mounted ? 'conn8.add.added' : 'conn8.add.ready', { name })}</h3>
       {failed.length > 0 && (
-        <div className="a8-error c8-failed" role="alert" data-testid="conn8-add-failed">
+        <Alert tone="danger" data-testid="conn8-add-failed"
+               action={<Button size="sm" icon={<RotateCcw />} disabled={busy} data-testid="conn8-add-retry" onClick={onRetry}>{t('conn8.retry')}</Button>}>
           {failed.map(({ bot, error }) => <p key={bot.id}>{say(t, 'conn8.add.failedFor', { bot: bot.name, why: error ?? '' })}</p>)}
-          <Button size="sm" icon={<RotateCcw />} disabled={busy} data-testid="conn8-add-retry" onClick={onRetry}>{t('conn8.retry')}</Button>
-        </div>
+        </Alert>
       )}
       {server && <ServerResult entry={server} />}
       {made.length > 0 && <Tokens issued={made} />}
@@ -411,15 +447,16 @@ function ServerResult({ entry }: { entry: ConnectorEntry }) {
   const { running, tested, failed } = useProbe(entry.id);
   const why = failed ?? healthReason(entry.health, t);
   return (
-    <div className="c8-server" data-testid="conn8-add-server">
-      <EntryIcon entry={entry} />
-      <span className="c8-server-text">
-        <HealthChip health={entry.health} />
-        <span aria-live="polite">{why ?? (tested?.ok ? say(t, tested.tools === 1 ? 'conn8.test.one' : 'conn8.test.many', { n: tested.tools })
-          : entry.health.state === 'found' ? t('conn8.health.foundLine') : '')}</span>
-        {entry.mcp?.transport === 'stdio' && <span className="c8-near" data-testid="conn8-add-not-yet">{t('conn8.agents.command')}</span>}
-      </span>
-      <Button size="sm" icon={<Play />} disabled={!!running} data-testid="conn8-add-test" onClick={() => void testConnector(entry.id)}>{t(running === 'test' ? 'conn8.testing' : 'conn8.test')}</Button>
-    </div>
+    <Row
+      data-testid="conn8-add-server" leading={<EntryIcon entry={entry} />} label={<HealthStatus health={entry.health} />}
+      help={(
+        <>
+          <div aria-live="polite">{why ?? (tested?.ok ? say(t, tested.tools === 1 ? 'conn8.test.one' : 'conn8.test.many', { n: tested.tools })
+            : entry.health.state === 'found' ? t('conn8.health.foundLine') : '')}</div>
+          {!entry.mounted && <Status state="setup" data-testid="conn8-add-not-yet">{t('conn8.agents.command')}</Status>}
+        </>
+      )}
+      control={<Button size="sm" icon={<Play />} disabled={!!running} data-testid="conn8-add-test" onClick={() => void testConnector(entry.id)}>{t(running === 'test' ? 'conn8.testing' : 'conn8.test')}</Button>}
+    />
   );
 }

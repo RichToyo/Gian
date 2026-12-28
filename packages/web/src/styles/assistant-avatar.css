@@ -7,39 +7,6 @@
   flex: none;
   width: var(--aa-size);
   height: var(--aa-size);
-  --bot-c: oklch(0.55 0.13 320);
-}
-.assistant-avatar[data-color="plum"] { --bot-c: oklch(0.54 0.13 320); }
-.assistant-avatar[data-color="rose"] { --bot-c: oklch(0.57 0.16 5); }
-.assistant-avatar[data-color="brick"] { --bot-c: oklch(0.55 0.15 35); }
-.assistant-avatar[data-color="amber"] { --bot-c: oklch(0.62 0.14 70); }
-.assistant-avatar[data-color="olive"] { --bot-c: oklch(0.56 0.11 115); }
-.assistant-avatar[data-color="green"] { --bot-c: oklch(0.55 0.12 150); }
-.assistant-avatar[data-color="teal"] { --bot-c: oklch(0.55 0.09 195); }
-.assistant-avatar[data-color="blue"] { --bot-c: oklch(0.55 0.13 245); }
-.assistant-avatar[data-color="indigo"] { --bot-c: oklch(0.53 0.14 280); }
-.assistant-avatar[data-color="slate"] { --bot-c: oklch(0.5 0.03 250); }
-.aa-tile {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  border-radius: calc(var(--aa-size) * 0.28);
-  background: color-mix(in oklch, var(--bot-c) 16%, var(--surface, #fff));
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--bot-c) 26%, transparent);
-  color: var(--bot-c);
-}
-/* Contexts that size every svg (list rows, tabs) must not resize the glyph. */
-.assistant-avatar .aa-tile > .aa-glyph {
-  display: block;
-  width: calc(var(--aa-size) * 0.62) !important;
-  height: calc(var(--aa-size) * 0.62) !important;
-  border-radius: 0 !important;
-}
-[data-theme="dark"] .aa-tile {
-  background: color-mix(in oklch, var(--bot-c) 30%, var(--surface, #222));
-  color: oklch(from var(--bot-c) calc(l + 0.2) c h);
 }
 .aa-badge {
   position: absolute;
@@ -52,72 +19,21 @@
   height: var(--aa-badge);
   border-radius: 999px;
   background: var(--surface);
-  box-shadow: 0 0 0 1.5px var(--surface), 0 1px 2px oklch(0 0 0 / 0.18);
+  box-shadow: 0 0 0 1.5px var(--surface), var(--shade-pill);
   overflow: hidden;
 }
 
 /* The icon and colour picker (new bot, Icon and colour…). */
 .bot-look { display: flex; flex-direction: column; gap: 10px; }
-.bot-look-icons { display: grid; grid-template-columns: repeat(12, 28px); gap: 4px; }
-.bot-look-icons button,
-.bot-look-colors button {
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 0; padding: 0; cursor: pointer; background: none;
-}
-.bot-look-icons button { width: 28px; height: 28px; border-radius: 7px; color: var(--text-2); }
-.bot-look-icons button:hover { background: var(--surface-2); color: var(--text); }
-.bot-look-icons button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); box-shadow: inset 0 0 0 1.5px var(--accent); }
-.bot-look-colors { display: flex; gap: 6px; flex-wrap: wrap; }
-.bot-look-colors button { width: 24px; height: 24px; border-radius: 50%; }
-.bot-look-colors button .assistant-avatar { pointer-events: none; }
-.bot-look-colors .swatch { width: 18px; height: 18px; border-radius: 50%; background: var(--bot-c); }
-.bot-look-colors button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
-.bot-look-preview { display: flex; align-items: center; gap: 10px; }
 
-/* A Worker's conversation opens with the bot that started it. */
-.worker-origin {
-  display: flex; align-items: center; gap: 8px;
-  margin: 4px 0 14px; padding: 7px 10px;
-  border-radius: 8px; background: var(--surface-2);
-  font-size: 12.5px; color: var(--text-2);
+/* An agent beside its messages: its sign, on a tile the size of a face. */
+.agent-face {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 8px;
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline);
 }
-.worker-origin b { color: var(--text); font-weight: 700; }
-.worker-origin-open {
-  margin-left: auto; padding: 0; border: 0; background: none;
-  color: var(--accent-text); font: 400 12px var(--font-sans); cursor: pointer;
-}
-.worker-origin-open:hover { text-decoration: underline; }
-/* Above a bot's composer: its Agent can't run bots. */
-.bot-agent-notice {
-  display: flex; align-items: center; gap: 8px;
-  margin: 0 0 8px; padding: 7px 10px;
-  border-radius: 8px; background: var(--surface-2);
-  font-size: 12.5px; color: var(--text-2);
-}
-.bot-agent-notice svg { flex: none; color: var(--danger, #b94141); }
-/* Above a bot's composer: the bot's open question (WS-7, on the WS-2 card,
-   chip and buttons; sentence case, no eyebrow, no side stripe). */
-.bot-ask {
-  flex: none;
-  width: calc(100% - 32px); max-width: var(--chat-col);
-  margin: 0 auto var(--space-2);
-  border-radius: var(--r-lg);
-}
-.bot-ask-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.bot-ask-worker {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-2);
-  font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
-}
-.bot-ask-question { margin-top: var(--space-2); color: var(--text); font: var(--fw-body) var(--type-body)/var(--lh-body) var(--font-sans); }
-.bot-ask-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
-.bot-ask-answer { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
-.bot-ask-input {
-  flex: 1; min-width: 0;
-  height: var(--ctl-h-sm); padding: 0 10px;
-  border: 0; border-radius: var(--r-sm);
-  background: var(--surface-2); color: var(--text);
-  font: var(--fw-body) var(--type-small)/1 var(--font-sans);
-}
-.bot-ask-input::placeholder { color: var(--text-3); }
-.bot-ask-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* A bot's question can be answered in words too, under its buttons. */
+.bot-ask-acts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.bot-ask-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 480px; }
+/* In the narrowest pane the button goes under the field. */
+.bot-ask-answer > .ui-input, .bot-ask-answer > input { flex: 1 1 120px; min-width: 0; }

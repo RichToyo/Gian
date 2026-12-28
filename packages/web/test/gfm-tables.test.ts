@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeGfmTables } from '../src/markdown-tables.js';
+import { normalizeGfmTables } from '@gian/chat-ui';
 
 describe('normalizeGfmTables', () => {
   it('returns the same string when there is no pipe', () => {

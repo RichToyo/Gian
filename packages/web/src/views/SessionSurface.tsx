@@ -31,10 +31,6 @@ interface SessionSurfaceProps {
   onRetryHistory?: () => void;
   pending: boolean;
   queue: QueueEntry[];
-  planText?: string;
-  planCompleted?: boolean;
-  planStatus?: 'active' | 'paused' | 'completed';
-  planTurn?: number;
   commands: SessionCommands;
   onOpenFile: (absolutePath: string, line?: number) => void;
   onOpenWebUrl?: LinkBehavior['openWebUrl'];
@@ -46,8 +42,6 @@ interface SessionSurfaceProps {
   onOpenChat: (request: ChatPanelRequest) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   fileRehype: null | (() => (tree: any) => void);
-  /** Opens a selected file in Diffs pinned to the card's Last-turn scope. */
-  onShowLastTurnChanges: (turn: number, path: string) => void;
   onReopen?: () => void;
   onOpenAgents?: () => void;
   containerClassName?: string;
@@ -89,10 +83,6 @@ export function SessionSurface({
   onRetryHistory,
   pending,
   queue,
-  planText,
-  planCompleted,
-  planStatus,
-  planTurn,
   commands,
   onOpenFile,
   onOpenWebUrl,
@@ -101,7 +91,6 @@ export function SessionSurface({
   onOpenPlan,
   onOpenChat,
   fileRehype,
-  onShowLastTurnChanges,
   onReopen,
   onOpenAgents,
   containerClassName,
@@ -137,10 +126,6 @@ export function SessionSurface({
                 onRetryHistory={onRetryHistory}
                 pending={pending}
                 queue={queue}
-                planText={planText}
-                codexPlanCompleted={planCompleted}
-                codexPlanStatus={planStatus}
-                codexPlanTurn={planTurn}
                 onSend={(text, options) => commands.onSend(session.id, text, options)}
                 onSendSkill={(name, path) => commands.onSendSkill(session.id, name, path)}
                 onStop={() => commands.onStop(session.id)}
@@ -173,7 +158,6 @@ export function SessionSurface({
                   })}
                 onReopen={onReopen}
                 onOpenAgents={onOpenAgents}
-                onShowLastTurnChanges={onShowLastTurnChanges}
                 forkAtTurnControl={forkAtTurnControl}
                 sideChatControl={sideChatControl}
                 scheduleFocus={scheduleFocus}

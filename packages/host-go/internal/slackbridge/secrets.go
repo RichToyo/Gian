@@ -19,6 +19,9 @@ import (
 type TokenBundle struct {
 	ConfigurationToken string               `json:"configuration_token,omitempty"`
 	RefreshToken       string               `json:"refresh_token,omitempty"`
+	ConfigExpiresAt    int64                `json:"config_expires_at,omitempty"`
+	ConfigRotatedAt    int64                `json:"config_rotated_at,omitempty"`
+	ConfigTeamID       string               `json:"config_team_id,omitempty"`
 	PrimaryBotToken    string               `json:"primary_bot_token,omitempty"`
 	PrimaryAppToken    string               `json:"primary_app_token,omitempty"`
 	PrimaryUserToken   string               `json:"primary_user_token,omitempty"`
@@ -48,7 +51,7 @@ type SecretStoreOptions struct {
 
 // SecretStore stores Slack tokens encrypted at rest in a 0600 owner-only sealed file.
 // Primary vault: macOS Keychain via im.MacOSKeychainVault.
-// Automatic fallback: 0600 random 32-byte host master key + AES-GCM AEAD when Keychain is unavailable.
+// Legacy host-file bundles remain readable, but credentials require the vault on every write.
 // Plaintext tokens are NEVER stored in SQLite or logs.
 type SecretStore struct {
 	mu            sync.Mutex
@@ -207,7 +210,8 @@ func (s *SecretStore) saveLocked(bundle TokenBundle) error {
 	if usedBackend == "host_file_aead" {
 		usedBackend = "keychain"
 	}
-	requiresVault := bundle.ConfigurationToken != "" || bundle.RefreshToken != "" || bundle.PrimaryUserToken != ""
+	requiresVault := bundle.ConfigurationToken != "" || bundle.RefreshToken != "" || bundle.PrimaryUserToken != "" ||
+		bundle.PrimaryBotToken != "" || bundle.PrimaryAppToken != "" || len(bundle.Bots) != 0
 	if s.keychain != nil {
 		ct, err = s.keychain.Seal(s.profileID, plain)
 		if err != nil && errors.Is(err, im.ErrVaultUnavailable) {

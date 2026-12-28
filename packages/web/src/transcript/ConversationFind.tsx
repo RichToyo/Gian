@@ -36,6 +36,7 @@ import {
   revealTranscriptMatch,
   type MappedRange,
 } from './find-in-transcript.js';
+import { IconButton, Input, tipIfCut } from '../ui/index.js';
 
 const HIGHLIGHT = 'gian-find';
 const ACTIVE_HIGHLIGHT = 'gian-find-active';
@@ -250,7 +251,7 @@ export function ConversationFind({
         const tag = target.tagName;
         const editable = tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
         if (editable) {
-          const main = scope.closest('.main');
+          const main = scope.closest('.cv-chat');
           if (!main || !main.contains(target)) return;
         }
       }
@@ -587,16 +588,19 @@ export function ConversationFind({
     };
   }, [open, scopeRef]);
 
-  // Canonical projections of the loaded window, recomputed on content change.
+  // Canonical projections of the loaded window, recomputed on content change
+  // and only while find is open: each one parses its message's Markdown, and
+  // an answer that streams in changes many times a second.
   const projections = useMemo(() => {
     const map = new Map<string, string>();
+    if (!open) return map;
     for (const item of items) {
       if (item.kind !== 'user' && item.kind !== 'assistant') continue;
       const projected = projectTranscriptItem(item);
       if (projected !== null) map.set(transcriptItemIdentity(item), projected);
     }
     return map;
-  }, [items]);
+  }, [items, open]);
 
   const activeMatch = results.status === 'ready' || results.status === 'loading'
     ? results.matches[activeIdx] ?? null
@@ -891,10 +895,10 @@ export function ConversationFind({
 
   return (
     <div className="conv-find" role="search" data-testid="conversation-find">
-      <input
+      <Input
         ref={inputRef}
+        size="sm"
         className="conv-find-input"
-        type="text"
         placeholder={t('find.placeholder')}
         aria-label={t('find.placeholder')}
         value={query}
@@ -921,7 +925,7 @@ export function ConversationFind({
       />
       <span className="conv-find-count" data-testid="conversation-find-count">{countLabel}</span>
       {results.partial && (
-        <span className="conv-find-partial" title={t('find.partial')} role="status">
+        <span className="conv-find-partial" {...tipIfCut()} role="status">
           {t('find.partial')}
         </span>
       )}
@@ -942,38 +946,9 @@ export function ConversationFind({
           {t('find.error')} · {t('inbox.retry')}
         </button>
       )}
-      <button
-        type="button"
-        className="conv-find-btn"
-        data-testid="conversation-find-prev"
-        title={t('find.previous')}
-        aria-label={t('find.previous')}
-        disabled={!canStep}
-        onClick={() => move(-1)}
-      >
-        <ChevronUp aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="conv-find-btn"
-        data-testid="conversation-find-next"
-        title={t('find.next')}
-        aria-label={t('find.next')}
-        disabled={!canStep}
-        onClick={() => move(1)}
-      >
-        <ChevronDown aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="conv-find-btn"
-        data-testid="conversation-find-close"
-        title={t('find.close')}
-        aria-label={t('find.close')}
-        onClick={close}
-      >
-        <X aria-hidden />
-      </button>
+      <IconButton icon={<ChevronUp />} label={t('find.previous')} data-testid="conversation-find-prev" disabled={!canStep} onClick={() => move(-1)} />
+      <IconButton icon={<ChevronDown />} label={t('find.next')} data-testid="conversation-find-next" disabled={!canStep} onClick={() => move(1)} />
+      <IconButton icon={<X />} label={t('find.close')} data-testid="conversation-find-close" onClick={close} />
     </div>
   );
 }

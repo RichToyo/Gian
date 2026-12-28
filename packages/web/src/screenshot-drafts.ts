@@ -2,6 +2,7 @@ import type {
   GianScreenshotCapture,
   GianScreenshotTarget,
 } from '@gian/shared';
+import { forgetDraft } from './components/composer/draft-store.js';
 
 export type NewSessionScreenshotScope = Extract<
   GianScreenshotTarget,
@@ -167,10 +168,10 @@ export async function storeNewSessionScreenshot(
  *  (`deliverCreatedSessionFirstMessage`) handles both identically. */
 export async function storeNewSessionAttachment(
   scope: NewSessionScreenshotScope,
-  input: { name: string; blob: Blob },
+  input: { name: string; blob: Blob; id?: string },
 ): Promise<NewSessionScreenshotDraftAttachment> {
   return persistNewSessionAttachment(scope, {
-    id: crypto.randomUUID(),
+    id: input.id ?? crypto.randomUUID(),
     name: input.name,
     mime: input.blob.type || 'application/octet-stream',
     size: input.blob.size,
@@ -217,7 +218,7 @@ export async function removeNewSessionScreenshot(
 
 export function clearNewSessionDraftStorage(scope: NewSessionScreenshotScope): void {
   const attachments = readNewSessionScreenshotAttachments(scope);
-  try { localStorage.removeItem(newSessionDraftStorageKey(scope)); } catch { /* best-effort */ }
+  try { forgetDraft(newSessionDraftStorageKey(scope)); } catch { /* best-effort */ }
   for (const attachment of attachments) {
     void deleteBlob(blobKey(scope, attachment.id));
   }

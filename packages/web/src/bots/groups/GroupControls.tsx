@@ -1,41 +1,27 @@
 /**
  * The 0.7.7 channel controls, styled in the 0.7.6 conversation layout
- * (`.cv-*` tokens): the Channels "+" and its channel dialogs, the
- * composer's @ picker, the no-@ hint
+ * (`.cv-*` tokens): the Channels "+" and its channel dialogs, the no-@ hint
  * chips and the exchange-cap pause banner. Presentational only: the group
  * bindings (GroupSlotsProvider.tsx) give them data and run the writes.
  * Each bot shows its avatar; a bot on another Gian carries a host pill.
  */
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
-import { AtSign, Pause, Plus, X } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Pause, Plus, X } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
-import { DialogShell } from '../../views/workspace-dialog.js';
 import type { MemberCandidate } from './group-model.js';
 import { BotAvatar } from '../../components/AssistantAvatar.js';
 import type { IdentityLook } from '../../identity/looks.js';
+import { Alert, Button, Checkbox, Dialog, EmptyLine, Field, IconButton, Input, tip } from '../../ui/index.js';
 import './groups.css';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
 
-/** Closes a popover on Escape or a press outside it. */
-function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
-    document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onDown, true); document.removeEventListener('keydown', onKey); };
-  }, [ref, open, close]);
-}
-
 /** "· Host" next to a bot on another of the owner's Gians. */
 export function HostPill({ name, connected = true }: { name: string; connected?: boolean }) {
   const t = useT();
   return (
-    <span className="grp-host" data-offline={connected ? undefined : 'true'} title={connected ? name : fill(t('groups.host.offline'), { host: name })}>
+    <span className="grp-host" data-offline={connected ? undefined : 'true'} {...tip(connected ? name : fill(t('groups.host.offline'), { host: name }))}>
       {name}
     </span>
   );
@@ -54,8 +40,7 @@ export function ChannelCreateDialog({ candidates, busy, error, onCreate, onBrows
   const t = useT();
   const [title, setTitle] = useState('');
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const submit = () => {
     const name = title.trim().replace(/^#+/, '').trim();
     if (!busy && name) onCreate(name, candidates.filter(bot => chosen.has(bot.key)).map(bot => bot.key));
   };
@@ -64,38 +49,42 @@ export function ChannelCreateDialog({ candidates, busy, error, onCreate, onBrows
     if (on) next.add(key); else next.delete(key);
     return next;
   });
-  // Rendered into the document body, as the app's other dialogs.
-  return createPortal(
-    <DialogShell title={t('groups.create.title')} busy={busy} onClose={onClose}>
-      <form className="assistant-form grp-create" onSubmit={submit} data-testid="channel-create-form">
-        <label className="field">
-          <span className="field-lbl">{t('groups.create.name')}</span>
-          <input className="input" name="title" required maxLength={80} autoFocus value={title} disabled={busy}
-                 placeholder={t('groups.create.namePlaceholder')} onChange={event => setTitle(event.target.value)} />
-        </label>
-        <fieldset className="field grp-pick" disabled={busy}>
-          <legend className="field-lbl">{t('groups.create.bots')}</legend>
-          {candidates.length === 0 && <p className="grp-note">{t('groups.create.noBots')}</p>}
-          {candidates.map(bot => (
-            <label key={bot.key} className="grp-pick-row" data-testid={`channel-create-bot-${bot.key}`}>
-              <input type="checkbox" checked={chosen.has(bot.key)} onChange={event => toggle(bot.key, event.target.checked)} />
+  return (
+    <Dialog
+      title={t('groups.create.title')}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onSubmit={submit}
+      data-testid="channel-create-form"
+      footer={(
+        <>
+          {onBrowse && <Button className="is-apart" onClick={onBrowse}>{t('im.browse.browseInstead')}</Button>}
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!title.trim()} data-testid="channel-create-submit">
+            {busy ? t('groups.create.creating') : t('groups.create.submit')}
+          </Button>
+        </>
+      )}
+    >
+      <Field label={t('groups.create.name')}>
+        <Input name="title" required maxLength={80} value={title}
+               placeholder={t('groups.create.namePlaceholder')} onChange={event => setTitle(event.target.value)} />
+      </Field>
+      <Field group label={t('groups.create.bots')}>
+        {candidates.length === 0 && <EmptyLine>{t('groups.create.noBots')}</EmptyLine>}
+        {candidates.map(bot => (
+          <Checkbox key={bot.key} rowClass="grp-pick-row" rowProps={{ 'data-testid': `channel-create-bot-${bot.key}` }}
+                    checked={chosen.has(bot.key)} onCheckedChange={on => toggle(bot.key, on)}>
+            <span className="grp-pick-bot">
               <CandidateAvatar candidate={bot} />
               <span className="grp-name">{bot.name}</span>
               {bot.remote && <HostPill name={bot.remote.environmentName} connected={bot.remote.connected} />}
-            </label>
-          ))}
-        </fieldset>
-        {error && <p className="assistant-form-error" role="alert">{error}</p>}
-        <div className="wsn-actions">
-          {onBrowse && <button type="button" className="btn sm ghost" onClick={onBrowse} disabled={busy}>{t('im.browse.browseInstead')}</button>}
-          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy || !title.trim()} data-testid="channel-create-submit">
-            {busy ? t('groups.create.creating') : t('groups.create.submit')}
-          </button>
-        </div>
-      </form>
-    </DialogShell>,
-    document.body,
+            </span>
+          </Checkbox>
+        ))}
+      </Field>
+    </Dialog>
   );
 }
 
@@ -103,10 +92,8 @@ export function ChannelCreateDialog({ candidates, busy, error, onCreate, onBrows
 export function ChannelCreateButton({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   return (
-    <button type="button" className="cv-add" aria-label={t('groups.create.title')} title={t('groups.create.title')}
-            data-testid="channel-create" onClick={event => { event.stopPropagation(); onOpen(); }}>
-      <Plus aria-hidden />
-    </button>
+    <IconButton size="row" icon={<Plus />} label={t('groups.create.title')}
+                data-testid="channel-create" onClick={event => { event.stopPropagation(); onOpen(); }} />
   );
 }
 
@@ -123,72 +110,6 @@ export interface MemberRow {
   remote: { environmentName: string; connected: boolean } | null;
 }
 export interface DeviceRow { id: string; name: string; visible: boolean | null }
-
-// ── @ mentions ─────────────────────────────────────────────────────────────
-
-/**
- * "@" in a channel composer: picks member bots into the draft
- * (`ScopeDraft.mentionedBotIds`, which also writes "@Name" into the text).
- * Only an explicit pick sends an ID, even when two members share a name.
- * v0.8.4: no "@Name ×" chip beside the button any more: the composer
- * highlights the `@Name` in the words, and deleting it takes the pick back.
- */
-export function MentionPicker({ members, picked, onPick }: {
-  members: readonly MemberRow[];
-  /** Picks still named in the draft: not offered again. */
-  picked: readonly string[];
-  onPick: (botId: string, name: string) => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [index, setIndex] = useState(0);
-  const ref = useRef<HTMLDivElement>(null);
-  const id = useId();
-  const close = () => { setOpen(false); setQuery(''); setIndex(0); };
-  useDismiss(ref, open, close);
-  const options = members.filter(bot => !picked.includes(bot.id)
-    && bot.name.toLocaleLowerCase().includes(query.replace(/^@/, '').toLocaleLowerCase()));
-  const active = Math.min(index, options.length - 1);
-  const choose = (bot: MemberRow) => { onPick(bot.id, bot.name); close(); };
-  return (
-    <div className="grp-mention" ref={ref}>
-      <button type="button" className="grp-at" aria-label={t('groups.mention.open')} title={t('groups.mention.open')} aria-expanded={open}
-              data-testid="mention-open" disabled={members.length === 0} onClick={() => (open ? close() : setOpen(true))}>
-        <AtSign aria-hidden />
-      </button>
-      {open && (
-        <div className="grp-pop grp-pop-up" data-testid="mention-popover">
-          <input className="grp-q" role="combobox" aria-expanded="true" aria-controls={id} aria-autocomplete="list" autoFocus
-                 aria-label={t('groups.mention.search')} placeholder={t('groups.mention.search')} value={query}
-                 aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}
-                 onChange={event => { setQuery(event.target.value); setIndex(0); }}
-                 onKeyDown={event => {
-                   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                     event.preventDefault();
-                     setIndex(Math.max(0, Math.min(options.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1))));
-                   } else if (event.key === 'Enter') {
-                     event.preventDefault();
-                     const bot = options[active];
-                     if (bot) choose(bot);
-                   }
-                 }} />
-          <ul id={id} role="listbox" aria-label={t('groups.mention.open')} className="grp-list">
-            {options.length === 0 && <li className="grp-note">{t('groups.mention.none')}</li>}
-            {options.map((bot, i) => (
-              <li key={bot.id} id={`${id}-${i}`} role="option" aria-selected={i === active} data-testid={`mention-option-${bot.id}`}
-                  onMouseDown={event => event.preventDefault()} onClick={() => choose(bot)}>
-                <BotAvatar bot={bot} remote={bot.remote ? { avatarUrl: bot.avatarUrl } : undefined} />
-                <span className="grp-name">@{bot.name}</span>
-                {bot.remote && <HostPill name={bot.remote.environmentName} connected={bot.remote.connected} />}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
 
 // ── No-@ hint ──────────────────────────────────────────────────────────────
 
@@ -211,8 +132,7 @@ export function HintChips({ candidates, disabled, onSelect, onDismiss, messageId
           {fill(t('groups.hint.send'), { name: bot.name })}
         </button>
       ))}
-      <button type="button" className="grp-hint-x" disabled={disabled} aria-label={t('groups.hint.dismiss')} title={t('groups.hint.dismiss')}
-              data-testid="hint-dismiss" onClick={onDismiss}><X aria-hidden /></button>
+      <IconButton size="sm" icon={<X />} label={t('groups.hint.dismiss')} disabled={disabled} data-testid="hint-dismiss" onClick={onDismiss} />
     </div>
   );
 }
@@ -222,11 +142,9 @@ export function HintChips({ candidates, disabled, onSelect, onDismiss, messageId
 export function ExchangePauseBanner({ cap, children }: { cap: number; children?: ReactNode }) {
   const t = useT();
   return (
-    <div className="grp-pause" role="status" data-testid="exchange-pause">
-      <Pause aria-hidden />
-      <span>{fill(t(cap === 1 ? 'groups.pause.one' : 'groups.pause.many'), { n: cap })}</span>
-      {children}
-    </div>
+    <Alert small tone="neutral" className="grp-pause" icon={<Pause />} data-testid="exchange-pause" action={children}>
+      {fill(t(cap === 1 ? 'groups.pause.one' : 'groups.pause.many'), { n: cap })}
+    </Alert>
   );
 }
 

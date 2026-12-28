@@ -10,8 +10,7 @@
  * everything else on this surface is read-only (Issue #3).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, HistoryIcon, Lock, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import { ChevronDown, HistoryIcon, Lock, RefreshCw, Search, X } from 'lucide-react';
 import type { GitHistoryCommit, GitHistoryRef } from '../api.js';
 import { useT } from '../i18n/index.js';
 import {
@@ -42,6 +41,7 @@ import {
   useOperationRun,
   usePendingOperations,
 } from '../operations/use-operations.js';
+import { Alert, Button, EmptyLine, EmptyState, IconButton, SearchInput, Spinner, Status, tip, useMenuButton, type MenuEntry } from '../ui/index.js';
 
 /* ---- graph geometry (node center y=14; lane x / widths live in
  *  history-graph.ts so the lane model and its geometry stay together) ---- */
@@ -121,8 +121,6 @@ export function HistoryInspector({
     ownerKey: string;
     value: string;
   } | null>(null);
-  const [openMenu, setOpenMenu] = useState<null | 'ref' | 'author'>(null);
-  const [menuSearch, setMenuSearch] = useState('');
   const [focusState, setFocusState] = useState<{ ownerKey: string; sha: string } | null>(null);
   const [fetchNoteState, setFetchNoteState] = useState<{
     ownerKey: string;
@@ -149,8 +147,6 @@ export function HistoryInspector({
   }, [workingTreeId, ownerSessionId]);
 
   useEffect(() => {
-    setOpenMenu(null);
-    setMenuSearch('');
   }, [ownerKey]);
 
   function setFetchNote(note: null | { kind: 'ok' | 'auth' | 'err' | 'unknown'; message?: string }): void {
@@ -292,12 +288,12 @@ export function HistoryInspector({
         {shown.map(r => (
           <span key={`${r.t}:${r.n}`}
                 className={`h-ref ${r.t === 'head' ? 'head' : `lane-${(chainColor % LANE_COLOR.length) + 1}`}`}
-                title={r.t === 'head' ? t('history.refs.head') : `${r.t} ref: ${r.n}`}>
+                {...tip(r.t === 'head' ? t('history.refs.head') : `${r.t} ref: ${r.n}`)}>
             <span className="n">{r.n}</span>
           </span>
         ))}
         {rest.length > 0 && (
-          <span className="h-ref more" title={rest.map(r => r.n).join(', ')}>+{rest.length}</span>
+          <span className="h-ref more" {...tip(rest.map(r => r.n).join(', '))}>+{rest.length}</span>
         )}
       </>
     );
@@ -311,169 +307,84 @@ export function HistoryInspector({
   const authorLabel = state.author
     ? state.availableAuthors.find(a => a.email === state.author)?.name ?? state.author
     : t('history.filter.authors');
+  const pickRef = (name: string | null) => { if (workingTreeId) setHistoryRef(workingTreeId, name, ownerSessionId); };
+  const refs = useMenuButton(() => [
+    { id: 'all', label: t('history.filter.allBranches'), radio: true, checked: !state.ref, onSelect: () => pickRef(null) },
+    ...(['local', 'remote', 'tag'] as const).flatMap((kind): MenuEntry[] => [
+      { kind: 'separator', id: `sep-${kind}` },
+      ...state.availableRefs.filter(ref => ref.kind === kind).map(ref => ({
+        id: ref.name, label: ref.shortName, tip: ref.name, radio: true, checked: state.ref === ref.name,
+        ...(kind !== 'local' && { hint: kind }), onSelect: () => pickRef(ref.name),
+      })),
+    ]),
+  ], { label: t('history.filter.branchTitle'), filter: { placeholder: t('history.filter.searchRefs'), empty: t('menu.none') } });
+  const pickAuthor = (email: string | null) => { if (workingTreeId) setHistoryAuthor(workingTreeId, email, ownerSessionId); };
+  const authors = useMenuButton(() => [
+    { id: 'all', label: t('history.filter.allAuthors'), radio: true, checked: !state.author, onSelect: () => pickAuthor(null) },
+    ...state.availableAuthors.map(author => ({
+      id: author.email, label: author.name, hint: author.email, words: author.email, tip: `${author.name}\n${author.email}`,
+      radio: true, checked: state.author === author.email, onSelect: () => pickAuthor(author.email),
+    })),
+  ], { label: t('history.filter.authorTitle'), filter: { placeholder: t('history.filter.searchAuthors'), empty: t('menu.none') } });
 
   return (
-    <aside className="inspector history-inspector" aria-label={t('dock.history')}>
-      <div className="insp-head">
-        <span className="label">{t('dock.history')}</span>
-        <button className="iconbtn" title={workingTreeId?.startsWith('remote:') ? t('remote.gitReadOnly') : t('history.sync.title')}
-                aria-label={t('history.sync.title')}
-                data-testid="history-sync"
-                onClick={runSync} disabled={!workingTreeId || fetchPending || workingTreeId.startsWith('remote:')}>
-          <RefreshCw aria-hidden />
-          {state.moved && <span className="nudge" />}
-        </button>
-      </div>
-
+    <aside className="inspector" aria-label={t('dock.history')}>
       {fetchPending && (
-        <div className="h-fetchbar pending" role="status">
-          <span className="ic"><span className="spinner" /></span>
-          <span className="txt">{t('history.fetch.pending')}</span>
-        </div>
+        <Alert small tone="neutral" className="h-fetchbar" icon={<Spinner />}>{t('history.fetch.pending')}</Alert>
       )}
-      {!fetchPending && fetchNote?.kind === 'ok' && (
-        <div className="h-fetchbar ok" role="status">
-          <span className="ic"><Check size={ICON_SIZE_SMALL} aria-hidden /></span>
-          <span className="txt">{fetchNote.message}</span>
-          <button className="x" aria-label={t('common.dismiss')} onClick={() => setFetchNote(null)}><X size={ICON_SIZE_SMALL} aria-hidden /></button>
-        </div>
+      {/* "History changed" over the list says it already. */}
+      {!fetchPending && fetchNote?.kind === 'ok' && !state.moved && (
+        <Alert small tone="success" className="h-fetchbar"
+               action={<IconButton size="sm" icon={<X />} label={t('common.dismiss')} onClick={() => setFetchNote(null)} />}>
+          {fetchNote.message}
+        </Alert>
       )}
       {!fetchPending && fetchNote?.kind === 'auth' && (
-        <div className="h-fetchbar err" role="alert">
-          <span className="ic"><Lock size={ICON_SIZE_SMALL} aria-hidden /></span>
-          <span className="txt">
-            <b>{t('history.fetch.authFailed')}</b>
-            {fetchNote.message && <span className="sub" title={fetchNote.message}>{fetchNote.message}</span>}
-          </span>
-          <span className="act"><button className="btn secondary sm" onClick={runSync}>{t('common.retry')}</button></span>
-        </div>
+        <Alert small tone="danger" className="h-fetchbar" icon={<Lock />} title={t('history.fetch.authFailed')}
+               action={<Button size="sm" onClick={runSync}>{t('common.retry')}</Button>}>
+          {fetchNote.message}
+        </Alert>
       )}
       {!fetchPending && fetchNote?.kind === 'err' && (
-        <div className="h-fetchbar err" role="alert">
-          <span className="ic"><TriangleAlert size={ICON_SIZE_SMALL} aria-hidden /></span>
-          <span className="txt">
-            {t('history.fetch.failed')}
-            {fetchNote.message && <span className="sub" title={fetchNote.message}>{fetchNote.message}</span>}
-          </span>
-          <span className="act"><button className="btn secondary sm" onClick={runSync}>{t('common.retry')}</button></span>
-        </div>
+        <Alert small tone="danger" className="h-fetchbar" title={t('history.fetch.failed')}
+               action={<Button size="sm" onClick={runSync}>{t('common.retry')}</Button>}>
+          {fetchNote.message}
+        </Alert>
       )}
       {!fetchPending && fetchNote?.kind === 'unknown' && (
-        <div className="h-fetchbar warn" role="alert">
-          <span className="ic"><TriangleAlert size={ICON_SIZE_SMALL} aria-hidden /></span>
-          <span className="txt">
-            {t('history.fetch.unknown')}
-            <span className="sub">{t('history.fetch.unknownSub')}</span>
-          </span>
-          <span className="act"><button className="btn secondary sm" onClick={runRefresh}>{t('history.refresh')}</button></span>
-        </div>
+        <Alert small tone="warning" className="h-fetchbar" title={t('history.fetch.unknown')}
+               action={<Button size="sm" onClick={runRefresh}>{t('history.refresh')}</Button>}>
+          {t('history.fetch.unknownSub')}
+        </Alert>
       )}
 
       {workingTreeId && state.currentRef === null && state.headSha !== null && (
-        <div className="h-detached" role="status">
-          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-          <span>{t('history.detached')} <code>{state.headSha.slice(0, 7)}</code></span>
-        </div>
+        <Alert small tone="warning" className="h-fetchbar" data-testid="history-detached">{t('history.detached')} <code>{state.headSha.slice(0, 7)}</code></Alert>
       )}
 
-      <div className="insp-search">
-        <Search size={ICON_SIZE_SMALL} aria-hidden />
-        <input
-          value={query}
-          onChange={e => workingTreeId && setSearchDraftState({ ownerKey, value: e.target.value })}
-          placeholder={t('history.search')}
-          aria-label={t('history.search')}
-          spellCheck={false}
-          disabled={!workingTreeId}
-        />
-        {query && (
-          <button className="insp-search-x" aria-label={t('common.clear')}
-                  onClick={() => {
-                    if (!workingTreeId) return;
-                    setSearchDraftState({ ownerKey, value: '' });
-                    setHistoryQuery(workingTreeId, '', ownerSessionId);
-                  }}>
-            <X size={ICON_SIZE_SMALL} aria-hidden />
-          </button>
-        )}
+      <div className="insp-tools">
+        <SearchInput size="sm" className="insp-search" value={query} placeholder={t('history.search')} disabled={!workingTreeId}
+                     onValueChange={value => {
+                       if (!workingTreeId) return;
+                       setSearchDraftState({ ownerKey, value });
+                       // Emptied by its button: at once, not after a pause in typing.
+                       if (value === '') setHistoryQuery(workingTreeId, '', ownerSessionId);
+                     }} />
+        <IconButton size="composer" icon={<><RefreshCw />{state.moved && <Status state="update" as="dot" beside small className="nudge" />}</>} label={t('history.sync.title')}
+                    hint={workingTreeId?.startsWith('remote:') ? t('remote.gitReadOnly') : undefined} data-testid="history-sync"
+                    onClick={runSync} disabled={!workingTreeId || fetchPending || workingTreeId.startsWith('remote:')} />
       </div>
-
-      <div className="h-filters">
-        <span className="h-menu-anchor">
-          <button className={`h-chip${state.ref ? ' on' : ''}`} aria-haspopup="menu"
-                  aria-expanded={openMenu === 'ref'} title={t('history.filter.branchTitle')}
-                  onClick={() => { setOpenMenu(m => (m === 'ref' ? null : 'ref')); setMenuSearch(''); }}>
-            <span className="v">{refLabel}</span>
-            <span className="caret">▾</span>
-          </button>
-          {openMenu === 'ref' && (
-            <>
-              <div className="h-menu-backdrop" onClick={() => setOpenMenu(null)} />
-              <div className="h-menu" role="menu" aria-label={t('history.filter.branchTitle')}>
-                <input autoFocus className="h-menu-search" placeholder={t('history.filter.searchRefs')}
-                       aria-label={t('history.filter.searchRefs')}
-                       value={menuSearch} onChange={e => setMenuSearch(e.target.value)} />
-                <button role="menuitemradio" aria-checked={!state.ref} className={!state.ref ? 'active' : ''}
-                        onClick={() => { if (workingTreeId) setHistoryRef(workingTreeId, null, ownerSessionId); setOpenMenu(null); }}>
-                  <span className="ck">{!state.ref ? '✓' : ''}</span>{t('history.filter.allBranches')}
-                </button>
-                {(['local', 'remote', 'tag'] as const).map((kind, gi) => {
-                  const refs = state.availableRefs
-                    .filter(r => r.kind === kind)
-                    .filter(r => !menuSearch || r.shortName.toLowerCase().includes(menuSearch.toLowerCase()));
-                  if (refs.length === 0) return null;
-                  return (
-                    <span key={kind}>
-                      {gi > 0 && <div className="h-menu-sep" role="separator" />}
-                      {refs.map(r => (
-                        <button key={r.name} role="menuitemradio" aria-checked={state.ref === r.name}
-                                className={state.ref === r.name ? 'active' : ''} title={r.name}
-                                onClick={() => { if (workingTreeId) setHistoryRef(workingTreeId, r.name, ownerSessionId); setOpenMenu(null); }}>
-                          <span className="ck">{state.ref === r.name ? '✓' : ''}</span>{r.shortName}
-                          <span className="sub">{kind === 'tag' ? 'tag' : kind === 'remote' ? 'remote' : ''}</span>
-                        </button>
-                      ))}
-                    </span>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </span>
-        <span className="h-menu-anchor">
-          <button className={`h-chip${state.author ? ' on' : ''}`} aria-haspopup="menu"
-                  aria-expanded={openMenu === 'author'} title={t('history.filter.authorTitle')}
-                  onClick={() => { setOpenMenu(m => (m === 'author' ? null : 'author')); setMenuSearch(''); }}>
-            <span className="v">{authorLabel}</span>
-            <span className="caret">▾</span>
-          </button>
-          {openMenu === 'author' && (
-            <>
-              <div className="h-menu-backdrop" onClick={() => setOpenMenu(null)} />
-              <div className="h-menu" role="menu" aria-label={t('history.filter.authorTitle')}>
-                <input autoFocus className="h-menu-search" placeholder={t('history.filter.searchAuthors')}
-                       aria-label={t('history.filter.searchAuthors')}
-                       value={menuSearch} onChange={e => setMenuSearch(e.target.value)} />
-                <button role="menuitemradio" aria-checked={!state.author} className={!state.author ? 'active' : ''}
-                        onClick={() => { if (workingTreeId) setHistoryAuthor(workingTreeId, null, ownerSessionId); setOpenMenu(null); }}>
-                  <span className="ck">{!state.author ? '✓' : ''}</span>{t('history.filter.allAuthors')}
-                </button>
-                {state.availableAuthors
-                  .filter(a => !menuSearch
-                    || a.name.toLowerCase().includes(menuSearch.toLowerCase())
-                    || a.email.toLowerCase().includes(menuSearch.toLowerCase()))
-                  .map(a => (
-                    <button key={a.email} role="menuitemradio" aria-checked={state.author === a.email}
-                            className={state.author === a.email ? 'active' : ''}
-                            onClick={() => { if (workingTreeId) setHistoryAuthor(workingTreeId, a.email, ownerSessionId); setOpenMenu(null); }}>
-                      <span className="ck">{state.author === a.email ? '✓' : ''}</span><span className="nm">{a.name}</span>
-                      <span className="sub">{a.email}</span>
-                    </button>
-                  ))}
-              </div>
-            </>
-          )}
-        </span>
+      <div className="insp-tools">
+        <Button variant="ghost" size="sm" className={`insp-pick${state.ref ? ' on' : ''}`} {...tip(t('history.filter.branchTitle'))} {...refs.button}>
+          <span className="insp-pick-text">{refLabel}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+        {refs.menu}
+        <Button variant="ghost" size="sm" className={`insp-pick${state.author ? ' on' : ''}`} {...tip(t('history.filter.authorTitle'))} {...authors.button}>
+          <span className="insp-pick-text">{authorLabel}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+        {authors.menu}
       </div>
 
       <div className="insp-scroll" ref={scrollRef}
@@ -483,60 +394,38 @@ export function HistoryInspector({
              ownerSessionId,
            )}>
         {!workingTreeId ? (
-          <div className="insp-note">{t('history.noTree')}</div>
+          <EmptyLine>{t('history.noTree')}</EmptyLine>
         ) : state.moved && (
-          <div className="h-moved" role="status">
-            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-            <span>
-              {t('history.moved')}
-              <span className="lnk" role="button" tabIndex={0}
-                    onClick={() => dismissHistoryMoved(workingTreeId, ownerSessionId)}
-                    onKeyDown={e => e.key === 'Enter' && dismissHistoryMoved(workingTreeId, ownerSessionId)}>
-                {t('common.dismiss')}
-              </span>
-            </span>
-          </div>
+          <Alert small tone="warning" className="h-moved" action={<Button size="sm" onClick={() => dismissHistoryMoved(workingTreeId, ownerSessionId)}>{t('common.dismiss')}</Button>}>
+            {t('history.moved')}
+          </Alert>
         )}
 
         {workingTreeId && state.status === 'loading' && state.items.length === 0 && (
-          <div className="insp-note"><span className="spinner" aria-hidden="true" /> {t('history.loading')}</div>
+          <EmptyLine busy>{t('history.loading')}</EmptyLine>
         )}
         {workingTreeId && state.status === 'error' && state.items.length === 0 && (
-          <div className="h-empty">
-            <span className="t">{t('history.loadFailed')}</span>
-            {state.error && <span className="s">{state.error}</span>}
-            <button className="btn secondary sm" onClick={runRefresh}>{t('common.retry')}</button>
-          </div>
+          <EmptyState kind="unavailable" title={t('history.loadFailed')} description={state.error ?? undefined}
+                      action={<Button onClick={runRefresh}>{t('common.retry')}</Button>} />
         )}
         {workingTreeId && state.status === 'error' && state.items.length > 0 && (
-          <div className="h-foot-err h-refresh-err" role="alert">
-            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-            <span title={state.error ?? undefined}>{t('history.loadFailed')}</span>
-            <button className="btn secondary sm" onClick={runRefresh}>{t('common.retry')}</button>
-          </div>
+          <Alert small tone="danger" className="h-fetchbar" action={<Button size="sm" onClick={runRefresh}>{t('common.retry')}</Button>} {...tip(state.error ?? undefined)}>
+            {t('history.loadFailed')}
+          </Alert>
         )}
         {workingTreeId && state.status === 'ready' && state.snapshot === null && (
-          <div className="h-empty">
-            <HistoryIcon size={24} aria-hidden />
-            <span className="t">{t('history.empty.title')}</span>
-            <span className="s">{t('history.empty.sub')}</span>
-          </div>
+          <EmptyState icon={<HistoryIcon />} title={t('history.empty.title')} description={t('history.empty.sub')} />
         )}
         {workingTreeId && state.status !== 'idle' && state.snapshot !== null && state.items.length === 0 && state.status === 'ready' && (
-          <div className="h-empty">
-            <Search size={24} aria-hidden />
-            <span className="t">{t('history.noMatch')}{state.query ? ` “${state.query}”` : ''}</span>
-            <span className="s">{t('history.noMatchSub')}</span>
-            {filtersActive && (
-              <button className="btn secondary sm"
-                      onClick={() => {
-                        setSearchDraftState({ ownerKey, value: '' });
-                        clearHistoryFilters(workingTreeId, ownerSessionId);
-                      }}>
-                {t('history.filter.clear')}
-              </button>
-            )}
-          </div>
+          <EmptyState kind="no-results" icon={<Search />} title={`${t('history.noMatch')}${state.query ? ` “${state.query}”` : ''}`} description={t('history.noMatchSub')}
+                      action={filtersActive && (
+                        <Button onClick={() => {
+                          setSearchDraftState({ ownerKey, value: '' });
+                          clearHistoryFilters(workingTreeId, ownerSessionId);
+                        }}>
+                          {t('history.filter.clear')}
+                        </Button>
+                      )} />
         )}
 
         {state.items.length > 0 && (
@@ -549,7 +438,7 @@ export function HistoryInspector({
                 aria-selected={selectedSha === commit.sha}
                 tabIndex={(focusSha ?? selectedSha ?? state.items[0]?.sha) === commit.sha ? 0 : -1}
                 data-sha={commit.sha.slice(0, 7)}
-                title={`${commit.subject} — ${commit.sha.slice(0, 7)} · ${commit.author.name} · ${relTime(commit.authoredAt)}`}
+                {...tip(`${commit.subject} — ${commit.sha.slice(0, 7)} · ${commit.author.name} · ${relTime(commit.authoredAt)}`)}
                 onClick={() => openCommit(commit)}
                 onKeyDown={e => onListKeyDown(e, commit)}
                 onFocus={() => setFocusState({ ownerKey, sha: commit.sha })}
@@ -574,18 +463,14 @@ export function HistoryInspector({
         {workingTreeId && state.items.length > 0 && (
           <div className="h-foot">
             {state.loadMoreError ? (
-              <div className="h-foot-err" role="alert">
-                <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
-                <span>{t('history.loadMoreFailed')}</span>
-                <button className="btn secondary sm" onClick={() => loadMoreHistory(workingTreeId, ownerSessionId)}>{t('common.retry')}</button>
-              </div>
+              <Alert small tone="danger" action={<Button size="sm" onClick={() => loadMoreHistory(workingTreeId, ownerSessionId)}>{t('common.retry')}</Button>}>
+                {t('history.loadMoreFailed')}
+              </Alert>
             ) : state.nextCursor ? (
               <>
                 <div className="h-sentinel" ref={sentinelRef} aria-hidden="true" />
                 {state.loadingMore && (
-                  <span className="h-loading-more" role="status">
-                    <span className="spinner" aria-hidden="true" /> {t('history.loadingMore')}
-                  </span>
+                  <EmptyLine busy role="status">{t('history.loadingMore')}</EmptyLine>
                 )}
               </>
             ) : null}

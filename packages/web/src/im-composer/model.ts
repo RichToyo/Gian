@@ -14,6 +14,7 @@
  * context item, in the order the chips show).
  */
 import {
+  formatTime,
   MAX_MESSAGE_CONTEXT_ITEMS,
   MAX_PASTED_TEXT_BYTES,
   type ComposerDocument,
@@ -46,6 +47,8 @@ export interface ImUpload {
   /** Host store path once uploaded. */
   path: string | null;
   error: string | null;
+  /** The desktop still looks whether it is a file or a folder: no kind to show, nothing to send yet. */
+  waiting?: true;
   /** A paste over the per-item cap, stored as a text attachment: shown as a
    *  folded paste (the owner never sees a "file"). */
   paste?: { text: string; lineCount: number; byteSize: number };
@@ -145,7 +148,9 @@ export function isScreenshotPaste(file: File): boolean {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 export function screenshotName(at: Date, taken: ReadonlySet<string>, mime = 'image/png'): string {
-  const stem = `Screenshot ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} at ${pad(at.getHours())}.${pad(at.getMinutes())}.${pad(at.getSeconds())}`;
+  // As the Mac names its own: no colon in a file name.
+  const time = formatTime(at, true).replaceAll(':', '.').replace('\u00a0', ' ');
+  const stem = `Screenshot ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} at ${time}`;
   const ext = mime === 'image/jpeg' ? 'jpg' : 'png';
   let name = `${stem}.${ext}`;
   for (let n = 2; taken.has(name); n += 1) name = `${stem} (${n}).${ext}`;
@@ -161,6 +166,10 @@ export function uploadFor(file: File, source: ImUpload['source'], name = file.na
     state: 'uploading', path: null, error: null,
   };
 }
+
+/** The card of a thing nobody has looked at yet. */
+export const waitingFor = (name: string, source: ImUpload['source']): ImUpload =>
+  ({ id: partId(), kind: 'file', source, name, mime: '', size: 0, previewUrl: null, state: 'uploading', path: null, error: null, waiting: true });
 
 /** First non-empty line of a folded paste, for its chip. */
 export function pastePreview(item: PastedTextContextItem, max = 80): string {

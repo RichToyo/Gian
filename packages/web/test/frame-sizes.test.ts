@@ -5,7 +5,8 @@
 // in a browser, on every frame of a drag.
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FRAME_EDGE, FRAME_GUTTER, PANEL1_MIN_WIDTH, RAIL_WIDTH, SIDEBAR_WIDTH, defaultSidebarWidth, searchStart, sidebarWidth } from '../src/workbench/frame.js';
+import { SIDEBAR_BESIDE } from '../src/workbench/fit.js';
+import { FRAME_EDGE, FRAME_GUTTER, PANEL1_MIN_WIDTH, RAIL_WIDTH, SIDEBAR_WIDTH, defaultSidebarWidth, sidebarWidth } from '../src/workbench/frame.js';
 
 const SKINS = readdirSync('src/styles/skins').filter(file => file.endsWith('.css'));
 const read = (file: string) => readFileSync(`src/styles/${file}`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -18,7 +19,7 @@ const topBar = rulesOf(shell).find(rule => rule.selector === '.ide-topbar')!.bod
 function px(name: string, windowWidth: number, own: Record<string, string> = {}): number {
   const values = Object.fromEntries([...sizes.matchAll(/(--[\w-]+):\s*([^;]+);/g), ...topBar.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key!, value!]));
   let sum = own[name] ?? values[name]!;
-  while (sum.includes('var(')) sum = sum.replace(/var\((--[\w-]+)(?:, ([^()]+))?\)/g, (_, key: string, fallback?: string) => `(${own[key] ?? values[key] ?? fallback})`);
+  for (let turn = 0; sum.includes('var('); turn += 1) sum = turn > 20 ? 'no end' : sum.replace(/var\((--[\w-]+)(?:, ([^()]+))?\)/g, (_, key: string, fallback?: string) => `(${own[key] ?? values[key] ?? fallback})`);
   const js = sum.replace(/100vw/g, `${windowWidth}`).replace(/(\d)px/g, '$1').replace(/\bcalc\(/g, '(').replace(/\b(min|max|round)\(/g, 'Math.$1(').replace(/, 1\)/g, ')');
   return new Function('clamp', `return ${js}`)((low: number, value: number, high: number) => Math.max(low, Math.min(high, value))) as number;
 }
@@ -32,11 +33,11 @@ describe('one place for the sizes', () => {
     expect(read('tokens.css')).not.toMatch(/--font-sans:/);
   });
 
-  it('the stylesheet and the layout have the same rail, edge, gutter, sidebar and start of Search', () => {
+  it('the stylesheet and the layout have the same rail, edge, gutter and sidebar', () => {
     expect([px('--frame-rail', 1440), px('--frame-edge', 1440), px('--frame-gutter', 1440)]).toEqual([RAIL_WIDTH, FRAME_EDGE, FRAME_GUTTER]);
     expect([RAIL_WIDTH, FRAME_EDGE, FRAME_GUTTER, px('--frame-top', 1440), px('--frame-radius', 1440), px('--frame-handle', 1440), px('--frame-line', 1440)]).toEqual([60, 4, 4, 40, 6, 8, 1]);
     for (let width = 360; width <= 3000; width += 7) {
-      expect([px('--frame-side', width), px('--frame-search', width)], `${width}px`).toEqual([defaultSidebarWidth(width), searchStart(width)]);
+      expect(px('--frame-side', width), `${width}px`).toBe(defaultSidebarWidth(width));
     }
   });
 
@@ -49,11 +50,12 @@ describe('one place for the sizes', () => {
     expect(960 - RAIL_WIDTH - defaultSidebarWidth(960)).toBeGreaterThan(PANEL1_MIN_WIDTH);
   });
 
-  it('the row of tabs is 38 high, with quiet 13px names and a 2px line under the open one; the sidebar’s title is on its line', () => {
+  it('the row of tabs is 38 high, with quiet 13px names and a 2px line under the open one; the sidebar’s title has a line of 49', () => {
     const rule = (selector: string) => rulesOf(shell).find(entry => entry.selector === selector)!.body;
     expect([px('--tabs-h', 1440), px('--fs-small', 1440), px('--fw-regular', 1440)]).toEqual([38, 13, 400]);
     expect(rule('.wtabs')).toContain('height: var(--tabs-h);');
-    expect(rule('.side-top')).toContain('height: var(--tabs-h); padding: 0 8px 0 16px;');
+    expect(px('--head-h', 1440)).toBe(49);
+    expect(rule('.side-top')).toContain('height: var(--head-h); padding: 0 8px 0 16px;');
     expect(rule('.wtab')).toContain('font: var(--fw-regular) var(--fs-small)/');
     expect(rule('.wtab.on::after')).toContain('height: 2px;');
   });
@@ -64,18 +66,91 @@ describe('one place for the sizes', () => {
     const found = SKINS.filter(file => file !== 'appearance.css').flatMap(file => rulesOf(read(`skins/${file}`))
       .filter(({ selector }) => !/\.slk-/.test(selector))
       .flatMap(({ selector, body }) => [...body.matchAll(size)].map(match => `${selector.replace(/^body\S* /, '')} | ${match[1]}`)));
-    // Left for the parts that own these rows, tabs and composers.
-    expect(found.sort()).toEqual([
-      '.ide-sidebar .ims-count[data-tone="mention"] | font-weight',
-      '.ide-sidebar .ims-row[aria-current="page"]:not([data-unread="true"]) | font-weight',
-      '.ide-sidebar .rail-item.session-row | border-radius',
-      '.ide-sidebar .session-row .ri-state:is(.work, .need, .done, .fail) | border-radius',
-      '.ide-sidebar .session-row .ri-state:is(.work, .need, .done, .fail) | padding',
-      '.ide-sidebar :is(.ims-row, .b8-row) | border-radius',
-      '.ide-sidebar :is(.set-nav-item, .set-nav-profile) | border-radius',
-      '.strip .tab.on | border-radius',
-      ':is(.cv-composer, .cv-thread-drawer .cv-thread-dock .cv-composer, .composer) | border-radius',
-    ]);
+    expect(found).toEqual([]);
+  });
+});
+
+describe('the line on Panel 2’s edge', () => {
+  // Everything in px from the panel's left side. The browser's page is a native view: it covers what the app draws from there on.
+  // In the order they are loaded; the last one only hides the handle, in fullscreen.
+  const FILES = ['browser.css', 'ide-shell.css', 'panels-v08.css'];
+  const STATES = ['is-hover', 'drag', 'drag held', 'is-hover drag held', 'is-focus', 'is-hover is-focus', 'drag is-focus', 'drag held is-focus'];
+  const PAGE = px('--frame-page', 1440);
+  const sum = (value: string) => px('--it', 1440, { '--it': value });
+  /** A list's items: commas and spaces inside brackets don't part them. */
+  const items = (list: string, by: RegExp) => list.replace(/\([^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*\)/g, part => part.replace(/,/g, '¦').replace(/ /g, '·')).split(by).map(item => item.replace(/¦/g, ',').replace(/·/g, ' ').trim());
+  /** Classes, attributes and states: `:is(…)` counts as its strongest part. */
+  const weight = (selector: string): number => (selector.replace(/:is\(([^()]*)\)/g, (_, list: string) => list.split(',').sort((a, b) => weight(b) - weight(a))[0]!).match(/[.[]/g) ?? []).length;
+
+  /** What the stylesheets say about the handle, or its line, in a state. */
+  function style(view: string, state: string, part: '' | '::after'): Record<string, string> {
+    document.body.innerHTML = `<div class="win"><section class="rpanel" data-mode="${view}"><div class="rp-sash ${state}"></div></section></div>`;
+    document.body.className = state.includes('drag') ? 'pane-resizing' : '';
+    const handle = document.querySelector('.rp-sash')!;
+    const found = FILES.flatMap(file => rulesOf(read(file))).flatMap(({ selector, body }, order) => items(selector, /,/)
+      .map(one => one.replaceAll(':hover', '.is-hover').replaceAll(':focus-visible', '.is-focus'))
+      .filter(one => (part ? one.endsWith(part) : !one.includes('::')) && handle.matches(one.replace(part, '')))
+      .map(one => ({ weight: weight(one), order, body })));
+    const result: Record<string, string> = {};
+    for (const { body } of found.sort((a, b) => a.weight - b.weight || a.order - b.order)) {
+      for (const [, name, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)) {
+        if (name === 'inset') [result.top, result.right, result.bottom, result.left] = items(value!, / /) as [string, string, string, string];
+        else result[name!] = value!.trim();
+      }
+    }
+    return result;
+  }
+  function handleOf(view: string, state = ''): [number, number] {
+    const own = style(view, state, '');
+    const from = sum(own.left!) + sum(own['margin-left'] ?? '0px');
+    return [from, from + sum(own.width!)];
+  }
+  /** The line's box, and each of its shadows. */
+  function painted(view: string, state: string): { from: number; to: number; color: string }[] {
+    const own = style(view, state, '::after');
+    const [from, to] = handleOf(view, state);
+    const box = { from: from + sum(own.left!), to: to - sum(own.right!), color: own.background! };
+    return [box, ...items(own['box-shadow']!, /,/).map(shadow => {
+      const [x, , blur, spread, ...color] = items(shadow, / /);
+      const reach = sum(spread!) + sum(blur!);
+      return { from: box.from + sum(x!) - reach, to: box.to + sum(x!) + reach, color: color.join(' ') };
+    })];
+  }
+  const whole = (parts: { from: number; to: number }[]) => [Math.min(...parts.map(part => part.from)), Math.max(...parts.map(part => part.to))];
+
+  it('has its rules in these files only', () => {
+    expect(readdirSync('src/styles').filter(file => file.endsWith('.css') && read(file).includes('.rp-sash')).sort()).toEqual([...FILES].sort());
+    expect(read('index.css').indexOf('./browser.css')).toBeGreaterThan(0);
+    expect(read('index.css').indexOf('./browser.css')).toBeLessThan(read('index.css').indexOf('./ide-shell.css'));
+  });
+
+  it('in Preview and Terminal it ends where Panel 2 begins, and a stop makes it thicker and lets it glow to both sides', () => {
+    for (const view of ['preview', 'terminal']) {
+      expect(handleOf(view), view).toEqual([-6, 2]);
+      expect(['is-hover', 'drag', 'is-focus'].map(state => whole(painted(view, state))), view).toEqual([[-3, 0], [-3, 0], [-3, 0]]);
+      const [, bar, glow] = painted(view, 'drag held');
+      expect([bar!.from, bar!.to, glow!.from, glow!.to], view).toEqual([-4, 1, -9, 6]);
+    }
+  });
+
+  it('with the browser it reaches the page in every state, never past it, and has one colour from side to side', () => {
+    expect(rulesOf(read('browser.css')).find(rule => rule.selector === '.browser-stage')!.body).toContain('margin-inline: var(--frame-page);');
+    expect(PAGE).toBe(1);
+    for (const state of STATES) {
+      const parts = painted('browser', state);
+      expect([state, Math.max(...parts.map(part => part.to))]).toEqual([state, PAGE]);
+      expect([state, [...new Set(parts.map(part => part.color))]]).toEqual([state, [state.includes('is-focus') ? 'var(--focus-ring)' : 'var(--accent)']]);
+    }
+    // One box in every state: on the way from one to another no shadow gets further than in one of the two.
+    expect(new Set(['', ...STATES].map(state => painted('browser', state)[0]!).map(({ from, to }) => `${from} ${to}`))).toEqual(new Set(['-2 0']));
+  });
+
+  it('with the browser a stop shows on Panel 1’s side: nearly twice as thick', () => {
+    expect(['is-hover', 'drag', 'drag held'].map(state => whole(painted('browser', state)))).toEqual([[-3, PAGE], [-3, PAGE], [-6, PAGE]]);
+  });
+
+  it('with the browser as much of the handle is free as in the other views', () => {
+    expect(PAGE - handleOf('browser')[0]).toBe(8);
   });
 });
 
@@ -84,17 +159,26 @@ describe('the top bar rests', () => {
     lead: px('--tb-lead', width, own), end: px('--tb-end', width, own), left: px('--tb-left', width, own), field: px('--tb-field', width, own),
   });
 
-  it('Search starts at a share of the window and ends as far from the right edge, whatever the sidebar has', () => {
-    for (const width of [1100, 1440, 1920, 2560]) {
-      const { left, field } = places(width, { '--frame-side': '999px' });
-      expect([left, field], `${width}px`).toEqual([RAIL_WIDTH + searchStart(width), width - 2 * left]);
+  it('the line beside a sidebar nobody has dragged stands in the middle between History and Search, wherever it stands beside the page', () => {
+    // The line is the first px of the content (.ide-sidebar::after). History's button has 4.75px
+    // free beside the clock it draws, so the eye sees 6.75 and 6: harness/check-top-bar.mjs.
+    for (const lights of ['0px', '82px']) {
+      for (let width = SIDEBAR_BESIDE; width <= 3000; width += 1) {
+        const search = places(width, { '--tb-lights': lights }).left, history = search - 9, line = RAIL_WIDTH + defaultSidebarWidth(width);
+        expect([line - history, search - (line + px('--frame-line', width))], `${width}px`).toEqual([2, 6]);
+      }
     }
-    expect([1440, 1728].map(width => [places(width).left, places(width).field])).toEqual([[391, 658], [459, 810]]);
   });
 
-  it('it stays at 250px and keeps 288px while there is room, and nothing overlaps down to 390px', () => {
-    expect(places(960)).toMatchObject({ left: 276, field: 408 });
-    expect(places(760)).toMatchObject({ left: 250, field: 288 });
+  it('Search ends as far from the right edge as it starts from the left one', () => {
+    for (let width = 860; width <= 3000; width += 7) expect(places(width).field, `${width}px`).toBe(width - 2 * places(width).left);
+    expect([1100, 1440, 1728, 1920].map(width => [places(width).left, places(width).field])).toEqual([[287, 526], [315, 810], [367, 994], [387, 1146]]);
+  });
+
+  it('it keeps 288px while there is room, then gets shorter where it is, and nothing overlaps down to 390px', () => {
+    expect(places(960)).toMatchObject({ left: 283, field: 394 });
+    expect(places(760)).toMatchObject({ left: 247, field: 288 });
+    expect(places(600)).toMatchObject({ left: 247, field: 215 });
     for (const lights of ['0px', '82px']) {
       for (let width = 390; width <= 1600; width += 1) {
         const { lead, end, left, field } = places(width, { '--tb-lights': lights });
@@ -102,7 +186,7 @@ describe('the top bar rests', () => {
         expect(left + field + end, `${width}px`).toBeLessThanOrEqual(width);
         // Room for its icon, at least.
         expect(field, `${width}px`).toBeGreaterThanOrEqual(60);
-        if (width >= 700) expect([left >= 250, field >= 288], `${width}px`).toEqual([true, true]);
+        if (width >= 700) expect(field, `${width}px`).toBeGreaterThanOrEqual(288);
       }
     }
   });
@@ -119,7 +203,7 @@ describe('the top bar rests', () => {
     expect([px('--bar-button', 1440), px('--bar-icon', 1440), px('--bar-field', 1440), px('--radius-control', 1440)]).toEqual([26, 20, 28, 4]);
   });
 
-  it('knows the window and nothing else: no sidebar, Panel 2, view or motion', () => {
+  it('knows the window and nothing else: not the sidebar on screen, Panel 2, a view or motion', () => {
     const bar = shell.slice(shell.indexOf('.ide-topbar {'), shell.indexOf('.win {'));
     expect(bar).toContain('.cmdc kbd {');
     expect(bar).not.toMatch(/--side-w|--rp-w|--ide-|data-sidebar|\.win\b|side-closed|p2-full/);
@@ -131,6 +215,7 @@ describe('the top bar rests', () => {
 
 describe('menus', () => {
   it('a menu is never higher than the window: it scrolls (the list of all tabs)', () => {
-    expect(read('ide-shell.css')).toMatch(/\.ctx-menu \{[^}]*max-height: calc\(100vh - 16px\);\s*overflow-y: auto;/);
+    expect(read('controls.css')).toMatch(/\.ui-menu \{[^}]*max-height: calc\(100vh - 16px\);/);
+    expect(read('controls.css')).toMatch(/\.ui-menu-list \{[^}]*overflow: hidden auto;/);
   });
 });

@@ -1,11 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import { Check, ChevronsUpDown, Clock, File, Folder, FolderGit2, FolderPlus, House, Info, Pin } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { ChevronsUpDown, Clock, File, Folder, FolderGit2, FolderPlus, House, Info, Pin } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { useV08Prefs } from '../settings/prefs-adapter.js';
 import {
   FOLDER_LIMIT, FolderGatedError, canBrowse, completeFolder, displayPath, expandPath, listFolder, trimSlash, useRecentFolders,
   type FolderEntry, type TreeRoot,
 } from './folder-nav.js';
+import { named, tip, IconButton, Menu, type MenuEntry, Button } from '../ui/index.js';
+import { keyText } from '../shortcut-prefs.js';
 
 /** Where the bar can go: beside a Session (its Files), and in the rail's Files. */
 export interface FolderNav {
@@ -64,41 +66,38 @@ export function FolderBar({ nav, current, home, overlay, setOverlay, onGo, testI
     onGo(path);
     setOverlay(null);
   };
+  const switchRef = useRef<HTMLButtonElement>(null);
+  const folders = useFolderMenu(nav, current, atHome, home, go);
   const crumbs = crumbsOf(current, home);
   // A path too long for the bar shows its end: that is where you are.
   const crumbsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (crumbsRef.current) crumbsRef.current.scrollLeft = crumbsRef.current.scrollWidth; });
   return (
-    <div className="s8-folder" data-testid={testId} title={current}>
+    <div className="s8-folder" data-testid={testId} {...tip(current)}>
       <div className="s8-pbar">
-        <button type="button" className={`s8-ibtn${atHome ? ' on' : ''}`} aria-label={t('panels8.folder.homeLabel')} disabled={!nav.root}
-                title={t(nav.sessionLabel === null ? 'panels8.folder.homeFolder' : 'panels8.folder.home')}
-                data-testid="s8-folder-home" onClick={() => go(null)}>
-          <House aria-hidden />
-        </button>
-        <div ref={crumbsRef} className={`s8-crumbs${overlay === 'goto' ? ' editing' : ''}`} title={t('panels8.folder.crumbsTitle')} data-testid="s8-crumbs">
+        <IconButton size="sm" icon={<House />} label={t('panels8.folder.homeLabel')} hint={t(nav.sessionLabel === null ? 'panels8.folder.homeFolder' : 'panels8.folder.home')}
+                    aria-pressed={atHome} disabled={!nav.root} data-testid="s8-folder-home" onClick={() => go(null)} />
+        <div ref={crumbsRef} className={`s8-crumbs${overlay === 'goto' ? ' editing' : ''}`} {...tip(t('panels8.folder.crumbsTitle'), 'folder.goto')} data-testid="s8-crumbs">
           {crumbs.map((crumb, index) => (
             <span key={crumb.path} className="s8-cr-wrap">
-              {index > 0 && <span className="s8-crs" aria-hidden>/</span>}
+              {/* The disk's own name is the stroke already: "/ tmp", not "/ / tmp". */}
+              {index > 0 && crumbs[index - 1]!.path !== '/' && <span className="s8-crs" aria-hidden>/</span>}
               <button type="button" className={`s8-cr${index === crumbs.length - 1 ? ' last' : ''}`} data-testid={`s8-crumb-${index}`}
                       aria-current={index === crumbs.length - 1 ? 'location' : undefined}
                       onClick={() => go(crumb.path)}>{crumb.label}</button>
             </span>
           ))}
-          <button type="button" className="s8-cr-end" aria-label={t('panels8.folder.typePath')} data-testid="s8-crumb-end"
+          <button type="button" className="s8-cr-end" {...named(t('panels8.folder.typePath'), 'folder.goto')} data-testid="s8-crumb-end"
                   onClick={() => setOverlay(overlay === 'goto' ? null : 'goto')} />
         </div>
-        <button type="button" className={`s8-ibtn${overlay === 'switcher' ? ' on' : ''}`} aria-label={t('panels8.folder.switch')} title={t('panels8.folder.switch')}
-                aria-expanded={overlay === 'switcher'} data-testid="s8-folder-switch" onClick={() => setOverlay(overlay === 'switcher' ? null : 'switcher')}>
-          <ChevronsUpDown aria-hidden />
-        </button>
+        <IconButton ref={switchRef} size="sm" icon={<ChevronsUpDown />} label={t('panels8.folder.switch')} aria-haspopup="menu" aria-expanded={overlay === 'switcher'}
+                    data-testid="s8-folder-switch" onClick={() => setOverlay(overlay === 'switcher' ? null : 'switcher')} />
       </div>
       {overlay === 'goto' && (
         <GotoPopover start={current} home={home} trees={nav.trees} onGo={go} onClose={() => setOverlay(null)} />
       )}
-      {overlay === 'switcher' && (
-        <SwitcherPopover nav={nav} current={current} atHome={atHome} home={home} onGo={go} onClose={() => setOverlay(null)} />
-      )}
+      <Menu anchor={overlay === 'switcher' ? switchRef.current : null} entries={overlay === 'switcher' ? folders() : []} align="end" label={t('panels8.folder.switch')}
+            testId="s8-switcher" onClose={() => setOverlay(null)} />
     </div>
   );
 }
@@ -166,7 +165,7 @@ function GotoPopover({ start, home, trees, onGo, onClose }: {
   };
   return (
     <div ref={ref} className="s8-pop s8-goto" role="dialog" aria-label={t('panels8.folder.goto.title')} data-testid="s8-goto">
-      <div className="s8-pop-k">{t('panels8.folder.goto.title')}<kbd>⌘⇧G</kbd></div>
+      <div className="s8-pop-k">{t('panels8.folder.goto.title')}<kbd>{keyText('folder.goto')}</kbd></div>
       <label className="s8-goto-in">
         <Folder aria-hidden />
         <span className="s8-goto-field">
@@ -195,41 +194,16 @@ function GotoPopover({ start, home, trees, onGo, onClose }: {
   );
 }
 
-/** Switch folder: this Session, Default Workspace, Gian Workspaces,
- *  Pinned, Recent and Open Folder… (mock 8 `qsw`). */
-function SwitcherPopover({ nav, current, atHome, home, onGo, onClose }: {
-  nav: FolderNav;
-  current: string;
-  atHome: boolean;
-  home: string | null;
-  onGo: (path: string | null) => void;
-  onClose: () => void;
-}) {
+type PlaceIcon = 'home' | 'folder' | 'repo' | 'pin' | 'clock';
+const PLACE_ICONS = { home: House, folder: Folder, repo: FolderGit2, pin: Pin, clock: Clock };
+
+/** Switch folder: this Session, Default Workspace, Gian Workspaces, Pinned,
+ *  Recent and Open Folder…. */
+function useFolderMenu(nav: FolderNav, current: string, atHome: boolean, home: string | null, onGo: (path: string | null) => void): () => MenuEntry[] {
   const t = useT();
-  const ref = useRef<HTMLDivElement>(null);
   const prefs = useV08Prefs();
   const recent = useRecentFolders();
   const [picking, setPicking] = useState(false);
-  useDismiss(ref, onClose);
-  useEffect(() => { ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, []);
-  const here = trimSlash(current);
-  const sections = useMemo(() => {
-    const out: Array<{ key: string; label?: string; rows: Array<{ id: string; icon: 'home' | 'folder' | 'repo' | 'pin' | 'clock'; title: string; sub: string; path: string | null }> }> = [];
-    if (nav.sessionLabel !== null) {
-      out.push({ key: 'session', rows: [{ id: 'session', icon: 'home', title: t('panels8.folder.this').replace('{name}', nav.sessionLabel), sub: t('panels8.folder.thisSub').replace('{path}', displayPath(nav.root, home)), path: null }] });
-    } else if (nav.root) {
-      out.push({ key: 'home', rows: [{ id: 'home', icon: 'home', title: t('panels8.folder.homeLabel'), sub: nav.root, path: null }] });
-    }
-    if (nav.defaultWorkspace) {
-      out.push({ key: 'default', rows: [{ id: 'default', icon: 'folder', title: t('panels8.folder.default'), sub: t('panels8.folder.defaultSub').replace('{path}', displayPath(nav.defaultWorkspace, home)), path: nav.defaultWorkspace }] });
-    }
-    const workspaces = nav.workspaces.filter(ws => trimSlash(ws.path) !== trimSlash(nav.root));
-    if (workspaces.length) out.push({ key: 'workspaces', label: t('panels8.folder.workspaces'), rows: workspaces.map(ws => ({ id: `ws-${ws.id}`, icon: 'repo', title: ws.name, sub: ws.sub ? `${displayPath(ws.path, home)} · ${ws.sub}` : displayPath(ws.path, home), path: ws.path })) });
-    if (prefs.pinnedFolders.length) out.push({ key: 'pinned', label: t('panels8.folder.pinned'), rows: prefs.pinnedFolders.map(path => ({ id: `pin-${path}`, icon: 'pin', title: basename(path), sub: displayPath(path, home), path })) });
-    if (recent.length) out.push({ key: 'recent', label: t('panels8.folder.recent'), rows: recent.map(path => ({ id: `recent-${path}`, icon: 'clock', title: basename(path), sub: displayPath(path, home), path })) });
-    return out;
-  }, [t, nav, home, prefs.pinnedFolders, recent]);
-  const gatedAny = sections.some(section => section.rows.some(row => row.path && !canBrowse(row.path, nav.trees)));
   const pick = async () => {
     if (!nav.onPickFolder || picking) return;
     setPicking(true);
@@ -240,41 +214,42 @@ function SwitcherPopover({ nav, current, atHome, home, onGo, onClose }: {
       setPicking(false);
     }
   };
-  const Icon = ({ kind }: { kind: 'home' | 'folder' | 'repo' | 'pin' | 'clock' }) => {
-    const C = kind === 'home' ? House : kind === 'repo' ? FolderGit2 : kind === 'pin' ? Pin : kind === 'clock' ? Clock : Folder;
-    return <span className="s8-qs-ic"><C aria-hidden /></span>;
+  return () => {
+    const here = trimSlash(current);
+    const place = (id: string, icon: PlaceIcon, title: string, sub: string, path: string | null): MenuEntry => {
+      const gated = !!path && !canBrowse(path, nav.trees);
+      return {
+        id, label: title, detail: gated ? `${sub} · ${t('panels8.folder.gatedShort')}` : sub, icon: PLACE_ICONS[icon],
+        radio: true, checked: path === null ? atHome : !atHome && trimSlash(path) === here,
+        disabled: gated, ...(gated && { tip: t('panels8.folder.gated') }), testId: `s8-place-${id}`, onSelect: () => onGo(path),
+      };
+    };
+    const section = (id: string, label: string | null, rows: MenuEntry[]): MenuEntry[] => (rows.length === 0 ? [] : [
+      { kind: 'separator', id: `sep-${id}` },
+      ...(label ? [{ kind: 'header' as const, id, label }] : []),
+      ...rows,
+    ]);
+    const entries = [
+      ...(nav.sessionLabel !== null
+        ? [place('session', 'home', t('panels8.folder.this').replace('{name}', nav.sessionLabel), t('panels8.folder.thisSub').replace('{path}', displayPath(nav.root, home)), null)]
+        : nav.root ? [place('home', 'home', t('panels8.folder.homeLabel'), nav.root, null)] : []),
+      ...(nav.defaultWorkspace
+        ? [place('default', 'folder', t('panels8.folder.default'), t('panels8.folder.defaultSub').replace('{path}', displayPath(nav.defaultWorkspace, home)), nav.defaultWorkspace)] : []),
+      ...section('workspaces', t('panels8.folder.workspaces'), nav.workspaces.filter(ws => trimSlash(ws.path) !== trimSlash(nav.root))
+        .map(ws => place(`ws-${ws.id}`, 'repo', ws.name, ws.sub ? `${displayPath(ws.path, home)} · ${ws.sub}` : displayPath(ws.path, home), ws.path))),
+      ...section('pinned', t('panels8.folder.pinned'), prefs.pinnedFolders.map(path => place(`pin-${path}`, 'pin', basename(path), displayPath(path, home), path))),
+      ...section('recent', t('panels8.folder.recent'), recent.map(path => place(`recent-${path}`, 'clock', basename(path), displayPath(path, home), path))),
+    ];
+    return [
+      ...entries,
+      ...(entries.some(entry => 'disabled' in entry && entry.disabled) ? [{ kind: 'note' as const, id: 'gated', label: t('panels8.folder.gated') }] : []),
+      { kind: 'separator', id: 'sep-open' },
+      {
+        id: 'open-folder', label: t('panels8.folder.openFolder'), icon: FolderPlus, shortcut: 'folder.open', foot: true, testId: 's8-open-folder',
+        disabled: !nav.onPickFolder || picking, ...(!nav.onPickFolder && { tip: t('panels8.folder.openFolderUnavailable') }), onSelect: () => { void pick(); },
+      },
+    ];
   };
-  return (
-    <div ref={ref} className="s8-pop s8-qsw" role="menu" aria-label={t('panels8.folder.switch')} data-testid="s8-switcher"
-         onKeyDown={event => {
-           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
-           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); void pick(); }
-         }}>
-      {sections.map(section => (
-        <div key={section.key} className="s8-qs-sec">
-          {section.label && <div className="s8-pop-k">{section.label}</div>}
-          {section.rows.map(row => {
-            const on = row.path === null ? atHome : !atHome && trimSlash(row.path) === here;
-            const gated = !!row.path && !canBrowse(row.path, nav.trees);
-            return (
-              <button key={row.id} type="button" role="menuitemradio" aria-checked={on} className={`s8-qs-r${on ? ' on' : ''}`}
-                      disabled={gated} title={gated ? t('panels8.folder.gated') : row.sub} data-testid={`s8-place-${row.id}`}
-                      onClick={() => onGo(row.path)}>
-                <Icon kind={row.icon} />
-                <span className="s8-qs-t"><b>{row.title}</b><small>{gated ? `${row.sub} · ${t('panels8.folder.gatedShort')}` : row.sub}</small></span>
-                {on && <Check aria-hidden className="s8-qs-check" />}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-      {gatedAny && <p className="s8-gate" data-testid="s8-switcher-gated"><Info aria-hidden />{t('panels8.folder.gated')}</p>}
-      <button type="button" role="menuitem" className="s8-qs-f" disabled={!nav.onPickFolder || picking} data-testid="s8-open-folder"
-              title={nav.onPickFolder ? undefined : t('panels8.folder.openFolderUnavailable')} onClick={() => { void pick(); }}>
-        <FolderPlus aria-hidden />{t('panels8.folder.openFolder')}<kbd>⌘O</kbd>
-      </button>
-    </div>
-  );
 }
 
 /** A folder other than the Session's own: folders first, then files.
@@ -305,7 +280,7 @@ export function FolderListing({ path, trees, onNavigate, onOpenFile, onHome }: {
     return (
       <div className="s8-folder-note" data-testid={state.error === 'gated' ? 's8-folder-gated' : 's8-folder-failed'}>
         <p className="s8-gate"><Info aria-hidden />{t(state.error === 'gated' ? 'panels8.folder.gated' : 'panels8.folder.failed')}</p>
-        <button type="button" className="s8-folder-back" onClick={onHome}><House aria-hidden />{t('panels8.folder.back')}</button>
+        <Button size="sm" icon={<House />} onClick={onHome}>{t('panels8.folder.back')}</Button>
       </div>
     );
   }

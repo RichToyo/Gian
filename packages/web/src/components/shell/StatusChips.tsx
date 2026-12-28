@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleArrowUp, LoaderCircle } from 'lucide-react';
+import { CircleArrowUp } from 'lucide-react';
 import type { RunnerInfo } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
 import { confirm, toast } from '../../feedback.js';
 import { desktopBridge, type GianDesktopUpdateState } from '../../desktop-bridge.js';
 import type { WsState } from '../../ws.js';
+import { Button, Spinner, Status, tip } from '../../ui/index.js';
 
 /**
  * "Offline" at the foot of the rail (v0.8.4; it was a chip in the top bar)
@@ -53,22 +54,22 @@ export function HostStatusChip({
     <span ref={anchorRef} className="chip-anchor">
       <button
         type="button"
-        className={`rail-go rail-status warn${open ? ' on' : ''}`}
+        className={`rail-go rail-status${open ? ' on' : ''}`}
         data-testid="runner-chip"
         data-state={state}
         aria-label={`${t('ide.offline')}: ${t('ide.reconnecting')}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={`${t('ide.reconnecting')}\n${t('ide.reconnecting.tip')}`}
+        {...tip(`${t('ide.reconnecting')}\n${t('ide.reconnecting.tip')}`)}
         onClick={() => setOpen(value => !value)}
       >
-        <span className="rail-ic"><LoaderCircle aria-hidden /></span>
+        <span className="rail-ic"><Spinner inButton /><Status state="offline" as="dot" beside small className="rail-dot" /></span>
         <span className="rail-label">{t('ide.offline')}</span>
       </button>
       {open && (
         <div className="runner-pop chip-pop" role="dialog" aria-label={t('ide.reconnecting')}>
           <div className="runner-pop-head">
-            <span className="runner-dot" data-state={state} />
+            <Status state={state === 'offline' ? 'offline' : 'busy'} as="dot" beside />
             <div className="runner-pop-host">
               <div className="runner-pop-name">{runner?.host ?? 'host'}</div>
               <div className="runner-pop-meta">
@@ -89,9 +90,9 @@ export function HostStatusChip({
             </dl>
           )}
           {onRetry && (
-            <button type="button" className="btn sm secondary" onClick={() => { setOpen(false); onRetry(); }}>
+            <Button size="sm" onClick={() => { setOpen(false); onRetry(); }}>
               {t('ide.reconnecting.retry')}
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -125,13 +126,13 @@ export function UpdateReadyChip() {
   return (
     <button
       type="button"
-      className="rail-go rail-status new"
+      className="rail-go rail-status"
       data-testid="update-chip"
       aria-label={`${t('ide.updateReady')}: ${t('ide.updateRestart')}`}
-      title={`${t('ide.updateReady')}: ${t('ide.updateRestart')}${state.update?.version ? `\nGian ${state.update.version}` : ''}`}
+      {...tip(`${t('ide.updateReady')}: ${t('ide.updateRestart')}${state.update?.version ? `\nGian ${state.update.version}` : ''}`)}
       onClick={() => void restart()}
     >
-      <span className="rail-ic"><CircleArrowUp aria-hidden /></span>
+      <span className="rail-ic"><CircleArrowUp aria-hidden /><Status state="update" as="dot" beside small className="rail-dot" /></span>
       <span className="rail-label">{t('ide.update')}</span>
     </button>
   );

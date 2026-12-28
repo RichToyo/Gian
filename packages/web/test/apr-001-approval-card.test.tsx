@@ -16,6 +16,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ApprovalItem } from '../src/types.js';
 import { ApprovalCard } from '../src/transcript/items.js';
+import { TabIdContext, tabStays } from '../src/workbench/dirty-tabs.js';
 
 function makeApproval(overrides: Partial<ApprovalItem> = {}): ApprovalItem {
   return {
@@ -57,10 +58,10 @@ function makeQuestion(overrides: Partial<ApprovalItem> = {}): ApprovalItem {
 }
 
 // ---------------------------------------------------------------------------
-// APR-001 — surface text: the .ap2 shell shows head + subject + buttons
+// APR-001 — surface text: the request shows head + subject + buttons
 // ---------------------------------------------------------------------------
 
-describe('APR-001: pending approval card surface (.ap2)', () => {
+describe('APR-001: pending approval card surface (.cv-decision)', () => {
   it('requires the reconnect page to open before accepting a URL elicitation', async () => {
     const onApprove = vi.fn();
     const user = userEvent.setup();
@@ -108,14 +109,12 @@ describe('APR-001: pending approval card surface (.ap2)', () => {
     expect(document.querySelector('.approval-risk')).toBeNull();
   });
 
-  it('APR-001: cards carry an icon + uppercase kind label head (Approval / Question / Plan)', () => {
+  it('APR-001: a request says which kind it is (Approval / Question / Plan)', () => {
     const { container, rerender } = render(<ApprovalCard item={makeApproval()} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2-head')).not.toBeNull();
-    expect(container.querySelector('.ap2-icon svg')).not.toBeNull();
-    expect(container.querySelector('.ap2-kind')).toHaveTextContent('Approval');
+    expect(container.querySelector('.cv-decision-k')).toHaveTextContent('Approval');
 
     rerender(<ApprovalCard item={makeQuestion()} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2-kind')).toHaveTextContent('Question');
+    expect(container.querySelector('.cv-decision-k')).toHaveTextContent('Question');
 
     rerender(<ApprovalCard
       item={makeApproval({
@@ -126,50 +125,44 @@ describe('APR-001: pending approval card surface (.ap2)', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.ap2-kind')).toHaveTextContent('Plan');
+    expect(container.querySelector('.cv-decision-k')).toHaveTextContent('Plan');
   });
 
-  it('APR-001: the resolved .approval-line carries no .ap2 head', () => {
+  it('APR-001: the resolved .approval-line is no request any more', () => {
     const { container } = render(<ApprovalCard
       item={makeApproval({ status: 'approved-once' })}
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.ap2-head')).toBeNull();
+    expect(container.querySelector('.cv-decision')).toBeNull();
   });
 
-  it('APR-001: risk meta renders only for medium / high; low stays fully neutral', () => {
-    // medium → warn meta + warn tone bar class.
+  it('APR-001: the risk stands in words for medium and high; a low one says nothing', () => {
+    // medium: its word beside the kind, the amber bar at the left.
     const { container, rerender } = render(<ApprovalCard item={makeApproval({ risk: 'medium' })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2.tone-warning')).not.toBeNull();
-    const meta = container.querySelector('.ap2-head-meta');
-    expect(meta).toHaveTextContent('medium risk');
-    expect(meta!.querySelector('.is-medium')).not.toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="warning"]')).not.toBeNull();
+    expect(container.querySelector('.cv-decision-w[data-risk="medium"]')).toHaveTextContent('medium risk');
 
-    // high → danger meta + danger tone bar class.
+    // high: the red bar.
     rerender(<ApprovalCard item={makeApproval({ risk: 'high', title: 'Dangerous shell' })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2.tone-danger')).not.toBeNull();
-    const highMeta = container.querySelector('.ap2-head-meta');
-    expect(highMeta).toHaveTextContent('high risk');
-    expect(highMeta!.querySelector('.is-high')).not.toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="danger"]')).not.toBeNull();
+    expect(container.querySelector('.cv-decision-w[data-risk="high"]')).toHaveTextContent('high risk');
 
-    // low → NO meta, NO tone class: a fully neutral card.
+    // low: no word. The bar stays amber, as for everything that waits (IM).
     rerender(<ApprovalCard item={makeApproval({ risk: 'low' })} onApprove={vi.fn()} />);
-    expect(container.querySelector('.ap2-head-meta')).toBeNull();
-    expect(container.querySelector('.ap2[class*="tone-"]')).toBeNull();
+    expect(container.querySelector('.cv-decision-w')).toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="warning"]')).not.toBeNull();
     expect(screen.queryByText(/risk/i)).toBeNull();
   });
 
-  it('APR-001: buttons are secondary / danger-ghost — no primary, danger pinned last', () => {
+  it('APR-001: the first yes stands out, the refusal never does and comes last', () => {
     const { container } = render(<ApprovalCard item={makeApproval()} onApprove={vi.fn()} />);
-    expect(container.querySelector('.btn.primary')).toBeNull();
-    expect(screen.getByRole('button', { name: /Allow once/i })).toHaveClass('secondary');
-    expect(screen.getByRole('button', { name: /Allow session/i })).toHaveClass('secondary');
-    expect(screen.getByRole('button', { name: /Decline/i })).toHaveClass('danger-ghost');
+    expect(screen.getByRole('button', { name: /Allow once/i })).toHaveClass('ui-btn-primary');
+    expect(screen.getByRole('button', { name: /Allow session/i })).toHaveClass('ui-btn-secondary');
+    expect(screen.getByRole('button', { name: /Decline/i })).not.toHaveClass('ui-btn-primary');
 
-    // The action row is right-aligned with the danger action fixed last.
-    const actions = container.querySelector('.ap2-actions')!;
+    const actions = container.querySelector('.cv-decision-opts')!;
+    expect(actions.querySelectorAll('.ui-btn-primary')).toHaveLength(1);
     const buttons = Array.from(actions.querySelectorAll('button'));
-    expect(buttons.at(-1)).toHaveClass('danger-ghost');
     expect(buttons.at(-1)).toHaveTextContent(/Decline/i);
   });
 
@@ -244,29 +237,28 @@ describe('APR-001: click-path decisions', () => {
     expect(onApprove).toHaveBeenCalledWith('appr-1', 'decline');
   });
 
-  it('APR-001: the picked question option row carries is-picked', async () => {
+  it('APR-001: the picked answer is marked', async () => {
     const user = userEvent.setup();
     const { container } = render(<ApprovalCard item={makeQuestion()} onApprove={vi.fn()} />);
 
     // Whole-row option cards; nothing picked yet.
-    const rows = container.querySelectorAll('.ap2-opt');
+    const rows = container.querySelectorAll('.cv-ask');
     expect(rows.length).toBeGreaterThanOrEqual(3); // Rice, Noodles, Other
-    expect(container.querySelector('.ap2-opt.is-picked')).toBeNull();
+    expect(container.querySelector('.cv-ask[data-picked]')).toBeNull();
 
     await user.click(screen.getByLabelText(/Rice/i));
-    const picked = container.querySelector('.ap2-opt.is-picked');
+    const picked = container.querySelector('.cv-ask[data-picked]');
     expect(picked).not.toBeNull();
     expect(picked).toHaveTextContent('Rice');
 
-    // The question progress moved from the button row to the head meta —
-    // single-question cards show no progress at all.
-    expect(container.querySelector('.question-progress')).toBeNull();
+    // One question alone counts nothing.
+    expect(container.querySelector('.cv-decision-w')).toBeNull();
 
     // "Other" is the same row shape with an inline text input.
-    expect(container.querySelector('.ap2-opt.ap2-opt-other input[type="text"]')).not.toBeNull();
+    expect(container.querySelector('.cv-ask-other input[type="text"]')).not.toBeNull();
   });
 
-  it('APR-001: multi-question progress lives in the head meta', () => {
+  it('APR-001: several questions say which one this is', () => {
     const { container } = render(<ApprovalCard
       item={makeQuestion({
         questions: [
@@ -276,7 +268,7 @@ describe('APR-001: click-path decisions', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.ap2-head .ap2-head-meta')).toHaveTextContent('1 / 2');
+    expect(container.querySelector('.cv-decision-k .cv-decision-w')).toHaveTextContent('1 / 2');
   });
 
   it('APR-001: Question submit includes answers and category context', async () => {
@@ -372,15 +364,15 @@ describe('APR-001: exit_plan_mode three-way actions', () => {
     expect(screen.queryByRole('button', { name: /Allow once/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Decline$/i })).toBeNull();
     // Order: manually approve → auto-accept → keep planning (danger last).
-    const buttons = Array.from(container.querySelectorAll('.ap2-actions button'));
+    const buttons = Array.from(container.querySelectorAll('.cv-decision-opts button'));
     expect(buttons.map(b => b.textContent)).toEqual([
       'Yes, manually approve edits',
       'Yes, auto-accept edits',
       'No, keep planning',
     ]);
-    expect(buttons.at(-1)).toHaveClass('danger-ghost');
+    expect(buttons.at(-1)).not.toHaveClass('ui-btn-primary');
     // The plan body renders in the height-capped markdown block.
-    expect(container.querySelector('.ap2-plan')).not.toBeNull();
+    expect(container.querySelector('.cv-ask-plan')).not.toBeNull();
   });
 
   it('APR-001: A/D shortcuts are suppressed in exit_plan_mode', async () => {
@@ -539,11 +531,9 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
     />);
 
     const allow = screen.getByRole('button', { name: 'Allow once' });
-    // No primary anywhere (2026-08-27): a protocol `primary` style degrades
-    // to secondary; danger renders danger-ghost and pins to the row's end.
-    expect(allow.className).toContain('secondary');
-    expect(allow.className).not.toContain('primary');
-    expect(screen.getByRole('button', { name: 'Reject' }).className).toContain('danger-ghost');
+    // As in IM (v0.8.5): the first yes stands out, the refusal does not.
+    expect(allow).toHaveClass('ui-btn-primary');
+    expect(screen.getByRole('button', { name: 'Reject' })).not.toHaveClass('ui-btn-primary');
     expect(allow).toBeDisabled();
 
     await user.type(screen.getByLabelText('Reason'), 'looks safe');
@@ -575,8 +565,8 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
         })}
         onApprove={vi.fn()}
       />);
-      expect(container.querySelector('.ap2')).not.toBeNull();
-      expect(container.querySelector('.ap2-kind')).toHaveTextContent(label);
+      expect(container.querySelector('.cv-decision')).not.toBeNull();
+      expect(container.querySelector('.cv-decision-k')).toHaveTextContent(label);
       unmount();
     }
   });
@@ -593,13 +583,13 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    const buttons = Array.from(container.querySelectorAll('.ap2-actions button'));
+    const buttons = Array.from(container.querySelectorAll('.cv-decision-opts button'));
     expect(buttons.map(b => b.textContent)).toEqual(['Allow once', 'Allow session', 'Reject']);
-    expect(buttons.at(-1)).toHaveClass('danger-ghost');
-    expect(container.querySelector('.btn.primary')).toBeNull();
+    expect(buttons.at(-1)).not.toHaveClass('ui-btn-primary');
+    expect(container.querySelectorAll('.ui-btn-primary')).toHaveLength(1);
   });
 
-  it('tints the card root with the tone class', () => {
+  it('colours the bar at the left by its tone', () => {
     // Low-risk fixture: tone comes from the v2 hint alone.
     const { container, unmount } = render(<ApprovalCard
       item={makeApproval({
@@ -610,7 +600,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.ap2.tone-warning')).not.toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="warning"]')).not.toBeNull();
     unmount();
 
     const { container: danger } = render(<ApprovalCard
@@ -622,9 +612,9 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(danger.querySelector('.ap2.tone-danger')).not.toBeNull();
+    expect(danger.querySelector('.cv-decision[data-tone="danger"]')).not.toBeNull();
 
-    // neutral tone + low risk renders no tone class.
+    // Whatever waits has the amber bar, as a question in IM.
     const { container: neutral } = render(<ApprovalCard
       item={makeApproval({
         interactionKind: 'permission',
@@ -634,11 +624,10 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(neutral.querySelector('.ap2')).not.toBeNull();
-    expect(neutral.querySelector('.ap2[class*="tone-"]')).toBeNull();
+    expect(neutral.querySelector('.cv-decision[data-tone="warning"]')).not.toBeNull();
   });
 
-  it('combines v2 tone and risk — the more severe wins the tone bar', () => {
+  it('combines v2 tone and risk — the more severe wins the bar', () => {
     // warning hint + high risk → danger bar.
     const { container, unmount } = render(<ApprovalCard
       item={makeApproval({
@@ -649,7 +638,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.ap2.tone-danger')).not.toBeNull();
+    expect(container.querySelector('.cv-decision[data-tone="danger"]')).not.toBeNull();
     unmount();
 
     // danger hint + medium risk → danger bar.
@@ -662,7 +651,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(danger.querySelector('.ap2.tone-danger')).not.toBeNull();
+    expect(danger.querySelector('.cv-decision[data-tone="danger"]')).not.toBeNull();
   });
 
   it('renders a prose subject as text and a context subject as a mono block', () => {
@@ -676,8 +665,8 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(prose.querySelector('.ap2-prose')).toHaveTextContent('What should change?');
-    expect(prose.querySelector('.ap2-cmd')).toBeNull();
+    expect(prose.querySelector('.cv-ask-text')).toHaveTextContent('What should change?');
+    expect(prose.querySelector('.cv-ask-cmd')).toBeNull();
     unmount();
 
     const { container: mono } = render(<ApprovalCard
@@ -689,8 +678,46 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
       })}
       onApprove={vi.fn()}
     />);
-    expect(mono.querySelector('.ap2-cmd')).not.toBeNull();
-    expect(mono.querySelector('.ap2-prose')).toBeNull();
+    expect(mono.querySelector('.cv-ask-cmd')).not.toBeNull();
+    expect(mono.querySelector('.cv-ask-text')).toBeNull();
+  });
+
+  // Every way a request says what it wants to run, as the agents send it
+  // through the Go Host: only a title and a description, no field of its own.
+  it.each([
+    ['Codex, in its title', { title: 'Run git push origin release', reason: 'git push origin release' }, 'git push origin release', null],
+    ['Codex, with a reason', { title: 'Run git push origin release', reason: 'The branch is ready.' }, 'git push origin release', 'The branch is ready.'],
+    ['quoted in the title', { title: 'Execute `git push origin release`', reason: '' }, 'git push origin release', null],
+    ['the name of a shell, and the command under it', { title: 'Bash', reason: 'git push origin release' }, 'git push origin release', null],
+    ['several lines', { title: 'Bash', reason: 'cd build\nrm -rf old\ngit push' }, 'cd build\nrm -rf old\ngit push', null],
+    ['no command at all', { title: 'Bash requires approval', reason: 'Push the branch' }, null, 'Push the branch'],
+    ['a point that is part of the command', { title: 'Run git add .', reason: '' }, 'git add .', null],
+    ['the name of a tool, from Antigravity', { title: 'Run browser_navigate', reason: '' }, 'browser_navigate', null],
+    ["an agent's own question", { title: 'Run the migration now?', reason: '' }, null, null],
+    ["an agent's own sentence", { title: 'Run tests before I go on.', reason: '' }, null, null],
+    ['something to agree to in words', { title: 'Run tests first', reason: '', interactionKind: 'confirmation' }, null, null],
+    ['another verb, which says what happens', { title: 'Delete `build`', reason: '' }, null, null],
+  ])('a command stands in code, word for word: %s', (_, sent, command, why) => {
+    const item = makeApproval({ category: 'other', cmd: sent.title, interactionKind: 'permission', actions: [{ id: 'ok', label: 'OK', style: 'primary' }], ...sent });
+    const { container, rerender } = render(<ApprovalCard item={item} onApprove={vi.fn()} />);
+    expect(container.querySelector('.cv-ask-cmd')?.textContent ?? null).toBe(command);
+    expect(container.querySelector('.cv-ask-text')?.textContent ?? null).toBe(command === null ? sent.title : null);
+    expect(container.querySelector('.cv-ask-why')?.textContent ?? null).toBe(why);
+    rerender(<ApprovalCard item={{ ...item, status: 'approved-once' }} onApprove={vi.fn()} />);
+    expect(container.querySelector('.al-subject')!.textContent).toBe(command ?? sent.title);
+  });
+
+  it('an answer somebody began keeps its tab, until the request is answered', async () => {
+    const user = userEvent.setup();
+    const item = makeApproval({ interactionKind: 'question', cmd: '', reason: '', actions: [{ id: 'submit', label: 'Submit', style: 'primary' }],
+      inputs: [{ id: 'name', type: 'text', label: 'Its name', required: true }] });
+    const card = (shown: ApprovalItem) => <TabIdContext.Provider value="t-1"><ApprovalCard item={shown} onApprove={vi.fn()} /></TabIdContext.Provider>;
+    const { rerender } = render(card(item));
+    expect(tabStays('t-1')).toBe(false);
+    await user.type(screen.getByLabelText('Its name'), 'v2');
+    expect(tabStays('t-1')).toBe(true);
+    rerender(card({ ...item, status: 'approved-once' }));
+    expect(tabStays('t-1')).toBe(false);
   });
 
   it('renders single_select as a radio list and gates the action on it', async () => {
@@ -794,9 +821,9 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
     />);
 
     // Unified card, not the legacy KimiQuestionCard radio+Submit flow.
-    expect(container.querySelector('.ap2')).not.toBeNull();
+    expect(container.querySelector('.cv-decision')).not.toBeNull();
     expect(container.querySelectorAll('input[type="radio"]')).toHaveLength(0);
-    expect(container.querySelector('.ap2-kind')).toHaveTextContent('Question');
+    expect(container.querySelector('.cv-decision-k')).toHaveTextContent('Question');
 
     // Options answer directly — no prior selection step.
     const rice = screen.getByRole('button', { name: 'Rice' });
@@ -817,7 +844,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
     />);
     // QuestionCard: paged radio options + Back/Next/Submit, not protocol
     // action buttons.
-    expect(container.querySelector('.ap2-opts')).not.toBeNull();
+    expect(container.querySelector('.cv-asks')).not.toBeNull();
     expect(screen.getByText('Pick dinner')).toBeInTheDocument();
   });
 });

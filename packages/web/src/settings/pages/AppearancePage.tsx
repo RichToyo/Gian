@@ -21,7 +21,7 @@ import {
   type FrameState,
 } from '../../theme.js';
 import { ThemeSection } from './ThemeSection.js';
-import { Card, Row, Section, Segmented, Switch } from '../../ui/index.js';
+import { Row, Section, Segmented, Switch, IconButton } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
 import { SelectRow, SettingsPageBody } from './page-kit.js';
 
@@ -97,33 +97,29 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
         <div className="apr-pointer" role="note" data-testid="appearance-violet-pointer">
           <Palette aria-hidden className="apr-pointer-icon" />
           <p>{t('settings.appearance.violetPointer')}</p>
-          <button type="button" className="apr-pointer-close" aria-label={t('common.dismiss')} title={t('common.dismiss')} onClick={dismissPointer}>
-            <X aria-hidden />
-          </button>
+          <IconButton size="sm" icon={<X />} label={t('common.dismiss')} onClick={dismissPointer} />
         </div>
       )}
 
       <Section id="settings-section-appearance" data-settings-section="appearance" title={t('settings.appearance.modeSection')}>
-        <Card>
-          <Row
-            id="settings-control-appearance.theme"
-            label={t('settings.appearance.mode')}
-            help={t('settings.appearance.mode.help')}
-            control={(
-              <Segmented<AppearanceMode>
-                label={t('settings.appearance.mode')}
-                value={settings.appearance_mode}
-                onValueChange={next => patch({ appearance_mode: next })}
-                testIdPrefix="appearance-mode"
-                options={[
-                  { value: 'light', label: t('settings.theme.light'), icon: <Sun /> },
-                  { value: 'dark', label: t('settings.theme.dark'), icon: <Moon /> },
-                  { value: 'system', label: t('settings.theme.system'), icon: <Monitor /> },
-                ]}
-              />
-            )}
-          />
-        </Card>
+        <Row
+          id="settings-control-appearance.theme"
+          label={t('settings.appearance.mode')}
+          help={t('settings.appearance.mode.help')}
+          control={(
+            <Segmented<AppearanceMode>
+              label={t('settings.appearance.mode')}
+              value={settings.appearance_mode}
+              onValueChange={next => patch({ appearance_mode: next })}
+              testIdPrefix="appearance-mode"
+              options={[
+                { value: 'light', label: t('settings.theme.light'), icon: <Sun /> },
+                { value: 'dark', label: t('settings.theme.dark'), icon: <Moon /> },
+                { value: 'system', label: t('settings.theme.system'), icon: <Monitor /> },
+              ]}
+            />
+          )}
+        />
       </Section>
 
       <ThemeSection
@@ -142,27 +138,25 @@ function AppearanceBody({ config, patch }: { config: SystemConfig; patch: Settin
           </button>
         ) : undefined}
       >
-        <Card>
-          {environment.vibrancy && (
-            <TranslucencyRows
-              skin={skin}
-              skinName={t(`skins.${skin.id}.name`)}
-              frame={frame}
-              own={window ? 'window' : windowGradientState(window, settings, environment).on ? 'gradient' : null}
-              storedOpacity={settings.frame_opacity}
-              reduced={environment.reducedTransparency}
-              patch={patch}
-            />
-          )}
-          <SelectRow
-            id="settings-control-appearance.zoom"
-            label={t('settings.appearance.zoom')}
-            help={t('settings.appearance.zoom.help')}
-            value={zoomPercent}
-            options={ZOOM_OPTIONS.map(percent => ({ value: String(percent), label: `${percent}%` }))}
-            onChange={value => setZoomPercent(Number(value))}
+        {environment.vibrancy && (
+          <TranslucencyRows
+            skin={skin}
+            skinName={t(`skins.${skin.id}.name`)}
+            frame={frame}
+            own={window ? 'window' : windowGradientState(window, settings, environment).on ? 'gradient' : null}
+            storedOpacity={settings.frame_opacity}
+            reduced={environment.reducedTransparency}
+            patch={patch}
           />
-        </Card>
+        )}
+        <SelectRow
+          id="settings-control-appearance.zoom"
+          label={t('settings.appearance.zoom')}
+          help={t('settings.appearance.zoom.help')}
+          value={zoomPercent}
+          options={ZOOM_OPTIONS.map(percent => ({ value: String(percent), label: `${percent}%` }))}
+          onChange={value => setZoomPercent(Number(value))}
+        />
       </Section>
     </>
   );
@@ -216,7 +210,7 @@ function TranslucencyRows({ skin, skinName, frame, own, storedOpacity, reduced, 
     <>
       <Row
         id="settings-control-appearance.frameOpacity"
-        className={unavailable ? 'apr-row-disabled' : undefined}
+        off={unavailable}
         label={t('settings.appearance.sidebarTranslucency')}
         help={switchHelp}
         labelId={switchLabelId}
@@ -238,7 +232,7 @@ function TranslucencyRows({ skin, skinName, frame, own, storedOpacity, reduced, 
       />
       <Row
         id="settings-control-appearance.sidebarOpacity"
-        className={unavailable || !frame.on ? 'apr-row-disabled' : undefined}
+        off={unavailable || !frame.on}
         label={t('settings.appearance.sidebarOpacity')}
         help={sliderHelp}
         labelId={sliderLabelId}

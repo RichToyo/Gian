@@ -8,11 +8,12 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { notifyConnectorsChanged } from '../src/bots/connectors-changed.js';
-import { ChatStatusSections } from '../src/components/ChatStatus.js';
+import { BotPane } from '../src/botsv8/BotPane.js';
 import { BotMcpSummary, ConnectorsPage } from '../src/connectors8/ConnectorsPage.js';
 import { __resetFeedback, getSnapshot, resolveConfirm } from '../src/feedback.js';
 import { HOST_ANSWERS, TOKEN, iso, type ConnectorsHost } from './fixtures/connectors-host.js';
 import { ADA, BEN, CODING, asked, bot, command, connectorsHost, inApp, openPage, server } from './connectors-page-utils.js';
+import { choose } from './select.js';
 
 let host: ConnectorsHost;
 beforeEach(() => { __resetFeedback(); host = connectorsHost(); });
@@ -25,8 +26,10 @@ async function answer(yes: boolean, says: RegExp) {
   await act(async () => { resolveConfirm(question!.id, yes); });
 }
 const toasts = () => getSnapshot().toasts.map(toast => [toast.title, toast.message].filter(Boolean).join(': '));
-/** The table, a line per event: kind, bot (when there are several), result. */
-const events = () => screen.queryAllByTestId('conn8-event').map(row => within(row).getAllByRole('cell').slice(1).map(cell => cell.textContent).join(' | '));
+/** A line per event: kind, its bot (when there are several) and why, how it went. */
+const events = () => screen.queryAllByTestId('conn8-event').map(row => ['.ui-row-label', '.ui-row-help', '[data-result]'].map(part => row.querySelector(part)?.textContent).filter(Boolean).join(' | '));
+/** What a row of the list says in its tooltip and to a screen reader. */
+const says = async (id: string, words: string) => expect(await screen.findByTestId(`conn8-row-${id}`)).toHaveAccessibleDescription(words);
 
 function hostRefusalReasons(): string[] {
   const dir = join(__dirname, '../../host-go/internal/connector');
@@ -54,11 +57,12 @@ describe('the list', () => {
     host.bind('ben', 'builds');
     host.bind('ben', 'Backup');
     const page = await openPage(host);
-    expect(await page.row('builds')).toHaveTextContent('BuildsEventsMCP· 2 bots · 2 min agoHealthy');
+    await says('builds', 'Healthy · Events · MCP · 2 bots · 2 min ago');
     // One that wasn't looked at claims nothing.
-    expect(await page.row('docs')).toHaveTextContent('DocsMCPNot checked');
-    expect(await page.row('notes')).toHaveTextContent('NotesMCPNot used by agents yet');
-    expect(await page.row('inbound:backup')).toHaveTextContent('BackupEvents· 1 bot · No event yet');
+    await says('docs', 'Not checked · MCP');
+    await says('notes', 'Not used by agents yet · MCP');
+    await says('inbound:backup', 'Events · 1 bot · No event yet');
+    expect(within(await page.row('inbound:backup')).queryByRole('img')).toBeNull();
     expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 bots · 1 coding session · 4 servers');
     expect(screen.getByTestId('conn8-coverage-left')).toHaveTextContent('Agents can’t use 1 more server yet.');
     // The filter is about what it does.
@@ -86,6 +90,26 @@ describe('the list', () => {
     render(inApp(<ConnectorsPage bots={[ADA]} sessions={[]} />).node);
     await userEvent.setup().click(await screen.findByTestId('conn8-row-mail'));
     await waitFor(() => expect(screen.getByTestId('conn8-detail')).toHaveAttribute('data-entry', 'mail'));
+  });
+});
+
+describe('the parts of a connector', () => {
+  it('are those of what it does, and the open one stays while it is open', async () => {
+    host.servers = [server('docs', 'Docs')];
+    host.bind('ada', 'Docs');
+    const mine = host.bind('ben', 'Alarm');
+    const page = await openPage(host, { at: 'docs' });
+    const parts = () => within(screen.getByRole('navigation', { name: /^Parts of/ })).getAllByRole('button').map(part => [part.textContent, part.getAttribute('aria-pressed')].join(' '));
+    expect(parts()).toEqual(['Bots true', 'Events false', 'Send one false', 'Server false', 'Agents false', 'Tools false']);
+    // Whether the server answers is looked up as soon as its page is open.
+    await waitFor(() => expect(asked(host, 'POST')).toEqual(['POST /api/connectors/docs/health']));
+    await page.part('tools');
+    expect(parts()).toContain('Tools true');
+    await page.pick('inbound:alarm');
+    expect(parts()).toEqual(['Bots true', 'Events false', 'Send one false']);
+    expect(screen.getByTestId(`conn8-binding-${mine.id}`)).toBeVisible();
+    await page.pick('gian-builtin');
+    expect(parts()).toEqual(['Server true', 'Agents false', 'Tools false']);
   });
 });
 
@@ -140,27 +164,28 @@ describe('a connector that sends events', () => {
       { time: at(7), kind: 'build.done', result: 'failed' }, { time: at(8), kind: 'build.done', result: 'ambiguous' }, { time: at(9), kind: 'build.done', result: 'repeated', count: 2 },
     ], lastHeartbeatAt: at(1) });
     host.bind('ben', 'Builds', { wake: false, recentEvents: [{ time: at(4), kind: 'build.failed', result: 'listed' }] });
-    await openPage(host);
-    expect(events()).toEqual([
-      'build.done | Ada | RefusedToo many in one minute', 'build.done | Ada | Delivered', 'build.done | Ada | Waiting', 'build.failed | Ben | Only listed',
-      'build.done | Ada | Refused ×3Too many in one minute', 'Unreadable | Ada | RefusedNot valid JSON', 'build.done | Ada | Not deliveredThe bot couldn’t be woken. You can send it again.',
-      'build.done | Ada | Maybe deliveredGian stopped in the middle of it. Don’t send it again.', 'build.done | Ada | Repeated ×2',
-    ]);
+    const page = await openPage(host);
     // One that was refused, or sent twice, is no news from it.
     expect(screen.getByTestId('conn8-life-binding-1')).toHaveTextContent('Last event 2 min ago · Heartbeat 1 min ago');
+    await page.part('events');
+    expect(events()).toEqual([
+      'build.done | Ada · Too many in one minute | Refused', 'build.done | Ada | Delivered', 'build.done | Ada | Waiting', 'build.failed | Ben | Only listed',
+      'build.done | Ada · Too many in one minute | Refused ×3', 'Unreadable | Ada · Not valid JSON | Refused', 'build.done | Ada · The bot couldn’t be woken. You can send it again. | Not delivered',
+      'build.done | Ada · Gian stopped in the middle of it. Don’t send it again. | Maybe delivered', 'build.done | Ada | Repeated ×2',
+    ]);
     expect(screen.getByTestId('conn8-events')).toHaveTextContent('Only listed: the bot wasn’t told, because events don’t wake it.');
-    expect(within(screen.getByTestId('conn8-events')).getAllByRole('columnheader').map(head => head.textContent)).toEqual(['Time', 'Kind', 'Bot', 'Result']);
+    expect(within(screen.getByTestId('conn8-events')).getAllByRole('listitem')[0]!.querySelector('time')).toHaveAttribute('datetime', host.bindings[0]!.recentEvents![0]!.time);
   });
 
   it('every Host and documented reason for refusing one is in words', async () => {
     const reasons = hostRefusalReasons();
     host.bind('ada', 'Builds', { recentEvents: reasons.map((reason, index) => ({ time: iso(index * 1000), kind: 'x', result: 'refused', reason })) });
-    await openPage(host, { bots: [ADA] });
+    await (await openPage(host, { bots: [ADA] })).part('events');
     const lines = events();
     expect(lines).toHaveLength(reasons.length);
     reasons.forEach((reason, index) => {
-      expect(lines[index], `Missing UI copy for ${reason}`).toMatch(/^x \| Refused(?!conn8)\S/);
-      expect(lines[index]).not.toBe(`x | Refused${reason}`);
+      expect(lines[index], `Missing UI copy for ${reason}`).toMatch(/^x \| (?!conn8)\S.* \| Refused$/);
+      expect(lines[index]).not.toBe(`x | ${reason} | Refused`);
     });
     expect(new Set(lines).size).toBe(reasons.length);
     expect(reasons).toHaveLength(13);
@@ -176,13 +201,13 @@ describe('a connector that sends events', () => {
 
   it('an event is on the page as soon as the Host says so, and only the last 20', async () => {
     const mine = host.bind('ada', 'Builds');
-    await openPage(host, { bots: [ADA] });
+    await (await openPage(host, { bots: [ADA] })).part('events');
     expect(screen.getByTestId('conn8-events-none')).toHaveTextContent('No event yet');
     host.event(mine.id, { kind: 'build.done' });
     await waitFor(() => expect(events()).toEqual(['build.done | Delivered']));
-    expect(screen.getByTestId('conn8-status')).toHaveTextContent('Last event just now');
+    expect(screen.getByTestId('conn8-about')).toHaveTextContent('Last event just now');
     host.event(mine.id, { kind: 'heartbeat' });
-    await waitFor(() => expect(screen.getByTestId('conn8-status')).toHaveTextContent('Heartbeat just now'));
+    await waitFor(() => expect(screen.getByTestId('conn8-about')).toHaveTextContent('Heartbeat just now'));
     expect(events()).toHaveLength(1);
     for (let n = 0; n < 24; n += 1) host.event(mine.id, { kind: `n${n}`, result: 'refused', reason: 'rate_limited' });
     await waitFor(() => expect(events()[0]).toContain('n23'));
@@ -266,6 +291,7 @@ describe('a new token', () => {
   it('a binding from before has no send script: a new token writes it', async () => {
     host.bind('ada', 'Builds', { send_command: undefined, curl_command: undefined });
     const page = await openPage(host, { bots: [ADA] });
+    await page.part('send');
     expect(screen.queryByTestId('conn8-snippet')).toBeNull();
     expect(screen.getByTestId('conn8-send-none')).toHaveTextContent('A new token writes it.');
     await page.user.click(screen.getByTestId('conn8-send-token'));
@@ -289,12 +315,13 @@ describe('how to send one', () => {
     host.bind('ada', 'Builds');
     host.bind('ben', 'Builds');
     const page = await openPage(host);
+    await page.part('send');
     const shown = () => screen.getByTestId('conn8-snippet').textContent!;
     expect(shown()).toBe(`printf '{"id":"%s","kind":"build.done","data":{"summary":"Build finished"}}' "$(date +%s)-$$" | '/data/gian test/bots/ada/connectors/binding-1/send'`);
     expect(screen.getByTestId('conn8-snippet-beat')).toHaveTextContent(`printf '{"id":"%s","kind":"heartbeat"}'`);
     await page.user.click(screen.getByRole('button', { name: 'Copy: Event' }));
     expect(await navigator.clipboard.readText()).toBe(shown());
-    await page.user.selectOptions(screen.getByRole('combobox', { name: 'Bot it is for' }), 'For Ben');
+    choose(screen.getByRole('combobox', { name: 'Bot it is for' }), 'For Ben');
     expect(shown()).toContain('/bots/ben/connectors/binding-2/send');
     await page.user.click(screen.getByRole('radio', { name: 'curl' }));
     expect(shown()).toContain(`curl -sS --fail --noproxy '*' --unix-socket '/data/gian test/run/gian-tool-v1.sock' -H @'/data/gian test/bots/ben/connectors/binding-2/binding-2-v1'`);
@@ -305,10 +332,11 @@ describe('how to send one', () => {
     host.bind('ada', 'Builds');
     host.limits = { ...host.limits, events_per_minute: 30, event_bytes: 32768, data_bytes: 24000 };
     const page = await openPage(host, { bots: [ADA] });
+    await page.part('send');
     await page.user.click(screen.getByRole('radio', { name: 'JSON' }));
     expect(JSON.parse(screen.getByTestId('conn8-snippet').textContent!)).toEqual({ id: 'build-1042', kind: 'build.done', data: { summary: 'Build finished' } });
     expect(JSON.parse(screen.getByTestId('conn8-snippet-beat').textContent!)).toEqual({ id: 'beat-1042', kind: 'heartbeat' });
-    expect(within(screen.getByTestId('conn8-fields')).getAllByRole('term').map(term => term.textContent)).toEqual(['id', 'kind', 'data', 'thread_key']);
+    expect(within(screen.getByTestId('conn8-fields')).getAllByText(/./, { selector: 'code' }).map(field => field.textContent)).toEqual(['id', 'kind', 'data', 'thread_key']);
     expect(screen.getByTestId('conn8-fields')).toHaveTextContent('up to 24,000 bytes');
     expect(screen.getByTestId('conn8-send-limits')).toHaveTextContent('Up to 30 events a minute for each bot, 32 KB each.');
   });
@@ -324,22 +352,27 @@ describe('an MCP server', () => {
     await waitFor(() => expect(health).toHaveAttribute('data-health', 'found'));
     expect(health).toHaveTextContent('Command foundChecked');
     expect(health).not.toHaveTextContent('Healthy');
-    expect(health).toHaveTextContent('Test starts this command once, lists its tools and stops it./opt/tools/search-mcp --stdio');
+    expect(health).toHaveTextContent('What Test startsTest starts this command once, lists its tools and stops it./opt/tools/search-mcp --stdio');
     expect(screen.getByTestId('conn8-env-missing')).toHaveTextContent('PROBE_NOT_SET isn’t set where Gian runs');
+    await page.part('tools');
     expect(screen.getByTestId('conn8-tools')).toHaveTextContent('Not known yet. Test lists them.');
     expect(asked(host, 'POST')).toEqual(['POST /api/connectors/notes/health']);
-    await page.user.click(within(health).getByRole('button', { name: 'Test' }));
-    await waitFor(() => expect(health).toHaveAttribute('data-health', 'alive'));
+    await page.part('server');
+    await page.user.click(screen.getByTestId('conn8-test'));
+    await waitFor(() => expect(screen.getByTestId('conn8-health')).toHaveAttribute('data-health', 'alive'));
     expect(screen.getByTestId('conn8-note').textContent).toBe('It works: 2 tools. Agents can’t use commands yet.');
+    await page.part('tools');
     expect(screen.getByTestId('conn8-tools')).toHaveTextContent('Tools (2)oneFirst tooltwo');
     // Agents can't have it: nobody is offered a switch for it.
+    await page.part('agents');
     expect(screen.getByTestId('conn8-mcp-coverage')).toHaveTextContent('Agents can’t use commands yet');
     expect(within(screen.getByTestId('conn8-mcp-coverage')).queryByRole('switch')).toBeNull();
     // Nor does the list say that all is well, but it does say when something is wrong.
-    expect(screen.getByTestId('conn8-row-notes')).toHaveTextContent('MCPNot used by agents yet');
+    await says('notes', 'Not used by agents yet · MCP');
     host.checks.notes = HOST_ANSWERS.health_command_missing!;
-    await page.user.click(within(health).getByRole('button', { name: 'Check' }));
-    await waitFor(() => expect(screen.getByTestId('conn8-row-notes')).toHaveTextContent('MCPNot working'));
+    await page.part('server');
+    await page.user.click(screen.getByTestId('conn8-check'));
+    await waitFor(() => says('notes', 'Not working · MCP'));
   });
 
   it.each([
@@ -355,7 +388,7 @@ describe('an MCP server', () => {
     await waitFor(() => expect(screen.getByTestId('conn8-health')).toHaveTextContent(state));
     expect(screen.getByTestId('conn8-note')).toHaveTextContent(why);
     expect(screen.getByTestId('conn8-note').textContent).not.toContain('conn8.');
-    expect(screen.getByTestId('conn8-row-docs')).toHaveTextContent(state);
+    await says('docs', `${state} · MCP`);
   });
 
   it.each([
@@ -391,6 +424,7 @@ describe('an MCP server', () => {
   it('one at an address is for every agent, and a bot can go without', async () => {
     host.servers = [server('docs', 'Docs')];
     const page = await openPage(host);
+    await page.part('agents');
     const agents = within(screen.getByTestId('conn8-mcp-coverage'));
     expect(screen.getByTestId('conn8-mcp-coverage')).toHaveTextContent('Refactor the storeCoding session');
     await page.user.click(agents.getByRole('switch', { name: /Ben/ }));
@@ -409,6 +443,7 @@ describe('an MCP server', () => {
     await page.menu('Disable');
     await waitFor(() => expect(host.servers[0]!.enabled).toBe(false));
     expect(screen.getByTestId('conn8-status')).toHaveTextContent('Disabled');
+    await page.part('server');
     expect(screen.getByTestId('conn8-test')).toBeDisabled();
     await page.menu('Enable');
     await waitFor(() => expect(host.servers[0]!.enabled).toBe(true));
@@ -492,18 +527,17 @@ describe('a bot’s settings', () => {
   });
 });
 
-describe('a bot’s chat', () => {
+describe('a bot’s Plugins', () => {
   it('has the last event of each of its connectors, live, and no heartbeat', async () => {
     const mine = host.bind('ada', 'Builds', { recentEvents: [{ time: iso(1_000), kind: 'heartbeat', result: 'ok' }, { time: iso(300_000), kind: 'build.failed', result: 'ok' }] });
     host.bind('ada', 'Alarm', { wake: false });
-    const source = { session: { ...CODING, id: 's-ada' }, items: [], job: null, bot: { bot: ADA, workItems: [], workers: [], followups: [], asks: [], interactions: [], automations: [], history: [], events: [] } };
-    render(inApp(<ChatStatusSections {...source as unknown as Parameters<typeof ChatStatusSections>[0]} include={['connectors']} onShowLastTurn={() => undefined} />).node);
-    const section = await screen.findByTestId('cs-connectors');
-    const lines = () => [...section.querySelectorAll('.cs-line')].map(line => line.textContent);
-    expect(lines()[0]).toMatch(/^Builds · .*build failed · 5m/i);
-    expect(lines()[1]).toMatch(/^Alarm · /);
+    const none = () => undefined;
+    render(inApp(<BotPane bot={ADA} detail={null} tab="plugin" openWorkerId={null} onOpenWorker={none} onOpenSession={none} onOpenMemory={none} />).node);
+    await screen.findByTestId(`botpane-connector-${mine.id}`);
+    const lines = () => within(screen.getByTestId('botpane-connectors')).getAllByRole('listitem').map(line => line.textContent);
+    expect(lines()).toEqual(['Buildsbuild failed · 5 min agoWakes bot', 'AlarmNo event yetOnly listed']);
     host.event(mine.id, { kind: 'build.done' });
-    await waitFor(() => expect(lines()[0]).toMatch(/build done/i));
+    await waitFor(() => expect(lines()[0]).toMatch(/^Buildsbuild done · /));
   });
 });
 

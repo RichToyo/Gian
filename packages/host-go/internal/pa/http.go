@@ -196,6 +196,10 @@ func (e *Engine) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if req.AgentID != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"bot": bot, "agentId": bot.AgentID, "effective": "next-turn"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"bot": bot})
 }
 
@@ -426,11 +430,18 @@ func (e *Engine) handleListMemory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) handleReadMemoryFile(w http.ResponseWriter, r *http.Request) {
+	// This is the owner's browser, not a pa.memory.read tool call. A pending
+	// approval suspends the bot's dispatch authority, not the owner's access.
+	bot, err := e.GetBot(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	path := r.URL.Query().Get("path")
 	line := parseIntQuery(r, "line", 1)
 	col := parseIntQuery(r, "column", 0)
 	maxChars := parseIntQuery(r, "max_chars", MaxMemoryReadChars)
-	res, err := e.ReadBotMemory(r.Context(), r.PathValue("id"), path, line, col, maxChars)
+	res, err := ReadMemory(e.dataDir, bot.ID, path, line, col, maxChars)
 	if err != nil {
 		writeError(w, err)
 		return

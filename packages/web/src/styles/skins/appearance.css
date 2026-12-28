@@ -1,14 +1,13 @@
 /* ============================================================
-   Settings › Appearance and the avatar popover's theme row. Page and group
-   primitives come from ui.css; this file adds the theme cards, the editor,
-   the translucency controls and the notes. No full-row lines: groups are
-   cards, rows keep their inset separators.
+   Settings › Appearance and the avatar popover's theme row. The page, its
+   sections and rows are page.css; this file adds the themes to pick, the
+   editor, the translucency controls and the notes.
    ============================================================ */
 
 /* ---------- One-time pointer (Q19) ---------- */
 .apr-pointer {
   display: flex; align-items: flex-start; gap: 10px;
-  margin-top: var(--space-2);
+  margin: 4px 0 16px;
   padding: 12px 12px 12px 14px;
   border-radius: var(--r-md);
   background: var(--accent-soft);
@@ -17,16 +16,9 @@
 }
 .apr-pointer p { flex: 1; min-width: 0; margin: 1px 0 0; }
 .apr-pointer-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent-text); }
-.apr-pointer-close {
-  flex: none; display: grid; place-items: center;
-  width: 24px; height: 24px; margin: -2px -2px 0 0;
-  border-radius: var(--r-xs); color: var(--text-2);
-}
-.apr-pointer-close:hover { background: var(--row-hover); color: var(--text); }
-.apr-pointer-close svg { width: 14px; height: 14px; }
 
 /* ---------- Themes ---------- */
-.thm-list { margin-top: 12px; padding: 14px var(--space-4); container: thm-list / inline-size; }
+.thm-list { margin-top: 12px; container: thm-list / inline-size; }
 .thm-group + .thm-group, .thm-list [role="radiogroup"] > div + div { margin-top: 18px; }
 .thm-group-title { margin-bottom: 10px; color: var(--text); font: 700 13px/1.3 var(--font-sans); }
 .thm-lead, .thm-help { color: var(--text-2); font: var(--fw-small) 12.5px/1.45 var(--font-sans); }
@@ -77,7 +69,7 @@
 }
 
 /* The theme in use. */
-.thm-now { padding: 14px var(--space-4) 2px; }
+.thm-now { padding-block: 4px; }
 .thm-now-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
 .thm-now-text { display: grid; flex: 1 1 200px; min-width: 0; }
 .thm-now-text strong { color: var(--text); font: 700 15px/1.35 var(--font-sans); overflow-wrap: anywhere; }
@@ -95,15 +87,14 @@
 .apr-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* ---------- Sidebar: translucency (settings-ux.md §4.3, §4.4) ---------- */
-.apr-row-disabled .ui-row-label { color: var(--text-2); }
 .apr-why { display: flex; align-items: flex-start; gap: 6px; }
 .apr-why svg { flex: none; width: 13px; height: 13px; margin-top: 3px; color: var(--text-3); }
 /* Locked switch: focusable (aria-disabled), sunken track, no fade. */
 .ui-switch.apr-switch-locked { cursor: not-allowed; background: var(--surface-inset); box-shadow: inset 0 0 0 1.5px var(--hairline); }
 .ui-switch.apr-switch-locked .ui-switch-knob { background: var(--text-disabled); }
 
-.apr-slider { display: flex; align-items: center; gap: 10px; }
-.apr-slider input { width: 200px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.apr-slider { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.apr-slider input { flex: 0 1 170px; min-width: 0; width: 170px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .apr-slider input:disabled { cursor: not-allowed; }
 .apr-slider input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--r-xs); }
 .apr-slider output {
@@ -115,45 +106,21 @@
 .apr-slider input:disabled + output { color: var(--text-disabled); }
 
 /* ---------- Avatar popover: mode and the skin row ---------- */
-/* The section caption ("Appearance") names both lines, so the mode
-   segment spans the row (Light · Dark · System). */
-.ap-sec .ap-line.ap-mode .seg8 { flex: 1; }
-.ap-sec .ap-line.ap-mode .seg8 button { flex: 1; justify-content: center; }
-.ap-skin {
-  display: flex; align-items: center; gap: 10px;
-  width: 100%; min-height: 34px;
-  margin-top: 4px; padding: 4px 6px 4px 0;
-  border-radius: var(--r-sm);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-.ap-skin:hover { background: var(--row-hover); }
-.ap-skin:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.ap-skin-name { flex: 1; min-width: 0; font: 700 13px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ap-skin-open { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font: 400 12px var(--font-sans); }
-.ap-skin-open svg { width: 13px; height: 13px; }
 
 /* ---------- The editor of four colours ---------- */
-.apr-ct { padding: 14px var(--space-4) 2px; container: apr-ct / inline-size; }
-.apr-ct-title { margin: 0; color: var(--text); font: 700 15px/1.35 var(--font-sans); }
+.apr-ct { padding-block: 8px 12px; container: apr-ct / inline-size; }
+.apr-acts { margin-top: 4px; }
+.apr-ct-title { margin: 0; color: var(--text); font: 700 13px/1.35 var(--font-sans); }
 .apr-ct .thm-help { margin: 4px 0 0; }
-.apr-ct-name { display: flex; align-items: center; gap: 10px; margin: 12px 0 14px; color: var(--text); font: 700 13px/1.3 var(--font-sans); }
-.apr-ct-name .apr-ct-field { flex: 1; min-width: 0; max-width: 340px; }
 .apr-ct-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 0 14px; }
 .apr-ct-top { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 18px; align-items: start; }
 @container apr-ct (max-width: 600px) {
   .apr-ct-top { grid-template-columns: minmax(0, 1fr); }
 }
 @container apr-ct (max-width: 300px) {
-  .apr-ct-name, .apr-ct-slot-controls, .apr-ct-foot { flex-wrap: wrap; }
-  .apr-ct-name .apr-ct-field { flex-basis: 100%; }
+  .apr-ct-slot-controls, .apr-ct-foot { flex-wrap: wrap; }
   .apr-ct .apr-ct-preview { height: 120px; }
   .apr-ct .apr-ct-slots { grid-template-columns: minmax(0, 1fr); }
-  .apr-ct .apr-ct-hex { width: 100%; max-width: 100px; padding: 0 4px; }
-}
-@media (max-width: 560px) {
-  .thm-list, .thm-now, .apr-ct { padding-inline: 8px; }
 }
 
 /* The preview: a mini window drawn from the theme's own tokens. */
@@ -205,32 +172,11 @@
 .apr-ct-swatch::-webkit-color-swatch-wrapper { padding: 0; }
 .apr-ct-swatch::-webkit-color-swatch { border: 0; border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--hairline); }
 .apr-ct-swatch:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.apr-ct-field {
-  height: 30px; padding: 0 9px;
-  border: 1px solid var(--line-control); border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--text);
-  font: 400 13px/1 var(--font-sans);
-}
-.apr-ct-hex { width: 100px; font-family: var(--font-mono); text-transform: uppercase; }
-.apr-ct-field:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.apr-ct-field[aria-invalid="true"] { border-color: var(--danger); }
-.apr-ct-error { color: var(--danger); font: 400 12px/1.4 var(--font-sans); }
 .apr-ct-note { color: var(--text-2); font: var(--fw-small) 12.5px/1.4 var(--font-sans); }
 .apr-ct-note:not(:empty) { margin-top: 12px; }
-.apr-ct-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 8px; }
-
-/* The dialogs with one field (Save, Rename, Import) */
-.apr-ct-import-label { display: block; margin-bottom: 6px; color: var(--text); font: 700 13px/1.3 var(--font-sans); }
-.apr-ct-import-field { width: 100%; height: 34px; }
-.apr-ct-import-field + .apr-ct-error { margin-top: 8px; }
-.apr-ct-import-help { margin-top: 8px; color: var(--text-2); font: var(--fw-small) 12.5px/1.45 var(--font-sans); }
 
 /* ---------- Window gradient and rail scrim ---------- */
-/* The rows line up with the buttons above them, and so does the darker
-   sidebar row that follows them in the editor. */
-.apr-theme-controls { margin-top: 10px; }
-.apr-theme-controls .ui-row, .apr-theme-controls + .ui-row { padding-inline: 0; }
-.apr-theme-controls .ui-row::before { left: 0; right: 0; }
-.apr-theme-controls + .ui-row { border-top: 1px solid var(--hairline-2); }
 .apr-theme-controls .apr-link { margin-top: 2px; }
+.apr-ct-name { max-width: 360px; margin: 12px 0 16px; }
+.ui-input.apr-ct-hex { width: 108px; text-transform: uppercase; }
+@container apr-ct (max-width: 300px) { .apr-ct-slot-controls, .apr-ct-foot { flex-wrap: wrap; } }

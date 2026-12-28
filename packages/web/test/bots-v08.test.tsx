@@ -47,7 +47,7 @@ vi.mock('../src/bots/bots-store.js', () => ({
   refreshBotActivity: vi.fn(async () => {}),
 }));
 
-const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
+const { MenuProvider } = await import('../src/ui/index.js');
 const { LocaleProvider } = await import('../src/i18n/index.js');
 const { BotsSidebar, botStatus, botsNeedsYouCount, sessionLogo, ago } = await import('../src/botsv8/BotsSidebar.js');
 const { BotPage } = await import('../src/botsv8/BotPage.js');
@@ -57,7 +57,7 @@ const { setBotWorker, botWorker, __resetBotWorkersForTest } = await import('../s
 const { openBotSettings, botSide, setBotSide, __resetBotSidesForTests } = await import('../src/botsv8/bot-side.js');
 
 function inApp(node: ReactNode) {
-  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+  return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
 }
 
 const bot = {
@@ -80,7 +80,10 @@ describe('Bots sidebar (0.8 M5)', () => {
   });
 
   it('labels bots Running, Needs you or Paused, never Idle', () => {
-    expect(botStatus({ paused: true, needsYou: 1, busy: true })).toBe('paused');
+    // v0.8.5: a paused bot's question first; the row "Needs you" leads to it.
+    expect(botStatus({ paused: true, needsYou: 1, busy: true })).toBe('needs');
+    expect(botStatus({ paused: true, needsYou: 0, busy: true })).toBe('paused');
+    expect(botStatus({ paused: true, needsYou: 0, busy: true, chat: { status: 'error' } as Session })).toBe('failed');
     expect(botStatus({ paused: false, needsYou: 2, busy: true })).toBe('needs');
     expect(botStatus({ paused: false, needsYou: 0, busy: true })).toBe('running');
     expect(botStatus({ paused: false, needsYou: 0, busy: false })).toBeNull();
@@ -93,7 +96,7 @@ describe('Bots sidebar (0.8 M5)', () => {
     expect(botsNeedsYouCount([{ ...bot, openAsks: 0 }], [])).toBe(0);
   });
 
-  it('shows the chips, two-line bot rows, Workers, and collapsible Sessions group with repo folders', async () => {
+  it('shows the filters, bot rows of one line, Workers, and collapsible Sessions group with repo folders', async () => {
     localStorage.clear();
     const user = userEvent.setup();
     const model = buildSidebar({
@@ -111,28 +114,29 @@ describe('Bots sidebar (0.8 M5)', () => {
     expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['All', 'Running', 'Unread', 'Needs you']);
     const row = screen.getByTestId('bots8-bot:b1:open');
     expect(row).toHaveTextContent('Dev Bot');
-    expect(row).toHaveTextContent('Claude Code · 1 Worker');
-    expect(within(row).getByTestId('status-pill')).toHaveTextContent('Needs you');
+    expect(row).toHaveAccessibleDescription('Running · Claude Code · 1 Worker');
+    expect(row).toHaveAttribute('data-tip', 'Dev Bot\nRunning · Claude Code · 1 Worker');
+    expect(within(row).getByTestId('row-sign')).toHaveAttribute('data-kind', 'needs');
     const fold = screen.getByTestId('bots8-bot:b1:fold');
     expect(fold.tagName).toBe('BUTTON');
     expect(fold).toHaveAttribute('type', 'button');
     expect(fold).toHaveAttribute('aria-expanded', 'false');
-    await user.click(within(fold).getByText('1 Worker'));
+    await user.click(fold);
     expect(fold).toHaveAttribute('aria-expanded', 'true');
     expect(openBot).not.toHaveBeenCalled();
     await user.click(screen.getByTestId('bots8-worker:w9'));
     expect(openWorker).toHaveBeenCalledWith('w9', 'b1');
     await user.click(within(row).getByText('Dev Bot'));
     expect(openBot).toHaveBeenCalledWith('b1');
-    expect(screen.getByText('Repo · 2 chats')).toBeInTheDocument();
+    expect(screen.getByTestId('bots8-repo:w1').querySelector('[aria-description="Repo · 2 chats"]')).toBeInTheDocument();
     const sessionsToggle = screen.getByTestId('bots8-sessions-toggle');
     expect(sessionsToggle).toHaveTextContent('Sessions');
     expect(sessionsToggle).toHaveAttribute('aria-expanded', 'true');
     await user.click(sessionsToggle);
     expect(sessionsToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText('Repo · 2 chats')).toBeNull();
+    expect(screen.queryByTestId('bots8-repo:w1')).toBeNull();
     await user.click(sessionsToggle);
-    expect(screen.getByText('Repo · 2 chats')).toBeInTheDocument();
+    expect(screen.getByTestId('bots8-repo:w1').querySelector('[aria-description="Repo · 2 chats"]')).toBeInTheDocument();
   });
 });
 
@@ -154,17 +158,34 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(botSide('legacy')).toBe('memory');
   });
 
+  it('has what its row in the sidebar no longer says: the Agent, and why it cannot talk', () => {
+    const actions = { openDm: vi.fn(), openMemory: vi.fn(), openSession: vi.fn(), editInstructions: vi.fn(), pause: vi.fn(), delete: vi.fn() };
+    const show = (over: Partial<typeof bot>) => inApp(<BotPage bot={{ ...bot, ...over }} detail={detail} workspaceName={null} activity={<p>its conversation</p>} renderWorker={() => null} actions={actions} />);
+    const { rerender } = render(show({}));
+    expect(screen.getByTestId('bot-kind')).toHaveTextContent('Local bot · Claude Code');
+    expect(screen.queryByTestId('bot-reason')).toBeNull();
+    rerender(show({ sessionId: null, conversationError: 'Choose a workspace first' }));
+    expect(screen.getByTestId('bot-reason')).toHaveTextContent('Choose a workspace first');
+    expect(screen.queryByText('its conversation')).toBeNull();
+    rerender(show({ sessionId: null, conversationError: 'An old error', agentCanRunBots: 'no' }));
+    expect(screen.getByTestId('bot-reason')).toHaveTextContent("Can't run bots: this Agent doesn't provide Gian tools.");
+    // Neither: it is being set up.
+    rerender(show({ sessionId: null, conversationError: null }));
+    expect(screen.queryByTestId('bot-reason')).toBeNull();
+    expect(screen.getByTestId('bot-activity-skeleton')).toBeInTheDocument();
+  });
+
   function page(extra: Partial<Parameters<typeof BotPage>[0]['actions']> = {}) {
     localStorage.removeItem('gian.bot-side:b1');
     const actions = { openDm: vi.fn(), openMemory: vi.fn(), openSession: vi.fn(), editInstructions: vi.fn(), pause: vi.fn(), delete: vi.fn(), ...extra };
     render(inApp(
       <BotPage bot={bot} detail={detail} workspaceName="acme-web" activity={<div data-testid="stream">stream</div>}
-               renderSession={id => <div data-testid={`session-${id}`}>worker {id}</div>} actions={actions} />,
+               renderWorker={id => <div data-testid={`session-${id}`}>worker {id}</div>} actions={actions} />,
     ));
     return actions;
   }
 
-  it('renders conversation directly with no main tabs, unified header toggle, and title ▾ menu', async () => {
+  it('has its conversation, its tabs with Tasks open beside it, and its menu under the name', async () => {
     const user = userEvent.setup();
     const actions = page();
     expect(screen.getByTestId('stream')).toBeInTheDocument();
@@ -172,12 +193,10 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(screen.queryByTestId('bot-tab-activity-button')).toBeNull();
     expect(screen.queryByTestId('bot-tab-automations-button')).toBeNull();
     expect(screen.queryByTestId('bot-tab-connectors-button')).toBeNull();
-    // No standalone sidebar toggle: the tabs at the head's top right open it.
-    expect(screen.queryByTestId('bot-pane-toggle')).toBeNull();
     expect(screen.getByTestId('bot-side-tab-task')).toHaveAttribute('aria-pressed', 'true');
-    // The needs-you count rides on the labelled Task tab (G-05).
-    expect(screen.getByTestId('bot-side-tab-task')).toHaveTextContent(/^Task1$/);
-    expect(within(screen.getByTestId('bot-side-tab-task')).getByTestId('bot-side-needs')).toHaveTextContent('1');
+    // The needs-you count rides on the tab Tasks (G-05).
+    expect(screen.getByTestId('bot-side-tab-task')).toHaveTextContent(/^Tasks1/);
+    expect(within(screen.getByTestId('bot-side-tab-task')).getByTestId('bot-side-tab-task-needs')).toHaveTextContent('1');
     expect(within(screen.getByTestId('botpane')).queryByTestId('botpane-connectors')).toBeNull();
     await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(within(screen.getByTestId('botpane')).getByTestId('botpane-connectors')).toHaveTextContent('CI webhooks');
@@ -191,12 +210,10 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(actions.openDm).toHaveBeenCalled();
   });
 
-  it('shows the .botpane: current work, what waits on you, Workers that open in the main pane', async () => {
+  it('shows its current work, what waits on you, and its Workers, which open beside its conversation', async () => {
     const user = userEvent.setup();
     page();
     const pane = screen.getByTestId('botpane');
-    expect(within(pane).queryByText('Finished 5')).toBeNull();
-    await user.click(within(pane).getByRole('button', { name: 'Completed · 6' }));
     expect(within(pane).getByText('Finished 5')).toBeInTheDocument();
     expect(within(pane).queryByText('Finished 0')).toBeNull();
     await user.click(within(pane).getByRole('button', { name: 'Show all (6)' }));
@@ -205,10 +222,11 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(within(pane).getByTestId('botpane-current')).toHaveTextContent('Ship acme-web 0.8.0-beta');
     expect(within(pane).getByTestId('botpane-ask-ask1')).toHaveTextContent('Close #1190 as superseded?');
     await user.click(within(within(pane).getByTestId('botpane-worker-w9')).getByRole('button', { name: /Fix flaky checkout test/ }));
-    expect(screen.getByTestId('session-w9')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
-    await user.click(screen.getByTestId('bot-worker-back'));
+    expect(screen.getByTestId('bot-worker')).toContainElement(screen.getByTestId('session-w9'));
+    expect(screen.getByTestId('bot-worker-title')).toHaveTextContent('Fix flaky checkout test');
     expect(screen.getByTestId('stream')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Back to Tasks' }));
+    expect(screen.getByTestId('botpane-current')).toBeInTheDocument();
     await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(screen.getByTestId('botpane')).toHaveTextContent('Nightly e2e');
     expect(screen.getByTestId('botpane')).toHaveTextContent('CI webhooks');
@@ -219,23 +237,21 @@ describe('bot page (0.8 M5, mock 4)', () => {
     __resetBotWorkersForTest();
     setBotWorker('b1', 'w9');
     page();
-    expect(screen.getByTestId('session-w9')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
-    await user.click(screen.getByTestId('bot-worker-back'));
-    expect(botWorker('b1')).toBeNull();
+    expect(screen.getByTestId('bot-worker')).toContainElement(screen.getByTestId('session-w9'));
     expect(screen.getByTestId('stream')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Back to Tasks' }));
+    expect(botWorker('b1')).toBeNull();
     __resetBotWorkersForTest();
   });
 
-  it('opens Bot settings in the unified sidebar; its Connectors block is a read-only summary that links to Settings Connectors', async () => {
+  it('opens Bot settings in the right pane; their Connectors block is a read-only summary that links to Settings Connectors', async () => {
     const user = userEvent.setup();
     const openConnectorsSettings = vi.fn();
     mockFetch(connectorsFetch(new ConnectorsHost()));
     const actions = page({ openConnectorsSettings });
     await user.click(screen.getByTestId('bot-side-tab-settings'));
     const gear = screen.getByTestId('gear-sheet');
-    // The same PanelSideDrawer card as the bot views: docked title + close,
-    // no sheet of its own.
+    // The same pane as the bot's other tabs, with its title and Close.
     const side = screen.getByTestId('bot-side');
     expect(side).toContainElement(gear);
     expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Settings');
@@ -254,10 +270,10 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(openConnectorsSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('routes every Bot settings entry point to the unified sidebar and toggles it from the tabs', async () => {
+  it('routes every Bot settings entry point to the right pane and toggles it from the tabs', async () => {
     const user = userEvent.setup();
     page();
-    // Title menu "Bot settings…" opens the Settings panel in the same drawer.
+    // Title menu "Bot settings…" opens the Settings panel in the same pane.
     await user.click(screen.getByTestId('bot-title-menu'));
     await user.click(within(screen.getByTestId('context-menu')).getByText('Bot settings…'));
     expect(screen.getByTestId('bot-side')).toContainElement(screen.getByTestId('gear-sheet'));
@@ -272,7 +288,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
     await user.click(screen.getByTestId('bot-side-close'));
     await user.click(screen.getByTestId('bot-title-menu'));
     await user.click(within(screen.getByTestId('context-menu')).getByText('Show bot sidebar'));
-    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Task');
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Tasks');
   });
 
   it('reads turn sources from bot events (stub until the Host sends them)', () => {

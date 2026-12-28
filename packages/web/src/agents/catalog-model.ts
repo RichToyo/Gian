@@ -16,11 +16,6 @@ import type {
 import { releaseDayLabel } from '@gian/shared';
 import { builtInAgentLogo } from '../components/agent-logos.js';
 
-export function localizeCatalogItem(item: ProxyCatalogItem, locale: 'en' | 'zh-CN'): ProxyCatalogItem {
-  const translation = item.localizations?.[locale];
-  return translation ? { ...item, ...translation } : item;
-}
-
 /** Order Catalog entries alphabetically by display name (case-insensitive),
  *  using lowercase `pluginId` as a deterministic tie-breaker. */
 export function sortCatalogItems<T extends Pick<ProxyCatalogItem, 'displayName' | 'pluginId'>>(

@@ -14,8 +14,9 @@
  * `&botsession=1` gives Inbox its bot session (IM composer uploads go to
  * its attachment store; Bot Settings lists Claude's models and modes);
  * `&desktop=1` plays the desktop app's `gianDesktop.files` (dropped and
- * picked files have paths under /Users/owner/Coding/acme-web; "+" answers
- * with two files and a folder);
+ * picked files have paths under /Users/owner/Coding/acme-web, and what is
+ * called `assets` or `*.app` is a folder there, `was-here` is gone; "+" answers
+ * with two files and a folder), `&desktop=slow` says so after 1.2 seconds;
  * `&reactions=1` serves Inbox's DM rows with reactions (0.7.6 reactions);
  * `&longthread=N` gives every thread N replies (a long thread to scroll);
  * `&longhistory=N` gives every channel's history N posts;
@@ -54,6 +55,8 @@
  * v0.8.2 WS-5c: `&draft=0` leaves #Build's composer empty (no seeded draft);
  * `&fail=hang` refuses the first channel send and never answers the next
  * ones (a failed send, then one still sending: im.md §10).
+ * `&unreadsession=1` (v0.8.5): "Refactor the cart store" has an answer nobody
+ * has read, and the Host says which (`first_unread_event_id`).
  * v0.8.4 WS-B1: `&groups=1` serves the group settings (the group controls,
  * e.g. the composer's @ picker, show).
  * v0.8.4 WS-B1: `&mentions=1` (with `&grouped=1`) writes @mentions into #Build
@@ -65,14 +68,19 @@
  * panel's five tabs and Cmd+K's messages (acceptance/history-demo.ts).
  * v0.8.4 chat size: `&richthread=1` (with `&grouped=1`) gives #Build's thread a
  * code block, a table and a long link, the widest things a reply can hold.
- * v0.8.2 WS-6b: `&bots6=work|empty|loading` seeds Inbox's work, Workers and
+ * v0.8.2 WS-6b: `&bots6=work|full|sessions|empty|loading` seeds Inbox's work, Workers and
  * Task drawer (acceptance/bots-seed.ts); `&botpane=<px>` starts the bot
  * sidebar that wide; `&sidebarw=<px>` starts the app sidebar that wide.
  * v0.8.4 UI polish: `&nativebrowser=1` opens the Browser beside IM with a
  * stand-in for its native view and a screenshot error to raise;
  * `&members=<n>` / `&longtitle=1` fill #Build's head
  * (acceptance/native-browser-seed.ts).
+ * v0.8.5: `&talk=all|long` gives the session "Refactor the cart store" one of
+ * everything a session shows, twenty times with `long` (acceptance/session-seed.ts).
+ * v0.8.5: `&agentgone=1` gives the session "Refactor the cart store" an agent
+ * that has been deleted, so it asks for another one.
  */
+import './clock.js';
 import { StrictMode } from 'react';
 import { DEFAULT_CHAT_FONT_SIZE, DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
 import { createRoot } from 'react-dom/client';
@@ -83,7 +91,6 @@ import { sessionContractFixture, stateSyncFixture } from '../test/fixtures/ws-co
 import { upsertPendingApproval } from '../src/controllers/pending-approvals.js';
 import { storeBotLook } from '../src/identity/looks.js';
 import { updateV08Prefs } from '../src/settings/prefs-adapter.js';
-import { configureBotConfigApi, createMockBotConfigApi } from '../src/botsv8/bot-config-api.js';
 import { configureLocalImExtras } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras, fixtureLater, fixtureMentions, fixturePhases } from '../src/conversations/local-im-extras-mock.js';
 import { IM_TRANSLATE_TIMEOUT } from '../src/conversations/ImTranslation.js';
@@ -100,6 +107,7 @@ import { createSlackBridgeFakeHost } from './acceptance/slack-bridge-seed.js';
 import { setUpHistorySeed } from './acceptance/history-demo.js';
 import { headSeed, setUpNativeBrowserSeed } from './acceptance/native-browser-seed.js';
 import { setUpProxiesSeed } from './acceptance/proxies-seed.js';
+import { bubbleEvents, TALK_NEW, sideTalk, talkEvents } from './acceptance/session-seed.js';
 import { seedSkins } from './acceptance/skins-seed.js';
 import { patchSettings } from './acceptance/settings-host.js';
 import { toast } from '../src/feedback.js';
@@ -108,6 +116,7 @@ import '../src/styles/index.css';
 const params = new URLSearchParams(window.location.search);
 const theme = (params.get('theme') ?? 'warm') as 'warm' | 'dark' | 'light';
 const paged = params.get('paged') === '1';
+const talkAll = params.get('talk');
 const failSends = params.get('fail') === '1';
 const hangSends = params.get('fail') === 'hang';
 let hangSeen = 0;
@@ -203,12 +212,28 @@ const slackDana = { kind: 'human', id: 'slack-dana', name: 'Dana Whitfield', ava
 const many = Number(params.get('many') ?? 0);
 const MANY = ['design review', 'on-call', 'cart', 'checkout', 'search ranking', 'mobile', 'docs', 'billing', 'accessibility', 'performance'];
 const manyNames = Array.from({ length: many }, (_, index) => `${MANY[index % MANY.length]}${index < MANY.length ? '' : ` ${Math.floor(index / MANY.length) + 1}`}`);
+// A Host serves at most 100 channels at a time, so more of them come in pages.
+let manyFrom: Record<string, unknown> = {};
+const manyPage = (from: number, before: Array<Record<string, unknown>> = []) => ({
+  nextCursor: from + 80 < many ? `many-${from + 80}` : null,
+  items: [...before, ...manyNames.slice(from, from + 80).map((title, at) => ({ ...manyFrom, channelId: `many-${from + at}`, epoch: `many-${from + at}-epoch`, title, unread: (from + at) % 9 === 4 ? 3 : 0, needsYou: 0 }))],
+});
 const manyChannel = /\/api\/pa\/channels\/(many-\d+)\//;
 // v0.8.4: `&members=<scenario>`, who can join #Build: see acceptance/members-seed.ts.
 const membersSeed = setUpMembersSeed(params.get('members'));
 // v0.8.4: `&history=<scenario>`, what search finds: see acceptance/history-demo.ts.
 const historySeed = setUpHistorySeed(params.get('history'));
 const longHistory = Number(params.get('longhistory') ?? 0);
+// v0.8.5: `&composer=1`, what the box in the session "Refactor the cart store" needs:
+// its commands, files that arrive ("slow…" stays on its way, "broken…" is
+// refused); `&composer=running`, its agent also works.
+const composerState = params.get('composer');
+const cartCommands = [
+  { name: '/compact', description: 'Shorten the conversation so far', source: 'builtin', argHints: [{ kind: 'free', placeholder: 'what to keep' }] },
+  { name: '/review', description: 'Look at the changes and say what is wrong', source: 'builtin' },
+  { name: '/release-notes', description: 'Draft the release notes from the merged changes', source: 'project' },
+  { name: '/tidy', description: 'Tidy up the files you name', source: 'user', argHints: [{ kind: 'path', placeholder: 'path' }] },
+];
 const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
   const sample = page.items.find(item => item.kind === 'post');
   if (!sample) return page;
@@ -292,7 +317,8 @@ const tamperBody = (url: string, body: unknown): unknown => {
   if (membersSeed && url === '/api/pa/channels') body = membersSeed.directory(body);
   if (many && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
-    body = { ...page, items: [...page.items, ...manyNames.map((title, index) => ({ ...page.items[0], channelId: `many-${index}`, epoch: `many-${index}-epoch`, title, unread: index % 9 === 4 ? 3 : 0, needsYou: 0 }))] };
+    manyFrom = page.items[0]!;
+    body = { ...page, ...manyPage(0, page.items) };
   }
   if (imRich && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
@@ -348,21 +374,26 @@ const botView = (id: string, name: string, color: string) => ({
   conversationError: null, homeWorkspaceId: null, pausedAt: null, deletedAt: null, activity: 'idle', unseenMessages: 0, activeWorkers: 0,
   openAsks: 0, openWorkItems: 0, color, icon: null,
 });
-// `&botcfg=1|switch` (S10): Inbox with its session, finished work over three
+// `&botcfg=1|switch|waits` (S10): Inbox with its session, finished work over three
 // days, a memory folder (MEMORY.md, journal days, notes) and three Agents;
-// `switch` also stands in a Host that can switch a bot's Agent (M5.H2 mock).
+// `switch` is a Host that can change a bot's agent (v0.8.5), `waits` one where
+// that waits for the running turn, with a message to the bot behind it.
 const botCfg = params.get('botcfg');
 // `&turns=1` (S11): Inbox's stream holds one turn from every origin, in
 // order, each with the reserved origin metadata (or none: Unknown source).
 const botTurns = params.get('turns') === '1';
+if (botCfg === 'waits') queueMicrotask(() => Object.assign(bots[0]!, { agentId: 'codex', pendingAgentId: 'codex' }));
 const botSession = params.get('botsession') === '1' || !!botCfg || botTurns;
-if (botCfg === 'switch') configureBotConfigApi(createMockBotConfigApi());
-if (params.get('desktop') === '1') {
+if (params.get('desktop')) {
   const root = '/Users/owner/Coding/acme-web';
   (window as unknown as { gianDesktop: unknown }).gianDesktop = {
     files: {
       // A clipboard screenshot has no place on disk.
       pathForFile: (file: File) => (file.name === 'image.png' ? '' : `${root}/docs/${file.name}`),
+      kinds: async (files: File[]) => {
+        if (params.get('desktop') === 'slow') await new Promise(done => { setTimeout(done, 1_200); });
+        return files.map(({ name }) => (name === 'was-here' ? 'none' : name === 'assets' || name.endsWith('.app') ? 'folder' : 'file'));
+      },
       pick: async () => ({ rejected: [], paths: [
         { kind: 'file', path: `${root}/packages/desktop/electron-builder.yml`, name: 'electron-builder.yml', mime: 'application/octet-stream' },
         { kind: 'folder', path: `${root}/build/logs`, name: 'logs', mime: null },
@@ -431,10 +462,10 @@ const run = (id: string, hoursAgo: number, status: string, summary: string | nul
 const runs = [run('r1', 10, 'succeeded', '212 passed'), run('r2', 34, 'succeeded', '212 passed', { trigger_kind: 'manual' }),
   run('r3', 106, 'failed', '1 failed: checkout.spec.ts (WebKit)'), run('r4', 130, 'failed', null, { error_code: null, error_message: 'host_restarted_during_execution' })];
 let socket: HarnessSocket | null = null;
-const connectors = automations || params.has('connectors') ? seedConnectors(params.get('connectors'), frame => socket?.tell(frame)) : null;
+const connectors = automations || params.has('connectors') || ['full', 'sessions'].includes(params.get('bots6') ?? '') ? seedConnectors(params.get('connectors'), frame => socket?.tell(frame)) : null;
 if (params.get('filter')) localStorage.setItem('gian.conversations.filter', params.get('filter')!);
 else localStorage.removeItem('gian.conversations.filter');
-const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_order: 0, hidden: 0, pinned: 0,
+const workspace = { id: 'acme', name: 'acme-web', path: '/Users/owner/Code/acme-web', sort_order: 0, hidden: 0, pinned: 0,
   created_at: '2026-12-08T08:00:00.000Z', updated_at: '2026-12-08T08:00:00.000Z' };
 const sync = stateSyncFixture();
 sync.config.locale = 'en';
@@ -455,7 +486,9 @@ if (folders) {
   localStorage.removeItem('gian.v08.recentFolders');
 }
 sync.sessions = [
-  sessionContractFixture({ id: 'cart', name: 'Refactor the cart store', workspace_id: 'acme', executor: 'codex', updated_at: '2026-12-08T09:40:00.000Z' }),
+  sessionContractFixture({ id: 'cart', name: 'Refactor the cart store', workspace_id: 'acme', executor: 'codex', updated_at: '2026-12-08T09:40:00.000Z', ...(composerState === 'running' && { status: 'running' as const }),
+    ...((params.get('unreadsession') === '1' || (talkAll && talkAll !== 'bubbles')) && { unread: 1 as const, first_unread_event_id: talkAll ? TALK_NEW : 'cart-a1' }),
+    ...(params.get('agentgone') === '1' && { agent_id: 'gone', agent_name: 'Codex (old)' }) }),
   sessionContractFixture({ id: 'playwright', name: 'Upgrade Playwright', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-08T08:40:00.000Z' }),
 ];
 manyNames.forEach((name, index) => sync.sessions.push(sessionContractFixture({ id: `many-${index}`, name: `Tidy up ${name}`, workspace_id: 'acme', executor: index % 2 ? 'codex' : 'claude', updated_at: '2026-12-08T06:00:00.000Z', ...(index % 9 === 4 ? { unread: 1 } : index === 7 ? { status: 'running' } : {}) })));
@@ -469,7 +502,8 @@ if (busySidebar) {
   const chats: Array<[string, string, Record<string, unknown>]> = [
     ['ship', 'Ship the 0.8 beta checklist', { status: 'pending' }],
     ['answer', 'Why is checkout slow on Safari?', { unread: 1 }],
-    ['flags', 'Clean up feature flags', { later_at: minutesAgo(90), later_remind_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }],
+    // Set aside before 0.8.5: they stand in the list like any other.
+    ['flags', 'Clean up feature flags', { later_at: minutesAgo(90) }],
     ['bundle', 'Shrink the vendor bundle', { later_at: minutesAgo(30) }],
     ['types', 'Tighten the API types', { status: 'running' }],
     ['ci', 'Speed up CI caching', {}], ['i18n', 'Extract the remaining strings', {}], ['a11y', 'Fix focus rings in dialogs', {}],
@@ -499,7 +533,7 @@ if (params.get('guide') === '1') localStorage.removeItem('gian.gettingStarted.hi
 else localStorage.setItem('gian.gettingStarted.hidden', '1');
 const agentsSeed = params.get('agents');
 // `&slack=<scenario>` (WS-3d): the Slack Bridge fixture adapter; its request log (with each caller's stack) is `window.__slackBridgeNetLog`.
-const slackHost = params.get('slack') ? createSlackBridgeFakeHost({ scenario: params.get('slack'), hang: params.get('slackhang'), bind: params.get('slackbind') }) : null;
+const slackHost = params.get('slack') ? createSlackBridgeFakeHost({ scenario: params.get('slack'), hang: params.get('slackhang'), bind: params.get('slackbind'), onboarding: params.get('slackonboarding') }) : null;
 if (slackHost) (window as unknown as { __slackBridgeNetLog?: unknown }).__slackBridgeNetLog = slackHost.requests;
 // `&proxies=<scenario>` / `&agentstate=v3|v6` (0.8.2 WS-4a): see acceptance/proxies-seed.ts.
 const proxiesSeed = setUpProxiesSeed(params, agentsSeed);
@@ -597,6 +631,7 @@ if (panels) {
     id: 'sc-panels', parent_session_id: 'cart', ordinal: 1, name: 'Why a store?', stream_id: 'stream-sc-panels',
     state: 'idle', status: 'open', anchor: { type: 'empty' }, session_config: {}, last_error: null, uncertain_turn_id: null,
     events: [], user_inputs: [], created_at: '2026-12-08T09:30:00.000Z', updated_at: '2026-12-08T09:30:00.000Z',
+    ...(talkAll === 'side' && sideTalk()),
   }];
 }
 
@@ -627,6 +662,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (proxied) return proxied;
   // v0.8.4 WS-B1: `&groups=1` plays a Host with group channels (the @ picker
   // and the other group controls show).
+  const manyCursor = /^\/api\/pa\/channels\?cursor=many-(\d+)$/.exec(url)?.[1];
+  if (many && manyCursor) return json(manyPage(Number(manyCursor)));
   if (params.get('groups') === '1' && url === '/api/pa/group-settings') return json({ botExchangeCap: 3 });
   const history = historySeed?.(url, init);
   if (history) return history.then(({ status, body, text }) => (text === undefined ? json(body, status) : new Response(text, { status })));
@@ -653,6 +690,19 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     { id: 'claude', name: 'Claude Code', canRunBots: 'yes' }, { id: 'codex', name: 'Codex', canRunBots: 'yes' },
     { id: 'gemini', name: 'Gemini CLI', canRunBots: 'yes' }, { id: 'plain', name: 'Plain shell agent', canRunBots: 'no' },
   ] : [], enabled: true });
+  if (botCfg === 'switch' || botCfg === 'waits') {
+    if (url === '/api/capabilities') return json({ features: { agentLaunch: true, themeSkins: true, agentSwitch: true } });
+    const inbox = bots[0] as { agentId: string; pendingAgentId?: string };
+    if (url === '/api/pa/bots/inbox' && init?.method === 'PATCH') {
+      const { agentId } = JSON.parse(String(init.body)) as { agentId: string };
+      Object.assign(inbox, { agentId, pendingAgentId: agentId === 'claude' ? undefined : agentId });
+      return json({ bot: inbox, agentId, effective: 'next-turn' });
+    }
+    if (url === '/api/pa/bots/inbox') return json({ bot: inbox, workItems: [], workers: [], asks: [], events: inbox.pendingAgentId ? [
+      { id: 'held-1', botId: 'inbox', kind: 'message', source: 'user', turnSource: 'dm', createdAt: Date.now(), key: 'web-held', state: 'held_retry', delivery: 'pending', seenAt: null,
+        payload: { state: 'pending', wait_for_idle: true, delivery_state: 'held_retry', client_key: 'web-held', text: 'And check the release notes before you publish.' } },
+    ] : [] });
+  }
   if (botCfg && url === '/api/pa/bots/inbox/activity') {
     const day = 86_400_000;
     const at = (daysAgo: number, hour: number, minute = 0) => { const d = new Date(Date.now() - daysAgo * day); d.setHours(hour, minute, 0, 0); return d.getTime(); };
@@ -691,6 +741,13 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (one && (init?.method ?? 'GET') === 'GET') return json(schedules.find(entry => entry.id === one[1]) ?? { error: { code: 'NOT_FOUND', message: 'Not found' } }, 200);
   }
   if (url.startsWith('/api/pa/decisions/') && answerFails) return json({ error: 'The Worker went offline before your answer arrived.' }, 409);
+  if (composerState && /^\/api\/(sessions\/cart|proxy\/codex)\/slash/.test(url)) return json({ commands: cartCommands });
+  if ((botSession || composerState) && /^\/api\/(sessions|pa\/channels)\/[^/]+\/attachments$/.test(url) && init?.method === 'POST') {
+    const file = (init.body as FormData).get('file') as File;
+    if (file.name.startsWith('slow')) return new Promise<Response>(() => undefined);
+    if (file.name.startsWith('broken')) return json({ error: { code: 'TOO_LARGE', message: 'This file is too large.' } }, 413);
+    return json({ path: `/Users/owner/Library/Application Support/Gian/attachments/inbox/${file.name}`, name: file.name, size: file.size, mime: file.type });
+  }
   if (url.startsWith('/api/pa/channels') || url.startsWith('/api/pa/bots/') || url.startsWith('/api/pa/followed-threads') || url.startsWith('/api/pa/decisions/')) {
     if (failSends && init?.method === 'POST') return json({ error: 'Host unavailable' }, 503);
     if (hangSends && init?.method === 'POST' && url.startsWith('/api/pa/channels/')) {
@@ -705,10 +762,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return host ? host.fn(input, init) : json({ error: 'Not found' }, 404);
   }
-  if (botSession && /^\/api\/sessions\/[^/]+\/attachments$/.test(url) && init?.method === 'POST') {
-    const file = (init.body as FormData).get('file') as File;
-    return json({ path: `/Users/owner/Library/Application Support/Gian/attachments/inbox/${file.name}`, name: file.name, size: file.size, mime: file.type });
-  }
+  if (talkAll && /^\/api\/sessions\/cart\/events/.test(url)) return json(talkAll === 'bubbles' ? bubbleEvents('cart') : talkEvents('cart', talkAll === 'long' ? 20 : 1));
   if (panels && /^\/api\/sessions\/[^/]+\/events/.test(url)) return json([]);
   if (botTurns && /^\/api\/sessions\/inbox-session\/events/.test(url)) {
     const start = Date.now() - 6 * 3_600_000;
@@ -731,7 +785,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       { id: 'claude-opus', model: 'claude-opus', displayName: 'Claude Opus', description: 'Most capable', hidden: false, isDefault: true, defaultEffort: 'high', supportedEfforts: ['low', 'medium', 'high', 'max'] },
       { id: 'claude-sonnet', model: 'claude-sonnet', displayName: 'Claude Sonnet', description: 'Fast and capable', hidden: false, isDefault: false, defaultEffort: 'medium', supportedEfforts: ['low', 'medium', 'high'] },
     ];
-    return url.includes('/models') ? json({ models }) : json({ models, modes: [], slashCommands: [], capabilities: {} });
+    return url.includes('/models') ? json({ models }) : json({ models, modes: [], slashCommands: [], capabilities: composerState ? { 'turn.steer': {} } : {} });
   }
   if (url === '/api/auth/me') return json({ user: 'owner' });
   if (url === '/api/auth/ws-token') return json({ token: 'harness' });
@@ -740,6 +794,11 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url === '/api/apps') return json({ apps: [] });
   if (url === '/api/workspaces') return json(sync.workspaces);
   if (url === '/api/sessions') return json(sync.sessions);
+  if (url === '/api/sessions?archived=true') return json([
+    { id: 'old-search', name: 'Search index spike', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-01T09:20:00.000Z' },
+    { id: 'old-icons', name: 'Replace the icon font with single drawings', workspace_id: 'acme', executor: 'codex', updated_at: '2026-11-28T16:05:00.000Z' },
+    { id: 'old-typos', name: 'Typos in the first steps', workspace_id: 'docs', executor: 'claude', updated_at: '2026-11-21T11:40:00.000Z' },
+  ].map(one => ({ ...sessionContractFixture(one), archived: 1 })));
   if (panels) {
     const path = new URL(url, location.origin);
     if (path.pathname === '/api/working_trees') return json([panelTree]);
@@ -808,8 +867,8 @@ const TALKS: Record<string, Array<[string, string]>> = {
 function shortTalk(id: string) {
   const start = Date.parse('2026-12-08T09:00:00.000Z');
   return (TALKS[id] ?? [['Tidy this up, please.', 'Done. No behaviour changed, and the tests pass.']]).flatMap(([ask, answer], index) => [
-    { session_id: id, turn: index + 1, call_id: `u${index}`, event: 'user_message', ts: start + index * 600_000, data: { text: ask } },
-    { session_id: id, turn: index + 1, call_id: `a${index}`, event: 'assistant_text', ts: start + index * 600_000 + 60_000, data: { text: answer, itemId: `a${index}` } },
+    { id: `${id}-u${index}`, session_id: id, turn: index + 1, call_id: `u${index}`, event: 'user_message', ts: start + index * 600_000, data: { text: ask } },
+    { id: `${id}-a${index}`, session_id: id, turn: index + 1, call_id: `a${index}`, event: 'assistant_text', ts: start + index * 600_000 + 60_000, data: { text: answer, itemId: `a${index}` } },
   ]);
 }
 
@@ -836,8 +895,9 @@ class HarnessSocket extends EventTarget {
   /** Something the Host says by itself. */
   tell(frame: unknown) { this.deliver(frame); }
   send(data: string) {
-    const frame = JSON.parse(data) as { type?: string };
+    const frame = JSON.parse(data) as { type?: string; request_id?: string };
     if (frame.type === 'auth') { this.deliver({ type: 'auth_ok', user: 'owner' }); this.deliver(sync); }
+    if (frame.type === 'sidechat:resume' && talkAll === 'side') this.deliver({ type: 'operation:result', request_id: frame.request_id, ok: true });
   }
   close() { this.readyState = 3; }
 }
@@ -851,6 +911,9 @@ if (params.get('toast') === '1') {
   }, 1200);
 }
 
+if (params.get('controls') === '1') void import('./ui-controls.js').then(m => m.mountControls());
+if (params.get('parts') === '1') void import('./ui-parts.js').then(m => m.mountParts());
+if (params.get('statuses') === '1') void import('./ui-status.js').then(m => m.mountStatuses());
 if (params.get('gallery') === '1') void import('./ui-gallery.js').then(m => m.mountGallery()); else
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

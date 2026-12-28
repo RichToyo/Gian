@@ -27,3 +27,10 @@
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+
+/* What opens over the bar gets the clicks that land on it: the search and what
+   lies beside it, a dialog's veil, a menu, a toast over a dialog. */
+.pal-overlay, .pal-modal, .ui-scrim, .ui-menu, .ui-toast {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}

@@ -50,7 +50,8 @@ export type ImReceiptPhase = 'picked_up' | 'thinking' | 'working' | 'delegating'
 export interface ImLaterItem { id: string; conversation_id: string; message: ImMessage; saved_at: string; done: boolean }
 
 /** An unsent composer, saved on the host as you type. `root_id` set = a thread reply draft. */
-export interface ImDraft { conversation_id: string; root_id: string | null; body: string; updated_at: string }
+export interface ImDraft { conversation_id: string; root_id: string | null; body: string; updated_at: string;
+  /** Counts every change, from a Host that has it (v0.8.5). */ revision?: number }
 
 export interface ImHomeItem {
   id: string;

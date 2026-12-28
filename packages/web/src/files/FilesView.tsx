@@ -2,10 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { flushSync } from 'react-dom';
 import {
   ChevronRight, Copy, Ellipsis, FileSymlink, Folder, FolderInput, FolderOpen, FolderSearch, FolderSymlink, FolderX, MessageSquarePlus, Package, Pin, PinOff,
-  RefreshCw, Search, SearchX, X,
+  RefreshCw, SearchX,
 } from 'lucide-react';
 import { loadLocalFolder, type LocalEntry } from '../api.js';
-import { newTabEntry, useAnchoredMenu, useRowMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { fileIcoKind } from '../editor/file-kind.js';
 import { toast } from '../feedback.js';
@@ -15,13 +14,15 @@ import '../operations/files.js';
 import { FolderBar, type FolderNav, type FolderOverlay } from '../panels8/FolderBar.js';
 import { displayPath, homeOf, linkPath, parentPath } from '../panels8/folder-nav.js';
 import { updateV08Prefs, useV08Prefs } from '../settings/prefs-adapter.js';
-import { Button, EmptyState } from '../ui/index.js';
+import { Button, EmptyState, IconButton, SearchInput, sideList, tip, tipIfCut, useAnchoredMenu, useRowMenu, type MenuEntry } from '../ui/index.js';
 import { DocIcon } from '../workbench/doc-icon.js';
 import { OPENS, openHow, type OpenHow } from '../workbench/open-gesture.js';
 import { codeOf, filesTree, useFilesTree, type TreeRow } from './files-tree.js';
 import { SHOWN_RESULTS, useFileSearch, useMarks, type FileSearch } from './files-search.js';
 import '../styles/panels-v08.css';
 import '../styles/files.css';
+import { comboMatches, FIXED_KEYS } from '../shortcut-prefs.js';
+import { newTabEntry } from '../workbench/new-tab-entry.js';
 
 type T = (key: string) => string;
 type EntryRow = Extract<TreeRow, { kind: 'entry' }>;
@@ -29,6 +30,8 @@ type EntryRow = Extract<TreeRow, { kind: 'entry' }>;
 /** Rows drawn beyond both edges, so a fast scroll shows no gap. */
 const SPARE = 12;
 const TYPE_AHEAD_MS = 700;
+/** Where a row of the tree has its icon: as in a section, a level further in for each folder around it. */
+const indent = (depth: number, more = 0) => 24 + more + depth * 16;
 
 export interface FilesOptions {
   hidden: boolean;
@@ -80,11 +83,11 @@ export function FilesActions({ front, hidden, onHidden, onSettings }: {
   const top = root ?? home;
   return (
     <span className="side-acts">
-      <button type="button" className="ib" data-testid="files-reload" aria-label={t('files.reload')} title={t('files.reload')} onClick={() => filesTree.refresh({ all: true })}>
-        <RefreshCw aria-hidden />
-      </button>
-      <button type="button" className="ib" data-testid="files-menu" aria-label={t('files.more')} title={t('files.more')} aria-haspopup="menu"
-              onClick={event => openMenu(event.currentTarget, [
+      <IconButton icon={<RefreshCw />} label={t('files.reload')} data-testid="files-reload" onClick={() => filesTree.refresh({ all: true })} />
+      <IconButton icon={<Ellipsis />} label={t('files.more')}
+        data-testid="files-menu"
+        aria-haspopup="menu"
+        onClick={event => openMenu(event.currentTarget, [
                 { id: 'hidden', label: t('files.showHidden'), checked: hidden, onSelect: () => onHidden(!hidden) },
                 { id: 'collapse', label: t('files.collapseAll'), onSelect: () => filesTree.collapseAll() },
                 { id: 'reveal', label: t('files.reveal'), disabled: !front, onSelect: () => { if (front) showInFiles(front, t); } },
@@ -92,9 +95,7 @@ export function FilesActions({ front, hidden, onHidden, onSettings }: {
                 { id: 'pin', label: t(top && pins.pinned(top) ? 'files.unpinThis' : 'files.pinThis'), disabled: !top, onSelect: () => { if (top) pins.toggle(top); } },
                 { kind: 'separator', id: 'sep-settings' },
                 { id: 'settings', label: t('files.settings'), onSelect: onSettings },
-              ])}>
-        <Ellipsis aria-hidden />
-      </button>
+              ])} />
     </span>
   );
 }
@@ -177,7 +178,7 @@ export function FilesView({ nav, options, front, onOpenFile, onNewSession }: {
     else if (entry.kind === 'folder') { filesTree.setQuery(''); showFolder(entry.path); }
     else onOpenFile(entry.path, how);
   };
-  const menuOf = (entry: LocalEntry, { found = false, isOpen = false } = {}): ContextMenuEntry[] => {
+  const menuOf = (entry: LocalEntry, { found = false, isOpen = false } = {}): MenuEntry[] => {
     const folder = entry.kind === 'folder';
     const show = () => { filesTree.setQuery(''); filesTree.reveal(entry.path); };
     return [
@@ -218,7 +219,7 @@ export function FilesView({ nav, options, front, onOpenFile, onNewSession }: {
   return (
     <section ref={section} className="sv files" data-testid="files-view" data-own-find
              onKeyDown={event => {
-               if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'g') return;
+               if (!comboMatches(event.nativeEvent, FIXED_KEYS['folder.goto'])) return;
                event.preventDefault();
                setOverlay('goto');
              }}>
@@ -248,29 +249,20 @@ function SearchField({ field, value, listId, activeId, onMove, onEnter }: {
 }) {
   const t = useT();
   return (
-    <label className="ft-search">
-      <Search aria-hidden />
-      <input ref={field} type="text" role="combobox" value={value} placeholder={t('files.search')} aria-label={t('files.search')} spellCheck={false} autoComplete="off"
-             data-testid="files-search" aria-autocomplete="list" aria-expanded={!!listId} aria-controls={listId} aria-activedescendant={activeId}
-             onChange={event => filesTree.setQuery(event.target.value)}
-             onKeyDown={event => {
-               if (event.nativeEvent.isComposing) return;
-               if (event.key === 'Escape') {
-                 if (value) filesTree.setQuery(''); else onMove(1);
-               } else if (event.key === 'ArrowDown') onMove(1);
-               else if (event.key === 'ArrowUp') onMove(-1);
-               else if (event.key === 'Enter') onEnter();
-               else return;
-               event.preventDefault();
-               event.stopPropagation();
-             }} />
-      {value && (
-        <button type="button" className="ft-clear" aria-label={t('common.clear')} title={t('common.clear')} data-testid="files-search-clear"
-                onClick={() => { filesTree.setQuery(''); field.current?.focus(); }}>
-          <X aria-hidden />
-        </button>
-      )}
-    </label>
+    <SearchInput ref={field} type="text" size="sm" className="ft-search" role="combobox" value={value} placeholder={t('files.search')} clearTestId="files-search-clear"
+                 data-testid="files-search" aria-autocomplete="list" aria-expanded={!!listId} aria-controls={listId} aria-activedescendant={activeId}
+                 onValueChange={query => filesTree.setQuery(query)}
+                 onKeyDown={event => {
+                   if (event.nativeEvent.isComposing) return;
+                   if (event.key === 'Escape') {
+                     if (value) filesTree.setQuery(''); else onMove(1);
+                   } else if (event.key === 'ArrowDown') onMove(1);
+                   else if (event.key === 'ArrowUp') onMove(-1);
+                   else if (event.key === 'Enter') onEnter();
+                   else return;
+                   event.preventDefault();
+                   event.stopPropagation();
+                 }} />
   );
 }
 
@@ -278,7 +270,7 @@ function EntryIcon({ entry, open = false }: { entry: LocalEntry; open?: boolean 
   const Icon = entry.kind === 'folder' ? (open ? FolderOpen : Folder)
     : entry.kind === 'package' ? Package
     : entry.kind === 'link' ? (entry.linkIsDir ? FolderSymlink : FileSymlink) : null;
-  return <span className="ft-icon" data-kind={entry.kind}>{Icon ? <Icon aria-hidden /> : <DocIcon kind={fileIcoKind(entry.name)} />}</span>;
+  return <span className="side-ic" data-kind={entry.kind}>{Icon ? <Icon aria-hidden /> : <DocIcon kind={fileIcoKind(entry.name)} />}</span>;
 }
 
 /** What a row says when you rest on it, and to a screen reader. */
@@ -308,7 +300,7 @@ function useSizes(box: RefObject<HTMLElement | null>, probe: RefObject<HTMLEleme
 function Tree({ options, open, menuOf }: {
   options: FilesOptions;
   open: (entry: LocalEntry) => void;
-  menuOf: (entry: LocalEntry, state: { isOpen: boolean }) => ContextMenuEntry[];
+  menuOf: (entry: LocalEntry, state: { isOpen: boolean }) => MenuEntry[];
 }) {
   const t = useT();
   const state = useFilesTree();
@@ -425,9 +417,9 @@ function Tree({ options, open, menuOf }: {
     const folder = entry.kind === 'folder';
     const select = () => { back.current = null; filesTree.select(entry.path); };
     return (
-      <div key={item.path} role="treeitem" className="ft-row" tabIndex={index === active ? 0 : -1} style={{ top: index * row, paddingLeft: `calc(4px + ${item.depth} * var(--ft-step))` }}
+      <div key={item.path} role="treeitem" className="side-row ft-row" tabIndex={index === active ? 0 : -1} style={{ top: index * row, paddingLeft: indent(item.depth) }}
            aria-level={item.depth + 1} aria-posinset={item.index + 1} aria-setsize={item.count} aria-selected={item.path === state.selected} aria-label={labelOf(entry, t)}
-           {...(folder ? { 'aria-expanded': item.open } : OPENS)} title={titleOf(entry, t)} data-hidden={entry.hidden || undefined} data-path={entry.path}
+           {...(folder ? { 'aria-expanded': item.open } : OPENS)} {...tip(titleOf(entry, t))} data-hidden={entry.hidden || undefined} data-path={entry.path}
            {...rowMenu(entry.name, menuOf(entry, { isOpen: item.open }))}
            onClick={event => {
              select();
@@ -436,9 +428,9 @@ function Tree({ options, open, menuOf }: {
              else if (options.openOn === 'single-click' || openHow().background) open(entry);
            }}
            onDoubleClick={() => { if (!folder && options.openOn !== 'single-click') open(entry); }}>
-        <span className="ft-twist">{folder && <ChevronRight aria-hidden />}</span>
+        {folder && <span className="side-caret"><ChevronRight aria-hidden /></span>}
         <EntryIcon entry={entry} open={item.open} />
-        <span className="ft-name">{entry.name}</span>
+        <span className="side-name ft-name">{entry.name}</span>
       </div>
     );
   };
@@ -448,14 +440,14 @@ function Tree({ options, open, menuOf }: {
     const { text } = item.note === 'error' ? problem(item.error!, t) : { text: t(item.note === 'empty' ? 'panels8.folder.empty' : 'panels8.folder.loading') };
     return (
       <div key={item.path} role="treeitem" aria-level={item.depth + 1} aria-disabled className={`ft-note${item.note === 'error' ? ' ft-note-error' : ''}`} data-testid={`files-note-${item.note}`}
-           style={{ top: index * row, paddingLeft: `calc(24px + ${item.depth} * var(--ft-step))` }}>
-        <span title={text}>{text}</span>
+           style={{ top: index * row, paddingLeft: indent(item.depth, 24) }}>
+        <span {...tipIfCut()}>{text}</span>
         {item.note === 'error' && item.error === 'permission_denied' && <PrivacyButton />}
       </div>
     );
   };
   return (
-    <div ref={box} className="ft-scroll" data-testid="files-scroll"
+    <div ref={box} {...sideList('side-scroll ft-scroll')} data-testid="files-scroll"
          onScroll={event => {
            const y = event.currentTarget.scrollTop;
            // In this frame: a fast scroll must not show rows that aren't drawn yet.
@@ -485,7 +477,7 @@ function Results({ query, search, active, onPick, where, home, options, open, me
   home: string | null;
   options: FilesOptions;
   open: (entry: LocalEntry) => void;
-  menuOf: (entry: LocalEntry, state: { found: true }) => ContextMenuEntry[];
+  menuOf: (entry: LocalEntry, state: { found: true }) => MenuEntry[];
   /** Folders left out until somebody asks for them. */
   rest: readonly string[];
   onAsk: () => void;
@@ -503,32 +495,32 @@ function Results({ query, search, active, onPick, where, home, options, open, me
   return (
     <>
       <p className="visually-hidden" role="status">{answered && !search.searching ? t('files.search.count').replace('{n}', String(found.length)) : ''}</p>
-      <div className="ft-scroll" data-testid="files-found" aria-busy={search.searching}>
-        <div id="files-results" role="listbox" aria-label={t('files.search.results')} className="ft-results">
+      <div {...sideList('side-scroll')} data-testid="files-found" aria-busy={search.searching}>
+        <div id="files-results" role="listbox" aria-label={t('files.search.results')}>
           {found.map((entry, index) => (
-            <div key={entry.path} id={`files-result-${index}`} role="option" aria-selected={index === active} className="ft-hit" title={titleOf(entry, t)} data-path={entry.path}
+            <div key={entry.path} id={`files-result-${index}`} role="option" aria-selected={index === active} className="side-row is-tall ft-hit" {...tip(titleOf(entry, t))} data-path={entry.path}
                  {...(entry.kind === 'folder' ? {} : OPENS)} {...rowMenu(entry.name, menuOf(entry, { found: true }))}
                  onMouseDown={event => { if (event.button === 0) onPick(entry.path); }}
                  onClick={() => { if (options.openOn === 'single-click' || entry.kind === 'folder' || openHow().background) open(entry); }}
                  onDoubleClick={() => { if (entry.kind !== 'folder' && options.openOn !== 'single-click') open(entry); }}>
               <EntryIcon entry={entry} />
-              <span className="ft-hit-text">
-                <span className="ft-name">{marks(entry.name).map((part, key) => (part.hit ? <mark key={key}>{part.text}</mark> : part.text))}</span>
-                <span className="ft-in"><bdi>{displayPath(parentPath(entry.path), home)}</bdi></span>
+              <span className="side-lines">
+                <span className="side-line"><span className="side-name ft-name">{marks(entry.name).map((part, key) => (part.hit ? <mark key={key}>{part.text}</mark> : part.text))}</span></span>
+                <span className="side-sub ft-in"><bdi>{displayPath(parentPath(entry.path), home)}</bdi></span>
               </span>
             </div>
           ))}
         </div>
-        {!answered && search.searching && <p className="ft-line" data-testid="files-searching">{t('files.search.searching')}</p>}
+        {!answered && search.searching && <p className="side-note" data-testid="files-searching">{t('files.search.searching')}</p>}
         {answered && !search.error && !search.searching && found.length === 0 && (
           <EmptyState className="ft-empty" kind="no-results" data-testid="files-nothing" icon={<SearchX />} title={t('files.search.none').replace('{query}', query)}
                       description={t('files.search.noneWhere').replace('{folder}', where)} />
         )}
         {search.error && <Failed code={search.error} />}
-        {!search.searching && search.limits.includes('results') && <p className="ft-line" data-testid="files-limit-results">{t('files.search.best').replace('{n}', String(SHOWN_RESULTS))}</p>}
-        {!search.searching && cut && <p className="ft-line" data-testid="files-limit-cut">{t('files.search.cut').replace('{folder}', where)}</p>}
+        {!search.searching && search.limits.includes('results') && <p className="side-note" data-testid="files-limit-results">{t('files.search.best').replace('{n}', String(SHOWN_RESULTS))}</p>}
+        {!search.searching && cut && <p className="side-note" data-testid="files-limit-cut">{t('files.search.cut').replace('{folder}', where)}</p>}
         {search.denied.length > 0 && (
-          <div className="ft-line" data-testid="files-denied">{t('files.search.denied').replace('{folders}', names(search.denied))} <PrivacyButton /></div>
+          <div className="side-note" data-testid="files-denied">{t('files.search.denied').replace('{folders}', names(search.denied))} <PrivacyButton /></div>
         )}
         {rest.length > 0 && (
           <button type="button" className="ft-offer" data-testid="files-offer" onClick={onAsk}>

@@ -1,19 +1,14 @@
 // Messages as an IM inbox (owner 2026-12-05): the pure reading the list,
 // its filters and the activity-bar badge share.
 import { describe, expect, it } from 'vitest';
-import type { Session } from '@gian/shared';
+import { isInLater, type Session } from '@gian/shared';
 import {
   buildInbox,
   filterRows,
-  formatRemindAt,
-  groupTone,
-  groupUnread,
-  isInLater,
   locateInAll,
   loadMessagesFilter,
   messagesBadge,
   messagesCounts,
-  remindPresets,
   saveMessagesFilter,
   sessionPlace,
   forgetMessagesView,
@@ -286,20 +281,6 @@ describe('the All list', () => {
     expect(locateInAll(model, 'old-job')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: 'bot:bot-1' });
   });
 
-  it("gives a repo its chats' most pressing word, never Idle, and an unread dot", () => {
-    const chats = (...states: Array<Partial<Session>>) => states.map((state, index) => session(`c${index}`, state));
-    expect(groupTone(chats({ status: 'done' }, { status: 'error' }, { status: 'running' }, { status: 'pending' }), null)).toBe('need');
-    expect(groupTone(chats({ status: 'error' }, { status: 'running' }), null)).toBe('work');
-    expect(groupTone(chats({ status: 'done', unread: 1 }, { status: 'error' }), null)).toBe('fail');
-    expect(groupTone(chats({ status: 'done', unread: 1 }), null)).toBe('done');
-    // Done counts only while unread, and not for the chat open now.
-    expect(groupTone(chats({ status: 'done', unread: 1 }), 'c0')).toBeNull();
-    expect(groupTone(chats({ status: 'done' }, { status: 'idle' as Session['status'] }), null)).toBeNull();
-    expect(groupUnread(chats({ status: 'running', unread: 1 }), null)).toBe(true);
-    expect(groupUnread(chats({ unread: 1 }), 'c0')).toBe(false);
-    expect(groupUnread(chats({}), null)).toBe(false);
-  });
-
   it('says where a chat lives: its bot, else its repo — never a Task', () => {
     const lead = bot({});
     const place = (id: string, overrides: Partial<Session> = {}) => sessionPlace(session(id, overrides), {
@@ -319,8 +300,7 @@ describe('the filters', () => {
     session('u-old', { unread: 1, updated_at: '2026-12-01T08:00:00.000Z' }),
     session('u-new', { unread: 1, updated_at: '2026-12-02T08:00:00.000Z' }),
     session('read'),
-    session('l-first', { later_at: '2026-12-01T08:00:00.000Z' }),
-    session('l-last', { later_at: '2026-12-03T08:00:00.000Z' }),
+    session('marked', { later_at: '2026-12-01T08:00:00.000Z' }),
     session('ask', { status: 'pending' }),
     session('failed', { status: 'error' }),
   ];
@@ -330,45 +310,18 @@ describe('the filters', () => {
     expect(filterRows('unread', sessions, [], new Set(['read'])).map(row => row.id)).toContain('read');
   });
 
-  it('Later lists by when each went in, latest first', () => {
-    expect(filterRows('later', sessions).map(row => row.id)).toEqual(['l-last', 'l-first']);
-  });
-
   it('Needs you lists pending only, never Failed', () => {
     expect(filterRows('needs', sessions).map(row => row.id)).toEqual(['ask']);
   });
 
   it('remembers the last filter and falls back to All', () => {
-    saveMessagesFilter('later');
-    expect(loadMessagesFilter()).toBe('later');
-    localStorage.setItem(MESSAGES_FILTER_KEY, 'bogus');
-    expect(loadMessagesFilter()).toBe('all');
+    saveMessagesFilter('unread');
+    expect(loadMessagesFilter()).toBe('unread');
+    for (const gone of ['later', 'bogus']) {
+      localStorage.setItem(MESSAGES_FILTER_KEY, gone);
+      expect(loadMessagesFilter()).toBe('all');
+    }
     localStorage.removeItem(MESSAGES_FILTER_KEY);
-  });
-});
-
-describe('Remind me', () => {
-  it('offers in 1 hour, this evening at 18:00 and tomorrow at 09:00', () => {
-    const now = new Date(2026, 11, 5, 10, 30);
-    const presets = remindPresets(now);
-    expect(presets.map(preset => preset.id)).toEqual(['hour', 'evening', 'tomorrow']);
-    expect(presets[0]!.at.getTime()).toBe(now.getTime() + 60 * 60 * 1000);
-    expect(presets[1]!.at).toEqual(new Date(2026, 11, 5, 18, 0));
-    expect(presets[2]!.at).toEqual(new Date(2026, 11, 6, 9, 0));
-  });
-
-  it('drops "this evening" once 18:00 has passed: it would be tomorrow 09:00', () => {
-    const presets = remindPresets(new Date(2026, 11, 5, 19, 0));
-    expect(presets.map(preset => preset.id)).toEqual(['hour', 'tomorrow']);
-  });
-
-  it('shows the reminder as a time, "Tomorrow", a weekday or a date', () => {
-    const now = new Date(2026, 11, 5, 10, 0);
-    expect(formatRemindAt(new Date(2026, 11, 5, 18, 0).toISOString(), now, t)).toBe('18:00');
-    expect(formatRemindAt(new Date(2026, 11, 6, 9, 0).toISOString(), now, t)).toBe('Tomorrow 09:00');
-    expect(formatRemindAt(new Date(2026, 11, 8, 9, 0).toISOString(), now, t)).toBe('Tue 09:00');
-    expect(formatRemindAt(new Date(2026, 11, 20, 9, 0).toISOString(), now, t)).toBe('Dec 20, 09:00');
-    expect(formatRemindAt('not a time', now, t)).toBe('');
   });
 });
 
@@ -388,13 +341,5 @@ describe('conversations the owner did not start stay quiet (owner 2026-12-07)', 
     expect(messagesBadge(counts)).toBe(2);
     expect(filterRows('unread', sessions).map(s => s.id)).toEqual(['mine-unread']);
     expect(filterRows('needs', sessions).map(s => s.id)).toEqual(['mine-pending']);
-  });
-
-  it('still show their live state, but never as Needs you or unread', () => {
-    expect(groupTone([worker('w', { status: 'pending' })], null)).toBe('work');
-    expect(groupTone([worker('w', { status: 'error' })], null)).toBe('fail');
-    expect(groupTone([worker('w', { unread: 1 })], null)).toBeNull();
-    expect(groupUnread([worker('w', { unread: 1 })], null)).toBe(false);
-    expect(groupTone([worker('w', { status: 'pending' }), session('mine', { status: 'pending' })], null)).toBe('need');
   });
 });

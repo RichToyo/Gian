@@ -194,6 +194,7 @@ func (s *Service) RegisterWSCommands(hub *ws.Hub) {
 
 	hub.RegisterCommand("im:save_draft", true, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
 		var cmd struct {
+			DraftCondition
 			Type           string  `json:"type"`
 			RequestID      string  `json:"request_id,omitempty"`
 			ConversationID *string `json:"conversation_id"`
@@ -203,11 +204,15 @@ func (s *Service) RegisterWSCommands(hub *ws.Hub) {
 		if err := decodeStrictWSCommand(raw, &cmd); err != nil || cmd.ConversationID == nil || cmd.Body == nil {
 			return nil, &ws.CommandError{Code: string(HostErrInvalidArgument), Message: "invalid im:save_draft payload"}
 		}
-		drafts, err := s.SaveDraft(ctx, *cmd.ConversationID, cmd.RootID, *cmd.Body)
+		var revision int64
+		drafts, err := s.saveDraft(ctx, *cmd.ConversationID, cmd.RootID, *cmd.Body, cmd.DraftCondition, &revision)
+		if conflict, ok := err.(*DraftConflict); ok {
+			return nil, &ws.CommandError{Code: conflict.Code, Message: conflict.Error()}
+		}
 		if err != nil {
 			return nil, toWSCommandError(err)
 		}
-		return map[string]any{"drafts": drafts}, nil
+		return map[string]any{"drafts": drafts, "revision": revision}, nil
 	})
 
 	hub.RegisterCommand("im:set_later", true, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {

@@ -45,11 +45,13 @@ func TestManifestLifecycle(t *testing.T) {
 		if auth != "Bearer xoxe.xoxp-new" {
 			t.Error("missing rotated token")
 		}
-		if r.URL.Path != "/api/apps.manifest.create" && r.PostFormValue("app_id") != "A_FIXTURE" {
+		if r.URL.Path != "/api/apps.manifest.create" && r.URL.Path != "/api/apps.manifest.validate" && r.PostFormValue("app_id") != "A_FIXTURE" {
 			t.Error("missing app ID")
 		}
 		switch r.URL.Path {
-		case "/api/apps.manifest.create", "/api/apps.manifest.update":
+		case "/api/apps.manifest.export":
+			fmt.Fprint(w, `{"ok":true,"manifest":{"display_information":{"name":"Existing"}}}`)
+		case "/api/apps.manifest.validate", "/api/apps.manifest.create", "/api/apps.manifest.update":
 			raw := r.PostFormValue("manifest")
 			var manifest SlackAppManifest
 			if err := json.Unmarshal([]byte(raw), &manifest); err != nil {

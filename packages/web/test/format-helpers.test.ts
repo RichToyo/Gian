@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatElapsed } from '../src/transcript/items.js';
-import { formatTime } from '../src/utils/format.js';
-import { relTime, statusGlyphShown } from '../src/views/session-list-status.js';
+import { formatTime } from '@gian/shared';
+import { relTime } from '../src/views/session-list-status.js';
 
 describe('formatElapsed', () => {
   it('uses seconds under a minute and mm ss after', () => {
@@ -28,16 +28,5 @@ describe('relTime', () => {
   it('uses minute/hour buckets', () => {
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     expect(relTime(twoHoursAgo)).toBe('2h');
-  });
-});
-
-describe('statusGlyphShown', () => {
-  it('shows running/pending/error always and done only when unread', () => {
-    expect(statusGlyphShown('running', false)).toBe(true);
-    expect(statusGlyphShown('pending', false)).toBe(true);
-    expect(statusGlyphShown('error', false)).toBe(true);
-    expect(statusGlyphShown('done', true)).toBe(true);
-    expect(statusGlyphShown('done', false)).toBe(false);
-    expect(statusGlyphShown('new', true)).toBe(false);
   });
 });

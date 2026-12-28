@@ -1,5 +1,5 @@
 /** The window's tabs as somebody sees them: the row shows from the second on. */
-const row = () => [...document.querySelectorAll<HTMLElement>('.wtabs [role="tab"]')];
+const row = () => [...document.querySelectorAll<HTMLElement>('[data-testid="window-tabs"] [role="tab"]')];
 
 /** What the tab in front shows, by its id; null in an empty window. */
 export const frontTab = (): string | null =>

@@ -6,7 +6,7 @@ import type {
   BranchMenuActions,
   PathSegment,
   SessionMenuActions,
-} from '../components/PathBreadcrumb.js';
+} from '../presentation/chat-chrome.js';
 import type { Mode } from '../components/Topbar.js';
 import { confirm as confirmDialog } from '../feedback.js';
 import { canMarkUnread } from '../workbench/tab-status.js';

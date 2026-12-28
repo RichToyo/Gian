@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type {
   OfficialQuotaSnapshot,
   ProxyCatalogItem,
@@ -19,7 +19,7 @@ import { sortCatalogItems } from '../agents/catalog-model.js';
 import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
 import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
-import { Button, Card, PageHeader, StatusDot, cx, type Tone } from '../ui/index.js';
+import { Alert, Button, EmptyLine, FieldError, Meter, Page, PageHeader, Row, Section, Status, StepMark, type StatusState } from '../ui/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
 import type { GianWs } from '../ws.js';
 // The guide dispatches agent.create and catalog.installRuntime itself.
@@ -30,8 +30,8 @@ import { setGettingStartedHidden } from './state.js';
 type AgentRowState = 'ready' | 'checking' | 'signin' | 'setup';
 type ChoiceState = AgentRowState | 'add';
 
-/** v0.8.2 WS-6b (G-14): each Agent row's status word tone, as on the Agents page. */
-const STATE_TONE: Record<ChoiceState, Tone> = { ready: 'success', checking: 'neutral', signin: 'warning', setup: 'neutral', add: 'neutral' };
+/** v0.8.2 WS-6b (G-14): each Agent row's status, as on the Agents page. */
+const AGENT_LOOK: Record<ChoiceState, StatusState> = { ready: 'ready', checking: 'busy', signin: 'setup', setup: 'off', add: 'off' };
 
 const QUOTA_POLL_MS = 20_000;
 /** While the Host has not checked an account yet, ask again soon. */
@@ -284,41 +284,32 @@ export function GettingStarted({
     });
   }
 
-  const stepNumber = (step: StepId) => steps.indexOf(step) + 1;
+  const step = (id: StepId) => ({ n: steps.indexOf(id) + 1, done: done[id] });
+  const progress = t('gettingStarted.progress').replace('{done}', String(doneCount)).replace('{total}', String(steps.length));
 
   return (
-    <section className="getting-started" data-testid="getting-started" aria-labelledby="getting-started-title">
+    <Page className="getting-started" role="region" data-testid="getting-started" aria-labelledby="getting-started-title">
       <PageHeader
-        className="gs-head"
         title={<span id="getting-started-title">{t(allDone ? 'gettingStarted.doneTitle' : 'gettingStarted.title')}</span>}
         description={t(allDone ? 'gettingStarted.doneIntro' : 'gettingStarted.intro')}
-        actions={(
-          <Button variant="ghost" size="sm" onClick={() => setGettingStartedHidden(true)}>
-            {t('gettingStarted.hide')}
-          </Button>
-        )}
+        actions={<Button size="sm" onClick={() => setGettingStartedHidden(true)}>{t('gettingStarted.hide')}</Button>}
       />
-      <div className="gs-progress" role="progressbar" aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={doneCount}
-           aria-label={t('gettingStarted.progress').replace('{done}', String(doneCount)).replace('{total}', String(steps.length))}>
-        <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
-      </div>
+      <Row className="gs-progress" label={progress} control={<Meter share={doneCount / steps.length} label={progress} />} inline />
 
-      <Card className="gs-steps">
-      <ol className="gs-step-list">
-        <Step index={stepNumber('agent')} done={done.agent} testId="getting-started-step-agent"
-              title={t('gettingStarted.agents.title')} help={t('gettingStarted.agents.help')}>
-          {agents === null ? <p className="gs-muted">{t('gettingStarted.loading')}</p>
-            : choices.length === 0 ? (
-              catalogPending || catalogRetrying ? <p className="gs-muted">{t('gettingStarted.agents.catalogLoading')}</p> : (
-                <div className="gs-catalog-failed" role="alert">
-                  <p className="gs-muted">{t('gettingStarted.agents.catalogFailed')}</p>
-                  <Button size="sm" variant="secondary" onClick={() => void retryCatalog()}>
-                    {t('gettingStarted.agents.retry')}
-                  </Button>
-                </div>
-              )
-            ) : (
-            <ul className="gs-agent-list">
+      <Step {...step('agent')} testId="getting-started-step-agent" title={t('gettingStarted.agents.title')} help={t('gettingStarted.agents.help')}>
+        {agents === null ? <EmptyLine busy>{t('gettingStarted.loading')}</EmptyLine>
+          : choices.length === 0 ? (
+            catalogPending || catalogRetrying ? <EmptyLine busy>{t('gettingStarted.agents.catalogLoading')}</EmptyLine> : (
+              <Alert small tone="danger" action={(
+                <Button size="sm" onClick={() => void retryCatalog()}>
+                  {t('gettingStarted.agents.retry')}
+                </Button>
+              )}>
+                {t('gettingStarted.agents.catalogFailed')}
+              </Alert>
+            )
+          ) : (
+            <div role="list">
               {choices.map(choice => {
                 const state = stateOf(choice);
                 const working = Boolean(busy[choice.pluginId]);
@@ -330,78 +321,70 @@ export function GettingStarted({
                   ? t('gettingStarted.agents.by').replace('{vendor}', AGENT_VENDORS[choice.pluginId]!)
                   : '');
                 return (
-                  <li key={choice.pluginId} className={`gs-agent-row ${state}`} data-state={state}
-                      data-testid={`getting-started-agent-${choice.pluginId}`}>
-                    <span className="gs-agent-tile">
-                      <AgentLogo proxy={choice.pluginId} {...(choice.logo ? { logo: choice.logo } : {})}
-                                 fallback={choice.name} size={20} />
-                    </span>
-                    <span className="gs-agent-text">
-                      <strong className="gs-agent-title">{choice.name}</strong>
-                      {tagline && <span className="gs-agent-tagline">{tagline}</span>}
-                    </span>
-                    <span className={cx('gs-agent-status', `ui-tone-${error ? 'danger' : STATE_TONE[state]}`, error && 'error')}>
-                      {state === 'checking' && !error ? <span className="gs-spinner" aria-hidden />
-                        : <StatusDot tone={error ? 'danger' : STATE_TONE[state]} size="sm" />}
-                      <span className="gs-agent-status-text">{error ?? t(`gettingStarted.agents.state.${state}`)}</span>
-                    </span>
-                    {(state === 'add' || state === 'setup') && (
-                      <Button size="sm" variant="secondary" disabled={working} onClick={() => void setUp(choice)}>
-                        {working ? t('gettingStarted.agents.settingUp') : t('gettingStarted.agents.setUp')}
-                      </Button>
+                  <Row
+                    key={choice.pluginId}
+                    role="listitem"
+                    data-state={state}
+                    data-testid={`getting-started-agent-${choice.pluginId}`}
+                    leading={<AgentLogo proxy={choice.pluginId} {...(choice.logo ? { logo: choice.logo } : {})} fallback={choice.name} size={20} />}
+                    label={choice.name}
+                    help={error ? <FieldError>{error}</FieldError> : tagline}
+                    control={(
+                      <>
+                        {error ? <Status state="failed" /> : <Status state={AGENT_LOOK[state]}>{t(`gettingStarted.agents.state.${state}`)}</Status>}
+                        {(state === 'add' || state === 'setup') && (
+                          <Button size="sm" disabled={working} onClick={() => void setUp(choice)}>
+                            {working ? t('gettingStarted.agents.settingUp') : t('gettingStarted.agents.setUp')}
+                          </Button>
+                        )}
+                        {state === 'signin' && agent && (canLogin ? (
+                          <Button size="sm" onClick={() => signIn(agent)}>{t('gettingStarted.agents.signIn')}</Button>
+                        ) : (
+                          <Button size="sm" onClick={onOpenAgents}>{t('gettingStarted.agents.openAgents')}</Button>
+                        ))}
+                      </>
                     )}
-                    {state === 'signin' && agent && (canLogin ? (
-                      <Button size="sm" variant="secondary" onClick={() => signIn(agent)}>
-                        {t('gettingStarted.agents.signIn')}
-                      </Button>
-                    ) : (
-                      <Button size="sm" variant="secondary" onClick={onOpenAgents}>
-                        {t('gettingStarted.agents.openAgents')}
-                      </Button>
-                    ))}
-                  </li>
+                  />
                 );
               })}
-            </ul>
+            </div>
           )}
-          <div className="gs-links">
-            <button className="gs-link" type="button" onClick={onOpenAgents}>{t('gettingStarted.agents.manage')}</button>
-          </div>
-        </Step>
-
-        <Step index={stepNumber('project')} done={done.project} testId="getting-started-step-project"
-              title={t('gettingStarted.projects.title')}
-              help={done.project
-                ? t('gettingStarted.projects.done').replace('{count}', String(workspaces.length))
-                : t('gettingStarted.projects.help')}
-              action={(
-                <Button size="sm" variant={done.project ? 'secondary' : 'primary'} onClick={onAddProject}>
-                  {t(done.project ? 'gettingStarted.projects.another' : 'gettingStarted.projects.add')}
-                </Button>
-              )} />
-
-        <Step index={stepNumber('chat')} done={done.chat} testId="getting-started-step-chat"
-              title={t('gettingStarted.chat.title')}
-              help={t(done.chat ? 'gettingStarted.chat.done' : 'gettingStarted.chat.help')}
-              action={(
-                <Button size="sm" variant={done.chat ? 'secondary' : 'primary'} onClick={onNewChat}>
-                  {t('gettingStarted.chat.new')}
-                </Button>
-              )} />
-      </ol>
-      </Card>
-
-      <section className="gs-tips" aria-labelledby="getting-started-tips">
-        <h2 id="getting-started-tips">{t('gettingStarted.tips.title')}</h2>
-        <div className="gs-tip-grid">
-          {(['approvals', 'workbench'] as const).map(tip => (
-            <article key={tip} className="ui-card ui-card-padded gs-tip">
-              <strong>{t(`gettingStarted.tips.${tip}.title`)}</strong>
-              <p>{t(`gettingStarted.tips.${tip}.body`)}</p>
-            </article>
-          ))}
+        <div className="ui-section-acts">
+          <Button size="sm" onClick={onOpenAgents}>{t('gettingStarted.agents.manage')}</Button>
         </div>
-      </section>
+      </Step>
+
+      <Step
+        {...step('project')}
+        testId="getting-started-step-project"
+        title={t('gettingStarted.projects.title')}
+        help={done.project
+          ? t('gettingStarted.projects.done').replace('{count}', String(workspaces.length))
+          : t('gettingStarted.projects.help')}
+        action={(
+          <Button size="sm" variant={done.project ? 'secondary' : 'primary'} onClick={onAddProject}>
+            {t(done.project ? 'gettingStarted.projects.another' : 'gettingStarted.projects.add')}
+          </Button>
+        )}
+      />
+
+      <Step
+        {...step('chat')}
+        testId="getting-started-step-chat"
+        title={t('gettingStarted.chat.title')}
+        help={t(done.chat ? 'gettingStarted.chat.done' : 'gettingStarted.chat.help')}
+        action={(
+          <Button size="sm" variant={done.chat ? 'secondary' : 'primary'} onClick={onNewChat}>
+            {t('gettingStarted.chat.new')}
+          </Button>
+        )}
+      />
+
+      <Section title={t('gettingStarted.tips.title')} data-testid="getting-started-tips">
+        {(['approvals', 'workbench'] as const).map(tip => (
+          <Row key={tip} label={t(`gettingStarted.tips.${tip}.title`)} help={t(`gettingStarted.tips.${tip}.body`)} />
+        ))}
+      </Section>
 
       {ws && login?.agent.home?.path && (
         <AgentLoginTerminal
@@ -414,44 +397,30 @@ export function GettingStarted({
           onClose={closeLogin}
         />
       )}
-    </section>
+    </Page>
   );
 }
 
-function Step({
-  index,
-  done,
-  title,
-  help,
-  action,
-  testId,
-  children,
-}: {
-  index: number;
+/** One thing to do, with its button at the end of its title. */
+function Step({ n, done, title, help, action, testId, children }: {
+  n: number;
   done: boolean;
   title: string;
   help: string;
-  action?: React.ReactNode;
-  testId?: string;
-  children?: React.ReactNode;
+  action?: ReactNode;
+  testId: string;
+  children?: ReactNode;
 }) {
   const t = useT();
   return (
-    <li className={`gs-step${done ? ' done' : ''}`} data-done={done ? 'true' : 'false'} data-testid={testId}>
-      <span className="gs-step-mark" aria-hidden>{done ? '✓' : index}</span>
-      <div className="gs-step-body">
-        <div className="gs-step-head">
-          <div>
-            <h3>
-              {title}
-              {done && <span className="visually-hidden"> — {t('gettingStarted.stepDone')}</span>}
-            </h3>
-            <p>{help}</p>
-          </div>
-          {action}
-        </div>
-        {children}
-      </div>
-    </li>
+    <Section
+      data-done={done}
+      data-testid={testId}
+      title={<><StepMark n={n} done={done} />{title}{done && <span className="visually-hidden">, {t('gettingStarted.stepDone')}</span>}</>}
+      about={help}
+      aside={action}
+    >
+      {children}
+    </Section>
   );
 }

@@ -20,17 +20,12 @@ import {
   createPaBotConnector,
   deletePaBot,
   ensurePaBotConversation,
-  markPaBotChannelRead,
-  replyPaBotThread,
-  retryPaBotEntry,
   setPaBotReaction,
-  openPaBotWork,
   pausePaBot,
   rotatePaBotConnector,
   revokePaBotConnector,
   updatePaBotConnector,
   savePaBotMemoryFile,
-  savePaSettings,
   sendPaBotMessage,
   updatePaBot,
 } from '../api.js';
@@ -147,6 +142,12 @@ export const runUpdateBotInstructions = define(
   input => updatePaBot(input.botId, { instructions: input.instructions }),
 );
 
+export const runSwitchBotAgent = define(
+  'bot.switchAgent',
+  (input: { botId: string; agentId: string }) => `bot:${input.botId}:agent:${input.agentId}`,
+  input => updatePaBot(input.botId, { agentId: input.agentId }),
+);
+
 export const runUpdateBotLook = define(
   'bot.updateLook',
   (input: { botId: string; icon: string; color: string }) => `bot:${input.botId}:look:${input.icon}:${input.color}`,
@@ -171,38 +172,12 @@ export const runDeleteBot = define(
   input => deletePaBot(input.botId),
 );
 
-export const runOpenBotWork = define(
-  'bot.openWork',
-  (input: { botId: string; title: string; goal: string; key: string }) => `bot-work:${input.botId}:${input.key}`,
-  input => openPaBotWork(input.botId, { title: input.title, goal: input.goal, key: input.key }),
-);
-
-// Bot channel v1: thread replies, reactions (soft signals), read cursors
-// and retries of a failed owner send, each keyed by its own identity.
-export const runReplyBotThread = define(
-  'bot.channel.reply',
-  (input: { botId: string; rootId: string; body: { clientKey: string } }) => `bot-reply:${input.botId}:${input.body.clientKey}`,
-  input => replyPaBotThread(input.botId, input.rootId, input.body),
-);
-
+// A reaction to a message of a bot's DM: a soft signal.
 export const runSetBotReaction = define(
   'bot.channel.react',
   (input: { botId: string; entryId: string; emoji: string; on: boolean }) =>
     `bot-reaction:${input.botId}:${input.entryId}:${input.emoji}:${input.on ? 1 : 0}`,
   input => setPaBotReaction(input.botId, input.entryId, input.emoji, input.on),
-);
-
-export const runMarkBotChannelRead = define(
-  'bot.channel.read',
-  (input: { botId: string; scopeKey: string; body: { throughSeq: number } }) =>
-    `bot-read:${input.botId}:${input.scopeKey}:${input.body.throughSeq}`,
-  input => markPaBotChannelRead(input.botId, input.scopeKey, input.body),
-);
-
-export const runRetryBotEntry = define(
-  'bot.channel.retry',
-  (input: { botId: string; entryId: string; body: { clientKey: string } }) => `bot-retry:${input.botId}:${input.body.clientKey}`,
-  input => retryPaBotEntry(input.botId, input.entryId, input.body),
 );
 
 /** The token of a new connector comes back in a `Once`: see once.ts. */
@@ -242,12 +217,6 @@ export const runSaveBotMemoryFile = define(
   (input: { botId: string; path: string; content: string }) =>
     `bot-memory:${input.botId}:${input.path}:${fingerprint(input.content)}`,
   input => savePaBotMemoryFile(input.botId, input.path, input.content),
-);
-
-export const runSaveBotSettings = define(
-  'bot.saveSettings',
-  (input: { workerStallMinutes: number }) => `bot-settings:${input.workerStallMinutes}`,
-  savePaSettings,
 );
 
 export const runCancelPaJob = define(

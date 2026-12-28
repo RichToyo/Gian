@@ -8,9 +8,10 @@
 import { customThemeVars } from './apply.js';
 import { deriveCustomTheme, type CustomTheme, type ThemeMode } from './custom.js';
 import type { RailScrim } from './rail-scrim.js';
-import { COUNT_FILL, DOTS, MARK, sidebarInk, STATUS, type SidebarInk } from './sidebar-ink.js';
-import { paint, toHex } from './color.js';
-import { isVisionAssistive, railSolid, readableOn, slackContentTokens, slackRail, slackThemeVars, slackWindow, type SlackTheme } from './slack-themes.js';
+import { sidebarInk, type SidebarInk } from './sidebar-ink.js';
+import { railGround, statusVars } from './status-ink.js';
+import { composite, paint, toHex } from './color.js';
+import { isVisionAssistive, railSolid, readableOn, slackContentTokens, slackOver, slackRail, slackThemeVars, slackWindow, type SlackTheme } from './slack-themes.js';
 import type { SlackColor } from './slack-palette.js';
 
 export type WindowTheme = SlackTheme | CustomTheme;
@@ -51,23 +52,28 @@ export function windowThemePaint(theme: WindowTheme, mode: ThemeMode, { gradient
   if (!isSlackTheme(theme)) {
     const derived = deriveCustomTheme(theme, mode, gradientOn, forcedSolid ? null : pick);
     const tokens = { ...derived.tokens, ...derived.gradient?.chrome.tokens };
-    const ink = sidebarInk({
-      fg: tokens['sidebar.fg'], muted: tokens['sidebar.muted'], active: tokens['sidebar.active'], activeFg: tokens['sidebar.activeFg'],
-      under: derived.gradient?.chrome.sidebarSamples ?? [paint(tokens['sidebar.fallback']).rgb], status: STATUS.map(key => tokens[key]), accent: tokens['accent.text'], dots: DOTS.map(key => tokens[key]), marks: MARK.map(key => tokens[key]),
-      count: { text: tokens['sidebar.muted'], fill: toHex(paint(tokens['sidebar.fg']).rgb, COUNT_FILL) },
-    }, mode, false);
-    return { vars: customThemeVars(derived), scrim: derived.scrim, ink };
+    const frame = paint(tokens['sidebar.fallback']).rgb;
+    const under = derived.gradient?.chrome.sidebarSamples ?? [derived.solidScrim ? composite(derived.solidScrim.fill, frame) : frame];
+    const { gradient } = derived;
+    // Over a gradient, and beside a sidebar with a scrim, the rail has the top bar's text (styles/side-rail.css).
+    const top = gradient?.chrome.tokens['top.fg'] ?? derived.solidScrim?.top.fg;
+    const rail = { ...railGround(gradient?.backdrop.samples ?? [frame], tokens, top), chosen: tokens['success.fg'] };
+    const ink = sidebarInk({ fg: tokens['sidebar.fg'], muted: tokens['sidebar.muted'], hover: tokens['sidebar.hover'], under }, mode);
+    return { vars: [...customThemeVars(derived), ...statusVars(tokens, mode, under, rail)], scrim: derived.scrim, ink };
   }
+  const window = slackWindow(theme, mode);
   const rail = slackRail(theme, mode, { gradientOn, scrim: theme.preset ? null : pick, forcedSolid });
   const { side } = rail;
   const content = slackContentTokens(mode);
-  const ink = sidebarInk({
-    fg: hex(side.text), muted: hex(side.rowText), active: hex(side.active), activeFg: hex(readableOn(side.activeText, side.active)),
-    under: [paint(hex(railSolid(slackWindow(theme, mode), rail, gradientOn))).rgb], status: STATUS.map(key => hex(content[key]!)), accent: hex(content['accent.text']!), dots: DOTS.map(key => hex(content[key]!)),
-    marks: MARK.map(key => hex(key === 'success.fg' ? side.presence : content[key]!)),
-    count: { text: hex(side.text), fill: hex(side.field) }, chip: hex(side.field),
-  }, mode, true);
-  return { vars: slackThemeVars(theme, mode, gradientOn, rail), scrim: rail.scrim === 'measured' ? null : rail.scrim, ink };
+  const solid = railSolid(window, rail, gradientOn);
+  const chrome = { 'sidebar.fg': hex(side.text), 'sidebar.muted': hex(side.rowText), 'sidebar.hover': hex(side.hover), 'sidebar.active': hex(side.active), 'sidebar.activeFg': hex(readableOn(side.activeText, side.active)), 'sidebar.badgeBg': hex(side.badge) };
+  const ink = sidebarInk({ fg: chrome['sidebar.fg'], muted: chrome['sidebar.muted'], under: [paint(hex(solid)).rgb] }, mode);
+  const tokens = { ...Object.fromEntries(Object.entries(content).map(([key, color]) => [key, hex(color)])), ...chrome };
+  const under = [solid, ...(gradientOn ? window.gradient : [window.solid]).map(base => (rail.color ? slackOver(rail.color, base) : base))].map(color => paint(hex(color)).rgb);
+  return {
+    vars: [...slackThemeVars(theme, mode, gradientOn, rail), ...statusVars(tokens, mode, under, { fill: hex(side.field), ok: hex(side.presence) })],
+    scrim: rail.scrim === 'measured' ? null : rail.scrim, ink,
+  };
 }
 
 /** The inline custom properties set on each element, so switching away

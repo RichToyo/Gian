@@ -2,8 +2,8 @@ import { Copy } from 'lucide-react';
 import type { AgentLaunchPreview } from '@gian/shared';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
-import { Button, Card, cx } from '../ui/index.js';
-import { StatusWord, fill } from './ProxyProgress.js';
+import { Button, Row, Section, Status, cx } from '../ui/index.js';
+import { fill } from './ProxyProgress.js';
 import { previewParts, previewText } from './launch-model.js';
 
 export type PreviewState =
@@ -42,33 +42,31 @@ export function CommandPreview({ state, stale, pendingSecrets = [], notSet = [] 
   const note = state.kind === 'pending' ? t('agents.proxy.preview.pending') : t('agents.launch.preview.note');
 
   return (
-    <Card variant="padded" className={cx('agp-card agl-card', state.kind === 'pending' && 'is-dim')} data-testid="agent-preview-card" data-state={state.kind}>
-      <div className="agp-card-head">
-        <strong>{t('agents.launch.preview')}</strong>
-        <span className="agp-muted agp-small agp-note">{note}</span>
-        <span className="agp-spacer" />
-        {state.kind === 'ready' && (
-          <Button variant="ghost" size="sm" icon={<Copy />} data-testid="agent-preview-copy" onClick={() => { void copy(); }}>
-            {t('agents.launch.preview.copy')}
-          </Button>
-        )}
-      </div>
+    <Section
+      title={t('agents.launch.preview')}
+      about={note}
+      aside={state.kind === 'ready' && (
+        <Button size="sm" icon={<Copy />} data-testid="agent-preview-copy" onClick={() => { void copy(); }}>{t('agents.launch.preview.copy')}</Button>
+      )}
+      data-testid="agent-preview-card"
+      data-state={state.kind}
+    >
       {state.kind === 'ready' && (
-        <pre className={cx('agl-cmd', stale && 'is-stale')} aria-label={t('agents.launch.preview.label')} data-testid="agent-preview-command" aria-busy={stale || undefined}>
+        <pre className={cx('ui-code', stale && 'is-stale')} aria-label={t('agents.launch.preview.label')} data-testid="agent-preview-command" aria-busy={stale || undefined}>
           {parts.map((part, index) => (
-            <span key={index} className={cx('agl-cmd-part', part.kind === 'gian' && 'is-gian', part.kind === 'command' && 'is-command', part.kind === 'env' && 'is-env')}>
+            <span key={index} className={cx(part.kind !== 'user' && 'is-gians')}>
               {index > 0 ? ' ' : ''}{part.text}
             </span>
           ))}
         </pre>
       )}
       {state.kind === 'ready' && notSet.length > 0 && (
-        <p className="agl-cmd-note agp-muted agp-small" data-testid="agent-preview-not-set">
+        <p className="ui-section-foot" data-testid="agent-preview-not-set">
           {fill(t(notSet.length === 1 ? 'agents.launch.preview.notSet.one' : 'agents.launch.preview.notSet.many'), { keys: notSet.join(', ') })}
         </p>
       )}
-      {state.kind === 'loading' && <p className="agl-cmd-note"><StatusWord tone="neutral" busy>{t('agents.launch.preview.loading')}</StatusWord></p>}
-      {state.kind === 'failed' && <p className="agl-cmd-note"><StatusWord tone="warning">{t('agents.launch.preview.failed')}</StatusWord></p>}
-    </Card>
+      {state.kind === 'loading' && <Row label={<Status state="busy">{t('agents.launch.preview.loading')}</Status>} />}
+      {state.kind === 'failed' && <Row label={<Status state="setup">{t('agents.launch.preview.failed')}</Status>} />}
+    </Section>
   );
 }

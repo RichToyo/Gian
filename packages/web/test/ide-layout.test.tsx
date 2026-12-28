@@ -65,7 +65,7 @@ describe('the views in the window', () => {
 
   it('the rail opens a hidden sidebar', () => {
     const { result } = renderHook(() => useIdeLayout());
-    act(() => result.current.setSidebarCollapsed(true));
+    act(() => result.current.setSidebarOpen(false));
     act(() => result.current.open(chat));
     expect(result.current.layout.sidebar.collapsed).toBe(true);
     act(() => result.current.showView('files'));

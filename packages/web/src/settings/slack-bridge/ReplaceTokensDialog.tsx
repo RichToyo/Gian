@@ -4,15 +4,14 @@
  * Verification and its failure work as in Connect.
  */
 import { useEffect, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
 import { SlackBridgeRequestError, type SlackBridgeBot, type SlackBridgeBotUpsertResult, type SlackBridgeVerification } from '../../api.js';
 import { bindSlackBridgeBot, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
-import { Button, Dialog, Switch } from '../../ui/index.js';
+import { Button, Dialog } from '../../ui/index.js';
 import { errorText, fmt, type Translate } from './copy.js';
 import { pickSteps } from './ConnectDialog.js';
 import { failedFieldForStep } from './error-copy.js';
-import { botChecks, CheckList, failureCauses, Note, Spinner, TokenField } from './parts.js';
-import { botName, maskedDisplay, secretNoteKey, tokenValid } from './status-model.js';
+import { botChecks, CheckList, failureCauses, Note, SecretNote, TokenField, VerifyRow } from './parts.js';
+import { botName, maskedDisplay, tokenValid } from './status-model.js';
 
 export function ReplaceTokensDialog({ t, bot, secretBackend, dispatch, onClose, onDone, onGone }: {
   t: Translate;
@@ -82,72 +81,54 @@ export function ReplaceTokensDialog({ t, bot, secretBackend, dispatch, onClose, 
 
   return (
     <Dialog
-      open
-      size="md"
-      className="slb-dialog-wide"
       title={fmt(t, 'slackBridge.replace.title', { bot: name })}
-      onClose={() => { if (!busy) onClose(); }}
-      hideClose
-      dismissOnScrim={false}
+      description={t('slackBridge.replace.intro')}
+      busy={busy}
+      error={errors.top}
+      errorTestId="sb-replace-error"
+      onClose={onClose}
+      onSubmit={save}
       data-testid="sb-replace-dialog"
-      aria-busy={busy || undefined}
       footer={(
         <>
-          <Button onClick={onClose} disabled={busy} data-testid="sb-replace-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" onClick={save} disabled={!canSave} data-testid="sb-replace-save">
-            {busy ? <><Spinner inverse />{t('slackBridge.replace.saving')}</> : t('slackBridge.replace.save')}
+          <Button onClick={onClose} data-testid="sb-replace-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!canSave} data-testid="sb-replace-save">
+            {busy ? t('slackBridge.replace.saving') : t('slackBridge.replace.save')}
           </Button>
         </>
       )}
     >
-      <div
-        className="slb-dialog-body"
-        onKeyDown={event => {
-          if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); save(); }
-        }}
-      >
-        <p className="slb-dialog-text">{t('slackBridge.replace.intro')}</p>
-        {verification && (
-          <Note tone="err" alert title={t('slackBridge.connect.failed')} testId="sb-replace-failed">
-            <CheckList items={botChecks(t, verification, bot.handle ?? name)} />
-            {failureCauses(t, pickSteps(verification)).map(line => <span key={line}>{line}</span>)}
-          </Note>
-        )}
-        {errors.top && <Note tone="err" alert title={errors.top} testId="sb-replace-error" />}
-        <TokenField
-          ref={botRef}
-          label={t('slackBridge.field.botToken')}
-          placeholder={keep(bot.botTokenMasked, 'xoxb-')}
-          hint={typed.bot ? t('slackBridge.field.new') : t('slackBridge.field.saved')}
-          error={errors.bot}
-          invalid={failed === 'botToken'}
-          testId="sb-replace-bot-token"
-          onInput={read}
-          onBlur={() => blur('bot')}
-          disabled={busy}
-        />
-        <TokenField
-          ref={appRef}
-          label={t('slackBridge.field.appToken')}
-          placeholder={keep(bot.appTokenMasked, 'xapp-')}
-          hint={typed.app ? t('slackBridge.field.new') : t('slackBridge.field.saved')}
-          error={errors.app}
-          invalid={failed === 'appToken'}
-          testId="sb-replace-app-token"
-          onInput={read}
-          onBlur={() => blur('app')}
-          disabled={busy}
-        />
-        <div className="slb-verify">
-          <Switch checked={verify} onCheckedChange={setVerify} disabled={busy} aria-labelledby="slb-replace-verify-label" aria-describedby="slb-replace-verify-hint" />
-          <div>
-            <strong id="slb-replace-verify-label">{t('slackBridge.verify.label')}</strong>
-            <span id="slb-replace-verify-hint">{t('slackBridge.verify.hint')}</span>
-          </div>
-        </div>
-        <p className="slb-secret"><ShieldCheck aria-hidden />{t(secretNoteKey(secretBackend))}</p>
-        <p className="slb-quiet">{fmt(t, 'slackBridge.replace.onlyThis', { bot: name })}</p>
-      </div>
+      {verification && (
+        <Note tone="err" alert title={t('slackBridge.connect.failed')} testId="sb-replace-failed">
+          <CheckList items={botChecks(t, verification, bot.handle ?? name)} />
+          {failureCauses(t, pickSteps(verification)).map(line => <span key={line}>{line}</span>)}
+        </Note>
+      )}
+      <TokenField
+        ref={botRef}
+        label={t('slackBridge.field.botToken')}
+        placeholder={keep(bot.botTokenMasked, 'xoxb-')}
+        hint={typed.bot ? t('slackBridge.field.new') : t('slackBridge.field.saved')}
+        error={errors.bot}
+        invalid={failed === 'botToken'}
+        testId="sb-replace-bot-token"
+        onInput={read}
+        onBlur={() => blur('bot')}
+      />
+      <TokenField
+        ref={appRef}
+        label={t('slackBridge.field.appToken')}
+        placeholder={keep(bot.appTokenMasked, 'xapp-')}
+        hint={typed.app ? t('slackBridge.field.new') : t('slackBridge.field.saved')}
+        error={errors.app}
+        invalid={failed === 'appToken'}
+        testId="sb-replace-app-token"
+        onInput={read}
+        onBlur={() => blur('app')}
+      />
+      <VerifyRow t={t} checked={verify} onChange={setVerify} />
+      <SecretNote t={t} backend={secretBackend} />
+      <p className="slb-quiet">{fmt(t, 'slackBridge.replace.onlyThis', { bot: name })}</p>
     </Dialog>
   );
 }

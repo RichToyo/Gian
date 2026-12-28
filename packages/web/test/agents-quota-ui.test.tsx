@@ -94,16 +94,17 @@ describe('Settings › Agents multi-window quota reuse (0.7.7 layout)', () => {
     const resets = [...quotaCard.querySelectorAll('[data-testid="quota-reset-exact"]')];
     expect(resets).toHaveLength(3);
     expect(resets.every(node => /^Resets /.test(node.textContent ?? ''))).toBe(true);
-    expect(resets.map(node => node.getAttribute('title'))).toContain('1h 30m');
+    expect(resets.map(node => node.getAttribute('data-tip'))).toContain('1h 30m');
 
     // Click refresh: old data remains visible (no skeleton), button spins & disables.
     const refreshBtn = screen.getByTestId('agent-quota-refresh-agent-claude');
     fireEvent.click(refreshBtn);
     await waitFor(() => expect(refreshCalls).toBe(1));
     expect(refreshBtn).toBeDisabled();
-    expect(refreshBtn.className).toContain('spinning');
+    expect(refreshBtn).toHaveAttribute('aria-busy', 'true');
+    expect(refreshBtn.querySelector('.ui-spin')).not.toBeNull();
     expect(quotaCard).toHaveTextContent('75%');
-    expect(quotaCard.querySelector('.as-q-skel')).toBeNull();
+    expect(quotaCard).not.toHaveTextContent('Loading');
 
     // Resolve refresh with fresh snapshot.
     finishRefresh(json({

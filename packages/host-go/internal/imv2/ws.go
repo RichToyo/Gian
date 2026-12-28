@@ -170,6 +170,7 @@ func (r *Runtime) RegisterWSCommands(hub *ws.Hub) {
 
 	hub.RegisterCommand("im:save_draft", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var cmd struct {
+			im.DraftCondition
 			Type           string  `json:"type"`
 			RequestID      string  `json:"request_id,omitempty"`
 			ConversationID *string `json:"conversation_id"`
@@ -184,20 +185,24 @@ func (r *Runtime) RegisterWSCommands(hub *ws.Hub) {
 			rootID = strings.TrimSpace(*cmd.RootID)
 		}
 		snap := r.snapshot()
-		if err := snap.client.SaveDraft(ctx, contract.SaveDraftCmd{
+		revision, err := r.saveDraft(ctx, snap, contract.SaveDraftCmd{
 			OpID:           uuid.NewString(),
 			Actor:          snap.owner,
 			ConversationID: *cmd.ConversationID,
 			RootID:         rootID,
 			Body:           *cmd.Body,
-		}); err != nil {
+		}, cmd.DraftCondition)
+		if conflict, ok := err.(*im.DraftConflict); ok {
+			return nil, &ws.CommandError{Code: conflict.Code, Message: conflict.Error()}
+		}
+		if err != nil {
 			return nil, toWSError(err)
 		}
 		drafts, err := r.listAllDrafts(ctx, "")
 		if err != nil {
 			return nil, toWSError(err)
 		}
-		return map[string]any{"drafts": drafts}, nil
+		return map[string]any{"drafts": drafts, "revision": revision}, nil
 	})
 
 	hub.RegisterCommand("im:set_later", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {

@@ -106,7 +106,7 @@ describe('Preview tab rules (M9.3)', () => {
       { kind: 'attachment', key: 'y', name: 'y.png', url: '/y' }, { pin: true }));
     render(
       <LocaleProvider>
-        <PreviewPanel title={tab => (tab.ref.kind === 'attachment' ? tab.ref.name : '')} render={() => <p>body</p>} onEmptied={onEmptied} />
+        <PreviewPanel face={tab => ({ title: tab.ref.kind === 'attachment' ? tab.ref.name : '', icon: null })} render={() => <p>body</p>} onEmptied={onEmptied} />
       </LocaleProvider>,
     );
     await user.click(screen.getByTestId('preview-close-attachment:y'));

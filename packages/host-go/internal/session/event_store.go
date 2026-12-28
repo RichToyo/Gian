@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -82,7 +83,7 @@ func isCanonicalDisplayEventType(evType string) bool {
 	switch evType {
 	case "message", "plan", "agent",
 		"state.turn-started", "state.turn-completed", "state.error",
-		"interaction.approval", "interaction.resolved":
+		"interaction.approval", "interaction.question", "interaction.resolved":
 		return true
 	}
 	return strings.HasPrefix(evType, "activity.")
@@ -139,6 +140,10 @@ func hydrateEventRecordForWire(rec EventRecord) EventRecord {
 	}
 	if rec.Type == "user.message" || rec.Type == "user.steer" || rec.Type == "user_message" {
 		rec.Type = "user_message"
+		if text, ok := rec.Data[botDisplayKey].(string); ok && !rec.native {
+			delete(rec.Data, botDisplayKey)
+			rec.Display = botUserDisplay(text, rec.Data)
+		}
 		if t, _ := rec.Data["text"].(string); t == "" {
 			if txt := extractUserMessageTextFromData(rec.Data); txt != "" {
 				cloned := make(map[string]any, len(rec.Data)+1)
@@ -231,6 +236,14 @@ func (s *EventStore) AppendEventTx(ctx context.Context, tx *sql.Tx, eventID, ses
 	if sessionID == "" || turnID == "" || eventType == "" {
 		return EventRecord{}, fmt.Errorf("%w: sessionID, turnID, and eventType are required", ErrInvalidArgument)
 	}
+	// The SQLite PA driver stores composer maps instead of typed proxy input.
+	if items, ok := data["input"].([]map[string]any); ok && len(items) > 0 && eventType == "user_message" && data["attachments"] == nil {
+		deliveryID, _ := data["delivery_id"].(string)
+		var input []proxy.InputItem
+		if raw, err := json.Marshal(items); err == nil && json.Unmarshal(raw, &input) == nil {
+			addMessageMetadata(data, sessionID, "", input, imFilesFor(ctx, deliveryID))
+		}
+	}
 	if callID == "" {
 		callID = turnID
 	}
@@ -238,6 +251,14 @@ func (s *EventStore) AppendEventTx(ctx context.Context, tx *sql.Tx, eventID, ses
 		data = map[string]any{}
 	}
 
+	// Keep user rows flat for canonical readers (search, replay and PA).
+	// Unlike native projections, these rows must also retain data on paged reads.
+	if eventID == "" && (eventType == "user_message" || eventType == "user.steer") {
+		if text := dispatchContext(ctx, sessionID).DisplayText; text != "" {
+			data = maps.Clone(data)
+			data[botDisplayKey] = text
+		}
+	}
 	originalJSON, err := json.Marshal(data)
 	if err != nil {
 		return EventRecord{}, fmt.Errorf("event store: marshal payload: %w", err)
@@ -620,6 +641,7 @@ func (s *EventStore) hydrateRows(ctx context.Context, rawRows []rawEventRow, pre
 			CreatedAt:  rr.createdAt,
 		}
 		if !preserve {
+			s.repairStoredIMAttachments(ctx, rec)
 			rec = hydrateEventRecordForWire(rec)
 		}
 		out = append(out, rec)
@@ -1102,10 +1124,12 @@ func ProjectProxyNotificationWithContext(n *proxy.Notification, kindReg *Interac
 				textParts = append(textParts, item.Text)
 			}
 		}
-		return "user_message", n.TurnID, map[string]any{
+		message := map[string]any{
 			"text":  strings.Join(textParts, "\n"),
 			"input": d.Input,
-		}, false
+		}
+		addMessageMetadata(message, n.SessionID, "", d.Input, nil)
+		return "user_message", n.TurnID, message, false
 
 	case proxy.ContentDeltaData:
 		if d.Delta == "" {
@@ -1298,11 +1322,10 @@ func ProjectProxyNotificationWithContext(n *proxy.Notification, kindReg *Interac
 		return n.Method, n.TurnID, nil, true
 
 	case proxy.InteractionRequestedData:
-		evType := "interaction.question"
-		cat := "question"
-		if d.Presentation.Kind == "permission" || d.Presentation.Kind == "approval" {
-			evType = "interaction.approval"
-			cat = "other"
+		cat, subject, tool := approvalPreview(d)
+		evType := "interaction.approval"
+		if cat == "question" {
+			evType = "interaction.question"
 		}
 		risk := "low"
 		if d.Presentation.Tone == "danger" {
@@ -1342,10 +1365,19 @@ func ProjectProxyNotificationWithContext(n *proxy.Notification, kindReg *Interac
 			"approvalId":    d.InteractionID,
 			"category":      cat,
 			"risk":          risk,
-			"title":         d.Title,
-			"description":   d.Description,
+			"title":         proxy.RedactApprovalText(d.Title),
+			"description":   proxy.RedactApprovalText(d.Description),
 			"scopeOptions":  []string{"once"},
 			"nativeOptions": nativeOpts,
+		}
+		if subject != "" {
+			m["subject"] = subject
+		}
+		if tool != "" {
+			m["toolName"] = tool
+		}
+		if kind := interactionKind(d.Presentation.Kind); kind != "" {
+			m["interactionKind"] = kind
 		}
 		if len(d.Actions) > 0 {
 			m["actions"] = d.Actions

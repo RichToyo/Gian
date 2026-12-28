@@ -261,8 +261,10 @@ export function useTranslation(sessionId: string) {
       ? { pending: false, record }
       : local ?? { ...state.automatic[sourceId], pending: state.automatic[sourceId]?.pending ?? false, record };
   }
+  /** The switch translates answers (`turn:…`) on its own; any other message
+   *  shows a translation only after somebody asked for it. */
   function isReadExpanded(sourceId: string): boolean {
-    return expandOverride[sourceId] ?? state.enabled;
+    return expandOverride[sourceId] ?? (state.enabled && sourceId.startsWith('turn:'));
   }
   /** Globe toggle: expand shows the cached record instantly or kicks off the
    *  translation (unless one is already pending/errored for this source);

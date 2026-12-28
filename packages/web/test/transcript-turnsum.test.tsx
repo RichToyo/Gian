@@ -1,7 +1,7 @@
 // Transcript Turn work boundary (Issue #116):
-//   - one stable Working row becomes Worked / Failed / Stopped in place
+//   - one line under the message goes from Working to Worked / Failed / Stopped in place
 //   - duration = first process event ts → turn-end ts and freezes at terminal
-//   - the collapsed row omits counts; details remain available on click
+//   - the line counts its steps and files (v0.8.5); the steps open under it
 //   - a turn with no process events gets no boundary row
 //   - pending approvals/questions never fold; resolved ones fold as
 //     `.approval-line` rows
@@ -121,7 +121,7 @@ describe('P2 turnsum: fold on completion', () => {
       }), 'kimi');
       view.rerender(<Transcript items={items} pending={false} onApprove={vi.fn()} />);
 
-      expect(view.container.querySelectorAll('.transcript > .trow[data-variant="full"]')).toHaveLength(0);
+      expect(view.container.querySelectorAll('.cv-msg:not(.cv-work) .trow[data-variant="full"]')).toHaveLength(0);
       expect(view.container.querySelectorAll('[data-testid="turn-work"]')).toHaveLength(1);
       expect(screen.getByText('The fix is ready.')).toBeInTheDocument();
       expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/same key|unique "key"/i);
@@ -139,12 +139,12 @@ describe('P2 turnsum: fold on completion', () => {
     const sum = container.querySelector('[data-testid="turn-work"]');
     expect(sum).not.toBeNull();
     // Duration: first process event (cmd @1s) → turn-end (@63s) = 62s.
-    expect(sum!.querySelector('.turn-work-label')).toHaveTextContent('Worked for 1m 02s');
+    expect(sum).toHaveTextContent('3 steps, 1 fileWorked for 1m 02s');
     // Folded steps are not visible until the line is expanded.
     expect(container.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
     expect(screen.queryByText('pnpm test')).toBeNull();
 
-    // Same items minus the turn-end keep one live boundary showing its steps.
+    // Same items minus the turn-end: the same line, saying what happens now.
     rerender(<Transcript
       items={[userMsg(), command(), fileRead(), diff()]}
       pending
@@ -152,18 +152,18 @@ describe('P2 turnsum: fold on completion', () => {
     />);
     const live = container.querySelector('[data-testid="turn-work"]')!;
     expect(live).toHaveAttribute('data-state', 'working');
-    expect(live.getAttribute('aria-label')).toContain('Working');
-    expect(container.querySelector('[data-testid="turn-work-preview"]')).not.toBeNull();
-    expect(screen.getByTestId('activity-fold')).toHaveTextContent('Ran a command, read a file and edited a file');
+    expect(live).toHaveTextContent('Working');
+    expect(live).toHaveTextContent('Ran a command, read a file and edited a file');
+    expect(container.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
   });
 
-  it('expanding the summary restores the process rows on the guide rail; resolved approvals are .approval-line rows', async () => {
+  it('expanding the summary shows its rows under it; resolved approvals are .approval-line rows', async () => {
     const user = userEvent.setup();
     const { container } = renderTranscript([
       userMsg(), command(), approval(), turnEnd(), assistantMsg(),
     ]);
 
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
     expect(within(body as HTMLElement).getByText('pnpm test')).toBeInTheDocument();
@@ -173,7 +173,7 @@ describe('P2 turnsum: fold on completion', () => {
     expect(line!.querySelector('.al-mark.ok')).not.toBeNull();
     expect(line!.querySelector('.al-subject')).toHaveTextContent('$ pnpm dev:web');
 
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     expect(container.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
   });
 
@@ -184,17 +184,13 @@ describe('P2 turnsum: fold on completion', () => {
     expect(screen.getByText('done.')).toBeInTheDocument();
   });
 
-  it('messages stay outside the fold — order is user, turnsum, assistant', () => {
+  it('messages stay outside the fold — order is user, assistant, and the steps under its answer', () => {
     const { container } = renderTranscript([
       userMsg(), command(), assistantMsg(), turnEnd(),
     ]);
-    const kids = Array.from(container.querySelector('.transcript')!.children);
-    const order = kids.map(el =>
-      el.querySelector('.msg.user') ? 'user'
-      : el.getAttribute('data-testid') === 'turn-work' ? 'turnsum'
-      : el.querySelector('.msg:not(.user)') || el.classList.contains('msg') ? 'assistant'
-      : 'other');
-    expect(order).toEqual(['user', 'turnsum', 'assistant']);
+    const order = Array.from(container.querySelectorAll('.cv-msg')).map(row =>
+      (row.classList.contains('cv-work') ? 'steps' : row.getAttribute('data-author')));
+    expect(order).toEqual(['user', 'agent', 'steps']);
   });
 });
 
@@ -203,7 +199,7 @@ describe('P2 turnsum: fold on completion', () => {
 // ---------------------------------------------------------------------------
 
 describe('P2 turnsum: compact summary', () => {
-  it('keeps counts out of the collapsed row while retaining an accessible action total', () => {
+  it('counts the steps and the files they changed, each file once', () => {
     const { container } = renderTranscript([
       userMsg(),
       command(),
@@ -215,9 +211,7 @@ describe('P2 turnsum: compact summary', () => {
       assistantMsg(),
     ]);
     const summary = container.querySelector('[data-testid="turn-work"]')!;
-    expect(summary).not.toHaveTextContent('actions');
-    expect(summary).not.toHaveTextContent('files');
-    expect(summary.getAttribute('aria-label')).toContain('5 actions');
+    expect(summary).toHaveTextContent('5 steps, 2 files');
   });
 
   it('tool-level errors stay in details without changing a completed Turn label', async () => {
@@ -230,14 +224,14 @@ describe('P2 turnsum: compact summary', () => {
       turnEnd(),
     ]);
     expect(container.querySelector('[data-testid="turn-work"]')).toHaveTextContent('Worked');
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     expect(container.querySelectorAll('[data-testid="turn-work-preview"] .trow')).toHaveLength(3);
   });
 
-  it('a single-action turn uses the singular label', () => {
+  it('one step is one step', () => {
     const { container } = renderTranscript([userMsg(), command(), turnEnd()]);
-    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('1 action');
-    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).not.toContain('1 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')).toHaveTextContent('1 step');
+    expect(container.querySelector('[data-testid="turn-work"]')).not.toHaveTextContent('1 steps');
   });
 });
 
@@ -246,7 +240,7 @@ describe('P2 turnsum: compact summary', () => {
 // ---------------------------------------------------------------------------
 
 describe('P2 turnsum: pending approvals never fold', () => {
-  it('a pending approval of a completed turn stays expanded after the summary row and counts as an action', async () => {
+  it('a pending approval of a completed turn stands open after the steps and counts as one', async () => {
     const user = userEvent.setup();
     const { container } = renderTranscript([
       userMsg(),
@@ -257,20 +251,19 @@ describe('P2 turnsum: pending approvals never fold', () => {
 
     // Summary exists (the command folds) and counts the pending approval.
     expect(container.querySelector('[data-testid="turn-work"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('2 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')).toHaveTextContent('2 steps');
 
-    // The pending card renders outside the fold, right after the summary.
-    const transcript = container.querySelector('.transcript')!;
-    const kids = Array.from(transcript.children);
-    const sumIdx = kids.findIndex(el => el.getAttribute('data-testid') === 'turn-work');
-    const approvalIdx = kids.findIndex(el => el.classList.contains('ap2'));
+    // The request has a row of its own, right after the steps.
+    const kids = Array.from(container.querySelectorAll('.cv-msg'));
+    const sumIdx = kids.findIndex(el => el.classList.contains('cv-work'));
+    const approvalIdx = kids.findIndex(el => el.querySelector('.cv-decision'));
     expect(sumIdx).toBeGreaterThanOrEqual(0);
     expect(approvalIdx).toBe(sumIdx + 1);
     expect(screen.getByRole('button', { name: /Allow once/i })).toBeInTheDocument();
 
     // Expanding the summary shows only the command — the pending card is
     // not inside the body.
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     const body = container.querySelector('[data-testid="turn-work-preview"]') as HTMLElement;
     expect(within(body).queryByRole('button', { name: /Allow once/i })).toBeNull();
     expect(within(body).getByText('pnpm test')).toBeInTheDocument();
@@ -292,27 +285,26 @@ describe('P2 turnsum: pending approvals never fold', () => {
 // ---------------------------------------------------------------------------
 
 describe('P2 edge cases', () => {
-  it('status renders as a centered plain-text line, not the pill', () => {
+  it('a status is one quiet line between the messages', () => {
     const { container } = renderTranscript([
       { kind: 'status', id: 'st-1', text: 'Session ended · token limit reached', ts: 1_000, turn: 1 },
     ]);
-    const line = container.querySelector('.status-line');
+    const line = container.querySelector('[data-testid="status-line"]');
     expect(line).not.toBeNull();
     expect(line).toHaveTextContent('Session ended · token limit reached');
     expect(container.querySelector('.transcript-empty')).toBeNull();
   });
 
-  it('error renders the minimal card: danger label + text, no icon/title/pill/timestamp', () => {
+  it('an error is the red bar with what went wrong, and nothing to answer', () => {
     const { container } = renderTranscript([
       { kind: 'error', id: 'err-1', text: 'claude -p exited with code 1', ts: 1_000, turn: 1 },
     ]);
-    const card = container.querySelector('.approval');
-    expect(card).not.toBeNull();
-    expect(card!.querySelector('.error-label')).toHaveTextContent(/turn failed/i);
-    expect(card!.querySelector('.error-text')).toHaveTextContent('claude -p exited with code 1');
-    expect(card!.querySelector('.approval-top')).toBeNull();
-    expect(card!.querySelector('.approval-ico')).toBeNull();
-    expect(card!.querySelector('.approval-risk')).toBeNull();
+    const card = screen.getByRole('alert');
+    expect(card).toHaveAttribute('data-tone', 'danger');
+    expect(card).toHaveTextContent(/turn failed/i);
+    expect(card).toHaveTextContent('claude -p exited with code 1');
+    expect(within(card).queryByRole('button')).toBeNull();
+    expect(container.querySelector('.cv-msg .cv-decision')).toBe(card);
   });
 
   it('classifier-denied auto-notice is a .trow single line with the counters', () => {
@@ -330,17 +322,15 @@ describe('P2 edge cases', () => {
     expect(row!.querySelector('.trow-meta')).toHaveTextContent('2/3 · 5 total');
   });
 
-  it('circuit-breaker auto-notice is the minimal error card labelled AUTO-MODE STOPPED', () => {
+  it('the circuit breaker is the same red bar', () => {
     const notice: AutoNoticeItem = {
       kind: 'auto-notice', id: 'an-2', variant: 'circuit-breaker',
       trigger: 'consecutive', consecutive: 3, total: 5, ts: 1_000, turn: 1,
     };
-    const { container } = renderTranscript([notice]);
-    const card = container.querySelector('.approval');
-    expect(card).not.toBeNull();
-    expect(card!.querySelector('.error-label')).toHaveTextContent('AUTO-MODE STOPPED');
-    expect(card!.querySelector('.error-text')).toHaveTextContent('3 consecutive denials');
-    expect(card!.querySelector('.approval-top')).toBeNull();
+    renderTranscript([notice]);
+    const card = screen.getByRole('alert');
+    expect(card).toHaveTextContent('Auto mode stopped');
+    expect(card).toHaveTextContent('3 consecutive denials');
   });
 
   it('compaction renders a .trow Compact row with before → after tokens', () => {
@@ -361,7 +351,7 @@ describe('P2 edge cases', () => {
     };
     const compaction: CompactionItem = { kind: 'compaction', id: 'cmp-2', ts: 1_600, turn: 1 };
     const { container } = renderTranscript([userMsg(), command(), notice, compaction, turnEnd()]);
-    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('3 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')).toHaveTextContent('3 steps');
   });
 });
 
@@ -392,7 +382,7 @@ describe('turn work: expanded body stays in the chat', () => {
     );
 
     // Terminal blocks default to collapsed; the click expands in place.
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     expect(open).not.toHaveBeenCalled();
     // One stretch of work: opening "Worked for…" shows its rows directly.
     const body = container.querySelector('[data-testid="turn-work-preview"]');
@@ -417,7 +407,7 @@ describe('turn work: expanded body stays in the chat', () => {
       </ChatPanelOpenContext.Provider>,
     );
 
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     const steps = container.querySelector('[data-testid="turn-work-preview"]') as HTMLElement;
     await user.click(within(steps).getByText('run-1'));
     expect(open).not.toHaveBeenCalled();
@@ -438,7 +428,7 @@ describe('turn work: expanded body stays in the chat', () => {
       </ChatPanelOpenContext.Provider>,
     );
 
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     expect(open).not.toHaveBeenCalled();
     const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
@@ -449,7 +439,7 @@ describe('turn work: expanded body stays in the chat', () => {
     const user = userEvent.setup();
     const { container } = renderTranscript([userMsg(), ...manyCommands(11), turnEnd()]);
 
-    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    await user.click(container.querySelector('[data-testid="turn-work-bar"]') as HTMLElement);
     const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
     expect(body!.querySelectorAll('.trow')).toHaveLength(11);

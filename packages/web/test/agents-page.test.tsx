@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SystemConfig, UserAgentStatus } from '@gian/shared';
+import type { OfficialQuotaSnapshot, SystemConfig, UserAgentStatus } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { AgentsPageChromeProvider } from '../src/agents/agents-page-context.js';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
@@ -11,6 +11,7 @@ import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
 import { AgentsView } from '../src/views/AgentsView.js';
 import { renderWithOperations } from './operation-test-utils.js';
+import { choose, optionsOf } from './select.js';
 
 // v0.8.2 WS-4a: Settings › Agents (agents-page.md §3, §10 step 4a, §11)
 // against the fixture Proxies adapter, with `fetch` standing in for the
@@ -50,6 +51,9 @@ function agent(overrides: Partial<UserAgentStatus> = {}): UserAgentStatus {
 interface Routes {
   agents: UserAgentStatus[];
   impact?: number | 'fail';
+  /** The Host answers its reads only after this. */
+  waiting?: Promise<void>;
+  quota?: OfficialQuotaSnapshot;
   patches: Array<{ id: string; body: unknown }>;
   creates: unknown[];
 }
@@ -59,7 +63,8 @@ function stubFetch(routes: Routes) {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const method = init?.method ?? 'GET';
     if (url.startsWith('/api/capabilities')) return json({ version: '0.8.2', features: { agentLaunch: true, themeSkins: true } });
-    if (url.startsWith('/api/agents/official-quota')) return json({ asOf: Date.now(), accounts: [] });
+    if (method === 'GET') await routes.waiting;
+    if (url.startsWith('/api/agents/official-quota')) return json(routes.quota ?? { asOf: Date.now(), accounts: [] });
     const impact = url.match(/^\/api\/agents\/([^/]+)\/impact/);
     if (impact) {
       if (routes.impact === 'fail') return json({ error: 'not found' }, 404);
@@ -115,6 +120,9 @@ async function chooseCustomPath(path: string) {
   await waitFor(() => expect((screen.getByTestId('agent-launch-save') as HTMLButtonElement).disabled).toBe(false));
 }
 
+/** An agent's row is one line: its state is the sign at its end. */
+const stateOf = (id: string) => screen.getByTestId(`agent-status-${id}`).getAttribute('aria-label');
+
 let fixture: ReturnType<typeof createFixtureProxiesApi>;
 function useFixture(options: FixtureProxiesOptions) {
   fixture = createFixtureProxiesApi(options);
@@ -154,21 +162,76 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     renderPage(routes, { scenario: 'installed' });
     const list = await screen.findByTestId('agent-list');
     await within(list).findByTestId('agent-row-ag-claude');
-    expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Ready')).toBeTruthy();
-    expect(within(screen.getByTestId('agent-row-ag-off')).getByText('Off')).toBeTruthy();
+    expect(stateOf('ag-claude')).toBe('Ready');
+    expect(stateOf('ag-off')).toBe('Off');
     const integrations = await screen.findByTestId('agent-integrations-list');
     await waitFor(() => expect(within(integrations).getAllByRole('button')).toHaveLength(4));
     expect(screen.getByTestId('catalog-open-grok').getAttribute('aria-label')).toBe('Grok, Proxy · not used, Not installed, 1.5 MB');
-    expect(screen.getByText('Gian includes six proxies. Updates come from the signed Gian-Proxies catalog.')).toBeTruthy();
+    // How many there are and how many are installed comes from the list.
+    expect(screen.getByText('2 of 4 installed. Updates come from the signed Gian-Proxies catalog.')).toBeTruthy();
     const detail = screen.getByTestId('agents-detail-panel');
-    expect(within(detail).getByRole('tab', { name: 'Launch' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(detail).getByRole('button', { name: 'Launch' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(detail).getByTestId('agent-runtime-v1').textContent).toContain('Found · 2.1.40 · verified for this Gian');
     expect(within(detail).queryByTestId('agent-proxy-banner')).toBeNull();
   });
 
+  it('comes back with what it had, and reads again behind it', async () => {
+    const usage: OfficialQuotaSnapshot = {
+      asOf: Date.now(),
+      accounts: [{
+        accountKey: 'a', agentIds: ['ag-claude'], pluginId: 'claude', label: 'Claude Code', eligibility: 'eligible', status: 'ready',
+        fetchedAt: Date.now(), freshness: 'fresh', error: null, balances: [],
+        windows: [{ id: 'five-hours', label: '5 hours', usedRatio: 0.4, resetAt: null, windowDurationMinutes: 300 }],
+      }],
+    };
+    routes.quota = usage;
+    const first = renderPage(routes, { scenario: 'installed' });
+    await screen.findByTestId('agent-row-ag-claude');
+    await waitFor(() => expect(within(screen.getByTestId('agent-integrations-list')).getAllByRole('button')).toHaveLength(4));
+    fireEvent.click(screen.getByTestId('agent-tab-usage'));
+    await screen.findByText('60% left');
+    first.unmount();
+
+    // The Host doesn't answer yet: everything is there at once.
+    let answer = () => {};
+    const waiting = new Promise<void>(resolve => { answer = resolve; });
+    const list = fixture.list.bind(fixture);
+    fixture.list = async () => { await waiting; return list(); };
+    routes.waiting = waiting;
+    routes.agents = [agent({ name: 'Claude at work' })];
+    renderWithOperations(<AgentsView />);
+    expect(screen.getByTestId('agent-row-ag-claude').textContent).toContain('Claude Code');
+    expect(within(screen.getByTestId('agent-integrations-list')).getAllByRole('button')).toHaveLength(4);
+    expect(screen.queryByText('Checking installed agents…')).toBeNull();
+    expect(screen.getByTestId('agents-view').getAttribute('data-loading')).toBe('false');
+    fireEvent.click(screen.getByTestId('agent-tab-usage'));
+    expect(screen.getByText('60% left')).toBeTruthy();
+
+    // Then what it says now takes its place.
+    await act(async () => { answer(); });
+    await waitFor(() => expect(screen.getByTestId('agent-row-ag-claude').textContent).toContain('Claude at work'));
+    expect(screen.queryByTestId('agent-row-ag-off')).toBeNull();
+  });
+
+  it('says that it is still reading, not that there is nothing', async () => {
+    let answer = () => {};
+    routes.waiting = new Promise<void>(resolve => { answer = resolve; });
+    routes.quota = { asOf: Date.now(), accounts: [] };
+    useFixture({ scenario: 'installed' });
+    const list = fixture.list.bind(fixture);
+    fixture.list = async () => { await routes.waiting; return list(); };
+    stubFetch(routes);
+    renderWithOperations(<AgentsView />);
+    expect(screen.getByText('Checking installed agents…')).toBeTruthy();
+    expect(screen.queryByText('No proxies in the list yet.')).toBeNull();
+    expect(screen.queryByText(/of \d+ installed/)).toBeNull();
+    await act(async () => { answer(); });
+    await screen.findByTestId('agent-row-ag-claude');
+  });
+
   it('shows Install proxy (V16) and installs with live progress, then Ready', async () => {
     renderPage(routes, { scenario: 'available' });
-    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Install proxy')).toBeTruthy());
+    await waitFor(() => expect(stateOf('ag-claude')).toBe('Install proxy'));
     const banner = screen.getByTestId('agent-proxy-banner');
     expect(banner.textContent).toContain('Claude Code needs its proxy');
     expect(banner.textContent).toContain('Claude Code proxy 0.8.0 · 1.6 MB download');
@@ -176,7 +239,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     expect(screen.getByTestId('agent-preview-card').textContent).toContain('Available once the proxy is installed.');
     fireEvent.click(within(banner).getByTestId('agent-proxy-install'));
     await waitFor(() => expect(fixture.calls).toContain('install:claude'));
-    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Ready')).toBeTruthy());
+    await waitFor(() => expect(stateOf('ag-claude')).toBe('Ready'));
     await waitFor(() => expect(toasts()).toContain('Claude Code proxy installed.'));
   });
 
@@ -193,7 +256,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     await waitFor(() => expect(fixture.calls).toContain('install:claude'));
     expect(fixture.calls.slice(fixture.calls.indexOf('sync'), fixture.calls.indexOf('install:claude') + 1))
       .toEqual(['sync', 'list', 'install:claude']);
-    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Ready')).toBeTruthy());
+    await waitFor(() => expect(stateOf('ag-claude')).toBe('Ready'));
   });
 
   it('offers updates but not uninstall for an app-bundled proxy', async () => {
@@ -214,7 +277,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     const steps = within(banner).getByRole('list', { name: 'Install steps' });
     expect(within(steps).getAllByRole('listitem').map(li => li.getAttribute('aria-current'))).toEqual([null, 'step', null, null, null]);
     expect(within(banner).getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
-    expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Installing…')).toBeTruthy();
+    expect(stateOf('ag-claude')).toBe('Installing…');
   });
 
   it('keeps an install failure on the banner with its code, and retries the same call', async () => {
@@ -223,14 +286,14 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     expect(banner.getAttribute('role')).toBe('alert');
     expect(banner.textContent).toContain('The download didn’t match its checksum');
     expect(banner.textContent).toContain('CHECKSUM_MISMATCH');
-    expect(within(screen.getByTestId('catalog-item-claude')).getByText('Checksum failed')).toBeTruthy();
+    expect(within(screen.getByTestId('catalog-item-claude')).getByRole('img', { name: 'Checksum failed' })).toBeTruthy();
     fireEvent.click(within(banner).getByTestId('agent-proxy-retry'));
     await waitFor(() => expect(fixture.calls).toContain('install:claude'));
   });
 
   it('confirms an update when sessions run, then updates (P4 → P3)', async () => {
     renderPage(routes, { scenario: 'update' });
-    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Update available')).toBeTruthy());
+    await waitFor(() => expect(stateOf('ag-claude')).toBe('Update available'));
     fireEvent.click(screen.getByTestId('catalog-open-claude'));
     const detail = await screen.findByTestId('proxy-detail-panel');
     expect(within(detail).getByTestId('proxy-version').textContent).toBe('0.8.0 · 0.8.2 available · 1.7 MB');
@@ -245,7 +308,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     await waitFor(() => expect(toasts()).toContain('Claude Code proxy updated to 0.8.2.'));
   });
 
-  it('uninstalls after an alertdialog that starts on Cancel and names the agent', async () => {
+  it('uninstalls after an alertdialog that starts on Uninstall and names the agent', async () => {
     renderPage(routes, { scenario: 'installed' });
     fireEvent.click(await screen.findByTestId('catalog-open-claude'));
     const detail = await screen.findByTestId('proxy-detail-panel');
@@ -253,10 +316,10 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('Uninstall the Claude Code proxy?');
     expect(dialog.textContent).toContain('Gian removes the proxy, its earlier versions and the managed Claude Code runtime. 1 running session stops now. Claude Code can’t start sessions until you install the proxy again.');
-    expect(document.activeElement).toBe(within(dialog).getByTestId('agents-confirm-cancel'));
+    expect(document.activeElement).toBe(within(dialog).getByTestId('agents-confirm-ok'));
     fireEvent.click(within(dialog).getByTestId('agents-confirm-ok'));
     await waitFor(() => expect(fixture.calls).toContain('uninstall:claude'));
-    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Install proxy')).toBeTruthy());
+    await waitFor(() => expect(stateOf('ag-claude')).toBe('Install proxy'));
   });
 
   it('hides Roll back after 409 ROLLBACK_UNAVAILABLE', async () => {
@@ -307,7 +370,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     stubFetch(routes);
     renderWithOperations(<AgentsView />);
     await waitFor(() => expect(screen.getByTestId('agent-proxy-banner').getAttribute('data-state')).toBe('installing'));
-    expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Installing 25%')).toBeTruthy();
+    expect(stateOf('ag-claude')).toBe('Installing 25%');
     const steps = within(screen.getByTestId('agent-proxy-banner')).getByRole('list', { name: 'Install steps' });
     expect(within(steps).getAllByRole('listitem').map(li => li.getAttribute('aria-current'))).toEqual(['step', null, null, null, null]);
   });
@@ -450,7 +513,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     renderPage(routes, { catalog: { ...catalog, items: [claude] } });
     fireEvent.click(await screen.findByTestId('agents-empty-add'));
     const dialog = await screen.findByTestId('agent-create-dialog');
-    expect(within(dialog).getByRole('option', { name: 'Claude Code' })).toBeTruthy();
+    expect(optionsOf(within(dialog).getByRole('combobox', { name: 'Agent Integration' })).map(option => option.label)).toContain('Claude Code');
     expect(within(dialog).queryByTestId('agent-create-download-hint')).toBeNull();
   });
 
@@ -476,7 +539,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     await waitFor(() => expect(screen.getByTestId('catalog-open-grok')).toBeTruthy());
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByTestId('agent-create-dialog');
-    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Agent Integration' }), { target: { value: 'grok' } });
+    choose(within(dialog).getByRole('combobox', { name: 'Agent Integration' }), 'grok');
     expect(within(dialog).getByTestId('agent-create-download-hint').textContent)
       .toBe('Gian downloads the Grok proxy (1.5 MB) when you create this agent.');
     await waitFor(() => expect((screen.getByTestId('agent-create-save') as HTMLButtonElement).disabled).toBe(false));
@@ -490,7 +553,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     await screen.findByTestId('agent-row-ag-claude');
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByTestId('agent-create-dialog');
-    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Agent Integration' }), { target: { value: '__custom__' } });
+    choose(within(dialog).getByRole('combobox', { name: 'Agent Integration' }), '__custom__');
     await waitFor(() => expect(screen.getByTestId('agent-create-why').textContent).toBe('Enter the full path of the runtime, starting with /.'));
     expect(screen.getByTestId('agent-create-save').getAttribute('aria-describedby')).toBe('agent-create-why');
   });
@@ -544,13 +607,11 @@ describe('Run bots (moved from Settings › Chat, owner decision Q6)', () => {
     const view = renderWithOperations(
       <SettingsView location={{ section: 'agents' }} config={config({ assistants_enabled: false })} patch={() => undefined} onNavigate={() => undefined} host={host} />,
     );
-    const title = await screen.findByTestId('settings-page');
-    expect(within(title).getByText('The coding agents Gian runs for you, how they start, and what they use.')).toBeTruthy();
     const toggle = await screen.findByTestId('settings-bots-enabled');
-    const actions = toggle.closest('.set-header-actions') as HTMLElement;
-    expect(actions).toBeTruthy();
-    expect(within(actions).getByText('Run bots')).toBeTruthy();
-    expect(within(actions).getByTestId('agents-add')).toBeTruthy();
+    // Over the list, under its title.
+    expect(screen.getByRole('switch', { name: 'Run bots' })).toBe(toggle);
+    expect(screen.getByRole('heading', { name: 'Agents', level: 1 }).compareDocumentPosition(toggle)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(toggle.compareDocumentPosition(screen.getByTestId('agent-list'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     // The Settings search entry agents.bots (WS-7) scrolls to this anchor.
     expect(document.getElementById('settings-control-agents.bots')?.contains(toggle)).toBe(true);
     expect(toggle.getAttribute('aria-checked')).toBe('false');

@@ -47,13 +47,16 @@ import type { ApprovalActionContext, TranscriptItem } from '../types.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import type { OperationRun } from '../operations/types.js';
 import { Transcript } from '../transcript/Transcript.js';
+import { agentLook, useAuthors } from '../transcript/authors.js';
 import { useStayAtEnd } from '../utils/stay-at-end.js';
+import { useOnScreen } from '../workbench/on-screen.js';
 import { Composer } from './Composer.js';
 import {
   sideChatCloseConfirmMessage,
   sideChatComposerSession,
 } from '../presentation/sidechat.js';
 import { mintSelectionSideChatId } from '../transcript/selection-context.js';
+import { Alert, Button, ContentHead, EmptyLine, IconButton, Spinner, tipIfCut } from '../ui/index.js';
 
 /**
  * Side Chat ids whose route was ALREADY re-attached (or whose resume was
@@ -114,6 +117,7 @@ export function useSideChatClose(
   async function requestClose() {
     if (!sideChat || closing) return;
     const confirmed = await confirmDialog({
+      title: t('sidechat.closeConfirm.title'),
       message: sideChatCloseConfirmMessage(t),
       danger: true,
       confirmLabel: t('sidechat.closeConfirm.confirmLabel'),
@@ -165,6 +169,7 @@ export interface SideChatTabProps {
  */
 export function SideChatTab({ parent, sideChat, sideChatId, items, onOpenParent, onClosed }: SideChatTabProps) {
   const t = useT();
+  useOnScreen({ kind: 'session', sessionId: sideChatId });
   const closeView = useSideChatClose(sideChat, onClosed);
   // Create mints a fresh entity key per run (the Side Chat does not exist
   // yet), so the tab follows its own run: a confirmed create arrives via
@@ -188,41 +193,26 @@ export function SideChatTab({ parent, sideChat, sideChatId, items, onOpenParent,
   }, [createRun, t]);
   const parentTitle = parent?.name || t('coding.session.untitled');
   return (
-    <div className="sidechat-root sidechat-tab" data-testid={`sidechat-tab-${sideChatId}`}>
-      <div className="sidechat-from" data-testid="sidechat-from">
-        <MessagesSquare size={14} aria-hidden />
-        <span>{t('sidechat.tab.title')}</span>
-        <span className="sidechat-from-sep">·</span>
-        <span>{t('sidechat.tab.from')}</span>
-        <button type="button" className="sidechat-from-parent" data-testid="sidechat-open-parent" onClick={onOpenParent}>
-          {parentTitle}
-        </button>
-        <span className="sp" />
-        {sideChat && !closeView.closing && (
-          <button
-            type="button"
-            className="btn xs danger-ghost"
-            data-testid={`sidechat-close-${sideChat.id}`}
-            title={t('sidechat.delete')}
-            onClick={() => { void closeView.requestClose(); }}
-          >
-            <Trash2 size={13} aria-hidden />
-            {t('sidechat.delete')}
-          </button>
+    <div className="sidechat-root" data-testid={`sidechat-tab-${sideChatId}`}>
+      <ContentHead
+        testId="sidechat-from" mark={<MessagesSquare />} title={t('sidechat.tab.title')}
+        actions={sideChat && !closeView.closing && (
+          <IconButton icon={<Trash2 />} label={t('sidechat.delete')} data-testid={`sidechat-close-${sideChat.id}`} onClick={() => { void closeView.requestClose(); }} />
         )}
-      </div>
+      >
+        <span className="sidechat-from">
+          {t('sidechat.tab.from')}
+          <button type="button" className="sidechat-from-parent" data-testid="sidechat-open-parent" {...tipIfCut()} onClick={onOpenParent}>{parentTitle}</button>
+        </span>
+      </ContentHead>
       {sideChat && parent ? (
         <SideChatPanel parent={parent} sideChat={sideChat} items={items} closeView={closeView} />
       ) : (
-        <div className="sidechat-empty" data-testid="sidechat-waiting">
-          {creating
-            ? <p><span className="spinner" aria-hidden="true" /> {t('sidechat.creating')}</p>
-            : createFailed
-              ? <p role="alert">{createRun?.error ?? t('sidechat.createFailed')}</p>
-              : createUnknown
-                ? <p>{t('sidechat.createUnknown')}</p>
-                : <p>{t('sidechat.gone')}</p>}
-        </div>
+        <EmptyLine middle busy={creating} data-testid="sidechat-waiting" role={createFailed && !creating ? 'alert' : undefined}>
+          {creating ? t('sidechat.creating')
+            : createFailed ? createRun?.error ?? t('sidechat.createFailed')
+              : t(createUnknown ? 'sidechat.createUnknown' : 'sidechat.gone')}
+        </EmptyLine>
       )}
     </div>
   );
@@ -251,7 +241,8 @@ export function SideChatPanel({
 }) {
   const t = useT();
   const scrollRef = useRef<HTMLDivElement>(null);
-  useStayAtEnd(scrollRef, sideChat.id);
+  useStayAtEnd(scrollRef, sideChat.id, undefined, items.at(-1)?.id);
+  const authors = useAuthors(agentLook(parent));
   const dispatch = useOperationDispatch();
 
   // §10.5.3 restart/reconnect recovery: re-attach the route exactly once per
@@ -321,10 +312,11 @@ export function SideChatPanel({
   }
 
   return (
-    <section className="sidechat-panel" data-testid={`sidechat-panel-${sideChat.id}`}>
-      <div className="sidechat-scroll" ref={scrollRef}>
+    <section className="sidechat-panel chat-column" data-composer-pane data-testid={`sidechat-panel-${sideChat.id}`}>
+      <div className="sidechat-scroll cv-scroll" ref={scrollRef}>
         <ChatPanelOpenContext.Provider value={null}>
           <Transcript
+            authors={authors}
             items={items}
             pending={turnRunning}
             inlineEventDetails
@@ -348,37 +340,22 @@ export function SideChatPanel({
       </div>
 
       {recovering ? (
-        <div className="sidechat-banner" role="status" data-testid="sidechat-recovering">
-          <span className="spinner" aria-hidden="true" />
-          <span>{t('sidechat.recovering')}</span>
-        </div>
+        <Alert small tone="neutral" className="sidechat-banner" icon={<Spinner />} data-testid="sidechat-recovering">{t('sidechat.recovering')}</Alert>
       ) : cannotContinue ? (
-        <div className="sidechat-banner warn" role="alert" data-testid="sidechat-cannot-continue">
-          <span>{t('sidechat.cannotContinue')}</span>
-          <button
-            type="button"
-            className="btn xs danger-ghost"
-            data-testid={`sidechat-close-entry-${sideChat.id}`}
-            onClick={() => { void closeView.requestClose(); }}
-          >
+        <Alert small tone="warning" role="alert" className="sidechat-banner" data-testid="sidechat-cannot-continue" action={(
+          <Button size="sm" variant="danger-soft" data-testid={`sidechat-close-entry-${sideChat.id}`} onClick={() => { void closeView.requestClose(); }}>
             {t('sidechat.close')}
-          </button>
-        </div>
+          </Button>
+        )}>
+          {t('sidechat.cannotContinue')}
+        </Alert>
       ) : closeView.closing ? (
-        <div className="sidechat-banner" role="status" data-testid="sidechat-closing">
-          {closeView.closePending && <span className="spinner" aria-hidden="true" />}
-          <span>{closeView.closeFailed ? t('sidechat.closeFailed') : t('sidechat.closing')}</span>
-          {closeView.closeFailed && (
-            <button
-              type="button"
-              className="btn xs secondary"
-              data-testid={`sidechat-retry-close-${sideChat.id}`}
-              onClick={closeView.retryClose}
-            >
-              {t('sidechat.retryClose')}
-            </button>
-          )}
-        </div>
+        <Alert small tone={closeView.closeFailed ? 'danger' : 'neutral'} className="sidechat-banner" icon={closeView.closePending ? <Spinner /> : undefined}
+               data-testid="sidechat-closing" action={closeView.closeFailed && (
+                 <Button size="sm" data-testid={`sidechat-retry-close-${sideChat.id}`} onClick={closeView.retryClose}>{t('sidechat.retryClose')}</Button>
+               )}>
+          {t(closeView.closeFailed ? 'sidechat.closeFailed' : 'sidechat.closing')}
+        </Alert>
       ) : (
         <Composer
           session={composerSession}

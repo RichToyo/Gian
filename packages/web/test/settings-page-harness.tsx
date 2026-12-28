@@ -1,7 +1,7 @@
 import type { SystemConfig } from '@gian/shared';
 import type { SettingsAppData, SettingsHost } from '../src/settings/host.js';
 import type { SettingsItemKey } from '../src/settings/registry.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
 import { useOperationDispatch } from '../src/operations/use-operations.js';
 import { renderWithOperations } from './operation-test-utils.js';
@@ -22,7 +22,7 @@ export function renderSettingsPage(
   function Harness({ config: current }: { config: SystemConfig | null }) {
     const dispatch = useOperationDispatch();
     return (
-      <ContextMenuProvider><SettingsView
+      <MenuProvider><SettingsView
         location={{ section }}
         config={current}
         patch={partial => { dispatch('settings.save', { patch: partial }); }}
@@ -32,7 +32,7 @@ export function renderSettingsPage(
           appData: { apps: [], terminalOptions: null, workspaces: [], ...appData },
           ...host,
         }}
-      /></ContextMenuProvider>
+      /></MenuProvider>
     );
   }
   const view = renderWithOperations(<Harness config={config} />);

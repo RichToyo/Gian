@@ -65,8 +65,8 @@ function renderChanges() {
 }
 
 async function openScopeMenu(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
-  await user.click(document.querySelector('.changes-scope-btn') as HTMLElement);
-  return document.querySelector('.changes-scope-menu') as HTMLElement;
+  await user.click(screen.getByTestId('changes-scope'));
+  return screen.getByRole('menu');
 }
 
 async function pickScope(user: ReturnType<typeof userEvent.setup>, name: RegExp): Promise<void> {
@@ -85,14 +85,9 @@ describe('Changes scope picker', () => {
 
   it('defaults to Branch and queries the branch scope', async () => {
     renderChanges();
-    expect(document.querySelector('.changes-scope-btn')?.textContent).toContain('Branch');
-    const head = document.querySelector('.insp-head') as HTMLElement;
-    const controls = document.querySelector('.changes-controls') as HTMLElement;
-    expect(head.children[1]).toHaveClass('changes-scope');
-    expect(head.querySelector('.iconbtn')).toBeNull();
-    expect(controls).toHaveClass('changes-controls');
-    expect(controls.firstElementChild).toHaveClass('changes-base-row');
-    expect(document.querySelector('.changes-summary')).toBeNull();
+    expect(screen.getByTestId('changes-scope').textContent).toContain('Branch');
+    // What is compared, and with which branch, stand in one row over the files.
+    expect(screen.getByTestId('changes-base').parentElement).toBe(screen.getByTestId('changes-scope').parentElement);
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'branch', null, null, 'session-current', undefined));
   });
 
@@ -100,16 +95,15 @@ describe('Changes scope picker', () => {
     const user = userEvent.setup();
     renderChanges();
     const menu = await openScopeMenu(user);
-    const items = Array.from(menu.querySelectorAll(':scope > button'));
-    expect(items.map(b => b.textContent?.replace('✓', '').trim())).toEqual([
+    expect(within(menu).getAllByRole('menuitemradio').map(item => item.textContent)).toEqual([
       'Last turn', 'All changes', 'Added', 'Unadded', 'Committed', 'Branch',
     ]);
     // Two hairline separators: before All changes and before Committed.
-    expect(menu.querySelectorAll('.changes-scope-sep')).toHaveLength(2);
-    // Branch is the active row — it carries the checkmark + .active class.
-    const active = menu.querySelector('button.active');
-    expect(active?.textContent).toContain('Branch');
-    expect(active?.textContent).toContain('✓');
+    expect(within(menu).getAllByRole('separator')).toHaveLength(2);
+    // Branch is the active one: checked, with the mark.
+    const active = within(menu).getByRole('menuitemradio', { checked: true });
+    expect(active).toHaveTextContent('Branch');
+    expect(active.querySelector('.ui-menu-check')).not.toBeNull();
   });
 
   it('switching scope re-queries and persists the choice', async () => {
@@ -122,7 +116,7 @@ describe('Changes scope picker', () => {
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'unstaged', null, null, 'session-current', undefined));
     expect(localStorage.getItem(OWNER_SCOPE_KEY)).toBe('unstaged');
     // Trigger now reflects the new scope.
-    expect(document.querySelector('.changes-scope-btn')?.textContent).toContain('Unadded');
+    expect(screen.getByTestId('changes-scope').textContent).toContain('Unadded');
   });
 
   it('Committed shows a second-row commit picker; picking one pins its sha', async () => {
@@ -134,17 +128,16 @@ describe('Changes scope picker', () => {
     renderChanges();
     await pickScope(user, /Committed/);
     await waitFor(() => expect(loadCommits).toHaveBeenCalledWith('wt:s1'));
-    // Second row appears with the default (latest commit).
-    const rowBtn = document.querySelector('.changes-base-btn') as HTMLElement;
+    // Beside it stands the commit, with the default (latest commit).
+    const rowBtn = screen.getByTestId('changes-base');
     expect(rowBtn.textContent).toContain('Latest commit');
-    expect(document.querySelector('.changes-controls')?.firstElementChild).toBe(rowBtn.closest('.changes-base-row'));
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'commit', null, null, 'session-current', undefined));
 
     await user.click(rowBtn);
     await user.click(await screen.findByText('feat: first'));
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'commit', 'abc1234def0000', null, 'session-current', undefined));
     // Row button reflects the pinned commit (short sha).
-    expect(document.querySelector('.changes-base-btn')?.textContent).toContain('abc1234');
+    expect(screen.getByTestId('changes-base').textContent).toContain('abc1234');
   });
 
   it('Branch shows a `<head> → <base>` second row; picking a base re-queries with it', async () => {
@@ -152,18 +145,18 @@ describe('Changes scope picker', () => {
     renderChanges();
     // Default scope is Branch — the second row names the remote default.
     await waitFor(() => expect(loadBranchList).toHaveBeenCalledWith('wt:s1'));
-    const row = document.querySelector('.changes-base-row') as HTMLElement;
+    const row = screen.getByTestId('changes-base').parentElement!;
     expect(row.textContent).toContain('feature');
     expect(row.textContent).toContain('→');
     expect(row.textContent).toContain('origin/main');
 
-    await user.click(document.querySelector('.changes-base-btn') as HTMLElement);
-    const menu = document.querySelector('.changes-base-menu') as HTMLElement;
+    await user.click(screen.getByTestId('changes-base'));
+    const menu = screen.getByRole('menu');
     expect(within(menu).queryByText(/Auto/)).toBeNull();
     expect(within(menu).getAllByRole('menuitemradio', { name: /origin\/main$/ })).toHaveLength(1);
     const longBranch = within(menu).getByText('feature/this-is-a-very-long-branch-name-that-must-not-expand-the-inspector');
-    expect(longBranch).toHaveClass('branch-name');
-    expect(longBranch.closest('button')).toHaveAttribute('title', longBranch.textContent);
+    // Cut off, the tooltip has all of it.
+    expect(longBranch.closest('button')).toHaveAttribute('data-tip-cut', longBranch.textContent);
     await user.click(within(menu).getByRole('menuitemradio', { name: 'main' }));
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'branch', null, 'main', 'session-current', undefined));
     // The explicit base is remembered per working tree.
@@ -185,7 +178,7 @@ describe('Changes scope picker', () => {
   it('accepts a stored "all" scope as All changes', async () => {
     localStorage.setItem(OWNER_SCOPE_KEY, 'all');
     renderChanges();
-    expect(document.querySelector('.changes-scope-btn')?.textContent).toContain('All changes');
+    expect(screen.getByTestId('changes-scope').textContent).toContain('All changes');
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'all', null, null, 'session-current', undefined));
   });
 
@@ -196,7 +189,7 @@ describe('Changes scope picker', () => {
     // scopeRequest prop is gone).
     act(() => applyChangesScopeRequest('wt:s1', 'all', undefined, OWNER_SESSION_ID));
     await waitFor(() => expect(loadChanged).toHaveBeenCalledWith('wt:s1', 'all', null, null, 'session-current', undefined));
-    expect(document.querySelector('.changes-scope-btn')?.textContent).toContain('All changes');
+    expect(screen.getByTestId('changes-scope').textContent).toContain('All changes');
     expect(localStorage.getItem(OWNER_SCOPE_KEY)).toBe('all');
   });
 

@@ -1,26 +1,39 @@
 /**
- * One bot on Settings › Slack Bridge (slack-bridge.md §2, §5): avatar, name,
- * `@handle · detail`, the status chip, then Connect… or Test and More. Error
- * rows, a failed direct message and test results expand in place.
+ * One bot on Settings › Slack Bridge (slack-bridge.md §2, §5): its picture,
+ * name, `@handle · detail`, its state, then Connect… or Test and More. What is
+ * wrong with it, and what a test found, stands under its row.
+ *
+ * v0.8.5, where the Host helps with it: one Connect… for the three ways to do
+ * it, and Check Slack app for what a bot's app lacks.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Copy, KeyRound, MoreHorizontal, Plug, RefreshCw, Sparkles, Stethoscope, Trash2, Unplug } from 'lucide-react';
-import { SlackBridgeRequestError, type SlackBridgeBot, type SlackBridgeBotUpsertResult, type SlackBridgeVerification } from '../../api.js';
-import { useAnchoredMenu } from '../../components/ContextMenu.js';
+import { Copy, KeyRound, ListChecks, MoreHorizontal, Plug, RefreshCw, Sparkles, Stethoscope, Trash2, Unplug } from 'lucide-react';
+import { SlackBridgeRequestError, type SlackAppDiff, type SlackBridgeBot, type SlackBridgeBotUpsertResult, type SlackBridgeVerification } from '../../api.js';
 import { IdentityFace } from '../../identity/IdentityFace.js';
 import { useBotLook } from '../../identity/looks.js';
-import { bindSlackBridgeBot, testSlackBridgeBotConnection, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
-import { Button, IconButton } from '../../ui/index.js';
+import { bindSlackBridgeBot, checkSlackBridgeBotApp, testSlackBridgeBotConnection, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
+import { Button, IconButton, Row, useMenuButton } from '../../ui/index.js';
 import { errorText, fmt, type Translate } from './copy.js';
 import { isTokenErrorCode, rowErrorLeadKey, stepErrorLeadKey } from './error-copy.js';
-import { botChecks, CheckList, failureCauses, Note, Spinner, StatusChip } from './parts.js';
+import { botChecks, BotState, CheckList, failureCauses, Note } from './parts.js';
 import { botDetail, botDetailKind, botName, botStateLine, chipFor, isConfigured, normalizeState } from './status-model.js';
 import { pickSteps } from './ConnectDialog.js';
 import { AppCreatedPanel, type CreatedApp } from './AppDialogs.js';
+import { AppCheckNote } from './onboarding.js';
 
 type TestOutcome =
   | { kind: 'result'; result: SlackBridgeVerification }
   | { kind: 'error'; text: string };
+
+/** Its tokens are saved, but it isn't known to be connected. */
+export interface Unfinished {
+  appId: string;
+  turnOn: boolean;
+  /** Why; none while it is being looked at. */
+  text?: string;
+  /** Only the live connection was missing: over when that is there. */
+  waits?: boolean;
+}
 
 export interface BotRowActions {
   connect: (bot: SlackBridgeBot) => void;
@@ -36,9 +49,13 @@ export interface BotRowActions {
   /** After create/update: Connect… opens on Paste tokens with the app ID. */
   connectCreated?: (bot: SlackBridgeBot, app: CreatedApp) => void;
   dismissCreated?: (bot: SlackBridgeBot) => void;
+  /** v0.8.5, with onboarding: the three ways to connect it. */
+  setUp?: (bot: SlackBridgeBot) => void;
+  finishAgain?: (bot: SlackBridgeBot, unfinished: Unfinished) => void;
+  dismissUnfinished?: (bot: SlackBridgeBot) => void;
 }
 
-export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canManageApps = false, created = null, creating = false }: {
+export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canManageApps = false, created = null, creating = false, onboarding = false, unfinished = null }: {
   t: Translate;
   bot: SlackBridgeBot;
   ownerSlackUserId: string;
@@ -51,13 +68,15 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
   created?: CreatedApp | null;
   /** Create Slack app is running for this bot. */
   creating?: boolean;
+  /** This Host helps to connect a bot. */
+  onboarding?: boolean;
+  unfinished?: Unfinished | null;
 }) {
   const name = botName(bot);
   const look = useBotLook({ id: bot.botId });
-  const openMenu = useAnchoredMenu();
-  const moreRef = useRef<HTMLButtonElement>(null);
   const [testing, setTesting] = useState(false);
   const [test, setTest] = useState<TestOutcome | null>(null);
+  const [appCheck, setAppCheck] = useState<{ diff: SlackAppDiff; appId: string } | { text: string } | null>(null);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmFailed, setDmFailed] = useState<string | null>(null);
   const state = normalizeState(bot.connectionState);
@@ -77,6 +96,7 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
     if (testing) return;
     setTesting(true);
     setTest(null);
+    setAppCheck(null);
     testSlackBridgeBotConnection(dispatch, bot.botId).then(
       result => { setTesting(false); setTest({ kind: 'result', result }); },
       (error: unknown) => {
@@ -84,6 +104,15 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         const failure = error instanceof SlackBridgeRequestError ? error : null;
         setTest({ kind: 'error', text: failure?.status === 404 ? t('slackBridge.test.noTokens') : errorText(t, error) });
       },
+    );
+  };
+
+  const checkApp = (appId: string) => {
+    setTest(null);
+    setAppCheck(null);
+    checkSlackBridgeBotApp(dispatch, bot.botId, appId).then(
+      diff => setAppCheck({ diff, appId }),
+      (error: unknown) => setAppCheck({ text: errorText(t, error, 'apps') }),
     );
   };
 
@@ -97,31 +126,23 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
     );
   };
 
-  const more = () => {
-    const button = moreRef.current;
-    if (!button) return;
-    // The shared menu does not hand focus back; Escape returns it here (§9).
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestAnimationFrame(() => button.focus());
-      if (event.key === 'Escape' || event.key === 'Enter') document.removeEventListener('keydown', onKey, true);
-    };
-    document.addEventListener('keydown', onKey, true);
-    const then = (run: () => void) => () => { document.removeEventListener('keydown', onKey, true); button.focus(); run(); };
+  const more = useMenuButton(() => {
     const appId = bot.slackAppId ?? created?.appId;
     const manage = canManageApps && !!appId;
-    openMenu(button, [
-      { id: 'test', label: t('slackBridge.menu.test'), icon: Stethoscope, onSelect: then(runTest) },
-      { id: 'manifest', label: t('slackBridge.menu.manifest'), icon: Copy, onSelect: then(() => actions.copyManifest(bot)) },
-      ...(manage && actions.updateApp ? [{ id: 'update-app', label: t('slackBridge.menu.updateApp'), icon: RefreshCw, onSelect: then(() => actions.updateApp!(bot, appId!)) }] : []),
-      { id: 'replace', label: t('slackBridge.menu.replace'), icon: KeyRound, onSelect: then(() => actions.replace(bot)) },
+    return [
+      { id: 'test', label: t('slackBridge.menu.test'), icon: Stethoscope, onSelect: runTest },
+      { id: 'manifest', label: t('slackBridge.menu.manifest'), icon: Copy, onSelect: () => actions.copyManifest(bot) },
+      ...(manage && onboarding ? [{ id: 'check-app', label: t('slackBridge.menu.checkApp'), icon: ListChecks, onSelect: () => checkApp(appId!) }] : []),
+      ...(manage && actions.updateApp ? [{ id: 'update-app', label: t('slackBridge.menu.updateApp'), icon: RefreshCw, onSelect: () => actions.updateApp!(bot, appId!) }] : []),
+      { id: 'replace', label: t('slackBridge.menu.replace'), icon: KeyRound, onSelect: () => actions.replace(bot) },
       { kind: 'separator', id: 'sep' },
-      { id: 'disconnect', label: t('slackBridge.menu.disconnect'), icon: Unplug, danger: true, onSelect: then(() => actions.disconnect(bot)) },
-      ...(manage && actions.deleteApp ? [{ id: 'delete-app', label: t('slackBridge.menu.deleteApp'), icon: Trash2, danger: true, onSelect: then(() => actions.deleteApp!(bot, appId!)) }] : []),
-    ]);
-  };
+      { id: 'disconnect', label: t('slackBridge.menu.disconnect'), icon: Unplug, danger: true, onSelect: () => actions.disconnect(bot) },
+      ...(manage && actions.deleteApp ? [{ id: 'delete-app', label: t('slackBridge.menu.deleteApp'), icon: Trash2, danger: true, onSelect: () => actions.deleteApp!(bot, appId!) }] : []),
+    ];
+  }, { label: fmt(t, 'slackBridge.action.more', { name }), align: 'end' });
 
-  const chipLabel = t(chipFor(state).labelKey);
-  const accessibleName = `${name}, ${chipLabel}, ${botDetail(t, bot, ownerSlackUserId, now)}`;
+  const word = t(chipFor(state).labelKey);
+  const accessibleName = `${name}, ${word}, ${botDetail(t, bot, ownerSlackUserId, now)}`;
 
   let note: ReactNode = null;
   if (test?.kind === 'result') {
@@ -149,6 +170,28 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         <span>{test.text}</span>
       </Note>
     );
+  } else if (appCheck) {
+    const clear = () => setAppCheck(null);
+    note = 'text' in appCheck ? (
+      <Note tone="err" title={t('slackBridge.appCheck.failed')} onDismiss={clear} dismissLabel={t('slackBridge.common.dismiss')} testId={`sb-app-check-${bot.botId}`}>
+        <span>{appCheck.text}</span>
+      </Note>
+    ) : (
+      <AppCheckNote t={t} bot={bot} diff={appCheck.diff} onDismiss={clear} onUpdate={() => { clear(); actions.updateApp?.(bot, appCheck.appId); }} />
+    );
+  } else if (unfinished) {
+    note = (
+      <Note
+        tone="warn"
+        title={fmt(t, state === 'connected' ? 'slackBridge.finish.titleLive' : 'slackBridge.finish.title', { bot: name })}
+        testId={`sb-unfinished-${bot.botId}`}
+        onDismiss={() => actions.dismissUnfinished?.(bot)}
+        dismissLabel={t('slackBridge.common.dismiss')}
+        action={<Button size="sm" busy={!unfinished.text} onClick={() => actions.finishAgain?.(bot, unfinished)} data-testid={`sb-finish-again-${bot.botId}`}>{t('slackBridge.finish.again')}</Button>}
+      >
+        <span>{unfinished.text ?? t('slackBridge.finish.looking')}</span>
+      </Note>
+    );
   } else if (state === 'error') {
     const token = isTokenErrorCode(bot.errorCode);
     note = (
@@ -158,7 +201,7 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         testId={`sb-bot-error-${bot.botId}`}
         action={token ? <Button size="sm" onClick={() => actions.replace(bot)}>{t('slackBridge.menu.replace')}</Button> : undefined}
       >
-        {bot.lastError && <span className="slb-mono">{bot.lastError}</span>}
+        {bot.lastError && <span className="mono">{bot.lastError}</span>}
         <span>{token ? `${t('slackBridge.error.retry')} ${t('slackBridge.error.replaceHint')}` : t('slackBridge.error.retry')}</span>
       </Note>
     );
@@ -169,31 +212,37 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         title={t(stepErrorLeadKey('dmOpen', bot.dmErrorCode))}
         testId={`sb-bot-dm-${bot.botId}`}
         action={(
-          <Button size="sm" onClick={retryDm} disabled={dmBusy} data-testid={`sb-bot-dm-retry-${bot.botId}`}>
-            {dmBusy && <Spinner />}{t('slackBridge.dm.retry')}
+          <Button size="sm" onClick={retryDm} data-testid={`sb-bot-dm-retry-${bot.botId}`} busy={dmBusy}>
+            {t('slackBridge.dm.retry')}
           </Button>
         )}
       >
-        {bot.dmError && <span className="slb-mono">{bot.dmError}</span>}
+        {bot.dmError && <span className="mono">{bot.dmError}</span>}
         <span>{dmFailed ?? t('slackBridge.dm.body')}</span>
       </Note>
     );
   }
 
   return (
-    <div className={note || created ? 'slb-brow has-note' : 'slb-brow'} role="group" aria-label={accessibleName} data-testid={`sb-bot-${bot.botId}`} data-state={state}>
-      <div className="slb-row slb-bot-row">
-        <IdentityFace name={name} look={look} size={28} shape="tile" />
-        <div className="slb-row-text">
-          <strong>{name}</strong>
-          <span>{botStateLine(t, bot, ownerSlackUserId, now)}</span>
-        </div>
-        <div className="slb-row-controls">
-          <StatusChip state={state} t={t} />
-          {!configured ? (
+    <Row
+      role="group"
+      aria-label={accessibleName}
+      data-testid={`sb-bot-${bot.botId}`}
+      data-state={state}
+      leading={<span aria-hidden><IdentityFace name={name} look={look} size={20} shape="tile" /></span>}
+      label={name}
+      help={botStateLine(t, bot, ownerSlackUserId, now)}
+      control={(
+        <>
+          <BotState state={state} t={t} />
+          {!configured && onboarding ? (
+            <Button size="sm" icon={<Plug />} onClick={() => (created ? actions.connectCreated?.(bot, created) : actions.setUp?.(bot))} data-testid={`sb-bot-connect-${bot.botId}`}>
+              {t('slackBridge.action.connect')}
+            </Button>
+          ) : !configured ? (
             <>
               {canManageApps && actions.createApp && !created && (
-                <Button size="sm" icon={creating ? <Spinner /> : <Sparkles />} onClick={() => actions.createApp!(bot)} disabled={creating}
+                <Button size="sm" icon={<Sparkles />} busy={creating} onClick={() => actions.createApp!(bot)}
                   aria-busy={creating || undefined} data-testid={`sb-bot-create-app-${bot.botId}`}>
                   {creating ? t('slackBridge.action.creatingApp') : t('slackBridge.action.createApp')}
                 </Button>
@@ -204,36 +253,33 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
             </>
           ) : (
             <>
-              <Button size="sm" variant="ghost" onClick={runTest} disabled={testing} aria-busy={testing || undefined} data-testid={`sb-bot-test-button-${bot.botId}`}>
-                {testing ? <><Spinner />{t('slackBridge.action.testing')}</> : t('slackBridge.action.test')}
+              <Button size="sm" busy={testing} onClick={runTest} data-testid={`sb-bot-test-button-${bot.botId}`}>
+                {testing ? t('slackBridge.action.testing') : t('slackBridge.action.test')}
               </Button>
-              <IconButton
-                ref={moreRef}
-                size="sm"
-                label={fmt(t, 'slackBridge.action.more', { name })}
-                icon={<MoreHorizontal />}
-                aria-haspopup="menu"
-                onClick={more}
-                data-testid={`sb-bot-more-${bot.botId}`}
-              />
+              <IconButton size="sm" label={fmt(t, 'slackBridge.action.more', { name })} icon={<MoreHorizontal />} {...more.button} data-testid={`sb-bot-more-${bot.botId}`} />
+              {more.menu}
             </>
           )}
-        </div>
-      </div>
-      {note && <div className="slb-brow-note" aria-live="polite">{note}</div>}
-      {created && (
-        <div className="slb-brow-note">
-          <AppCreatedPanel
-            t={t}
-            bot={bot}
-            app={created}
-            bound={configured}
-            onConnect={() => (configured ? actions.replace(bot) : actions.connectCreated?.(bot, created))}
-            onDismiss={() => actions.dismissCreated?.(bot)}
-            {...(!configured && canManageApps && actions.deleteApp ? { onDelete: () => actions.deleteApp!(bot, created.appId) } : {})}
-          />
+        </>
+      )}
+    >
+      {(note || created) && (
+        <div className="slb-under">
+          <div aria-live="polite">{note}</div>
+          {created && (
+            <AppCreatedPanel
+              t={t}
+              bot={bot}
+              app={created}
+              bound={configured}
+              onboarding={onboarding && canManageApps}
+              onConnect={() => (configured ? actions.replace(bot) : actions.connectCreated?.(bot, created))}
+              onDismiss={() => actions.dismissCreated?.(bot)}
+              {...(!configured && canManageApps && actions.deleteApp ? { onDelete: () => actions.deleteApp!(bot, created.appId) } : {})}
+            />
+          )}
         </div>
       )}
-    </div>
+    </Row>
   );
 }

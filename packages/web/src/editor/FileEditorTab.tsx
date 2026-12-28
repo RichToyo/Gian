@@ -9,7 +9,9 @@ import '../operations/files.js';
 import { languageForFile } from '../components/file-language.js';
 import { movedEdits, setTabDirty } from '../workbench/dirty-tabs.js';
 import '../styles/file-editor.css';
-import { PreviewActions, unsupportedPreview } from './PreviewActions.js';
+import { PreviewActions, PreviewUnavailable, unsupportedPreview } from './PreviewActions.js';
+import { FilePath, FileViewSwitch, ToolRow } from '../components/DocParts.js';
+import { Banner, Button, EmptyLine, EmptyState, tip } from '../ui/index.js';
 
 const CodeEditor = lazy(() => import('./CodeEditor.js').then(module => ({ default: module.CodeEditor })));
 
@@ -96,16 +98,7 @@ export function FileEditorTab({
     }
     dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: target.name } });
   }, [dispatch, onOpenWith, path, rawUrl, workingTreeId]);
-  const actions = (
-    <PreviewActions
-      path={fullPath}
-      onOpenWith={handleOpenTarget}
-      externalEditors={externalEditors}
-      openApps={openApps}
-      installedApps={installedApps}
-      onConfigureEditors={onConfigureEditors}
-    />
-  );
+  const opening = { path: fullPath, onOpenWith: handleOpenTarget, externalEditors, openApps, installedApps, onConfigureEditors };
   const [moved] = useState(() => movedEdits<{ load: LoadState; text: string | null; mode: 'source' | 'preview' }>(tabId));
   const [load, setLoad] = useState<LoadState>(moved?.load ?? { phase: 'loading' });
   const [text, setText] = useState<string | null>(moved?.text ?? null);
@@ -202,26 +195,16 @@ export function FileEditorTab({
   if (unsupported || ((rootPath || workingTreeId === null) && load.phase === 'error' && load.message === t('editor.notReadable'))) {
     return (
       <div className="doc-view file-editor">
-        <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>
-        <div className="doc-body">
-          <PreviewActions
-            fallback
-            path={fullPath}
-            onOpenWith={handleOpenTarget}
-            externalEditors={externalEditors}
-            openApps={openApps}
-            installedApps={installedApps}
-            onConfigureEditors={onConfigureEditors}
-          />
-        </div>
+        <ToolRow><FilePath path={path} /><span className="tool-gap" /><PreviewActions {...opening} /></ToolRow>
+        <div className="doc-body"><PreviewUnavailable {...opening} /></div>
       </div>
     );
   }
   if (isImage) {
     return (
       <div className="doc-view file-editor" data-testid="file-editor">
-        {actions && <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>}
-        <div className="doc-body file-image"><img src={rawUrl} alt={path.split('/').pop() ?? path} /></div>
+        <ToolRow><FilePath path={path} /><span className="tool-gap" /><PreviewActions {...opening} /></ToolRow>
+        <div className="doc-body doc-picture"><img src={rawUrl} alt={path.split('/').pop() ?? path} /></div>
       </div>
     );
   }
@@ -231,43 +214,46 @@ export function FileEditorTab({
   const lines = shown ? shown.split('\n').length : 0;
   return (
     <div className="doc-view file-editor" data-testid="file-editor" onKeyDown={onKeyDown}>
-      <div className="fhead">
-        <span>{languageForFile(path)}</span>
-        {load.phase === 'ready' && <span>{t('ide.file.lines').replace('{n}', String(lines))}</span>}
-        {workingTreeId === null && load.phase === 'ready' && <span data-testid="file-read-only" title={t('files.readOnlyMore')}>{t('files.readOnly')}</span>}
-        <span className="sp" />
-        {status === 'saving' && <span className="file-state" data-testid="file-saving">{t('editor.saving')}</span>}
-        {status === 'saved' && !dirty && <span className="file-state" data-testid="file-saved">{t('editor.saved')}</span>}
-        {canPreview && (
-          <span className="seg-sm" role="group" aria-label={t('ide.file.view')}>
-            <button type="button" className={mode === 'source' ? 'on' : ''} aria-pressed={mode === 'source'}
-                    data-testid="file-mode-source" onClick={() => setMode('source')}>{t('ide.file.source')}</button>
-            <button type="button" className={mode === 'preview' ? 'on' : ''} aria-pressed={mode === 'preview'}
-                    data-testid="file-mode-preview" onClick={() => setMode('preview')}>{t('ide.file.preview')}</button>
+      <ToolRow>
+        <FilePath path={path} />
+        {load.phase === 'ready' && (
+          <span className="tool-note">
+            <span>{languageForFile(path)}</span>
+            <span>{t('ide.file.lines').replace('{n}', String(lines))}</span>
           </span>
         )}
-        {actions}
-      </div>
+        {workingTreeId === null && load.phase === 'ready' && <span className="tool-state" data-testid="file-read-only" {...tip(t('files.readOnlyMore'))}>{t('files.readOnly')}</span>}
+        <span className="tool-gap" />
+        {status === 'saving' && <span className="tool-state" role="status" data-testid="file-saving">{t('editor.saving')}</span>}
+        {status === 'saved' && !dirty && <span className="tool-state" role="status" data-testid="file-saved">{t('editor.saved')}</span>}
+        {canPreview && <FileViewSwitch value={mode} onChange={setMode} testIdPrefix="file-mode" />}
+        <PreviewActions {...opening} />
+      </ToolRow>
       {status === 'conflict' && (
-        <div className="file-banner warn" role="alert" data-testid="file-conflict">
-          <span>{t('editor.conflict')}</span>
-          <button type="button" className="btn xs secondary" onClick={() => { void read(); }}>{t('editor.reload')}</button>
-          <button type="button" className="btn xs ghost" onClick={() => { void save({ overwrite: true }); }}>{t('editor.overwrite')}</button>
-        </div>
+        <Banner tone="warning" role="alert" data-testid="file-conflict" action={(
+          <>
+            <Button size="sm" onClick={() => { void read(); }}>{t('editor.reload')}</Button>
+            <Button size="sm" onClick={() => { void save({ overwrite: true }); }}>{t('editor.overwrite')}</Button>
+          </>
+        )}>
+          {t('editor.conflict')}
+        </Banner>
       )}
       {status === 'failed' && (
-        <div className="file-banner danger" role="alert" data-testid="file-save-failed">
-          <span>{t('editor.saveFailedWith').replace('{error}', saveError)}</span>
-          <button type="button" className="btn xs secondary" onClick={() => { void save(); }}>{t('editor.retry')}</button>
-        </div>
+        <Banner tone="danger" data-testid="file-save-failed" action={<Button size="sm" onClick={() => { void save(); }}>{t('editor.retry')}</Button>}>
+          {t('editor.saveFailedWith').replace('{error}', saveError)}
+        </Banner>
       )}
       <div className="doc-body file-body">
-        {load.phase === 'loading' && <div className="sheet-empty"><span className="spinner" aria-hidden="true" /> {t('sheet.loading')}</div>}
-        {load.phase === 'error' && <div className="sheet-empty" role="alert">{load.message}</div>}
+        {load.phase === 'loading' && <EmptyLine middle busy>{t('sheet.loading')}</EmptyLine>}
+        {load.phase === 'error' && (
+          <EmptyState kind="unavailable" role="alert" title={t('sheet.loadFailed.title')} description={load.message}
+                      action={<Button size="sm" onClick={() => { setLoad({ phase: 'loading' }); void read(); }}>{t('sheet.retry')}</Button>} />
+        )}
         {load.phase === 'ready' && mode === 'preview' && canPreview && <FilePreview path={path} text={shown} />}
         {load.phase === 'ready' && (
           <div className="file-source" hidden={mode === 'preview' && canPreview}>
-            <Suspense fallback={<div className="sheet-empty"><span className="spinner" aria-hidden="true" /> {t('sheet.loading')}</div>}>
+            <Suspense fallback={<EmptyLine middle busy>{t('sheet.loading')}</EmptyLine>}>
               <CodeEditor
                 path={path}
                 modelKey={(workingTreeId ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}

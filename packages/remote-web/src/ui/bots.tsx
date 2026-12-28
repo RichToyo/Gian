@@ -14,8 +14,8 @@ import {
   MessageSquare, Microscope, Newspaper, Notebook, Palette, Radar, Rocket, Server, Shield, ShieldCheck,
   Sparkles, Target, Telescope, Terminal, Users, Wallet, Wrench, type LucideIcon,
 } from 'lucide-react';
-import { MarkdownText, UserMessage, type MsgItem, type TranscriptExtra, type TranscriptItem } from '@gian/chat-ui';
-import { BOT_COLORS, DEFAULT_BOT_ICON, defaultBotColor, type BotColor, type BotIcon } from '@gian/shared';
+import { EventNote, MarkdownText, UserMessage, type MsgItem, type TranscriptExtra, type TranscriptItem } from '@gian/chat-ui';
+import { BOT_COLORS, DEFAULT_BOT_ICON, defaultBotColor, formatTime, type BotColor, type BotIcon } from '@gian/shared';
 import type { BotsReadResult, RemoteBot } from '@gian/remote-protocol';
 import {
   botPartItem, botPillParts, botStateLabelKey, botsState, transcriptBotIds, visibleBots,
@@ -23,7 +23,7 @@ import {
 import { mutationsEnabled, type BotLocalSend } from '../controller/types.js';
 import { useT } from '../i18n/index.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
-import { formatClock, formatRelativeTime } from './format.js';
+import { formatRelativeTime } from './format.js';
 import { Icon } from './icons.js';
 import { useViewportMode } from './viewport.js';
 
@@ -271,7 +271,7 @@ export function BotMessageStatus({ working, seenAt }: { working: boolean; seenAt
   return (
     <div className="rw-me-st seen" data-testid="rw-bot-message-status">
       <CheckCheck size={14} aria-hidden />
-      {t('bots.message.seen', { time: formatClock(seenAt) })}
+      {t('bots.message.seen', { time: formatTime(seenAt) })}
     </div>
   );
 }
@@ -303,21 +303,12 @@ export function botTranscriptExtras(input: {
     extras.push({
       id: row.id,
       afterTs: note.at,
-      node: (
-        <div
-          className={`event-line${row.targetSessionId ? ' has-target' : ''}`}
-          data-testid="event-line"
-          {...(row.targetSessionId ? { 'data-target-session': row.targetSessionId, role: 'button', tabIndex: 0 } : {})}
-        >
-          <span className="event-tag">{row.tag}</span>
-          <span className="event-text"><MarkdownText linksOnly>{row.text}</MarkdownText></span>
-        </div>
-      ),
+      node: <EventNote item={row} />,
     });
   }
   const bubble = (id: string, text: string, at: number, status: ReactNode, pending = false) => {
     const item: MsgItem = { kind: 'user', id, text, exec: 'claude', ts: at, turn: 0, ...(pending ? { pending: true } : {}) };
-    extras.push({ id, afterTs: at, node: <UserMessage item={item} sendStatus={status} /> });
+    extras.push({ id, afterTs: at, author: 'user', node: ({ continued }) => <UserMessage item={item} continued={continued} sendStatus={status} /> });
   };
   const hostKeys = new Set<string>();
   for (const message of input.detail?.pending ?? []) {

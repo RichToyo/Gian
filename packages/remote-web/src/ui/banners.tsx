@@ -5,17 +5,13 @@
  * and the transcript is marked stale with the snapshot time.
  */
 
+import { formatTime } from '@gian/shared';
 import type { ConnectionState } from '../controller/types.js';
 import { mutationsEnabled } from '../controller/types.js';
 import { useT } from '../i18n/index.js';
 import { useRemoteActions } from './controller-context.js';
 import { Icon } from './icons.js';
 import { HostSelector } from './host-selector.js';
-
-function formatTime(ts: number): string {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
 
 export function isStaleConnection(connection: ConnectionState): boolean {
   return !mutationsEnabled(connection);

@@ -14,9 +14,10 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore, type PageQuery } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
-import { createRuntime, FLOAT_BELOW_PX, HostConversationTab } from '../src/conversations/HostConversations.js';
-import { clearScopeMemory, readDraft, scopeKey, writeScroll } from '../src/conversations/scope-memory.js';
+import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
+import { clearScopeMemory, keepScroll, readDraft, readScroll, scopeKey, writeScroll } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory, ConversationOwnerSend, ConversationThread } from '../src/conversations/shared-types.js';
+import { sendInline, typeInlineComposer } from './inline-composer-test-utils.js';
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -60,18 +61,18 @@ async function setup(adapter: FixtureConversations = fixtureConversations(), ini
 describe('drafts per channel and root', () => {
   it('keeps the main composer draft per channel, apart from each thread’s', async () => {
     const { user } = await setup();
-    await user.type(screen.getByRole('textbox', { name: 'Message #Build' }), 'Half a thought');
+    typeInlineComposer(screen.getByRole('textbox', { name: 'Message #Build' }), 'Half a thought');
     await user.click(screen.getByRole('button', { name: 'switch' }));
     const dm = await screen.findByRole('textbox', { name: 'Message Inbox' });
-    expect(dm).toHaveValue('');
-    await user.type(dm, 'For Inbox');
+    expect(dm.textContent).toBe('');
+    typeInlineComposer(dm, 'For Inbox');
     await user.click(screen.getByRole('button', { name: 'switch' }));
-    expect(await screen.findByRole('textbox', { name: 'Message #Build' })).toHaveValue('Half a thought');
+    expect(await screen.findByRole('textbox', { name: 'Message #Build' })).toHaveTextContent('Half a thought');
     await user.click(screen.getByTestId('thread-link-question'));
     const pane = await screen.findByTestId('thread-pane');
-    expect(within(pane).getByRole('textbox')).toHaveValue('');
+    expect(within(pane).getByRole('textbox').textContent).toBe('');
     await user.click(screen.getByRole('button', { name: 'switch' }));
-    expect(await screen.findByRole('textbox', { name: 'Message Inbox' })).toHaveValue('For Inbox');
+    expect(await screen.findByRole('textbox', { name: 'Message Inbox' })).toHaveTextContent('For Inbox');
     expect(readDraft(scopeKey('build', null)).text).toBe('Half a thought');
   });
 });
@@ -83,10 +84,10 @@ describe('failed delivery', () => {
     const attempts = flaky(adapter, failures);
     const { user } = await setup(adapter);
     const box = screen.getByRole('textbox', { name: 'Message #Build' });
-    await user.type(box, 'Ship it{Enter}');
+    sendInline(box, 'Ship it');
     const failed = await screen.findByRole('alert');
     expect(failed).toHaveTextContent('Not delivered.');
-    expect(box).toHaveValue('Ship it');
+    expect(box).toHaveTextContent('Ship it');
     await user.click(screen.getByTestId('main-retry'));
     await waitFor(() => expect(attempts).toHaveLength(2));
     expect(await screen.findByTestId('main-retry')).toBeInTheDocument();
@@ -94,7 +95,7 @@ describe('failed delivery', () => {
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(new Set(attempts.map(attempt => attempt.clientKey)).size).toBe(1);
     expect(sends(adapter)[0]).toMatchObject({ action: 'post', text: 'Ship it', clientKey: attempts[0]!.clientKey });
-    await waitFor(() => expect(box).toHaveValue(''));
+    await waitFor(() => expect(box.textContent).toBe(''));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(readDraft(scopeKey('build', null))).toEqual({ text: '', also: false, key: null, parts: { uploads: [], pastes: [], paths: [] }, mentionedBotIds: [] });
   });
@@ -104,9 +105,9 @@ describe('failed delivery', () => {
     const attempts = flaky(adapter, { count: 1 });
     const { user } = await setup(adapter);
     const box = screen.getByRole('textbox', { name: 'Message #Build' });
-    await user.type(box, 'Ship it{Enter}');
+    sendInline(box, 'Ship it');
     await screen.findByRole('alert');
-    await user.type(box, ' now{Enter}');
+    sendInline(box, ' now');
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(attempts.map(attempt => attempt.text)).toEqual(['Ship it', 'Ship it now']);
     expect(attempts[1]!.clientKey).not.toBe(attempts[0]!.clientKey);
@@ -118,7 +119,7 @@ describe('failed delivery', () => {
     const { user } = await setup(adapter, 'build', { kind: 'thread', rootId: 'question' });
     const pane = await screen.findByTestId('thread-pane');
     await within(pane).findByText('Build passed.');
-    await user.type(within(pane).getByRole('textbox'), 'On it');
+    typeInlineComposer(within(pane).getByRole('textbox'), 'On it');
     await user.click(within(pane).getByRole('checkbox', { name: 'Also send to #Build' }));
     await user.click(within(pane).getByRole('button', { name: 'Send reply' }));
     await within(pane).findByRole('alert');
@@ -126,7 +127,7 @@ describe('failed delivery', () => {
     await user.click(within(pane).getByTestId('thread-retry'));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ action: 'reply', rootId: 'question', alsoSend: true, clientKey: attempts[0]!.clientKey });
-    await waitFor(() => expect(within(pane).getByRole('textbox')).toHaveValue(''));
+    await waitFor(() => expect(within(pane).getByRole('textbox').textContent).toBe(''));
   });
 });
 
@@ -231,6 +232,39 @@ describe('thread focus and return', () => {
     await screen.findByRole('textbox', { name: 'Message #Build' });
     expect(scroller().scrollTop).toBe(200);
   });
+
+  it('goes by the message, not by pixels, when the view got narrower and every line longer', () => {
+    /** Ten messages of `tall` pixels in a view of 300, 40 below them. */
+    const view = (tall: number, top = 0) => {
+      const element = document.createElement('div');
+      Object.defineProperties(element, { clientHeight: { value: 300 }, scrollHeight: { value: tall * 10 + 40 } });
+      for (let n = 0; n < 10; n += 1) {
+        const row = document.createElement('article');
+        row.dataset.entryId = `m${n}`;
+        Object.defineProperties(row, { offsetTop: { value: n * tall }, offsetHeight: { value: tall }, offsetParent: { value: element } });
+        element.append(row);
+      }
+      element.scrollTop = top;
+      return element;
+    };
+    // Left with the end in sight: the last message is as far up as before.
+    keepScroll('end', view(100, 740));
+    expect(readScroll('end', 300, view(100))).toBe(740);
+    expect(readScroll('end', 300, view(160))).toBe(1340);
+    // A lower view still shows it whole; a taller one doesn't go further back.
+    expect(readScroll('end', 200, view(160))).toBe(1440);
+    expect(readScroll('end', 500, view(160))).toBe(1340);
+    // Left 30 below the start of the fifth.
+    keepScroll('middle', view(100, 430));
+    expect(readScroll('middle', 300, view(100))).toBe(430);
+    expect(readScroll('middle', 300, view(160))).toBe(670);
+    // Never past a message that got shorter, and by pixels when it is gone.
+    keepScroll('middle', view(100, 490));
+    expect(readScroll('middle', 300, view(60))).toBe(300);
+    const other = view(160);
+    other.querySelector('[data-entry-id="m4"]')!.remove();
+    expect(readScroll('middle', 300, other)).toBe(490);
+  });
 });
 
 describe('attachments', () => {
@@ -247,41 +281,9 @@ describe('attachments', () => {
     expect(tile).toHaveTextContent('failure.png');
     // The picture comes from the entry's attachment route (it survives a reload).
     expect(tile.querySelector('img')).toHaveAttribute('src', '/api/pa/channels/build/entries/question/attachments/shot');
-    const download = within(files).getByTestId('sent-file-log-download');
-    expect(download).toHaveAttribute('href', '/api/pa/channels/build/entries/question/attachments/log');
-    expect(download).toHaveAttribute('download', 'build.log');
+    // The file opens with a click (sent-file-card.test.tsx); nothing on its card saves it.
+    expect(within(files).getByRole('button', { name: 'build.log' })).toBeInTheDocument();
+    expect(files.querySelector('a')).toBeNull();
     expect(within(screen.getByTestId('timeline')).queryByTestId(`attachments-${'public'}`)).toBeNull();
-  });
-});
-
-describe('narrow tab', () => {
-  it('floats the thread pane over the conversation below the width, and docks it beside when wider', async () => {
-    const observers: Array<() => void> = [];
-    const original = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = class {
-      constructor(private readonly callback: () => void) { observers.push(() => this.callback()); }
-      observe() {}
-      disconnect() {}
-      unobserve() {}
-    } as unknown as typeof ResizeObserver;
-    let width = FLOAT_BELOW_PX - 160;
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return width; } });
-    try {
-      const store = new ConversationStore(fixtureConversations());
-      await act(async () => { await store.loadDirectory(); });
-      const runtime = createRuntime(store, null);
-      runtime.requestThread('build', 'question');
-      render(<LocaleProvider><HostConversationTab runtime={runtime} channelId="build" bots={[]} agentOf={() => null} onOpenWorker={() => undefined} /></LocaleProvider>);
-      const pane = await screen.findByTestId('thread-pane');
-      expect(pane).toHaveAttribute('data-mode', 'overlay');
-      expect(screen.getByTestId('conversation-build')).toHaveAttribute('data-pane', 'float');
-      width = FLOAT_BELOW_PX + 200;
-      act(() => { for (const notify of observers) notify(); });
-      expect(screen.getByTestId('thread-pane')).toHaveAttribute('data-mode', 'docked');
-    } finally {
-      globalThis.ResizeObserver = original;
-      if (descriptor) Object.defineProperty(HTMLElement.prototype, 'clientWidth', descriptor);
-    }
   });
 });

@@ -1,7 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Crop, Folder, MessageSquare, Paperclip, Plus, Search } from 'lucide-react';
+import { ChevronDown, Crop, Folder, MessageSquare, Paperclip, Plus } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import { createPortal } from 'react-dom';
 import type {
   ApprovalMode,
   ComposerDocument,
@@ -66,11 +65,12 @@ import {
   filterFileOptions,
 } from '../components/composer/capabilities.js';
 import { AgentLogo } from '../components/AgentLogo.js';
-import {
-  CatalogOptionsMenu,
-  catalogOptionSummary,
-} from '../components/composer/catalog-options-menu.js';
-import { useUpDrop } from '../components/composer/option-drops.js';
+import { ComposerBox } from '../components/composer/ComposerBox.js';
+import { canAsk, kindsOf, pathOf, useLongWait, type DroppedFile } from '../components/composer/local-things.js';
+import { catalogEntries, catalogSummary, ComposerOptions, type ComposerOption } from '../components/composer/composer-options.js';
+import { pastedFiles } from '../components/composer/paste.js';
+import { FileChip, ImageTile } from '../im-composer/ImChips.js';
+import { AddButton, SendGroup, TranslateButton, useFormatting, WriteTools, type AddItem } from '../components/composer/write-tools.js';
 import {
   ContextReferencePopover,
   REFERENCE_ICONS,
@@ -80,14 +80,16 @@ import {
 } from '../components/composer/reference-popover.js';
 import type { ReferenceAnchor } from '../components/composer/reference-popover.js';
 import {
+  asAttachments,
   composerReferenceIds,
   contextReferenceLabel,
   draftContextItems,
   EMPTY_DOCUMENT,
   legacyDocument,
 } from '../components/composer/draft-document.js';
+import { readStoredDraft, storeDraft } from '../components/composer/draft-store.js';
 import { InlineComposerEditor } from '../components/composer/InlineComposerEditor.js';
-import { useComposerDraft, useStoredDraft } from '../components/composer/use-composer-draft.js';
+import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from '../components/composer/use-composer-draft.js';
 import {
   SessionReferencePicker,
   type SessionReferenceChoice,
@@ -111,11 +113,11 @@ import {
 } from '../screenshot-drafts.js';
 import { publishScreenshotTarget, startScreenshotCapture } from '../screenshot-target.js';
 import { ImageZoomContext } from '../transcript/items.js';
-import { AutoTranslationChip } from '../translation/TranslationControls.js';
 import { translationRequest } from '../operations/translation.js';
 import '../translation/translation.css';
 
 export { newSessionDraftStorageKey } from '../screenshot-drafts.js';
+import { Alert, Button, Checkbox, Input, Select, Status, tip, useMenuButton } from '../ui/index.js';
 
 export interface NewSessionFirstAttachment extends NewSessionScreenshotDraftAttachment {
   blob: Blob;
@@ -334,8 +336,13 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+function writeNewSessionDraft(scope: NewSessionDraftScope, draft: NewSessionDraft): void {
+  try { storeDraft(newSessionDraftStorageKey(scope), draft); } catch { /* No storage: the draft lives as long as the page. */ }
+}
+
 function readNewSessionDraft(scope: NewSessionDraftScope | null): NewSessionDraft | null {
-  return scope ? readJson<NewSessionDraft>(newSessionDraftStorageKey(scope)) : null;
+  if (!scope) return null;
+  try { return readStoredDraft(newSessionDraftStorageKey(scope)); } catch { return null; }
 }
 
 export function clearNewSessionDraft(scope: NewSessionDraftScope): void {
@@ -356,7 +363,7 @@ function NewSessionHeader({ onCancel, creating }: { onCancel(): void; creating: 
   return <div className="main-head session-chat-head">
     <div className="main-head-l"><span className="main-title">{t('coding.new.title')}</span></div>
     <div className="main-head-r">
-      <button className="btn ghost sm" onClick={onCancel} disabled={creating}>{t('coding.new.cancel')}</button>
+      <Button size="sm" variant="ghost" onClick={onCancel} disabled={creating}>{t('coding.new.cancel')}</Button>
     </div>
   </div>;
 }
@@ -456,7 +463,10 @@ export function NewSessionView({
   const [screenshotAttachments, setScreenshotAttachments, latestScreenshots] = useLatestState<
     NewSessionScreenshotDraftAttachment[]
   >(() => draft?.screenshotAttachments ?? []);
+  /** Dropped or pasted, and the desktop still looks whether each is a file or a folder: a chip and a card with the name. */
+  const [waiting, setWaiting, latestWaiting] = useLatestState<ReadonlyArray<{ id: string; name: string }>>([]);
   const latestParts = (): DraftParts => [composer.latest(), latestContextItems(), latestScreenshots()];
+  const shownItems = (): MessageContextItem[] => inWords(composer.latest(), latestContextItems());
   const [screenshotPreviews, setScreenshotPreviews] = useState<Record<string, string>>({});
   const [preparingAttachments, setPreparingAttachments] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -496,14 +506,7 @@ export function NewSessionView({
   const [catalogRefreshing, setCatalogRefreshing] = useState(Boolean(executor));
   const [models, setModels] = useState<ProxyModel[]>([]);
   const [proxyModes, setProxyModes] = useState<ProxyModeCapabilities[]>([]);
-  const [wsQuery, setWsQuery] = useState('');
-  const agentDrop = useUpDrop(280);
-  const wsDrop = useUpDrop(320);
-  const modelDrop = useUpDrop(320);
-  const thinkDrop = useUpDrop(210);
-  const modeDrop = useUpDrop(340, { align: 'right' });
-  const addDrop = useUpDrop(220, { align: 'right' });
-  const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ left: number; bottom: number } | null>(null);
+  const [sessionPickerAnchor, setSessionPickerAnchor] = useState<Element | null>(null);
   const [resourcePicking, setResourcePicking] = useState(false);
   const [activeReference, setActiveReference] = useState<{
     id: string;
@@ -517,6 +520,8 @@ export function NewSessionView({
   const submittingRef = useRef(false);
   const catalogResolveSignature = useRef('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const formatting = useFormatting();
   const screenshotAvailable = !!desktopBridge()?.screenshot;
   const resourcePickerAvailable = !!desktopBridge()?.resources;
 
@@ -763,7 +768,7 @@ export function NewSessionView({
   useStoredDraft<DraftParts>([composerDocument, contextItems, screenshotAttachments], latestParts, parts => {
     const owner = activeDraftScope();
     if (owner) {
-      writeJson(newSessionDraftStorageKey(owner), currentDraft(parts));
+      writeNewSessionDraft(owner, currentDraft(parts));
       if (owner.kind === 'workspace') {
         try { localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, owner.id); } catch { /* best-effort */ }
       }
@@ -782,6 +787,17 @@ export function NewSessionView({
     draftScope?.id,
   ]);
 
+  // A file that was taken out goes for good when the page does, and undo with it.
+  const takenOut = useRef(new Set<string>());
+  const dropTakenOut = useRef(() => {});
+  dropTakenOut.current = () => {
+    const owner = activeDraftScope();
+    const shown = new Set(inWords(composer.latest(), latestScreenshots()).map(file => file.id));
+    if (owner) for (const file of latestScreenshots()) if (takenOut.current.has(file.id) && !shown.has(file.id)) void removeNewSessionScreenshot(owner, file.id);
+    takenOut.current.clear();
+  };
+  useEffect(() => () => dropTakenOut.current(), []);
+
   const currentScope = activeDraftScope();
   const currentScopeKey = currentScope ? `${currentScope.environmentId ?? 'local'}:${currentScope.kind}:${currentScope.id}` : '';
   const selectedWorkspace = workspaces.find(w => w.id === selectedWs) ?? null;
@@ -792,7 +808,7 @@ export function NewSessionView({
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
   const selectedWorkspacePath = selectedWorkspace?.path ?? null;
   const fileMentionEnabled = selectedWorkspaceId !== null
-    && contextItems.length < MAX_MESSAGE_CONTEXT_ITEMS;
+    && inWords(composerDocument, contextItems).length < MAX_MESSAGE_CONTEXT_ITEMS;
   const handleFileQuery = useCallback(async (query: string) => {
     if (!selectedWorkspaceId || !selectedWorkspacePath) return [];
     const files = await fetchWorkingTreeFilesCached(`ws:${selectedWorkspaceId}`);
@@ -818,13 +834,12 @@ export function NewSessionView({
       const additions = detail.attachments.filter(item => !known.has(item.id));
       setScreenshotAttachments(detail.attachments);
       setAttachmentError(null);
+      const waited = new Set(latestWaiting().map(item => item.id));
       for (const attachment of additions) {
-        editorRef.current?.insertReference({
-          id: attachment.id,
-          referenceType: 'attachment',
-          label: attachment.name,
-        });
+        const chip = { id: attachment.id, referenceType: 'attachment' as const, label: attachment.name };
+        if (waited.has(attachment.id)) editorRef.current?.turnReference(chip); else editorRef.current?.insertReference(chip);
       }
+      setWaiting(previous => previous.filter(item => !detail.attachments.some(attachment => attachment.id === item.id)));
       requestAnimationFrame(() => editorRef.current?.focus());
     };
     window.addEventListener(NEW_SESSION_SCREENSHOT_EVENT, onScreenshot);
@@ -966,16 +981,10 @@ export function NewSessionView({
     && !specialOptionIds.has(option.id)
     && optionVisible(option, catalogViewValues)
   ));
-  const turnExtrasSummary = catalogOptionSummary(turnExtras, catalogViewValues);
   const canAttachLocalFile = catalog.input.length === 0
     || inputTypeAdvertised(catalog, 'localFile', catalogValues);
 
   const wsRows = workspaces.filter(w => w.name !== '__gian_root__');
-  const query = wsQuery.trim().toLowerCase();
-  const filteredWs = query
-    ? wsRows.filter(w => w.name.toLowerCase().includes(query))
-    : wsRows;
-
   function commitTurnChoices(
     updates: Array<[ConfigOption | undefined, ConfigValue | null | undefined]>,
   ) {
@@ -1017,10 +1026,7 @@ export function NewSessionView({
   }
 
   function pickWorkspace(nextWorkspaceId: string) {
-    if (nextWorkspaceId === selectedWs) {
-      wsDrop.setOpen(false);
-      return;
-    }
+    if (nextWorkspaceId === selectedWs) return;
 
     if (draftScope?.kind === 'task') {
       // The Task is the owner; Workspace is simply one field inside that
@@ -1031,8 +1037,9 @@ export function NewSessionView({
       // loading the target so neither side can overwrite the other.
       const currentOwner = activeDraftScope();
       if (currentOwner) {
-        writeJson(newSessionDraftStorageKey(currentOwner), currentDraft());
+        writeNewSessionDraft(currentOwner, currentDraft());
       }
+      dropTakenOut.current();
       const nextOwner = { kind: 'workspace' as const, id: nextWorkspaceId };
       const savedNextDraft = readNewSessionDraft(nextOwner);
       // A never-opened Workspace starts with a blank goal/title but keeps the
@@ -1058,7 +1065,6 @@ export function NewSessionView({
       setMode(nextDraft.approvalMode ?? null);
       setServiceTier(nextDraft.serviceTier ?? null);
     }
-    wsDrop.setOpen(false);
   }
 
   const canCreate = !!selectedWorkspace
@@ -1068,7 +1074,7 @@ export function NewSessionView({
     && !preparingAttachments
     && !catalogRefreshing
     && !createUnknown;
-  const canSend = canCreate && composerDocument.segments.length > 0;
+  const canSend = canCreate && composerDocument.segments.length > 0 && inWords(composerDocument, waiting).length === 0;
 
   async function translationSetupReady(): Promise<boolean> {
     try {
@@ -1119,7 +1125,7 @@ export function NewSessionView({
     // The draft as it is on screen now, not as last rendered: Enter may come
     // before React drew the last letter.
     const parts = latestParts();
-    if (parts[0].segments.length === 0) return;
+    if (parts[0].segments.length === 0 || inWords(parts[0], latestWaiting()).length > 0) return;
     submittingRef.current = true;
     setPreparingAttachments(true);
     try {
@@ -1190,7 +1196,7 @@ export function NewSessionView({
       ...payload,
       firstMessage: composerDocumentUserText(document).trim(),
       ...(autoTranslate ? { autoTranslate: true } : {}),
-      ...(referenceIds.size > 0 ? { composerDocument: document } : {}),
+      ...(referenceIds.size > 0 ? { composerDocument: asAttachments(document, referencedAttachments) } : {}),
       ...(firstAttachments.length > 0 ? { firstAttachments } : {}),
       ...(referencedContextItems.length > 0 ? { contextItems: referencedContextItems } : {}),
     });
@@ -1199,11 +1205,10 @@ export function NewSessionView({
   }
 
   function startNewWorkspace() {
-    wsDrop.setOpen(false);
     // The continuous draft already owns the full form. Keep the return flag
     // so App can reopen the page with the newly created Workspace selected.
     const owner = activeDraftScope();
-    if (owner) writeJson(newSessionDraftStorageKey(owner), currentDraft());
+    if (owner) writeNewSessionDraft(owner, currentDraft());
     try { localStorage.setItem(RETURN_KEY, '1'); } catch { /* best-effort */ }
     onNewWorkspace();
   }
@@ -1223,19 +1228,14 @@ export function NewSessionView({
     if (activeReference && !referenceIds.has(activeReference.id)) setActiveReference(null);
   }
 
-  function removeScreenshot(id: string): void {
-    const owner = activeDraftScope();
-    if (!owner) return;
+  /** A file and its chip are one, as in a session: undo brings back both. */
+  function removeResource(id: string): void {
     editorRef.current?.removeReference(id);
-    setScreenshotAttachments(previous => previous.filter(item => item.id !== id));
-    void removeNewSessionScreenshot(owner, id);
+    takenOut.current.add(id);
   }
 
-  function removeContextItem(id: string): void {
-    editorRef.current?.removeReference(id);
-    setContextItems(previous => previous.filter(item => item.id !== id));
-  }
-
+  const shownFiles = inWords(composerDocument, screenshotAttachments), shownFolders = foldersInWords(composerDocument, contextItems);
+  const showWaiting = useLongWait(waiting.length > 0), shownWaiting = showWaiting ? inWords(composerDocument, waiting) : [];
   const activeContextItem = activeReference
     ? contextItems.find(item => item.id === activeReference.id) ?? null
     : null;
@@ -1247,7 +1247,6 @@ export function NewSessionView({
     : undefined;
 
   async function startNewSessionScreenshot(): Promise<void> {
-    addDrop.setOpen(false);
     setAttachmentError(null);
     const result = await startScreenshotCapture();
     if (result.ok) return;
@@ -1257,23 +1256,13 @@ export function NewSessionView({
     else if (!result.error) setAttachmentError(t('screenshot.startFailed'));
   }
 
-  function openSessionReferencePicker(): void {
-    const rect = addDrop.btnRef.current?.getBoundingClientRect();
-    addDrop.setOpen(false);
-    if (!rect) return;
-    setSessionPickerAnchor({
-      left: rect.left,
-      bottom: window.innerHeight - rect.top + 6,
-    });
-  }
-
   function handleSessionReference(choice: SessionReferenceChoice): void {
     setSessionPickerAnchor(null);
     // The draft has no session yet; any existing session may be referenced.
     // The menu row disables at the context cap, and a repeated pick of the
     // same conversation is a no-op.
-    if (latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (latestContextItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
+    if (shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
+    if (shownItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
     const item: MessageContextItem = {
       type: 'session',
       id: crypto.randomUUID(),
@@ -1293,7 +1282,6 @@ export function NewSessionView({
   }
 
   async function pickComposerResources(): Promise<void> {
-    addDrop.setOpen(false);
     setResourcePicking(true);
     setAttachmentError(null);
     try {
@@ -1313,7 +1301,7 @@ export function NewSessionView({
         setAttachmentError(t('composer.context.filesRejected'));
       }
       const folders = result.resources.filter(resource => resource.type === 'folder');
-      const paths = new Set(latestContextItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
+      const paths = new Set(shownItems().flatMap(item => item.type === 'folder' ? [item.path] : []));
       const additions: MessageContextItem[] = folders
         .filter(folder => {
           if (paths.has(folder.path)) return false;
@@ -1326,7 +1314,7 @@ export function NewSessionView({
           path: folder.path,
           name: folder.name,
         }))
-        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - latestContextItems().length));
+        .slice(0, Math.max(0, MAX_MESSAGE_CONTEXT_ITEMS - shownItems().length));
       setContextItems(previous => [...previous, ...additions]);
       for (const item of additions) {
         editorRef.current?.insertReference({
@@ -1349,37 +1337,38 @@ export function NewSessionView({
    *  there is nothing to upload to. `storeNewSessionAttachment` dispatches the
    *  screenshot event, which the listener above uses to refresh chip state. */
   async function addFiles(files: File[]): Promise<void> {
-    const owner = activeDraftScope();
-    if (!owner || files.length === 0) return;
+    if (files.length === 0) return;
     setAttachmentError(null);
-    for (const file of files) {
-      if (file.size > MAX_FILE_BYTES) {
-        setAttachmentError(t('composer.attachment.tooLarge'));
-        continue;
-      }
-      try {
-        await storeNewSessionAttachment(owner, { name: file.name, blob: file });
-      } catch {
-        setAttachmentError(t('screenshot.restoreFailed'));
-      }
+    for (const file of files) await stage(file);
+  }
+
+  /** `id`: the chip that waits for it in the words; false: it is no part of the draft. */
+  async function stage(file: File, id?: string): Promise<boolean> {
+    const owner = activeDraftScope();
+    if (!owner) return false;
+    if (file.size > MAX_FILE_BYTES) {
+      setAttachmentError(t('composer.attachment.tooLarge'));
+      return false;
+    }
+    try {
+      await storeNewSessionAttachment(owner, { name: file.name, blob: file, ...(id ? { id } : {}) });
+      return true;
+    } catch {
+      setAttachmentError(t('screenshot.restoreFailed'));
+      return false;
     }
   }
 
   function handlePaste(event: ClipboardEvent): boolean {
-    const items = Array.from(event.clipboardData?.items ?? []);
-    const images = items.filter(item => item.kind === 'file' && item.type.startsWith('image/'));
-    if (images.length > 0) {
+    const pasted = pastedFiles(event.clipboardData);
+    if (pasted.length > 0) {
       event.preventDefault();
       const takenNames = new Set(latestScreenshots().map(attachment => attachment.name));
-      const files = images
-        .map(item => item.getAsFile())
-        .filter((file): file is File => file !== null)
-        .map(file => {
-          const name = dedupeAttachmentName(file.name || `paste-${Date.now()}.png`, takenNames);
-          takenNames.add(name);
-          return new File([file], name, { type: file.type });
-        });
-      void addFiles(files);
+      addThings(pasted.map(file => ({ file, folder: false })), file => {
+        const name = dedupeAttachmentName(file.name || `paste-${Date.now()}.png`, takenNames);
+        takenNames.add(name);
+        return new File([file], name, { type: file.type });
+      });
       return true;
     }
     const pastedText = typeof event.clipboardData?.getData === 'function'
@@ -1389,7 +1378,7 @@ export function NewSessionView({
     if (
       !pastedText
       || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || latestContextItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
+      || shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
     ) return false;
     const byteSize = new Blob([pastedText]).size;
     if (byteSize > MAX_PASTED_TEXT_BYTES) {
@@ -1419,6 +1408,50 @@ export function NewSessionView({
     return true;
   }
 
+  /** Files dropped on the page or pasted, as from "+". A folder goes by its place on disk, which only the app knows. */
+  function addThings(things: readonly DroppedFile[], upload: (file: File) => File = file => file): void {
+    setAttachmentError(null);
+    const known = things.filter(({ file }) => !canAsk(file));
+    void addFiles(known.filter(({ folder }) => !folder).map(({ file }) => upload(file)));
+    for (const { file, folder } of known) if (folder) addFolder(file);
+    // The desktop says what each of the others is; their chips and cards wait, and creating with them.
+    const asked = things.filter(({ file }) => canAsk(file)).map(thing => ({ ...thing, id: crypto.randomUUID() }));
+    if (asked.length > 0) {
+      setWaiting(previous => [...previous, ...asked.map(({ id, file }) => ({ id, name: file.name }))]);
+      for (const { id, file } of asked) editorRef.current?.insertReference({ id, referenceType: 'context', label: file.name });
+      void kindsOf(asked).then(async kinds => {
+        const settle = (id: string, added: boolean) => {
+          if (!added) editorRef.current?.removeReference(id);
+          setWaiting(previous => previous.filter(item => item.id !== id));
+        };
+        const gone: string[] = [], files: typeof asked = [];
+        asked.forEach((thing, at) => {
+          const { id, file } = thing;
+          if (kinds[at] === 'folder') settle(id, addFolder(file, id));
+          else if (kinds[at] === 'file') files.push(thing);
+          else { gone.push(file.name); settle(id, false); }
+        });
+        for (const { id, file } of files) settle(id, await stage(upload(file), id));
+        if (gone.length > 0) setAttachmentError(t('imComposer.pickRejected').replace('{names}', gone.join(', ')));
+      });
+    }
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }
+
+  /** A folder's card and chip. `id`: its chip waits in the words. False: it is there already, or there is no room for it. */
+  function addFolder(file: File, id?: string): boolean {
+    const path = pathOf(file), known = shownItems();
+    if (!path) setAttachmentError(t('composer.context.foldersDesktopOnly'));
+    else if (known.length >= MAX_MESSAGE_CONTEXT_ITEMS) setAttachmentError(t('composer.context.limitReached'));
+    else if (!known.some(item => item.type === 'folder' && item.path === path)) {
+      const item: MessageContextItem = { type: 'folder', id: id ?? crypto.randomUUID(), path, name: file.name };
+      setContextItems(previous => [...previous, item]);
+      if (!id) editorRef.current?.insertReference({ id: item.id, referenceType: 'context', label: item.name });
+      return true;
+    }
+    return false;
+  }
+
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>): void {
     void addFiles(Array.from(event.target.files ?? []));
     // Reset input so the same file can be re-selected.
@@ -1432,41 +1465,114 @@ export function NewSessionView({
     }
   }
 
+  const agentMenu = useMenuButton(() => [
+    { kind: 'header', id: 'title', label: t('coding.new.agent.title') },
+    ...readyAgents.map(agent => ({
+      id: agent.id,
+      label: agent.name,
+      detail: agent.runtimeProfile?.verification === 'unverified' ? `${agent.proxyName} · ${t('coding.new.agent.unverifiedShort')}` : agent.proxyName,
+      picture: <AgentLogo proxy={agent.pluginId} size={24} />,
+      radio: true, checked: agentId === agent.id, testId: `ns-agent-option-${agent.id}`,
+      onSelect: () => setAgentId(agent.id),
+    })),
+  ], { label: t('coding.new.agent.title'), side: 'above' });
+  const workspaceMenu = useMenuButton(() => [
+    ...wsRows.map(workspace => ({
+      id: workspace.id, label: workspace.name, detail: workspace.path, radio: true, checked: selectedWs === workspace.id,
+      testId: `ns-workspace-option-${workspace.id}`, onSelect: () => pickWorkspace(workspace.id),
+    })),
+    ...(wsRows.length === 0 ? [{ kind: 'note' as const, id: 'none', label: t('coding.new.workspace.none') }] : []),
+    { kind: 'separator', id: 'sep' },
+    { id: 'new', label: t('coding.new.workspace.new'), icon: Plus, foot: true, testId: 'ns-workspace-new', onSelect: startNewWorkspace },
+  ], {
+    label: t('coding.new.workspace.title'), side: 'above',
+    filter: { placeholder: t('coding.new.workspace.search'), empty: t('coding.new.workspace.empty') },
+  });
+
+  const about = { model: t('composer.model.section'), effort: t('composer.reasoning.effort'), fast: turnFast?.description ?? t('composer.fast.title'), mode: t('composer.approval.title') };
+  const agentDefault = t('coding.new.chip.default');
+  const options: ComposerOption[] = [];
+  if (showModelChip && executor) {
+    options.push({
+      id: 'model', leaves: 4, about: about.model, label: modelLabel(displayModels, displayModel) || displayModel || about.model, testId: 'ns-model-chip', disabled: creating,
+      choices: displayModels.filter(candidate => !candidate.hidden).map(candidate => ({
+        id: candidate.model,
+        label: candidate.displayName,
+        detail: executor !== 'codex' ? candidate.description : null,
+        checked: candidate.model === displayModel || claudeModelFamily(displayModel) === candidate.model,
+        onSelect: () => pickModel(candidate.model),
+      })),
+    });
+  } else if (showNativeStatic) options.push({ id: 'model', leaves: 4, about: about.model, label: nativeDefaults?.model.trim() || agentDefault, testId: 'ns-model-chip', still: true });
+  if (showEffortChip && executor) {
+    options.push({
+      id: 'effort', leaves: 2, about: about.effort, label: effortLabel(executor, displayEffort) || about.effort, testId: 'ns-thinking-chip', disabled: creating,
+      choices: (turnEffort?.choices?.map(choice => String(choice.value)) ?? supportedEfforts(currentModelMeta)).map(level => ({
+        id: level,
+        label: effortLabel(executor, level),
+        checked: displayEffort === level,
+        onSelect: () => { setEffort(level); commitTurnChoices([[catalogEffort, level]]); },
+      })),
+    });
+  } else if (showNativeStatic) options.push({ id: 'effort', leaves: 2, about: about.effort, label: nativeDefaults?.thinking.trim() || agentDefault, testId: 'ns-thinking-chip', still: true });
+  if (showFastChip) {
+    options.push({
+      id: 'fast', leaves: 1, about: about.fast, label: turnFast?.displayName ?? t('composer.fast.button'), testId: 'ns-fast-chip', disabled: creating || !fastEnabled,
+      on: serviceTier === 'fast', onSwitch: () => setServiceTier(current => current === 'fast' ? null : 'fast'),
+    });
+  }
+  if (showApprovalChip) {
+    options.push({
+      id: 'mode', leaves: 3, about: about.mode, label: composerModeLabel(executor ?? 'claude', displayMode, advertisedModes, t), testId: 'ns-mode-chip',
+      choices: modeOptions.map(option => ({
+        id: option.key,
+        label: option.titleKey ? t(option.titleKey) : (option.label ?? option.key),
+        detail: option.descKey ? t(option.descKey) : (!option.titleKey ? option.description : null),
+        checked: displayMode === option.mode,
+        onSelect: () => {
+          setMode(option.mode);
+          if (catalogApproval) setCatalogValues(current => ({ ...current, [catalogApproval.id]: option.mode }));
+        },
+      })),
+    });
+  } else if (showNativeStatic) options.push({ id: 'mode', leaves: 3, about: about.mode, label: nativeDefaults?.mode.trim() || agentDefault, testId: 'ns-mode-chip', still: true });
+
+  const boxOff = creating || preparingAttachments || createUnknown;
+  const contextFull = inWords(composerDocument, contextItems).length >= MAX_MESSAGE_CONTEXT_ITEMS;
+  const adds: AddItem[] = [
+    {
+      id: 'add-files', label: t(resourcePickerAvailable ? 'composer.context.filesAndFolders' : 'composer.context.files'), icon: Paperclip,
+      ...(!resourcePickerAvailable && { detail: t('composer.context.foldersDesktopOnly') }),
+      onSelect: () => { if (resourcePickerAvailable) void pickComposerResources(); else fileInputRef.current?.click(); },
+    },
+    {
+      id: 'add-conversation', label: t('composer.context.referenceSession'), icon: MessageSquare, disabled: contextFull, ...(contextFull && { tip: t('composer.context.limitReached') }),
+      onSelect: () => setSessionPickerAnchor(addRef.current),
+    },
+    ...(screenshotAvailable ? [{ id: 'add-screenshot', label: t('screenshot.capture'), icon: Crop, onSelect: () => { void startNewSessionScreenshot(); } }] : []),
+  ];
+
   return (
-    <main className="main">
+    <main className="main" data-composer-pane>
       <NewSessionHeader onCancel={onCancel} creating={creating} />
       <div className="main-scroll">
         <div className="ns-center">
           {createError && (
-            <p className="spaces-error" role="alert" data-testid="session-create-error">
-              {createError}
-            </p>
+            <Alert tone="danger" data-testid="session-create-error">{createError}</Alert>
           )}
           {attachmentError && (
-            <p className="spaces-error" role="alert" data-testid="new-session-attachment-error">
-              {attachmentError}
-            </p>
+            <Alert tone="danger" data-testid="new-session-attachment-error">{attachmentError}</Alert>
           )}
           {translationSetupError && (
-            <p className="spaces-error" role="alert" data-testid="new-session-translation-error">
-              {translationSetupError}
-            </p>
+            <Alert tone="danger" data-testid="new-session-translation-error">{translationSetupError}</Alert>
           )}
           {catalogResolveError && (
-            <p className="spaces-error" role="alert" data-testid="new-session-catalog-error">
-              {catalogResolveError}
-            </p>
+            <Alert tone="danger" data-testid="new-session-catalog-error">{catalogResolveError}</Alert>
           )}
           {createUnknown && onVerifyCreate && (
-            <button
-              type="button"
-              className="btn secondary sm"
-              data-testid="session-create-refresh"
-              disabled={verifyingCreate}
-              onClick={onVerifyCreate}
-            >
+            <Button size="sm" data-testid="session-create-refresh" disabled={verifyingCreate} onClick={onVerifyCreate}>
               {verifyingCreate ? 'Refreshing sessions…' : 'Refresh sessions before retrying'}
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -1476,32 +1582,26 @@ export function NewSessionView({
             v2 review); the picked agent drives the chips inside the bar. */}
           <div className="ns-agent-row" data-testid="ns-agent-row">
           {agents === null ? (
-            <span className="composer-opt" data-testid="ns-agent-loading">
+            <span className="composer-option is-still" data-testid="ns-agent-loading">
               <span className="name">{t('common.loading')}</span>
             </span>
           ) : (agents?.length ?? 0) === 0 ? (
-            <span className="composer-opt" data-testid="ns-agent-empty">
+            <span className="composer-option is-still" data-testid="ns-agent-empty">
               <span className="name">{t('coding.new.executor.none')}</span>
             </span>
           ) : showAgentPicker ? (
-            <button
-              ref={agentDrop.btnRef}
-              type="button"
-              className={`composer-opt ns-agent-btn${agentDrop.open ? ' open' : ''}`}
-              data-testid="ns-agent-picker"
-              title={t('coding.new.agent.title')}
-              onClick={() => agentDrop.setOpen(open => !open)}
-            >
+            <button type="button" className="composer-option" data-testid="ns-agent-picker"
+                    {...tip(t('coding.new.agent.title'))} {...agentMenu.button}>
               {selectedAgent && (
                 <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} size={18} />
               )}
               <span className="name">
                 {selectedAgent ? selectedAgent.name : t('coding.new.agent.select')}
               </span>
-              <span className="caret cmp-caret" aria-hidden="true">▾</span>
+              <ChevronDown className="composer-option-caret" aria-hidden />
             </button>
           ) : selectedAgent ? (
-            <span className="composer-opt ns-chip-static" data-testid="ns-agent-picker">
+            <span className="composer-option is-still" data-testid="ns-agent-picker">
               <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} size={18} />
               <span className="name">{selectedAgent.name}</span>
             </span>
@@ -1513,20 +1613,14 @@ export function NewSessionView({
             </p>
           )}
 
-          <button
-            ref={wsDrop.btnRef}
-            type="button"
-            className={`composer-opt ns-ws-btn${wsDrop.open ? ' open' : ''}`}
-            data-testid="ns-workspace-chip"
-            title={t('coding.new.workspace.title')}
-            onClick={() => wsDrop.setOpen(open => !open)}
-            >
-              <Folder size={ICON_SIZE_SMALL} aria-hidden />
-              <span className="name">
-                {selectedWorkspace ? selectedWorkspace.name : t('coding.new.workspace.choose')}
-              </span>
-              <span className="caret cmp-caret" aria-hidden="true">▾</span>
-            </button>
+          <button type="button" className="composer-option" data-testid="ns-workspace-chip"
+                  {...tip(t('coding.new.workspace.title'))} {...workspaceMenu.button}>
+            <Folder size={ICON_SIZE_SMALL} aria-hidden />
+            <span className="name">
+              {selectedWorkspace ? selectedWorkspace.name : t('coding.new.workspace.choose')}
+            </span>
+            <ChevronDown className="composer-option-caret" aria-hidden />
+          </button>
 
             {sessionExtras.length > 0 && (
               <div className="composer-native-config ns-session-config" data-testid="ns-session-config">
@@ -1545,108 +1639,12 @@ export function NewSessionView({
               </div>
             )}
 
-          <AutoTranslationChip
-            on={autoTranslate}
-            title={t('translation.auto')}
-            label={t('translation.autoShort')}
-            testId="ns-auto-translation"
-            disabled={creating || createUnknown || checkingTranslation}
-            onClick={() => { void toggleAutoTranslate(); }}
-          />
           </div>
-        {agentDrop.open && agentDrop.pos && agents && createPortal(
-          <div
-            ref={agentDrop.popRef}
-            className="popover"
-            role="dialog"
-            style={{ left: agentDrop.pos.left, bottom: agentDrop.pos.bottom }}
-          >
-            <div className="mp-section-head">
-              <span className="mp-section-title">{t('coding.new.agent.title')}</span>
-            </div>
-            <div className="mp-list">
-              {readyAgents.map(agent => (
-                <button
-                  key={agent.id}
-                  type="button"
-                  className={`mp-row${agentId === agent.id ? ' active' : ''}`}
-                  data-testid={`ns-agent-option-${agent.id}`}
-                  onClick={() => { setAgentId(agent.id); agentDrop.setOpen(false); }}
-                >
-                  <span className="mp-check">{agentId === agent.id ? '✓' : ''}</span>
-                  <AgentLogo proxy={agent.pluginId} size={24} />
-                  <span className="mp-row-body">
-                    <span className="mp-row-title">{agent.name}</span>
-                    <span className={`mp-row-hint${agent.runtimeProfile?.verification === 'unverified' ? ' danger-text' : ''}`}>
-                      {agent.runtimeProfile?.verification === 'unverified'
-                        ? `${agent.proxyName} · ${t('coding.new.agent.unverifiedShort')}`
-                        : agent.proxyName}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>,
-          document.body,
-        )}
-        {wsDrop.open && wsDrop.pos && createPortal(
-          <div
-            ref={wsDrop.popRef}
-            className="popover ns-ws-pop"
-            role="dialog"
-            style={{ left: wsDrop.pos.left, bottom: wsDrop.pos.bottom }}
-          >
-            <div className="ns-ws-search">
-              <Search size={ICON_SIZE_SMALL} aria-hidden />
-              <input
-                className="ns-ws-search-input"
-                data-testid="ns-workspace-search"
-                placeholder={t('coding.new.workspace.search')}
-                value={wsQuery}
-                autoFocus
-                spellCheck={false}
-                onChange={event => setWsQuery(event.target.value)}
-              />
-            </div>
-            <div className="mp-list ns-ws-list">
-              {filteredWs.map(workspace => (
-                <button
-                  key={workspace.id}
-                  type="button"
-                  className={`mp-row${selectedWs === workspace.id ? ' active' : ''}`}
-                  data-testid={`ns-workspace-option-${workspace.id}`}
-                  onClick={() => pickWorkspace(workspace.id)}
-                >
-                  <span className="mp-check">{selectedWs === workspace.id ? '✓' : ''}</span>
-                  <span className="mp-row-body">
-                    <span className="mp-row-title">{workspace.name}</span>
-                    <span className="mp-row-hint">{workspace.path}</span>
-                  </span>
-                </button>
-              ))}
-              {filteredWs.length === 0 && (
-                <div className="mp-row" style={{ color: 'var(--text-3)', cursor: 'default' }}>
-                  <span className="mp-row-body">
-                    <span className="mp-row-title">{t('coding.new.workspace.empty')}</span>
-                  </span>
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className="ns-ws-new"
-              data-testid="ns-workspace-new"
-              onClick={startNewWorkspace}
-            >
-              <span aria-hidden="true">+</span>
-              <span>{t('coding.new.workspace.new')}</span>
-            </button>
-          </div>,
-          document.body,
-        )}
+        {agentMenu.menu}
+        {workspaceMenu.menu}
 
-        <div className="composer">
-          {/* Hidden file input — triggered by the plus button */}
+        <ComposerBox testId="ns-composer" onSubmit={() => { void submit(); }} onFiles={boxOff ? null : addThings} typing={composer.text !== ''} hint={t('composer.hint.newLine')}>
+          {/* The file dialog of "+". */}
           <input
             ref={fileInputRef}
             type="file"
@@ -1658,7 +1656,7 @@ export function NewSessionView({
             tabIndex={-1}
           />
           <div
-            className="composer-input-wrap"
+            className="composer-text"
             onMouseOver={event => {
               const chip = (event.target as HTMLElement).closest?.('.composer-inline-reference') as HTMLElement | null;
               if (chip?.dataset.referenceId && !(event.relatedTarget instanceof Node && chip.contains(event.relatedTarget))) {
@@ -1693,7 +1691,9 @@ export function NewSessionView({
               testId="ns-message-input"
               autoFocus
               initialDocument={initial.composerDocument}
-              disabled={creating || preparingAttachments || createUnknown}
+              place="new-session"
+              disabled={boxOff}
+              formatRow={formatting ? 'ns-formatting' : null}
               onChange={handleDocumentChange}
               onKeyDown={handleMessageKeyDown}
               onPaste={handlePaste}
@@ -1720,7 +1720,7 @@ export function NewSessionView({
               anchor={activeReference.anchor}
               anchorEl={activeReference.anchorEl}
               onClose={() => setActiveReference(null)}
-              onRemove={removeContextItem}
+              onRemove={removeResource}
               onMouseEnter={referenceHover.cancelClose}
               onMouseLeave={() => referenceHover.scheduleClose(() => setActiveReference(null))}
             />
@@ -1736,7 +1736,7 @@ export function NewSessionView({
               <ReferencePopoverHead
                 icon={REFERENCE_ICONS.file}
                 title={activeScreenshot.name}
-                onRemove={() => removeScreenshot(activeScreenshot.id)}
+                onRemove={() => removeResource(activeScreenshot.id)}
                 removeLabel={t('composer.attachment.remove')}
                 onClose={() => setActiveReference(null)}
               />
@@ -1750,339 +1750,39 @@ export function NewSessionView({
                       onClick={() => zoomImage?.(activeScreenshotThumb, activeScreenshot.name)}
                     />
                   ) : (
-                    <span className="spinner" aria-label={t('common.loading')} />
+                    <Status state="busy" as="dot">{t('common.loading')}</Status>
                   )
                 )}
                 <span className="ref-pop-meta">{fmtBytes(activeScreenshot.size)}</span>
               </div>
             </ReferencePopover>
           )}
+          {shownFiles.length + shownWaiting.length + shownFolders.length > 0 && (
+            <div className="composer-files" data-testid="ns-files">
+              {shownFiles.map(file => (isNativeImageMime(file.mime)
+                ? <ImageTile key={file.id} name={file.name} src={screenshotPreviews[file.id] ?? null} onOpen={() => { const thumb = screenshotPreviews[file.id]; if (thumb) zoomImage?.(thumb, file.name); }}
+                             onRemove={() => removeResource(file.id)} testId={`ns-file-${file.id}`} />
+                : <FileChip key={file.id} name={file.name} size={file.size} onRemove={() => removeResource(file.id)} testId={`ns-file-${file.id}`} />))}
+              {shownWaiting.map(item => <FileChip key={item.id} name={item.name} waiting onRemove={() => removeResource(item.id)} testId={`ns-file-${item.id}`} />)}
+              {shownFolders.map(folder => <FileChip key={folder.id} name={folder.name} path={folder.path} folder onRemove={() => removeResource(folder.id)} testId={`ns-folder-${folder.id}`} />)}
+            </div>
+          )}
           <div className="composer-bar">
-            {turnExtras.length > 0 && (
-              <CatalogOptionsMenu
-                summary={turnExtrasSummary}
-                options={turnExtras}
-                values={catalogViewValues}
-                optionDisabled={option => creating || !optionEnabled(option, catalogViewValues)}
-                onOptionChange={(option, value) => setCatalogValues(current => ({
-                  ...current,
-                  [option.id]: value,
-                }))}
-                testId="ns-catalog-options"
-              />
-            )}
-            {showModelChip && executor && (
-              <>
-                <button
-                  ref={modelDrop.btnRef}
-                  type="button"
-                  className={`composer-opt cmp-model-btn${modelDrop.open ? ' open' : ''}`}
-                  data-testid="ns-model-chip"
-                  title={t('composer.model.section')}
-                  disabled={creating}
-                  onClick={() => modelDrop.setOpen(open => !open)}
-                >
-                  <span className="name cmp-model">
-                    {modelLabel(displayModels, displayModel) || displayModel}
-                  </span>
-                </button>
-                {modelDrop.open && modelDrop.pos && createPortal(
-                  <div
-                    ref={modelDrop.popRef}
-                    className="popover model-pop"
-                    role="dialog"
-                    style={{ left: modelDrop.pos.left, bottom: modelDrop.pos.bottom }}
-                  >
-                    <div className="mp-section-head">
-                      <span className="mp-section-title">{t('composer.model.section')}</span>
-                    </div>
-                    <div className="mp-list">
-                      {displayModels.filter(candidate => !candidate.hidden).map(candidate => {
-                        const active = candidate.model === displayModel
-                          || claudeModelFamily(displayModel) === candidate.model;
-                        return (
-                          <button
-                            key={candidate.model}
-                            type="button"
-                            className={`mp-row${active ? ' active' : ''}`}
-                            onClick={() => {
-                              pickModel(candidate.model);
-                              modelDrop.setOpen(false);
-                            }}
-                          >
-                            <span className="mp-check">{active ? '✓' : ''}</span>
-                            <span className="mp-row-body">
-                              <span className="mp-row-title">{candidate.displayName}</span>
-                              {candidate.description && executor !== 'codex' && (
-                                <span className="mp-row-hint">{candidate.description}</span>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>,
-                  document.body,
-                )}
-              </>
-            )}
-            {showNativeStatic && (
-              <span className="composer-opt ns-chip-static cmp-model-btn" data-testid="ns-model-chip">
-                <span className="name cmp-model">
-                  {nativeDefaults?.model.trim() || t('coding.new.chip.default')}
-                </span>
-              </span>
-            )}
-
-            {showEffortChip && executor && (
-              <>
-                <button
-                  ref={thinkDrop.btnRef}
-                  type="button"
-                  className={`composer-opt cmp-think-btn${thinkDrop.open ? ' open' : ''}`}
-                  data-testid="ns-thinking-chip"
-                  title={t('composer.reasoning.effort')}
-                  disabled={creating}
-                  onClick={() => thinkDrop.setOpen(open => !open)}
-                >
-                  <span className="name">{effortLabel(executor, displayEffort)}</span>
-                </button>
-                {thinkDrop.open && thinkDrop.pos && createPortal(
-                  <div
-                    ref={thinkDrop.popRef}
-                    className="popover think-pop"
-                    role="dialog"
-                    style={{ left: thinkDrop.pos.left, bottom: thinkDrop.pos.bottom }}
-                  >
-                    <div className="mp-section-head">
-                      <span className="mp-section-title">{t('composer.reasoning.effort')}</span>
-                    </div>
-                    <div className="mp-list">
-                      {(turnEffort?.choices?.map(choice => String(choice.value))
-                        ?? supportedEfforts(currentModelMeta)).map(level => (
-                        <button
-                          key={level}
-                          type="button"
-                          className={`mp-row${displayEffort === level ? ' active' : ''}`}
-                          onClick={() => {
-                            setEffort(level);
-                            commitTurnChoices([[catalogEffort, level]]);
-                            thinkDrop.setOpen(false);
-                          }}
-                        >
-                          <span className="mp-check">{displayEffort === level ? '✓' : ''}</span>
-                          <span className="mp-row-body">
-                            <span className="mp-row-title">{effortLabel(executor, level)}</span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>,
-                  document.body,
-                )}
-              </>
-            )}
-            {showNativeStatic && (
-              <span className="composer-opt ns-chip-static cmp-think-btn" data-testid="ns-thinking-chip">
-                <span className="name">
-                  {nativeDefaults?.thinking.trim() || t('coding.new.chip.default')}
-                </span>
-              </span>
-            )}
-
-            {showFastChip && (
-              <button
-                type="button"
-                className={`composer-opt cmp-fast${serviceTier === 'fast' ? ' on' : ''}`}
-                data-testid="ns-fast-chip"
-                title={turnFast?.description ?? t('composer.fast.title')}
-                aria-pressed={serviceTier === 'fast'}
-                disabled={creating || !fastEnabled}
-                onClick={() => setServiceTier(current => current === 'fast' ? null : 'fast')}
-              >
-                {turnFast?.displayName ?? t('composer.fast.button')}
-              </button>
-            )}
-
-            <span className="spacer" />
-
-            {showApprovalChip && (
-              <>
-                <button
-                  ref={modeDrop.btnRef}
-                  type="button"
-                  className={`composer-opt cmp-approval-btn${modeDrop.open ? ' open' : ''}`}
-                  data-testid="ns-mode-chip"
-                  title={t('composer.approval.title')}
-                  onClick={() => modeDrop.setOpen(open => !open)}
-                >
-                  <span className="name">
-                    {composerModeLabel(executor ?? 'claude', displayMode, advertisedModes, t)}
-                  </span>
-                </button>
-                {modeDrop.open && modeDrop.pos && createPortal(
-                  <div
-                    ref={modeDrop.popRef}
-                    className="popover approval-pop"
-                    role="dialog"
-                    style={{ left: modeDrop.pos.left, bottom: modeDrop.pos.bottom }}
-                  >
-                    <div className="mp-section-head">
-                      <span className="mp-section-title">
-                        {cliExecutor === 'codex'
-                          ? t('composer.approval.section')
-                          : t('composer.mode.title')}
-                      </span>
-                    </div>
-                    <div className="mp-list">
-                      {modeOptions.map(opt => {
-                        const active = displayMode === opt.mode;
-                        const title = opt.titleKey ? t(opt.titleKey) : (opt.label ?? opt.key);
-                        const hint = opt.descKey
-                          ? t(opt.descKey)
-                          : (!opt.titleKey && opt.description ? opt.description : null);
-                        return (
-                          <button
-                            key={opt.key}
-                            type="button"
-                            className={`mp-row${active ? ' active' : ''}`}
-                            onClick={() => {
-                              setMode(opt.mode);
-                              if (catalogApproval) {
-                                setCatalogValues(current => ({
-                                  ...current,
-                                  [catalogApproval.id]: opt.mode,
-                                }));
-                              }
-                              modeDrop.setOpen(false);
-                            }}
-                          >
-                            <span className="mp-check">{active ? '✓' : ''}</span>
-                            <span className="mp-row-body">
-                              <span className="mp-row-title">{title}</span>
-                              {hint && <span className="mp-row-hint">{hint}</span>}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>,
-                  document.body,
-                )}
-              </>
-            )}
-            {showNativeStatic && (
-              <span className="composer-opt ns-chip-static" data-testid="ns-mode-chip">
-                <span className="name">{nativeDefaults?.mode.trim() || t('coding.new.chip.default')}</span>
-              </span>
-            )}
-
-            {/* Add resources - same add menu as the session Composer:
-                files/folders plus the Desktop-only screenshot capture. */}
-            <>
-              <button
-                ref={addDrop.btnRef}
-                type="button"
-                className={`composer-act${addDrop.open ? ' active' : ''}`}
-                data-testid="ns-attach-button"
-                disabled={creating || preparingAttachments || createUnknown || resourcePicking}
-                title={t('composer.context.add')}
-                onClick={() => addDrop.setOpen(open => !open)}
-                aria-label={t('composer.context.add')}
-              >
-                {resourcePicking ? <span className="spinner" aria-hidden="true" /> : (
-                  <Plus aria-hidden />
-                )}
-              </button>
-              {addDrop.open && addDrop.pos && createPortal(
-                <div
-                  ref={addDrop.popRef}
-                  className="popover composer-add-pop"
-                  style={{ left: addDrop.pos.left, bottom: addDrop.pos.bottom }}
-                >
-                  <div className="mp-list">
-                    <button
-                      type="button"
-                      className="mp-row"
-                      onClick={() => {
-                        if (resourcePickerAvailable) void pickComposerResources();
-                        else {
-                          addDrop.setOpen(false);
-                          fileInputRef.current?.click();
-                        }
-                      }}
-                    >
-                      <span className="composer-add-icon" aria-hidden="true">
-                        <Paperclip size={ICON_SIZE_SMALL} />
-                      </span>
-                      <span className="mp-row-body">
-                        <span className="mp-row-title">
-                          {resourcePickerAvailable
-                            ? t('composer.context.filesAndFolders')
-                            : t('composer.context.files')}
-                        </span>
-                        {!resourcePickerAvailable && (
-                          <span className="mp-row-hint">{t('composer.context.foldersDesktopOnly')}</span>
-                        )}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="mp-row"
-                      disabled={contextItems.length >= MAX_MESSAGE_CONTEXT_ITEMS}
-                      onClick={openSessionReferencePicker}
-                    >
-                      <span className="composer-add-icon" aria-hidden="true">
-                        <MessageSquare size={ICON_SIZE_SMALL} />
-                      </span>
-                      <span className="mp-row-body">
-                        <span className="mp-row-title">{t('composer.context.referenceSession')}</span>
-                      </span>
-                    </button>
-                    {screenshotAvailable && (
-                      <button
-                        type="button"
-                        className="mp-row"
-                        onClick={() => { void startNewSessionScreenshot(); }}
-                      >
-                        <span className="composer-add-icon" aria-hidden="true">
-                          <Crop size={ICON_SIZE_SMALL} />
-                        </span>
-                        <span className="mp-row-body">
-                          <span className="mp-row-title">{t('screenshot.capture')}</span>
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>,
-                document.body,
-              )}
-              {sessionPickerAnchor && (
-                <SessionReferencePicker
-                  anchor={sessionPickerAnchor}
-                  onSelect={handleSessionReference}
-                  onClose={() => setSessionPickerAnchor(null)}
-                />
-              )}
-            </>
-
-            <button
-              type="button"
-              className="composer-act primary"
-              data-testid="ns-send"
-              disabled={!canSend}
-              onClick={submit}
-              title={t('composer.send.button')}
-              aria-label={t('composer.send.button')}
-            >
-              {creating || preparingAttachments ? (
-                <span className="spinner" aria-hidden="true" />
-              ) : (
-                <ArrowUp aria-hidden />
-              )}
-            </button>
+            <AddButton items={adds} busy={resourcePicking} disabled={boxOff} testId="ns-attach-button" buttonRef={addRef} />
+            <WriteTools box={editorRef} testId="ns" disabled={boxOff} mention={fileMentionEnabled ? t('composer.mention.file') : null} />
+            <TranslateButton on={autoTranslate} label={t('translation.auto')} testId="ns-auto-translation" disabled={creating || createUnknown || checkingTranslation} onClick={() => { void toggleAutoTranslate(); }} />
+            <ComposerOptions
+              options={options}
+              more={turnExtras.length > 0 ? () => catalogEntries(turnExtras, catalogViewValues, option => creating || !optionEnabled(option, catalogViewValues),
+                (option, value) => setCatalogValues(current => ({ ...current, [option.id]: value }))) : null}
+              moreHint={turnExtras.length > 0 ? catalogSummary(turnExtras, catalogViewValues) : undefined}
+            />
+            <SendGroup label={t('composer.send.button')} ready={canSend} busy={creating || preparingAttachments} testId="ns-send" />
           </div>
-        </div>
+          {sessionPickerAnchor && (
+            <SessionReferencePicker anchor={sessionPickerAnchor} onSelect={handleSessionReference} onClose={() => setSessionPickerAnchor(null)} />
+          )}
+        </ComposerBox>
       </div>
     </main>
   );
@@ -2101,46 +1801,34 @@ function SessionCatalogOptionControl({
 }) {
   if (option.control === 'boolean') {
     return (
-      <label className="composer-native-toggle" title={option.description}>
-        <span>{option.displayName}</span>
-        <input
-          type="checkbox"
-          checked={value === true}
-          disabled={disabled}
-          aria-label={option.displayName}
-          onChange={event => onChange(event.target.checked)}
-        />
-      </label>
+      <Checkbox rowClass="composer-native-toggle" rowProps={tip(option.description)} checked={value === true} disabled={disabled} onCheckedChange={onChange}>
+        {option.displayName}
+      </Checkbox>
     );
   }
   if (option.control === 'select') {
     return (
-      <label className="composer-native-select" title={option.description}>
+      <span className="composer-native-select" {...tip(option.description)}>
         <span>{option.displayName}</span>
-        <select
+        <Select
+          size="sm"
           aria-label={option.displayName}
           value={String(value ?? '')}
           disabled={disabled}
-          onChange={event => {
-            const selected = option.choices?.find(choice => (
-              String(choice.value ?? '') === event.target.value
-            ));
-            onChange(selected ? selected.value : event.target.value);
+          onValueChange={next => {
+            const selected = option.choices?.find(choice => String(choice.value ?? '') === next);
+            onChange(selected ? selected.value : next);
           }}
-        >
-          {(option.choices ?? []).map(choice => (
-            <option key={String(choice.value)} value={String(choice.value ?? '')}>
-              {choice.displayName}
-            </option>
-          ))}
-        </select>
-      </label>
+          options={(option.choices ?? []).map(choice => ({ value: String(choice.value ?? ''), label: choice.displayName }))}
+        />
+      </span>
     );
   }
   return (
-    <label className="composer-native-input" title={option.description}>
+    <label className="composer-native-input" {...tip(option.description)}>
       <span>{option.displayName}</span>
-      <input
+      <Input
+        size="sm"
         key={`${option.id}:${String(value)}`}
         type={option.presentation?.sensitive
           ? 'password'

@@ -23,21 +23,22 @@
  * sequentially by first-seen `turnId` across the merged user-input/event
  * timeline — deterministic for the same snapshot, which keeps transcript
  * item identities stable across re-projections.
+ *
+ * The Go Host has done that mapping already: its events are the ones a
+ * session's page gets ({ type, call_id, turn_id, ts, data }), and its times
+ * are the database's, without a zone and in whole seconds. Both forms are
+ * read here (`readEvent`), so a Side Chat reads the same with either Host.
  */
 import type { EventEnvelope, Executor, SideChatInfo } from '@gian/shared';
 
 import { applyEnvelope } from '../transcript/apply.js';
+import { hostTime } from '../utils/host-time.js';
 import type { TranscriptItem } from '../types.js';
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
-}
-
-function timestamp(value: unknown): number {
-  const parsed = typeof value === 'string' ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(parsed) ? 0 : parsed;
 }
 
 function activityStatus(status: unknown): 'running' | 'success' | 'error' {
@@ -219,18 +220,35 @@ function projectInteractionRequested(data: Record<string, unknown>): ProjectedEv
   }];
 }
 
-/** One raw gian.proxy/2.0 notification → display events (empty = not
- *  transcript-relevant: step/request updated, catalog.changed, unknown). */
-function projectNotification(notification: unknown): {
+interface ReadEvent {
   turnId: string | null;
   ts: number;
   events: ProjectedEvent[];
-} {
+}
+
+/** One event of a snapshot: as the Go Host sends it, ready to show, or a raw
+ *  notification. */
+function readEvent(raw: unknown): ReadEvent {
+  const { type, call_id: callId, turn_id: turnId, ts, data } = asRecord(raw);
+  if (typeof type !== 'string') return projectNotification(raw);
+  return {
+    turnId: typeof turnId === 'string' && turnId ? turnId : null,
+    ts: hostTime(ts),
+    events: [{ callId: String(callId ?? ''), type, data: asRecord(data) }],
+  };
+}
+
+/** The turn is over with it. */
+const endsTurn = (event: ProjectedEvent): boolean => event.type === 'state.turn-completed' || event.type === 'state.error';
+
+/** One raw gian.proxy/2.0 notification → display events (empty = not
+ *  transcript-relevant: step/request updated, catalog.changed, unknown). */
+function projectNotification(notification: unknown): ReadEvent {
   const record = asRecord(notification);
   const params = asRecord(record.params);
   const method = typeof record.method === 'string' ? record.method : '';
   const data = asRecord(params.data);
-  const ts = timestamp(params.emittedAt);
+  const ts = hostTime(params.emittedAt);
   const turnId = typeof params.turnId === 'string' ? params.turnId : null;
   const empty = { turnId, ts, events: [] };
 
@@ -418,6 +436,8 @@ export function projectSideChatSnapshot(
 
   interface TimedEnvelope {
     ts: number;
+    /** Which input it belongs to: two turns may share one whole second. */
+    input: number;
     order: number;
     /** Proxy turn id of this entry (user input `turn_id` / notification
      *  `params.turnId`); null = joins the latest known turn. */
@@ -427,12 +447,14 @@ export function projectSideChatSnapshot(
   const timeline: TimedEnvelope[] = [];
   let order = 0;
 
-  for (const entry of snapshot.user_inputs ?? []) {
+  const inputs = snapshot.user_inputs ?? [];
+  for (const [input, entry] of inputs.entries()) {
     const text = userInputText(entry.input);
     if (!text) continue;
-    const ts = timestamp(entry.created_at);
+    const ts = hostTime(entry.created_at);
     timeline.push({
       ts,
+      input,
       order: order++,
       turnId: typeof entry.turn_id === 'string' ? entry.turn_id : null,
       envelope: {
@@ -451,15 +473,16 @@ export function projectSideChatSnapshot(
   }
 
   const terminatedTurns = new Set<string>();
+  let input = 0;
   for (const raw of snapshot.events ?? []) {
-    const { turnId, ts, events } = projectNotification(raw);
-    if (turnId !== null && events.some(event =>
-      event.type === 'state.turn-completed' || event.type === 'state.error')) {
-      terminatedTurns.add(turnId);
-    }
+    const { turnId, ts, events } = readEvent(raw);
+    if (turnId !== null && events.some(endsTurn)) terminatedTurns.add(turnId);
+    const own = inputs.findIndex(entry => entry.turn_id === turnId);
+    if (own >= 0) input = own;
     for (const projected of events) {
       timeline.push({
         ts,
+        input,
         order: order++,
         turnId,
         envelope: {
@@ -480,6 +503,7 @@ export function projectSideChatSnapshot(
   if (snapshot.uncertain_turn_id && !terminatedTurns.has(snapshot.uncertain_turn_id)) {
     timeline.push({
       ts: Number.MAX_SAFE_INTEGER,
+      input: inputs.length,
       order: order++,
       turnId: snapshot.uncertain_turn_id,
       envelope: {
@@ -487,7 +511,7 @@ export function projectSideChatSnapshot(
         turn: 0,
         call_id: `sidechat-uncertain:${snapshot.uncertain_turn_id}`,
         event: '',
-        ts: timestamp(snapshot.updated_at),
+        ts: hostTime(snapshot.updated_at),
         data: {},
         display: {
           type: 'state.error',
@@ -497,7 +521,7 @@ export function projectSideChatSnapshot(
     });
   }
 
-  timeline.sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+  timeline.sort((a, b) => (a.ts - b.ts) || (a.input - b.input) || (a.order - b.order));
 
   let items: TranscriptItem[] = [];
   for (const entry of timeline) {
@@ -521,19 +545,16 @@ export function mergeSideChatEchoes(
   const echoes = previous.filter(item => item.kind === 'user' && item.id.startsWith('optimistic:'));
   if (echoes.length === 0) return projected;
   const canonicalUsers = projected.filter(item => item.kind === 'user');
-  const terminalTimes = (snapshot?.events ?? []).flatMap(raw => {
-    const notification = asRecord(raw);
-    const params = asRecord(notification.params);
-    return (notification.method === 'turn.failed' || notification.method === 'turn.completed')
-      && typeof params.turnId === 'string' ? [timestamp(params.emittedAt)] : [];
-  });
+  const terminalTimes = (snapshot?.events ?? []).map(readEvent)
+    .flatMap(({ turnId, ts, events }) => (turnId !== null && events.some(endsTurn) ? [ts] : []));
   const latestTerminal = Math.max(0, ...terminalTimes);
   const surviving = echoes.filter(item => {
     if (item.kind !== 'user') return false;
     if (item.failed === true) return true;
-    // Match one accepted input, not every previous turn with the same text.
+    // Match one accepted input, not every previous turn with the same text. A
+    // Host's whole second starts before the moment the message was sent.
     const match = canonicalUsers.findIndex(user => user.kind === 'user'
-      && user.text === item.text && user.ts >= item.ts);
+      && user.text === item.text && user.ts >= (user.ts % 1000 ? item.ts : Math.floor(item.ts / 1000) * 1000));
     if (match < 0) return true;
     canonicalUsers.splice(match, 1);
     return false;

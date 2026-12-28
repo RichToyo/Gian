@@ -188,9 +188,9 @@ describe('Kimi transcript events', () => {
     };
 
     render(<ApprovalCard item={item} onApprove={onApprove} />);
-    // P1 v3: provider buttons render as secondary / danger-ghost, no primary.
-    expect(screen.getByRole('button', { name: 'Allow this time' })).toHaveClass('secondary');
-    expect(screen.getByRole('button', { name: 'Reject' })).toHaveClass('danger-ghost');
+    // The first yes stands out, the refusal never does (as in IM).
+    expect(screen.getByRole('button', { name: 'Allow this time' })).toHaveClass('ui-btn-primary');
+    expect(screen.getByRole('button', { name: 'Reject' })).not.toHaveClass('ui-btn-primary');
     fireEvent.click(screen.getByRole('button', { name: 'Allow this time' }));
 
     expect(onApprove).toHaveBeenCalledWith(
@@ -230,14 +230,14 @@ describe('Kimi transcript events', () => {
 
     // The question text is the content; the accept option is a radio row,
     // the reject-kind option collapses into the Cancel button.
-    expect(document.querySelector('.ap2-kind')).toHaveTextContent('Question');
+    expect(document.querySelector('.cv-decision-k')).toHaveTextContent('Question');
     expect(screen.getByText('Did you start this in-progress merge?')).toBeInTheDocument();
     expect(screen.getByLabelText('Yes, keep waiting for it')).toHaveAttribute('type', 'radio');
     expect(screen.queryByRole('button', { name: 'No, abort it' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     // Kimi question card limits: no header chip, no Other free text.
-    expect(document.querySelector('.ap2-q-chip')).toBeNull();
-    expect(document.querySelector('.ap2-opt-other')).toBeNull();
+    expect(document.querySelector('.cv-ask-why')).toBeNull();
+    expect(document.querySelector('.cv-ask-other')).toBeNull();
 
     // Submit returns the picked option through the native decision channel.
     const submit = screen.getByRole('button', { name: 'Submit' });

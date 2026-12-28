@@ -38,6 +38,7 @@ import { runAnswerDecision, runMarkChannelRead, runSendChannelMessage } from '..
 import { loadBots } from '../bots/bots-client.js';
 import { normalizeReceiptEvent, type ConversationAdapter, type PageQuery } from './conversation-store.js';
 import { relabelRetiredCompanyIm } from './remote-origin.js';
+import { answeredHere } from './answered-text.js';
 import { normalizePageReactions } from './reactions.js';
 import type { FollowedThreadsSocket } from './followed-threads-http.js';
 import type { ConversationDirectory, ConversationOwnerSend, ConversationReadAck, DecisionAnswerEnvelope, DecisionAnswerReceipt, TaskActivityPage, TaskProjection } from './shared-types.js';
@@ -128,7 +129,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     async history(channelId: string, query: PageQuery, signal?: AbortSignal) {
       const params = conversationLocalMethods.history.params.parse({ ...query, channelId });
       const url = `${fill(conversationRoutes.history, { channelId })}${search(without(params, 'channelId'))}`;
-      const page = conversationLocalMethods.history.result.parse(normalizePageReactions(await get(url, signal)));
+      const page = answeredHere(conversationLocalMethods.history.result.parse(normalizePageReactions(await get(url, signal))));
       if (page.channelId !== channelId) throw new Error('Unexpected channel');
       return page;
     },
@@ -136,7 +137,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     async thread(channelId: string, rootId: string, query: PageQuery, signal?: AbortSignal) {
       const params = conversationLocalMethods.thread.params.parse({ ...query, channelId, rootId });
       const url = `${fill(conversationRoutes.thread, { channelId, rootId })}${search(without(params, 'channelId', 'rootId'))}`;
-      const page = conversationLocalMethods.thread.result.parse(normalizePageReactions(await get(url, signal)));
+      const page = answeredHere(conversationLocalMethods.thread.result.parse(normalizePageReactions(await get(url, signal))));
       if (page.channelId !== channelId || page.root.id !== rootId) throw new Error('Unexpected thread');
       return page;
     },

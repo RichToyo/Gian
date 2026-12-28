@@ -7,6 +7,13 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.5] - 2026-12-29
+
+### Changed
+
+- Updated the conversation layout, sidebars and composer, and added in-app file previews.
+- Improved recovery when a stream fails or the desktop reconnects to the Host.
+
 ## [0.8.4] - 2026-12-24
 
 ### Added

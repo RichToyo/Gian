@@ -2,41 +2,30 @@
  * Session Fork standard controls (gian.proxy/2.0 proposal §10.6,
  * `docs/proposals/gian-proxy-v2-ui-bridge.md`).
  *
- * Exports:
- *
- * - `useForkRun` — shared pending/failure wiring behind EVERY fork dispatch:
- *   the head-fork entry in the session dropdown menu (PathBreadcrumb via
- *   use-topbar-model) and the per-turn transcript control below.
- * - `ForkFromTurnControl` — the per-turn affordance rendered beside Copy in
- *   a Terminal Turn result footer (or its text-free fallback). Gated on
- *   `session.fork.atTurn` (which itself
- *   requires `session.fork` at both layers) AND on the Host-flowed exact
- *   `{turn_id, source_turn_id}` of that boundary: both ids are sent VERBATIM
- *   — never derived from rendered text, never an adjacent turn, never a
- *   silent fallback to `head` (§10.6). When the ids are absent the control
- *   greys with the generic unavailable reason.
+ * Two ways lead to a fork: "Fork" in the session's menu, from its newest
+ * finished turn (`dispatchHeadFork`), and "Fork from here" among a message's
+ * actions, from the end of its turn (`useForkTurn`, shown by
+ * transcript/message-acts.tsx where `session.fork.atTurn` is on and the Host
+ * sent both ids of that turn's end).
  *
  * Each dispatch mints the target Session id and records a tab-local navigation
  * intent. The initiating window opens that id only after canonical
  * `session:created` / `state_sync`; other windows keep their current Session.
  */
 import { useEffect, useRef, useState } from 'react';
-import { GitFork } from 'lucide-react';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import {
-  useOperationDispatch,
+  useOperationDispatchOptional,
+  useOperationPending,
   useOperationRun,
-  usePendingOperations,
 } from '../operations/use-operations.js';
 import type { OperationRun } from '../operations/types.js';
 import {
   clearForkNavigationForRun,
   rememberForkNavigation,
 } from '../presentation/fork-navigation.js';
-import type { ActionControlState } from './action-gating.js';
 
 function dispatchFork(
   dispatch: OperationDispatcher['dispatch'],
@@ -54,24 +43,14 @@ function dispatchFork(
 /**
  * The single head-fork wire path (§10.6: anchor at the newest Terminal Turn
  * at accept time). Shared by the session dropdown menu entry (wired in the
- * App root) — per-turn forks build their own verbatim `{turn, sourceTurnId}`
- * anchor in ForkFromTurnControl and must NOT route through here.
+ * App root) — a fork at one turn sends that turn's two ids verbatim
+ * (`useForkTurn`) and must NOT route through here.
  */
 export function dispatchHeadFork(
   dispatch: OperationDispatcher['dispatch'],
   sourceSessionId: string,
 ): OperationRun {
   return dispatchFork(dispatch, sourceSessionId, { type: 'head' });
-}
-
-/** Fork at one Terminal Turn, with the Host-flowed boundary ids verbatim
- *  (§10.6) — the message menu's "Fork from here". */
-export function dispatchTurnFork(
-  dispatch: OperationDispatcher['dispatch'],
-  sourceSessionId: string,
-  boundary: { turnId: string; sourceTurnId: string },
-): OperationRun {
-  return dispatchFork(dispatch, sourceSessionId, { type: 'turn', ...boundary });
 }
 
 /**
@@ -101,77 +80,29 @@ export function useForkRunSettledToast(
 }
 
 /**
- * Shared pending/failure wiring for every fork dispatch. `session.forkSession`
- * mints a fresh entity key per run (the forked session does not exist yet),
- * so the dispatcher's duplicate guard does not apply — the local in-flight
- * check is the double-submit protection, and one fork at a time is enough.
- * Context-based: only for components under the operation providers (the App
- * root wires the session-menu fork with the store-explicit hooks instead).
+ * "Fork from here", for a message's actions. `session.forkSession` mints a
+ * fresh entity key per run (the forked session does not exist yet), so the
+ * dispatcher's duplicate guard does not apply: the check of what is in flight
+ * is the double-submit protection, and one fork at a time is enough. Null
+ * where nothing can be forked (a side chat, a page without operations).
  */
-export function useForkRun() {
+export function useForkTurn(sourceSessionId: string | null): {
+  fork: (boundary: { turnId: string; sourceTurnId: string }) => void;
+  forking: boolean;
+} | null {
   const t = useT();
-  const dispatch = useOperationDispatch();
-  const inFlight = usePendingOperations();
+  const dispatch = useOperationDispatchOptional();
+  const inFlight = useOperationPending(undefined, 'session.forkSession');
   const [runId, setRunId] = useState<string>();
   const run = useOperationRun(runId);
-
-  const forking = inFlight.some(entry => entry.name === 'session.forkSession')
-    || run?.phase === 'pending';
-
+  const forking = inFlight || run?.phase === 'pending';
   useForkRunSettledToast(run, t);
-
-  return { dispatch, forking, setRunId };
-}
-
-// ─── Per-turn fork (terminal result footer) ────────────────────────────────
-
-export function ForkFromTurnControl({
-  sourceSessionId,
-  turn,
-  turnId,
-  sourceTurnId,
-  state,
-}: {
-  sourceSessionId: string;
-  /** Display-stream turn number of the boundary — label/testid only, never
-   *  sent on the wire. */
-  turn: number;
-  /** Exact Host-flowed boundary ids of THIS Terminal Turn (§10.6). */
-  turnId?: string;
-  sourceTurnId?: string;
-  state: ActionControlState;
-}) {
-  const t = useT();
-  const { dispatch, forking, setRunId } = useForkRun();
-
-  // Never fabricate the boundary, and never show an unusable affordance:
-  // when the control is gated off or the Host-flowed boundary ids are
-  // missing, it is HIDDEN (2026-08-27, supersedes the old "greyed never
-  // hidden" treatment). It appears automatically once turn-end items flow
-  // the ids and the action is enabled. A fork already in flight keeps the
-  // button, transiently disabled, as progress feedback.
-  const hasBoundary = turnId !== undefined && sourceTurnId !== undefined;
-  if (!state.enabled || !hasBoundary) return null;
-  const title = forking ? t('fork.forking') : t('fork.fromTurnTitle');
-
-  return (
-    <button
-      type="button"
-      className="msg-copy fork-turn-btn"
-      data-testid={`fork-turn-${turn}`}
-      disabled={forking}
-      title={title}
-      aria-label={t('fork.fromTurn')}
-      onClick={() => {
-        if (forking) return;
-        // Verbatim — no derivation, no fallback (§10.6).
-        const run = dispatchFork(dispatch, sourceSessionId, {
-          type: 'turn', turnId: turnId!, sourceTurnId: sourceTurnId!,
-        });
-        setRunId(run.id);
-      }}
-    >
-      <GitFork size={ICON_SIZE_SMALL} aria-hidden />
-    </button>
-  );
+  if (!dispatch || sourceSessionId === null) return null;
+  return {
+    forking,
+    fork: boundary => {
+      // Verbatim: no derivation, no fallback to the newest turn (§10.6).
+      if (!forking) setRunId(dispatchFork(dispatch, sourceSessionId, { type: 'turn', ...boundary }).id);
+    },
+  };
 }

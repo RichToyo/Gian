@@ -14,6 +14,7 @@ import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 import type { HostConversations } from '../src/conversations/host-conversations.js';
+import { writePane } from '../src/conversations/scope-memory.js';
 import type { IdentityLook } from '../src/identity/looks.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
@@ -120,7 +121,7 @@ describe('App behind the conversations probe', () => {
     // The way out: Bots & Sessions lists the same session the old list did.
     await user.click(screen.getByTestId('im-unavailable-open-bots'));
     const sidebar = await screen.findByTestId('bots8-sidebar');
-    for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+    for (const fold of sidebar.querySelectorAll<HTMLElement>('[data-testid^="bots8-repo:"] > button[aria-expanded="false"]')) fireEvent.click(fold);
     expect(await within(sidebar).findByTestId('bots8-session:chat-1')).toBeInTheDocument();
   });
 
@@ -276,7 +277,7 @@ describe('App behind the conversations probe', () => {
       expect(screen.queryByRole('menuitemcheckbox')).toBeNull(); // Every tab stays: there is nothing to keep.
       await user.keyboard('{Escape}');
       // ⌘T: what is picked in the search field opens in front, like any click.
-      const pick = async (name: string) => user.click(await within((await screen.findByRole('dialog')).querySelector<HTMLElement>('.pal-list')!).findByRole('button', { name }));
+      const pick = async (name: string) => user.click(await within((await screen.findByRole('dialog')).querySelector<HTMLElement>('.pal-list')!).findByRole('option', { name }));
       await user.keyboard('{Meta>}t{/Meta}');
       expect(openTabs()).toEqual(['conversation:build']);
       await pick('Inbox');
@@ -313,7 +314,7 @@ describe('App behind the conversations probe', () => {
     const conversation = await screen.findByTestId('conversation-build');
     await user.click(await within(conversation).findByTestId('thread-link-question'));
     const pane = await within(conversation).findByTestId('thread-pane');
-    expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in #Build');
+    expect(within(pane).getByTestId('thread-parent')).toHaveAccessibleName('in #Build');
     // One tab: the channel. No thread tab.
     expect(openTabs()).toEqual(['conversation:build']);
   });
@@ -348,7 +349,8 @@ describe('App behind the conversations probe', () => {
     expect(frames.find(frame => frame.type === 'approval:resolve')).toMatchObject({
       type: 'approval:resolve', session_id: 'worker', approval_id: 'interaction', decision: 'allow_once', native_option_id: 'once',
     });
-    expect(within(card).getByRole('button', { name: 'Allow once' })).toBeDisabled();
+    // Answered (v0.8.5): nothing is left to press.
+    expect(within(card).queryByRole('button')).toBeNull();
   });
 
   it('answers a targeted card through the owner answer route, not approval.resolve', async () => {
@@ -418,16 +420,21 @@ describe('App behind the conversations probe', () => {
     expect(host.calls.filter(call => call.url === '/api/pa/channels/inbox-dm/history')).toHaveLength(historyReads);
   });
 
-  it('keeps a local bot DM title non-interactive without an Open in Bots & Sessions action', async () => {
+  it('"Open in Bot" in a DM’s head, and in the menu of its row, opens the bot’s page; the DM stays open in IM', async () => {
     const user = userEvent.setup();
     await boot(fixtureHost({ followed: true }), { bots: [botView('inbox', 'Inbox')] });
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await user.click(await within(sidebar).findByTestId('channel:inbox-dm'));
     const dm = await screen.findByTestId('conversation-inbox-dm');
     expect(within(dm).getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
-    expect(within(dm).queryByTestId('conversation-title-menu')).toBeNull();
-    expect(within(dm).queryByTestId('conversation-open-in-bots')).toBeNull();
-    expect(within(dm).queryByText('Open in Bots & Sessions')).toBeNull();
+    await user.click(within(dm).getByRole('button', { name: 'Open in Bot' }));
+    expect(await screen.findByTestId('bot-page')).toHaveAttribute('data-bot-id', 'inbox');
+    await user.click(screen.getByTestId('topbar-scope-im'));
+    expect(await screen.findByTestId('conversation-inbox-dm')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-page')).toBeNull();
+    fireEvent.contextMenu(within(await screen.findByTestId('host-conversations-sidebar')).getByTestId('channel:inbox-dm'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Open in Bot' }));
+    expect(await screen.findByTestId('bot-page')).toHaveAttribute('data-bot-id', 'inbox');
   });
 
   it('watches every listed channel on the one socket and keeps an unfocused channel’s unread count live', async () => {
@@ -463,10 +470,29 @@ describe('App behind the conversations probe', () => {
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await within(sidebar).findByTestId('channel:build');
     const entry = within(sidebar).getByTestId('threads-entry');
-    expect(within(sidebar).getByTestId('im-utilities').firstElementChild).toBe(entry);
+    // Only what waits for the owner stands above it.
+    expect(within(sidebar).getByTestId('im-utilities').firstElementChild).toBe(within(sidebar).getByTestId('side-needs'));
+    expect(entry.previousElementSibling).toBe(within(sidebar).getByTestId('side-needs'));
     expect(within(sidebar).queryByTestId('threads-entry-count')).toBeNull();
     await user.click(entry);
     const threads = await screen.findByTestId('threads-view');
     expect(within(threads).getByTestId('threads-empty')).toBeInTheDocument();
+  });
+
+  it('"Needs you" at the top of IM leads to the conversation that waits, at its question', async () => {
+    const user = userEvent.setup();
+    // The app remembers a conversation's thread while it runs: none is open here.
+    writePane('build', null);
+    await boot(fixtureHost());
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    const build = await within(sidebar).findByTestId('channel:build');
+    expect(build).not.toHaveAttribute('aria-current');
+    expect(await within(sidebar).findByTestId('channel:build:needs')).toHaveTextContent('1');
+    expect(within(sidebar).getByTestId('side-needs-count')).toHaveTextContent('1');
+    await user.click(within(sidebar).getByTestId('side-needs'));
+    expect(await screen.findByTestId('conversation-build')).toBeInTheDocument();
+    expect(build).toHaveAttribute('aria-current', 'page');
+    const pane = await screen.findByTestId('thread-pane');
+    await waitFor(() => expect(pane.querySelector('[data-focused="true"]')).toHaveAttribute('data-entry-id', 'private-thread'));
   });
 });

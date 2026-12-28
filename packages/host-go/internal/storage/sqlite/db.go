@@ -1052,6 +1052,7 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer, sou
 		{"pa_bots", "workspace_id", "TEXT"},
 		{"pa_bots", "home_workspace_id", "TEXT"},
 		{"agents", "launch_json", "TEXT"},
+		{"mcp_servers", "stdio_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"trace_events", "bot_id", "TEXT"},
 		{"trace_events", "param_keys", "TEXT"},
 		{"trace_events", "ok", "INTEGER"},

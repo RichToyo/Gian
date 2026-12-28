@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { TabIdContext, TabInFrontContext } from '../../workbench/dirty-tabs.js';
 import { useScrollMemory } from '../../workbench/scroll-memory.js';
 import { PageSlotsContext, type PageSlots } from '../../workbench/page-slots.js';
@@ -23,9 +23,10 @@ export function MainPage({ kind, place, slots, onScreen, toasts, children }: {
   children: ReactNode;
 }) {
   const scroll = useScrollMemory(place);
+  const inFront = useContext(TabInFrontContext);
   const content = (
     <TabIdContext.Provider value={kind}>
-      <TabInFrontContext.Provider value={onScreen}>
+      <TabInFrontContext.Provider value={inFront && onScreen}>
         <PageSlotsContext.Provider value={isListPage(kind) ? slots : null}>{children}</PageSlotsContext.Provider>
       </TabInFrontContext.Provider>
     </TabIdContext.Provider>

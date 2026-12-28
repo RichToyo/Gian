@@ -52,6 +52,11 @@ export {
   useLinkFavicon,
 } from './links/favicon-store.js';
 export { CopyButton } from './copy-button.js';
+export * from './message-row.js';
+export * from './authors.js';
+export { type RenderRowActs, type RowTarget } from './row-acts.js';
+export * from './transcript-rows.js';
+export { buttonClass } from './button-class.js';
 export * from './items.js';
 export * from './translation.js';
 export * from './send-timeout.js';

@@ -63,11 +63,8 @@ const SCOPE_LABEL: Record<string, string> = {
   unstaged: 'Unadded', staged: 'Added', commit: 'Committed', branch: 'Branch', lastturn: 'Last turn',
 };
 function pickScope(value: keyof typeof SCOPE_LABEL): void {
-  fireEvent.click(document.querySelector('.changes-scope-btn') as HTMLElement);
-  const menu = document.querySelector('.changes-scope-menu') as HTMLElement;
-  const btn = Array.from(menu.querySelectorAll('button'))
-    .find(b => b.textContent?.replace('✓', '').trim() === SCOPE_LABEL[value]) as HTMLElement;
-  fireEvent.click(btn);
+  fireEvent.click(screen.getByTestId('changes-scope'));
+  fireEvent.click(screen.getByRole('menuitemradio', { name: SCOPE_LABEL[value]! }));
 }
 
 describe('Inspector CHANGES', () => {
@@ -108,7 +105,7 @@ describe('Inspector CHANGES', () => {
     pickScope('unstaged');
     await screen.findByText('a.ts');
     const calls0 = (api.loadChanged as ReturnType<typeof vi.fn>).mock.calls.length;
-    fireEvent.click(screen.getByTitle('Stage'));
+    fireEvent.click(screen.getByRole('button', { name: 'Stage' }));
     await waitFor(() => expect(api.stageFile).toHaveBeenCalledWith('ws:demo', 'src/a.ts'));
     // success bumps reloadKey → another loadChanged
     await waitFor(() =>
@@ -122,7 +119,7 @@ describe('Inspector CHANGES', () => {
     renderChanges();
     pickScope('staged');
     await screen.findByText('b.ts');
-    fireEvent.click(screen.getByTitle('Unstage'));
+    fireEvent.click(screen.getByRole('button', { name: 'Unstage' }));
     await waitFor(() => expect(api.unstageFile).toHaveBeenCalledWith('ws:demo', 'src/b.ts'));
     expect(api.stageFile).not.toHaveBeenCalled();
   });

@@ -1,0 +1,31 @@
+/* ============================================================
+   right-pane.css: the one right pane of a page (v0.8.5), drawn by
+   components/RightPane.tsx. It stands under the page's header and tabs and
+   goes to the bottom, with one line on its left: no card, no gap.
+   ============================================================ */
+
+.right-pane-page { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; background: var(--surface); }
+.right-pane-host { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+
+.right-pane {
+  position: relative; display: flex; flex-direction: column; flex: none; box-sizing: border-box;
+  width: var(--right-pane-w, 40%); min-width: 0; min-height: 0;
+  border-left: var(--frame-line) solid var(--hairline);
+  background: var(--surface); color: var(--text);
+}
+/* Too narrow for both: in the messages' place, or in the page's. What it
+   covers keeps its box, and so its place, and is neither seen nor reached. */
+.right-pane:not([data-form="beside"]) { position: absolute; inset: 0; z-index: 16; width: auto; border-left: 0; }
+.right-pane-host:has(> .right-pane[data-form="page"]) { position: static; }
+.right-pane-covered { visibility: hidden; }
+
+.right-pane-head {
+  display: flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: var(--head-h); min-width: 0; padding: 0 12px 0 16px;
+}
+.right-pane-head:has(> .ui-ibtn:first-child) { padding-left: 10px; }
+.right-pane-title { flex: none; max-width: 70%; min-width: 0; margin: 0; overflow: hidden; color: var(--text); font: var(--fw-black) var(--fs-text)/var(--lh-text) var(--font-sans);
+  text-overflow: ellipsis; white-space: nowrap; outline: none; }
+.right-pane-fill { flex: 1; }
+
+/* What it shows scrolls in here. */
+.right-pane-body { flex: 1; min-height: 0; overflow: auto; }

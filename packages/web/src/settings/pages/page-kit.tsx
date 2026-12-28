@@ -1,14 +1,13 @@
 import { useId, type ReactNode } from 'react';
 import type { SystemConfig } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
-import { Row, Select, Switch, type SelectOption } from '../../ui/index.js';
+import { EmptyLine, Row, Select, Switch, type SelectOption } from '../../ui/index.js';
 import type { NavKey } from '../aliases.js';
 
 /**
  * Shared parts of the Settings pages ported from the 0.7.7 SettingsBody
- * (v0.8.2 WS-3b). Every page is grouped rows in cards (visual-language.md
- * §7): label and help on the left, the control on the right, inset
- * separators only.
+ * (v0.8.2 WS-3b): sections with rows (ui/Page.tsx), label and help on the
+ * left, the control at the end.
  */
 
 /**
@@ -24,8 +23,8 @@ export function SettingsPageBody({ testId, sections, config, children }: {
 }) {
   const t = useT();
   return (
-    <div className="set-stack set-page" data-testid={testId} data-sections={sections.join(' ')}>
-      {config ? children(config) : <p className="set-foot" role="status">{t('common.loading')}</p>}
+    <div data-testid={testId} data-sections={sections.join(' ')}>
+      {config ? children(config) : <EmptyLine busy role="status">{t('common.loading')}</EmptyLine>}
     </div>
   );
 }
@@ -69,18 +68,16 @@ export function ToggleRow({ label, help, checked, onChange, disabled, id, testId
   );
 }
 
-/** A row whose control is the one Select (a styled native select). */
-export function SelectRow({ label, help, value, options, onChange, disabled, id, mono, children }: {
+/** A row whose control is the one Select. */
+export function SelectRow({ label, help, value, options, onChange, disabled, id, mono }: {
   label: string;
   help?: ReactNode;
   value: string | number;
-  options?: readonly SelectOption[];
+  options: readonly SelectOption[];
   onChange: (value: string) => void;
   disabled?: boolean;
   id?: string;
   mono?: boolean;
-  /** `<option>`s instead of `options`. */
-  children?: ReactNode;
 }) {
   return (
     <Row
@@ -88,17 +85,7 @@ export function SelectRow({ label, help, value, options, onChange, disabled, id,
       label={label}
       help={help}
       control={(
-        <Select
-          size="sm"
-          className={mono ? 'set-select-mono' : undefined}
-          aria-label={label}
-          value={String(value)}
-          options={options}
-          disabled={disabled}
-          onChange={event => onChange(event.target.value)}
-        >
-          {children}
-        </Select>
+        <Select code={mono} aria-label={label} value={String(value)} options={options} disabled={disabled} onValueChange={onChange} />
       )}
     />
   );

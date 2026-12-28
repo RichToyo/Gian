@@ -1,35 +1,39 @@
 import { MarkdownText } from './markdown.js';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { ListTree } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
 import { ScrollerSelectorContext } from './contexts.js';
-import type { ApprovalItem, MsgItem, StatusItem, TranscriptItem, OnApprove } from './types.js';
+import type { ApprovalItem, DiffItem, MsgItem, StatusItem, TranscriptItem, OnApprove } from './types.js';
 import { formatElapsed } from './utils.js';
 import {
-  AgentSpawnRow, ApprovalCard, AssistantMessage, AutoNoticeCard, Caret, CommandCard,
+  AgentSpawnRow, ApprovalCard, AssistantMessage, AutoNoticeCard, CommandCard,
   CompactionRow, DiffCard, FileReadCard, FileSearchCard, MinimalErrorCard, ReasoningCard,
-  ToolEvent, UserMessage, useStableExpand, WebSearchRow,
+  ToolEvent, UserMessage, useStableExpand, WebSearchRow, type MessagePlace,
 } from './items.js';
+import { AuthorRow, RowActsContext, TranscriptAuthorsContext, type RowAuthor, type TranscriptAuthors } from './authors.js';
+import { buttonClass } from './button-class.js';
+import { DayLine, dayBoxes, NewLine, NoteRow, RowBar } from './message-row.js';
+import { ActsTime, RowActs, rowOf, type RenderRowActs, type RowTarget } from './row-acts.js';
+import { transcriptRows, type TranscriptRow } from './transcript-rows.js';
 import { TURN_WORK_KINDS, isTurnWorkItem } from './event-feed.js';
-import { ActivityFold, ThinkingLine, segmentTurnWork } from './turn-activity.js';
+import { activeActivityLabel, activitySummary, ActivityFold, latestThought, ThinkingLine, segmentTurnWork } from './turn-activity.js';
 import { transcriptItemIdentity } from './identity.js';
 
 /**
  * One stable Turn work boundary (Issue #116). Process events of a turn fold
  * into one block that keeps its key from the first event to the end of the
- * turn. Presentation follows the Codex app (2026-12 redesign):
+ * turn, and stands under the message as one line (v0.8.5):
  *
- * - while the turn runs, the block shows its steps directly: one line per
- *   stretch of thinking ("Thinking", then "Thought for 8s") and one line per
- *   stretch of tool work ("Read files and ran a command"). The stretch still
- *   running shimmers and names what is happening now;
- * - when `turn-end` arrives the same block becomes a single "Worked for 2m"
- *   line (Failed / Stopped likewise), collapsed, placed between the turn's
- *   process prose and its final assistant result. Providers normally emit
- *   that result before `turn-end`, so terminal grouping deliberately
- *   reorders the boundary ahead of the last non-empty assistant message;
- * - every line expands IN PLACE, inside the chat: a thinking line to its
- *   trace (short, fading, scrollable), a work line to its rows, a row to
- *   its detail. Nothing opens in a side panel;
+ * - while the turn runs, the line says how long it has been working and what
+ *   happens now; when it ends, how long it took and how it went (worked,
+ *   failed, stopped). The line stays where it is, closed or open as it was;
+ * - it opens IN PLACE, in the chat: a line per stretch of thinking ("Thinking",
+ *   then "Thought for 8s") and one per stretch of tool work ("Read files and
+ *   ran a command"), a thinking line to its trace, a work line to its rows, a
+ *   row to its detail. Nothing opens in a side panel;
+ * - providers normally emit the answer before `turn-end`, so the grouping puts
+ *   the boundary at the turn's last non-empty assistant message, and
+ *   `transcriptRows` puts it under that;
  * - a dangling idle turn stays flat history.
  *
  * Fold rules (docs/work-items/transcript-redesign-acd.md §3):
@@ -38,7 +42,8 @@ import { transcriptItemIdentity } from './identity.js';
  *   fold (resolved approvals render as `.approval-line` rows in the body);
  * - PENDING approvals/questions stay inline after the boundary;
  * - user/assistant messages, status and errors remain outside details;
- * - a turn with no process events gets no work boundary.
+ * - a turn with no process events gets no work boundary, unless it was
+ *   stopped: then the line says only that.
  */
 export type TurnWorkState = 'working' | 'worked' | 'failed' | 'stopped';
 
@@ -57,10 +62,45 @@ export type RenderableItem =
   };
 
 export function terminalState(items: TranscriptItem[], turn: number, end: StatusItem): 'worked' | 'failed' | 'stopped' {
-  if (end.outcome === 'failed' || end.outcome === 'stopped') return end.outcome;
+  // What the Host said of the end counts: a turn can go on after an error.
+  if (end.outcome) return end.outcome;
   const error = items.find(item => item.turn === turn && item.kind === 'error');
   if (!error || error.kind !== 'error') return 'worked';
+  // Its own name for it, else (an older record) its words.
+  if (error.code) return error.code === 'CANCELLED' ? 'stopped' : 'failed';
   return /interrupt|cancel|stopp/i.test(error.text) ? 'stopped' : 'failed';
+}
+
+const endsByError = new WeakMap<TranscriptItem, StatusItem>();
+
+/** Ends the turns whose last word is an error. The Host sends the same event
+ *  for a turn that failed, with no other end, and for trouble on the way, after
+ *  which the turn goes on: only what follows tells them apart. So the last turn
+ *  has no such end while the agent works (`live`). */
+export function withTurnEnds(items: TranscriptItem[], live: boolean): TranscriptItem[] {
+  const last = new Map<number, TranscriptItem>();
+  const ended = new Set<number>();
+  let latest = -Infinity;
+  let errors = false;
+  for (const item of items) {
+    if (item.kind === 'turn-end') ended.add(item.turn);
+    else last.set(item.turn, item);
+    if (item.kind === 'error') errors = true;
+    if (item.turn > latest) latest = item.turn;
+  }
+  if (!errors) return items;
+  const open = (item: TranscriptItem): boolean => item.kind === 'error' && last.get(item.turn) === item
+    && !ended.has(item.turn) && !(live && item.turn === latest);
+  if (!items.some(open)) return items;
+  return items.flatMap(item => {
+    if (!open(item)) return [item];
+    let end = endsByError.get(item);
+    if (!end) {
+      end = { kind: 'turn-end', id: `failed:${item.id}`, text: `Turn ${item.turn} · complete`, ts: item.ts, turn: item.turn };
+      endsByError.set(item, end);
+    }
+    return [item, end];
+  });
 }
 
 /** Successful terminal Turns treat their last non-empty assistant message as
@@ -85,7 +125,8 @@ export function terminalResultByTurn(
   return result;
 }
 
-export function groupIntoBlocks(items: TranscriptItem[], live: boolean): RenderableItem[] {
+export function groupIntoBlocks(all: TranscriptItem[], live: boolean): RenderableItem[] {
+  const items = withTurnEnds(all, live);
   const endByTurn = new Map<number, StatusItem>();
   const lastIndexByTurn = new Map<number, number>();
   for (const it of items) {
@@ -132,17 +173,14 @@ export function groupIntoBlocks(items: TranscriptItem[], live: boolean): Rendera
   ) => {
     const foldables = foldablesByTurn.get(turn) ?? [];
     const pendings = pendingByTurn.get(turn) ?? [];
-    if (foldables.length === 0) return null;
-    const startTs = Math.min(
-      ...foldables.map(item => item.ts),
-      ...pendings.map(item => item.ts),
-    );
+    if (foldables.length === 0 && state !== 'stopped') return null;
+    const startTs = Math.min(...(foldables.length > 0 ? [...foldables, ...pendings] : items.filter(item => item.turn === turn)).map(item => item.ts));
     const ts = renderAnchor?.ts
       ?? end?.ts
       ?? Math.max(...items.filter(item => item.turn === turn).map(item => item.ts));
     return {
       kind: 'turn-work' as const,
-      id: `turnwork_${turn}_${foldables[0]!.id}`,
+      id: `turnwork_${turn}_${foldables[0]?.id ?? 'none'}`,
       turn,
       items: foldables,
       actions: foldables.length + pendings.length,
@@ -195,17 +233,33 @@ export const AT_BOTTOM_PX = 40;
 const LOAD_OLDER_TOP_PX = 80;
 
 /** Everything an item render needs besides the item itself. */
-export interface RenderItemContext {
+export interface RenderItemContext extends MessagePlace {
   onApprove: OnApprove;
-  currentUserRef?: RefObject<HTMLDivElement | null>;
-  isCurrentUser?: boolean;
-  hideAvatar?: boolean;
-  showFooter?: boolean;
   turnCompleted?: boolean;
-  assistantFooter?: { copyable?: boolean; actions?: ReactNode; translation?: ReactNode };
   /** Host-app in-flight signal for an approval.resolve mutation; drives the
    *  card's disabled/resolving state. Defaults to false. */
   isApprovalResolving?: (approvalId: string) => boolean;
+}
+
+/** An outside event in a conversation: a small tag, the Agent's logo, and one
+ *  line of what happened. With a target it leads to that session. */
+export function EventNote({ item, testId = 'event-line' }: { item: StatusItem; testId?: string }) {
+  return (
+    <NoteRow
+      className="cv-event"
+      data-testid={testId}
+      sign={item.icon && (
+        <span className="event-icon" aria-hidden="true">
+          <img className="event-icon-light" src={item.icon.light} alt="" />
+          <img className="event-icon-dark" src={item.icon.dark} alt="" />
+        </span>
+      )}
+      {...(item.targetSessionId ? { 'data-target-session': item.targetSessionId, role: 'button', tabIndex: 0 } : {})}
+    >
+      {item.tag && <span className="event-tag">{item.tag}</span>}
+      <span className="event-text"><MarkdownText linksOnly>{item.text}</MarkdownText></span>
+    </NoteRow>
+  );
 }
 
 /** The pure default item renderer: DTO + callbacks in, presentation out.
@@ -216,26 +270,9 @@ export function renderChatItem(item: TranscriptItem, ctx: RenderItemContext): Re
   const identity = transcriptItemIdentity(item);
   switch (item.kind) {
     case 'user':
-      if (ctx.isCurrentUser && ctx.currentUserRef) {
-        return (
-          <div key={identity} ref={ctx.currentUserRef} data-current-user="true">
-            <UserMessage item={item} />
-          </div>
-        );
-      }
-      return <UserMessage key={identity} item={item} />;
+      return <UserMessage key={identity} item={item} continued={ctx.continued} via={ctx.via} translation={ctx.translation} />;
     case 'assistant':
-      return (
-        <AssistantMessage
-          key={identity}
-          item={item}
-          hideAvatar={ctx.hideAvatar}
-          showFooter={ctx.showFooter}
-          copyable={ctx.assistantFooter?.copyable}
-          footerActions={ctx.assistantFooter?.actions}
-          translation={ctx.assistantFooter?.translation}
-        />
-      );
+      return <AssistantMessage key={identity} item={item} continued={ctx.continued} via={ctx.via} translation={ctx.translation} />;
     case 'reasoning':
       return <ReasoningCard key={identity} item={item} />;
     case 'tool':
@@ -260,28 +297,9 @@ export function renderChatItem(item: TranscriptItem, ctx: RenderItemContext): Re
     case 'error':
       return <TranscriptErrorCard key={identity} item={item} />;
     case 'status':
-      if (item.tag) {
-        return (
-          <div
-            key={identity}
-            className={`event-line${item.targetSessionId ? ' has-target' : ''}`}
-            data-testid="event-line"
-            {...(item.targetSessionId
-              ? { 'data-target-session': item.targetSessionId, role: 'button', tabIndex: 0 }
-              : {})}
-          >
-            <span className="event-tag">{item.tag}</span>
-            {item.icon && (
-              <span className="event-icon" aria-hidden="true">
-                <img className="event-icon-light" src={item.icon.light} alt="" />
-                <img className="event-icon-dark" src={item.icon.dark} alt="" />
-              </span>
-            )}
-            <span className="event-text"><MarkdownText linksOnly>{item.text}</MarkdownText></span>
-          </div>
-        );
-      }
-      return <div key={identity} className="status-line">{item.text}</div>;
+      return item.tag
+        ? <EventNote key={identity} item={item} />
+        : <NoteRow key={identity} className="cv-event" data-testid="status-line"><span className="event-text">{item.text}</span></NoteRow>;
     case 'compaction':
       return <CompactionRow key={identity} item={item} />;
     case 'command':
@@ -299,8 +317,7 @@ export function renderChatItem(item: TranscriptItem, ctx: RenderItemContext): Re
   }
 }
 
-/** Turn failed / session error: the minimal P2 error card (danger label +
- *  error text on the neutral `.approval` shell — no icon/title/pill/time). */
+/** Turn failed / session error. */
 function TranscriptErrorCard({ item }: { item: StatusItem }) {
   const t = useChatUiT();
   return <MinimalErrorCard label={t('transcript.turnFailed')}>{item.text}</MinimalErrorCard>;
@@ -316,82 +333,91 @@ function useTurnWorkNow(active: boolean): number {
   return now;
 }
 
-/** One stable Turn boundary: its steps while live, one "Worked for…" line after. */
-export function TurnWorkBlock({
+const countWords = (t: ReturnType<typeof useChatUiT>, one: 'transcript.steps.one' | 'transcript.steps.files.one', many: 'transcript.steps.many' | 'transcript.steps.files.many', n: number) =>
+  t(n === 1 ? one : many).replace('{n}', String(n));
+
+type TurnWork = Extract<RenderableItem, { kind: 'turn-work' }>;
+
+/** A turn that runs. False: its steps are the one line that says what happens
+ *  now, closed until somebody opens it. True: they stand open under that line
+ *  while it runs, and fold when it ends. */
+const STEPS_OPEN_WHILE_RUNNING = false;
+
+/** The steps of a turn as one line under the message, and under that line,
+ *  once it is opened, all of them. */
+export const TurnWorkBlock = memo(function TurnWorkBlock({
   block,
   renderInlineEventDetails,
 }: {
-  block: Extract<RenderableItem, { kind: 'turn-work' }>;
+  block: TurnWork;
   /** Replaces the default in-place row (host apps with their own row). */
-  renderInlineEventDetails?: (item: TranscriptItem) => ReactNode;
+  renderInlineEventDetails?: ((item: TranscriptItem) => ReactNode) | undefined;
 }) {
   const t = useChatUiT();
   const live = block.state === 'working';
-  // A finished turn mounts collapsed. The stable component key keeps the
-  // user's choice across re-renders; the live → finished handoff folds the
-  // steps away again.
-  const { open, setOpen, toggle } = useStableExpand(false);
-  const wasLiveRef = useRef(live);
-  useEffect(() => {
-    if (wasLiveRef.current && !live) setOpen(false);
-    wasLiveRef.current = live;
-  }, [live, setOpen]);
+  // Closed at first; what somebody opened stays open to the end and after it.
+  const running = useStableExpand(true);
+  const line = useStableExpand(false);
+  const { open, toggle } = STEPS_OPEN_WHILE_RUNNING && live ? running : line;
   const segments = useMemo(
     () => segmentTurnWork(block.items, block.endTs),
     [block.items, block.endTs],
   );
   const now = useTurnWorkNow(live);
   const elapsed = formatElapsed((block.endTs ?? now) - block.startTs);
-  const label = t(`transcript.turnsum.${block.state}`);
-  const actions = `${block.actions} ${t(
-    block.actions === 1 ? 'transcript.turnsum.action' : 'transcript.turnsum.actions',
-  )}`;
-  // A finished turn with a single step has nothing to choose between:
-  // opening "Worked for…" shows that step's content straight away.
+  const files = new Set(block.items.flatMap(item => (item.kind === 'diff' ? (item as DiffItem).files.map(file => file.path) : []))).size;
+  const count = [
+    countWords(t, 'transcript.steps.one', 'transcript.steps.many', block.actions),
+    ...(files > 0 ? [countWords(t, 'transcript.steps.files.one', 'transcript.steps.files.many', files)] : []),
+  ].join(', ');
+  const state = t(`transcript.turnsum.${block.state}.for`).replace('{time}', elapsed);
+  // Opening a turn with a single stretch leaves nothing to choose between:
+  // it shows what that stretch holds straight away.
   const soleStep = !live && segments.length === 1;
-  const steps = segments.map((segment, index) => {
-    const running = live && index === segments.length - 1;
-    return segment.kind === 'thinking'
-      ? <ThinkingLine key={segment.id} segment={segment} live={running} defaultOpen={soleStep} />
-      : (
-        <ActivityFold
-          key={segment.id}
-          segment={segment}
-          live={running}
-          turnLive={live}
-          renderRow={renderInlineEventDetails}
-          defaultOpen={soleStep}
-        />
-      );
-  });
-  if (live) {
-    return (
-      <div
-        className="turn-work-block is-working"
-        data-testid="turn-work"
-        data-state="working"
-        aria-label={`${label} ${elapsed}; ${actions}`}
-      >
-        <div className="turn-work-steps" data-testid="turn-work-preview">{steps}</div>
-      </div>
-    );
-  }
+  const last = segments[segments.length - 1];
+  if (block.actions === 0) return <p className="cv-work-end" data-testid="turn-work" data-state={block.state}>{state}</p>;
+  const doing = live && last ? (last.kind === 'thinking'
+    ? [t('transcript.thinking.live'), latestThought(last.items)].filter(Boolean).join(': ')
+    : activeActivityLabel(last.items[last.items.length - 1]!, t) ?? activitySummary(last.items, t)) : null;
   return (
-    <div
-      className={`turn-work-block is-${block.state}${open ? ' open' : ''}`}
-      data-testid="turn-work"
-      data-state={block.state}
-      aria-label={`${label} ${elapsed}; ${actions}`}
-    >
-      <button type="button" className="turn-work-head" aria-expanded={open} onClick={toggle}>
-        <span className="turn-work-label">
-          {t(`transcript.turnsum.${block.state}.for`).replace('{time}', elapsed)}
-        </span>
-        <Caret className="turn-work-caret" />
-      </button>
-      {open && <div className="turn-work-steps" data-testid="turn-work-preview">{steps}</div>}
+    <div className="turn-work-block" data-testid="turn-work" data-state={block.state} data-open={open ? 'true' : undefined}>
+      <RowBar
+        testId="turn-work-bar"
+        expanded={open}
+        state={block.state}
+        onOpen={toggle}
+        lead={<span className="cv-tl-tool" aria-hidden><ListTree /></span>}
+        count={count}
+        last={<><span className="cv-tl-state">{state}</span>{doing && <span className="cv-tl-now">{doing}</span>}</>}
+        go={t(open ? 'transcript.steps.hide' : 'transcript.steps.show')}
+      />
+      {open && (
+        <div className="turn-work-steps" data-testid="turn-work-preview">
+          {segments.map((segment, index) => {
+            const latest = live && index === segments.length - 1;
+            return segment.kind === 'thinking'
+              ? <ThinkingLine key={segment.id} segment={segment} live={latest} defaultOpen={soleStep} />
+              : (
+                <ActivityFold
+                  key={segment.id}
+                  segment={segment}
+                  live={latest}
+                  turnLive={live}
+                  renderRow={renderInlineEventDetails}
+                  defaultOpen={soleStep}
+                />
+              );
+          })}
+        </div>
+      )}
     </div>
   );
+}, (before, after) => before.renderInlineEventDetails === after.renderInlineEventDetails && sameWork(before.block, after.block));
+
+/** The grouping makes its blocks anew each time; their steps stay the same. */
+function sameWork(a: TurnWork, b: TurnWork): boolean {
+  return a.id === b.id && a.state === b.state && a.endTs === b.endTs && a.startTs === b.startTs && a.actions === b.actions
+    && a.items.length === b.items.length && a.items.every((item, index) => item === b.items[index]);
 }
 
 /** A non-event node interleaved into the transcript by timestamp — e.g. the
@@ -401,7 +427,10 @@ export interface TranscriptExtra {
   id: string;
   /** Render immediately after the last transcript item whose `ts` ≤ this. */
   afterTs: number;
-  node: ReactNode;
+  /** A message of one of the two sides (it may go on from the one above, and
+   *  the one below from it). Absent: a line between the messages. */
+  author?: RowAuthor;
+  node: ReactNode | ((place: MessagePlace) => ReactNode);
 }
 
 /** Minimal history-error shape the transcript states understand. The host
@@ -419,9 +448,11 @@ export function Transcript({
   hasOlder = false, loadingOlder = false, onLoadOlder, historyError, onRetryHistory,
   renderItem = renderChatItem,
   workingIndicator,
-  renderAssistantFooterActions,
-  renderAssistantTranslation,
-  renderTurnEndFooter,
+  authors = null,
+  renderActs,
+  onRowMenu,
+  renderTranslation,
+  renderVia,
   renderOverlay,
   renderInlineEventDetails,
   scheduleFocus = null,
@@ -429,6 +460,7 @@ export function Transcript({
   messageFocus = null,
   onConsumeMessageFocus,
   findActive = false,
+  newFrom = null,
   scrollerSelector = '.main-scroll',
 }: {
   items: TranscriptItem[];
@@ -452,16 +484,22 @@ export function Transcript({
    *  send/approval tracking around `renderChatItem`. */
   renderItem?: (item: TranscriptItem, ctx: RenderItemContext) => ReactNode;
   /** Activity indicator rendered while a turn is pending (except when the
-   *  last item is an approval card — then we're waiting on the *user*). */
+   *  last item is an approval card — then we're waiting on the *user*). It
+   *  stands where the actions of the answer will be. */
   workingIndicator?: ReactNode;
-  /** Footer actions for a successful terminal Turn's result message (e.g.
-   *  the host app's per-turn Fork control). Receives the result item and the
-   *  Turn's `turn-end` row (the verbatim protocol turn identity carrier). */
-  renderAssistantFooterActions?: (item: MsgItem, turnEnd: StatusItem | undefined) => ReactNode;
-  renderAssistantTranslation?: (item: MsgItem) => ReactNode;
-  /** Footer for a failed/stopped or text-free Terminal Turn, which has no
-   *  result message to own the action. */
-  renderTurnEndFooter?: (item: StatusItem) => ReactNode;
+  /** Who writes, and whether the page is a dialogue (authors.tsx). Keep its
+   *  identity: every row reads it. */
+  authors?: TranscriptAuthors | null;
+  /** What can be done with a message: over the row under the pointer, and
+   *  always there under the last answer. */
+  renderActs?: RenderRowActs;
+  /** A right-click in a message's row. */
+  onRowMenu?: (event: MouseEvent<HTMLElement>, target: RowTarget, row: HTMLElement) => void;
+  /** A message's translation for the reader; null for none. */
+  renderTranslation?: (item: MsgItem, answer: boolean) => ReactNode;
+  /** Where a message of the owner's came from, over its name; null: nothing
+   *  to say, and it may go on from the message above. */
+  renderVia?: (item: MsgItem) => ReactNode;
   /** Overlay rendered inside the transcript root (e.g. selection actions). */
   renderOverlay?: (rootRef: RefObject<HTMLDivElement | null>) => ReactNode;
   /** Inline event-detail renderer for an owner that cannot open another panel. */
@@ -484,6 +522,9 @@ export function Transcript({
   /** True while conversation find owns the scroll position: a new user
    *  message or streaming delta must not re-pin the view to the bottom. */
   findActive?: boolean;
+  /** The turn whose answer the reader has not seen: a line with this word
+   *  stands over it. */
+  newFrom?: { turn: number; label: string } | null;
   /** Selector of the scrolling ancestor (a host app may wrap the transcript
    *  in its own scroll container, e.g. the Side Chat dock's
    *  `.sidechat-scroll`). Falls back to the transcript element itself. */
@@ -491,7 +532,7 @@ export function Transcript({
 }) {
   const t = useChatUiT();
   const ref = useRef<HTMLDivElement>(null);
-  const currentUserRef = useRef<HTMLDivElement | null>(null);
+  const dialogue = authors?.dialogue === true;
 
   // Track the trailing assistant bubble's text length too — providers stream
   // deltas into the last bubble, so items.length alone misses growth.
@@ -599,7 +640,7 @@ export function Transcript({
       scroller.scrollTop = scroller.scrollHeight;
     });
     return () => window.cancelAnimationFrame(id);
-  }, [items.length, tailLen, pending, extras?.length, firstId, lastUserId, findActive, scrollerSelector]);
+  }, [items.length, tailLen, pending, extras?.length, extras?.at(-1)?.id, firstId, lastUserId, findActive, scrollerSelector]);
 
   useEffect(() => {
     if (!scheduleFocus) return;
@@ -640,21 +681,13 @@ export function Transcript({
     if (!target) return;
     atBottomRef.current = false;
     target.scrollIntoView({ block: 'center' });
-    target.classList.add('find-target-flash');
-    window.setTimeout(() => target.classList.remove('find-target-flash'), 1600);
+    const row = target.closest('.cv-msg') ?? target;
+    row.classList.add('find-target-flash');
+    window.setTimeout(() => row.classList.remove('find-target-flash'), 1600);
     onConsumeMessageFocus?.();
     // `items` re-fires the effect after the context window folds in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messageFocus, items]);
-
-  // Find the most recent user message — that's the "current" turn's user input.
-  const currentUser = useMemo(() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i]!;
-      if (it.kind === 'user') return it;
-    }
-    return null;
-  }, [items]);
 
   // Show the working indicator whenever a turn is pending, except when the
   // last item is a pending approval card — we're waiting on the *user*,
@@ -663,9 +696,93 @@ export function Transcript({
   const showWorking = pending && !(lastItem?.kind === 'approval' && lastItem.status === 'pending')
     && workingIndicator != null;
 
+  // Drop the approval card pinned elsewhere so it doesn't render twice. Only
+  // the *pending* card is pinned; once resolved it shows inline as normal.
+  const visibleItems = withTurnEnds(hiddenApprovalId
+    ? items.filter(it => !(it.kind === 'approval' && it.approvalId === hiddenApprovalId))
+    : items, pending);
+  const endByTurn = new Map<number, StatusItem>();
+  for (const item of visibleItems) {
+    if (item.kind === 'turn-end') endByTurn.set(item.turn, item);
+  }
+  // `assistant` has no guessed process/result flag. The authoritative Terminal
+  // Turn boundary supplies it: only the last non-empty assistant message of a
+  // successfully worked turn is its answer.
+  const resultByTurn = terminalResultByTurn(visibleItems, endByTurn);
+  const vias = new Map<string, ReactNode>();
+  if (renderVia) {
+    for (const item of visibleItems) if (item.kind === 'user') vias.set(transcriptItemIdentity(item), renderVia(item));
+  }
+  const rows = transcriptRows(groupIntoBlocks(visibleItems, pending), extras, block =>
+    block.kind === 'user' && (block.scheduledTask !== undefined || Boolean(vias.get(transcriptItemIdentity(block)))), newFrom?.turn ?? null);
+  const targetOfRow = (row: TranscriptRow | undefined): RowTarget | null => {
+    const block = row?.block;
+    if (!block || (block.kind !== 'user' && block.kind !== 'assistant' && block.kind !== 'turn-work')) return null;
+    const item = block.kind === 'turn-work' ? null : block;
+    // The line of the steps speaks for a turn that said nothing.
+    if (!item && rows.some(other => other.block?.kind === 'assistant' && other.block.turn === block.turn)) return null;
+    return { id: row.key, item, at: block.ts, turn: block.turn, turnEnd: endByTurn.get(block.turn), answer: resultByTurn.get(block.turn) === row.key };
+  };
+  const targetOf = (id: string) => targetOfRow(rows.find(row => row.key === id));
+  // Under the last answer: its actions, always there. While a turn runs the
+  // sign of work has their place, so the end of the turn moves nothing. A turn
+  // that ended without a word has them too: it can be forked.
+  const last = rows[rows.length - 1];
+  const lastBlock = last?.block;
+  const lastSaid = last?.author === 'agent' && lastBlock
+    ? [...rows].reverse().find(row => row.block?.kind === 'assistant' && row.block.turn === lastBlock.turn) : undefined;
+  const [footLine, setFootLine] = useState<HTMLDivElement | null>(null);
+  const footTarget: RowTarget | null = pending || !renderActs || !lastBlock || (last.author !== 'agent' && !endByTurn.has(lastBlock.turn)) ? null
+    : targetOfRow(lastSaid) ?? { id: last.key, item: null, at: lastBlock.ts, turn: lastBlock.turn, turnEnd: endByTurn.get(lastBlock.turn), answer: false };
+  const footActs = footTarget && renderActs!(footTarget, 'foot');
+  const nodeOf = (row: TranscriptRow): ReactNode => {
+    const { block, extra, at, continued } = row;
+    if (extra) return <Fragment key={row.key}>{typeof extra.node === 'function' ? extra.node({ continued }) : extra.node}</Fragment>;
+    if (!block) return null;
+    if (block.kind === 'turn-work') {
+      return (
+        <AuthorRow key={row.key} author="agent" rowId={row.key} className="cv-work" at={at} continued={continued}>
+          <TurnWorkBlock block={block} renderInlineEventDetails={renderInlineEventDetails} />
+        </AuthorRow>
+      );
+    }
+    const words = block.kind === 'user' || block.kind === 'assistant';
+    const body = renderItem(block, {
+      onApprove,
+      continued,
+      ...(words ? {
+        via: vias.get(row.key) ?? undefined,
+        translation: renderTranslation?.(block, resultByTurn.get(block.turn) === row.key) ?? undefined,
+      } : {}),
+    });
+    return words || row.author === null ? body
+      : <AuthorRow key={row.key} author={row.author} at={at} continued={continued}>{body}</AuthorRow>;
+  };
+  const list = (
+    <>
+      {dayBoxes(rows.flatMap(row => [
+        ...(row.day !== null ? [{ day: row.day, node: <DayLine key={`day:${new Date(row.day).toDateString()}`} at={row.day} /> }] : []),
+        ...(row.isNew ? [{ day: null, node: <NewLine key="new" label={newFrom!.label} /> }] : []),
+        { day: null, node: nodeOf(row) },
+      ]))}
+      {(pending || footTarget) && (
+        <div className="cv-foot" ref={setFootLine} data-testid={pending ? 'turn-foot' : 'answer-acts'}>
+          {pending ? showWorking && workingIndicator : footActs}
+          {!pending && footActs && dialogue && <ActsTime at={footTarget!.at} />}
+        </div>
+      )}
+    </>
+  );
+
   return (
-    <div className="transcript" ref={ref}>
+    <div className="transcript" ref={ref} data-faces={dialogue ? undefined : 'none'} onContextMenu={onRowMenu && (event => {
+      const row = rowOf(event.target as Element);
+      const target = row && targetOf(row.dataset.rowId!);
+      if (target) onRowMenu(event, target, row);
+    })}>
       <ScrollerSelectorContext.Provider value={scrollerSelector}>
+      <TranscriptAuthorsContext.Provider value={authors}>
+      <RowActsContext.Provider value={renderActs !== undefined}>
         {historyError && (
           <div className="transcript-history-error" role="alert">
             <span>
@@ -676,7 +793,7 @@ export function Transcript({
                   : t('transcript.history.error')}
             </span>
             {onRetryHistory && (
-              <button className="btn secondary sm" type="button" onClick={retryHistory}>
+              <button className={buttonClass('secondary', 'sm')} type="button" onClick={retryHistory}>
                 {t('transcript.history.retry')}
               </button>
             )}
@@ -684,7 +801,7 @@ export function Transcript({
         )}
         {hasOlder && onLoadOlder && !historyError && (
           <div className="transcript-history-load">
-            <button className="btn ghost sm" type="button" onClick={loadOlder} disabled={loadingOlder}>
+            <button className={buttonClass('ghost', 'sm')} type="button" onClick={loadOlder} disabled={loadingOlder}>
               {loadingOlder ? t('transcript.history.loading') : t('transcript.history.older')}
             </button>
           </div>
@@ -692,121 +809,11 @@ export function Transcript({
         {items.length === 0 && (extras?.length ?? 0) === 0 && !pending && hydrated && (
           <div className="transcript-empty">{t('transcript.empty')}</div>
         )}
-        {(() => {
-          // Track the last visible sender. The author header hides for an
-          // *immediately consecutive* same-sender bubble (streaming chunks
-          // within a single text block). Any intervening item — user message,
-          // turn-actions block, approval, error, or diff — counts as a sender
-          // break, so the next text gets a fresh header.
-          let prevSender: 'user' | import('@gian/shared').Executor | null = null;
-          // Drop the approval card pinned elsewhere so it doesn't render
-          // twice. Only the *pending* card is pinned; once resolved it shows
-          // inline here as normal.
-          const visibleItems = hiddenApprovalId
-            ? items.filter(it => !(it.kind === 'approval' && it.approvalId === hiddenApprovalId))
-            : items;
-          const terminalByTurn = new Map<number, StatusItem>();
-          for (const item of visibleItems) {
-            if (item.kind === 'turn-end') terminalByTurn.set(item.turn, item);
-          }
-          // `assistant` has no guessed process/result flag. The authoritative
-          // Terminal Turn boundary supplies it: only the last non-empty
-          // assistant message of a successfully worked turn is copyable.
-          const resultByTurn = terminalResultByTurn(visibleItems, terminalByTurn);
-          const blocks = groupIntoBlocks(visibleItems, pending);
-          // Interleave `extras` by timestamp: each one renders after the last
-          // block whose ts ≤ its afterTs. A card is a sender break, like any
-          // non-text item.
-          const sortedExtras = (extras ?? []).slice().sort((a, b) => a.afterTs - b.afterTs);
-          const blockTs = (b: RenderableItem): number =>
-            b.kind === 'turn-work'
-              ? b.ts
-              : ((b as { ts?: number }).ts ?? 0);
-          const out: ReactNode[] = [];
-          let ei = 0;
-          const flushExtrasBefore = (limit: number) => {
-            while (ei < sortedExtras.length && sortedExtras[ei]!.afterTs < limit) {
-              out.push(<Fragment key={`x_${sortedExtras[ei]!.id}`}>{sortedExtras[ei]!.node}</Fragment>);
-              prevSender = null;
-              ei++;
-            }
-          };
-          blocks.forEach((item, bi) => {
-            if (item.kind === 'turn-work') {
-              prevSender = null;
-              out.push(
-                <TurnWorkBlock
-                  key={item.id}
-                  block={item}
-                  renderInlineEventDetails={renderInlineEventDetails}
-                />,
-              );
-            } else if (item.kind === 'turn-end' && renderTurnEndFooter && !resultByTurn.has(item.turn)) {
-              // A failed/stopped or text-free Terminal Turn has no result
-              // footer to own the action. Keep the exact-boundary action in a
-              // compact footer rather than fabricating a copyable result.
-              prevSender = null;
-              out.push(
-                <div className="msg-foot turn-result-fallback" key={transcriptItemIdentity(item)}>
-                  {renderTurnEndFooter(item)}
-                </div>,
-              );
-            } else {
-              let hideAvatar = false;
-              // Time stays on the tail of a same-sender run. Copy and footer
-              // actions are stricter: they render only on the successful
-              // terminal result.
-              let isTail = true;
-              if (item.kind === 'user') {
-                hideAvatar = prevSender === 'user';
-                prevSender = 'user';
-              } else if (item.kind === 'assistant') {
-                hideAvatar = prevSender === item.exec;
-                prevSender = item.exec;
-                const next = blocks[bi + 1];
-                const nextTs = next ? blockTs(next) : Infinity;
-                // An interleaved extra also breaks the run.
-                const extraBreaks = ei < sortedExtras.length && sortedExtras[ei]!.afterTs < nextTs;
-                isTail = extraBreaks || !next || next.kind !== 'assistant' || next.exec !== item.exec;
-              } else {
-                // Anything else between two text bubbles counts as a sender
-                // break so the next assistant text gets a fresh header.
-                prevSender = null;
-              }
-              out.push(renderItem(
-                item,
-                {
-                  onApprove,
-                  currentUserRef,
-                  isCurrentUser: item.kind === 'user'
-                    && currentUser !== null
-                    && transcriptItemIdentity(item) === transcriptItemIdentity(currentUser),
-                  hideAvatar,
-                  showFooter: isTail,
-                  assistantFooter: item.kind === 'assistant'
-                    && resultByTurn.get(item.turn) === transcriptItemIdentity(item)
-                    ? {
-                      copyable: true,
-                      actions: renderAssistantFooterActions?.(item, terminalByTurn.get(item.turn)),
-                      translation: renderAssistantTranslation?.(item),
-                    }
-                    : undefined,
-                },
-              ));
-            }
-            const nextTs = bi + 1 < blocks.length ? blockTs(blocks[bi + 1]!) : Infinity;
-            flushExtrasBefore(nextTs);
-          });
-          // Trailing extras (afterTs ≥ last block, or there were no blocks).
-          flushExtrasBefore(Infinity);
-          return out;
-        })()}
-        {showWorking && (
-          <div className="msg-mascot">
-            {workingIndicator}
-          </div>
-        )}
+        {list}
+        {renderActs && <RowActs rootRef={ref} foot={footTarget && footLine ? { id: footTarget.id, line: footLine } : null} targetOf={targetOf} render={renderActs} dialogue={dialogue} />}
         {renderOverlay?.(ref)}
+      </RowActsContext.Provider>
+      </TranscriptAuthorsContext.Provider>
       </ScrollerSelectorContext.Provider>
     </div>
   );

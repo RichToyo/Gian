@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownText } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { loadBotMemory, loadBotMemoryFile, saveBotMemoryFile, type BotMemoryFile } from './bots-client.js';
-import { useBots } from './bots-store.js';
+import { useBotActivity } from './bots-store.js';
 import { movedEdits, setTabDirty } from '../workbench/dirty-tabs.js';
 import '../styles/bot-memory.css';
+import { FileViewSwitch, ToolRow } from '../components/DocParts.js';
+import { Banner, Button, EmptyLine, Select } from '../ui/index.js';
 
 /** The core memory file every bot has. */
 export const BOT_MEMORY_CORE = 'MEMORY.md';
@@ -31,7 +33,6 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   onOpenFile: (path: string) => void;
 }) {
   const t = useT();
-  const bot = useBots()?.find(candidate => candidate.id === botId) ?? null;
   const [files, setFiles] = useState<BotMemoryFile[]>([]);
   const [moved] = useState(() => movedEdits<{ saved: string | null; text: string | null; mode: 'preview' | 'source' }>(tabId));
   const [saved, setSaved] = useState<string | null>(moved?.saved ?? null);
@@ -48,13 +49,14 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
 
   const load = useCallback((signal?: AbortSignal, keep = false) => {
     setError('');
+    const before = textRef.current;
     return Promise.all([loadBotMemory(botId, signal), loadBotMemoryFile(botId, path, signal)])
       .then(([memory, file]) => {
         if (signal?.aborted) return;
         setFiles(orderMemoryFiles(memory.files));
         if (keep) return;
         setSaved(file.content);
-        setText(previous => (previous === null || previous === textRef.current ? file.content : previous));
+        setText(previous => (previous === null || previous === before ? file.content : previous));
       })
       .catch(err => { if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err)); });
   }, [botId, path]);
@@ -68,12 +70,12 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
 
   // The bot edits its memory too: re-read when it changed, unless the
   // owner is in the middle of an edit.
-  const updatedAt = bot?.memoryUpdatedAt ?? null;
-  const firstUpdate = useRef(updatedAt);
+  const updatedAt = useBotActivity(botId)?.memoryUpdatedAt;
+  const lastUpdate = useRef(updatedAt);
   useEffect(() => {
-    if (updatedAt === firstUpdate.current) return;
-    firstUpdate.current = updatedAt;
-    if (!dirty) void load();
+    const known = lastUpdate.current;
+    lastUpdate.current = updatedAt;
+    if (known !== undefined && updatedAt !== undefined && updatedAt !== known && !dirty) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [updatedAt]);
 
@@ -109,45 +111,35 @@ export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   const shown = text ?? saved;
   return (
     <div className="doc-view bot-memory" data-testid="bot-memory-tab" onKeyDown={onKeyDown}>
-      <div className="fhead">
-        <select
+      <ToolRow>
+        <Select
+          size="sm"
           className="bot-memory-pick"
+          code
           aria-label={t('bot.memory.files')}
           value={path}
+          placeholder={path}
           data-testid="bot-memory-pick"
-          onChange={event => onOpenFile(event.target.value)}
-        >
-          {!files.some(file => file.path === path) && <option value={path}>{path}</option>}
-          {files.map(file => <option key={file.path} value={file.path}>{file.path}</option>)}
-        </select>
-        <span className="bot-memory-meta">{t('bot.memory.markdown')}</span>
-        {shown !== null && <span className="bot-memory-meta">{t('ide.file.lines').replace('{n}', String(shown.split('\n').length))}</span>}
-        <span className="sp" />
-        <span className="bot-memory-actions">
-          {dirty
-            ? <span className="bot-memory-state" data-testid="bot-memory-unsaved">{t('bot.memory.unsaved')}</span>
-            : status === 'saved' && <span className="bot-memory-state" data-testid="bot-memory-saved">{t('bot.memory.saved')}</span>}
-          <button
-            type="button"
-            className="bot-memory-save"
-            data-testid="bot-memory-save"
-            disabled={!dirty || status === 'saving'}
-            onClick={() => { void save(); }}
-          >
-            {status === 'saving' ? t('common.saving') : t('common.save')}
-          </button>
-          <span className="seg-sm" role="group" aria-label={t('ide.file.view')}>
-            <button type="button" className={mode === 'source' ? 'on' : ''} aria-pressed={mode === 'source'}
-                    data-testid="bot-memory-source" onClick={() => setMode('source')}>{t('ide.file.source')}</button>
-            <button type="button" className={mode === 'preview' ? 'on' : ''} aria-pressed={mode === 'preview'}
-                    data-testid="bot-memory-preview" onClick={() => setMode('preview')}>{t('ide.file.preview')}</button>
-          </span>
+          options={files.map(file => ({ value: file.path, label: file.path }))}
+          onValueChange={onOpenFile}
+        />
+        <span className="tool-note">
+          <span>{t('bot.memory.markdown')}</span>
+          {shown !== null && <span>{t('ide.file.lines').replace('{n}', String(shown.split('\n').length))}</span>}
         </span>
-      </div>
-      {error && <p className="bot-memory-error" role="alert">{error}</p>}
-      <div className="doc-body sheet-content">
+        <span className="tool-gap" />
+        {dirty
+          ? <span className="tool-state" data-testid="bot-memory-unsaved">{t('bot.memory.unsaved')}</span>
+          : status === 'saved' && <span className="tool-state" data-testid="bot-memory-saved">{t('bot.memory.saved')}</span>}
+        <FileViewSwitch value={mode} onChange={setMode} testIdPrefix="bot-memory" />
+        <Button size="sm" variant="primary" data-testid="bot-memory-save" disabled={!dirty} busy={status === 'saving'} onClick={() => { void save(); }}>
+          {status === 'saving' ? t('common.saving') : t('common.save')}
+        </Button>
+      </ToolRow>
+      {error && <Banner tone="danger">{error}</Banner>}
+      <div className="doc-body">
         {shown === null
-          ? !error && <div className="sheet-empty"><span className="spinner" aria-hidden="true" /> {t('sheet.loading')}</div>
+          ? !error && <EmptyLine busy middle>{t('sheet.loading')}</EmptyLine>
           : mode === 'preview'
             ? <div className="md-preview"><MarkdownText>{shown}</MarkdownText></div>
             : (

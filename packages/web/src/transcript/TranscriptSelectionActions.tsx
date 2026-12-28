@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -16,6 +17,7 @@ import {
   selectedTextByteSize,
   type TranscriptTextSelection,
 } from './selection-context.js';
+import { tip, IconButton } from '../ui/index.js';
 
 export interface TranscriptSelectionAction {
   enabled: boolean;
@@ -33,7 +35,8 @@ export interface TranscriptSelectionActionsConfig {
   askInSideChat: TranscriptSelectionAction;
 }
 
-interface VisibleSelection extends TranscriptTextSelection {
+/** Picked words, and where what is made of them stands. */
+export interface VisibleSelection extends TranscriptTextSelection {
   left: number;
   top: number;
   below: boolean;
@@ -54,7 +57,7 @@ function selectableAncestor(node: Node | null, root: HTMLElement): HTMLElement |
   return selectable && root.contains(selectable) ? selectable : null;
 }
 
-function readSelection(root: HTMLElement): VisibleSelection | null {
+export function readSelection(root: HTMLElement): VisibleSelection | null {
   const nativeSelection = window.getSelection();
   if (!nativeSelection || nativeSelection.isCollapsed || nativeSelection.rangeCount === 0) return null;
   const start = selectableAncestor(nativeSelection.anchorNode, root);
@@ -100,10 +103,13 @@ export function TranscriptSelectionActions({
   rootRef,
   actions,
   validSourceIds,
+  translatePicked,
 }: {
   rootRef: RefObject<HTMLDivElement | null>;
   actions: TranscriptSelectionActionsConfig;
   validSourceIds: ReadonlySet<string>;
+  /** Set here: translates picked words from elsewhere (a message's own menu). */
+  translatePicked?: RefObject<((selection: VisibleSelection) => void) | null>;
 }) {
   const t = useT();
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -128,6 +134,11 @@ export function TranscriptSelectionActions({
       if (translationRef.current === job) setTranslated({ selection, value: { pending: false, error: String(error) } });
     });
   }
+  useEffect(() => {
+    if (!translatePicked) return;
+    translatePicked.current = translate;
+    return () => { translatePicked.current = null; };
+  });
   useEffect(() => () => { translationRef.current?.cancel(); translationRef.current = null; }, []);
   useEffect(() => {
     if (!translated) return;
@@ -187,7 +198,7 @@ export function TranscriptSelectionActions({
     style={{ left: Math.min(window.innerWidth - 12 - Math.min(180, (window.innerWidth - 24) / 2),
       Math.max(12 + Math.min(180, (window.innerWidth - 24) / 2), translated.selection.left)),
       top: Math.max(12, Math.min(window.innerHeight - 180, translated.selection.top)) }}>
-    <button type="button" className="translation-close" onClick={closeTranslation} aria-label={t('common.close')} title={t('common.close')}>×</button>
+    <IconButton icon={<X />} label={t('common.close')} onClick={closeTranslation} />
     <TranslationResult value={translated.value} expanded onRetry={() => translate(translated.selection)} />
   </div>, document.body);
   if (!visible) return null;
@@ -215,7 +226,7 @@ export function TranscriptSelectionActions({
       <button
         type="button"
         disabled={!actions.addToChat.enabled || tooLarge}
-        title={titleFor(actions.addToChat)}
+        {...tip(titleFor(actions.addToChat))}
         onClick={() => run(actions.addToChat)}
       >
         {t('transcript.selection.addToChat')}
@@ -224,7 +235,7 @@ export function TranscriptSelectionActions({
       <button
         type="button"
         disabled={!actions.askInSideChat.enabled || tooLarge}
-        title={titleFor(actions.askInSideChat)}
+        {...tip(titleFor(actions.askInSideChat))}
         onClick={() => run(actions.askInSideChat)}
       >
         {t('transcript.selection.askInSideChat')}

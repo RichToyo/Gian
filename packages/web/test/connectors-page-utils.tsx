@@ -6,7 +6,7 @@ import { expect } from 'vitest';
 import type { Session } from '@gian/shared';
 import { notifyConnectorsChanged } from '../src/bots/connectors-changed.js';
 import type { BotView } from '../src/bots/bots-client.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { ConnectorsPage } from '../src/connectors8/ConnectorsPage.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConnectorsHost, connectorsFetch, type HostServer } from './fixtures/connectors-host.js';
@@ -44,7 +44,7 @@ export function connectorsHost(): ConnectorsHost {
 export function inApp(node: ReactNode) {
   const operations = createOperationHarness();
   const Operations = operations.wrapper;
-  return { operations, node: <Operations><LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider></Operations> };
+  return { operations, node: <Operations><LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider></Operations> };
 }
 
 /** The page as the rail has it: what is picked is its place. */
@@ -59,7 +59,7 @@ export async function openPage(host: ConnectorsHost, props: Partial<Parameters<t
   const { operations, node } = inApp(<Placed bots={[ADA, BEN]} sessions={[CODING]} {...props} />);
   const view = render(node);
   await waitFor(() => expect(host.requests.length).toBeGreaterThan(0));
-  await waitFor(() => expect(screen.getByTestId('conn8-group-builtin')).toHaveTextContent('Healthy'));
+  await waitFor(() => expect(within(screen.getByTestId('conn8-group-builtin')).getAllByRole('img', { name: 'Healthy' })).not.toHaveLength(0));
   await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
   const detail = () => screen.getByTestId('conn8-detail');
   return {
@@ -71,6 +71,8 @@ export async function openPage(host: ConnectorsHost, props: Partial<Parameters<t
       await user.click(screen.getByTestId(of));
       await user.click(await screen.findByRole('menuitem', { name: item }));
     },
+    /** One of its parts, in the row under its name. */
+    part: (key: string) => user.click(screen.getByTestId(`conn8-tab-${key}`)),
     in: (testId: string) => within(screen.getByTestId(testId)),
   };
 }

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const read = (path: string) => readFileSync(path, 'utf8');
@@ -8,28 +8,41 @@ const rules = (source: string) => [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
 const rule = (source: string, selector: string) => rules(source)
   .find(item => item.selector.split(',').map(part => part.trim()).includes(selector))?.body ?? '';
 
-describe('IM utility reading columns', () => {
+// v0.8.5: what IM shows is as wide as its pane, on every page: a conversation,
+// Threads, Later and Drafts
+// (the owner wants the whole width, and a table or a line of code has the room
+// it needs). Until 0.8.4 every page had a column of 760 in the middle.
+describe('the pages of IM are as wide as their pane', () => {
   const conversations = css('src/styles/conversations.css');
+  const rows = css('../chat-ui/styles/message-row.css') + css('src/styles/message-row.css');
 
   it.each([
-    ['Home', 'src/conversations/HomeView.tsx', 1],
     ['Threads', 'src/conversations/FollowedThreadsView.tsx', 1],
     ['Later', 'src/conversations/SavedViews.tsx', 2],
     ['Drafts', 'src/conversations/SavedViews.tsx', 2],
-  ])('%s uses the shared centered content geometry', (_name, path, count) => {
+  ])('%s has the head of every page and the shared content geometry', (_name, path, count) => {
     const source = read(path);
-    expect(source.match(/cv-list-head/g)).toHaveLength(count);
+    expect(source.match(/<ContentHead/g)).toHaveLength(count);
     expect(source.match(/cv-list-content/g)).toHaveLength(count);
   });
 
-  it('caps headers and content at the existing chat column without capping the page or scrollers', () => {
-    for (const selector of ['.cv-list-head', '.cv-list-content']) {
-      const body = rule(conversations, selector);
-      expect(body).toMatch(/width:\s*100%/);
-      expect(body).toMatch(/max-width:\s*var\(--chat-col\)/);
-      expect(body).toMatch(/margin-inline:\s*auto/);
-      expect(body).toMatch(/padding-inline:\s*20px/);
+  it('a conversation has no column: neither its rows nor what is around them is capped', () => {
+    for (const selector of ['.cv-scroll', '.cv-rows', '.cv-daybox', '.cv-msg', '.cv-main']) {
+      expect(rule(rows, selector), selector).not.toBe('');
+      expect(rule(rows, selector), selector).not.toMatch(/max-width/);
     }
+    expect(rule(conversations, '.cv-col')).not.toMatch(/max-width/);
+    // Nor by a rule for them anywhere else.
+    const capped = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.css')).flatMap(name => rules(css(`src/${name}`)))
+      .filter(item => /(^|[;\s])max-width:(?!\s*(none|100%))/.test(item.body)).flatMap(item => item.selector.split(',').map(part => part.trim()))
+      .filter(selector => /\.(cv-scroll|cv-rows|cv-daybox|cv-msg|cv-main)$/.test(selector));
+    expect(capped).toEqual([]);
+  });
+
+  it('nor has a list page: its content starts at 16, under the title', () => {
+    const body = rule(conversations, '.cv-list-content');
+    expect(body).toMatch(/padding-inline:\s*16px/);
+    expect(body).not.toMatch(/max-width/);
     expect(rule(conversations, '.cv-list-view')).not.toMatch(/max-width/);
     expect(rule(conversations, '.cv-list-scroll')).toMatch(/overflow-y:\s*auto/);
     expect(rule(conversations, '.cv-list-scroll')).not.toMatch(/max-width/);
@@ -38,51 +51,26 @@ describe('IM utility reading columns', () => {
   });
 });
 
-describe('Markdown table breakout geometry', () => {
+describe('a wide table', () => {
   const chat = css('../chat-ui/styles/chat-ui.css');
 
-  it('establishes inline containment only on the two main chat scroll viewports', () => {
-    expect(rule(css('src/styles/conversations.css'), '.cv-scroll')).toMatch(/container:\s*chat-pane \/ inline-size/);
+  it('the two scrollers are what the rows measure their pane by', () => {
+    expect(rule(css('src/styles/message-row.css'), '.cv-scroll')).toMatch(/container:\s*chat-pane \/ inline-size/);
     const session = rule(css('src/styles/gian-v2.css'), '.main-scroll');
     expect(session).toMatch(/container:\s*chat-pane \/ inline-size/);
     expect(session).toMatch(/position:\s*relative/);
-    expect(rule(css('src/styles/conversations.css'), '.cv-pane-body')).not.toMatch(/container:/);
+    expect(rule(css('src/styles/right-pane.css'), '.right-pane-body')).not.toMatch(/container:/);
   });
 
-  it('keeps the default wrapper clamped and touch-scrollable in threads and other narrow contexts', () => {
+  it('scrolls inside its message, on touch too', () => {
     const base = rule(chat, '.md-table-scroll');
     expect(base).toMatch(/width:\s*100%/);
     expect(base).toMatch(/max-width:\s*100%/);
     expect(base).toMatch(/overflow-x:\s*auto/);
     expect(base).toMatch(/-webkit-overflow-scrolling:\s*touch/);
-    expect(chat).toContain('@container chat-pane (min-width: 840px)');
-    expect(chat).not.toMatch(/\.cv-pane-body[^{]*\.md-table-scroll/);
-  });
-
-  it('breaks measured wide tables out symmetrically with bounded pane-relative width', () => {
-    const breakout = rules(chat).find(item => item.selector.includes('.md-table-scroll[data-wide="true"]'));
-    expect(breakout?.selector).toContain('.main-scroll .transcript');
-    expect(breakout?.selector).toContain('.cv-scroll .cv-rows');
-    expect(breakout?.body).toMatch(/width:\s*min\(calc\(100cqi - 48px\), 1120px\)/);
-    expect(breakout?.body).toMatch(/max-width:\s*min\(calc\(100cqi - 48px\), 1120px\)/);
-    expect(breakout?.body).toMatch(/margin-inline:\s*calc\(\(100% - min\(calc\(100cqi - 48px\), 1120px\)\) \/ 2\)/);
-  });
-
-  it.each([
-    ['Session', 20, 0],
-    ['IM with avatar gutter', 24, 48],
-  ])('%s breakout stays inside the pane padding', (_name, padding, gutter) => {
-    for (const paneWidth of [888, 1000, 1200, 1400, 1920]) {
-      const containerWidth = paneWidth - padding * 2;
-      const rowsWidth = Math.min(760, containerWidth);
-      const proseWidth = rowsWidth - gutter - (gutter ? 6 : 0);
-      const rowsLeft = padding + (containerWidth - rowsWidth) / 2;
-      const tableWidth = Math.min(containerWidth - 48, 1120);
-      const tableLeft = rowsLeft + gutter + (proseWidth - tableWidth) / 2;
-      const tableRight = tableLeft + tableWidth;
-      expect(tableLeft).toBeGreaterThanOrEqual(padding);
-      expect(tableRight).toBeLessThanOrEqual(paneWidth - padding);
-    }
+    // v0.8.5: a row of IM is as wide as its pane, so there is nothing to break
+    // out into. In the column of Bots and Sessions there is: chat-column.css.
+    expect(chat).not.toMatch(/data-wide|100cqi/);
   });
 
   it('preserves readable cell wrapping instead of compressing columns', () => {

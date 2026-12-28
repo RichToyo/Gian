@@ -48,6 +48,15 @@ const pressed = (event: MouseEvent | KeyboardEvent) => (isMac ? event.metaKey : 
 
 let dragged: HTMLElement | null = null;
 
+/** The place on disk of the file that is dragged: a row says it with
+ *  `data-file-path`, from the folder in `data-files-root` around it. */
+export function draggedFile(): string | null {
+  const path = dragged?.dataset.filePath;
+  if (!path) return null;
+  const root = dragged!.closest<HTMLElement>('[data-files-root]')?.dataset.filesRoot;
+  return path.startsWith('/') ? path : root ? `${root.replace(/\/+$/, '')}/${path}` : null;
+}
+
 /** Lets the row of tabs take the drag. */
 export function allowOpenDrop(event: DragEvent): boolean {
   if (!dragged) return false;

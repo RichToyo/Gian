@@ -5,7 +5,8 @@
  * real sizes is in the PR; here a test says what the sizes are
  * (scroller-layout.ts).
  */
-import { useRef } from 'react';
+import { readFileSync } from 'node:fs';
+import { useLayoutEffect, useRef } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -20,9 +21,10 @@ import { TabInFrontContext } from '../src/workbench/dirty-tabs.js';
 import { fakeResizeObserver, sized, type Box } from './scroller-layout.js';
 
 let paint: (element: Element) => void;
+let byBorder: (element: Element) => boolean;
 beforeEach(() => {
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
-  ({ paint } = fakeResizeObserver());
+  ({ paint, byBorder } = fakeResizeObserver());
 });
 afterEach(() => { vi.unstubAllGlobals(); clearScopeMemory(); });
 
@@ -31,10 +33,12 @@ const ROW = 38;
 const left = (element: HTMLElement) => element.scrollHeight - element.clientHeight - element.scrollTop;
 const scroll = (element: HTMLElement, top: number) => { element.scrollTop = top; fireEvent.scroll(element); };
 
-function List({ box, shown = 'build', last }: { box: Box; shown?: string; last?: string | null }) {
+function List({ box, shown = 'build', last, laidOut }: { box: Box; shown?: string; last?: string | null;
+  /** What the browser does with the new rows, before anybody can ask. */ laidOut?: ((element: HTMLElement) => void) | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const seen = useRef(false);
+  useLayoutEffect(() => { if (ref.current) laidOut?.(ref.current); }, [laidOut]);
   useStayAtEnd(ref, shown, dock, last);
   return (
     <div data-testid="list" ref={element => {
@@ -44,7 +48,7 @@ function List({ box, shown = 'build', last }: { box: Box; shown?: string; last?:
       sized(element, box, element.querySelector<HTMLElement>('[data-dock]'));
       element.scrollTop = box.all;
     }}>
-      <p>Messages</p>
+      <p>Messages <button type="button" aria-expanded={false}>Show more</button> <button type="button" aria-expanded={false} aria-haspopup="dialog">React</button></p>
       <div data-dock ref={dock}>Composer</div>
     </div>
   );
@@ -79,6 +83,33 @@ describe('a list that was at its end', () => {
     expect(left(element)).toBe(0);
   });
 
+  it.each(['before', 'after'])('is still there when a pane opens beside it, though the browser moved with the row on top of the view and says so %s the sizes', when => {
+    const { box, element } = list();
+    box.width = 360;
+    box.all = 940;
+    // 200 of the 275 px came above the first visible row.
+    element.scrollTop = 389 + 200;
+    if (when === 'before') fireEvent.scroll(element);
+    paint(element);
+    expect(left(element)).toBe(0);
+    fireEvent.scroll(element);
+    // And back, when the pane closes.
+    box.width = 600;
+    box.all = 665;
+    element.scrollTop = 389;
+    paint(element);
+    expect(left(element)).toBe(0);
+  });
+
+  it('lets a jump that opens a pane be a jump', () => {
+    const { box, element } = list();
+    box.width = 360;
+    box.all = 940;
+    element.scrollTop = 120;
+    paint(element);
+    expect(element.scrollTop).toBe(120);
+  });
+
   it('is still there when a composer docked inside it grows, line by line', () => {
     const { box, element } = list({ dock: 94 });
     for (const lines of [1, 2, 3]) {
@@ -87,6 +118,12 @@ describe('a list that was at its end', () => {
       paint(element.querySelector('[data-dock]')!);
       expect(left(element)).toBe(0);
     }
+  });
+
+  // The strip a pill gets over a composer is a border of it: its content stays as high as it was.
+  it('hears of a composer whose border grows', () => {
+    const { element } = list({ dock: 94 });
+    expect(byBorder(element.querySelector('[data-dock]')!)).toBe(true);
   });
 
   it('is there for a message you just sent, though the row appears before the browser reports the scroll', () => {
@@ -169,10 +206,10 @@ describe('a list that follows new messages', () => {
     const element = screen.getByTestId('list');
     paint(element);
     /** The list gets `by` px longer; `next`: what the view says is the last message. */
-    const say = (next: string | null, by = 0) => {
-      box.all += by;
+    const say = (next: string | null, by = 0, laidOut?: (element: HTMLElement) => void) => {
+      if (!laidOut) box.all += by;
       last = next;
-      view.rerender(<List box={box} shown={shown} last={last} />);
+      view.rerender(<List box={box} shown={shown} last={last} laidOut={laidOut && (list => { box.all += by; laidOut(list); })} />);
       paint(element.firstElementChild!);
     };
     const show = (next: string) => { shown = next; };
@@ -197,6 +234,21 @@ describe('a list that follows new messages', () => {
     expect(left(element)).toBe(0);
   });
 
+  it('goes along when the oldest message leaves as the next one comes: the browser moved the list, nobody scrolled', () => {
+    const { element, say } = chat();
+    // 120 px go at the top, 52 come at the end; the rows on the screen stay where they are.
+    say('m2', 52 - 120, list => { list.scrollTop -= 120; });
+    expect(left(element)).toBe(0);
+    scroll(element, 130);
+    say('m3', 52 - 60, list => { list.scrollTop -= 60; });
+    expect(element.scrollTop).toBe(70);
+    // A jump the browser has not reported yet, in the same moment.
+    scroll(element, element.scrollHeight);
+    element.scrollTop = 130;
+    say('m4', 52 - 60, list => { list.scrollTop -= 60; });
+    expect(element.scrollTop).toBe(70);
+  });
+
   it('does not undo a jump the browser has not reported yet', () => {
     const { element, say } = chat();
     element.scrollTop = 130;
@@ -204,17 +256,38 @@ describe('a list that follows new messages', () => {
     expect(element.scrollTop).toBe(130);
   });
 
-  it('counts somebody as there though replies and reactions grew below them: only scrolling decides', () => {
+  it('goes along with what grows under the last message: a reaction, the line of replies, where it was delivered', () => {
     const { element, box, say } = chat();
-    for (let i = 0; i < 3; i += 1) say('m1', 28);
-    // Nobody asked for more than new messages: what grew stays where it is.
-    expect(left(element)).toBe(84);
+    for (let i = 0; i < 3; i += 1) {
+      say('m1', 28);
+      expect(left(element)).toBe(0);
+    }
+    // As far from the end as before, not to it.
+    scroll(element, element.scrollTop - 30);
+    say('m1', 28);
+    expect(left(element)).toBe(30);
+    // The dialog of a reaction opens over the list: what it brings is followed.
+    fireEvent.click(screen.getByRole('button', { name: 'React' }));
+    say('m1', 28);
+    expect(left(element)).toBe(30);
+    // Rows above the view got taller in the same moment, and the browser went along with the one on top of it.
+    box.all += 200;
+    element.scrollTop += 120;
+    paint(element.firstElementChild!);
+    expect(left(element)).toBe(30);
+    scroll(element, 130);
+    say('m1', 28);
+    expect(element.scrollTop).toBe(130);
+  });
+
+  it('unfolds in place what somebody opens by hand, and a new message leaves them there', () => {
+    const { element, say } = chat();
+    const top = element.scrollTop;
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    say('m1', 300);
+    expect(element.scrollTop).toBe(top);
     say('m2', 70);
-    expect(left(element)).toBe(0);
-    say('m2', 84);
-    box.view -= ROW;
-    paint(element);
-    expect(left(element)).toBe(0);
+    expect(element.scrollTop).toBe(top);
   });
 
   it('leaves what came while nobody saw it below them: that is for the new-messages line', () => {
@@ -246,6 +319,28 @@ describe('a list that follows new messages', () => {
     show('release');
     say('r9', 30);
     expect(element.scrollTop).toBe(389);
+  });
+});
+
+describe('the strip kept free for the amber pill', () => {
+  it('counts as covered: when it comes, the last message goes up over it, and a reader further up stays', () => {
+    const { box, element } = list({ dock: 0 });
+    const strip = (px: number) => { box.dock = px; box.all = 665 + px; paint(element.querySelector('[data-dock]')!); };
+    strip(28);
+    expect(left(element)).toBe(0);
+    strip(0);
+    expect(left(element)).toBe(0);
+    scroll(element, 130);
+    strip(28);
+    expect(element.scrollTop).toBe(130);
+  });
+
+  it('is what both lists reserve: the timeline at its end, a thread in the dock of its composer', () => {
+    const css = readFileSync('src/styles/message-row.css', 'utf8');
+    expect(css).toContain('.cv-scroll[data-asked="true"] .cv-end { height: 28px; }');
+    expect(css).toMatch(/\.cv-thread-dock:has\(> \.cv-pills > \.cv-pill-needs\) \{ border-top: 28px solid transparent; background-clip: padding-box; pointer-events: none; \}/);
+    const view = readFileSync('src/conversations/ConversationView.tsx', 'utf8');
+    expect(view).toContain('useStayAtEnd(scrollRef, `${scope} ${shown}`, news.endRef,');
   });
 });
 

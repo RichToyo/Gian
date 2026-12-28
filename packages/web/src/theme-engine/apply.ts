@@ -7,7 +7,7 @@
  */
 
 import { cssOklch, paint, srgbToOklch } from './color.js';
-import { cssPaint, lightnessOf } from './backdrop.js';
+import { cssPaint } from './backdrop.js';
 import { backdropVars } from './skin-backdrops.js';
 import { NON_COLOR_TOKENS, TOKEN_CSS_VARS, TOKEN_KEYS, type TokenKey } from './gate.js';
 import type { DerivedTheme } from './custom.js';
@@ -58,11 +58,5 @@ export function customThemeVars(derived: DerivedTheme): [string, string][] {
     const { fill, top } = derived.solidScrim;
     vars.push(['--wg-side', cssPaint(fill)], ['--wg-top-fg', cssToken('sidebar.fg', top.fg)], ['--wg-top-muted', cssToken('sidebar.muted', top.muted)]);
   }
-  // Light text on the sidebar in light mode (the darker sidebar, a scrim, a
-  // dark frame): the dark amber "Needs you" count would vanish there and takes
-  // that text (styles/bots-v08.css). The bare frame can be a mid tone, where
-  // only white still has 4.5 on the filter's tint.
-  const sidebarText = (derived.gradient?.chrome.tokens ?? derived.tokens)['sidebar.fg'];
-  if (derived.mode === 'light' && lightnessOf(sidebarText) > 0.6) vars.push(['--sb-needs', derived.gradient || derived.solidScrim ? 'var(--sb-fg)' : 'rgb(255 255 255)']);
   return vars;
 }

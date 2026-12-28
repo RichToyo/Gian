@@ -359,6 +359,9 @@ export interface Session {
    *  Read/unread changes do NOT bump `updated_at` — they must not reorder the
    *  list. */
   unread: 0 | 1;
+  /** The first thing that came in since the owner last read it; null once it
+   *  is read. An older Host doesn't say. */
+  first_unread_event_id?: string | null;
   /** Later (0.7 Messages): when the owner set this Done conversation aside
    *  (ISO-8601), or null. Only a Done conversation can be in Later; leaving
    *  Done (it runs again, needs the owner, or fails) takes it out Host-side.
@@ -541,12 +544,14 @@ export type FontScale = 'sm' | 'md' | 'lg' | 'xl';
  *  macOS (v0.8.4); the other ids map to the bundled fonts. */
 export type ChatFontFamily = 'system' | 'macos' | 'manrope' | 'serif' | 'mono';
 
-/** Chat text is 17.5px by default: the 14px base at Remote Web's 1.25 scale. */
-export const DEFAULT_CHAT_FONT_SIZE = 17.5;
+/** Chat text is 15px by default, on a line of 22.5px (v0.8.5). */
+export const DEFAULT_CHAT_FONT_SIZE = 15;
 /** Base px of chat text at scale 1; `chat_font_size / CHAT_FONT_BASE_PX` is the chat scale. */
 export const CHAT_FONT_BASE_PX = 14;
 /** The default before 0.7.0, written out explicitly in every older settings.json. */
 export const LEGACY_DEFAULT_CHAT_FONT_SIZE = 14;
+/** The default from 0.7.0 to 0.8.4, written out in the settings the same way. */
+export const PREVIOUS_DEFAULT_CHAT_FONT_SIZE = 17.5;
 export const MIN_CHAT_FONT_SIZE = 12;
 export const MAX_CHAT_FONT_SIZE = 20;
 

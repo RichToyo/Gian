@@ -11,7 +11,9 @@
  *   offline (a remote bot whose host is not connected).
  */
 import type { BotView } from '../bots/bots-client.js';
+import type { PresenceState } from '../ui/index.js';
 import { botBusy } from './sidebar-model.js';
+import { botPaused, botWaiting, conversationWaiting } from './waiting.js';
 import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
 
 export type Presence = 'working' | 'waiting' | 'idle' | 'paused' | 'offline';
@@ -61,18 +63,24 @@ export interface ImSidebarModel {
 export interface ImSidebarInput {
   directory: readonly ConversationDirectoryEntry[];
   bots: readonly BotView[];
-  /** The conversation open now (`channel:<id>`): it does not count as unread. */
-  activeKey?: string | null;
+  /** The conversations whose messages are on the screen: they don't count as unread. */
+  shown?: ReadonlySet<string>;
   /** Channels with an unsent draft (top level or a thread). */
   drafts?: ReadonlySet<string>;
   /** Open owner mentions by channel. */
   mentions?: ReadonlyMap<string, number>;
+  /** What each bot has waiting (waiting.ts, `botsWaiting`); without it, what the bot says itself. */
+  waits?: ReadonlyMap<string, number>;
 }
 
-/** A local bot's presence dot (SPEC B2 busy rule; paused wins). */
-export function localPresence(bot: BotView, entry: ConversationDirectoryEntry | null): Presence {
-  if (bot.pausedAt || bot.activity === 'paused') return 'paused';
-  if (bot.activity === 'needs_you' || bot.openAsks > 0 || (entry?.needsYou ?? 0) > 0) return 'waiting';
+/** The status a presence is (ui/states.ts). */
+export const PRESENCE_STATUS = { working: 'running', waiting: 'needs', idle: 'idle', paused: 'paused', offline: 'offline' } as const satisfies Record<Presence, PresenceState>;
+
+/** A local bot's presence dot (SPEC B2 busy rule; paused wins). `waits`: what
+ *  it has waiting, so the dot is amber when the count beside it is there. */
+export function localPresence(bot: BotView, entry: ConversationDirectoryEntry | null, waits = botWaiting(bot)): Presence {
+  if (botPaused(bot)) return 'paused';
+  if (conversationWaiting(entry, waits) > 0) return 'waiting';
   if (botBusy(bot, 0).busy || entry?.busy) return 'working';
   return 'idle';
 }
@@ -87,7 +95,8 @@ export function remotePresence(remote: NonNullable<ConversationActor['remote']>,
 export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
   const drafts = input.drafts ?? new Set<string>();
   const mentions = input.mentions ?? new Map<string, number>();
-  const open = (channelId: string) => `channel:${channelId}` === input.activeKey;
+  const waitsOf = (bot: BotView) => input.waits?.get(bot.id) ?? botWaiting(bot);
+  const open = (channelId: string) => input.shown?.has(channelId) ?? false;
   const channels: ImChannelRow[] = input.directory.filter(entry => entry.kind === 'group').map(entry => ({
     kind: 'channel' as const,
     key: `channel:${entry.channelId}`,
@@ -114,9 +123,9 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
       member: member ? { id: member.id, name: member.name, ...(remote ? { remote } : {}) } : null,
       bot,
       host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
-      presence: remote ? remotePresence(remote, entry) : bot ? localPresence(bot, entry) : (entry.busy ? 'working' : 'idle'),
+      presence: remote ? remotePresence(remote, entry) : bot ? localPresence(bot, entry, waitsOf(bot)) : (entry.busy ? 'working' : 'idle'),
       unread: open(entry.channelId) ? 0 : entry.unread,
-      needsYou: entry.needsYou,
+      needsYou: conversationWaiting(entry, bot ? waitsOf(bot) : 0),
       mentions: mentions.get(entry.channelId) ?? 0,
       draft: drafts.has(entry.channelId),
       ...(security ? { security: true } : {}),
@@ -130,9 +139,9 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
     member: null,
     bot,
     host: null,
-    presence: localPresence(bot, null),
+    presence: localPresence(bot, null, waitsOf(bot)),
     unread: 0,
-    needsYou: bot.openAsks > 0 && !bot.pausedAt ? bot.openAsks : 0,
+    needsYou: waitsOf(bot),
     mentions: 0,
     draft: false,
   }));
@@ -150,10 +159,11 @@ export type RowIndicator =
   | { kind: 'unread'; n: number }
   | { kind: 'draft' };
 
-/** Priority: mention > needs you > unread count > draft; null when quiet. */
+/** Priority: needs you > mention > unread count > draft; null when quiet. What
+ *  waits comes first (v0.8.5), for the row "Needs you" leads to it. */
 export function rowIndicator(row: ImSidebarRow): RowIndicator | null {
-  if (row.mentions > 0) return { kind: 'mention', n: row.mentions };
   if (row.needsYou > 0) return { kind: 'needs', n: row.needsYou };
+  if (row.mentions > 0) return { kind: 'mention', n: row.mentions };
   if (row.unread > 0) return { kind: 'unread', n: row.unread };
   if (row.draft) return { kind: 'draft' };
   return null;

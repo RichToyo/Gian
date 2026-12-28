@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import type { Session } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { __resetSessionSidesForTests, SessionFrame, setSessionSide } from '../src/panels8/SessionSide.js';
 import type { FolderNav } from '../src/panels8/FolderBar.js';
@@ -66,8 +67,8 @@ function nav(overrides: Partial<FolderNav> = {}): FolderNav {
 function Frame({ folderNav, onOpenFile = vi.fn(), children }: { folderNav: FolderNav; onOpenFile?: (path: string, permanent: boolean) => void; children?: ReactNode }) {
   return (
     <LocaleProvider locale="en">
-      <SessionFrame sessionId="s1" root={ROOT} branchLine="refactor/cart" folderNav={folderNav} onOpenFile={onOpenFile}
-                    renderFiles={() => <p data-testid="inspector-stub">session tree</p>} renderGit={() => <p>git</p>}>
+      <SessionFrame session={{ id: 's1', name: 'Cart', executor: 'codex' } as Session} root={ROOT} renderStatus={() => null} branchLine="refactor/cart" folderNav={folderNav} onOpenFile={onOpenFile}
+                    renderFiles={() => <p data-testid="inspector-stub">session tree</p>} renderGitDiff={() => <p>git</p>} renderGitHistory={() => null}>
         {children ?? <textarea data-testid="composer" />}
       </SessionFrame>
     </LocaleProvider>
@@ -82,18 +83,28 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     const crumbs = screen.getByTestId('s8-crumbs');
     expect(crumbs).toHaveTextContent('~/code/acme-web');
     expect(screen.getByTestId('s8-crumb-2')).toHaveAttribute('aria-current', 'location');
-    expect(screen.getByTestId('s8-folder-home')).toHaveClass('on');
+    expect(screen.getByTestId('s8-folder-home')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('inspector-stub')).toBeInTheDocument();
 
     // ~/code is outside every served tree: today's Host can't list it.
     await user.click(screen.getByTestId('s8-crumb-1'));
     expect(sessionFolder('s1')).toBe('/Users/me/code');
     expect(await screen.findByTestId('s8-folder-gated')).toHaveTextContent('needs a newer Gian Host');
-    expect(screen.getByTestId('s8-folder-home')).not.toHaveClass('on');
+    expect(screen.getByTestId('s8-folder-home')).toHaveAttribute('aria-pressed', 'false');
 
     await user.click(screen.getByTestId('s8-folder-home'));
     expect(sessionFolder('s1')).toBeNull();
     expect(screen.getByTestId('inspector-stub')).toBeInTheDocument();
+  });
+
+  it('writes a folder outside home as its path, with one stroke at the start', async () => {
+    const user = userEvent.setup();
+    setSessionSide('s1', 'file');
+    render(<Frame folderNav={nav()} />);
+    await user.click(screen.getByTestId('s8-crumb-end'));
+    await user.clear(screen.getByTestId('s8-goto-input'));
+    await user.type(screen.getByTestId('s8-goto-input'), '/srv/data{Enter}');
+    expect(screen.getByTestId('s8-crumbs').textContent).toMatch(/^\/\s*srv\s*\/\s*data$/);
   });
 
   it('lists a served folder with the existing tree call and opens files in Preview (ephemeral, double-click keeps)', async () => {
@@ -162,7 +173,7 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     expect(within(menu).getByTestId('s8-place-default')).toHaveTextContent('~/Workspace · set in Settings › General');
     expect(within(menu).getByTestId('s8-place-default')).toBeDisabled();
     expect(within(menu).getByTestId('s8-place-pin-/Users/me/Design/0.8 mockups')).toBeDisabled();
-    expect(within(menu).getByTestId('s8-switcher-gated')).toHaveTextContent('needs a newer Gian Host');
+    expect(within(menu).getByRole('status')).toHaveTextContent('needs a newer Gian Host');
     // The Session's own workspace isn't repeated; another served one is live.
     expect(within(menu).queryByTestId('s8-place-ws-acme')).toBeNull();
     expect(within(menu).getByTestId('s8-open-folder')).toBeDisabled();
@@ -181,7 +192,7 @@ describe('File sidebar folder navigation (M9.6, Q19)', () => {
     setSessionSide('s1', 'file');
     render(<Frame folderNav={nav({ onPickFolder: pick })} />);
     await user.click(screen.getByTestId('s8-folder-switch'));
-    expect(screen.queryByTestId('s8-switcher-gated')).toBeNull();
+    expect(within(screen.getByTestId('s8-switcher')).queryByRole('status')).toBeNull();
     await user.click(screen.getByTestId('s8-place-default'));
     expect(await screen.findByTestId('s8-folder-entry-todo.md')).toBeInTheDocument();
 

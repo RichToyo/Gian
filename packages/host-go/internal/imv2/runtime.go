@@ -195,6 +195,7 @@ type Runtime struct {
 	reconcileMu sync.Mutex
 
 	reactionWrites sync.Map // (conversation, message, actor, emoji) -> completion channel
+	draftLocks     [64]sync.Mutex
 
 	mu sync.RWMutex
 	mode                Mode
@@ -267,6 +268,7 @@ type Runtime struct {
 	wokenOrder          []string
 	wakes               *lanes.Lanes // one lane per assistant
 	filedWakes          sync.Map     // those in a lane, by message and assistant
+	postingComposers    sync.Map     // (conversation, client message ID) -> local composer JSON during send
 	wakeStore           *imwake.Store
 	wakeMaxAge          time.Duration
 	createdAt           time.Time
@@ -3180,6 +3182,7 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 		DeliveryID:     uuid.NewString(),
 		IntentID:       fmt.Sprintf("v2:retry:%s:%s:%s:%d", convID, msgID, bot.ID, time.Now().UnixNano()),
 		Attempt:        2,
+		DisplayText:    wakeDisplayText(msg, imMsg.Body),
 		Conversation:   toIMConversation(conv, members),
 		Message:        imMsg,
 		Messages:       []im.Message{imMsg},
@@ -3887,7 +3890,7 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 
 // wakeBot hands one message to one assistant. It may wait for the agent.
 func (r *Runtime) wakeBot(ctx context.Context, w imwake.Wake, ownerID string, bot LocalBot, conv contract.Conversation, members []contract.Member, msg contract.Message, items []map[string]any, notes []string, isRemote bool) {
-	imMsg := appendWakeAttachmentNotes(toIMMessage(msg), notes)
+	imMsg := appendWakeAttachmentNotes(r.localWakeMessage(ctx, msg), notes)
 	intentID := msg.ClientMsgID
 	if intentID == "" {
 		intentID = msg.ID
@@ -3897,6 +3900,7 @@ func (r *Runtime) wakeBot(ctx context.Context, w imwake.Wake, ownerID string, bo
 		DeliveryID:     uuid.NewString(),
 		IntentID:       fmt.Sprintf("v2:%s:%s:%s", msg.ConversationID, intentID, bot.ID),
 		Attempt:        1,
+		DisplayText:    wakeDisplayText(msg, imMsg.Body),
 		Conversation:   toIMConversation(conv, members),
 		Message:        imMsg,
 		Messages:       []im.Message{imMsg},
@@ -4150,6 +4154,7 @@ func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID st
 		items = append(items, map[string]any{
 			"type": itemType,
 			"path": localPath,
+			"ref":  attID,
 			"name": displayName,
 			"mime": mimeType,
 			"size": size,

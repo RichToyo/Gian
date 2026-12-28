@@ -1,12 +1,11 @@
 import { notifyConnectorsChanged } from './connectors-changed.js';
 import { useEffect, useSyncExternalStore } from 'react';
-import type { PaBotActivityView, PaTaskDetail } from '@gian/shared';
+import type { PaBotActivityView } from '@gian/shared';
 import {
   loadBot,
   loadBotActivity,
   loadBotHistory,
   loadBots,
-  loadBotTask,
   type BotAgent,
   type BotDetail,
   type BotHistoryChat,
@@ -17,8 +16,8 @@ import {
  * The bots the owner has, and the detail of the bots on screen. Read once,
  * then re-read on the Host's `pa:changed {bot_id}` hint (and after a
  * reconnect). A Host without bots, or with the preview off, reads empty.
- * A bot's Activity (by task) and the tasks opened on their timeline are
- * read the same way, only while something shows them.
+ * A bot's Activity (by task) is read the same way, only while something
+ * shows it.
  */
 interface BotsState {
   bots: BotView[] | null;
@@ -31,27 +30,19 @@ interface BotsState {
   history: BotHistoryChat[];
   /** Bot id → its Activity, once read (kept when a later read fails). */
   activities: Record<string, PaBotActivityView>;
-  /** Bots whose Activity could not be read (and none was read before). */
-  activityFailed: Record<string, true>;
-  /** `taskKey(botId, taskId)` → the task with its plan and timeline. */
-  tasks: Record<string, PaTaskDetail>;
 }
 
-const EMPTY: BotsState = { bots: null, agents: [], available: false, details: {}, history: [], activities: {}, activityFailed: {}, tasks: {} };
+const EMPTY: BotsState = { bots: null, agents: [], available: false, details: {}, history: [], activities: {} };
 let state: BotsState = EMPTY;
 const listeners = new Set<() => void>();
 const watched = new Map<string, number>();
-let listLoad: Promise<void> | null = null;
+const listLoads = new Map<string, Promise<void>>();
 const detailLoads = new Map<string, Promise<void>>();
 const watchedActivities = new Map<string, number>();
-const watchedTasks = new Map<string, number>();
 const activityLoads = new Map<string, Promise<void>>();
-const taskLoads = new Map<string, Promise<void>>();
 /** Reads asked for while one was running: run once more after it. */
 const readAgain = new Set<string>();
 let generation = 0;
-
-const taskKey = (botId: string, taskId: string) => `${botId}\u0000${taskId}`;
 
 function emit(next: BotsState): void {
   state = next;
@@ -63,11 +54,28 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** One read at a time per key; a read asked for meanwhile runs after it, so a
+ *  `pa:changed` during a read is never lost. Resolves when the read that saw
+ *  the change is done. */
+function readOnce(loads: Map<string, Promise<void>>, key: string, run: () => Promise<void>): Promise<void> {
+  const running = loads.get(key);
+  if (running) {
+    readAgain.add(key);
+    return running.then(() => loads.get(key));
+  }
+  const load = run().finally(() => {
+    if (loads.get(key) !== load) return;
+    loads.delete(key);
+    if (readAgain.delete(key)) void readOnce(loads, key, run);
+  });
+  loads.set(key, load);
+  return load;
+}
+
 /** Re-read the bot list. */
 export function refreshBots(): Promise<void> {
-  if (listLoad) return listLoad;
   const mine = generation;
-  listLoad = Promise.all([loadBots(), loadBotHistory().catch(() => null)])
+  return readOnce(listLoads, 'bots', () => Promise.all([loadBots(), loadBotHistory().catch(() => null)])
     .then(([result, history]) => {
       if (mine !== generation) return;
       emit({
@@ -80,17 +88,13 @@ export function refreshBots(): Promise<void> {
     })
     .catch(() => {
       if (mine === generation && state.bots === null) emit({ ...state, bots: [], available: false });
-    })
-    .finally(() => { listLoad = null; });
-  return listLoad;
+    }));
 }
 
 /** Re-read one bot's detail (only while something shows it). */
 export function refreshBot(botId: string): Promise<void> {
-  const running = detailLoads.get(botId);
-  if (running) return running;
   const mine = generation;
-  const load = loadBot(botId)
+  return readOnce(detailLoads, `bot:${botId}`, () => loadBot(botId)
     .then(detail => {
       if (mine !== generation) return;
       emit({
@@ -99,26 +103,7 @@ export function refreshBot(botId: string): Promise<void> {
         bots: state.bots?.map(bot => (bot.id === botId ? detail.bot : bot)) ?? state.bots,
       });
     })
-    .catch(() => undefined)
-    .finally(() => { detailLoads.delete(botId); });
-  detailLoads.set(botId, load);
-  return load;
-}
-
-/** One read at a time per key; a read asked for meanwhile runs after it,
- *  so a `pa:changed` during a read is never lost. */
-function readOnce(loads: Map<string, Promise<void>>, key: string, run: () => Promise<void>): Promise<void> {
-  const running = loads.get(key);
-  if (running) {
-    readAgain.add(key);
-    return running;
-  }
-  const load = run().finally(() => {
-    loads.delete(key);
-    if (readAgain.delete(key)) void readOnce(loads, key, run);
-  });
-  loads.set(key, load);
-  return load;
+    .catch(() => undefined));
 }
 
 /** Re-read a bot's Activity. A failed read keeps what was shown. */
@@ -126,41 +111,13 @@ export function refreshBotActivity(botId: string): Promise<void> {
   const mine = generation;
   return readOnce(activityLoads, `activity:${botId}`, () => loadBotActivity(botId)
     .then(view => {
-      if (mine !== generation) return;
-      const { [botId]: _failed, ...activityFailed } = state.activityFailed;
-      emit({ ...state, activities: { ...state.activities, [botId]: view }, activityFailed });
-    })
-    .catch(() => {
-      if (mine !== generation || state.activities[botId] || state.activityFailed[botId]) return;
-      emit({ ...state, activityFailed: { ...state.activityFailed, [botId]: true } });
-    }));
-}
-
-/** Re-read one task's plan and timeline. */
-export function refreshBotTask(botId: string, taskId: string): Promise<void> {
-  const mine = generation;
-  const key = taskKey(botId, taskId);
-  return readOnce(taskLoads, `task:${key}`, () => loadBotTask(botId, taskId)
-    .then(detail => {
-      if (mine !== generation) return;
-      emit({ ...state, tasks: { ...state.tasks, [key]: detail } });
+      if (mine === generation) emit({ ...state, activities: { ...state.activities, [botId]: view } });
     })
     .catch(() => undefined));
 }
 
-function refreshWatchedTasks(botId: string | null): void {
-  for (const key of watchedTasks.keys()) {
-    const [owner, taskId] = key.split('\u0000') as [string, string];
-    if (botId === null || owner === botId) void refreshBotTask(owner, taskId);
-  }
-}
-
 /** Views that re-read on the same hints (the bot channel). */
 const invalidationListeners = new Set<(botId: string | null) => void>();
-export function onBotInvalidated(listener: (botId: string | null) => void): () => void {
-  invalidationListeners.add(listener);
-  return () => { invalidationListeners.delete(listener); };
-}
 
 /** The Host's `pa:changed` hint: the list and that bot's detail are stale. */
 export function invalidateBot(botId: string): void {
@@ -169,7 +126,6 @@ export function invalidateBot(botId: string): void {
   void refreshBots();
   if (watched.has(botId)) void refreshBot(botId);
   if (watchedActivities.has(botId)) void refreshBotActivity(botId);
-  refreshWatchedTasks(botId);
 }
 
 /** After a reconnect everything may have changed. */
@@ -179,7 +135,6 @@ export function invalidateAllBots(): void {
   void refreshBots();
   for (const botId of watched.keys()) void refreshBot(botId);
   for (const botId of watchedActivities.keys()) void refreshBotActivity(botId);
-  refreshWatchedTasks(null);
 }
 
 /** Every bot (not deleted); null until read. */
@@ -213,13 +168,6 @@ export function putBot(bot: BotView): void {
     bots: known ? bots.map(candidate => (candidate.id === bot.id ? bot : candidate)) : [...bots, bot],
     details: detail ? { ...state.details, [bot.id]: { ...detail, bot } } : state.details,
   });
-}
-
-/** The bot whose one conversation `sessionId` is, if any. */
-export function useBotForSession(sessionId: string | null | undefined): BotView | null {
-  const bots = useBots();
-  if (!sessionId || !bots) return null;
-  return bots.find(bot => bot.sessionId === sessionId) ?? null;
 }
 
 /** A bot's detail, kept fresh while the caller is mounted. */
@@ -273,24 +221,6 @@ export function useBotActivity(botId: string | null | undefined): PaBotActivityV
   return botId ? activities[botId] ?? null : null;
 }
 
-/** Whether a bot's Activity could not be read (a Host without it). */
-export function useBotActivityFailed(botId: string | null | undefined): boolean {
-  const failed = useSyncExternalStore(subscribe, () => state.activityFailed, () => state.activityFailed);
-  return botId ? failed[botId] === true : false;
-}
-
-/** One task's plan and timeline, kept fresh while the caller is mounted. */
-export function useBotTask(botId: string | null | undefined, taskId: string | null | undefined): PaTaskDetail | null {
-  const tasks = useSyncExternalStore(subscribe, () => state.tasks, () => state.tasks);
-  useEffect(() => {
-    if (!botId || !taskId) return;
-    const stop = watch(watchedTasks, taskKey(botId, taskId));
-    void refreshBotTask(botId, taskId);
-    return stop;
-  }, [botId, taskId]);
-  return botId && taskId ? tasks[taskKey(botId, taskId)] ?? null : null;
-}
-
 /** Change a bot's Activity in place until the Host's next answer (an
  *  answered question leaves Needs you at once). */
 export function patchBotActivity(botId: string, change: (view: PaBotActivityView) => PaBotActivityView): void {
@@ -304,22 +234,13 @@ export function useBotAgents(): BotAgent[] {
   return useSyncExternalStore(subscribe, () => state.agents, () => state.agents);
 }
 
-/** Put a detail in place without a round trip (an accepted message). */
-export function patchBotDetail(botId: string, change: (detail: BotDetail) => BotDetail): void {
-  const current = state.details[botId];
-  if (!current) return;
-  emit({ ...state, details: { ...state.details, [botId]: change(current) } });
-}
-
 export function __resetBotsStoreForTests(): void {
   generation += 1;
-  listLoad = null;
+  listLoads.clear();
   detailLoads.clear();
   watched.clear();
   watchedActivities.clear();
-  watchedTasks.clear();
   activityLoads.clear();
-  taskLoads.clear();
   readAgain.clear();
   state = EMPTY;
   for (const listener of listeners) listener();

@@ -147,6 +147,7 @@ export function isSession(value: unknown): value is Session {
     && isOptional(value, 'workspace_order', isNullableNumber)
     && isOptional(value, 'task_order', isNullableNumber)
     && isZeroOrOne(value.unread)
+    && isOptional(value, 'first_unread_event_id', isNullableString)
     && isOptional(value, 'later_at', isNullableString)
     && isOptional(value, 'later_remind_at', isNullableString)
     && isNullableString(value.worktree_path)

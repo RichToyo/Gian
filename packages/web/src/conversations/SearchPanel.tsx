@@ -21,10 +21,8 @@
  *   (panel-keys.ts).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { ChevronDown, Download, FileText, Image as ImageIcon, Link2, MessageSquareText, Search, X, type LucideIcon } from 'lucide-react';
-import { useAnchoredMenu } from '../components/ContextMenu.js';
+import { ChevronDown, Download, FileText, Image as ImageIcon, Link2, MessageSquareText, Search, type LucideIcon } from 'lucide-react';
 import { ImageLightbox } from '../components/ImageLightbox.js';
-import { usePanelSideMode } from '../components/PanelSideDrawer.js';
 import { comboDisplayParts, useKeymap } from '../shortcut-prefs.js';
 import { useT } from '../i18n/index.js';
 import type { BotLook } from './ConversationMessages.js';
@@ -34,6 +32,7 @@ import { HISTORY_TABS, isOwnerId, OLDER_SEARCH_LIMIT, readKeptSearch, readSender
 import { useHistory } from './use-history.js';
 import { searchTerms } from './search-words.js';
 import { Face, FileRows, fill, ImageGrid, LinkRows, MessageRows, moveInGrid, searchTime, sharedFiles, sharedLinks, useFileActions, useSenderName, type People } from './HistoryRows.js';
+import { Alert, Button, SearchInput, tip, tipIfCut, useAnchoredMenu } from '../ui/index.js';
 import './im-panels.css';
 
 /** The next page is read this close to the end of the list, in pixels or rows. */
@@ -47,8 +46,7 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
   channelId: string;
   entry: ConversationDirectoryEntry | null;
   bots: ReadonlyMap<string, BotLook>;
-  /** `covered`: the panel floats over the conversation it opens the message in. */
-  onOpen: (item: HistoryItem, covered: boolean) => void;
+  onOpen: (item: HistoryItem) => void;
   /** Looks for the words in every conversation (Cmd+K). */
   onEverywhere?: ((words: string) => void) | undefined;
 }) {
@@ -77,15 +75,14 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
   // The words the results on screen answer, not the ones just typed.
   const terms = useMemo(() => searchTerms(history.words), [history.words]);
   const people = useMemo<People>(() => ({ entry, bots }), [entry, bots]);
-  const covered = usePanelSideMode() === 'overlay';
   // The words again from a search that is carried on, ready to be typed over.
   useEffect(() => { if (kept) searchRef.current?.select(); }, [kept]);
 
-  const open = useRef({ onOpen, covered });
-  open.current = { onOpen, covered };
+  const open = useRef(onOpen);
+  open.current = onOpen;
   const show = useCallback((item: HistoryItem) => {
     latest.current.opened = true;
-    open.current.onOpen(item, open.current.covered);
+    open.current(item);
   }, []);
 
   // ── who ──
@@ -186,15 +183,8 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
   return (
     <div className="cv-sp">
       <div className="cv-sp-body" onKeyDown={event => { if (!event.defaultPrevented && !moveInGrid(event, listRef.current, searchRef.current)) moveInList(event, listRef.current, searchRef.current); }}>
-        <label className="cv-panel-search">
-          <Search aria-hidden />
-          <input ref={searchRef} type="search" autoFocus value={query} aria-label={t('im.history.label')} placeholder={t('im.history.placeholder')}
-                 data-testid="conversation-search-input" onChange={event => setQuery(event.target.value)} />
-          {query && (
-            <button type="button" className="cv-panel-clear" aria-label={t('common.clear')} title={t('common.clear')}
-                    onClick={() => { setQuery(''); searchRef.current?.focus(); }}><X aria-hidden /></button>
-          )}
-        </label>
+        <SearchInput ref={searchRef} className="cv-panel-search" autoFocus value={query} aria-label={t('im.history.label')} placeholder={t('im.history.placeholder')}
+                     data-testid="conversation-search-input" onValueChange={setQuery} />
         <div className="cv-sp-tabs" role="tablist" aria-label={t('im.history.tabs')} onKeyDown={onTabKey}>
           {HISTORY_TABS.map(id => {
             const n = numberOf(id);
@@ -202,7 +192,7 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
             const says = n === null ? undefined : fill(t(n === 1 ? 'im.history.tabCount.one' : 'im.history.tabCount.many'), { tab: label, n: many(n) });
             return (
               <button key={id} type="button" role="tab" className="cv-sp-tab" aria-selected={id === tab} aria-controls="cv-sp-results" tabIndex={id === tab ? 0 : -1}
-                      aria-label={says} title={says} data-testid={`search-tab-${id}`} onClick={() => choose(id)}>
+                      aria-label={says} {...tip(says)} data-testid={`search-tab-${id}`} onClick={() => choose(id)}>
                 {label}{n !== null && <span className="cv-sp-n">{n > 999 ? '999+' : n}</span>}
               </button>
             );
@@ -210,7 +200,7 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
         </div>
         <div className="cv-sp-bar">
           {/* What fills the empty list is read out from here. */}
-          <p className={nothing === null ? 'cv-sp-status' : 'visually-hidden'} role="status" aria-live="polite" title={nothing === null ? status : undefined} data-testid="search-status">{status}</p>
+          <p className={nothing === null ? 'cv-sp-status' : 'visually-hidden'} role="status" aria-live="polite" {...tip(nothing === null ? status : undefined)} data-testid="search-status">{status}</p>
           <button type="button" className="cv-sp-from" aria-haspopup="menu" data-testid="search-from" data-chosen={from !== null || undefined}
                   onClick={event => chooseSender(event.currentTarget, event.detail === 0)}>
             <span>{t('im.search.from')}: <b>{from ? nameOf(from.id, from.name) : t('im.search.anyone')}</b></span><ChevronDown aria-hidden />
@@ -220,10 +210,9 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
           <p className="cv-sp-note" role="status" data-testid="search-newest-note">{fill(t('im.search.newestOnly'), { n: OLDER_SEARCH_LIMIT })}</p>
         )}
         {state === 'failed' && (
-          <p role="alert" className="cv-panel-error">
+          <Alert small tone="danger" className="cv-panel-error" action={<Button size="sm" data-testid="search-retry" onClick={history.retry}>{t('im.search.tryAgain')}</Button>}>
             {t(q ? 'im.search.failed' : 'im.history.failed')}
-            <button type="button" className="cv-sp-link" data-testid="search-retry" onClick={history.retry}>{t('im.search.tryAgain')}</button>
-          </p>
+          </Alert>
         )}
         <div className="cv-sp-results" id="cv-sp-results" ref={listRef} data-testid="search-results" data-tab={tab} role="tabpanel" tabIndex={-1} aria-label={t(`im.history.tab.${tab}`)}
              aria-busy={state === 'loading'}
@@ -253,7 +242,7 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
           )}
         </div>
         {q && !long && onEverywhere && (
-          <button type="button" className="cv-sp-everywhere" data-testid="search-everywhere" title={fill(t('im.history.everywhere'), { words: q })} onClick={() => onEverywhere(q)}>
+          <button type="button" className="cv-sp-everywhere" data-testid="search-everywhere" {...tipIfCut()} onClick={() => onEverywhere(q)}>
             <Search aria-hidden /><span>{fill(t('im.history.everywhere'), { words: q })}</span>{paletteKeys && <kbd>{comboDisplayParts(paletteKeys).join('')}</kbd>}
           </button>
         )}

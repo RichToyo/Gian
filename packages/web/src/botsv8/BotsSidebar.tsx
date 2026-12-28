@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot as BotIcon, ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, MoreHorizontal, Plus, SquarePen, SquareTerminal } from 'lucide-react';
+import { Bot as BotIcon, Folder, FolderOpen, History, MoreHorizontal, Plus, SquarePen, SquareTerminal } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
-import { putBot, refreshBots, useBotAgentName, useBotAgents, useBotHistory } from '../bots/bots-store.js';
+import { putBot, refreshBots, useBotAgents, useBotHistory } from '../bots/bots-store.js';
+import { useBotAgentNowName } from './agent-now.js';
 import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { newTabEntry, useAnchoredMenu, useContextMenu } from '../components/ContextMenu.js';
+import { useScreen } from '../workbench/on-screen.js';
 import { OPENS } from '../workbench/open-gesture.js';
 import type { HostConversationsRuntime } from '../conversations/HostConversations.js';
 import { useCollapsedSections } from '../conversations/section-collapse.js';
@@ -22,7 +23,7 @@ import {
   type SidebarModel,
 } from '../conversations/sidebar-model.js';
 import { useT } from '../i18n/index.js';
-import { cx } from '../ui/index.js';
+import { Count, cx, named, nextWaiting, Presence, SideAdd, sideList, SideNeeds, SideRow, SideSection, useAnchoredMenu, useRowMenu, IconButton, type SideFold, type StatusState } from '../ui/index.js';
 import {
   consumeSessionReveal,
   peekSessionReveal,
@@ -30,9 +31,11 @@ import {
   subscribeSessionReveal,
 } from '../presentation/session-reveal.js';
 import { SessionRow } from './SessionRow.js';
-import { StatusPill, WorkerStatus } from './status.js';
+import { RowSign, RowTime } from './status.js';
+import { workStatus } from '../presentation/work-status.js';
 import { delegatedCallerIds } from '../session-routing.js';
 import '../styles/bots-v08.css';
+import { newTabEntry } from '../workbench/new-tab-entry.js';
 
 /** Unfolded bots and repos (`bot:<id>`, `repo:<id>`); everything is folded by default (PRD §5.2). */
 const OPEN_KEY = 'gian.v08.botsOpen';
@@ -41,8 +44,6 @@ export const FOLD_PREVIEW = 5;
 export const FOLD_STEP = 10;
 /** The top level (repos, a flat filtered list) shows 50, then 50 more. */
 export const TOP_BATCH = 50;
-/** Bot row avatars (PRD §5.2: `BotAvatar(20px)`). */
-export const BOT_AVATAR = 20;
 
 function loadOpen(): Set<string> {
   try {
@@ -70,13 +71,14 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
 
 export type BotStatus = 'paused' | 'needs' | 'running' | 'failed' | 'done';
 
-/** The bot's status label (PRD §5.2): Paused, Needs you, Running, Failed,
- *  Done (unread only); never Idle. */
+/** The bot's one state (PRD §5.2), the most urgent first: something waits for
+ *  the owner (a paused bot's question too), Failed, Paused, Running, Done
+ *  (unread only); never Idle. */
 export function botStatus(row: Pick<BotRow, 'paused' | 'needsYou' | 'busy'> & Partial<Pick<BotRow, 'chat' | 'unread'>>): BotStatus | null {
-  if (row.paused) return 'paused';
   if (row.needsYou > 0) return 'needs';
-  if (row.busy) return 'running';
   if (row.chat?.status === 'error') return 'failed';
+  if (row.paused) return 'paused';
+  if (row.busy) return 'running';
   if ((row.unread ?? 0) > 0) return 'done';
   return null;
 }
@@ -143,11 +145,64 @@ const NO_CALLERS: ReadonlySet<string> = new Set();
 
 function MoreButton({ n, onClick }: { n: number; onClick: () => void }) {
   const t = useT();
+  return <li><SideRow quiet name={t('bots8.repo.more').replace('{n}', String(n))} data-testid="bots8-more" onClick={onClick} /></li>;
+}
+
+/** Why a bot has no conversation: its Agent can't run bots, or what went wrong. */
+export const botReason = (bot: BotView, t: (key: string) => string): string | null =>
+  (bot.sessionId ? null : bot.agentCanRunBots === 'no' ? t('bot.agentNoTools') : bot.conversationError ?? null);
+
+const workersOf = (n: number, t: (key: string) => string) => t(n === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(n));
+
+/** A bot's row. Its Agent and its Workers are in the tooltip and on its page.
+ *  The corner of its avatar says only whether it is there: a ring is a bot that
+ *  is paused or cannot talk. The state is at the end, one sign as on a Worker, a
+ *  session or a folder: how much waits, failed, paused, running (its own turn
+ *  or a Worker's), why it cannot talk, or how much is unread. */
+function BotLine({ row, testId, more, activeKey, fold, actions }: {
+  row: BotRow;
+  testId: string;
+  more: Array<string | null | undefined>;
+  activeKey: string | null;
+  fold?: Omit<SideFold, 'label' | 'testId'>;
+  actions: BotsSidebarActions;
+}) {
+  const t = useT();
+  const menu = useRowMenu();
+  const { bot } = row;
+  const status = botStatus(row);
+  const reason = botReason(bot, t);
+  const open = () => actions.openBot(bot.id);
+  const states = [row.chat?.status === 'error' && t('status.failed'), row.paused ? t('status.paused') : row.busy && t('status.running')];
   return (
-    <li>
-      <button type="button" className="b8-row b8-child b8-more" onClick={onClick} data-testid="bots8-more">
-        {t('bots8.repo.more').replace('{n}', String(n))}
-      </button>
+    <SideRow
+      icon={<Presence state={row.paused ? 'paused' : reason ? 'offline' : 'idle'}><BotAvatar bot={bot} size={16} /></Presence>}
+      name={bot.name}
+      more={[...states, ...more].filter(Boolean).join(' · ')}
+      current={activeKey === row.key}
+      unread={row.unread > 0}
+      end={status && status !== 'done' ? <RowSign state={status} n={row.needsYou} />
+        : reason ? <RowSign state="setup" why={reason} />
+        : row.unread > 0 && <Count n={row.unread} kind="plain" label={t('conversations.badge.unreadN').replace('{n}', String(row.unread))} />}
+      {...(fold && { fold: { ...fold, label: t(fold.open ? 'bots8.fold.hide' : 'bots8.fold.show').replace('{bot}', bot.name), testId: `bots8-${testId}:fold` } })}
+      data-testid={testId === row.key ? `bots8-${testId}:open` : `bots8-${testId}`}
+      {...OPENS}
+      {...menu(bot.name, [newTabEntry(t, open), ...(actions.renameBot ? [{ id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(bot) }] : [])])}
+      onClick={open}
+    />
+  );
+}
+
+function WorkerLine({ worker, bot, activeKey, actions }: { worker: BotRow['workers'][number]; bot: BotView; activeKey: string | null; actions: BotsSidebarActions }) {
+  const t = useT();
+  const menu = useRowMenu();
+  const open = () => actions.openWorker(worker.sessionId, bot.id);
+  const state = workStatus(worker.state);
+  return (
+    <li data-b8-key={worker.key}>
+      <SideRow icon={<AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />} name={worker.title} more={t(`status.${state}`)} current={activeKey === worker.key}
+               end={<><RowSign state={state} /><RowTime at={worker.updatedAt} /></>}
+               data-testid={`bots8-${worker.key}`} {...OPENS} {...menu(worker.title, [newTabEntry(t, open)])} onClick={open} />
     </li>
   );
 }
@@ -165,98 +220,29 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
   actions: BotsSidebarActions;
 }) {
   const t = useT();
-  const openMenu = useContextMenu();
-  const agent = useBotAgentName(row.bot.agentId);
-  const status = botStatus(row);
+  const menu = useRowMenu();
+  const agent = useBotAgentNowName(row.bot);
   const foldable = row.workers.length > 0 || history.length > 0;
-  // A bot with no conversation yet says why (its Agent can't run bots, or the last error).
-  const reason = row.bot.sessionId ? null : row.bot.agentCanRunBots === 'no'
-    ? t('bot.agentNoTools') : row.bot.conversationError ?? t('bot.noConversation');
-  const foldLabel = reason ? null : row.workers.length > 0
-    ? t(row.workers.length === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(row.workers.length))
-    : history.length > 0 ? t('bots8.earlier') : null;
-  const subText = reason ?? agent ?? '';
-  const shownWorkers = row.workers.slice(0, workerCap);
+  const reason = row.bot.sessionId ? null : botReason(row.bot, t) ?? t('bot.noConversation');
+  const under = row.workers.length > 0 ? workersOf(row.workers.length, t) : history.length > 0 ? t('bots8.earlier') : null;
   return (
-    <div className="b8-bot" data-testid={`bots8-${row.key}`} data-b8-key={row.key} data-open={open ? 'true' : undefined}>
-      <div
-        role="button"
-        tabIndex={0}
-        className={`b8-row b8-bot-row${row.unread > 0 ? ' unread' : ''}`}
-        aria-current={activeKey === row.key ? 'page' : undefined}
-        data-testid={`bots8-${row.key}:open`}
-        title={reason ?? undefined}
-        onClick={() => actions.openBot(row.bot.id)}
-        {...OPENS}
-        onContextMenu={event => openMenu(event, [
-          newTabEntry(t, () => actions.openBot(row.bot.id)),
-          ...(actions.renameBot ? [{ id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) }] : []),
-        ])}
-        onKeyDown={event => {
-          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            actions.openBot(row.bot.id);
-          }
-          if (event.key === 'ArrowRight' && !open && foldable) { event.preventDefault(); onFold(true); }
-          if (event.key === 'ArrowLeft' && open && foldable) { event.preventDefault(); onFold(false); }
-        }}
-      >
-        <span className="b8-av">
-          <BotAvatar bot={row.bot} size={BOT_AVATAR} />
-          <i className="b8-av-dot" data-tone={status ?? 'idle'} aria-hidden />
-        </span>
-        <span className="b8-main">
-          <span className="b8-l1">
-            <span className="b8-title">{row.bot.name}</span>
-            {status && <StatusPill status={status} />}
-          </span>
-          <span className={`b8-sub${reason ? ' b8-reason' : ''}`}>
-            {subText && <span className="b8-sub-t">{subText}</span>}
-            {subText && foldLabel && <span className="b8-sub-sep" aria-hidden>{' · '}</span>}
-            {foldable && (
-              <button
-                type="button"
-                className="b8-fold"
-                aria-expanded={open}
-                aria-label={t(open ? 'bots8.fold.hide' : 'bots8.fold.show').replace('{bot}', row.bot.name)}
-                data-testid={`bots8-${row.key}:fold`}
-                onClick={event => { event.stopPropagation(); onFold(!open); }}
-              >
-                {foldLabel && <span className="b8-fold-label">{foldLabel}</span>}
-                {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-              </button>
-            )}
-          </span>
-        </span>
-      </div>
-      {open && (
-        <ul className="b8-children" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
-          {shownWorkers.map(worker => (
-            <li key={worker.key} data-b8-key={worker.key}>
-              <button type="button" className="b8-row b8-child" aria-current={activeKey === worker.key ? 'page' : undefined}
-                      {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openWorker(worker.sessionId, row.bot.id))])}
-                      data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
-                <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
-                <span className="b8-title">{worker.title}</span>
-                <WorkerStatus state={worker.state} />
-              </button>
-            </li>
-          ))}
+    <div data-testid={`bots8-${row.key}`} data-b8-key={row.key} data-open={open ? 'true' : undefined}>
+      <BotLine row={row} testId={row.key} more={[reason ?? agent, reason ? null : under]} activeKey={activeKey} actions={actions}
+               {...(foldable && { fold: { open, onToggle: onFold } })} />
+      {open && foldable && (
+        <ul className="side-kids" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
+          {row.workers.slice(0, workerCap).map(worker => <WorkerLine key={worker.key} worker={worker} bot={row.bot} activeKey={activeKey} actions={actions} />)}
           {row.workers.length > workerCap && <MoreButton n={Math.min(FOLD_STEP, row.workers.length - workerCap)} onClick={onMoreWorkers} />}
           {history.length > 0 && (
             <li>
-              <button type="button" className="b8-row b8-child b8-earlier" aria-expanded={earlierOpen} onClick={() => onEarlier(!earlierOpen)}>
-                <span className="b8-title">{t('bots8.earlier')}</span>
-              </button>
+              <SideRow quiet fold={{ open: earlierOpen }} icon={<History aria-hidden />} name={t('bots8.earlier')} onClick={() => onEarlier(!earlierOpen)} />
               {earlierOpen && (
-                <ul className="b8-children">
+                <ul className="side-kids">
                   {history.map(chat => (
                     <li key={chat.sessionId} data-b8-key={`earlier:${chat.sessionId}`}>
-                      <button type="button" className="b8-row b8-child" aria-current={activeKey === `session:${chat.sessionId}` ? 'page' : undefined}
-                              {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openSession(chat.sessionId))])}
-                              data-testid={`bots8-earlier:${chat.sessionId}`} onClick={() => actions.openSession(chat.sessionId)}>
-                        <span className="b8-title">{chat.title}</span>
-                      </button>
+                      <SideRow icon={<SquareTerminal aria-hidden />} name={chat.title} current={activeKey === `session:${chat.sessionId}`}
+                               data-testid={`bots8-earlier:${chat.sessionId}`} {...OPENS}
+                               {...menu(chat.title, [newTabEntry(t, () => actions.openSession(chat.sessionId))])} onClick={() => actions.openSession(chat.sessionId)} />
                     </li>
                   ))}
                 </ul>
@@ -280,44 +266,37 @@ function RepoEntry({ group, open, onFold, cap, onMore, activeKey, delegatedCalle
   actions: BotsSidebarActions;
 }) {
   const t = useT();
-  const latest = group.sessions[0]?.session.updated_at;
-  const tone = group.sessions.some(row => row.needsYou) ? 'needs' : group.sessions.some(row => row.busy) ? 'running' : null;
-  const unread = group.sessions.some(row => row.unread);
-  const shown = group.sessions.slice(0, cap);
-  const name = group.repo?.name ?? t('conversations.session.noRepo');
+  const { sessions } = group;
+  // An open folder leaves it to its rows, and speaks for those it has no room for.
+  const hidden = open ? sessions.slice(cap) : sessions;
+  const waiting = hidden.filter(row => row.needsYou).length;
+  const state: StatusState | null = waiting > 0 ? 'needs' : hidden.some(row => row.busy) ? 'running' : null;
   return (
-    <div className="b8-repo" data-testid={`bots8-${group.key}`} data-b8-key={group.key}>
-      <button type="button" className="b8-row b8-repo-row" aria-expanded={open} title={name} onClick={() => onFold(!open)}>
-        <span className="b8-folder">{open ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}</span>
-        <span className="b8-main">
-          <span className="b8-l1">
-            <span className="b8-title">{name}</span>
-            {tone && <StatusPill status={tone} />}
-            <span className="b8-age">{ago(latest)}</span>
-            {unread && <i className="b8-unread" role="img" aria-label={t('conversations.badge.unread')} />}
-          </span>
-          <span className="b8-sub">
-            {t(group.sessions.length === 1 ? 'bots8.repo.chatOne' : 'bots8.repo.chatMany').replace('{n}', String(group.sessions.length))}
-            {open ? <ChevronUp aria-hidden className="b8-chev" /> : <ChevronDown aria-hidden className="b8-chev" />}
-          </span>
-        </span>
-      </button>
+    <div data-testid={`bots8-${group.key}`} data-b8-key={group.key}>
+      <SideRow
+        fold={{ open }}
+        icon={open ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}
+        name={group.repo?.name ?? t('conversations.session.noRepo')}
+        more={t(sessions.length === 1 ? 'bots8.repo.chatOne' : 'bots8.repo.chatMany').replace('{n}', String(sessions.length))}
+        unread={hidden.some(row => row.unread)}
+        end={<>{state && <RowSign state={state} n={waiting} />}{!open && <RowTime at={sessions[0]?.session.updated_at} />}</>}
+        onClick={() => onFold(!open)}
+      />
       {open && (
-        <ul className="b8-children">
-          {shown.map(row => (
+        <ul className="side-kids">
+          {sessions.slice(0, cap).map(row => (
             <li key={row.key} data-b8-key={row.key} data-testid={`bots8-${row.key}`}>
               <SessionRow
                 session={row.session}
                 active={activeKey === row.key}
                 delegatedCaller={delegatedCallers.has(row.session.id)}
-                child
                 onSelect={() => actions.openSession(row.session.id)}
                 onPin={pinned => actions.pinSession?.(row.session.id, pinned)}
                 onArchive={() => actions.archiveSession?.(row.session.id)}
               />
             </li>
           ))}
-          {group.sessions.length > cap && <MoreButton n={Math.min(FOLD_STEP, group.sessions.length - cap)} onClick={onMore} />}
+          {sessions.length > cap && <MoreButton n={Math.min(FOLD_STEP, sessions.length - cap)} onClick={onMore} />}
         </ul>
       )}
     </div>
@@ -329,85 +308,21 @@ function RepoEntry({ group, open, onFold, cap, onMore, activeKey, delegatedCalle
 function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
   row: BotRow;
   activeKey: string | null;
-  showWorkers?: boolean;
-  open?: boolean;
-  onFold?: (open: boolean) => void;
+  showWorkers: boolean;
+  open: boolean;
+  onFold: (open: boolean) => void;
   actions: BotsSidebarActions;
 }) {
   const t = useT();
-  const openMenu = useContextMenu();
-  const agent = useBotAgentName(row.bot.agentId);
-  const status = botStatus(row);
-  const hasWorkers = !!showWorkers && row.workers.length > 0;
-  const expanded = hasWorkers && open !== false;
-  const subText = [t('bots8.localBot'), agent].filter(Boolean).join(' · ');
-  const foldLabel = hasWorkers
-    ? t(row.workers.length === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(row.workers.length))
-    : null;
+  const agent = useBotAgentNowName(row.bot);
+  const nested = showWorkers && row.workers.length > 0;
   return (
-    <li data-b8-key={row.key} data-open={expanded ? 'true' : undefined}>
-      <div
-        role="button"
-        tabIndex={0}
-        className={`b8-row b8-bot-row${row.unread > 0 ? ' unread' : ''}`}
-        aria-current={activeKey === row.key ? 'page' : undefined}
-        data-testid={`bots8-flat-${row.key}`}
-        onClick={() => actions.openBot(row.bot.id)}
-        {...OPENS}
-        onContextMenu={event => openMenu(event, [
-          newTabEntry(t, () => actions.openBot(row.bot.id)),
-          ...(actions.renameBot ? [{ id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) }] : []),
-        ])}
-        onKeyDown={event => {
-          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            actions.openBot(row.bot.id);
-          }
-          if (hasWorkers && onFold && event.key === 'ArrowRight' && !expanded) { event.preventDefault(); onFold(true); }
-          if (hasWorkers && onFold && event.key === 'ArrowLeft' && expanded) { event.preventDefault(); onFold(false); }
-        }}
-      >
-        <span className="b8-av">
-          <BotAvatar bot={row.bot} size={BOT_AVATAR} />
-          <i className="b8-av-dot" data-tone={status ?? 'idle'} aria-hidden />
-        </span>
-        <span className="b8-main">
-          <span className="b8-l1">
-            <span className="b8-title">{row.bot.name}</span>
-            {status && <StatusPill status={status} />}
-          </span>
-          <span className="b8-sub">
-            {subText && <span className="b8-sub-t">{subText}</span>}
-            {subText && hasWorkers && onFold && foldLabel && <span className="b8-sub-sep" aria-hidden>{' · '}</span>}
-            {hasWorkers && onFold && (
-              <button
-                type="button"
-                className="b8-fold"
-                aria-expanded={expanded}
-                aria-label={t(expanded ? 'bots8.fold.hide' : 'bots8.fold.show').replace('{bot}', row.bot.name)}
-                data-testid={`bots8-flat-${row.key}:fold`}
-                onClick={event => { event.stopPropagation(); onFold(!expanded); }}
-              >
-                {foldLabel && <span className="b8-fold-label">{foldLabel}</span>}
-                {expanded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-              </button>
-            )}
-          </span>
-        </span>
-      </div>
-      {expanded && (
-        <ul className="b8-children" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
-          {row.workers.map(worker => (
-            <li key={worker.key} data-b8-key={worker.key}>
-              <button type="button" className="b8-row b8-child" aria-current={activeKey === worker.key ? 'page' : undefined}
-                      {...OPENS} onContextMenu={event => openMenu(event, [newTabEntry(t, () => actions.openWorker(worker.sessionId, row.bot.id))])}
-                      data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
-                <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
-                <span className="b8-title">{worker.title}</span>
-                <WorkerStatus state={worker.state} />
-              </button>
-            </li>
-          ))}
+    <li data-b8-key={row.key} data-open={nested && open ? 'true' : undefined}>
+      <BotLine row={row} testId={`flat-${row.key}`} more={[t('bots8.localBot'), agent, nested ? workersOf(row.workers.length, t) : null]} activeKey={activeKey} actions={actions}
+               {...(nested && { fold: { open, onToggle: onFold } })} />
+      {nested && open && (
+        <ul className="side-kids" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
+          {row.workers.map(worker => <WorkerLine key={worker.key} worker={worker} bot={row.bot} activeKey={activeKey} actions={actions} />)}
         </ul>
       )}
     </li>
@@ -476,7 +391,7 @@ export function BotsFilterBar({ filter, counts, onFilter }: {
               onKeyDown={event => move(event, key)}
             >
               <span className="b8-seg-label" aria-hidden>{t(`conversations.filter.${key}`)}</span>
-              {count > 0 && <span className={cx('b8-seg-n', key === 'needs' && 'is-needs')} aria-hidden>{count}</span>}
+              {count > 0 && <Count n={count} kind="bare" aria-hidden />}
             </button>
           );
         })}
@@ -484,7 +399,7 @@ export function BotsFilterBar({ filter, counts, onFilter }: {
           type="button"
           className={cx('ui-seg-item b8-seg-item b8-seg-more', folded && 'is-selected on')}
           aria-haspopup="menu"
-          aria-label={folded ? `${t('bots8.filters.more')}: ${name(folded)}` : t('bots8.filters.more')}
+          {...named(folded ? `${t('bots8.filters.more')}: ${name(folded)}` : t('bots8.filters.more'))}
           data-testid="bots8-filter-more"
           onClick={event => openMenu(event.currentTarget, OVERFLOW_FILTERS.map(key => ({
             id: key, label: t(`conversations.filter.${key}`), checked: filter === key,
@@ -493,7 +408,7 @@ export function BotsFilterBar({ filter, counts, onFilter }: {
           })))}
         >
           {folded ? <span className="b8-seg-label" aria-hidden>{t(`conversations.filter.${folded}`)}</span> : <MoreHorizontal aria-hidden />}
-          {folded && countOf(folded) > 0 && <span className="b8-seg-n" aria-hidden>{countOf(folded)}</span>}
+          {folded && countOf(folded) > 0 && <Count n={countOf(folded)} kind="bare" aria-hidden />}
         </button>
       </div>
     </div>
@@ -530,7 +445,14 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   const [collapsed, setCollapsed] = useCollapsedSections();
   const botsOpen = !collapsed.has('bots');
   const sessionsOpen = !collapsed.has('repos');
-  const sessionsAttention = model.sessions.some(group => group.sessions.some(row => row.unread || row.needsYou));
+  // A closed section keeps what is open or has news, as in IM.
+  const botsListed = botsOpen ? model.bots : model.bots.filter(row => row.unread > 0 || row.needsYou > 0 || row.key === activeKey || row.workers.some(worker => worker.key === activeKey));
+  const reposListed = sessionsOpen ? model.sessions : model.sessions.filter(group => group.sessions.some(row => row.unread || row.needsYou || row.key === activeKey));
+  const news = {
+    bots: model.bots.filter(row => row.unread > 0 || row.needsYou > 0).length,
+    sessions: model.sessions.reduce((sum, group) => sum + group.sessions.filter(row => row.unread || row.needsYou).length, 0),
+  };
+  const newsCount = (n: number) => n > 0 && <Count n={n} kind="bare" label={t(n === 1 ? 'im.sidebar.section.unread.one' : 'im.sidebar.section.unread.many').replace('{n}', String(n))} />;
   const [openKeys, setOpenKeys] = useState<Set<string>>(loadOpen);
   const [earlier, setEarlier] = useState<Set<string>>(new Set());
   const [runningClosed, setRunningClosed] = useState<Set<string>>(new Set());
@@ -646,26 +568,34 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   });
 
   const empty = filter !== 'all' && shown.bots.length === 0 && flat.length === 0;
+  // What waits, in the order of its own filter.
+  const goToWaiting = () => {
+    const waiting = applySidebarFilter(model, 'needs', new Set());
+    const go = nextWaiting([
+      ...waiting.bots.map(row => ({ key: row.key, open: () => actions.openBot(row.bot.id) })),
+      ...waiting.sessions.flatMap(group => group.sessions.map(row => ({ key: row.key, open: () => actions.openSession(row.session.id) }))),
+    ], item => item.key === activeKey);
+    if (!go) return;
+    // A list of what runs or is unread may not have it.
+    if (filter !== 'all' && !flatKeys.has(go.key)) onFilter('all');
+    go.open();
+  };
   return (
     <nav className="b8-side" aria-label={t('shell.scope.botsTitle')} data-testid="bots8-sidebar" data-filter={filter}>
       <BotsFilterBar filter={filter} counts={model.counts} onFilter={onFilter} />
-      <div className="b8-scroll" ref={scrollRef}>
+      <div {...sideList('side-scroll')} ref={scrollRef}>
+        {filter !== 'needs' && model.counts.needs > 0 && <div><SideNeeds n={model.counts.needs} onGo={goToWaiting} /></div>}
         {filter === 'all' ? (
           <>
-            <section className="b8-sec" aria-labelledby="b8-bots" data-collapsed={botsOpen ? undefined : 'true'}>
-              <header className="b8-sec-hd">
-                <h3 id="b8-bots">
-                  <button type="button" aria-expanded={botsOpen} onClick={() => setCollapsed('bots', botsOpen)} data-testid="bots8-bots-toggle">
-                    {botsOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}{t('bots8.bots')}
-                  </button>
-                </h3>
-                {actions.addBot && (
-                  <button type="button" className="b8-add" aria-label={t('bots8.addBot')} data-testid="bots8-add"
-                          title={noAgentRunsBots ? t('assistants.agent.noneCanRunBots') : t('bots8.addBot')}
-                          disabled={noAgentRunsBots} onClick={actions.addBot}><Plus aria-hidden /></button>
-                )}
-              </header>
-              {botsOpen && model.bots.map(row => (
+            <SideSection id="b8-bots" label={t('bots8.bots')} icon={<BotIcon aria-hidden />} open={botsOpen} onToggle={open => setCollapsed('bots', !open)}
+                         toggleTestId="bots8-bots-toggle" count={!botsOpen && newsCount(news.bots)} left={model.bots.length - botsListed.length}
+                         actions={actions.addBot && (
+                           <IconButton size="row" icon={<Plus />} label={t('bots8.addBot')} hint={noAgentRunsBots ? t('assistants.agent.noneCanRunBots') : t('bots8.addBot')}
+                             data-testid="bots8-add"
+                             disabled={noAgentRunsBots}
+                             onClick={actions.addBot} />
+                         )}>
+              {botsListed.map(row => (
                 <BotEntry
                   key={row.key}
                   row={row}
@@ -681,36 +611,25 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
                 />
               ))}
               {botsOpen && footer}
-            </section>
-            <section className="b8-sec" aria-labelledby="b8-sessions" data-testid="bots8-sessions-section"
-                     data-collapsed={sessionsOpen ? undefined : 'true'}>
-              <header className="b8-sec-hd">
-                <h3 id="b8-sessions">
-                  <button type="button" aria-expanded={sessionsOpen} onClick={() => setCollapsed('repos', sessionsOpen)} data-testid="bots8-sessions-toggle">
-                    {sessionsOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-                    {t('conversations.section.sessions')}
-                    {!sessionsOpen && sessionsAttention && <i className="b8-unread" role="img" aria-label={t('conversations.section.hasUnread')} />}
-                  </button>
-                </h3>
-                {actions.newSession && (
-                  <button type="button" className="b8-add" aria-label={t('bots8.new.session')} title={t('bots8.new.session')}
-                          data-testid="bots8-add-session" onClick={actions.newSession}><Plus aria-hidden /></button>
-                )}
-              </header>
-              {sessionsOpen && model.sessions.slice(0, topCap).map(group => (
+              {botsOpen && actions.addBot && !noAgentRunsBots && <SideAdd name={t('bots8.addBot')} data-testid="bots8-add-row" onClick={actions.addBot} />}
+            </SideSection>
+            <SideSection id="b8-sessions" label={t('conversations.section.sessions')} icon={<SquareTerminal aria-hidden />} data-testid="bots8-sessions-section"
+                         open={sessionsOpen} onToggle={open => setCollapsed('repos', !open)} toggleTestId="bots8-sessions-toggle"
+                         count={!sessionsOpen && newsCount(news.sessions)} left={model.sessions.length - reposListed.length} actionsStay
+                         actions={actions.newSession && (
+                           <IconButton size="row" icon={<Plus />} label={t('bots8.new.session')} data-testid="bots8-add-session" onClick={actions.newSession} />
+                         )}>
+              {reposListed.slice(0, topCap).map(group => (
                 <RepoEntry key={group.key} group={group} open={openKeys.has(group.key)} onFold={open => setOpen(group.key, open)}
                            cap={capOf(group.key)} onMore={() => raiseCap(group.key, capOf(group.key) + FOLD_STEP)}
                            activeKey={activeKey} delegatedCallers={delegatedCallers} actions={actions} />
               ))}
-              {sessionsOpen && model.sessions.length > topCap && (
-                <ul className="b8-children b8-top-more">
-                  <MoreButton n={Math.min(TOP_BATCH, model.sessions.length - topCap)} onClick={() => setTopCap(cap => cap + TOP_BATCH)} />
-                </ul>
-              )}
-            </section>
+              {reposListed.length > topCap && <ul><MoreButton n={Math.min(TOP_BATCH, reposListed.length - topCap)} onClick={() => setTopCap(cap => cap + TOP_BATCH)} /></ul>}
+              {sessionsOpen && actions.newSession && <SideAdd name={t('bots8.new.session')} data-testid="bots8-add-session-row" onClick={actions.newSession} />}
+            </SideSection>
           </>
         ) : (
-          <ul className="b8-flat" data-testid="bots8-flat">
+          <ul className="side-sec" data-testid="bots8-flat">
             {shown.bots.map(row => (
               <FlatBot
                 key={row.key}
@@ -743,7 +662,7 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
             {flat.length > topCap && <MoreButton n={Math.min(TOP_BATCH, flat.length - topCap)} onClick={() => setTopCap(cap => cap + TOP_BATCH)} />}
           </ul>
         )}
-        {empty && <p className="b8-empty" data-testid="bots8-empty">{t(`conversations.filter.empty.${filter}`)}</p>}
+        {empty && <p className="side-note" data-testid="bots8-empty">{t(`conversations.filter.empty.${filter}`)}</p>}
       </div>
     </nav>
   );
@@ -756,14 +675,15 @@ export function BotsNewButton({ onNewSession }: { onNewSession: () => void }) {
   const agents = useBotAgents();
   const noAgentRunsBots = agents.length > 0 && agents.every(agent => agent.canRunBots === 'no');
   return (
-    <button type="button" className="tb-icon side-new" data-testid="bots8-new" aria-label={t('bots8.new')} title={t('bots8.new')}
-            aria-haspopup="menu" onClick={event => openMenu(event.currentTarget, [
+    <IconButton icon={<SquarePen />} label={t('bots8.new')}
+      className="side-new"
+      data-testid="bots8-new"
+      aria-haspopup="menu"
+      onClick={event => openMenu(event.currentTarget, [
               { id: 'new-session', label: t('bots8.new.session'), icon: SquareTerminal, onSelect: onNewSession },
               { id: 'new-bot', label: t('bots8.addBot'), icon: BotIcon, onSelect: openNewBot,
-                ...(noAgentRunsBots ? { disabled: true, title: t('assistants.agent.noneCanRunBots') } : {}) },
-            ])}>
-      <SquarePen aria-hidden />
-    </button>
+                ...(noAgentRunsBots ? { disabled: true, tip: t('assistants.agent.noneCanRunBots') } : {}) },
+            ])} />
   );
 }
 
@@ -795,14 +715,15 @@ export function BotsSidebarHost({ runtime, bots, sessions, workspaces, activeKey
     ? [...snapshot.channels.values()].flatMap(state => state.tasks.flatMap(task => task.workers))
       .filter((worker, index, all) => all.findIndex(item => item.sessionId === worker.sessionId) === index)
     : [], [snapshot]);
+  const shown = useScreen();
   const model = useMemo(() => buildSidebar({
     bots,
     sessions,
     workspaces,
     workers,
     botHistory: history.map(chat => ({ botId: chat.botId, sessionId: chat.sessionId })),
-    activeKey,
-  }), [bots, sessions, workspaces, workers, history, activeKey]);
+    shown,
+  }), [bots, sessions, workspaces, workers, history, shown]);
   const delegatedCallers = useMemo(() => delegatedCallerIds([...sessions]), [sessions]);
   const historyRows = useMemo(() => history.map(chat => ({ botId: chat.botId, sessionId: chat.sessionId, title: chat.title })), [history]);
   return (

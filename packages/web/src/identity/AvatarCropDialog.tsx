@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { createPortal } from 'react-dom';
 import { Upload, ZoomIn, ZoomOut } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { AVATAR_UPLOAD } from '../settings/prefs-adapter.js';
 import '../styles/identity.css';
+import { Button, Dialog } from '../ui/index.js';
 
 /** The stage and the square the image is cropped to (design-v1 `.cr-stage`, `.cr-box`). */
 export const CROP_STAGE = 340;
@@ -106,17 +106,6 @@ export function AvatarCropDialog({ src, fileName, fileSize, onCancel, onUse, onC
     return () => { live = false; };
   }, [src]);
 
-  useEffect(() => {
-    // Capture phase: the dialog behind (New bot, Gear) must not close too.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      if (!busy) onCancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [busy, onCancel]);
-
   const scale = state ? scaleOf(state) : 1;
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!state) return;
@@ -159,67 +148,63 @@ export function AvatarCropDialog({ src, fileName, fileSize, onCancel, onUse, onC
     };
   };
 
-  return createPortal(
-    <div className="ws-dialog-backdrop" onClick={event => { event.stopPropagation(); if (!busy) onCancel(); }}>
-      <div className="ws-dialog crop8" role="dialog" aria-modal="true" aria-label={t('identity.crop.title')} data-testid="avatar-crop"
-           onClick={event => event.stopPropagation()}>
-        <header className="ws-dialog-head crop8-h">
-          <h2 className="ws-dialog-title">{t('identity.crop.title')}</h2>
-          <span className="crop8-file" data-testid="avatar-crop-file">{fileName} · {formatBytes(fileSize)}</span>
-        </header>
-        <div className="ws-dialog-body">
-        <div className="crop8-b">
-          <div
-            className="crop8-stage"
-            tabIndex={0}
-            role="group"
-            aria-label={t('identity.crop.stage')}
-            data-testid="avatar-crop-stage"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onKeyDown={onKeyDown}
-            data-x={state ? Math.round(state.x) : undefined}
-            data-y={state ? Math.round(state.y) : undefined}
-            data-zoom={state ? state.zoom.toFixed(2) : undefined}
-          >
-            {state && (
-              <img src={src} alt="" draggable={false}
-                   style={{ left: state.x, top: state.y, width: state.width * scale, height: state.height * scale }} />
-            )}
-            <div className="crop8-box" aria-hidden />
-          </div>
-          <div className="crop8-side">
-            <div className="crop8-k">{t('identity.crop.preview')}</div>
-            <div className="crop8-prev" data-testid="avatar-crop-preview">
-              {PREVIEWS.map(size => <span key={size} style={preview(size)} />)}
-            </div>
-            <div className="crop8-lab">{PREVIEWS.map(size => <span key={size} style={{ width: size }}>{size === 14 ? '14 px' : size}</span>)}</div>
-            <div className="crop8-k">{t('identity.crop.zoom')}</div>
-            <div className="crop8-zoom">
-              <ZoomOut aria-hidden />
-              <input type="range" min={1} max={MAX_ZOOM} step={0.01} value={state?.zoom ?? 1} disabled={!state}
-                     aria-label={t('identity.crop.zoom')} data-testid="avatar-crop-zoom"
-                     onChange={event => { if (state) setState(zoomCrop(state, Number(event.target.value))); }} />
-              <ZoomIn aria-hidden />
-            </div>
-            <p className="crop8-note">{t('identity.crop.note')}</p>
-          </div>
-        </div>
-        <div className="crop8-f">
-          <button type="button" className="btn sm" onClick={onChooseAnother} disabled={busy} data-testid="avatar-crop-another">
-            <Upload size={13} aria-hidden />{t('identity.crop.another')}
-          </button>
-          <span className="fill" />
-          <button type="button" className="btn sm ghost" onClick={onCancel} disabled={busy} data-testid="avatar-crop-cancel">{t('common.cancel')}</button>
-          <button type="button" className="btn sm primary" onClick={() => { void use(); }} disabled={busy || !state} data-testid="avatar-crop-use">
+  return (
+    <Dialog
+      title={t('identity.crop.title')}
+      description={<span className="crop8-file" data-testid="avatar-crop-file">{fileName} · {formatBytes(fileSize)}</span>}
+      busy={busy}
+      onClose={onCancel}
+      data-testid="avatar-crop"
+      footer={(
+        <>
+          <Button className="is-apart" variant="ghost" icon={<Upload />} onClick={onChooseAnother} data-testid="avatar-crop-another">{t('identity.crop.another')}</Button>
+          <Button onClick={onCancel} data-testid="avatar-crop-cancel">{t('common.cancel')}</Button>
+          <Button variant="primary" busy={busy} onClick={() => { void use(); }} disabled={!state} data-testid="avatar-crop-use">
             {t('identity.crop.use')}
-          </button>
+          </Button>
+        </>
+      )}
+    >
+      <div className="crop8-b">
+        <div
+          className="crop8-stage"
+          tabIndex={0}
+          data-autofocus
+          role="group"
+          aria-label={t('identity.crop.stage')}
+          data-testid="avatar-crop-stage"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onKeyDown={onKeyDown}
+          data-x={state ? Math.round(state.x) : undefined}
+          data-y={state ? Math.round(state.y) : undefined}
+          data-zoom={state ? state.zoom.toFixed(2) : undefined}
+        >
+          {state && (
+            <img src={src} alt="" draggable={false}
+                 style={{ left: state.x, top: state.y, width: state.width * scale, height: state.height * scale }} />
+          )}
+          <div className="crop8-box" aria-hidden />
         </div>
+        <div className="crop8-side">
+          <div className="crop8-k">{t('identity.crop.preview')}</div>
+          <div className="crop8-prev" data-testid="avatar-crop-preview">
+            {PREVIEWS.map(size => <span key={size} style={preview(size)} />)}
+          </div>
+          <div className="crop8-lab">{PREVIEWS.map(size => <span key={size} style={{ width: size }}>{size === 14 ? '14 px' : size}</span>)}</div>
+          <div className="crop8-k">{t('identity.crop.zoom')}</div>
+          <div className="crop8-zoom">
+            <ZoomOut aria-hidden />
+            <input type="range" min={1} max={MAX_ZOOM} step={0.01} value={state?.zoom ?? 1} disabled={!state}
+                   aria-label={t('identity.crop.zoom')} data-testid="avatar-crop-zoom"
+                   onChange={event => { if (state) setState(zoomCrop(state, Number(event.target.value))); }} />
+            <ZoomIn aria-hidden />
+          </div>
+          <p className="crop8-note">{t('identity.crop.note')}</p>
         </div>
       </div>
-    </div>,
-    document.body,
+    </Dialog>
   );
 }

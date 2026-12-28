@@ -1,0 +1,202 @@
+/* The composer (v0.8.5): one box everywhere. Its sizes: sizes.css. Where it
+   stands is up to each place; its colours are the skins'. The text has the
+   size of the messages (--chat-zone-scale counts from 14). */
+.composer {
+  position: relative;
+  display: flex; flex-direction: column;
+  box-sizing: border-box;
+  max-width: var(--composer-max-width); max-height: max(var(--composer-most, 50vh), 120px); margin: 0 auto;
+  border: 1px solid var(--composer-line, color-mix(in oklab, var(--text) 25%, transparent));
+  border-radius: var(--comp-radius);
+  background: var(--composer, var(--surface));
+  color: var(--text);
+  font: var(--fw-regular) calc(14px * var(--chat-zone-scale, 1))/var(--lh-text) var(--chat-font-family, var(--font-sans));
+  transition: border-color var(--time-field), box-shadow var(--time-field);
+}
+.composer:focus-within { border-color: color-mix(in oklab, var(--text) 50%, transparent); box-shadow: var(--shade-box); }
+.composer > * { flex: none; }
+.composer-wrap { position: relative; flex: none; padding: 0 var(--comp-side) var(--comp-bottom); }
+.composer.is-off { background: var(--surface-2); }
+.composer-wrap.is-readonly .composer-option-caret { display: none; }
+.composer.is-off:focus-within { box-shadow: none; }
+
+/* ── The words ── */
+.composer > .composer-rich-wrap, .composer-text { flex: 0 1 auto; min-height: 0; }
+.composer-text { display: flex; flex-direction: column; }
+.composer-text > .composer-rich-wrap { flex: 0 1 auto; min-height: 0; }
+.composer-rich-wrap { position: relative; display: flex; min-width: 0; }
+.composer-rich-editor {
+  position: relative; z-index: 1;
+  flex: 1; min-width: 0;
+  box-sizing: border-box; min-height: calc(1lh + 2 * var(--comp-pad-y));
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--comp-pad-y) var(--comp-pad-x);
+  outline: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.composer-rich-placeholder {
+  position: absolute; inset: var(--comp-pad-y) var(--comp-pad-x) auto;
+  overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap;
+  pointer-events: none;
+}
+.composer-rich-paragraph { margin: 0; }
+/* A heading or a list still reads as a message, not as a document. */
+.composer-md-h { margin: 3px 0 1px; font-weight: var(--fw-bold); }
+.composer-md-h1 { font-size: 1.2em; }
+.composer-md-h2 { font-size: 1.1em; }
+.composer-md-ul, .composer-md-ol { margin: 0.15em 0; padding-left: max(24px, 3.5ch); list-style-position: outside; }
+.composer-md-ul { list-style-type: disc; }
+.composer-md-ol { list-style-type: decimal; }
+.composer-md-li { margin: 0; padding-left: 0.2em; }
+.composer-md-li::marker { font-variant-numeric: tabular-nums; }
+.composer-md-li-nested { list-style: none; }
+.composer-md-quote { margin: 2px 0; padding-left: 12px; border-left: 4px solid var(--hairline); color: var(--text-2); }
+.composer-md-codeblock, .composer-md-inline-code { border: 1px solid var(--hairline); background: var(--surface-2); font-family: var(--font-mono); }
+.composer-md-codeblock { display: block; margin: 3px 0; padding: 8px; border-radius: var(--radius-control); font-size: 0.8em; line-height: 1.5; white-space: pre-wrap; }
+.composer-md-inline-code { padding: 0 3px; border-radius: 3px; font-size: 0.85em; }
+.composer-md-bold { font-weight: var(--fw-bold); }
+.composer-md-italic { font-style: italic; }
+.composer-md-strikethrough { text-decoration: line-through; }
+.composer-md-link { color: var(--accent-text); text-decoration: underline; }
+
+/* A picked @Name: a soft pill behind the words in the skin's mention colours,
+   so the text keeps its caret and selection. Where the browser can, the words
+   take the pill's text colour too; elsewhere they stay --text, which can be
+   read on it as well (test/mention-contrast.test.ts). */
+.composer-mention-layer { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.composer-mention-mark { position: absolute; box-sizing: content-box; margin: -1px 0 0 -3px; padding: 1px 3px; border-radius: 3px; background: var(--mention-pill-bg); }
+::highlight(composer-mention) { color: var(--mention-pill-fg); }
+
+/* A file, a conversation, a paste between the words. */
+.composer-inline-reference {
+  display: inline-flex; align-items: center; gap: 2px;
+  max-width: min(320px, 85%); margin: 0 2px; padding: 0 6px;
+  overflow: hidden; vertical-align: baseline;
+  border: 1px solid var(--hairline); border-radius: var(--radius-control);
+  background: var(--surface-2); color: var(--text-2);
+  font: inherit; line-height: 1.4; text-decoration: none; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer;
+}
+.composer-inline-reference:hover { border-color: var(--border); background: var(--surface-3); color: var(--text); }
+/* The first Backspace, or an arrow, chooses it; the second takes it out. */
+.composer-inline-reference.is-selected { border-color: var(--accent-ring); box-shadow: 0 0 0 1px var(--accent-ring); background: var(--accent-soft); color: var(--accent-text); }
+.cir-glyph { display: inline-flex; align-items: center; flex: none; color: var(--text-3); font-weight: var(--fw-bold); }
+.cir-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "@" only to look at: never copied with it. */
+.composer-inline-reference[data-reference-type="context"]:not([data-reference-kind="file"], [data-reference-kind="session"])::before { content: "@"; color: var(--text-3); font-weight: var(--fw-bold); }
+
+/* ── Formatting: a row in the box, or over the selected words ── */
+.composer-format {
+  display: flex; align-items: center; flex: none; gap: 2px;
+  box-sizing: border-box; height: var(--comp-format-h); padding: 0 4px;
+  overflow: auto hidden; scrollbar-width: none;
+  border-radius: calc(var(--comp-radius) - 1px) calc(var(--comp-radius) - 1px) 0 0;
+  background: color-mix(in oklab, var(--composer, var(--surface)), var(--text) 4%);
+}
+.composer-format-group { display: flex; flex: none; gap: 2px; }
+.composer-divider { flex: none; width: 1px; height: var(--comp-divider); margin: 0 4px; background: var(--hairline); }
+.composer-format .ui-ibtn:not(:is(:hover, [aria-pressed="true"])) { color: var(--text-3); }
+.composer:focus-within .composer-format .ui-ibtn:not(:is(:hover, [aria-pressed="true"], :disabled)) { color: var(--text-2); }
+.composer-format.is-float {
+  position: fixed; z-index: var(--layer-over);
+  width: max-content; max-width: calc(100vw - 24px); padding: 0 5px;
+  border: 1px solid var(--hairline); border-radius: var(--comp-radius);
+  background: var(--surface-overlay, var(--surface)); color: var(--text);
+  box-shadow: var(--shade-pop);
+}
+.composer-format.is-above { transform: translate(-50%, -100%); }
+.composer-format.is-below { transform: translateX(-50%); }
+.composer-format-link { width: 220px; }
+
+/* ── Files ── */
+.composer-files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; max-height: 164px; overflow-y: auto; padding: 4px var(--comp-pad-x); }
+
+/* ── A row of its own over the tools: "Also send to …" ── */
+.composer-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; padding: 0 var(--comp-pad-x); color: var(--text-2); font-size: var(--fs-small); }
+
+/* ── The tools: a second row before one of them is cut off ── */
+.composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; box-sizing: border-box; min-height: var(--comp-tools-h); min-width: 0; padding: calc((var(--comp-tools-h) - var(--comp-button)) / 2) 4px calc((var(--comp-tools-h) - var(--comp-button)) / 2) 6px; }
+.composer-bar > * { flex: none; }
+.composer-bar > .spacer { flex: 1 1 0; min-width: 0; }
+.composer-bar > .composer-options { flex: 1 1 0; min-width: var(--comp-button); }
+.composer-bar .composer-add { border-radius: 50%; background: var(--row-hover); }
+.composer-bar .composer-add:hover:not(:disabled) { background: var(--row-active); }
+.composer-send-group { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; max-width: 100%; margin-left: auto; }
+.composer-bar .composer-stop { margin-right: 12px; }
+.composer-bar .composer-send { width: var(--comp-send-w); }
+.composer-bar .composer-send svg { width: var(--comp-send-icon); height: var(--comp-send-icon); }
+.composer-bar .composer-send svg.lucide { stroke-width: var(--icon-line-20); }
+/* Pale: there is nothing to send. */
+.composer-bar .composer-send:disabled:not([aria-busy="true"]) { background: none; color: var(--text); opacity: 0.3; }
+.composer-bar .composer-translate[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+
+/* What the agent works with: quiet words with a ⌄. */
+.composer-options { display: flex; align-items: center; gap: 4px; height: var(--comp-button); overflow: hidden; }
+.composer-options > * { flex: none; }
+.composer-option-slot { display: inline-flex; }
+.composer-option {
+  display: inline-flex; align-items: center; gap: 4px;
+  box-sizing: border-box; max-width: 200px; height: var(--comp-button); padding: 0 6px;
+  border: 0; border-radius: var(--radius-control); background: none; color: var(--text-2);
+  font: var(--fw-regular) var(--fs-small)/1 var(--font-sans); white-space: nowrap;
+  cursor: pointer;
+}
+.composer-option .name { min-width: 0; overflow: hidden; line-height: 1.4; text-overflow: ellipsis; }
+.composer-option:is(:hover, [aria-expanded="true"]):not(:disabled, .is-still) { background: var(--row-hover); color: var(--text); }
+.composer-option[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.composer-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.composer-option:disabled { color: var(--text-disabled); cursor: default; }
+.composer-option.is-still { cursor: default; }
+.composer-option-picture { display: inline-flex; flex: none; }
+.composer-option-caret { flex: none; width: 14px; height: 14px; }
+.composer-options-after { display: inline-flex; }
+.composer-agent { display: inline-grid; flex: none; place-items: center; width: var(--comp-button); height: var(--comp-button); color: var(--text-2); }
+
+/* How full the context is. */
+.composer-bar .context-usage-anchor {
+  display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;
+  height: var(--comp-button); padding: 0 6px; border-radius: var(--radius-control);
+  color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/1 var(--font-sans); font-variant-numeric: tabular-nums;
+  outline: none; cursor: default;
+}
+.composer-bar .context-usage-anchor:hover { background: var(--row-hover); }
+.composer-bar .context-usage-anchor:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.context-usage-ring { position: relative; width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--accent) 0 var(--context-progress), var(--surface-3) var(--context-progress) 360deg); }
+.context-usage-ring::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--composer, var(--surface)); }
+
+/* ── Words around it ── */
+.composer-note { overflow: hidden; min-width: 0; flex: 0 1 auto; color: var(--text-2); font-size: var(--fs-meta); text-overflow: ellipsis; white-space: nowrap; }
+.composer-error { padding: 0 var(--comp-pad-x) 4px; color: var(--st-danger-word); font-size: var(--fs-small); line-height: 1.4; }
+/* At the right, and only where 80 px stay free beside it: else its words go to
+   a second line, which isn't seen. */
+.composer-hint {
+  position: absolute; top: 100%; right: 0; left: 0;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; overflow: hidden;
+  height: 24px; margin: 1px 0 0; padding: 0 8px 0 0;
+  color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/24px var(--font-sans); white-space: nowrap;
+  opacity: 0; pointer-events: none;
+}
+.composer-hint::before { content: ""; flex: 0 0 92px; height: 24px; }
+.composer[data-typing]:focus-within > .composer-hint { opacity: 1; }
+.composer[data-typing]:focus-within ~ .cv-under { padding-right: clamp(20px, (100% - 270px) * 99, 214px); }
+
+.composer-drop {
+  position: fixed; z-index: var(--layer-drop);
+  display: grid; place-items: center;
+  box-sizing: border-box; border: 2px solid var(--accent); border-radius: var(--frame-radius);
+  background: color-mix(in oklab, var(--surface) 88%, transparent); color: var(--accent-text);
+  font: var(--fw-bold) var(--fs-head)/var(--lh-head) var(--font-sans);
+  pointer-events: none;
+}
+
+/* The next turn asks for nothing: once. */
+.composer.is-bypass, .composer.is-bypass:focus-within { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+
+/* ── The menu while you type: its rows are controls.css's ── */
+.suggest-title { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.suggest-detail { flex: 1 9999 0; min-width: 0; margin-left: 8px; overflow: hidden; color: var(--text-2); font-size: var(--fs-small); text-overflow: ellipsis; }
+.suggest-emoji { font-size: 18px; line-height: 1; }
+.suggest .ui-menu-item.is-now :is(.suggest-detail, strong) { color: inherit; }
+
+/* A word about sending, over the row of buttons. */
+.composer-notice { margin: 8px var(--comp-pad-x) 4px; }

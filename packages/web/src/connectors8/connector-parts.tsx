@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Activity, Bell, Check, Code2, Copy, Database, Eye, EyeOff, Globe, ListChecks, LoaderCircle, Mail, MessagesSquare, Monitor,
+  Activity, Bell, Check, Code2, Copy, Database, Eye, EyeOff, Globe, ListChecks, Mail, MessagesSquare, Monitor,
   MousePointer2, Plug, Sparkles, Terminal, Webhook, Wrench,
 } from 'lucide-react';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
-import { Button, Chip, IconButton, cx, type Tone } from '../ui/index.js';
+import { Button, IconButton, Status, type StatusState, tip } from '../ui/index.js';
 import type { ConnectorEntry, ConnectorHealth, HealthState } from './connectors-adapter.js';
 
 type T = ReturnType<typeof useT>;
@@ -24,14 +24,6 @@ export function agoWords(at: number, now: number, t: T): string {
   return say(t, `conn8.ago.${unit}`, { n });
 }
 
-/** The time of an event; the day too when it is not today. */
-export function timeWords(at: number, now: number): string {
-  const date = new Date(at);
-  const today = date.toDateString() === new Date(now).toDateString();
-  return today ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
 // ── Icons ──
 
 const OWN_ICONS: Record<string, typeof Plug> = { builtin: Sparkles, browser: MousePointer2, computer: Monitor };
@@ -42,18 +34,19 @@ export const ICONS: Record<string, typeof Plug> = {
 };
 export const usualIcon = (caps: ConnectorEntry['caps']): string => (caps.inbound && !caps.mcp ? 'webhook' : 'plug');
 
-export function EntryIcon({ entry, size = 'md' }: { entry: ConnectorEntry; size?: 'md' | 'lg' }) {
+/** As large as the place it stands in makes it. */
+export function EntryIcon({ entry }: { entry: ConnectorEntry }) {
   const Icon = (entry.group === 'builtin' ? OWN_ICONS : ICONS)[entry.icon] ?? ICONS[usualIcon(entry.caps)]!;
-  return <span className={cx('c8-icon', size)} data-icon={entry.icon || undefined} aria-hidden><Icon /></span>;
+  return <Icon data-icon={entry.icon || undefined} aria-hidden />;
 }
 
 export function IconPicker({ value, usual, onPick }: { value: string; usual: string; onPick: (icon: string) => void }) {
   const t = useT();
   const picked = ICONS[value] ? value : usual;
   return (
-    <div className="c8-icons" role="radiogroup" aria-label={t('conn8.add.icon')}>
+    <div className="conn-icons" role="radiogroup" aria-label={t('conn8.add.icon')}>
       {Object.entries(ICONS).map(([name, Icon]) => (
-        <label key={name} className="c8-icon-pick" title={t(`conn8.icon.${name}`)}>
+        <label key={name} className="conn-icon-pick" {...tip(t(`conn8.icon.${name}`))}>
           <input type="radio" name="conn8-icon" value={name} checked={picked === name} aria-label={t(`conn8.icon.${name}`)}
                  data-testid={`conn8-icon-${name}`} onChange={() => onPick(name)} />
           <Icon aria-hidden />
@@ -63,36 +56,23 @@ export function IconPicker({ value, usual, onPick }: { value: string; usual: str
   );
 }
 
-/** What it does, in words. */
-export function CapChips({ entry }: { entry: ConnectorEntry }) {
-  const t = useT();
-  return (
-    <span className="c8-chips">
-      {entry.group === 'builtin' && <Chip tone="neutral" data-cap="builtin">{t('conn8.cap.builtin')}</Chip>}
-      {entry.caps.inbound && <Chip tone="info" data-cap="inbound">{t('conn8.cap.inbound')}</Chip>}
-      {entry.caps.mcp && <Chip tone="accent" data-cap="mcp">{t('conn8.cap.mcp')}</Chip>}
-    </span>
-  );
-}
+/** Tools of which only the names are known. */
+export const ToolNames = ({ names, testId }: { names: readonly string[]; testId?: string }) => (
+  <div className="conn-tools" data-testid={testId}>{names.map(name => <code key={name}>{name}</code>)}</div>
+);
 
 // ── Health ──
 
-const HEALTH_TONE: Record<HealthState, Tone> = {
-  alive: 'success', found: 'neutral', unreachable: 'danger', misconfigured: 'warning', checking: 'accent', disabled: 'neutral', unchecked: 'neutral',
+const HEALTH: Record<HealthState, StatusState> = {
+  alive: 'ready', found: 'off', unreachable: 'failed', misconfigured: 'setup', checking: 'busy', disabled: 'off', unchecked: 'off',
 };
 
-export function HealthChip({ health }: { health: ConnectorHealth }) {
+export function HealthStatus({ health, as = 'word' }: { health: ConnectorHealth; as?: 'chip' | 'word' | 'dot' }) {
   const t = useT();
-  const checking = health.state === 'checking';
-  return (
-    <Chip tone={HEALTH_TONE[health.state]} dot={!checking} className="c8-health" data-health={health.state} data-testid="health-pill"
-          icon={checking ? <LoaderCircle className="c8-spin" /> : undefined}>
-      {t(`conn8.health.${health.state}`)}
-    </Chip>
-  );
+  return <Status state={HEALTH[health.state]} as={as} data-health={health.state} data-testid="health-pill">{t(`conn8.health.${health.state}`)}</Status>;
 }
 
-const REASONS = new Set(['not_found', 'no_start', 'exited', 'timeout', 'refused', 'no_host', 'certificate', 'no_connection', 'not_mcp', 'version', 'tools']);
+const REASONS = new Set(['not_found', 'no_start', 'secret_unavailable', 'exited', 'timeout', 'refused', 'no_host', 'certificate', 'no_connection', 'not_mcp', 'version', 'tools']);
 
 /** Why it does not work and what to do. Without a code, what the Host said. */
 export function healthReason(health: ConnectorHealth, t: T): string | null {
@@ -137,8 +117,8 @@ export function CopyButton({ text, label, testId }: { text: string; label: strin
 export function CodeBlock({ text, label, testId }: { text: string; label: string; testId?: string }) {
   const t = useT();
   return (
-    <div className="c8-code">
-      <pre tabIndex={0} role="group" aria-label={label} data-testid={testId}>{text}</pre>
+    <div className="conn-code">
+      <pre className="ui-code" tabIndex={0} role="group" aria-label={label} data-testid={testId}>{text}</pre>
       <CopyButton text={text} label={say(t, 'conn8.copyWhat', { what: label })} testId={testId && `${testId}-copy`} />
     </div>
   );
@@ -149,30 +129,11 @@ export function TokenField({ token, label, testId }: { token: string; label: str
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
-    <span className="c8-token">
+    <span className="conn-token">
       <code data-testid={testId} aria-label={label}>{open ? token : `${token.slice(0, 4)}${'•'.repeat(16)}`}</code>
       <IconButton size="sm" label={t(open ? 'conn8.token.hide' : 'conn8.token.show')} aria-pressed={open} icon={open ? <EyeOff size={14} /> : <Eye size={14} />}
                   data-testid={testId && `${testId}-show`} onClick={() => setOpen(!open)} />
       <CopyButton text={token} label={say(t, 'conn8.copyWhat', { what: label })} testId={testId && `${testId}-copy`} />
     </span>
-  );
-}
-
-// ── A field ──
-
-/** Its name, the control, and under it what is wrong or what it is for. */
-export function Field({ label, hint, error, children }: {
-  label: string; hint?: ReactNode; error?: string | null;
-  children: (control: { id: string; 'aria-invalid'?: true; 'aria-describedby'?: string }) => ReactNode;
-}) {
-  const id = useId();
-  const note = error || hint ? { 'aria-describedby': `${id}-note` } : {};
-  return (
-    <div className="field8">
-      <label className="cap8" htmlFor={id}>{label}</label>
-      {children({ id, ...note, ...(error ? { 'aria-invalid': true } : {}) })}
-      {error ? <span className="c8-field-error" id={`${id}-note`} role="alert" data-testid="conn8-add-error">{error}</span>
-        : hint && <span className="hint8" id={`${id}-note`}>{hint}</span>}
-    </div>
   );
 }

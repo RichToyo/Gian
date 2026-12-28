@@ -109,7 +109,8 @@ async function setup({ remote = [], people = null, slack, refuse = {}, mute = fa
   }
   render(<LocaleProvider><View /></LocaleProvider>);
   await screen.findByTestId('timeline');
-  if (groups) await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
+  // The Host has said whether it knows channels.
+  await act(async () => {});
   const user = userEvent.setup();
   await user.click(screen.getByTestId('members-toggle'));
   await waitFor(() => expect(!groups || reads.includes('/api/pa/remote-bots')).toBe(true));
@@ -131,7 +132,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('Add member', () => {
   it('is one button right under the search field, and nothing to add stands below the list', async () => {
     await setup({ remote: [SCOUT] });
-    expect(screen.getByTestId('members-search').closest('label')!.nextElementSibling).toBe(addButton());
+    expect(screen.getByTestId('members-search').closest('.ui-input')!.nextElementSibling).toBe(addButton());
     expect(inChannel()).toEqual(['owner', 'inbox', 'review']);
     expect(within(panel()).queryByText(/Writer|Scout/)).toBeNull();
   });

@@ -7,7 +7,6 @@ import { useEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { clearScopeMemory, readDraft, scopeKey, useScopeComposer, type ScopeSend } from '../src/conversations/scope-memory.js';
-import { BotDmComposer } from '../src/im-composer/BotDmComposer.js';
 import { ImComposer, ImEditComposer } from '../src/im-composer/ImComposer.js';
 import { press, typeAndThen, typeInlineComposer } from './inline-composer-test-utils.js';
 
@@ -30,14 +29,6 @@ async function openRoom(scope: string, deliver = vi.fn<Deliver>(async () => unde
   return { deliver, box: screen.getByTestId('room-input'), send: screen.getByRole('button', { name: 'Send' }), ...view };
 }
 const texts = (deliver: ReturnType<typeof vi.fn<Deliver>>) => deliver.mock.calls.map(([input]) => input.text);
-/** The letter lands in a plain text box and `next` runs before React renders. */
-function typePlain(box: HTMLTextAreaElement, text: string, next: () => void = () => {}): void {
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, box.value + text);
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    next();
-  });
-}
 const manyLines = Array.from({ length: 40 }, (_, index) => `line ${index}`).join('\n');
 function paste(box: HTMLElement, text: string): void {
   const event = new Event('paste', { bubbles: true, cancelable: true });
@@ -81,17 +72,6 @@ describe.each([['rendered late', true], ['not even committed by the editor', fal
   });
 });
 
-it('sends the last letter in a bot DM', async () => {
-  const onSend = vi.fn(async () => undefined);
-  render(<LocaleProvider locale="en"><BotDmComposer botId="inbox" botName="Inbox" onSend={onSend} /></LocaleProvider>);
-  const box = within(screen.getByTestId('bot-dm-composer')).getByRole<HTMLTextAreaElement>('textbox');
-  typePlain(box, 'Include the earlier resul');
-  typePlain(box, 't', () => press(box, 'Enter'));
-  await act(async () => {});
-  expect(onSend.mock.calls.map(call => (call as unknown[])[0])).toEqual(['Include the earlier result']);
-  expect(box).toHaveValue('');
-});
-
 it('sends once when Enter comes twice', async () => {
   const { deliver, box } = await openRoom(ROOMS.conversation);
   typeAndThen(box, 'only once', () => { press(box, 'Enter'); press(box, 'Enter'); });
@@ -129,6 +109,23 @@ it('keeps the whole draft of a failed send, and a retry is the same send', async
   expect(texts(deliver)).toEqual(['keep this', 'keep this']);
   expect(deliver.mock.calls[1]![0].clientKey).toBe(deliver.mock.calls[0]![0].clientKey);
   expect(readDraft(ROOMS.conversation).text).toBe('');
+});
+
+it('puts a message that did not go back before what you wrote since', async () => {
+  let refuse!: (error: Error) => void;
+  const deliver = vi.fn<Deliver>(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  const { box } = await openRoom(ROOMS.conversation, deliver);
+  typeInlineComposer(box, 'the first');
+  act(() => press(box, 'Enter'));
+  expect(box).toHaveTextContent('');
+  typeInlineComposer(box, 'the second');
+  await act(async () => { refuse(new Error('offline')); });
+  expect(readDraft(ROOMS.conversation).text).toBe('the first\n\nthe second');
+  expect(box).toHaveTextContent(/the first.*the second/s);
+  // Two messages in one now: another send, with another key.
+  await act(async () => { press(box, 'Enter'); });
+  expect(texts(deliver)).toEqual(['the first', 'the first\n\nthe second']);
+  expect(deliver.mock.calls[1]![0].clientKey).not.toBe(deliver.mock.calls[0]![0].clientKey);
 });
 
 it('keeps the last letter with its conversation when another one opens', async () => {

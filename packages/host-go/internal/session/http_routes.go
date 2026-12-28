@@ -1177,7 +1177,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.4"
+	return "0.8.5"
 }
 
 func managedRuntimeUpdateAvailable(active *catalog.ManagedRuntimeGeneration, latest *catalog.CertifiedRuntimeCombination) bool {
@@ -2110,7 +2110,7 @@ func (m *Manager) handleInstallProxyRuntime(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	if active, err := m.catalogMgr.ActivePlugin(pluginID); err != nil || active == nil {
+	if active, err := m.catalogMgr.VerifyActivePlugin(pluginID); err != nil || active == nil {
 		if _, instErr := m.catalogMgr.InstallPluginFromCatalog(r.Context(), pluginID, plat); instErr != nil {
 			writeDomainError(w, instErr)
 			return

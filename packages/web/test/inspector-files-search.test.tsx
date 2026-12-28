@@ -60,6 +60,13 @@ describe('Inspector FILES search', () => {
     expect(onOpenFile).toHaveBeenCalledWith('src/bar/baz.ts', false);
   });
 
+  it('each row says where its file is, for a drag onto the chat', async () => {
+    renderFiles();
+    const place = (row: HTMLElement) => [row.closest<HTMLElement>('[data-files-root]')?.dataset.filesRoot, row.dataset.filePath, row.draggable];
+    fireEvent.change(screen.getByPlaceholderText('Filter files…'), { target: { value: 'baz' } });
+    expect(place((await screen.findByText('baz.ts')).closest('button')!)).toEqual(['/tmp/demo', 'src/bar/baz.ts', true]);
+  });
+
   it('shows the empty-state note when nothing matches', async () => {
     renderFiles();
     fireEvent.change(screen.getByPlaceholderText('Filter files…'), { target: { value: 'zzzznope' } });

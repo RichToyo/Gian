@@ -112,10 +112,11 @@ describe('HistoryCommitBody', () => {
     expect(screen.getByText('Rich')).toBeTruthy();
     expect(document.querySelector('.cs-sha-btn')?.textContent).toContain('c0ffee1');
     expect(screen.getByText(/2 files/)).toBeTruthy();
-    expect(document.querySelector('.cs-stats .add')?.textContent).toBe('+3');
-    expect(document.querySelector('.cs-stats .del')?.textContent).toBe('−1');
-    expect(document.querySelector('.cs-pinned-head .cs-head')).not.toBeNull();
-    expect(document.querySelector('.cs-pinned-head .cs-toolbar')).not.toBeNull();
+    expect(document.querySelector('.tool-row .file-lines .add')?.textContent).toBe('+3');
+    expect(document.querySelector('.tool-row .file-lines .del')?.textContent).toBe('−1');
+    // Its words scroll with its files; the row of tools stays.
+    expect(document.querySelector('.doc-body .cs-head')).not.toBeNull();
+    expect(document.querySelector('.doc-body .tool-row')).toBeNull();
   });
 
   it('navigates between changed files from the pinned header', async () => {
@@ -136,7 +137,7 @@ describe('HistoryCommitBody', () => {
   it('navigating to a collapsed file expands it and scrolls to its header', async () => {
     render(<HistoryCommitBody tab={tab()} />);
     await screen.findByText('feat: wire history rail');
-    fireEvent.click(document.querySelector('.cs-file[data-path="assets/logo.icns"] .cs-file-head')!);
+    fireEvent.click(document.querySelector('.cs-file[data-path="assets/logo.icns"] button.file-head')!);
     expect(document.querySelector('.cs-file[data-path="assets/logo.icns"]')).toHaveClass('collapsed');
 
     fireEvent.click(screen.getByLabelText('Next file'));
@@ -217,7 +218,6 @@ describe('HistoryCommitBody', () => {
 
     const wrapToggle = screen.getByLabelText('Disable word wrap');
     expect(wrapToggle).toHaveAttribute('aria-pressed', 'true');
-    expect(wrapToggle).toHaveClass('active');
 
     const layoutToggle = screen.getByLabelText('Stacked view');
     expect(layoutToggle.querySelector('[data-icon="side-by-side"]')).toBeTruthy();
@@ -235,8 +235,6 @@ describe('HistoryCommitBody', () => {
     fireEvent.click(wrapToggle);
     const enableWrap = screen.getByLabelText('Enable word wrap');
     expect(enableWrap).toHaveAttribute('aria-pressed', 'false');
-    expect(enableWrap).not.toHaveClass('active');
-    expect(document.querySelector('.cs-root')).toHaveClass('cs-nowrap');
     expect(document.querySelector('.sheet-diff')).toHaveClass('nowrap');
   });
 
@@ -248,7 +246,7 @@ describe('HistoryCommitBody', () => {
   it('file blocks collapse and expand', async () => {
     render(<HistoryCommitBody tab={tab()} />);
     await waitFor(() => expect(document.querySelector('.cs-subject')?.textContent).toBe('feat: wire history rail'));
-    const head = document.querySelector('.cs-file-head')!;
+    const head = document.querySelector('button.file-head')!;
     fireEvent.click(head);
     expect(document.querySelector('.cs-file.collapsed')).toBeTruthy();
     fireEvent.click(head);
@@ -261,7 +259,7 @@ describe('HistoryCommitBody', () => {
     await screen.findByText('feat: wire history rail');
     act(() => FakeIO.instances.at(-1)!.trigger());
     await screen.findByText('const b = 2;');
-    fireEvent.click(document.querySelector('.cs-file-head')!);
+    fireEvent.click(document.querySelector('button.file-head')!);
     expect(document.querySelector('.cs-file.collapsed')).toBeTruthy();
     first.unmount();
 
@@ -273,7 +271,7 @@ describe('HistoryCommitBody', () => {
     render(<HistoryCommitBody tab={sessionOneTab} />);
     expect(await screen.findByText('feat: wire history rail')).toBeTruthy();
     expect(document.querySelector('.cs-file.collapsed')).toBeTruthy();
-    fireEvent.click(document.querySelector('.cs-file-head')!);
+    fireEvent.click(document.querySelector('button.file-head')!);
     expect(screen.getByText('const b = 2;')).toBeTruthy();
     expect(loadGitHistoryCommit).toHaveBeenCalledTimes(2);
     expect(loadGitHistoryFileDiff).toHaveBeenCalledTimes(1);
@@ -410,26 +408,21 @@ describe('HistoryCommitBody', () => {
   });
 
   it('restores the commit Sheet scroll position independently for each Session', async () => {
-    const body = (sessionId: string) => (
-      <div className="sheet-content" data-testid="commit-scroller">
-        <HistoryCommitBody tab={tab({ sessionId })} />
-      </div>
-    );
+    const body = (sessionId: string) => <HistoryCommitBody tab={tab({ sessionId })} />;
     const { rerender } = render(body('session-1'));
     await screen.findByText('feat: wire history rail');
-    const scroller = screen.getByTestId('commit-scroller');
-    scroller.scrollTop = 140;
-    fireEvent.scroll(scroller);
+    const scroller = () => document.querySelector<HTMLElement>('.doc-body')!;
+    const scrollTo = (top: number) => { scroller().scrollTop = top; fireEvent.scroll(scroller()); };
+    scrollTo(140);
 
     rerender(body('session-2'));
     await screen.findByText('feat: wire history rail');
-    expect(scroller.scrollTop).toBe(0);
-    scroller.scrollTop = 55;
-    fireEvent.scroll(scroller);
+    expect(scroller().scrollTop).toBe(0);
+    scrollTo(55);
 
     rerender(body('session-1'));
-    expect(scroller.scrollTop).toBe(140);
+    expect(scroller().scrollTop).toBe(140);
     rerender(body('session-2'));
-    expect(scroller.scrollTop).toBe(55);
+    expect(scroller().scrollTop).toBe(55);
   });
 });

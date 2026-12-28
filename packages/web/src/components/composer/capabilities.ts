@@ -809,10 +809,6 @@ export interface ComposerFileOption {
 const fileListCache = new Map<string, string[]>();
 const fileListPromises = new Map<string, Promise<string[]>>();
 
-export function getWorkingTreeFilesCached(workingTreeId: string): string[] | undefined {
-  return fileListCache.get(workingTreeId);
-}
-
 /** Flat recursive file list for a working tree, cached per tree id like the
  *  slash-command cache. `loadAllFiles` already fails soft to []. */
 export function fetchWorkingTreeFilesCached(workingTreeId: string): Promise<string[]> {
@@ -833,12 +829,6 @@ export function fetchWorkingTreeFilesCached(workingTreeId: string): Promise<stri
     });
   fileListPromises.set(workingTreeId, request);
   return request;
-}
-
-/** Test teardown helper; the cache is session-lifetime in production. */
-export function clearWorkingTreeFilesCache(): void {
-  fileListCache.clear();
-  fileListPromises.clear();
 }
 
 export const FILE_OPTION_LIMIT = 8;

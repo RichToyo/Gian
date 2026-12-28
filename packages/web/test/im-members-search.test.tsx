@@ -17,7 +17,7 @@ import { ConversationView, type ImSurface, type RightPane } from '../src/convers
 import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
-import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { MenuProvider } from '../src/ui/index.js';
 import { JUMP_FLASH_MS } from '../src/conversations/jump-flash.js';
 import type { BotView } from '../src/bots/bots-client.js';
 
@@ -80,14 +80,15 @@ async function setup({ im = true, groups = true, strict = false, more = {} as Pa
     return <ConversationView store={store} channelId="build" bots={new Map()} pane={pane} onPane={next => { panes.push(next); setPane(next); }}
                              onOpenWorker={() => undefined} {...(im ? { im: surface } : {})} />;
   }
-  const app = <LocaleProvider><ContextMenuProvider><GroupSlotsProvider runtime={runtime} probe={probe}><View /></GroupSlotsProvider></ContextMenuProvider></LocaleProvider>;
+  const app = <LocaleProvider><MenuProvider><GroupSlotsProvider runtime={runtime} probe={probe}><View /></GroupSlotsProvider></MenuProvider></LocaleProvider>;
   render(strict ? <StrictMode>{app}</StrictMode> : app);
   await screen.findByTestId('timeline');
-  if (groups) await waitFor(() => expect(screen.getByTestId('mention-open')).toBeInTheDocument());
+  // The Host has said whether it knows channels.
+  await act(async () => {});
   return { calls, store, panes, user: userEvent.setup() };
 }
 
-const head = () => document.querySelector<HTMLElement>('.cv-head')!;
+const head = () => screen.getByTestId('conversation-head');
 
 beforeEach(() => { clearScopeMemory(); localStorage.clear(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -104,13 +105,16 @@ describe('the conversation head', () => {
     const pill = screen.getByTestId('members-toggle');
     expect(pill).toHaveAccessibleName('Members: 4');
     expect(pill.querySelectorAll('.cv-members-face')).toHaveLength(3);
-    expect(pill).toHaveAttribute('title', 'You and 2 bots');
+    expect(pill).toHaveAttribute('data-tip', 'You and 2 bots');
   });
 
-  it('puts the pill on the right with Search and Threads', async () => {
+  // v0.8.5: Threads is a tab under the head now, and the menu of the title is
+  // at the far end too.
+  it('puts the pill on the right with Search and the menu; Messages and Threads are tabs', async () => {
     await setup();
     const actions = within(head()).getByRole('group', { name: 'Conversation actions' });
-    expect([...actions.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['members-toggle', 'head-search', 'head-threads']);
+    expect([...actions.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['needs-jump', 'members-toggle', 'head-search', 'head-more']);
+    expect(within(screen.getByTestId('conversation-tabs')).getAllByRole('button').map(button => button.textContent)).toEqual(['Messages', 'Threads']);
   });
 });
 
@@ -208,17 +212,16 @@ describe('the pill in a narrow head (v0.8.4)', () => {
     return css.slice(at, css.indexOf('}', at));
   };
 
-  it('keeps its size, and the icon-button rule leaves it alone', () => {
-    expect(rule('src/conversations/im-panels.css', '.cv-head-btn.cv-members-pill')).toMatch(/flex-shrink: 0;.*gap: 6px; width: auto;.*padding: 0 9px 0 4px;/);
-    const css = readFileSync('src/styles/conversations.css', 'utf8');
-    const squeezed = [...css.matchAll(/([^{}\n]*\.cv-head-btn[^{}\n]*)\{[^}]*width: 28px/g)].map(match => match[1]!.trim());
-    expect(squeezed).toEqual(['.cv-head-actions .cv-head-btn:not(.cv-members-pill)']);
+  it('keeps its size, and so does everything at the far end', () => {
+    expect(rule('src/styles/controls.css', '.ui-btn')).toContain('flex: none');
+    expect(rule('src/styles/content-head.css', '.content-head-actions')).toContain('flex: none');
   });
 
   it('lets the title give way', () => {
-    expect(rule('src/styles/conversations.css', '.cv-head-title-wrap')).toContain('min-width: 0');
-    expect(readFileSync('src/styles/conversations.css', 'utf8')).toContain('.cv-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }');
-    expect(rule('src/styles/conversations.css', '.cv-head .cv-pill')).toMatch(/flex: none; white-space: nowrap/);
+    for (const selector of ['.content-head-name', '.content-head-title']) expect(rule('src/styles/content-head.css', selector), selector).toContain('min-width: 0');
+    // Nor does what no longer fits stick out over the button beside it.
+    expect(rule('src/styles/content-head.css', '.content-head-title')).toContain('overflow: hidden');
+    expect(rule('src/styles/content-head.css', 'h2.content-head-name, .content-head-title > h2')).toMatch(/overflow: hidden;.*text-overflow: ellipsis; white-space: nowrap/);
   });
 });
 
@@ -354,6 +357,9 @@ describe('the Members panel', () => {
 });
 
 describe('the Search panel', () => {
+  /** The words marked in a result: they show which words the answer on screen is for. */
+  const marked = (testId: string) => within(screen.getByTestId(testId)).getAllByTestId('search-hit').map(mark => mark.textContent);
+
   it('highlights every word live, counts the results, and filters by sender', async () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('head-search'));
@@ -361,10 +367,10 @@ describe('the Search panel', () => {
     expect(input).toHaveFocus();
     expect(screen.getByTestId('search-status')).toHaveTextContent('Type to find messages and file names');
     await user.type(input, 'runner flaky');
-    const thread = await screen.findByTestId('search-result-private-thread');
-    const root = screen.getByTestId('search-result-question');
-    expect([...within(root).getAllByTestId('search-hit')].map(mark => mark.textContent)).toEqual(['runner']);
-    expect([...within(thread).getAllByTestId('search-hit')].map(mark => mark.textContent)).toEqual(['runner', 'flaky']);
+    // The first letters find the same two: what counts is the answer to all the words.
+    await waitFor(() => expect(marked('search-result-private-thread')).toEqual(['runner', 'flaky']));
+    expect(marked('search-result-question')).toEqual(['runner']);
+    const thread = screen.getByTestId('search-result-private-thread');
     expect(within(thread).getByTestId('search-thread-private-thread')).toHaveTextContent('In a thread');
     expect(screen.getByTestId('search-status')).toHaveTextContent('2 results');
     // Newest first.
@@ -384,7 +390,8 @@ describe('the Search panel', () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('head-search'));
     await user.type(screen.getByTestId('conversation-search-input'), 'release');
-    await user.click(await screen.findByTestId('search-result-question'));
+    await waitFor(() => expect(marked('search-result-question')).toEqual(['release']));
+    await user.click(screen.getByTestId('search-result-question'));
     const row = screen.getByTestId('timeline').querySelector<HTMLElement>('[data-entry-id="question"]')!;
     await waitFor(() => expect(row).toHaveAttribute('data-focused', 'true'));
     expect(row).toHaveAttribute('data-flash', 'true');
@@ -398,8 +405,9 @@ describe('the Search panel', () => {
     const { user, panes } = await setup();
     await user.click(screen.getByTestId('head-search'));
     await user.type(screen.getByTestId('conversation-search-input'), 'flaky');
-    await user.click(await screen.findByTestId('search-result-private-thread'));
-    expect(panes.at(-1)).toEqual({ kind: 'thread', rootId: 'question', focusEntryId: 'private-thread' });
+    await waitFor(() => expect(marked('search-result-private-thread')).toEqual(['flaky']));
+    await user.click(screen.getByTestId('search-result-private-thread'));
+    expect(panes.at(-1)).toEqual({ kind: 'thread', rootId: 'question', focusEntryId: 'private-thread', from: { kind: 'search' } });
     const pane = await screen.findByTestId('thread-pane');
     await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-flash', 'true'));
     expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-focused', 'true');
@@ -409,7 +417,7 @@ describe('the Search panel', () => {
 
   it('has no resting jump tint, and under reduced motion shows the flash without animation (it still clears)', () => {
     const base = readFileSync('src/styles/conversations.css', 'utf8');
-    const panels = readFileSync('src/conversations/im-panels.css', 'utf8');
+    const panels = ['src/styles/message-row.css', '../chat-ui/styles/message-row.css'].map(sheet => readFileSync(sheet, 'utf8')).join('\n');
     // No static background on a focused row: only the flash colours it.
     expect(base).not.toMatch(/\.cv-msg\[data-focused="true"\]\s*\{/);
     expect(panels).not.toMatch(/\[data-focused="true"\]\s*\{/);
@@ -417,7 +425,8 @@ describe('the Search panel', () => {
     const keyframes = /@keyframes cv-jump-flash \{([\s\S]*?)\n\}/.exec(panels)![1]!;
     expect(keyframes).not.toMatch(/100%[^}]*background/);
     const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(panels)![1]!;
-    expect(reduced).toMatch(/\.cv-msg\[data-flash="true"\]\s*\{[^}]*animation: none/);
+    expect(reduced).toMatch(/\.cv-msg\[data-flash="true"\]\s*\{[^}]*background-color: var\(--accent-soft\)/);
+    expect(panels).toContain('animation: cv-jump-flash var(--time-flash)');
   });
 
   it('moves through the results with the arrow keys, opens one with Enter, and closes with Esc', async () => {
@@ -425,7 +434,7 @@ describe('the Search panel', () => {
     await user.click(screen.getByTestId('head-search'));
     const input = screen.getByTestId('conversation-search-input');
     await user.type(input, 'runner');
-    await screen.findByTestId('search-result-private-thread');
+    await waitFor(() => expect(marked('search-result-private-thread')).toEqual(['runner']));
     await user.keyboard('{ArrowDown}');
     expect(screen.getByTestId('search-result-private-thread')).toHaveFocus();
     await user.keyboard('{ArrowDown}');
@@ -438,7 +447,7 @@ describe('the Search panel', () => {
     // Again, then Enter on a result jumps to it.
     await user.click(screen.getByTestId('head-search'));
     await user.type(screen.getByTestId('conversation-search-input'), 'release');
-    await screen.findByTestId('search-result-question');
+    await waitFor(() => expect(marked('search-result-question')).toEqual(['release']));
     await user.keyboard('{ArrowDown}{Enter}');
     await waitFor(() => expect(screen.getByTestId('timeline').querySelector('[data-entry-id="question"]')).toHaveAttribute('data-flash', 'true'));
   });

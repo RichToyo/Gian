@@ -1,397 +1,97 @@
-/* Conversations (src/conversations): channel and DM timelines, threads,
-   Status › Tasks and the read-only Worker view. Every rule is scoped under
-   .cv-* and uses the app's tokens (tokens.css) only, so warm, light and dark
-   follow the theme. Bot messages are plain rows (amendment 6): no bubbles.
-   v0.8.2 WS-5b (im.md §5–8): grouped rows, divider-free date chips, the
-   hover bar and its More menu, the head's labelled actions and the thread
-   pane. No full-row dividers anywhere; only inset rules inside cards. */
+/* Conversations (src/conversations): the page of a channel or a DM, what its
+   right pane shows, the Threads, Later and Drafts pages, and dialogs. A message
+   itself is message-row.css. Every rule is scoped under .cv-* and uses the
+   app's tokens only, so it follows the theme. */
 
-/* ── Shared rows and dots ──────────────────────────────────────────────── */
-/* The IM sidebar's own rules live in im-sidebar.css (v0.8.2 WS-5a). What
-   stays here is shared with other views: rows in the Forward dialog, dots in
-   tabs and threads, the "+" of group controls and the pane close button. The
-   0.7.4 Bots / Sessions sidebar rules (filters, bot rows, menus, Worker and
-   repo rows) went with v0.8.2 WS-5b. */
-.cv-add, .cv-x { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0;
-  border-radius: var(--r-1); background: none; color: var(--text-3); cursor: pointer; flex: none; }
-.cv-add:hover, .cv-x:hover { background: var(--row-hover); color: var(--text); }
-.cv-add svg, .cv-x svg { width: 14px; height: 14px; }
-.cv-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--r-2);
-  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cv-row:hover { background: var(--row-hover); }
-.cv-row[aria-current="page"] { background: var(--row-active); box-shadow: inset 0 0 0 1px var(--hairline); }
-.cv-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.cv-row-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; }
-.cv-row-sub { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); font-size: var(--fz-12); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.cv-row-sub[data-tone="busy"] { color: var(--accent-text); }
-.cv-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
-.cv-dot[data-tone="busy"], .cv-dot[data-tone="working"], .cv-dot[data-tone="unread"] { background: var(--accent); }
-.cv-dot[data-tone="busy"] { animation: cv-pulse 1.6s var(--ease-soft, ease) infinite; }
-.cv-dot[data-tone="need"], .cv-dot[data-tone="waiting"] { background: var(--warn); }
-.cv-dot[data-tone="done"] { background: var(--ok); }
-.cv-dot[data-tone="failed"], .cv-dot[data-tone="denied"] { background: var(--danger); }
-.cv-dot[data-tone="stopped"] { background: var(--text-3); }
-@keyframes cv-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .cv-dot[data-tone="busy"] { animation: none; } }
-.cv-empty-line { margin: 2px 8px 4px; color: var(--text-3); font-size: var(--fz-12); }
-.cv-empty { margin: 16px 8px; color: var(--text-3); font-size: var(--fz-12); text-align: center; }
-
-/* ── Conversation ────────────────────────────────────────────────────── */
-.cv-view { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; height: 100%; background: var(--surface); }
+/* ── Conversation ──────────────────────────────────────────────────────
+   Its head and tabs are content-head.css, its right pane right-pane.css, and
+   a message message-row.css. */
 .cv-col { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; container: p1main / inline-size; }
 /* Chat-zone base size: text without its own token follows the chat font size too. */
-.cv-col, .cv-pane, .cv-threads, .cv-thread-drawer, .cv-list-view, .cv-forward-note { font-size: var(--fz-13); }
+.cv-col, .cv-threads, .cv-thread-drawer, .cv-list-view, .cv-forward-note { font-size: var(--fz-13); }
 /* Words people wrote that are not a Markdown body (.msg-text does it there)
    use the Chat font family too, as every composer does. */
 .cv-followed-latest, .cv-li-txt { font-family: var(--chat-font-family, var(--font-sans)); }
-/* Headers are divider-free (owner style lock): no full-row line under the
-   channel, thread / Status pane or Worker header. Inset dividers inside the
-   conversation (date, "New", reply separators) stay. */
-.cv-head { display: flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: var(--pane-head-h, 48px); padding: 0 var(--pane-head-pad-r, 14px) 0 var(--pane-head-pad-l, 20px); }
-.cv-head h2 { margin: 0; font-size: var(--fz-15); font-weight: 700; }
-.cv-head-hash { flex: none; width: 18px; height: 18px; color: var(--text-3); }
-.cv-head-sub { color: var(--text-3); font-size: var(--fz-12); }
-/* v0.8.2 head (im.md §5): title ▾ menu, member summary, labelled actions. */
-.cv-head[data-im="true"] { gap: 6px; }
-.cv-head-title-wrap { position: relative; display: inline-flex; min-width: 0; margin-right: 4px; }
-.cv-head-title { display: inline-flex; align-items: center; gap: 4px; min-width: 0; height: 28px; padding: 0 6px; margin-left: -6px; border: 0;
-  border-radius: var(--r-sm); background: none; color: var(--text); font: inherit; cursor: pointer; }
-.cv-head-title:hover, .cv-head-title[aria-expanded="true"] { background: var(--surface-2); }
-.cv-head-caret { flex: none; width: 15px; height: 15px; color: var(--text-3); }
-.cv-head-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: var(--r-sm);
-  background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); font-weight: 400; white-space: nowrap; cursor: pointer; }
-.cv-head-btn svg { width: 15px; height: 15px; flex: none; }
-.cv-head-btn:hover, .cv-head-btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
-.cv-head-btn.cv-head-sub { color: var(--text-3); }
-.cv-head-btn:focus-visible, .cv-head-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.cv-head-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.cv-head-note { min-width: 0; overflow: hidden; color: var(--danger); font-size: var(--fz-12); white-space: nowrap; text-overflow: ellipsis; }
-.cv-head .cv-head-menu { top: calc(100% + 4px); right: auto; left: 0; }
-.cv-head .cv-pill { flex: none; white-space: nowrap; }
-.cv-head[data-im="true"] .cv-pill { height: 22px; padding: 0 9px; background: var(--warn-soft); box-shadow: none; font-size: var(--fz-11); }
-.cv-head[data-im="true"] .cv-pill-need { font-weight: 400; }
-/* Under 720 px of main column the actions keep their icons, with tooltips. */
-@container p1main (max-width: 719px) {
-  .cv-head-actions .cv-head-btn-label { display: none; }
-  /* Icon buttons only: the Members pill has no label to drop and keeps its size. */
-  .cv-head-actions .cv-head-btn:not(.cv-members-pill) { width: 28px; padding: 0; justify-content: center; }
-}
-/* Too narrow for the title and every control (a split pane at its smallest):
-   the controls go under the title instead of over each other. */
-@container p1main (max-width: 379px) {
-  .cv-head { flex-wrap: wrap; height: auto; min-height: var(--pane-head-h, 48px); padding-block: 8px; row-gap: 4px; }
-  .cv-head-title-wrap { max-width: calc(100% - 24px); }
-  .cv-head-actions { flex: 0 1 auto; flex-wrap: wrap; }
-}
-/* Panel 1 at its narrowest (300px, IdeShell PANEL1_MIN_WIDTH): the page's
-   margins give way, then the words of a thread's link that the link itself
-   says anyway, so the composer keeps its buttons on one row. */
-@container p1main (max-width: 359px) {
-  .cv-col > .cv-scroll { padding-inline: 12px; }
-  .cv-col > .cv-composer.cv-main-composer { width: calc(100% - 24px); }
-  .cv-threadlink .cv-tl-go { display: none; }
-  .cv-col .cv-saved-mark { left: -11px; }
-}
-@container p1main (max-width: 159px) {
-  .cv-members-face + .cv-members-face { display: none; }
-}
-.cv-head-fill { flex: 1; }
-.cv-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The open thread's tab at the top right of the title row (PanelSideTabs). */
-.cv-side-tabs { flex: none; }
-.cv-pill { display: inline-flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
-  background: var(--surface-2); color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; box-shadow: inset 0 0 0 1px var(--hairline); }
-.cv-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
-.cv-pill svg { width: 15px; height: 15px; }
-.cv-pill-busy { display: inline-flex; align-items: center; gap: 5px; color: var(--accent-text); }
-.cv-pill-need { color: var(--warn-text); font-weight: 700; }
-.cv-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 24px 12px; container: chat-pane / inline-size; }
-.cv-rows { display: flex; flex-direction: column; max-width: var(--chat-col); margin: 0 auto; }
+.cv-head-note { min-width: 0; overflow: hidden; color: var(--danger); font-size: var(--fs-meta); white-space: nowrap; text-overflow: ellipsis; }
 .cv-loading { color: var(--text-3); font-size: var(--fz-12); text-align: center; }
-.cv-fail { margin: 6px 0 0; color: var(--danger); font-size: var(--fz-12); }
-.cv-retry { padding: 0 4px; border: 0; border-radius: var(--r-1); background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
-.cv-retry:hover { background: var(--accent-soft); }
-.cv-follow { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-pill);
-  background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; }
-.cv-follow svg { width: 14px; height: 14px; }
-.cv-follow:hover { background: var(--row-hover); }
-.cv-follow[aria-pressed="true"] { color: var(--accent-text); }
+.cv-follow { flex: none; }
 .cv-follow[data-state="pending"] { opacity: .7; }
 .cv-follow[data-state="failed"] { color: var(--danger); }
-.cv-chip:disabled { cursor: default; opacity: .6; }
-.cv-earlier-row { display: flex; flex-direction: column; align-items: center; padding: 4px 0 8px; }
-.cv-earlier { padding: 3px 10px; border: 0; border-radius: var(--r-pill); background: var(--surface); color: var(--text-2); font: inherit;
-  font-size: var(--fz-12); cursor: pointer; }
-.cv-earlier:hover:not(:disabled) { color: var(--accent-text); }
-.cv-earlier:disabled { cursor: default; opacity: .7; }
-.cv-pane-body > .cv-earlier { display: block; margin: 0 auto 8px; }
-/* A row jumped to (`data-focused`) has no resting tint: its flash fades out and
-   then both marks clear (jump-flash.ts, im-panels.css). */
-.cv-msg:focus { outline: none; }
-.cv-msg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Date chips stay centred with no rule lines (divider-free, im.md §6). */
-.cv-day { display: flex; justify-content: center; margin: 6px 0 10px; }
-.cv-day span { padding: 3px 10px; border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2); font-size: var(--fz-11); font-weight: 400; }
-/* "New": a short rule on the right only. */
-.cv-new { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: 8px 0 4px; color: var(--danger); font-size: var(--fz-11); font-weight: 700; }
-.cv-new::before { content: ""; flex: none; width: 64px; height: 1px; background: var(--danger); opacity: .6; }
-/* Rows (im.md §6): 12 px between groups, 2 px between continuation rows. */
-.cv-msg { display: flex; gap: 10px; padding: 6px 8px; border-radius: var(--r-md); }
-.cv-msg[data-continued="true"] { padding-top: 1px; }
-.cv-msg:has(+ .cv-msg[data-continued="true"]) { padding-bottom: 1px; }
-.cv-msg:hover { background: var(--surface-2); }
-.cv-msg[data-saved="true"] { background: color-mix(in oklch, var(--accent-soft) 45%, transparent); }
-.cv-msg[data-saved="true"]:hover { background: color-mix(in oklch, var(--accent-soft) 70%, transparent); }
-.cv-gut { flex: none; width: 32px; }
-/* A continuation's time: in the avatar gutter, shown on hover (its space is kept). */
-.cv-gut-time { display: block; padding-top: 3px; color: var(--text-3); font-size: var(--fz-10); line-height: 1.4; text-align: right; white-space: nowrap; visibility: hidden; }
-.cv-msg:hover .cv-gut-time, .cv-msg:focus-within .cv-gut-time { visibility: visible; }
-.cv-saved-mark { position: absolute; top: 10px; left: -16px; display: inline-flex; color: var(--accent-text); }
-.cv-saved-mark svg { width: 13px; height: 13px; }
-.cv-main { flex: 1; min-width: 0; }
-.cv-hd { display: flex; align-items: baseline; gap: 6px; }
-.cv-hd b { font-size: var(--fz-14); font-weight: 700; }
-.cv-hd time { color: var(--text-3); font-size: var(--fz-11); }
-.cv-remote { color: var(--text-3); font-size: var(--fz-11); }
-.cv-remote[data-offline="true"] { opacity: .6; }
-.cv-tag { padding: 1px 5px; border-radius: var(--r-xs); background: var(--surface-2); color: var(--text-3); font-size: var(--fz-10); font-weight: 700; line-height: 1.3; }
-.cv-cont-meta { display: flex; gap: 6px; margin-top: 2px; }
-/* A message body is Markdown: ConversationMessages gives it the session
-   view's classes (`msg-text md`), so its type (font, size, line height,
-   block spacing, headings, lists, code, quotes, tables, links) comes from the
-   same @gian/chat-ui + gian-v2.css rules as a Worker session's transcript.
-   Only the gap under the author line is set here; never restyle the
-   Markdown under .cv-bd (test/conversation-css.test.ts). */
-.cv-bd { margin-top: 2px; }
-.cv-broadcast { display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; margin: 0 0 2px; padding: 0; border: 0;
-  background: none; color: var(--text-3); font: inherit; font-size: var(--fz-12); line-height: 1.4; white-space: nowrap; cursor: pointer; }
-.cv-broadcast svg { flex: none; width: 13px; height: 13px; }
-.cv-broadcast-excerpt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-broadcast:hover .cv-broadcast-excerpt { text-decoration: underline; }
-.cv-also-tag { display: inline-block; margin-top: 4px; color: var(--text-3); font-size: var(--fz-11); }
-.cv-tl { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: var(--fz-12); }
-/* The thread summary (im.md §6): avatars, "2 replies", "Last reply 16:00" on one line; the whole line is the button. */
-.cv-threadlink, .cv-reply { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 8px 4px 4px; border: 0; border-radius: var(--r-sm);
-  background: none; color: var(--text-3); font: inherit; white-space: nowrap; cursor: pointer; }
-.cv-threadlink:hover, .cv-reply:hover { background: var(--surface-2); }
-.cv-msg:hover .cv-threadlink:hover { background: var(--surface-3); }
-.cv-threadlink b { color: var(--accent-text); font-weight: 700; }
-.cv-tl-avs { display: inline-flex; flex: none; }
-.cv-tl-avs > * + * { margin-left: -3px; }
-.cv-reply { color: var(--text-2); }
-.cv-reply svg { width: 15px; height: 15px; }
-.cv-tl-sub { color: var(--text-3); }
-/* "View thread ›" shows at rest, as in the mockup (im.md §6); hover only
-   darkens it, so the line never moves. */
-.cv-tl-go { display: inline-flex; align-items: center; color: var(--text-3); }
-.cv-tl-go svg { width: 13px; height: 13px; }
-.cv-tl:hover .cv-tl-go, .cv-tl:focus-within .cv-tl-go { color: var(--text-2); }
-.cv-tl[data-active="true"] .cv-threadlink { background: var(--accent-soft); }
-.cv-threadlink:focus-visible, .cv-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cv-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: var(--r-2);
-  background: var(--warn-soft); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warn) 35%, transparent); }
-.cv-decision-k { color: var(--warn-text); font-size: var(--fz-12); font-weight: 700; }
-.cv-decision-w { color: var(--text-2); font-size: var(--fz-12); }
-.cv-decision-opts { display: inline-flex; gap: 6px; }
-.cv-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 0; border-radius: var(--r-pill); background: var(--surface);
-  color: var(--text-2); font: inherit; font-size: var(--fz-12); box-shadow: inset 0 0 0 1px var(--hairline-2); cursor: pointer; }
-.cv-chip:hover { color: var(--text); }
-.cv-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 700; box-shadow: none; opacity: 1; }
-.cv-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.cv-decision-inputs { display: grid; flex-basis: 100%; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
-.cv-field { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; font-size: var(--fz-12); color: var(--text-2); }
-.cv-field legend { padding: 0; margin-bottom: 4px; }
-.cv-field-l b { color: var(--warn-text); }
-.cv-field[data-kind="boolean"], .cv-field-opt { display: flex; align-items: center; gap: 6px; color: var(--text); }
-.cv-field input:not([type="checkbox"]), .cv-field textarea, .cv-field select { width: 100%; max-width: 420px; padding: 5px 8px; border: 0;
-  border-radius: var(--r-1); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fz-13);
-  box-shadow: inset 0 0 0 1px var(--hairline-2); }
-.cv-field textarea { resize: vertical; }
-.cv-field :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cv-decision-note { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: var(--fz-12); }
-.cv-decision-note[data-tone="failed"] { color: var(--danger); }
+.cv-earlier-row { display: flex; flex-direction: column; align-items: center; padding: 8px 16px; }
 
-/* Composers */
-.cv-composer { flex: none; max-width: var(--composer-max-width); margin: 0 16px 14px; padding: 9px 12px 7px; border-radius: var(--r-3);
-  background: var(--composer, var(--surface-2)); box-shadow: var(--composer-edge, inset 0 0 0 1px var(--hairline-2)); }
-/* The DM / channel composer: as wide as the message column (.cv-rows, inside
-   .cv-scroll's 24px gutters), up to the shared max. */
-.cv-main-composer { width: calc(100% - 48px); max-width: var(--composer-max-width); margin: 0 auto 14px; }
-.cv-composer textarea { width: 100%; min-height: 22px; border: 0; outline: 0; resize: none; background: none; color: var(--text);
-  font: var(--fz-14)/1.45 var(--chat-font-family, var(--font-sans)); }
-.cv-composer-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; min-width: 0; }
-.cv-composer-note { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: var(--fz-11); }
-.cv-dm-choice { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
-.cv-dm-choice:hover { background: var(--row-hover); }
-.cv-dm-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-dm-choice small { overflow-wrap: anywhere; margin-left: auto; color: var(--text-3); }
-.cv-also { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fz-12); cursor: pointer; }
-.cv-also input { accent-color: var(--accent); flex: none; }
-.cv-send { display: inline-grid; place-items: center; flex: none; flex-shrink: 0; width: 30px; height: 30px; min-width: 30px; min-height: 30px; aspect-ratio: 1; border: 0; border-radius: var(--r-2); background: var(--accent);
-  color: var(--on-accent); cursor: pointer; }
-.cv-send:disabled { background: var(--surface-3); color: var(--text-3); cursor: default; }
-.cv-send svg { width: 15px; height: 15px; }
+/* ── In the right pane ─────────────────────────────────────────────────── */
+/* A thread. The top padding is room for the first message's toolbar, which
+   stands 16 px over its row. */
+.cv-pane-body { flex: 1; min-height: 0; overflow: hidden auto; padding-top: 17px; }
+.cv-pane-body > .cv-earlier { display: flex; margin: 4px auto 8px; }
+.cv-thread-parent { display: inline-flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; padding: 2px 4px; border: 0; border-radius: var(--radius-control); background: none;
+  color: var(--text-2); font: var(--fw-regular) var(--fs-small)/1.25 var(--font-sans); cursor: pointer; }
+.cv-thread-parent:hover { background: var(--row-hover); color: var(--text); }
+.cv-thread-parent:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.cv-thread-parent svg { flex: none; width: 13px; height: 13px; }
+.cv-thread-parent span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "3 replies": one line between the first message and them. */
+.cv-pane-count { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 4px 16px; color: var(--text-2); font: var(--fw-regular) var(--fs-small)/var(--lh-small-text) var(--font-sans); }
+.cv-pane-count::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+/* Its composer is the list's last row, sticky to the bottom of what scrolls:
+   under the last reply of a short thread, and docked at the bottom once the
+   replies are more than fit. Over a row's toolbar. */
+.cv-thread-dock { position: sticky; bottom: 0; z-index: 21; padding: 8px var(--comp-side) 0; background: var(--surface); }
+/* What the messages show over their composer (notes, pills, the forward bar),
+   when another pane is in their place. */
+.cv-pane-over { flex: none; }
 
-/* Right pane: legacy 0.7 Status pane (380px, wider when the owner drags its
-   edge: --cv-pane-width; floats over the chat at 380px when narrow) */
-.cv-pane { display: flex; flex-direction: column; flex: none; width: var(--cv-pane-width, 380px); min-height: 0; background: var(--surface); box-shadow: inset 1px 0 0 var(--hairline); }
-.cv-pane[data-mode="float"] { position: absolute; z-index: 10; top: 8px; right: 8px; bottom: 8px; width: 380px; border-radius: var(--r-3);
-  box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
-/* 0.8 IM Thread inside unified PanelSideDrawer (.psd-shell.cv-thread-drawer).
-   Its head reads "Thread in #Build" with Follow and close. */
-/* The same size and weight as the main column's title beside it (.cv-head h2). */
-.cv-thread-drawer .psd-title { flex: none; font-size: var(--fz-15); font-weight: 700; }
-.cv-thread-in { flex: 1; min-width: 0; }
-.cv-thread-drawer .psd-head .cv-thread-in { color: var(--text-3); font-size: var(--fz-12); }
-.cv-thread-drawer .cv-follow[aria-pressed="true"] { height: 22px; padding: 0 9px; background: var(--accent-soft); font-size: var(--fz-11); font-weight: 400; }
-.cv-thread-drawer .cv-follow svg { width: 12px; height: 12px; }
-.cv-pane-hd { display: flex; align-items: center; gap: 10px; flex: none; height: 48px; padding: 0 10px 0 16px; }
-.cv-pane-hd b { color: var(--text-2); font-size: var(--fz-11); letter-spacing: .08em; text-transform: uppercase; }
-.cv-pane-hd-v08 { box-sizing: border-box; height: var(--pane-head-h, 48px); min-height: 0; padding: 0 10px 0 14px; }
-.cv-pane-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.cv-pane-who h3 { margin: 0; font-size: var(--fz-13); font-weight: 700; line-height: 1.2; color: var(--text); }
-.cv-pane-sub { flex: 1; overflow: hidden; color: var(--text); font-size: var(--fz-13); white-space: nowrap; text-overflow: ellipsis; }
-.cv-pane-who .cv-pane-sub { flex: none; color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
-.cv-pane-close { flex: none; }
-.cv-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
-/* Top padding clears the root message's hover toolbar (.cv-acts: top -12px,
-   plus its 1px --shadow-2 ring / focus-visible outline) so overflow: auto
-   does not clip it when scrolled to the top. */
-.cv-thread-drawer .cv-pane-body { padding: 18px 12px 0; }
-/* "N replies": one quiet label between the parent and its replies, aligned
-   with the message text (8 px row inset + 32 px gutter + 10 px gap). */
-.cv-pane-count { margin: 0; padding: 8px 8px 2px 50px; color: var(--text-3); font-size: var(--fz-11); font-weight: 400; }
-.cv-pane .cv-composer { max-width: var(--composer-max-width); margin: 0 10px 10px; }
-/* A thread: its composer is the reply list's last row, sticky to the
-   bottom of the scroll area — under the last reply in a short thread,
-   docked at the pane's bottom once the replies overflow. */
-.cv-thread-body { padding-bottom: 0; }
-.cv-thread-dock { position: sticky; bottom: 0; z-index: 1; margin: 6px -10px 0; padding: 0 10px 10px; background: var(--surface); }
-.cv-thread-drawer .cv-thread-dock { margin: 8px -12px 0; padding: 8px 12px 12px; }
-.cv-thread-drawer .cv-saved-mark { left: -11px; }
-/* A thread as a page (v0.8.4): in a conversation too narrow for both it
-   covers all of it, under "‹ Thread # Build". The timeline keeps its box, so
-   its place, and is neither seen nor reached. */
-.cv-col[data-covered="true"] { visibility: hidden; }
-.psd-shell.cv-thread-drawer[data-form="page"] { container: p1main / inline-size; inset: 0; width: auto; max-width: none;
-  border: 0; }
-.cv-thread-page-head { flex: none; display: flex; align-items: center; box-sizing: border-box; height: 49px; min-width: 0; padding: 0 var(--pane-head-pad-r, 14px) 0 16px; }
-.cv-thread-page-head h2 { flex: none; margin: 0 8px 0 4px; color: var(--text); font-size: var(--fz-15); font-weight: 900; outline: none; }
-.cv-thread-page-back { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-sm);
-  background: none; color: var(--text-2); cursor: pointer; }
-.cv-thread-page-back:hover { background: var(--surface-3); color: var(--text); }
-.cv-thread-page-back svg { width: 20px; height: 20px; }
-.cv-thread-page-parent { display: inline-flex; align-items: center; gap: 2px; min-width: 0; padding: 0; border: 0; border-radius: var(--r-xs, 4px); background: none;
-  color: var(--text-2); font: 400 var(--fz-13)/1.4 var(--font-sans); cursor: pointer; }
-.cv-thread-page-parent:hover { color: var(--text); }
-.cv-thread-page-parent:hover span { text-decoration: underline; }
-.cv-thread-page-parent svg { flex: none; width: 13px; height: 13px; }
-.cv-thread-page-parent span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:is(.cv-thread-page-back, .cv-thread-page-parent):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cv-thread-page-head .cv-follow { flex: none; margin-left: 8px; }
-.cv-thread-drawer[data-form="page"] { --cv-page-pad: 24px; }
-.cv-thread-drawer[data-form="page"] .cv-pane-body { padding: 18px var(--cv-page-pad) 0; }
-.cv-thread-drawer[data-form="page"] .cv-thread-dock { margin: 8px calc(-1 * var(--cv-page-pad)) 0; padding: 8px var(--cv-page-pad) 14px; }
-@container p1main (max-width: 359px) {
-  .cv-thread-drawer[data-form="page"] .cv-pane-body { padding-inline: 12px; }
-  .cv-thread-drawer[data-form="page"] .cv-thread-dock { margin-inline: -12px; padding-inline: 12px; }
-}
-/* This conversation's threads (the head's Threads button). */
-.cv-threads-list-pane { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
-.cv-thread-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-md);
+/* This conversation's threads. */
+.cv-threads-list-pane { padding: 0 8px 16px; }
+.cv-thread-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius-button);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cv-thread-item:hover { background: var(--surface); }
-.cv-thread-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.cv-thread-item-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.cv-thread-item-title { overflow: hidden; color: var(--text); font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
-.cv-thread-item-sub { overflow: hidden; color: var(--text-3); font-size: var(--fz-12); white-space: nowrap; text-overflow: ellipsis; }
-.cv-thread-item[data-unread="true"] .cv-thread-item-title { color: var(--text); }
-.cv-threads-none { margin: 12px 4px; }
-.cv-thread-drawer .cv-thread-dock .cv-composer { background: var(--composer, var(--surface)); border-radius: var(--r-3); box-shadow: var(--composer-edge, inset 0 0 0 1px oklch(from var(--text) l c h / 0.08)); }
-/* Fills the sidebar up to the shared max; centred once dragged wider. */
-.cv-thread-dock .cv-composer { max-width: var(--composer-max-width); margin: 0 auto; }
+.cv-thread-item:hover { background: var(--row-hover); }
+.cv-thread-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.cv-thread-item-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.cv-thread-item-title { overflow: hidden; color: var(--text); font-weight: 700; line-height: var(--lh-text); white-space: nowrap; text-overflow: ellipsis; }
+.cv-thread-item-sub { overflow: hidden; color: var(--text-3); font-size: var(--fz-11); white-space: nowrap; text-overflow: ellipsis; }
 
-/* Status › Tasks */
-.cv-tasks { display: flex; flex-direction: column; gap: 8px; padding: 6px 4px; }
-.cv-tasks-hd { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
-.cv-tasks-hd svg { width: 15px; height: 15px; }
-.cv-tasks-hd h4 { margin: 0; font-size: var(--fz-11); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.cv-tasks-n { font-size: var(--fz-12); font-weight: 700; }
-.cv-tasks-note { margin: 0; color: var(--text-3); font-size: var(--fz-12); line-height: 1.45; }
-.cv-task { border-radius: var(--r-3); background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline-2); }
-.cv-task-hd { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 12px; border: 0; background: none; color: inherit;
-  font: inherit; text-align: left; cursor: pointer; }
-.cv-task-ic { width: 17px; height: 17px; flex: none; margin-top: 1px; }
-.cv-task-ic[data-tone="need"] { color: var(--warn); }
-.cv-task-ic[data-tone="ok"] { color: var(--ok); }
-.cv-task-ic[data-tone="fail"] { color: var(--danger); }
-.cv-task-ic[data-tone="work"] { color: var(--accent); }
-.cv-task-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.cv-task-main b { font-size: var(--fz-13); }
-.cv-task-sub { color: var(--text-2); font-size: var(--fz-12); }
-.cv-task-sub[data-tone="need"] { color: var(--warn-text); }
-.cv-steps { display: flex; gap: 4px; margin-top: 4px; }
-.cv-steps i { width: 26px; height: 3px; border-radius: 2px; background: var(--surface-3); }
-.cv-steps i[data-done="true"] { background: var(--ok); }
-.cv-steps i[data-now="true"] { background: var(--accent); }
-.cv-task-logos { display: inline-flex; gap: 2px; }
-.cv-task-chev { width: 15px; height: 15px; color: var(--text-3); flex: none; }
-.cv-task-body { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px 39px; font-size: var(--fz-12); }
-.cv-task-body h5 { margin: 6px 0 0; color: var(--text-3); font-size: var(--fz-11); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.cv-h5-sub { text-transform: none; letter-spacing: 0; font-weight: 400; }
-.cv-task-origin, .cv-go, .cv-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none;
-  color: var(--accent-text); font: inherit; cursor: pointer; text-align: left; }
-.cv-task-origin svg, .cv-go svg, .cv-open svg { width: 13px; height: 13px; }
-.cv-task-wait { padding: 8px 10px; border-radius: var(--r-2); background: var(--warn-soft); }
-.cv-task-wait h5 { margin: 0; color: var(--warn-text); }
-.cv-task-wait p { margin: 4px 0; }
-.cv-task-resolve { margin: 0; color: var(--danger); }
-.cv-task-workers { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.cv-task-workers li { display: flex; align-items: center; gap: 8px; }
-.cv-tw-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.cv-tw-state { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
-.cv-activity { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.cv-activity li { display: flex; gap: 10px; line-height: 1.45; }
-.cv-activity time { flex: none; width: 40px; color: var(--text-3); }
-.cv-activity li[data-tone="failed"] b, .cv-activity li[data-tone="denied"] b { color: var(--danger); }
-.cv-activity li[data-tone="done"] b, .cv-activity li[data-tone="allowed"] b { color: var(--ok); }
-.cv-activity li[data-from="bot"] b { color: var(--accent-text); }
-.cv-activity-more { margin: 6px 0 0 50px; color: var(--text-2); font-size: var(--fz-12); }
+/* Where a composer stands (the box itself: components/composer/composer.css).
+   In IM it is as wide as its pane; the band of 24 px is under it. */
+.cv-col, .cv-thread-dock, .cv-followed-reply { --composer-max-width: none; }
+.cv-col > :is(.cv-main-composer, .cv-selbar) { flex: none; margin: 0 var(--comp-side); }
+.cv-pane-over > .cv-selbar { margin: 8px var(--comp-side) 16px; }
+
+/* A session's, a bot's and a Worker's conversation (views/SessionMain.tsx).
+   Its column in the middle of the pane: chat-column.css. */
+.cv-chat, .bot8-activity { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.cv-chat > :is(.translation-error, .bot-agent-notice) { margin-bottom: 8px; }
+/* Where the right pane leaves the messages little room; in a right pane the box stands as a thread's. */
+@container p1main (max-width: 359px) {
+  .cv-col > :is(.cv-main-composer, .cv-selbar) { margin-inline: 8px; }
+  .cv-chat:not(.right-pane *) > * { --comp-side: 8px; } /* the box, its lines and the words */
+}
+.cv-composer-note { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: var(--fz-11); }
+
+/* ── Tasks and what the bots and Workers do for them ───────────────────── */
+.cv-task-part { margin: 8px 0 0; color: var(--text-2); font: var(--fw-bold) var(--fs-small)/1.4 var(--font-sans); }
+.cv-task-part > span { font-weight: var(--fw-regular); }
+.cv-activity { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-small); line-height: 1.4; }
+.cv-activity li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding-block: 2px; }
+.cv-activity li > span { overflow-wrap: anywhere; }
+.cv-activity time { color: var(--text-2); white-space: nowrap; }
+.cv-activity li:is([data-tone="failed"], [data-tone="denied"]) b { color: var(--danger); }
+.cv-activity-more { margin: 4px 0 0; color: var(--text-2); font-size: var(--fs-small); }
 .cv-activity-more [role="alert"] { color: var(--danger); }
-.cv-task-final { margin: 0; color: var(--text-2); }
 
-/* Worker conversation (read-only) */
-.cv-worker-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.cv-worker-hd { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 20px; }
-.cv-worker-title { display: flex; flex-direction: column; }
-.cv-worker-title span { color: var(--text-3); font-size: var(--fz-12); }
-.cv-worker-note { display: flex; align-items: flex-start; gap: 8px; margin: 12px 24px 0; padding: 10px 12px; border-radius: var(--r-2);
-  background: var(--surface-2); color: var(--text-2); font-size: var(--fz-12); line-height: 1.45; }
-.cv-worker-note svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
-.cv-worker-links { display: flex; gap: 16px; margin: 8px 24px 0; }
-.cv-worker-links button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--accent-text);
-  font: inherit; font-size: var(--fz-12); cursor: pointer; }
-.cv-worker-links svg { width: 13px; height: 13px; }
-.cv-worker-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px; font-size: var(--fz-14); }
-.cv-worker-lines li { padding: 8px 0; }
-.cv-worker-foot { flex: none; margin: 0 24px 14px; padding: 10px 12px; border-radius: var(--r-3); background: var(--surface-2);
-  color: var(--text-3); font-size: var(--fz-12); text-align: center; }
+/* What this conversation no longer lets you read. */
 .cv-revoked { align-items: center; justify-content: center; color: var(--text-3); font-size: var(--fz-13); }
 
-/* A bot Worker's session in the app: read-only, no composer (amendment 4). */
-.worker-readonly-note { flex: none; margin: 0 auto 14px; width: calc(100% - 40px); max-width: calc(var(--chat-col) - 40px);
-  padding: 10px 12px; border-radius: var(--r-3); background: var(--surface-2); color: var(--text-3); font-size: var(--fz-12);
-  line-height: 1.45; text-align: center; box-shadow: inset 0 0 0 1px var(--hairline); }
-
-/* Threads: the followed-threads view (its sidebar entry: im-sidebar.css). */
-.cv-threads-hd { flex-wrap: wrap; height: auto; min-height: var(--pane-head-h, 48px); gap: 8px; }
-.cv-threads-hd h2:has(.cv-dot) { font-weight: 700; }
-.cv-threads-hd h2 .cv-dot { margin-left: 8px; vertical-align: middle; }
-.cv-threads-hd .cv-followed-jump:disabled { opacity: .45; cursor: default; }
+/* ── Pages with a list: Threads, Later, Drafts ─────────────────────────── */
+/* A page's head may take a second line for its controls. */
+.cv-threads > .content-head { flex-wrap: wrap; height: auto; min-height: var(--head-h); row-gap: 4px; padding-block: 6px; }
+.cv-list-sub { min-width: 0; margin-left: 4px; overflow: hidden; color: var(--text-2); font-size: var(--fs-small); text-overflow: ellipsis; white-space: nowrap; }
 .cv-followed[data-compact] .cv-bd {
   display: flow-root; max-height: 5lh; overflow: hidden; overflow-wrap: anywhere;
   line-height: 1.6; padding-block: 2px; box-sizing: content-box;
 }
+/* Nobody answers half a question. */
+.cv-followed[data-compact] .cv-bd:has(~ .cv-decision) { max-height: none; }
 .cv-followed[data-compact] .cv-bd[data-overflow] {
   mask-image: linear-gradient(to bottom, black 72%, transparent);
 }
@@ -406,219 +106,102 @@
 .cv-seg button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
   background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; }
 .cv-seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 700; box-shadow: inset 0 0 0 1px var(--hairline-2); }
-.cv-threads-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; }
+.cv-threads-list { container: cv-threads / inline-size; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; }
 .cv-threads-list > .cv-list-content { display: flex; flex-direction: column; gap: 12px; padding-block: 16px 24px; }
-/* A followed thread as a Slack-style inline card: context bar, root, the
-   latest replies, a compact reply box. Hairline only, no fill change on hover. */
-.cv-followed { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: var(--r-3); background: var(--surface);
+/* A followed thread as a card: where it is, its first message, the latest
+   replies and a small reply box. Its rows are message-row.css. */
+.cv-followed { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-float); background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--hairline); }
 .cv-followed[data-unread="true"] { box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--accent); }
-.cv-followed-ctx { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 8px 6px 12px;
+.cv-followed-ctx { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 8px 6px 10px;
   color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
 .cv-followed-open { display: inline-flex; align-items: center; min-width: 0; height: 24px; padding: 0 6px; border: 0; border-radius: var(--r-1);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cv-followed-open:hover { background: var(--surface-2); }
+.cv-followed-open:hover { background: var(--row-hover); }
 .cv-followed-open:hover .cv-followed-where { color: var(--text); }
 .cv-followed-where { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--text-2); font-size: var(--fz-12); font-weight: 700; }
 .cv-followed-where svg { flex: none; width: 13px; height: 13px; }
 .cv-followed-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-followed-kind { flex: none; padding: 0 5px; border-radius: var(--r-1); background: var(--surface-3); color: var(--text-3); font-size: var(--fz-10); font-weight: 700; letter-spacing: .04em; }
 .cv-followed-unread { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.cv-followed-new { color: var(--accent-text); font-weight: 700; }
 .cv-followed-fill { flex: 1; }
 .cv-followed-time { flex: none; color: var(--text-3); white-space: nowrap; }
 .cv-followed-jump { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-pill);
   background: none; color: var(--text-3); font: inherit; white-space: nowrap; cursor: pointer; }
-.cv-followed-jump:hover, .cv-followed-jump:focus-visible { background: var(--surface-2); color: var(--text); }
+.cv-followed-jump:hover { background: var(--row-hover); color: var(--text); }
 .cv-followed-jump svg { width: 13px; height: 13px; }
 .cv-followed-failed { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--danger); font-size: var(--fz-11); white-space: nowrap; }
-.cv-followed-retry { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-pill);
-  background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
-.cv-followed-retry:hover { background: var(--surface-3); }
-.cv-followed-retry svg { width: 13px; height: 13px; }
-.cv-followed-unfollow { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0;
-  border-radius: var(--r-1); background: none; color: var(--text-3); cursor: pointer; opacity: 0; }
+.cv-followed-unfollow { opacity: 0; }
 .cv-followed:hover .cv-followed-unfollow, .cv-followed:focus-within .cv-followed-unfollow, .cv-followed-unfollow:focus-visible { opacity: 1; }
-.cv-followed-unfollow:hover { background: var(--surface-3); color: var(--text); }
-.cv-followed-unfollow svg { width: 14px; height: 14px; }
-.cv-followed-body { display: flex; flex-direction: column; min-width: 0; padding: 6px 10px 12px; }
-.cv-followed-body .cv-rows { width: 100%; max-width: none; margin: 0; }
+.cv-followed-body { display: flex; flex-direction: column; min-width: 0; padding-bottom: 12px; }
 .cv-followed-replies { display: flex; flex-direction: column; min-width: 0; }
-/* Under the root, aligned with the message text (6px row + 32px avatar + 10px gap). */
-.cv-followed-count { display: flex; align-items: center; gap: 6px; margin: 2px 6px 2px 48px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
+/* Under the first message, where its words are. */
+.cv-followed-count { display: flex; align-items: center; gap: 6px; margin: 2px 16px 2px 60px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
 .cv-followed-count::after { content: ""; height: 1px; flex: 1; margin-left: 4px; background: var(--hairline); }
-.cv-followed-none, .cv-followed-status { display: flex; align-items: center; gap: 8px; margin: 2px 6px 4px 48px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
+.cv-followed-status { display: flex; align-items: center; gap: 8px; margin: 2px 16px 4px 60px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
 .cv-followed-status[data-tone="failed"] { color: var(--danger); }
-.cv-followed-latest { margin: 4px 6px 4px 48px; overflow: hidden; color: var(--text-2); font-size: var(--fz-12); line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
+.cv-followed-latest { margin: 4px 16px 4px 60px; overflow: hidden; color: var(--text-2); font-size: var(--fz-12); line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
 .cv-followed-latest b { color: var(--text); font-weight: 700; }
-.cv-followed-more { align-self: flex-start; display: inline-flex; align-items: center; height: 24px; margin: 6px 6px 4px 48px; padding: 0 10px; border: 0;
+.cv-followed-more { align-self: flex-start; display: inline-flex; align-items: center; height: 24px; margin: 6px 16px 4px 60px; padding: 0 10px; border: 0;
   border-radius: var(--r-pill); background: none; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--accent-text); font: inherit;
   font-size: var(--fz-12); font-weight: 700; line-height: 1.35; cursor: pointer; }
-.cv-followed-more:hover, .cv-followed-more:focus-visible { background: var(--surface-2); }
-.cv-followed-reply { margin: 10px 6px 0; }
+.cv-followed-more:hover { background: var(--row-hover); }
+.cv-followed-reply { margin: 10px 16px 0; }
 .cv-followed-reply-stub { display: flex; align-items: center; width: 100%; min-height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-3);
-  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-3); font: var(--fz-14)/1.45 var(--chat-font-family, var(--font-sans));
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-3); font: var(--msg)/1.45 var(--chat-font-family, var(--font-sans));
   text-align: left; cursor: text; }
 .cv-followed-reply-stub:hover { box-shadow: inset 0 0 0 1px var(--hairline); }
-.cv-followed-reply-stub:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 0; }
-.cv-followed-reply .cv-composer { max-width: var(--composer-max-width); margin: 0; }
+.cv-followed-reply-stub:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+/* In the narrowest column what is beside something goes under it. */
+@container cv-threads (max-width: 360px) {
+  .cv-followed-ctx, .cv-followed-count { flex-wrap: wrap; }
+  .cv-followed-count { row-gap: 0; }
+  .cv-followed-more { height: auto; min-height: 24px; padding-block: 2px; }
+}
+@container cv-threads (max-width: 240px) {
+  .cv-followed { --msg-edge: 8px; }
+  .cv-followed-jump { padding: 0; }
+  .cv-followed :is(.cv-followed-count, .cv-followed-status, .cv-followed-latest, .cv-followed-more) { margin-inline: 52px 8px; }
+}
 
 /* The conversations mounted in the app (HostConversations.tsx): a tab fills
-   its pane (the sidebar's scroller: im-sidebar.css). */
+   its pane (the sidebar's scroller: side-list.css). */
 .cv-host-tab { display: flex; flex: 1; min-width: 0; min-height: 0; height: 100%; }
 
-/* Reactions (DM and its threads; 0.7.6). Chips under the message, a "+"
-   after them, and "Add reaction" in the row's hover actions. The actions,
-   the tips and the picker sit over the row: hovering never moves it. */
-.cv-msg { position: relative; }
-.cv-rx { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
-.cv-rc {
-  position: relative; height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 6px;
-  border: 0; border-radius: var(--r-pill); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline);
-  font: inherit; font-size: var(--fz-11); color: var(--text-2); font-variant-numeric: tabular-nums; cursor: default;
-}
-.cv-rc .e { font-size: var(--fz-13); line-height: 1; }
-.cv-rc[data-mine="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); color: var(--accent-text); font-weight: 700; }
-button.cv-rc { cursor: pointer; }
-button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
-.cv-tip {
-  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 70; width: max-content; max-width: 240px; padding: 6px 9px;
-  border-radius: var(--r-2); background: var(--text); color: var(--surface); box-shadow: var(--shadow-2);
-  font: 400 var(--fz-11) / 1.4 var(--font-sans); white-space: normal; pointer-events: none; visibility: hidden; opacity: 0;
-}
-.cv-rc:hover .cv-tip, .cv-rc:focus-visible .cv-tip { visibility: visible; opacity: 1; }
-.cv-rx-add-wrap { display: inline-flex; }
-.cv-rx-add {
-  width: 28px; height: 24px; border: 0; border-radius: var(--r-pill); display: inline-flex; align-items: center; justify-content: center;
-  background: none; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline); font: inherit; font-size: var(--fz-14); line-height: 1; cursor: pointer;
-}
-.cv-rx-add:hover, .cv-rx-add[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
-/* The hover bar (im.md §7): over the row's top-right corner, overlapping its
-   top edge by half its height, so it never covers the first line of text
-   and never changes the row's layout. Tab into the row shows it too. */
-.cv-acts {
-  position: absolute; top: -17px; right: 16px; z-index: 20; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--r-md);
-  background: var(--surface); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none;
-}
-.cv-msg:hover > .cv-acts, .cv-msg:focus-within > .cv-acts, .cv-acts:focus-within, .cv-acts[data-open="true"] { opacity: 1; pointer-events: auto; }
-.cv-acts > button {
-  width: 28px; height: 28px; border: 0; border-radius: var(--r-sm); background: none; display: inline-flex; align-items: center; justify-content: center;
-  color: var(--text-2); cursor: pointer; padding: 0;
-}
-.cv-acts-sep { flex: none; width: 1px; height: 18px; margin: 0 3px; background: var(--hairline); }
-/* The More menu (and the title's ▾ menu): an overlay list under its button. */
-.cv-more-menu {
-  position: absolute; top: calc(100% + 4px); right: 0; z-index: 60; display: flex; flex-direction: column; min-width: 220px; padding: 6px;
-  border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-2);
-}
-.cv-more-menu[data-place="above"] { top: auto; bottom: calc(100% + 4px); }
-.cv-more-item {
-  display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none;
-  color: var(--text); font: inherit; font-size: var(--fz-12); text-align: left; white-space: nowrap; cursor: pointer;
-}
-.cv-more-item svg { flex: none; width: 16px; height: 16px; color: var(--text-3); }
-.cv-more-item:hover, .cv-more-item:focus-visible { background: var(--surface-2); outline: none; }
-.cv-more-item[aria-checked="true"] svg, .cv-more-item[data-active="true"] svg { color: var(--accent-text); }
-.cv-more-item.danger, .cv-more-item.danger svg { color: var(--danger); }
-.cv-more-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.cv-more-kbd { color: var(--text-3); font: inherit; font-size: var(--fz-11); }
-.cv-more-sep { flex: none; height: 1px; margin: 4px 10px; background: var(--hairline-2); }
-.cv-acts > button svg { width: 16px; height: 16px; }
-.cv-acts > button:hover, .cv-acts > button[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
-.cv-picker {
-  position: absolute; top: calc(100% + 4px); z-index: 60; display: flex; gap: 2px; padding: 4px;
-  border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-2);
-}
-.cv-acts > .cv-picker { right: 0; }
-/* From the row's start, not the "+": it fits the narrow sidebar. */
-.cv-rx-add-wrap > .cv-picker { left: 0; }
-.cv-picker button {
-  width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; font-size: var(--fz-16); line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-}
-.cv-picker button:hover, .cv-picker button:focus-visible { background: var(--surface-2); outline: none; }
-.cv-picker button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); }
-.cv-rc:focus-visible, .cv-rx-add:focus-visible, .cv-acts > button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
-
-/* Live delivery status row (0.7.8 Plan A): bottom queued / working / paused
-   indicator in DM timeline and thread pane, and visible failure callout. */
-.cv-live-status {
-  display: flex; align-items: center; gap: 8px; max-width: var(--chat-col); margin: 4px auto 6px; padding: 6px 12px;
-  border-radius: var(--r-2); background: var(--surface-2); color: var(--text-2); font-size: var(--fz-12);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-.cv-live-status[data-state="working"] { color: var(--accent-text); }
-.cv-live-status[data-state="paused"] { background: var(--warn-soft); color: var(--warn-text); box-shadow: none; }
-.cv-pane-body > .cv-live-status { margin: 4px 6px 6px; }
-/* A failed delivery: neutral text with a red dot, its reason in muted text
-   under it (change #8); never a tinted box. */
-.cv-delivery-fail { display: flex; flex-direction: column; gap: 2px; flex-basis: 100%; max-width: 100%; }
-.cv-delivery-fail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cv-delivery-fail .cv-delivery[data-state="failed"] { gap: 6px; height: auto; padding: 0; background: none; box-shadow: none; color: var(--text-2); font-size: var(--fz-12); }
-.cv-delivery-reason {
-  margin: 0 0 0 13px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.4;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.cv-delivery-reason[data-tone="retry-error"] { color: var(--danger); }
-
-/* ── 0.8 local IM (lane B, S03): presence and host badges, Home, bot profile ──
+/* ── 0.8 local IM (lane B, S03): presence and host badges, lists, bot profile ──
    PRD §4.2 / screens 1, 3d. Same tokens; no full-row dividers. The sidebar's
-   rows moved to im-sidebar.css (v0.8.2 WS-5a). */
-.cv-dm-av { position: relative; display: inline-flex; flex: none; }
-.cv-presence { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); }
-.cv-profile .cv-presence { right: -1px; bottom: -1px; width: 12px; height: 12px; box-shadow: 0 0 0 2px var(--surface); }
-.cv-presence[data-presence="working"], .cv-presence[data-presence="idle"] { background: var(--ok); }
-.cv-presence[data-presence="waiting"] { background: var(--warn); }
-.cv-presence[data-presence="paused"], .cv-presence[data-presence="offline"] { background: var(--surface-3); box-shadow: 0 0 0 2px var(--bg), inset 0 0 0 1.6px var(--hairline-2); }
+   rows moved to side-list.css (v0.8.2 WS-5a). */
 .cv-host { display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 5px; border-radius: 5px; flex: 0 3 auto; min-width: 0;
   background: color-mix(in oklab, var(--lane-1) 14%, transparent); color: var(--lane-1); font-size: var(--fz-10); font-weight: 700; white-space: nowrap; }
 .cv-host span { overflow: hidden; text-overflow: ellipsis; }
 .cv-host svg { width: 11px; height: 11px; flex: none; }
 .cv-host[data-off="true"] { background: color-mix(in oklab, var(--text) 6%, transparent); color: var(--text-3); }
 
-/* Author buttons (a bot's profile in a channel) */
-.cv-author, .cv-author-av { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.cv-author:hover b { text-decoration: underline; text-underline-offset: 2px; }
-.cv-author-av { display: inline-flex; border-radius: var(--r-2); }
-
-/* Home / list views (screen 3d) */
+/* List views (screen 3d) */
 .cv-list-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; background: var(--surface); }
-.cv-list-head { width: 100%; max-width: var(--chat-col); margin-inline: auto; padding-inline: 20px; }
 .cv-list-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 24px; }
-.cv-list-content { width: 100%; max-width: var(--chat-col); margin-inline: auto; padding-inline: 20px; }
-.cv-list-empty { margin: 32px 0; color: var(--text-3); text-align: center; }
-.cv-list-note { margin: 14px 12px 0; color: var(--text-3); font-size: var(--fz-12); }
-.cv-hgroup { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
-.cv-hgroup-k { display: flex; align-items: center; gap: 6px; padding: 6px 12px 4px; color: var(--text-3); font-size: var(--fz-11); font-weight: 700;
-  letter-spacing: .06em; text-transform: uppercase; }
-.cv-hgroup-k svg { width: 13px; height: 13px; }
+.cv-list-content { padding-inline: 16px; }
 .cv-hgroup-n { color: var(--text-3); font-variant-numeric: tabular-nums; letter-spacing: 0; }
-.cv-li { position: relative; display: flex; gap: 12px; padding: 12px; border-radius: var(--r-3); }
-.cv-li:hover { background: color-mix(in oklab, var(--row-hover) 70%, var(--surface-2) 30%); }
-.cv-li-av { width: 32px; height: 32px; flex: none; }
+.cv-li { position: relative; display: flex; gap: var(--msg-gap, 8px); padding: 12px 16px; border-radius: var(--radius-float); }
+.cv-li:hover { background: var(--msg-hover); }
 .cv-li-b { flex: 1; min-width: 0; }
 .cv-li-src { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; color: var(--text-3); font-size: var(--fz-11); font-weight: 700;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-li-src svg { width: 12px; height: 12px; flex: none; }
 .cv-li-src-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-li-hd { display: flex; align-items: baseline; gap: 8px; }
-.cv-li-hd time { color: var(--text-3); font-size: var(--fz-11); }
+.cv-li-hd { display: flex; align-items: baseline; gap: 8px; line-height: var(--msg-row-line); }
+.cv-li-hd b { font-weight: var(--fw-black); }
+.cv-li-hd time { color: var(--text-3); font-size: var(--msg-meta); }
 .cv-li-txt { color: var(--text); line-height: 1.5; }
 .cv-li-txt p { margin: 2px 0; }
 .cv-li .cv-decision { margin-top: 8px; }
-.cv-li-a { display: flex; align-items: flex-start; gap: 6px; flex: none; opacity: .0; transition: opacity var(--dur-fast, .12s) ease; }
+.cv-li-a { display: flex; align-items: flex-start; gap: 6px; flex: none; opacity: .0; transition: opacity var(--time-control); }
 .cv-li:hover .cv-li-a, .cv-li:focus-within .cv-li-a, .cv-li[data-kind="needs"] .cv-li-a { opacity: 1; }
-.cv-li-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
-  background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fz-12); font-weight: 700; cursor: pointer;
-  box-shadow: inset 0 0 0 1px var(--hairline); }
-.cv-li-btn:hover { background: var(--row-hover); }
-.cv-li-btn.primary { background: var(--accent); color: var(--on-accent); box-shadow: none; }
-.cv-li-btn svg { width: 13px; height: 13px; }
 
 /* Bot profile popover (P6) */
-.cv-profile { position: fixed; z-index: 60; width: 300px; padding: 14px; border-radius: var(--r-3); background: var(--surface);
+.cv-profile { position: fixed; z-index: var(--layer-over); width: 300px; padding: 14px; border-radius: var(--r-3); background: var(--surface);
   box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); outline: none; font-size: var(--fz-13); }
-.cv-profile-h { display: flex; align-items: center; gap: 12px; }
+.cv-profile-h { --presence: 16px; --presence-dot: 12px; --presence-in: 5px; display: flex; align-items: center; gap: 12px; }
 .cv-profile-who { min-width: 0; }
 .cv-profile-n { display: flex; align-items: center; gap: 6px; font-size: var(--fz-15); }
 .cv-profile-s { color: var(--text-3); font-size: var(--fz-12); margin-top: 2px; }
@@ -629,64 +212,13 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-profile-note { margin: 10px 0 0; color: var(--text-3); font-size: var(--fz-12); }
 .cv-profile-a { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 
-/* ── 0.8 local IM (lane B, S04): receipts (PRD §4.5 A, R3–R5) ──
-   Chips use lane 1's .ima-receipt (company-im-view.css). v0.8.2 (im.md
-   change #8): they sit on a separate muted "Seen by" strip after the
-   reactions, so they never look like reactions; delivery lines are neutral
-   text with a coloured dot and a link-style Retry. */
-.cv-seen { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 0; color: var(--text-3); font-size: var(--fz-11); }
-.cv-seen-k { margin-right: 2px; }
-.cv-seen > .ima-receipt { height: 20px; padding: 0 6px 0 2px; background: none; }
-.cv-seen > .ima-receipt > :first-child { flex: none; }
-.cv-seen > .ima-receipt .ima-receipt-emoji { font-size: var(--fz-10); }
-.cv-deliveries { margin-top: 4px; }
-.cv-dot[data-tone="offline"] { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
-.cv-col > .cv-live-status, .cv-thread-dock > .cv-live-status {
-  width: calc(100% - 40px); margin: 0 auto 6px; padding: 2px 4px; background: none; box-shadow: none; color: var(--text-2);
-}
-.cv-thread-dock > .cv-live-status { width: auto; margin: 0 0 6px; }
-.cv-live-status[data-state="working"] { color: var(--text-2); }
-.cv-live-status[data-state="waiting"] { color: var(--warn-text); }
-.cv-live-status b { color: var(--text); }
-.cv-typing { display: inline-flex; gap: 2px; margin-left: -4px; }
-.cv-typing i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; animation: ima-dot 1.2s infinite; }
-.cv-typing i:nth-child(2) { animation-delay: .2s; }
-.cv-typing i:nth-child(3) { animation-delay: .4s; }
-@media (prefers-reduced-motion: reduce) { .cv-typing i { animation: none; opacity: .6; } }
-/* Delivery lines are plain text lines (P1, C4), each on its own line. */
-.cv-msg .cv-deliveries { flex-direction: column; align-items: flex-start; gap: 2px; }
-.cv-msg .cv-deliveries > .cv-delivery { gap: 6px; height: 20px; padding: 0; background: none; box-shadow: none; color: var(--text-2); font-size: var(--fz-12); }
-.cv-msg .cv-delivery-retry { color: var(--accent-text); font-weight: 700; }
-.cv-msg .cv-delivery-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r-xs); }
-
-/* ── 0.8 local IM (lane B, S05): rich composer and message action bar ──
-   PRD §4.6 / §4.9. The Lexical box uses lane 1's .imc-* typography. */
-.cv-composer .cv-rich-editor .imc-input { min-height: 22px; max-height: 40vh; padding: 0; font: var(--fz-14)/1.45 var(--chat-font-family, var(--font-sans)); color: var(--text); }
-.cv-composer .cv-rich-editor .imc-placeholder { top: 0; left: 0; font-size: var(--fz-14); }
-.cv-composer .imc-toolbar { padding: 0 0 6px; margin: -2px 0 6px; box-shadow: inset 0 -1px 0 var(--hairline); }
-.cv-composer .imc-toolbar button { border: 0; background: none; cursor: pointer; }
-.cv-composer .imc-emoji-wrap { display: inline-flex; }
-.cv-composer .imc-emoji { bottom: 34px; top: auto; }
-.cv-composer .imc-tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
-.cv-acts-im { gap: 1px; }
-.cv-acts-im > .cv-act-emoji { font-size: var(--fz-14); line-height: 1; }
-.cv-acts-im > .cv-act-emoji[aria-pressed="true"] { background: var(--accent-soft); }
-.cv-acts-im > button[data-copied="true"] { color: var(--ok); }
-.cv-edited { color: var(--text-3); font-size: var(--fz-11); }
-.cv-edit-hint { color: var(--text-3); font-size: var(--fz-11); font-style: italic; }
-.cv-edit { margin-top: 4px; }
-
 /* ── 0.8 local IM (lane B, S06): inline translation (PRD §4.7) ──
    One block pattern for a reading translation and a translated send's
    Original: subtle inset rule, language pair, shimmer while it runs. */
-.cv-tr { margin-top: 6px; padding: 6px 0 2px 12px; box-shadow: inset 2px 0 0 var(--hairline-2); color: var(--text-2); }
+.cv-tr { margin: 4px 0; padding: 4px 0 2px 12px; box-shadow: inset 4px 0 0 var(--hairline-2); color: var(--text-2); }
 .cv-tr-hd { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: var(--fz-11); font-weight: 700; }
 .cv-tr-hd svg { width: 13px; height: 13px; }
 .cv-tr-fill { flex: 1; }
-.cv-tr-btn { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-1);
-  background: none; color: var(--text-3); cursor: pointer; }
-.cv-tr-btn:hover { background: var(--row-hover); color: var(--text); }
-.cv-tr-btn svg { width: 14px; height: 14px; }
 .cv-tr-text { margin-top: 2px; line-height: 1.5; white-space: pre-wrap; }
 .cv-tr-fail { display: flex; align-items: center; gap: 6px; margin-top: 2px; color: var(--danger); font-size: var(--fz-12); }
 .cv-tr-fail .cv-retry { display: inline-flex; align-items: center; gap: 3px; }
@@ -694,16 +226,13 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-tr-shimmer { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
 .cv-tr-shimmer i { display: block; height: 9px; border-radius: 5px; width: 70%;
   background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%); background-size: 200% 100%;
-  animation: cv-tr-shimmer 1.4s linear infinite; }
+  animation: cv-tr-shimmer var(--time-work) linear infinite; }
 .cv-tr-shimmer i + i { width: 45%; }
 @keyframes cv-tr-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .cv-tr-shimmer i { animation: none; } }
-.cv-composer .cv-tr-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); border-radius: var(--r-pill); }
-.cv-acts-im > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 
 /* ── 0.8 local IM (lane B, S07): Later, Drafts, merged forward (screens 3a–3c) ── */
 .cv-li[data-done="true"] { opacity: .7; }
-.cv-li-pen { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-3); }
+.cv-li-pen { display: grid; place-items: center; width: var(--msg-face, 36px); height: var(--msg-face, 36px); flex: none; border-radius: var(--radius-button); background: var(--surface-2); color: var(--text-3); }
 .cv-li-pen svg { width: 15px; height: 15px; }
 .cv-li-tm { margin-top: 2px; color: var(--text-3); font-size: var(--fz-11); }
 .cv-li[data-kind="draft"] .cv-li-a, .cv-li[data-kind="later"] .cv-li-a { opacity: 1; }
@@ -712,7 +241,8 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-later-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cv-later-top .cv-li-src { flex: 1; min-width: 0; margin-bottom: 0; }
 .cv-later-top .cv-li-a { align-items: center; }
-.cv-later-msg { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.cv-later-msg { display: flex; align-items: flex-start; gap: var(--msg-gap, 8px); min-width: 0; }
+.cv-later-msg > :first-child { margin-top: 4px; }
 .cv-later-body { min-width: 0; overflow-wrap: anywhere; }
 .cv-later-body > :first-child { margin-top: 0; }
 .cv-later-body > :last-child { margin-bottom: 0; }
@@ -727,47 +257,29 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   background: none; color: var(--accent-text); font: inherit; font-size: var(--fz-12); font-weight: 400; cursor: pointer;
 }
 .cv-later-toggle:hover { text-decoration: underline; text-underline-offset: 2px; }
-.cv-later-toggle:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; border-radius: var(--r-1); }
+.cv-later-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--r-1); }
 .cv-done-group { margin-top: 8px; }
 .cv-done-row { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; background: none; color: var(--text-3); font: inherit;
   font-size: var(--fz-12); font-weight: 700; cursor: pointer; }
 .cv-done-row svg { width: 13px; height: 13px; }
-.cv-msg[data-selecting="true"] { padding-left: 34px; cursor: pointer; }
-.cv-msg[data-selected="true"] { background: color-mix(in oklab, var(--accent-soft) 60%, transparent); }
-.cv-select { position: absolute; left: 10px; top: 14px; width: 16px; height: 16px; accent-color: var(--accent); }
-.cv-selbar { display: flex; align-items: center; gap: 10px; width: calc(100% - 48px); max-width: var(--composer-max-width); margin: 0 auto 14px;
-  padding: 10px 14px; border-radius: var(--r-3); background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline-2), var(--shadow-1); }
-.cv-modal-back { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: color-mix(in oklab, var(--bg) 55%, transparent); }
-.cv-modal { display: flex; flex-direction: column; gap: 10px; width: min(520px, calc(100vw - 48px)); max-height: min(640px, calc(100vh - 80px));
-  padding: 16px; border-radius: var(--r-4); background: var(--surface); box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
-.cv-modal-hd { display: flex; align-items: center; gap: 8px; }
-.cv-modal-hd h2 { margin: 0; font-size: var(--fz-15); }
-.cv-modal-hd > svg { width: 16px; height: 16px; color: var(--text-3); }
-.cv-modal-ft { display: flex; align-items: center; gap: 8px; }
-.cv-forward-bundle { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 10px; border-radius: var(--r-2); background: var(--surface-2);
-  font-size: var(--fz-12); color: var(--text-2); }
-.cv-forward-who { color: var(--text-3); flex: 1; min-width: 0; }
-.cv-forward-search { display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 32px; border-radius: var(--r-2); background: var(--surface-2); }
-.cv-forward-search svg { width: 14px; height: 14px; color: var(--text-3); }
-.cv-forward-search input { flex: 1; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
-.cv-forward-targets { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 220px; }
-.cv-forward-targets svg { width: 16px; height: 16px; color: var(--text-3); flex: none; }
-.cv-forward-targets .cv-row[aria-current="true"] { background: var(--row-active); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+
+.cv-selbar { display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-radius: var(--radius-float); background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline-2), var(--shadow-1); }
+.cv-forward-bundle { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 12px 16px; border-radius: var(--radius-button); background: var(--surface-2);
+  color: var(--text-2); }
+.cv-forward-who { flex: 1 1 64px; min-width: 64px; overflow-wrap: anywhere; }
+.cv-forward-bundle > .ui-btn { margin-left: auto; }
+.cv-forward-targets { overflow: auto; max-height: 240px; }
 .cv-forward-note { position: relative; }
-.cv-forward-note textarea { width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-2); background: var(--surface-2); color: var(--text); font: inherit;
-  font-family: var(--chat-font-family, var(--font-sans)); resize: none; outline: 0; }
-.cv-forward-mentions { position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 2; list-style: none; margin: 0; padding: 4px; border-radius: var(--r-2);
-  background: var(--surface); box-shadow: var(--shadow-2); }
-.cv-forward-mentions button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 0; border-radius: var(--r-1); background: none;
-  color: var(--text); font: inherit; cursor: pointer; }
-.cv-forward-mentions button:hover { background: var(--row-hover); }
+.cv-forward-note textarea { min-height: 64px; font-family: var(--chat-font-family, var(--font-sans)); }
+.cv-forward-mentions { position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 2; min-width: 240px; margin: 0; padding: 8px 0; border-radius: var(--radius-button); background: var(--surface-overlay, var(--surface)); box-shadow: var(--shadow-2); }
 
 /* A merged forward in the timeline (M4.1): a calm quote card under the
-   forwarding message's own row, inside the reading column. */
+   forwarding message's own row. */
 .cv-fwd {
   --cv-fwd-bg: color-mix(in oklab, var(--surface-2) 60%, var(--surface));
-  position: relative; max-width: min(100%, 580px); margin-top: 6px; padding: 10px 14px;
-  border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--hairline-2);
+  position: relative; box-sizing: border-box; max-width: 600px; margin: 4px 0; padding: 12px 12px 12px 16px;
+  border-radius: var(--radius-button); box-shadow: inset 0 0 0 1px var(--hairline), inset 4px 0 0 var(--hairline-2);
   background: var(--cv-fwd-bg); line-height: 1.45;
 }
 .cv-fwd-hd { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.4; }
@@ -799,26 +311,18 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); font-weight: 400; line-height: 1.4; text-align: left; cursor: pointer;
 }
 .cv-fwd-toggle:hover { color: var(--text); }
-.cv-fwd-toggle:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; border-radius: var(--r-1); }
+.cv-fwd-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--r-1); }
 
-/* Conversation info and history search inside the shared PanelSideDrawer. */
-.cv-side-content { display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 12px; overflow: auto; }
+/* Details of a conversation, in the right pane. */
+.cv-side-content { display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 4px 16px 16px; }
 .cv-side-section { display: flex; flex-direction: column; gap: 9px; }
 .cv-side-section h3, .cv-dm-details h3 { margin: 0; font-size: var(--fz-13); }
-.cv-side-section label, .cv-side-search { display: flex; flex-direction: column; gap: 5px; color: var(--text-2); font-size: var(--fz-12); }
-.cv-side-section input, .cv-side-section textarea, .cv-side-search input { box-sizing: border-box; width: 100%; padding: 8px 9px; border: 0; border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.cv-side-section label { display: flex; flex-direction: column; gap: 5px; color: var(--text-2); font-size: var(--fz-12); }
+.cv-side-section input, .cv-side-section textarea { box-sizing: border-box; width: 100%; padding: 8px 9px; border: 0; border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; box-shadow: inset 0 0 0 1px var(--hairline-2); }
 .cv-side-section textarea { min-height: 76px; resize: vertical; }
-.cv-side-empty, .cv-dm-details p { margin: 0; color: var(--text-3); font-size: var(--fz-12); line-height: 1.45; }
-.cv-member-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.cv-member-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
-.cv-member-list small { color: var(--text-3); }
-.cv-member-list button { border: 0; background: none; color: var(--text-3); cursor: pointer; font-size: var(--fz-16); }
-.cv-add-member { display: flex; gap: 6px; }
-.cv-add-member .cv-li-btn { flex: none; }
-.cv-search-results { display: flex; flex-direction: column; gap: 6px; }
-.cv-search-result, .cv-pin { width: 100%; padding: 9px; border: 0; border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.cv-search-result:hover, .cv-pin:hover { background: var(--row-hover); }
-.cv-search-result > span { display: flex; justify-content: space-between; gap: 8px; }
-.cv-search-result time, .cv-search-result small { color: var(--text-3); font-size: var(--fz-11); }
-.cv-search-result p { display: -webkit-box; margin: 5px 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cv-li-btn svg { width: 14px; height: 14px; }
+.cv-dm-details p { margin: 0; color: var(--text-3); font-size: var(--fz-12); line-height: 1.45; }
+
+.cv-pin { width: 100%; padding: 9px; border: 0; border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.cv-pin:hover { background: var(--row-hover); }
+/* Under the box of a thread: also in the channel. */
+.cv-also { align-items: center; font-size: var(--fs-small); line-height: 1.4; }

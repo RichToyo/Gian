@@ -10,6 +10,7 @@
  */
 import type { ReactNode } from 'react';
 import type { ImReceiptPhase } from './im-types.js';
+import { tip } from '../ui/index.js';
 
 const PHASE: Record<ImReceiptPhase, { emoji: string; label: string }> = {
   picked_up: { emoji: '👀', label: 'Picked up' },
@@ -28,7 +29,7 @@ export function ReceiptChip({ avatar, name, phase, title, label, testId = 'im-re
 }) {
   const look = PHASE[phase];
   return (
-    <span className="ima-receipt" data-phase={phase} title={title ?? `${name} · ${look.label}`}
+    <span className="ima-receipt" data-phase={phase} {...tip(title ?? `${name} · ${look.label}`)}
           data-testid={testId} aria-label={`${name}: ${label ?? look.label}`} role="img">
       {avatar}<span className="ima-receipt-emoji" aria-hidden>{look.emoji}</span>
     </span>

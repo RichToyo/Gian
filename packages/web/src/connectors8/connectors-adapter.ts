@@ -4,7 +4,8 @@ import { hostFetch, type ConnectorHealthApiResponse, type ConnectorTestApiRespon
 import type { BotConnector, BotView } from '../bots/bots-client.js';
 import { refreshBots } from '../bots/bots-store.js';
 import { runCheckConnectorHealth, runSetConnectorOptOut, runTestConnector } from '../operations/connectors.js';
-import type { ComputerUseConnector } from './computer-use-api.js';
+import { useHostFeatures } from '../utils/host-features.js';
+import { installRuns, type ComputerUseConnector } from './computer-use-api.js';
 
 /**
  * The connectors of this Gian: its own, the MCP servers registered with it
@@ -43,6 +44,13 @@ export interface McpConfig {
   url?: string;
   /** Names of variables. Their values stay where the Host runs. */
   envKeys: string[];
+  /** What only a Host with `stdioMcpGateway` takes for a command; not there
+   *  otherwise. The folder it starts in, */
+  cwd?: string;
+  /** variables with their values, for everybody to read, */
+  env?: Record<string, string>;
+  /** and the names of those whose values are in the Keychain. */
+  secretKeys?: string[];
 }
 
 export interface McpTool { name: string; description?: string }
@@ -63,6 +71,8 @@ export interface ConnectorEntry {
   alwaysOn?: boolean;
   emergencyStopped?: boolean;
   notInstalled?: boolean;
+  /** Gian is installing it. */
+  installing?: boolean;
   enabled: boolean;
   health: ConnectorHealth;
   mcp?: McpConfig;
@@ -70,8 +80,8 @@ export interface ConnectorEntry {
   /** null: nobody has asked it for them. */
   tools: McpTool[] | null;
   inbound: InboundLink[];
-  /** Whether agents get this MCP server: the Host hands them only what they can
-   *  take, which is a server at an address (`streamable-http`). */
+  /** Whether agents get this MCP server: one at an address (`streamable-http`),
+   *  and a command where the Host runs it for them (`stdioMcpGateway`). */
   mounted: boolean;
 }
 
@@ -100,7 +110,7 @@ async function hostRequest<T>(path: string, method = 'GET', body?: unknown): Pro
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(detail?.error ?? `${method} ${path} failed (HTTP ${response.status})`);
+    throw new Error(detail?.error ?? `Request failed (${response.status})`);
   }
   return await response.json() as T;
 }
@@ -146,6 +156,7 @@ export interface RegistryRecord {
 interface HostConnector {
   id: string; name: string; description?: string; icon?: string; transport: McpTransport;
   command?: string; args?: string[]; url?: string; env_keys?: string[]; enabled: boolean;
+  cwd?: string; env?: Record<string, string>; secret_env_keys?: string[];
 }
 
 interface Registry {
@@ -162,7 +173,10 @@ let registryRead = 0;
 
 const fromHost = (record: HostConnector): RegistryRecord => ({
   id: record.id, name: record.name, description: record.description, icon: record.icon, enabled: record.enabled,
-  mcp: { transport: record.transport, command: record.command, args: record.args ?? [], url: record.url, envKeys: record.env_keys ?? [] },
+  mcp: {
+    transport: record.transport, command: record.command, args: record.args ?? [], url: record.url, envKeys: record.env_keys ?? [],
+    ...(record.cwd ? { cwd: record.cwd } : {}), ...(record.env ? { env: record.env } : {}), ...(record.secret_env_keys ? { secretKeys: record.secret_env_keys } : {}),
+  },
 });
 
 /** Reads the registry; the answer to the last question counts. */
@@ -206,19 +220,25 @@ const toHost = ({ name, description, icon, mcp }: McpInput) => ({
   name, description: description ?? '', icon: icon ?? '', transport: mcp.transport,
   command: mcp.transport === 'stdio' ? mcp.command ?? '' : '', args: mcp.transport === 'stdio' ? mcp.args ?? [] : [],
   url: mcp.transport === 'stdio' ? '' : mcp.url ?? '', env_keys: mcp.envKeys,
+  ...(mcp.cwd === undefined ? {} : { cwd: mcp.cwd }), ...(mcp.env ? { env: mcp.env } : {}), ...(mcp.secretKeys ? { secret_env_keys: mcp.secretKeys } : {}),
 });
+
+/** Values for the Keychain, by name. They go to the Host once: neither the
+ *  registry here nor an answer of the Host has them. */
+export type Secrets = Record<string, string>;
+const withSecrets = (input: McpInput, secrets: Secrets) => ({ ...toHost(input), ...(Object.keys(secrets).length > 0 ? { secret_env: secrets } : {}) });
 
 const one = (id: string) => `/api/connectors/${encodeURIComponent(id)}`;
 
-export async function addMcpServer(input: McpInput): Promise<RegistryRecord> {
+export async function addMcpServer(input: McpInput, secrets: Secrets = {}): Promise<RegistryRecord> {
   const saved: { record?: RegistryRecord } = {};
-  await mutate(null, async () => { saved.record = fromHost(await hostRequest<HostConnector>('/api/connectors', 'POST', toHost(input))); });
+  await mutate(null, async () => { saved.record = fromHost(await hostRequest<HostConnector>('/api/connectors', 'POST', withSecrets(input, secrets))); });
   return saved.record!;
 }
 
-export function updateMcpServer(id: string, input: McpInput): Promise<void> {
+export function updateMcpServer(id: string, input: McpInput, secrets: Secrets = {}): Promise<void> {
   return mutate(registry.get().records.map(record => (record.id === id ? { ...record, ...input } : record)),
-    () => hostRequest(one(id), 'PATCH', toHost(input)));
+    () => hostRequest(one(id), 'PATCH', withSecrets(input, secrets)));
 }
 
 export function setMcpEnabled(id: string, enabled: boolean): Promise<void> {
@@ -417,7 +437,7 @@ function builtinEntries(computer: ComputerUseConnector | null | undefined): Conn
     },
     {
       ...base, id: COMPUTER_USE_ID, name: BUILTIN_NAMES[2]!, icon: 'computer', enabled: computer?.enabled ?? false,
-      notInstalled: computer?.status?.installed === false, emergencyStopped: computer?.status?.emergency_stopped ?? false,
+      notInstalled: computer?.status?.installed === false, installing: installRuns(computer), emergencyStopped: computer?.status?.emergency_stopped ?? false,
       tools: toolNames(computer?.status?.tools),
       health: { state: !computer ? 'unchecked' : computer.status?.emergency_stopped || !computer.enabled ? 'disabled' : 'alive', checkedAt: null },
     },
@@ -431,6 +451,8 @@ export const isBuiltinName = (name: string): boolean => BUILTIN_NAMES.some(own =
 /** Gian's own, then the registered servers with what sends events under the same name. */
 export function buildConnectors(
   records: readonly RegistryRecord[], links: readonly InboundLink[], computer?: ComputerUseConnector | null,
+  /** Agents can use a command, too (`stdioMcpGateway`). */
+  commands = false,
 ): ConnectorEntry[] {
   const registered = new Map<string, ConnectorEntry>();
   const entries: ConnectorEntry[] = records.map(record => {
@@ -441,7 +463,7 @@ export function buildConnectors(
       health: known?.running ? { ...known.health, state: 'checking', checkedAt: known.health?.checkedAt ?? null }
         : !record.enabled ? { state: 'disabled', checkedAt: null } : known?.health ?? NOT_CHECKED,
       launch: known?.launch, tools: known?.tools ?? null,
-      mounted: record.enabled && record.mcp.transport === 'streamable-http',
+      mounted: record.enabled && (record.mcp.transport === 'streamable-http' || (commands && record.mcp.transport === 'stdio')),
     };
   });
   for (const entry of entries) if (!registered.has(nameKey(entry.name))) registered.set(nameKey(entry.name), entry);
@@ -470,8 +492,9 @@ export function useConnectors(links: readonly InboundLink[], computer?: Computer
   const known = useStore(probes);
   useBrowserUseStatus();
   const browser = useStore(browserUse);
+  const commands = useHostFeatures().stdioMcpGateway === true;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => buildConnectors(records, links, computer), [records, builtin, at, failed, known, browser, links, computer]);
+  return useMemo(() => buildConnectors(records, links, computer, commands), [records, builtin, at, failed, known, browser, links, computer, commands]);
 }
 
 /** Who gets MCP servers, and how many bots have switched one off. */

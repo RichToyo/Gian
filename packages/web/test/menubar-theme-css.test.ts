@@ -6,18 +6,15 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { contrast, type Rgb } from '../src/theme-engine/color.js';
-import { SLACK_FAMILIES, slackColor, type SlackColor } from '../src/theme-engine/slack-palette.js';
-import { readSlackTheme, SLACK_PRESETS, slackWindow } from '../src/theme-engine/slack-themes.js';
 
 const css = readFileSync('src/menubar/menubar.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-const rule = (selector: string) => {
-  const found = css.split('}').map(block => block.split('{')).filter(([name]) => name?.trim() === selector).map(([, body]) => body!.replace(/\s+/g, ' ').trim());
+const page = readFileSync('src/styles/page.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const rule = (selector: string, sheet = css) => {
+  const found = sheet.split('}').map(block => block.split('{')).filter(([name]) => name?.trim() === selector).map(([, body]) => body!.replace(/\s+/g, ' ').trim());
   expect(found, selector).toHaveLength(1);
   return found[0]!;
 };
 const ENGINE = 'body:is([data-skin^="slack-"], [data-skin="custom"])';
-const rgb = ([r, g, b]: SlackColor, scale = 1): Rgb => [r * scale / 255, g * scale / 255, b * scale / 255];
 
 describe('the menubar panel under a Slack theme or the custom theme', () => {
   it('is one sheet: the window under the scrim, without an outline', () => {
@@ -27,23 +24,42 @@ describe('the menubar panel under a Slack theme or the custom theme', () => {
     expect(frame).toContain('box-shadow: none;');
   });
 
-  it('tells a card from the frame by its fill alone, in both modes', () => {
-    expect(rule(`${ENGINE} .mb-card`)).toContain('box-shadow: none;');
-    const shadows = css.split('}').map(block => block.split('{')).filter(([name, body]) =>
-      name?.includes('.mb-card') && /data-skin\^="slack-"|data-skin="custom"/.test(name) && /box-shadow:(?!\s*none)/.test(body ?? ''));
-    expect(shadows).toEqual([]);
+  it('has the list on the content\'s own surface, told from the frame by its fill alone', () => {
+    const sheet = rule('.mb-sheet');
+    expect(sheet).toContain('background: var(--surface);');
+    expect(sheet).not.toMatch(/box-shadow|border:/);
+    // As far from the edge, and as round, as the boxes in the app's window.
+    expect(sheet).toContain('margin: 0 var(--frame-edge) var(--frame-edge);');
+    expect(sheet).toContain('border-radius: var(--frame-radius);');
   });
 
-  it('gives the selected range 4.5 on every accent in both modes', () => {
-    const pill = rule('body[data-skin^="slack-"][data-theme="dark"] .mb-segm.mini .mb-segm-item.active');
-    const share = Number(/^background: color-mix\(in srgb, var\(--sb-active\) (\d+)%, black\);$/.exec(pill)![1]) / 100;
-    for (const family of SLACK_FAMILIES) {
-      const [bg, fg] = [slackColor('dark', family, 30), slackColor('dark', family, 100)];
-      expect(contrast(rgb(fg), rgb(bg, share)), family).toBeGreaterThanOrEqual(4.5);
-    }
-    for (const { id } of SLACK_PRESETS) for (const mode of ['light', 'dark'] as const) {
-      const { side } = slackWindow(readSlackTheme(`slack-${id}`)!, mode);
-      expect(contrast(rgb(side.activeText), rgb(side.active, mode === 'dark' ? share : 1)), `${id} ${mode}`).toBeGreaterThanOrEqual(4.5);
-    }
+  it('writes on the frame in the one colour that every theme has at 4.5 there', () => {
+    const head = rule('body[data-skin] .mb-head');
+    for (const name of ['--text', '--text-2']) expect(head).toContain(`${name}: var(--sb-fg);`);
+    // Nothing else of the panel stands on the frame, so nothing else changes its colours.
+    expect(css.match(/--text(?:-\d)?: /g)).toHaveLength(2);
+  });
+});
+
+describe('the menubar panel\'s sizes', () => {
+  it('are the window\'s: rows of 28 and 52, text of 15 and 13, one number of 18', () => {
+    expect(rule('.ui-compact .ui-row', page)).toContain('min-height: var(--menu-item-h);');
+    expect(rule('.ui-compact .ui-row:has(.ui-row-help)', page)).toBe('min-height: var(--menu-two-h);');
+    expect(rule('.mb-sheet .mb-meter-row')).toContain('min-height: var(--menu-two-h);');
+    const sizes = [...css.matchAll(/(?:font-size: |\bfont: [^;]*?)(var\(--fs-\w+\)|\d[\d.]*px)/g)].map(([, size]) => size);
+    expect(sizes.length).toBeGreaterThan(5);
+    // 11 is the letter in the sign of an agent without a picture, as in the app.
+    expect(new Set(sizes)).toEqual(new Set(['var(--fs-text)', 'var(--fs-small)', 'var(--fs-head)', 'var(--fs-label)']));
+    expect(css.match(/var\(--fs-head\)/g)).toHaveLength(1);
+    expect(css.match(/var\(--fs-label\)/g)).toHaveLength(1);
+  });
+
+  it('a question lies over the panel and not over the clear corners around it', () => {
+    expect(rule('.ui-scrim')).toBe('position: absolute; border-radius: var(--radius-float);');
+    expect(rule('body, body[data-skin], body[data-skin][data-glass="on"]')).toContain('position: relative;');
+    expect(rule('.mb-panel')).toContain('border-radius: var(--radius-float);');
+    // It wins only behind the sheets that src/ui brings along.
+    const main = readFileSync('src/menubar/main.tsx', 'utf8');
+    expect(main.lastIndexOf('import ')).toBe(main.indexOf("import './menubar.css';"));
   });
 });

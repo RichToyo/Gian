@@ -107,13 +107,12 @@ const BASELINE = {
   },
   "packages/web/src/components/Composer.tsx": {
     "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
-      "count": 6,
+      "count": 5,
       "snippets": [
         "executor === 'codex'",
         "executor === 'codex'",
         "executor === 'codex'",
         "executor === 'claude'",
-        "executor === 'codex'",
         "executor === 'claude'"
       ]
     }

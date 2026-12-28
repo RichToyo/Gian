@@ -13,6 +13,7 @@ import { filesTree } from '../src/files/files-tree.js';
 import { EN } from '../src/i18n/en.js';
 import { recentFolders } from '../src/panels8/folder-nav.js';
 import { HOME, disk, labels, lists, onNewSession, onOpenFile, open, others, quit, resetFiles, row, rows, setDisk, toasts, tree } from './files-on-disk.js';
+import { tipOf } from './ui.js';
 
 const FILES = (): FakeFolder => ({
   Work: { shop: { src: { 'app.ts': '', 'cart.ts': '' }, 'README.md': '' }, Zoo: {} },
@@ -32,7 +33,7 @@ describe('the tree', () => {
     await row('Work');
     expect(rows()).toEqual(['Documents', 'empty', 'Work', 'Notes.txt', 'Paint.app', 'part 2.csv', 'part 10.csv']);
     expect(screen.getByTestId('s8-crumbs')).toHaveTextContent('~');
-    expect([...screen.getByTestId('files-view').children].map(part => part.className)).toEqual(['s8-folder', 'ft-search', 'ft-scroll']);
+    expect([...screen.getByTestId('files-view').children].map(part => part.className)).toEqual(['s8-folder', 'ui-input ui-input-sm ui-input-box ft-search', 'side-list side-scroll ft-scroll']);
   });
 
   it('reads a folder when it is opened, and nothing for a closed one', async () => {
@@ -213,7 +214,7 @@ describe('packages and links', () => {
   it('a link shows where it leads and takes you there, inside the tree or by changing the folder on top', async () => {
     const { user } = open({ ...FILES(), now: { link: 'Work/shop' }, up: { link: '/Users' }, read: { link: './Work/shop/README.md', dir: false } });
     const link = await screen.findByRole('treeitem', { name: 'now, Link to Work/shop' });
-    expect([link.getAttribute('aria-expanded'), link.title]).toEqual([null, `${HOME}/now\nLink to Work/shop`]);
+    expect([link.getAttribute('aria-expanded'), tipOf(link)]).toEqual([null, `${HOME}/now\nLink to Work/shop`]);
     await user.click(link);
     expect(await row('README.md')).toBeInTheDocument();
     expect(await row('shop')).toHaveAttribute('aria-selected', 'true');
@@ -333,7 +334,7 @@ describe('the row on top', () => {
     const { user } = open(FILES());
     await row('Work');
     await user.click(screen.getByTestId('s8-folder-switch'));
-    const places = () => within(screen.getByTestId('s8-switcher')).getAllByRole('menuitemradio').map(item => [item.querySelector('b')!.textContent, item.getAttribute('aria-checked')]);
+    const places = () => within(screen.getByTestId('s8-switcher')).getAllByRole('menuitemradio').map(item => [item.querySelector('.ui-menu-label')!.textContent, item.getAttribute('aria-checked')]);
     expect(places()).toEqual([['Home', 'true'], ['shop', 'false']]);
     await user.click(screen.getByTestId('s8-place-ws-shop'));
     await row('README.md');
@@ -346,6 +347,19 @@ describe('the row on top', () => {
     await user.type(await screen.findByTestId('s8-goto-input'), 'Documents{Enter}');
     await row('plan.md');
     expect(recentFolders()).toEqual([`${HOME}/Documents`, `${HOME}/Work`, `${HOME}/Work/shop`]);
+  });
+});
+
+describe('a folder outside home', () => {
+  it('starts with the disk, whose name is the stroke itself', async () => {
+    open(FILES());
+    await row('Work');
+    act(() => filesTree.setRoot('/tmp'));
+    expect(screen.getByTestId('s8-crumbs')).toHaveTextContent(/^\/tmp$/);
+    act(() => filesTree.setRoot('/tmp/notes'));
+    expect(screen.getByTestId('s8-crumbs')).toHaveTextContent(/^\/tmp\/notes$/);
+    act(() => filesTree.setRoot('/'));
+    expect(screen.getByTestId('s8-crumbs')).toHaveTextContent(/^\/$/);
   });
 });
 

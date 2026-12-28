@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react';
+import { Button, EmptyState } from '../ui/index.js';
 
 export function ViewContent({ render }: { render(): ReactNode }) {
   return render();
@@ -15,9 +16,9 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 
   override render() {
     if (!this.state.failed) return this.props.children;
-    return <section role="alert" style={{ margin: 'auto', padding: 24 }}>
-      <p>This view could not be displayed.</p>
-      <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>Reload view</button>
-    </section>;
+    return (
+      <EmptyState kind="unavailable" role="alert" title="This view could not be displayed."
+                  action={<Button onClick={() => this.setState({ failed: false })}>Reload view</Button>} />
+    );
   }
 }

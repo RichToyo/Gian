@@ -1,0 +1,295 @@
+/* ============================================================
+   documents.css: what stands in Panel 2 under its tabs (v0.8.5):
+   the row of tools of 40, a file's row, code, diffs, commits and
+   pictures (components/DocParts.tsx, DiffBody.tsx, Sheet.tsx), and
+   the rows of files in a session's Files and Git. Sizes: sizes.css.
+
+   What came in and what went out have one colour each in the whole
+   app: --st-added-word and --st-danger-word, which read on the
+   panes of every theme (status.css), and a wash of --st-added and
+   --st-danger behind the lines.
+   ============================================================ */
+
+/* ---------- The row of tools ---------- */
+.tool-row {
+  flex: none; display: flex; align-items: center; gap: 4px; box-sizing: border-box; container: tools / inline-size;
+  min-width: 0; height: var(--tools-h); padding: 0 8px 0 16px; background: var(--surface); color: var(--text-2);
+  font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); white-space: nowrap;
+}
+.tool-gap { flex: 1 0 4px; }
+.tool-title { display: inline-flex; align-items: center; gap: 12px; min-width: 0; color: var(--text); }
+.tool-note { flex: 0 1000 auto; display: inline-flex; gap: 12px; min-width: 0; margin-left: 8px; overflow: hidden; }
+.tool-state { flex: none; margin-inline: 8px; }
+.tool-actions { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+/* In a narrow panel the words that only add something go first. */
+@container tools (max-width: 520px) { .tool-note { display: none; } }
+@container tools (max-width: 360px) { .tool-label { display: none; } }
+@container tools (width > 360px) { .tool-open .tool-sign { display: none; } }
+@container tools (max-width: 360px) { .tool-open .app-icon { display: none; } }
+@container tools (max-width: 300px) { .tool-count { display: none; } }
+
+/* ---------- A file: its path, its lines, what happened to it ---------- */
+.file-path { display: inline-flex; min-width: 0; color: var(--text); }
+/* The folder gives way first, from its start: its end says more. */
+.file-dir { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; color: var(--text-2); }
+.file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-from { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.file-arrow { flex: none; margin-inline: 6px; color: var(--text-2); }
+.file-lines { flex: none; display: inline-flex; gap: 8px; margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.tool-title .file-lines { margin-left: 0; }
+.file-lines .add, .trow-meta .add, .dline.add :is(.dsign, .dtext), .sheet-diff-ln.add .sig, .file-mark[data-kind="added"] { color: var(--st-added-word); }
+.file-lines .del, .trow-meta .del, .dline.del :is(.dsign, .dtext), .sheet-diff-ln.del .sig { color: var(--st-danger-word); }
+.sheet-diff-ln.add, .sheet-diff-side.add, .sheet-file .ln.add, .dline.add { background: oklch(from var(--st-added) l c h / 0.1); }
+.sheet-diff-ln.del, .sheet-diff-side.del, .sheet-file .ln.del, .dline.del { background: oklch(from var(--st-danger) l c h / 0.1); }
+.file-mark { flex: none; width: 16px; color: var(--text-2); font-weight: var(--fw-bold); text-align: center; }
+.file-mark[data-kind="modified"] { color: var(--st-warn-word); }
+.file-mark[data-kind="deleted"] { color: var(--st-danger-word); }
+.file-mark:is([data-kind="renamed"], [data-kind="copied"]) { color: var(--st-accent-word); }
+
+/* Its row over its lines: it folds them, and stays while they scroll. */
+.file-head {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+  width: 100%; min-width: 0; height: var(--tool-button); padding: 0 16px 0 12px; border: 0;
+  background: var(--surface-2); color: var(--text); font: var(--fw-regular) var(--fs-small)/1.4 var(--font-sans); text-align: left; white-space: nowrap;
+}
+button.file-head { cursor: pointer; }
+button.file-head:hover { background: color-mix(in oklab, var(--surface-2), var(--text) 5%); }
+.file-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.file-head .caret { flex: none; width: 16px; height: 16px; color: var(--text-2); stroke-width: var(--icon-line-16); transition: rotate var(--time-control) var(--ease-control); }
+.file-head[aria-expanded="false"] .caret { rotate: -90deg; }
+
+/* ---------- What stands in Panel 2 ---------- */
+.sheet, .sheet-group, .sheet-tab-slot, .sheet-content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sheet-content { overflow-y: auto; background: var(--surface); }
+.app-icon { flex: none; border-radius: var(--radius-control); object-fit: contain; vertical-align: middle; }
+
+/* A terminal: its first column where every text begins. The room around the
+   lines is its parent's: xterm counts its rows and columns in what is left. */
+.sheet-term { flex: 1; display: flex; min-height: 0; overflow: hidden; padding: 4px 4px 4px 16px; background: var(--surface); }
+.sheet-term .gian-terminal { flex: 1; min-width: 0; min-height: 0; }
+/* It needs a parent with a size, or it is nothing high. */
+.gian-terminal { width: 100%; height: 100%; }
+.gian-terminal :is(.xterm, .xterm-viewport, .xterm-screen) { width: 100% !important; height: 100% !important; }
+
+/* ---------- The document ---------- */
+.doc-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.doc-body { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--surface); }
+/* No :has() on what holds a file: every line that scrolls in would be a look at all of them. */
+.doc-body > :is(.preview-unavailable, .ui-empty, .is-middle) { box-sizing: border-box; min-height: 100%; }
+.doc-picture { display: flex; padding: 16px; box-sizing: border-box; }
+.doc-body > .doc-picture { height: 100%; }
+.doc-picture img { min-width: 0; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
+.preview-unavailable code { display: block; margin-top: 4px; font: var(--fs-meta)/var(--lh-meta) var(--font-mono); overflow-wrap: anywhere; }
+.preview-unavailable .ui-empty-action { flex-wrap: wrap; justify-content: center; }
+
+/* ---------- Code ---------- */
+.sheet-file, .sheet-diff { color: var(--text); font: var(--type-mono)/1.6 var(--font-mono); }
+.sheet-file { padding: 4px 0 16px; }
+.sheet-file .ln { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 12px; }
+.sheet-file .num { color: var(--text-2); text-align: right; user-select: none; }
+.sheet-file .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet-file .ln.hunk { background: var(--surface-3); }
+/* The line a link led to: a flash, then a quiet mark. */
+.sheet-file .ln.ln-jump { background: oklch(from var(--accent) l c h / 0.16); animation: ln-jump-flash var(--time-flash) var(--ease-control); }
+@keyframes ln-jump-flash {
+  0% { background: oklch(from var(--accent) l c h / 0.42); }
+  100% { background: oklch(from var(--accent) l c h / 0.16); }
+}
+.doc-body.nowrap .sheet-file { width: max-content; min-width: 100%; }
+.doc-body.nowrap .sheet-file .txt { white-space: pre; }
+.sheet-text { padding: 8px 16px 24px; color: var(--text); font: var(--type-mono)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc-body.nowrap .sheet-text { width: max-content; min-width: 100%; box-sizing: border-box; white-space: pre; }
+
+/* ---------- Lines that came in and went out ---------- */
+.sheet-diff { padding-bottom: 8px; }
+.sheet-diff-file + .sheet-diff-file { margin-top: 4px; }
+.sheet-diff-hunk-head { padding: 2px 16px; background: oklch(from var(--text) l c h / 0.03); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-diff-ln { display: grid; grid-template-columns: 24px minmax(0, 1fr); padding-right: 8px; }
+.sheet-diff-ln .sig { color: var(--text-2); text-align: center; user-select: none; }
+.sheet-diff-ln .txt, .sheet-diff-side .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Side by side: the old lines at the left, the new ones at the right. */
+.sheet-diff-row, .sheet-diff-split-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.sheet-diff-side { display: grid; grid-template-columns: 44px minmax(0, 1fr); min-width: 0; }
+.sheet-diff-side .num { padding-right: 8px; color: var(--text-2); text-align: right; user-select: none; }
+.sheet-diff-side .txt { padding: 0 8px; }
+.sheet-diff-side.empty { background: oklch(from var(--text) l c h / 0.02); }
+.sheet-diff-row > .old, .sheet-diff-pane.old { border-right: 1px solid var(--hairline); }
+/* Long lines as they are: a file scrolls sideways as one, or one side of it. */
+.sheet-diff.nowrap .txt { white-space: pre; overflow-wrap: normal; }
+.sheet-diff.nowrap:not(.split), .sheet-diff-pane { min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; }
+.sheet-diff.nowrap:not(.split) .sheet-diff-hunk, .sheet-diff-pane .sheet-diff-hunk { width: max-content; min-width: 100%; }
+
+/* ---------- Many files: a commit, and all changes ---------- */
+.cs-files { padding-bottom: 24px; }
+.cs-file + .cs-file { margin-top: 4px; }
+.cs-file > .ui-alert { margin: 8px 16px; }
+.cs-head { padding: 12px 16px 16px; }
+.cs-subject { margin: 0; color: var(--text); font: var(--fw-black) var(--fs-head)/var(--lh-head) var(--font-sans); overflow-wrap: anywhere; }
+.cs-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; color: var(--text-2); font: var(--fs-small)/1.4 var(--font-sans); }
+.cs-author { color: var(--text); font-weight: var(--fw-bold); }
+.cs-sha-btn { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); font: var(--fs-meta)/1 var(--font-mono); cursor: pointer; }
+.cs-sha-btn:hover { background: var(--surface-3); }
+.cs-sha-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cs-sha-btn svg, .cs-base svg { flex: none; width: 14px; height: 14px; }
+.cs-base { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Lines still being read. */
+.sk { display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 12px 36px; }
+.sk-line { height: 12px; border-radius: var(--radius-control); background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: sk-shimmer var(--time-work) ease-in-out infinite; }
+@keyframes sk-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* ---------- Markdown, read ---------- */
+.md-preview {
+  padding: 16px;
+  font: var(--fz-13)/1.65 var(--font-sans);
+  color: var(--text);
+  max-width: 720px;
+}
+.md-preview h1, .md-preview h2, .md-preview h3, .md-preview h4 {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  color: var(--text);
+  margin: 18px 0 8px;
+  line-height: 1.25;
+}
+.md-preview h1 { font-size: 22px; margin-top: 4px; }
+.md-preview h2 { font-size: 17px; }
+.md-preview h3 { font-size: 14px; color: var(--text); }
+.md-preview h4 { font-size: 13px; color: var(--text-2); }
+.md-preview p { margin: 0 0 10px; text-wrap: pretty; }
+.md-preview ul, .md-preview ol { margin: 0 0 10px; padding-left: 20px; }
+.md-preview li { margin-bottom: 4px; }
+.md-preview code {
+  font: 11.5px/1.4 var(--font-mono);
+  padding: 1px 5px;
+  background: var(--surface-2);
+  border-radius: var(--r-1);
+  color: var(--text);
+}
+.md-preview pre {
+  background: var(--surface-2);
+  border-radius: var(--r-2);
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  overflow-x: auto;
+}
+.md-preview pre code {
+  background: transparent;
+  padding: 0;
+  font: 11.5px/1.55 var(--font-mono);
+  color: var(--text);
+}
+.md-preview strong { font-weight: 700; color: var(--text); }
+.md-preview em { font-style: italic; }
+.md-preview a { color: var(--accent, var(--text)); text-decoration: underline; }
+.md-preview blockquote {
+  margin: 0 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text-2);
+}
+.md-preview hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+.md-preview table {
+  border-collapse: collapse;
+  margin: 0 0 12px;
+  width: auto;
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
+  font-size: 12.5px;
+}
+.md-preview th, .md-preview td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-preview th {
+  background: var(--surface-2);
+  font-weight: 700;
+  color: var(--text);
+}
+.md-preview tbody tr:nth-child(even) { background: var(--surface-2); }
+
+/* ---------- Files and changes in a session's pane ---------- */
+.tree { padding: 0 2px 16px; }
+.tree-item {
+  display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-width: 0; height: var(--row-h); padding: 0 8px 0 4px;
+  border: 0; border-radius: var(--row-radius); background: none; color: var(--text); font: var(--fw-regular) var(--fs-text)/1.2 var(--font-sans); text-align: left; cursor: pointer;
+}
+.tree-item:hover, .tree-line:hover > .tree-item { background: var(--row-hover); }
+.tree-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.tree-item > svg { flex: none; width: 16px; height: 16px; color: var(--text-2); stroke-width: var(--icon-line-16); }
+.tree-caret { transition: rotate var(--time-control) var(--ease-control); }
+[aria-expanded="true"] > .tree-caret { rotate: 90deg; }
+.tree-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-item > :is(.file-lines, .file-mark) { font-size: var(--fs-small); }
+/* Stage and unstage take the place of a file's numbers under the pointer. */
+.tree-line { position: relative; }
+.ui-btn.changes-stage { position: absolute; top: calc((100% - 24px) / 2); right: 4px; height: 24px; padding: 0 8px; background: var(--surface); opacity: 0; }
+.tree-line:is(:hover, :focus-within, .staged) > .changes-stage { opacity: 1; }
+.tree-line:is(:hover, :focus-within, .staged):has(> .changes-stage) .file-lines { visibility: hidden; }
+
+/* ---------- Files and Git of a session: tools, lists, commits ---------- */
+.inspector { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.insp-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px 12px; }
+/* Over a list: its search, or the pickers of what it compares and shows. */
+.insp-tools { flex: none; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 12px 8px; color: var(--text-2); font: var(--fs-small)/1.4 var(--font-sans); }
+.insp-search { flex: 1; width: auto; min-width: 0; }
+.ui-btn.insp-pick { flex: 0 1 auto; min-width: 0; gap: 4px; padding: 0 6px; font-weight: var(--fw-regular); }
+.insp-tools > .insp-pick:first-child { margin-left: -6px; }
+.insp-pick > svg { flex: none; width: 14px; height: 14px; }
+.insp-pick-text, .insp-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.insp-from { flex: 0 1 auto; max-width: 40%; }
+.ui-btn.insp-pick.on { background: var(--accent-soft); color: var(--accent-text); }
+/* On Sync: the branches have moved. */
+.insp-tools button:has(.nudge) { position: relative; }
+.insp-tools .nudge { position: absolute; top: 3px; right: 3px; }
+/* "Commit or push" over the whole row, the two others share the next. */
+.changes-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; }
+.changes-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: stretch; }
+.changes-actions .ui-btn { min-width: 0; overflow: hidden; }
+.changes-actions .ui-btn-primary { grid-column: 1 / -1; }
+
+/* A commit on one line: the graph, the subject, its words, its branches. The
+   words give way first. As high as a piece of the graph is (HistoryInspector). */
+.h-list { position: relative; }
+.h-row {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px;
+  min-height: 28px; padding-right: 6px; border-radius: var(--row-radius); color: var(--text-2); cursor: pointer;
+}
+.h-row:hover { background: var(--row-hover); }
+.h-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.h-row.sel { background: var(--accent-soft); }
+.h-row .g { position: relative; display: block; }
+.h-row .g svg { display: block; overflow: visible; }
+.h-row .l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h-row :is(.subject, .desc) { min-width: 0; overflow: hidden; font: var(--fs-small)/1.35 var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+.h-row .subject { flex: 1 1 auto; color: var(--text); }
+.h-row.sel .subject { color: var(--accent-text); }
+.h-row .desc { flex: 0 4 auto; color: var(--text-2); }
+.h-row .refs { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 55%; overflow: hidden; }
+/* A branch or a tag in the colour of its line of the graph. */
+.h-ref { flex: 0 1 auto; display: inline-flex; align-items: center; min-width: 0; max-width: 80px; padding: 1px 6px; border-radius: var(--r-pill); color: var(--bg); font: var(--fw-bold) var(--fs-label)/16px var(--font-sans); }
+.h-ref .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-ref.lane-1 { background: var(--lane-1); }
+.h-ref.lane-2 { background: var(--lane-2); }
+.h-ref.lane-3 { background: var(--lane-3); }
+.h-ref.lane-4 { background: var(--lane-4); }
+.h-ref.lane-5 { background: var(--lane-5); }
+.h-ref.lane-6 { background: var(--lane-6); }
+.h-ref.lane-7 { background: var(--lane-7); }
+.h-ref.lane-8 { background: var(--lane-8); }
+.h-ref.head { background: var(--ok); }
+.h-ref.more { background: var(--surface-2); color: var(--text-2); }
+.h-foot { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 6px 2px; }
+.h-foot .count { color: var(--text-2); font: var(--fs-meta)/1.3 var(--font-sans); text-align: center; }
+.h-foot .ui-btn { align-self: center; }
+/* The next page is read when this comes into view. */
+.h-sentinel { height: 1px; }
+.h-moved { margin: 0 4px 6px; }
+.h-fetchbar { flex: none; margin: 0 12px 8px; }

@@ -1782,6 +1782,171 @@
     }
   },
   {
+    "name": "slack.app.create",
+    "kind": "write",
+    "signature": "slack.app.create (write) {bot_id*}",
+    "description": "Owner DM only. Create a canonical Slack app for a local bot and return the two installation links.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "bot_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "slack.app.audit",
+    "kind": "read",
+    "signature": "slack.app.audit {bot_id*, app_id*}",
+    "description": "Owner DM only. Compare an existing Slack app with the required bridge scopes, events and settings.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "app_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "bot_id",
+        "app_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "slack.app.update",
+    "kind": "write",
+    "signature": "slack.app.update (write) {bot_id*, app_id*}",
+    "description": "Owner DM only. Validate and repair a Slack app while preserving unrelated settings.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "app_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "bot_id",
+        "app_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "slack.bot.configure",
+    "kind": "write",
+    "signature": "slack.bot.configure (write) {bot_id*, app_id*, general_tab_id, oauth_tab_id, enable_bridge:boolean, channel_ids:string[]}",
+    "description": "Owner DM only. Verify and hot-start a Slack bot from the saved binding or a private handoff using both Slack tab IDs. Never send tokens.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "app_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "general_tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "oauth_tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "enable_bridge": {
+          "type": "boolean"
+        },
+        "channel_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 50
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "bot_id",
+        "app_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "browser.evaluate",
     "kind": "action",
     "signature": "browser.evaluate {tab_id*, expression*}",

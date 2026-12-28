@@ -11,6 +11,7 @@
  * A DM thread offers its bot's conversation when this device lists the bot.
  */
 
+import { formatTime } from '@gian/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Hash, MessagesSquare, User } from 'lucide-react';
 import { MarkdownText } from '@gian/chat-ui';
@@ -22,7 +23,7 @@ import { useT } from '../i18n/index.js';
 import { ConnectionBanner } from './banners.js';
 import { BotAvatar } from './bots.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
-import { formatClock, formatRelativeTime } from './format.js';
+import { formatRelativeTime } from './format.js';
 import { followedThreadKey, isUnreadFollowed, loadThreadsUnreadOnly, saveThreadsUnreadOnly, useFollowedThreads } from './followed-threads.js';
 import { HeaderButton, PageHeader } from './page.js';
 import { useViewportMode } from './viewport.js';
@@ -160,7 +161,7 @@ export function ThreadPane({ channelId, rootId, layout, subtitle, bot, onClose, 
       <div className="rw-tp-body">
         <div className="rw-tp-hd">
           <b>{entry.author.kind === 'owner' ? t('channel.you') : entry.author.name}</b>
-          <time dateTime={new Date(entry.created_at).toISOString()}>{formatClock(entry.created_at)}</time>
+          <time dateTime={new Date(entry.created_at).toISOString()}>{formatTime(entry.created_at)}</time>
         </div>
         <div className="rw-tp-text msg-text md"><MarkdownText>{entry.text}</MarkdownText></div>
       </div>

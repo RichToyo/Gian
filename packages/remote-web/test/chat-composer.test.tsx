@@ -9,8 +9,23 @@ import { sampleInteraction } from '../src/scenarios.js';
 describe('chat + composer (B5)', () => {
   it('renders the transcript through @gian/chat-ui (messages and the folded turn work)', () => {
     renderApp({ scenario: {}, viewport: 'wide' });
-    expect(document.querySelector('.transcript .msg.user')).not.toBeNull();
+    expect(document.querySelector('.transcript [data-author="user"]')).not.toBeNull();
     expect(document.querySelector('.transcript [data-testid="turn-work"]')).not.toBeNull();
+  });
+
+  it('names both sides, and has Copy under every answer without a pointer', () => {
+    const at = Date.now() - 60_000;
+    const answers = [1, 2].flatMap(turn => [
+      { kind: 'user' as const, id: `u-${turn}`, text: `question ${turn}`, exec: 'codex', ts: at + turn * 10, turn },
+      { kind: 'assistant' as const, id: `a-${turn}`, text: `answer ${turn}`, exec: 'codex', ts: at + turn * 10 + 1, turn },
+      { kind: 'turn-end' as const, id: `e-${turn}`, text: '', ts: at + turn * 10 + 2, turn, outcome: 'worked' as const },
+    ]);
+    renderApp({ scenario: { hostData: { 'host-home': {
+      capabilities: sampleCapabilities(), tasks: sampleTasks(), sessions: sampleSessions(), transcripts: { 's-1': answers },
+    } } }, viewport: 'narrow' });
+    const rows = [...document.querySelectorAll<HTMLElement>('.transcript .cv-msg')];
+    expect(rows.map(row => row.querySelector('.cv-hd b')!.textContent)).toEqual(['You', 'Codex', 'You', 'Codex']);
+    expect(rows.map(row => within(row).queryAllByRole('button', { name: 'Copy message' }).length)).toEqual([0, 1, 0, 1]);
   });
 
   it('opens a historical attachment with its opaque file handle', async () => {

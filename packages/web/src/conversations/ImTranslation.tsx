@@ -24,6 +24,8 @@ import { SEND_TRANSLATE_TIMEOUT_MS } from '../translation/send-timeout.js';
 import { useT } from '../i18n/index.js';
 import type { LocalImExtras, LocalOriginal, LocalTranslation } from './local-im-extras.js';
 import type { ConversationMessage } from './shared-types.js';
+import { IconButton } from '../ui/index.js';
+import { TranslateButton } from '../components/composer/write-tools.js';
 
 /** How long a translation may take before it counts as failed (tests shorten it). */
 export const IM_TRANSLATE_TIMEOUT = { ms: SEND_TRANSLATE_TIMEOUT_MS };
@@ -170,9 +172,7 @@ export function TranslationBlock({ kind, from, to, text, status = 'done', error,
         <span className="cv-tr-pair">{kind === 'original' ? `${t('im.translate.original')} · ${pair}` : pair}</span>
         <span className="cv-tr-fill" />
         {onHide && status !== 'loading' && (
-          <button type="button" className="cv-tr-btn" onClick={onHide} data-testid={`${testId}-hide`} aria-label={t('im.translate.hide')} title={t('im.translate.hide')}>
-            <ChevronUp aria-hidden />
-          </button>
+          <IconButton size="sm" icon={<ChevronUp />} label={t('im.translate.hide')} onClick={onHide} data-testid={`${testId}-hide`} />
         )}
       </div>
       {status === 'loading' && <div className="cv-tr-shimmer" aria-label={t('im.translate.loading')} role="status"><i /><i /></div>}
@@ -191,27 +191,14 @@ export function TranslationBlock({ kind, from, to, text, status = 'done', error,
   );
 }
 
-/** The composer's Languages toggle (soft tinted pill when on). */
-export function SendTranslateToggle({ translation, testId }: { translation: ImTranslation; testId: string }) {
+/** The composer's Languages toggle. */
+export function SendTranslateToggle({ translation, testId, disabled = false }: { translation: ImTranslation; testId: string; disabled?: boolean }) {
   const t = useT();
   const label = translation.available
     ? `${t('im.translate.send')} · ${languageName(translation.preferences.sending_language)}`
     : translation.reason ?? t('im.translate.send');
   return (
-    <button type="button" className="imc-tool cv-tr-toggle" data-testid={`${testId}-translate`} aria-pressed={translation.sendOn}
-            disabled={!translation.available} aria-label={t('im.translate.send')} title={label}
-            onClick={() => translation.setSendOn(!translation.sendOn)}>
-      <Languages aria-hidden />
-    </button>
-  );
-}
-
-/** The hover bar's Translate (read). */
-export function ReadTranslateAction({ onTranslate, testId, active }: { onTranslate: () => void; testId: string; active: boolean }) {
-  const t = useT();
-  return (
-    <button type="button" aria-label={t('im.translate.read')} title={t('im.translate.read')} aria-pressed={active} data-testid={testId} onClick={onTranslate}>
-      <Languages aria-hidden />
-    </button>
+    <TranslateButton on={translation.sendOn} label={t('im.translate.send')} hint={label} testId={`${testId}-translate`} disabled={disabled || !translation.available}
+                     onClick={() => translation.setSendOn(!translation.sendOn)} />
   );
 }

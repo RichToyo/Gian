@@ -1,4 +1,4 @@
-import type { UsageBucket, UsageSelection } from '@gian/shared';
+import { formatTime, type UsageBucket, type UsageSelection } from '@gian/shared';
 
 /* Number and time formatting for the menubar panel. All times arrive as UTC
  * epoch milliseconds and are rendered in the Host's local timezone via Date. */
@@ -20,14 +20,6 @@ export function formatTokens(n: number): string {
 /** Thousands-separated exact value for tooltips: 792,831. */
 export function formatExact(n: number): string {
   return n.toLocaleString('en-US');
-}
-
-export function formatTime(d: Date): string {
-  let h = d.getHours();
-  const ap = h < 12 ? 'AM' : 'PM';
-  h = h % 12;
-  if (h === 0) h = 12;
-  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
 }
 
 export function formatDay(d: Date): string {

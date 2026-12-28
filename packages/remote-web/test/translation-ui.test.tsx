@@ -110,7 +110,7 @@ describe('conversation translation UI', () => {
     });
     // The pending original bubble is in the transcript and carries the
     // inline translation status row right beneath it (local-parity layout).
-    expect(Array.from(document.querySelectorAll('.msg.user .msg-text')).some(node => node.textContent === String.fromCodePoint(0x539f, 0x6587, 0x6d88, 0x606f))).toBe(true);
+    expect(Array.from(document.querySelectorAll('[data-author="user"] .msg-text')).some(node => node.textContent === String.fromCodePoint(0x539f, 0x6587, 0x6d88, 0x606f))).toBe(true);
     const row = document.querySelector('.translation-send-row');
     expect(row).not.toBeNull();
     expect(row).toHaveTextContent(String.fromCodePoint(0x6a21, 0x578b, 0x9519, 0x8bef));
@@ -121,7 +121,7 @@ describe('conversation translation UI', () => {
     expect(controller.state.drafts['s-1']?.text).toBe(String.fromCodePoint(0x539f, 0x6587, 0x6d88, 0x606f));
     expect(controller.state.translations['s-1']?.send).toBeNull();
     expect(document.querySelector('.translation-send-row')).toBeNull();
-    expect(Array.from(document.querySelectorAll('.msg.user .msg-text')).some(node => node.textContent === String.fromCodePoint(0x539f, 0x6587, 0x6d88, 0x606f))).toBe(false);
+    expect(Array.from(document.querySelectorAll('[data-author="user"] .msg-text')).some(node => node.textContent === String.fromCodePoint(0x539f, 0x6587, 0x6d88, 0x606f))).toBe(false);
   });
 
   it('shows the translating echo row with the Send original shortcut (no failure actions)', () => {

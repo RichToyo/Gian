@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.4"
+				ver = "0.8.5"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -219,6 +219,10 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 	})
 	if err != nil {
 		return fmt.Errorf("open storage: %w", err)
+	}
+	if err := sqlite.AdoptChatFontDefault(ctx, store); err != nil {
+		_ = store.Close()
+		return fmt.Errorf("adopt the default chat text size: %w", err)
 	}
 
 	// P1-10 & P2-8: Resolve persisted host and port precedence independently so explicit

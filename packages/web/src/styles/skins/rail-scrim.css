@@ -27,7 +27,3 @@ body[data-skin="custom"]:is([data-rail-scrim="light"], [data-rail-scrim="dark"])
   --hairline-2: color-mix(in srgb, var(--wg-top-fg) 8%, transparent);
   color: var(--text);
 }
-
-/* The Bots filter's "Needs you" count is the mode's dark amber. Where a scrim
-   has light text on it in light mode (--sb-needs), it takes that text. */
-body[data-skin][data-rail-scrim] .ide-sidebar .b8-seg-item:not(.is-selected) .b8-seg-n.is-needs { color: var(--sb-needs, var(--warn-text)); }

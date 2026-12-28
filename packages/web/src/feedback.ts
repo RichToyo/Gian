@@ -8,12 +8,13 @@
  *   toast({ kind: 'error', message: 'Merge failed' });
  *   if (await confirm({ message: 'Delete this session?', danger: true })) { … }
  *
- * v0.8.2 (im.md §10, change #11): pane toasts. `paneToast()` shows one
- * short note at the bottom centre of one pane (an IM conversation), with an
- * optional Undo; a new one replaces the last, and it goes after 4 s. The
- * pane renders it itself (`im-composer/ImPaneToast.tsx`), so it never covers
- * the conversation head and needs no app-root mount. Inline errors stay
- * inline: a failed send is never a toast.
+ * A toast's time runs here, shown or not, and stops while the pointer or the
+ * focus is on it (`holdToast`, v0.8.5).
+ *
+ * `paneToast()` shows a short note in one conversation, with an optional Undo;
+ * a new one replaces the last, and it goes after 4 s. The conversation shows
+ * it itself (`im-composer/ImPaneToast.tsx`), over its composer. Inline errors
+ * stay inline: a failed send is never a toast.
  */
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
@@ -29,6 +30,8 @@ export interface ToastInput {
   action?: ToastAction;
   /** Somebody closed it with its close button. */
   onClose?: () => void;
+  /** It turns: something is going on until it is dismissed. */
+  busy?: boolean;
 }
 
 export interface ToastAction { label: string; run: () => void }
@@ -41,6 +44,7 @@ export interface ToastRecord {
   duration: number;
   action?: ToastAction;
   onClose?: () => void;
+  busy?: boolean;
 }
 
 export interface ConfirmInput {
@@ -52,6 +56,8 @@ export interface ConfirmInput {
   cancelLabel?: string;
   /** Style the confirm button as destructive (red). */
   danger?: boolean;
+  /** Yes throws away what somebody typed: it opens on the other button. */
+  losesText?: boolean;
 }
 
 export interface ConfirmRecord extends ConfirmInput {
@@ -80,6 +86,26 @@ function nextId(): string {
   return `fb-${seq}`;
 }
 
+/** The clocks of toasts: when each ends, or what is left of it while held. */
+const clocks = new Map<string, { timer?: ReturnType<typeof setTimeout>; ends: number; left: number; gone: () => void }>();
+
+function run(id: string, left: number, gone: () => void): void {
+  clocks.set(id, { timer: setTimeout(() => { clocks.delete(id); gone(); }, left), ends: performance.now() + left, left, gone });
+}
+function stop(id: string): void {
+  clearTimeout(clocks.get(id)?.timer);
+  clocks.delete(id);
+}
+
+/** Its time stops while somebody reads it or is about to press its button. */
+export function holdToast(id: string, held: boolean): void {
+  const clock = clocks.get(id);
+  if (!clock || held === (clock.timer === undefined)) return;
+  if (!held) { run(id, clock.left, clock.gone); return; }
+  clearTimeout(clock.timer);
+  clocks.set(id, { ends: 0, left: Math.max(clock.ends - performance.now(), 0), gone: clock.gone });
+}
+
 function set(next: FeedbackState): void {
   state = next;
   listeners.forEach(l => l());
@@ -106,12 +132,15 @@ export function toast(input: ToastInput): string {
     duration: input.duration ?? DEFAULT_DURATION[kind],
     ...(input.action ? { action: input.action } : {}),
     ...(input.onClose ? { onClose: input.onClose } : {}),
+    ...(input.busy ? { busy: true } : {}),
   };
   set({ ...state, toasts: [...state.toasts, rec] });
+  if (rec.duration > 0) run(id, rec.duration, () => dismissToast(id));
   return id;
 }
 
 export function dismissToast(id: string): void {
+  stop(id);
   if (!state.toasts.some(t => t.id === id)) return;
   set({ ...state, toasts: state.toasts.filter(t => t.id !== id) });
 }
@@ -135,9 +164,10 @@ export function resolveConfirm(id: string, ok: boolean): void {
 /** Test helper — clears all state and resolves any pending confirms as false. */
 export function __resetFeedback(): void {
   state.confirms.forEach(c => c.resolve(false));
+  for (const id of [...clocks.keys()]) stop(id);
   state = { toasts: [], confirms: [] };
+  paneState = null;
   seq = 0;
-  clearPaneToast();
 }
 
 // ── Pane toasts (v0.8.2 im.md §10) ─────────────────────────────────────────
@@ -157,13 +187,12 @@ export interface PaneToastInput {
 export interface PaneToastRecord extends PaneToastInput { id: string }
 
 let paneState: PaneToastRecord | null = null;
-let paneTimer: ReturnType<typeof setTimeout> | null = null;
 const paneListeners = new Set<() => void>();
 
 function setPane(next: PaneToastRecord | null): void {
+  if (paneState) stop(paneState.id);
   paneState = next;
-  if (paneTimer) { clearTimeout(paneTimer); paneTimer = null; }
-  if (next) paneTimer = setTimeout(() => { if (paneState?.id === next.id) setPane(null); }, PANE_TOAST_MS);
+  if (next) run(next.id, PANE_TOAST_MS, () => dismissPaneToast(next.id));
   paneListeners.forEach(listener => listener());
 }
 
@@ -195,10 +224,4 @@ export function subscribePaneToast(listener: () => void): () => void {
 
 export function getPaneToast(): PaneToastRecord | null {
   return paneState;
-}
-
-function clearPaneToast(): void {
-  if (paneTimer) clearTimeout(paneTimer);
-  paneTimer = null;
-  paneState = null;
 }

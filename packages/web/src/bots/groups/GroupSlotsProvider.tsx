@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { BotView } from '../bots-client.js';
 import type { ConversationStore } from '../../conversations/conversation-store.js';
 import { GroupSlotsContext, INERT_GROUP_SLOTS, type GroupSlots } from '../../conversations/group-slots.js';
-import { nextClientKey, sentMentions } from '../../conversations/scope-memory.js';
+import { nextClientKey } from '../../conversations/scope-memory.js';
 import type { ConversationMessage } from '../../conversations/shared-types.js';
 import { useT } from '../../i18n/index.js';
 import { useImDirectoryVersion } from '../../conversations/im-directory.js';
@@ -23,11 +23,12 @@ import {
   type DirectoryPerson, type PairedDevice,
 } from '../../operations/groups.js';
 import type { RemoteBotSummary } from '@gian/shared';
+import { Alert, SideAdd } from '../../ui/index.js';
 import { NewAssistantDialog } from '../../assistants/AssistantDialogs.js';
 import { putBot, refreshBots } from '../bots-store.js';
 import { ChannelBrowserDialog } from './ChannelBrowserDialog.js';
 import { imRequest } from '../../conversations/host-im-extras.js';
-import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, MentionPicker, type DeviceRow, type MemberRow } from './GroupControls.js';
+import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, type DeviceRow, type MemberRow } from './GroupControls.js';
 import { MembersPanel, type PanelMember } from '../../conversations/MembersPanel.js';
 import type { PanelCandidate } from '../../conversations/MemberPicker.js';
 import { useChannelSlack } from './channel-slack.js';
@@ -254,9 +255,11 @@ function useDirectoryPeople(): readonly DirectoryPerson[] | null {
 
 // ── Slots ──────────────────────────────────────────────────────────────────
 
-function CreateSlot() {
+function CreateSlot({ asRow }: { asRow?: boolean }) {
   const env = useEnv();
-  return <ChannelCreateButton onOpen={env.openCreateChannel} />;
+  const t = useT();
+  return asRow ? <SideAdd name={t('side.add.channels')} data-testid="channel-create-row" onClick={env.openCreateChannel} />
+    : <ChannelCreateButton onOpen={env.openCreateChannel} />;
 }
 
 function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -470,14 +473,6 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   );
 }
 
-function MentionSlot({ channelId, picked, text, onPick }: { channelId: string; rootId: string | null; picked: readonly string[]; text: string;
-  onPick: (botId: string, name: string) => void }) {
-  const members = useMembers(channelId);
-  // Only the picks still named in the words: one whose @Name was deleted can be picked again.
-  const named = useMemo(() => sentMentions(text, picked, botId => members.find(member => member.id === botId)?.name ?? null), [text, picked, members]);
-  return <MentionPicker members={members} picked={named} onPick={onPick} />;
-}
-
 /** The messages of one hint scope: the top level, or one thread. */
 function useScopeMessages(channelId: string, rootId: string | null) {
   const { store } = useEnv();
@@ -520,7 +515,7 @@ function HintSlot({ channelId, rootId, messageId }: { channelId: string; rootId:
       <HintChips candidates={shown} disabled={busy} messageId={messageId}
         onSelect={botId => run(() => runSelectGroupHint({ channelId, epoch: scope.epoch, rootId, messageId, botId, clientKey: nextClientKey() }))}
         onDismiss={() => run(() => runDismissGroupHint({ channelId, epoch: scope.epoch, rootId }))} />
-      {error && <p className="cv-fail" role="alert">{t('groups.hint.failed')}</p>}
+      {error && <Alert small tone="danger">{t('groups.hint.failed')}</Alert>}
     </>
   );
 }
@@ -535,7 +530,6 @@ function ExchangeSlot({ channelId, rootId }: { channelId: string; rootId: string
 const SLOTS: GroupSlots = Object.freeze({
   channelCreate: CreateSlot,
   membership: MembershipSlot,
-  mentionPicker: MentionSlot,
   hint: HintSlot,
   exchangePause: ExchangeSlot,
 });

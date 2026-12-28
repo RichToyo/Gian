@@ -1,66 +1,70 @@
 import { RefreshCw } from 'lucide-react';
 import type { OfficialQuotaSnapshot, UserAgentStatus } from '@gian/shared';
-import { QuotaWindowsList } from '../components/QuotaWindowsList.js';
 import { useT } from '../i18n/index.js';
 import { buildQuotaRow, quotaRefreshKey } from '../menubar/quota-row.js';
-import { Card, EmptyState } from '../ui/index.js';
+import { EmptyLine, EmptyState, IconButton, Meter, Row, Section, Spinner, Status, tip, type Tone } from '../ui/index.js';
+
+const TONE: Record<'normal' | 'warn' | 'danger', Tone> = { normal: 'accent', warn: 'warning', danger: 'danger' };
 
 /**
  * The Usage tab (agents-page.md §3): the official quota windows the Host
- * last saw for this Agent (`GET /api/agents/official-quota`), with refresh.
- * Old data stays visible while a refresh runs (no skeleton flicker).
+ * last saw for this Agent (`GET /api/agents/official-quota`), every one with
+ * what is left and when it starts anew, and a prepaid balance. Old data stays
+ * while a refresh runs.
  */
-export function AgentUsageTab({ agent, quota, refreshing, onRefresh }: {
+export function AgentUsageTab({ agent, quota, read, refreshing, onRefresh }: {
   agent: UserAgentStatus;
   quota: OfficialQuotaSnapshot | null;
+  /** The Host has answered, with something or not. */
+  read: boolean;
   refreshing: ReadonlySet<string>;
   onRefresh: (agentId: string) => void;
 }) {
   const t = useT();
   const account = quota?.accounts.find(candidate => candidate.agentIds.includes(agent.id)) ?? null;
-  if (!account) {
-    return (
-      <div className="agp-tabbody" data-testid="agent-usage-tab">
-        <EmptyState kind="empty" title={t('agents.usage.none')} description={t('agents.usage.noneHelp')} />
-      </div>
-    );
-  }
+  if (!account && !read) return <EmptyLine busy middle>{t('agents.usage.loading')}</EmptyLine>;
+  if (!account) return <EmptyState kind="empty" title={t('agents.usage.none')} description={t('agents.usage.noneHelp')} />;
   const row = buildQuotaRow(account, quota?.asOf ?? Date.now());
   const busy = refreshing.has(agent.id) || refreshing.has(quotaRefreshKey(account)) || row.loading;
+  const old = row.stale || row.errorLabel;
   return (
-    <div className="agp-tabbody" data-testid="agent-usage-tab">
-      <Card variant="padded" className="agp-card agp-quota" data-testid={`agent-quota-${agent.id}`}>
-        <div className="agp-card-head">
-          <strong>{t(row.isCli ? 'agents.usage.cli' : 'agents.usage.official')}</strong>
-          <span className="agp-spacer" />
-          {row.hasData && row.freshnessLabel && (
-            <span className={row.stale || row.errorLabel ? 'as-q-tag' : 'as-q-age'} title={row.freshnessTitle ?? undefined}>
-              {row.freshnessLabel}
-            </span>
-          )}
-          {!row.hasData && busy && <span className="as-q-skel" aria-label={`Loading ${agent.name} quota`} />}
-          {!row.hasData && !busy && row.emptyStatusText && (
-            <span className={`as-q-status${row.errorLabel ? ' is-error' : ''}`} title={row.freshnessTitle ?? undefined}>
-              {row.emptyStatusText}
-            </span>
-          )}
+    <Section
+      title={t(row.isCli ? 'agents.usage.cli' : 'agents.usage.official')}
+      aside={(
+        <>
+          {row.hasData && row.freshnessLabel && (old
+            ? <Status state="setup" {...tip(row.freshnessTitle ?? undefined)}>{row.freshnessLabel}</Status>
+            : <span {...tip(row.freshnessTitle ?? undefined)}>{row.freshnessLabel}</span>)}
           {row.refreshable && (
-            <button
-              type="button"
-              className={`btn icon ghost as-q-refresh${busy ? ' spinning' : ''}`}
-              disabled={busy}
-              aria-busy={busy || undefined}
-              data-testid={`agent-quota-refresh-${agent.id}`}
-              title={row.freshnessTitle ? `Refresh. ${row.freshnessTitle}` : 'Refresh'}
-              aria-label={row.errorLabel ? `Retry refresh ${agent.name} quota` : `Refresh ${agent.name} quota`}
-              onClick={() => onRefresh(agent.id)}
-            >
-              <RefreshCw size={14} aria-hidden />
-            </button>
+            <IconButton icon={busy ? <Spinner inButton /> : <RefreshCw />} label={t(row.errorLabel ? 'agents.usage.retry' : 'agents.usage.refresh').replace('{name}', agent.name)}
+                        hint={[t('agents.usage.refreshHint'), row.freshnessTitle].filter(Boolean).join('. ')} disabled={busy} aria-busy={busy || undefined}
+                        data-testid={`agent-quota-refresh-${agent.id}`} onClick={() => onRefresh(agent.id)} />
           )}
-        </div>
-        {row.hasData && <QuotaWindowsList row={row} classPrefix="as-q" complete />}
-      </Card>
-    </div>
+        </>
+      )}
+      data-testid={`agent-quota-${agent.id}`}
+    >
+      {!row.hasData && (busy
+        ? <Row label={<Status state="busy">{t('agents.usage.loading')}</Status>} />
+        : row.emptyStatusText && <Row label={<Status state={row.errorLabel ? 'failed' : 'off'} {...tip(row.freshnessTitle ?? undefined)}>{row.emptyStatusText}</Status>} />)}
+      {row.hasData && row.windows.map(win => (
+        <Row
+          key={win.id}
+          data-quota-window={win.id}
+          label={win.label}
+          help={(win.resetTitle ?? win.resetText) && <span data-testid="quota-reset-exact" {...tip(win.resetText ?? undefined)}>{win.resetTitle ?? win.resetText}</span>}
+          inline
+          control={(
+            <>
+              <span className="agent-usage"><Meter share={win.barRatio ?? 0} tone={TONE[win.tone]} /></span>
+              <span className="ui-row-value agent-usage-left">{win.remainingPercent === null ? '—' : t('agents.usage.left').replace('{n}', String(win.remainingPercent))}</span>
+            </>
+          )}
+        />
+      ))}
+      {row.hasData && row.balances.length > 0 && (
+        <Row label={t('agents.usage.balance')} inline data-quota-balance="true" control={<span className="ui-row-value">{row.balances.join(' · ')}</span>} />
+      )}
+    </Section>
   );
 }

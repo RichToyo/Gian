@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Session, SessionStatus } from '@gian/shared';
 import { sessionRowState } from '../src/botsv8/SessionRow.js';
 import { chatRowMenuEntries, type ChatRowActions } from '../src/components/chat-row-menu.js';
-import { canAddToLater, canMarkUnread, canToggleLater, sessionTabDot } from '../src/workbench/tab-status.js';
+import { canMarkUnread, sessionTabDot } from '../src/workbench/tab-status.js';
 import { EN } from '../src/i18n/en.js';
 
 // Owner 2026-12-05: a conversation shows only Running, Needs you (pending),
@@ -28,7 +28,10 @@ const actions: ChatRowActions = {
 
 describe('conversation status rules', () => {
   it('lists only Running, Needs you, Failed and unread Done', () => {
-    const label = (status: SessionStatus, unread: 0 | 1, active = false) => sessionRowState(session(status, unread), active, t)?.label ?? null;
+    const label = (status: SessionStatus, unread: 0 | 1, active = false) => {
+      const row = sessionRowState(session(status, unread), active);
+      return row && t(`status.${row.state}`);
+    };
     for (const unread of [0, 1] as const) {
       expect(label('running', unread)).toBe('Running');
       expect(label('pending', unread)).toBe('Needs you');
@@ -60,21 +63,6 @@ describe('conversation status rules', () => {
     expect(canMarkUnread(null)).toBe(false);
   });
 
-  it('lets only a Done conversation go in Later, read or not, and toggles it out again', () => {
-    for (const unread of [0, 1] as const) {
-      expect(canAddToLater(session('done', unread))).toBe(true);
-      expect(canToggleLater(session('done', unread))).toBe(true);
-    }
-    const inLater = { ...session('done', 0), later_at: '2026-12-05T08:00:00.000Z' };
-    expect(canAddToLater(inLater)).toBe(false);
-    expect(canToggleLater(inLater)).toBe(true);
-    for (const status of ['running', 'pending', 'error', 'new'] as const) {
-      expect(canAddToLater(session(status, 0))).toBe(false);
-      expect(canToggleLater(session(status, 0))).toBe(false);
-    }
-    expect(canToggleLater(null)).toBe(false);
-  });
-
   it('offers Mark as unread in the row menu only for a read Done conversation', () => {
     const ids = (s: Session) => chatRowMenuEntries(s, {}, actions, t).map(entry => entry.id);
     expect(ids(session('done', 0))).toContain('mark-unread');
@@ -90,11 +78,11 @@ describe('a conversation the owner did not start (owner 2026-12-07)', () => {
     ({ ...session(status, unread), created_by_actor_kind: 'internal_session' }) as Session;
 
   it('waiting on its bot reads as running, and it is never unread, on its row and its tab', () => {
-    expect(sessionRowState(quiet('pending', 0), false, t)?.tone).toBe('work');
-    expect(sessionRowState(quiet('done', 1), false, t)).toBeNull();
-    expect(sessionRowState(quiet('error', 0), false, t)?.tone).toBe('fail');
+    expect(sessionRowState(quiet('pending', 0), false)?.state).toBe('running');
+    expect(sessionRowState(quiet('done', 1), false)).toBeNull();
+    expect(sessionRowState(quiet('error', 0), false)?.state).toBe('failed');
     const workerWithBotsOff = { ...quiet('pending', 0), quiet_for_owner: false };
-    expect(sessionRowState(workerWithBotsOff, false, t)?.tone).toBe('need');
+    expect(sessionRowState(workerWithBotsOff, false)?.state).toBe('needs');
     expect(sessionTabDot(workerWithBotsOff, false)).toBe('pending');
     expect(sessionTabDot(quiet('pending', 0), false)).toBe('running');
     expect(sessionTabDot(quiet('done', 1), false)).toBeNull();

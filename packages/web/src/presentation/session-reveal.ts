@@ -81,22 +81,6 @@ export function retireSessionReveal(): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** A rail child's show-more cap finished raising, so the target row may now
- *  be in the DOM. The rail re-runs its scroll pass on this signal — a child
- *  re-render alone never re-fires the parent's effects. */
-const readinessListeners = new Set<() => void>();
-
-export function notifyRevealRowReady(): void {
-  for (const listener of [...readinessListeners]) listener();
-}
-
-export function subscribeRevealRowReady(listener: () => void): () => void {
-  readinessListeners.add(listener);
-  return () => {
-    readinessListeners.delete(listener);
-  };
-}
-
 /** Scroll `row` into view inside the rail's own scroll container only —
  *  never a page-level scrollIntoView, which would drag the chat pane. */
 export function scrollRowIntoContainerView(container: HTMLElement, row: HTMLElement): void {

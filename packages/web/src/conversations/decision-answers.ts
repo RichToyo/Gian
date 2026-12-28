@@ -28,6 +28,8 @@ export type DecisionTarget = NonNullable<ConversationDecision['target']>;
 export interface DecisionAnswerState {
   status: 'sending' | 'failed' | 'answered';
   optionId: string;
+  /** What was typed with it. */
+  inputs: DecisionAnswerInputs;
   /** Where the card was answered (the request's target). */
   target: DecisionTarget;
   /** The Host's reason when the answer failed. */
@@ -101,17 +103,17 @@ export class DecisionAnswers {
   }
 
   private run(occurrenceId: string, attempt: Attempt): Promise<DecisionAnswerReceipt | null> {
-    const { optionId, target } = attempt.envelope.params;
-    this.set(occurrenceId, { status: 'sending', optionId, target, error: null, receipt: null });
+    const { optionId, target, inputs } = attempt.envelope.params;
+    this.set(occurrenceId, { status: 'sending', optionId, inputs, target, error: null, receipt: null });
     attempt.inFlight = this.answer(attempt.envelope).then(
       receipt => {
         attempt.inFlight = null;
-        this.set(occurrenceId, { status: 'answered', optionId, target, error: null, receipt });
+        this.set(occurrenceId, { status: 'answered', optionId, inputs, target, error: null, receipt });
         return receipt;
       },
       (error: unknown) => {
         attempt.inFlight = null;
-        this.set(occurrenceId, { status: 'failed', optionId, target, error: error instanceof Error ? error.message : String(error), receipt: null });
+        this.set(occurrenceId, { status: 'failed', optionId, inputs, target, error: error instanceof Error ? error.message : String(error), receipt: null });
         return null;
       },
     );

@@ -13,10 +13,8 @@ import {
   resetAttentionBurstState,
   saveDeviceNotificationPrefs,
   surfaceShowsAttention,
-  visibleNotificationSurfaces,
   visibleSessionOf,
 } from '../src/notifications.js';
-import { tabKey, type TabRef } from '../src/workbench/model.js';
 
 class FakeNotification {
   static permission: NotificationPermission = 'granted';
@@ -391,47 +389,29 @@ describe('maybeNotifyForAttention', () => {
 });
 
 describe('what is on screen, for suppression (R-UI4)', () => {
-  const tab = (ref: TabRef) => ({ id: tabKey(ref), ref, preview: false });
-  const pane = (id: string, refs: TabRef[], active: TabRef | null) => ({ id, tabs: refs.map(tab), activeTabId: active ? tabKey(active) : null, recent: [] });
-  const chat1: TabRef = { kind: 'chat', sessionId: 'sess-1' };
-  const build: TabRef = { kind: 'conversation', channelId: 'build' };
-  const settings: TabRef = { kind: 'settings' };
-  const threads = (open: Record<string, string>) => (channelId: string) => open[channelId] ?? null;
-
-  it('is each pane’s front tab: a chat’s session, a conversation and its open sidebar thread', () => {
-    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], chat1)], focusedPaneId: 'p1' }, threads({})))
-      .toEqual([{ kind: 'session', sessionId: 'sess-1' }]);
-    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], build)], focusedPaneId: 'p1' }, threads({ build: 'question' })))
-      .toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: 'question' }]);
-    expect(visibleNotificationSurfaces({ panes: [pane('p1', [build], build)], focusedPaneId: 'p1' }, threads({})))
-      .toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: null }]);
-  });
-
-  it('never the last-selected session behind another tab (a conversation, Settings)', () => {
-    const surfaces = visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], build)], focusedPaneId: 'p1' }, threads({}));
-    expect(visibleSessionOf(surfaces)).toBeNull();
-    expect(surfaceShowsAttention(surfaces, { session_id: 'sess-1' })).toBe(false);
-    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, settings], settings)], focusedPaneId: 'p1' }, threads({}))).toEqual([]);
-    expect(visibleNotificationSurfaces({ panes: [pane('p1', [], null)], focusedPaneId: 'p1' }, threads({}))).toEqual([]);
-  });
-
-  it('both panes of a split, the focused one first', () => {
-    const surfaces = visibleNotificationSurfaces({ panes: [pane('p1', [chat1], chat1), pane('p2', [build], build)], focusedPaneId: 'p2' }, threads({}));
-    expect(surfaces).toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: null }, { kind: 'session', sessionId: 'sess-1' }]);
-    expect(visibleSessionOf(surfaces)).toBe('sess-1');
-  });
-
-  it('a channel_entry: a post while its conversation shows; a thread reply only while that thread is open', () => {
+  it('a channel_entry: a post while the messages of its conversation show; a thread reply only while that thread is open', () => {
     const entry = (rootId: string | null) => ({ session_id: 'bot-session',
       target: { type: 'channel_entry' as const, channel_id: 'build', epoch: 'epoch-1', root_id: rootId, entry_id: 'reply-2' } });
-    const conversation = (threadRootId: string | null) => [{ kind: 'conversation' as const, channelId: 'build', threadRootId }];
-    expect(surfaceShowsAttention(conversation(null), entry(null))).toBe(true);
-    expect(surfaceShowsAttention(conversation('question'), entry(null))).toBe(true);
-    expect(surfaceShowsAttention(conversation('question'), entry('question'))).toBe(true);
-    expect(surfaceShowsAttention(conversation(null), entry('question'))).toBe(false);
-    expect(surfaceShowsAttention(conversation('other'), entry('question'))).toBe(false);
+    const shows = (...roots: Array<string | null>) => roots.map(threadRootId => ({ kind: 'conversation' as const, channelId: 'build', threadRootId }));
+    expect(surfaceShowsAttention(shows(null), entry(null))).toBe(true);
+    expect(surfaceShowsAttention(shows(null, 'question'), entry(null))).toBe(true);
+    expect(surfaceShowsAttention(shows(null, 'question'), entry('question'))).toBe(true);
+    // v0.8.5: under its thread on a narrow page, its messages aren't seen.
+    expect(surfaceShowsAttention(shows('question'), entry(null))).toBe(false);
+    expect(surfaceShowsAttention(shows('question'), entry('question'))).toBe(true);
+    expect(surfaceShowsAttention(shows(null), entry('question'))).toBe(false);
+    expect(surfaceShowsAttention(shows(null, 'other'), entry('question'))).toBe(false);
     expect(surfaceShowsAttention([{ kind: 'conversation', channelId: 'ops', threadRootId: null }], entry(null))).toBe(false);
     // The bot's own session on screen does not hide a conversation entry.
     expect(surfaceShowsAttention([{ kind: 'session', sessionId: 'bot-session' }], entry(null))).toBe(false);
+  });
+
+  it('a session or a side chat by its own id', () => {
+    const shows = [{ kind: 'conversation' as const, channelId: 'build', threadRootId: null }, { kind: 'session' as const, sessionId: 'side-1' }];
+    expect(visibleSessionOf(shows)).toBe('side-1');
+    expect(visibleSessionOf(shows.slice(0, 1))).toBeNull();
+    expect(surfaceShowsAttention(shows, { session_id: 'side-1' })).toBe(true);
+    expect(surfaceShowsAttention(shows, { session_id: 'parent' })).toBe(false);
+    expect(surfaceShowsAttention(shows, { session_id: 'parent', target: { type: 'side_chat', sidechat_id: 'side-1', session_id: 'parent' } as never })).toBe(true);
   });
 });

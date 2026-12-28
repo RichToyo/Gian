@@ -18,11 +18,16 @@
  * management pair) and `slack-bridge:app:{appId}` (Delete Slack app).
  */
 import {
+  auditSlackBridgeApp,
+  clearSlackConfigToken,
   createSlackBridgeApp,
   deleteSlackBridgeApp,
   deleteSlackBridgeBot,
   deleteSlackBridgeChannel,
+  finishSlackBridgeBot,
+  rotateSlackConfigToken,
   saveSlackBridgeAppTokens,
+  saveSlackConfigToken,
   syncSlackBridge,
   updateSlackBridgeApp,
   testSlackBridgeBot,
@@ -39,6 +44,9 @@ import {
   type SlackBridgePrimaryTestResult,
   type SlackBridgeStatus,
   type SlackBridgeVerification,
+  type SlackAppDiff,
+  type SlackBotReport,
+  type SlackConfigTokenStatus,
 } from '../api.js';
 import { createOperationDispatcher, type OperationDispatcher } from './dispatcher.js';
 import { registry } from './registry.js';
@@ -88,6 +96,9 @@ const POLICIES: Record<SlackBridgeOperationName, OperationPolicy> = {
   'slackBridge.createApp': 'pending',
   'slackBridge.updateApp': 'pending',
   'slackBridge.deleteApp': 'pending',
+  'slackBridge.renewAppTokens': 'pending',
+  'slackBridge.checkApp': 'pending',
+  'slackBridge.finishBot': 'pending',
 };
 for (const [name, policy] of Object.entries(POLICIES) as Array<[SlackBridgeOperationName, OperationPolicy]>) {
   registry.register(name, definition(policy));
@@ -166,6 +177,25 @@ export function requestSlackBridgeSync(dispatch: SlackBridgeDispatch | null | un
 export function saveSlackBridgeManagementTokens(dispatch: SlackBridgeDispatch | null | undefined,
   tokens: SlackBridgeAppTokens): Promise<SlackBridgeStatus> {
   return perform(dispatch, 'slackBridge.saveAppTokens', SLACK_BRIDGE_APP_TOKENS_KEY, () => saveSlackBridgeAppTokens(tokens));
+}
+
+/** v0.8.5: the pair on a Host with onboarding; null removes it. */
+export function saveSlackBridgeConfigToken(dispatch: SlackBridgeDispatch | null | undefined, tokens: SlackBridgeAppTokens | null): Promise<SlackConfigTokenStatus> {
+  return perform(dispatch, 'slackBridge.saveAppTokens', SLACK_BRIDGE_APP_TOKENS_KEY, () => (tokens ? saveSlackConfigToken(tokens) : clearSlackConfigToken()));
+}
+
+export function renewSlackBridgeConfigToken(dispatch: SlackBridgeDispatch | null | undefined): Promise<SlackConfigTokenStatus> {
+  return perform(dispatch, 'slackBridge.renewAppTokens', SLACK_BRIDGE_APP_TOKENS_KEY, () => rotateSlackConfigToken());
+}
+
+/** v0.8.5: what the app in Slack lacks. */
+export function checkSlackBridgeBotApp(dispatch: SlackBridgeDispatch | null | undefined, botId: string, appId: string): Promise<SlackAppDiff> {
+  return perform(dispatch, 'slackBridge.checkApp', slackBridgeBotKey(botId), async () => (await auditSlackBridgeApp(botId, appId)).diff);
+}
+
+/** v0.8.5: whether a bot with saved tokens is this app's and really connected. */
+export function finishSlackBridgeBotSetup(dispatch: SlackBridgeDispatch | null | undefined, botId: string, appId: string, enable: boolean): Promise<SlackBotReport> {
+  return perform(dispatch, 'slackBridge.finishBot', slackBridgeBotKey(botId), () => finishSlackBridgeBot(botId, appId, enable));
 }
 
 /** 0.8.3: Create Slack app for a local bot (not installed, bound or started). */

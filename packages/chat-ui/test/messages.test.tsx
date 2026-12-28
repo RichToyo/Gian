@@ -1,11 +1,11 @@
-// chat-ui message bubbles: user (text / attachments / context / document /
-// echo states) and assistant (markdown, footer, copy, footer actions).
+// chat-ui messages as rows: the owner's (text / attachments / context /
+// document / how its sending goes) and the agent's.
 
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AssistantMessage, UserMessage } from '../src/items.js';
-import { ImageZoomContext, MessageAttachmentOpenContext, MessageAttachmentPreviewContext } from '../src/contexts.js';
+import { AssistantMessage, MessageFileFace, UserMessage } from '../src/items.js';
+import { ImageZoomContext, MessageAttachmentOpenContext, MessageAttachmentPreviewContext, MessageFileContext } from '../src/contexts.js';
 import type { MsgItem } from '../src/types.js';
 
 function userMsg(overrides: Partial<MsgItem> = {}): MsgItem {
@@ -37,7 +37,7 @@ describe('UserMessage', () => {
     expect(text.textContent).toBe('check https://example.com/docs please');
   });
 
-  it('orders user content: original bubble → attachments → translation block', () => {
+  it('orders user content: the words → attachments → translation block', () => {
     const { container } = render(
       <UserMessage item={userMsg({
         text: 'hello there',
@@ -48,7 +48,7 @@ describe('UserMessage', () => {
         },
       })} />,
     );
-    const body = container.querySelector('.msg-body')!;
+    const body = container.querySelector('.cv-main')!;
     const text = body.querySelector('.msg-text')!;
     const attachments = body.querySelector('.msg-attachments')!;
     const translation = body.querySelector('.translation-sent')!;
@@ -66,7 +66,7 @@ describe('UserMessage', () => {
         },
       })} sendStatus={<div className="translation-send-row">Translating</div>} />,
     );
-    const body = container.querySelector('.msg-body')!;
+    const body = container.querySelector('.cv-main')!;
     const row = body.querySelector('.translation-send-row')!;
     const translation = body.querySelector('.translation-sent')!;
     expect(row.textContent).toBe('Translating');
@@ -87,6 +87,21 @@ describe('UserMessage', () => {
     expect(link.querySelector('img')!.getAttribute('src')).toContain('shot.png');
     fireEvent.click(link);
     expect(zoom).toHaveBeenCalledWith('/api/sessions/s1/attachments/shot.png', 'shot.png');
+  });
+
+  it('gives a file to an app that shows it itself, and leaves pictures alone', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <MessageFileContext.Provider value={{ open, Card: ({ attachment }) => <button type="button" onClick={() => open(attachment, false)}><MessageFileFace attachment={attachment} note="gone" /></button> }}>
+        <UserMessage item={userMsg({
+          attachments: [{ name: 'log.txt', mime: 'text/plain', url: '/api/x/log.txt', size: 2048 }, { name: 'shot.png', mime: 'image/png', url: '/api/x/shot.png' }],
+        })} />
+      </MessageFileContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'log.txt gone' }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: '/api/x/log.txt' }), false);
+    expect(container.querySelector('.msg-file-att')).toBeNull();
+    expect(container.querySelector('a.msg-att')).not.toBeNull();
   });
 
   it('renders non-image attachments as download chips with size', () => {
@@ -410,13 +425,13 @@ describe('UserMessage', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('marks a pending echo and a failed echo distinctly', () => {
+  it('says of a message on its way that it is, and of a failed one that it failed', () => {
     const pending = render(<UserMessage item={userMsg({ pending: true })} />);
-    expect(pending.container.querySelector('.msg.user.pending')).not.toBeNull();
+    expect(pending.container.querySelector('.cv-msg')!.getAttribute('data-state')).toBe('pending');
     pending.unmount();
     const failed = render(<UserMessage item={userMsg({ failed: true })} />);
-    expect(failed.container.querySelector('.msg.user.failed')).not.toBeNull();
-    expect(screen.getByText('failed to send')).toBeInTheDocument();
+    expect(failed.container.querySelector('.cv-msg')!.getAttribute('data-state')).toBe('failed');
+    expect(screen.getByRole('alert')).toHaveTextContent('failed to send');
   });
 
   it('failed echo retry fires the injected callback', async () => {
@@ -431,7 +446,7 @@ describe('UserMessage', () => {
     const { container, rerender } = render(<UserMessage item={userMsg({ failed: true })} />);
     expect(screen.queryByText('Retry')).toBeNull();
     rerender(<UserMessage item={userMsg({ pending: true })} sendUnknown />);
-    expect(container.querySelector('.msg-state-unknown')!.textContent).toBe('may not have been sent');
+    expect(container.querySelector('.cv-say')!.textContent).toBe('may not have been sent');
   });
 });
 
@@ -441,27 +456,15 @@ describe('AssistantMessage', () => {
     expect(container.querySelector('.msg-text.md strong')!.textContent).toBe('done');
   });
 
-  it('hides the footer unless tail/copyable/actions call for it', () => {
+  it('names its author and the time, and goes on without either', () => {
     const { container, rerender } = render(<AssistantMessage item={assistantMsg()} />);
-    expect(container.querySelector('.msg-foot')).toBeNull();
-    rerender(<AssistantMessage item={assistantMsg()} showFooter />);
-    expect(container.querySelector('.msg-foot .msg-time')).not.toBeNull();
-  });
-
-  it('copyable adds a copy button; footerActions render as given', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    const { container } = render(
-      <AssistantMessage item={assistantMsg()} copyable footerActions={<button type="button" className="fork-turn-btn">F</button>} />,
-    );
-    expect(container.querySelector('.msg-copy')).not.toBeNull();
-    expect(container.querySelector('.fork-turn-btn')).not.toBeNull();
-    fireEvent.click(container.querySelector('.msg-copy')!);
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('**done**'));
-  });
-
-  it('continuation bubbles suppress the header spacing class', () => {
-    const { container } = render(<AssistantMessage item={assistantMsg()} hideAvatar />);
-    expect(container.querySelector('.msg.continuation')).not.toBeNull();
+    expect(container.querySelector('.cv-hd b')!.textContent).toBe('Agent');
+    expect(container.querySelector('.cv-hd time')).not.toBeNull();
+    expect(container.querySelector('.cv-gut-time')).toBeNull();
+    rerender(<AssistantMessage item={assistantMsg()} continued />);
+    expect(container.querySelector('.cv-hd')).toBeNull();
+    // Its time is in the margin, and a screen reader still hears who it is.
+    expect(container.querySelector('.cv-gut-time time')).not.toBeNull();
+    expect(container.querySelector('.visually-hidden')!.textContent).toBe('Agent');
   });
 });

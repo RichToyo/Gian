@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   productExecutorForPluginId,
   type ProxyCatalogItem,
@@ -7,7 +7,7 @@ import {
 import { loadAgentDraftDefaults } from '../api.js';
 import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
-import { Button, Dialog } from '../ui/index.js';
+import { Alert, Button, Dialog, EmptyLine, Field, FieldError, Input, Radio, Select } from '../ui/index.js';
 
 /** What the dialog reads from a catalog item (download-mode items included). */
 export type AgentDialogIntegration = Pick<ProxyCatalogItem, 'pluginId' | 'displayName' | 'tagline' | 'logo' | 'runtime'>;
@@ -24,7 +24,7 @@ export interface CreateAgentDialogInput {
   installProxy?: boolean;
 }
 
-/** Sentinel value of the Integration <select> for the Custom mode (ADR-0102):
+/** Sentinel value of the Integration select for the Custom mode (ADR-0102):
  *  the user supplies the Runtime and HOME; the Proxy stays an installed
  *  Integration. Never a real pluginId. */
 export const CUSTOM_INTEGRATION = '__custom__';
@@ -80,7 +80,7 @@ export function AgentDialog({
   error: string;
   fieldErrors?: AgentDialogFieldErrors;
   onPickHome: () => Promise<string | null>;
-  onPickRuntime: () => Promise<string | null>;
+  onPickRuntime: (path?: string) => Promise<string | null>;
   onSubmit: (input: CreateAgentDialogInput) => void;
   onClose: () => void;
 }) {
@@ -248,202 +248,118 @@ export function AgentDialog({
     });
   }
 
+  const browse = (pick: () => Promise<string | null>, set: (path: string) => void) => (
+    <Button onClick={() => { void pick().then(path => { if (path) set(path); }); }}>{t('settings.agents.browse')}</Button>
+  );
+  const homePath = (
+    <div className="wsn-row">
+      <Input code aria-label="HOME Path" value={customHome} placeholder="/absolute/path/to/home"
+             onChange={event => setCustomHome(event.target.value)} />
+      {browse(onPickHome, setCustomHome)}
+    </div>
+  );
+  const home = (mode: 'default' | 'managed' | 'custom', words: ReactNode, help?: string) => (
+    <Radio name="agent-home-mode" value={mode} checked={homeMode === mode} disabled={checkingHome || (mode === 'default' && defaultHomeInUse)}
+           help={help} onCheckedChange={() => { homeChoiceRef.current = 'explicit'; selectHome(mode); }}>
+      {words}
+    </Radio>
+  );
+
   return (
     <Dialog
-      open
-      size="md"
-      className="agp-dialog agp-dialog-md"
       title={t('agents.add.dialog.title')}
-      onClose={() => { if (!busy) onClose(); }}
-      dismissOnScrim={!busy}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onSubmit={create}
+      data-testid="agent-create-dialog"
       footer={(
-        <div className="agp-add-foot">
-          {disabledReason && <span className="agp-muted agp-small agp-add-why" id="agent-create-why" data-testid="agent-create-why">{disabledReason}</span>}
-          <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
-          <Button variant="primary" data-testid="agent-create-save" disabled={createDisabled}
-                  aria-describedby={disabledReason ? 'agent-create-why' : undefined} onClick={create}>
+        <>
+          {disabledReason && <span className="is-apart" id="agent-create-why" data-testid="agent-create-why">{disabledReason}</span>}
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" type="submit" data-testid="agent-create-save" busy={busy} disabled={createDisabled}
+                  aria-describedby={disabledReason ? 'agent-create-why' : undefined}>
             {busy ? t('agents.add.dialog.creating') : t('agents.add.dialog.create')}
           </Button>
-        </div>
+        </>
       )}
     >
-      <div className="wsn-form agp-add" data-testid="agent-create-dialog">
-        <div className="field">
-          <div className="field-lbl">
-            <span>{t('agents.integration')}</span>
-            <span className="field-hint">{t(isCustom
-              ? 'agents.add.dialog.customHint'
-              : 'agents.add.dialog.integrationHint')}</span>
-          </div>
-          {offered.length > 0 || customIntegrations.length > 0 ? (
-            <select
-              className="select"
-              aria-label={t('agents.integration')}
-              value={pluginId}
-              disabled={busy}
-              autoFocus
-              onChange={event => setPluginId(event.target.value)}
-            >
-              {integrations.map(item => (
-                <option key={item.pluginId} value={item.pluginId}>{item.displayName}</option>
-              ))}
-              {installable.length > 0 && (
-                <optgroup label={t('agents.add.dialog.downloads')}>
-                  {installable.map(item => (
-                    <option key={item.pluginId} value={item.pluginId}>{item.displayName}</option>
-                  ))}
-                </optgroup>
-              )}
-              <option value={CUSTOM_INTEGRATION}>{t('agents.add.dialog.custom')}</option>
-            </select>
-          ) : (
-            <p className="s2-help">{t('agents.add.dialog.noneAvailable')}</p>
-          )}
-          {selected && (
-            <span className="rt-line">
-              <AgentLogo proxy={null} logo={builtInAgentLogo(selected.pluginId) ?? NO_AGENT_LOGO} fallback={selected.displayName} size={20} />
-              <span className="hint">{selected.tagline}</span>
-            </span>
-          )}
-          {installsProxy && installHints[pluginId] && (
-            <p className="agp-add-hint" data-testid="agent-create-download-hint">{installHints[pluginId]}</p>
-          )}
-        </div>
-
-        {isCustom && (
-          <>
-            <div className="field">
-              <div className="field-lbl">
-                <span>{t('agents.add.dialog.customProxy')}</span>
-                <span className="field-hint">{t('agents.add.dialog.customProxyHint')}</span>
-              </div>
-              <select
-                className="select"
-                aria-label={t('agents.add.dialog.customProxy')}
-                value={customProxyId}
-                disabled={busy}
-                onChange={event => setCustomProxyId(event.target.value)}
-              >
-                {customIntegrations.map(item => (
-                  <option key={item.pluginId} value={item.pluginId}>{item.displayName}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <div className="field-lbl">
-                <span>{t('agents.add.dialog.runtimePath')}</span>
-                <span className="field-hint">{t('agents.add.dialog.runtimePathHint')}</span>
-              </div>
-              <div className="wsn-row">
-                <input className="input mono" aria-label={t('agents.add.dialog.runtimePath')}
-                       value={runtimePath} disabled={busy}
-                       placeholder="/absolute/path/to/runtime"
-                       onChange={event => setRuntimePath(event.target.value)}
-                       onKeyDown={event => { if (event.key === 'Enter') create(); }} />
-                <button type="button" className="btn sm secondary" disabled={busy}
-                        onClick={() => { void onPickRuntime().then(path => {
-                          if (path) setRuntimePath(path);
-                        }); }}>
-                  {t('settings.agents.browse')}
-                </button>
-              </div>
-              {fieldErrors?.runtime && <p className="field-error" role="alert">{fieldErrors.runtime}</p>}
-            </div>
-          </>
+      <Field label={t('agents.integration')} help={t(isCustom ? 'agents.add.dialog.customHint' : 'agents.add.dialog.integrationHint')}>
+        {offered.length > 0 || customIntegrations.length > 0 ? (
+          <Select
+            aria-label={t('agents.integration')}
+            data-testid="agent-create-integration"
+            value={pluginId}
+            onValueChange={setPluginId}
+            options={[
+              ...integrations.map(item => ({ value: item.pluginId, label: item.displayName })),
+              ...installable.map(item => ({ value: item.pluginId, label: item.displayName, group: t('agents.add.dialog.downloads') })),
+              { value: CUSTOM_INTEGRATION, label: t('agents.add.dialog.custom') },
+            ]}
+          />
+        ) : (
+          <EmptyLine>{t('agents.add.dialog.noneAvailable')}</EmptyLine>
         )}
+        {selected && (
+          <span className="agent-add-about">
+            <AgentLogo proxy={null} logo={builtInAgentLogo(selected.pluginId) ?? NO_AGENT_LOGO} fallback={selected.displayName} size={20} />
+            <span className="hint">{selected.tagline}</span>
+          </span>
+        )}
+        {installsProxy && installHints[pluginId] && (
+          <Alert small data-testid="agent-create-download-hint">{installHints[pluginId]}</Alert>
+        )}
+      </Field>
 
-        <div className="field">
-          <div className="field-lbl">
-            <span>HOME Path</span>
-            <span className="field-hint">{t(isCustom
-              ? 'agents.add.dialog.customHomeHint'
-              : 'agents.add.dialog.homeFixed')}</span>
-          </div>
-          {isCustom ? (
+      {isCustom && (
+        <>
+          <Field label={t('agents.add.dialog.customProxy')} help={t('agents.add.dialog.customProxyHint')}>
+            <Select
+              aria-label={t('agents.add.dialog.customProxy')}
+              data-testid="agent-create-proxy"
+              value={customProxyId}
+              onValueChange={setCustomProxyId}
+              options={customIntegrations.map(item => ({ value: item.pluginId, label: item.displayName }))}
+            />
+          </Field>
+          <Field label={t('agents.add.dialog.runtimePath')} help={t('agents.add.dialog.runtimePathHint')} error={fieldErrors?.runtime}>
+            <div className="wsn-row">
+              <Input code aria-label={t('agents.add.dialog.runtimePath')} value={runtimePath} placeholder="/absolute/path/to/runtime"
+                     onChange={event => setRuntimePath(event.target.value)} />
+              {browse(() => onPickRuntime(runtimePath.trim()), setRuntimePath)}
+            </div>
+          </Field>
+        </>
+      )}
+
+      {isCustom ? (
+        <Field label="HOME Path" help={t('agents.add.dialog.customHomeHint')} error={fieldErrors?.home}>{homePath}</Field>
+      ) : (
+        <Field group={homeSupported} label="HOME Path" help={t('agents.add.dialog.homeFixed')} error={fieldErrors?.home} errorTestId="agent-home-error">
+          {!homeSupported ? <Input aria-label="HOME Path" value={t('agents.home.external')} disabled /> : (
             <>
-              <div className="wsn-row">
-                <input className="input mono" aria-label="HOME Path"
-                       value={customHome} disabled={busy}
-                       placeholder="/absolute/path/to/home"
-                       onChange={event => setCustomHome(event.target.value)}
-                       onKeyDown={event => { if (event.key === 'Enter') create(); }} />
-                <button type="button" className="btn sm secondary" disabled={busy}
-                        onClick={() => { void onPickHome().then(path => {
-                          if (path) setCustomHome(path);
-                        }); }}>
-                  {t('settings.agents.browse')}
-                </button>
-              </div>
-              {fieldErrors?.home && <p className="field-error" role="alert">{fieldErrors.home}</p>}
-            </>
-          ) : !homeSupported ? (
-            <input className="input" aria-label="HOME Path"
-                   value={t('agents.home.external')} disabled />
-          ) : (
-            <>
-              {defaultHome && (
-                <>
-                  <label className="home-custom">
-                    <input type="radio" name="agent-home-mode" value="default"
-                           checked={homeMode === 'default'} disabled={busy || checkingHome || defaultHomeInUse}
-                           onChange={() => { homeChoiceRef.current = 'explicit'; selectHome('default'); }} />
-                    {t('agents.add.dialog.defaultHome')} <span className="mono">{defaultHome}</span>
-                  </label>
-                  {defaultHomeInUse && <p className="s2-help">{t('agents.add.dialog.defaultInUse')}</p>}
-                </>
-              )}
+              {defaultHome && home('default', <>{t('agents.add.dialog.defaultHome')} <span className="mono">{defaultHome}</span></>,
+                defaultHomeInUse ? t('agents.add.dialog.defaultInUse') : undefined)}
               {defaultUnavailable && !defaultHome && (
                 defaultProbeCode
-                  ? <p className="field-error" role="alert" data-testid="agent-default-probe-reason">
+                  ? <FieldError data-testid="agent-default-probe-reason">
                       {t(defaultProbeCode === 'RUNTIME_FINGERPRINT_BUDGET'
                         ? 'agents.add.dialog.runtimeBudget'
                         : 'agents.add.dialog.probeFailed')}
-                    </p>
-                  : <p className="s2-help">{t('agents.add.dialog.defaultUnavailable')}</p>
+                    </FieldError>
+                  : <p className="ui-field-help">{t('agents.add.dialog.defaultUnavailable')}</p>
               )}
-              <label className="home-custom">
-                <input type="radio" name="agent-home-mode" value="managed"
-                       checked={homeMode === 'managed'} disabled={busy || checkingHome}
-                       onChange={() => { homeChoiceRef.current = 'explicit'; selectHome('managed'); }} />
-                {t('agents.add.dialog.newHome')}
-              </label>
-              <label className="home-custom">
-                <input type="radio" name="agent-home-mode" value="custom"
-                       checked={homeMode === 'custom'} disabled={busy || checkingHome}
-                       onChange={() => { homeChoiceRef.current = 'explicit'; selectHome('custom'); }} />
-                {t('agents.add.dialog.existingHome')}
-              </label>
-              {homeMode === 'custom' && (
-                <div className="wsn-row">
-                  <input className="input mono" aria-label="HOME Path"
-                         value={customHome} disabled={busy}
-                         placeholder="/absolute/path/to/home"
-                         onChange={event => setCustomHome(event.target.value)}
-                         onKeyDown={event => { if (event.key === 'Enter') create(); }} />
-                  <button type="button" className="btn sm secondary" disabled={busy}
-                          onClick={() => { void onPickHome().then(path => {
-                            if (path) setCustomHome(path);
-                          }); }}>
-                    {t('settings.agents.browse')}
-                  </button>
-                </div>
-              )}
+              {home('managed', t('agents.add.dialog.newHome'))}
+              {home('custom', t('agents.add.dialog.existingHome'))}
+              {homeMode === 'custom' && homePath}
               {homeMode === 'custom' && productExecutorForPluginId(pluginId) === 'zcode'
-                && <p className="s2-help">{t('agents.add.dialog.zcodeHomeHelp')}</p>}
+                && <p className="ui-field-help">{t('agents.add.dialog.zcodeHomeHelp')}</p>}
             </>
           )}
-        </div>
+        </Field>
+      )}
 
-        {!isCustom && fieldErrors?.runtime && (
-          <p className="field-error" role="alert" data-testid="agent-runtime-error">{fieldErrors.runtime}</p>
-        )}
-        {!isCustom && fieldErrors?.home && (
-          <p className="field-error" role="alert" data-testid="agent-home-error">{fieldErrors.home}</p>
-        )}
-
-        {error && <p className="spaces-error" role="alert">{error}</p>}
-      </div>
+      {!isCustom && fieldErrors?.runtime && <FieldError data-testid="agent-runtime-error">{fieldErrors.runtime}</FieldError>}
     </Dialog>
   );
 }

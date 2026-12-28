@@ -197,10 +197,11 @@ export function presentAssistantItems(
 export const WORKER_SPEC_PREFIX = '[Supervised Gian Worker] ';
 
 /**
- * Shows a Worker's chat the way the mockup reads: the assistant's task as
- * "[From Release bot] …", without the Host's supervision boilerplate.
+ * Shows a Worker's chat the way the mockup reads: the bot's task without the
+ * Host's supervision boilerplate. The bot is the author of its row
+ * (transcript/authors.tsx); one that is gone is named in the words.
  */
-export function presentWorkerItems(items: TranscriptItem[], assistantName: string | null): TranscriptItem[] {
+export function presentWorkerItems(items: TranscriptItem[], botKnown: boolean): TranscriptItem[] {
   if (!items.some(item => item.kind === 'user' && item.text.startsWith(WORKER_SPEC_PREFIX))) return items;
   return items.map(item => {
     if (item.kind !== 'user' || !item.text.startsWith(WORKER_SPEC_PREFIX)) return item;
@@ -210,7 +211,7 @@ export function presentWorkerItems(items: TranscriptItem[], assistantName: strin
       composerDocument?: unknown;
       contextItems?: unknown;
     };
-    return { ...rest, text: `[From ${assistantName ?? 'your assistant'}] ${spec}` } as MsgItem;
+    return { ...rest, text: botKnown ? spec : `[From your assistant] ${spec}` } as MsgItem;
   });
 }
 
@@ -225,7 +226,13 @@ const PART_START = /\n\n(?=Owner(?: \(work item [^)]+\))?: |Owner opened work it
 /** An urgent Worker event steered into a running turn, as one line. */
 const STEERED_PART = /^\[Gian, while you work\] ([\s\S]*)$/;
 const OWNER_PART = /^Owner(?: \(work item [^)]+\))?: ([\s\S]*)$/;
-const EVENT_PART = /^\[Gian event \/ ([^/\]\n]+) \/ ([^/\]\n]+) \/ ([^\]\n]+)\](?: \(work item ([^)]+)\))?\n([\s\S]*)$/;
+/** After the event's id: its work item, and for a bot in a channel where its
+ *  answer goes ("conversation_id: … root_id: …"), which is for the bot only. */
+const EVENT_PART = /^\[Gian event \/ ([^/\]\n]+) \/ ([^/\]\n]+) \/ ([^\]\n]+)\](?: \(work item ([^)]+)\))?[^\n]*\n([\s\S]*)$/;
+/** A Worker's event as the Go Host words it for the bot: `Worker "Fix the
+ *  login" (session s-1, assignment a-1) completed.` and its report, or what it
+ *  asks. */
+const WORKER_EVENT = /^Worker "([^\n]*?)" \(session ([^,)\s]+)(?:, assignment [^)\n]*)?\) ([\s\S]*)$/;
 const WORK_PART = /^Owner opened work item ([^:\s]+): ([^\n]*)/;
 
 /** Bot events the conversation does not show as lines: a Worker's progress
@@ -242,7 +249,11 @@ export interface BotTaskStart {
   title: string;
   ts: number;
 }
-const ANSWER_PART = /^Owner answered your question \S+ "([\s\S]*?)": ([\s\S]*?)(?:\nIt concerns Worker session[\s\S]*)?$/;
+const ANSWER_PART = /^Owner answered your question (\S+) "([\s\S]*?)": ([\s\S]*?)(?:\nIt concerns Worker session[\s\S]*)?$/;
+
+/** Whether an event tells of a question that stands in the conversation itself. */
+export const askOf = (kind: string, payload: Payload, askIds: ReadonlySet<string> | undefined): boolean =>
+  !!askIds && kind.startsWith('ask.') && askIds.has(text(payload.askId) || text(payload.ask_id));
 
 /** True for a user item the Host delivered into a bot's conversation. */
 function isBotDelivery(value: string): boolean {
@@ -261,9 +272,22 @@ function deliveryParts(value: string): string[] {
   return body ? body.split(PART_START) : [];
 }
 
-function parsedPayload(json: string): Payload {
+/** What an event says: JSON from the TypeScript Host, words from the Go Host. */
+function eventPayload(body: string): Payload {
+  const worker = WORKER_EVENT.exec(body);
+  if (worker) {
+    const [, name, sessionId, said] = worker as unknown as [string, string, string, string];
+    const [happened = '', report = ''] = said.split(/\nReport:\n([\s\S]*)/);
+    const asked = /^asks(?: for approval)?: ([\s\S]*?)(?=\n(?:category|session_id): |$)/.exec(said);
+    return {
+      sessionId,
+      // "Worker" is the Host's word for one without a name; the list may know it.
+      ...(name !== 'Worker' ? { workerTitle: name } : {}),
+      ...(asked ? { description: asked[1] } : { summary: report, awaitingReply: happened.includes('waits for a reply') }),
+    };
+  }
   try {
-    const parsed = JSON.parse(json) as unknown;
+    const parsed = JSON.parse(body) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Payload : {};
   } catch {
     // A trimmed payload is no longer JSON; the line still names the event.
@@ -302,12 +326,14 @@ export function botEventLine(
  * follow-up, an urgent Worker note steered into a running turn) becomes one
  * tagged line; a Worker's progress shows nowhere (it belongs in the
  * Activity), and a task the bot or the owner started becomes a task start
- * (shown as a card). Returns the event ids already shown, so the bot's own
- * record can add what the transcript does not carry.
+ * (shown as a card). A question to the owner stands as a message of its own
+ * with its answer, so `askIds` get no line. Returns the event ids already
+ * shown, so the bot's own record can add what the transcript does not carry.
  */
 export function presentBotItems(
   items: TranscriptItem[],
   workerName: WorkerLookup = () => undefined,
+  askIds?: ReadonlySet<string>,
 ): { items: TranscriptItem[]; shownEventIds: Set<string>; taskStarts: BotTaskStart[] } {
   const shownEventIds = new Set<string>();
   const taskStarts: BotTaskStart[] = [];
@@ -341,7 +367,8 @@ export function presentBotItems(
         shownEventIds.add(event[3]!.trim());
         const kind = event[2]!.trim();
         if (BOT_QUIET_EVENT_KINDS.has(kind)) return;
-        const payload = parsedPayload(event[5]!);
+        const payload = eventPayload(event[5]!);
+        if (askOf(kind, payload, askIds)) return;
         if (BOT_TASK_START_KINDS.has(kind)) {
           taskStarts.push({ id, taskId: event[4]?.trim() || null, title: text(payload.title), ts: item.ts });
           return;
@@ -356,7 +383,8 @@ export function presentBotItems(
       }
       const answer = ANSWER_PART.exec(part);
       if (answer) {
-        out.push(botEventLine(id, 'user', 'ask.answered', { question: answer[1], answer: answer[2] }, item, workerName));
+        if (askIds?.has(answer[1]!)) return;
+        out.push(botEventLine(id, 'user', 'ask.answered', { question: answer[2], answer: answer[3] }, item, workerName));
         return;
       }
       const steered = STEERED_PART.exec(part);

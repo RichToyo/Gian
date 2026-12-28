@@ -30,12 +30,14 @@ const find = (root: HTMLElement, name: string): HTMLElement | undefined => {
   return root.getElementsByClassName(className!)[Number(index)] as HTMLElement | undefined;
 };
 
-/** For the element around a tab's page. */
-export function useScrollMemory(tabId: string): RefObject<HTMLDivElement | null> {
-  const ref = useRef<HTMLDivElement>(null);
+/** For the element around a tab's page. With an element that is there already
+ *  (`given`), `on` says when it is, and has something to keep. */
+export function useScrollMemory(tabId: string, given?: RefObject<HTMLElement | null>, on = true): RefObject<HTMLDivElement | null> {
+  const own = useRef<HTMLDivElement>(null);
+  const ref = given ?? own;
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root) return;
+    if (!root || !on) return;
     const back = new Map(places.get(tabId));
     let frame = 0;
     let steady = 0;
@@ -79,8 +81,24 @@ export function useScrollMemory(tabId: string): RefObject<HTMLDivElement | null>
       root.removeEventListener('scroll', onScroll, { capture: true });
       for (const input of inputs) root.removeEventListener(input, stop, { capture: true });
     };
-  }, [tabId]);
-  return ref;
+  }, [tabId, ref, on]);
+  return own;
+}
+
+/** The sidebar (v0.8.5): each list comes back where it was scrolled to, unless
+ *  something else has been opened since; then the list shows that instead. The
+ *  list of the settings always shows the open page, and Files has its own
+ *  memory (files/files-tree.ts). */
+export function useSidebarScroll(side: RefObject<HTMLElement | null>, kind: string, openNow: string, shown: boolean): void {
+  const left = useRef({ kind: '', open: new Map<string, string>() });
+  const keeps = shown && kind !== 'settings' && kind !== 'files';
+  useLayoutEffect(() => {
+    const { kind: before, open } = left.current;
+    if (before !== kind && open.get(kind) !== openNow) forgetScroll(`sidebar ${kind}`);
+    left.current.kind = shown ? kind : '';
+    if (shown) open.set(kind, openNow);
+  }, [kind, openNow, shown]);
+  useScrollMemory(`sidebar ${kind}`, side, keeps);
 }
 
 export const __resetScrollMemoryForTests = (): void => places.clear();

@@ -19,15 +19,20 @@
  *                     &colors=<4 hex>   the custom theme's colours, no "#"
  *                     &deep=on          its darker sidebar
  *
+ *   &state=<name>     (0.8.5) loading | offline | lost | quota-failed |
+ *                     partial | started | models: what the Host does, or
+ *                     what its numbers lack; missing: no bridge at all
+ *
  * window.menubarEmit(change) sends a change to the open panel, as the
  * Desktop does when a setting changes.
  *
  * Shoot it at the real panel width (392 px); the Desktop sizes the window to
  * the panel's preferred height, up to 640 px.
  */
+import './clock.js';
 import { getSkinEntry, isSkinId, type MenubarTheme } from '@gian/shared';
 import { STARTER_CUSTOM_THEME, toCustomThemeSetting } from '../src/theme-engine/custom.js';
-import { createSeedBridge, isMenubarSeed } from './acceptance/menubar-seed.js';
+import { createSeedBridge, isMenubarSeed, MENUBAR_STATES } from './acceptance/menubar-seed.js';
 
 const params = new URLSearchParams(location.search);
 const requested = params.get('menubar');
@@ -53,8 +58,9 @@ const engineTheme: MenubarTheme | undefined = engine ? {
   railScrim: params.get('scrim') as MenubarTheme['railScrim'],
 } : undefined;
 
-const bridge = createSeedBridge(seed, theme, { skin, glass, theme: engineTheme });
-window.gianMenubar = bridge;
+const state = params.get('state');
+const bridge = createSeedBridge(seed, theme, { skin, glass, theme: engineTheme, state: MENUBAR_STATES.find(name => name === state) });
+if (state !== 'missing') window.gianMenubar = bridge;
 Object.assign(window, { menubarEmit: bridge.emit });
 document.body.dataset.theme = theme;
 if (glass) {

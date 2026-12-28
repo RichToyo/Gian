@@ -14,7 +14,7 @@ import { createRuntime, HostConversationTab } from '../src/conversations/HostCon
 import { PreviewRouteContext, type PreviewRoute } from '../src/panels8/preview-routing.js';
 import { Transcript } from '../src/transcript/Transcript.js';
 import { LinkBehaviorProvider } from '../src/links/LinkBehaviorProvider.js';
-import { Sheet, type SheetTab } from '../src/components/Sheet.js';
+import { SheetDocument, type SheetTab } from '../src/components/Sheet.js';
 import { installLinkClickHandler } from '../src/links/external-link-click.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import type { MsgItem } from '../src/types.js';
@@ -155,8 +155,7 @@ describe('Markdown File Preview links', () => {
 
   it('Option-click opens the default browser; a plain click keeps the current anchor', async () => {
     render(
-      <Sheet tabs={[mdTab('# Readme\n\nSee [the site](https://example.com/site) and [file](file:///tmp/demo/a.md).')]}
-             activeByGroup={{ files: 't1' }} activeGroup="files" actions={actions} />,
+      <SheetDocument tab={mdTab('# Readme\n\nSee [the site](https://example.com/site) and [file](file:///tmp/demo/a.md).')} actions={actions} />,
     );
     const site = await screen.findByText('the site');
 
@@ -174,8 +173,7 @@ describe('Markdown File Preview links', () => {
 
   it('a middle click is left to the platform', async () => {
     render(
-      <Sheet tabs={[mdTab('[the site](https://example.com/site)')]}
-             activeByGroup={{ files: 't1' }} activeGroup="files" actions={actions} />,
+      <SheetDocument tab={mdTab('[the site](https://example.com/site)')} actions={actions} />,
     );
     fireEvent.click(await screen.findByText('the site'), { altKey: true, button: 1 });
     expect(openExternalUrl).not.toHaveBeenCalled();

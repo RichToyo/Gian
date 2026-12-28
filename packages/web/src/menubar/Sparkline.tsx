@@ -1,5 +1,6 @@
 import type { UsageBucket, UsageSelection } from '@gian/shared';
 import { bucketRangeLabel, formatExact, formatTokens, ongoingBucketIndex } from './format.js';
+import { named } from '../ui/index.js';
 
 /* Compact trend: each bar is the total tokens newly consumed inside its time
  * bucket (not cumulative, never quota; bucket tokens are total, not active). Buckets with null tokens are not painted —
@@ -45,10 +46,8 @@ export function Sparkline({
             rx={1}
             tabIndex={0}
             className={i === current ? 'cur' : undefined}
-            aria-label={label}
-          >
-            <title>{label}</title>
-          </rect>
+            {...named(label)}
+          />
         );
       })}
     </svg>
