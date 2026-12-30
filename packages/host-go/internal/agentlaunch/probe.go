@@ -128,7 +128,8 @@ func ProbeAgentLaunch(ctx context.Context, in ProbeInput) ProbeResult {
 		res.OK = false
 		return res
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+	nodeEntry := canon == "com.zhipu.zcode" && filepath.Ext(binPath) == ".cjs"
+	if !info.Mode().IsRegular() || (!nodeEntry && info.Mode().Perm()&0o111 == 0) {
 		res.Binary = ProbeBinaryResult{
 			OK:           false,
 			Code:         "NOT_EXECUTABLE",
@@ -147,7 +148,16 @@ func ProbeAgentLaunch(ctx context.Context, in ProbeInput) ProbeResult {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	command, args := binPath, []string{"--version"}
+	if nodeEntry {
+		command = proxy.ResolveNodeBinary(os.Getenv)
+		if command == "" {
+			res.Binary = ProbeBinaryResult{Code: "NOT_FOUND", Path: binPath, Verification: "unknown", Message: "ZCode requires Node.js."}
+			return res
+		}
+		args = []string{binPath, "--version"}
+	}
+	cmd := exec.CommandContext(probeCtx, command, args...)
 	cmd.Env = config.SanitizeChildEnv(os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -177,6 +187,11 @@ func ProbeAgentLaunch(ctx context.Context, in ProbeInput) ProbeResult {
 
 	combined := strings.TrimSpace(string(stdout) + "\n" + stderr.String())
 	ver := ExtractSemver(combined)
+	if canon == "com.zhipu.zcode" && (!nodeEntry || ver != proxy.ZCodeCLIVersion) {
+		res.Binary = ProbeBinaryResult{Code: "VERSION_FAILED", Path: binPath, Version: ver, Verification: "incompatible",
+			Message: "Select the pinned ZCode CLI " + proxy.ZCodeCLIVersion + " Node entry."}
+		return res
+	}
 	if ver == "" {
 		res.Binary = ProbeBinaryResult{
 			OK:           true,

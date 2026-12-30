@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,8 +52,40 @@ func TestStage3_ResolveLocalRuntimeBinaryFindsZCodeBinAndCjs(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(zcodeCjs), 0o755); err != nil {
 		t.Fatalf("mkdir zcode dir: %v", err)
 	}
-	if err := os.WriteFile(zcodeCjs, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+	if err := os.WriteFile(zcodeCjs, []byte("console.log('0.18.4')\n"), 0o644); err != nil {
 		t.Fatalf("write zcode.cjs: %v", err)
+	}
+	t.Setenv("GIAN_NODE_BIN", "/bin/sh")
+	if IsLocalRuntimeEntry("zcode", zcodeCjs) {
+		t.Fatal("bare script without Runtime metadata reported ready")
+	}
+	source, err := os.ReadFile("../../../proxies/zcode-proxy/src/runtime/source.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin struct{ ProtocolEntrypointSHA256 string }
+	if err := json.Unmarshal(source, &pin); err != nil {
+		t.Fatal(err)
+	}
+	integration, err := json.Marshal(map[string]any{
+		"schemaVersion": 1, "upstreamEntrypointSha256": pin.ProtocolEntrypointSHA256,
+		"integratedEntrypointSha256": strings.Repeat("a", 64), "catalogProjectionSha256": strings.Repeat("b", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		"agent/provider/zcode-builtin.json": "{}",
+		"gian-source.json":                  string(source),
+		"gian-integration.json":             string(integration),
+	} {
+		file := filepath.Join(dir, "zcode", path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if got := ResolveLocalRuntimeBinary("com.zhipu.zcode", func(k string) string {

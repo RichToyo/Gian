@@ -41,9 +41,40 @@ import {
   type ProxyNotification,
   type ProxyRequest,
   type ReplayEvent,
+  type Session,
   type SideChatSnapshot,
+  type ToolProfile,
   type TurnStartParams,
 } from './schemas.js';
+
+/** Launch restrictions are not proof of the runtime's actual tool inventory. */
+export function hostOnlyToolProfileSupport(capabilities: InitializeResult['capabilities']) {
+  const strict = capabilities['session.toolProfile.host_only.strict'] === 1;
+  const bestEffort = capabilities['session.toolProfile.host_only.best_effort'] === 1;
+  if (capabilities['session.toolProfile'] !== 1 || strict === bestEffort) {
+    return { supportsHostOnlyToolProfile: false } as const;
+  }
+  return {
+    supportsHostOnlyToolProfile: true,
+    enforcement: strict ? 'strict' : 'best_effort',
+  } as const;
+}
+
+/** Only compare an agent report with an independently known Host inventory.
+ *  Missing evidence, duplicate names and best-effort enforcement all fail closed. */
+export function hasHostOnlyToolProof(
+  capabilities: InitializeResult['capabilities'],
+  session: Pick<Session, 'toolProfile' | 'reportedTools'>,
+  expectedTools: readonly string[],
+): boolean {
+  const support = hostOnlyToolProfileSupport(capabilities);
+  const tools = session.reportedTools;
+  if (!support.supportsHostOnlyToolProfile || support.enforcement !== 'strict'
+    || session.toolProfile !== 'host_only' || tools === undefined) return false;
+  const expected = new Set(expectedTools);
+  return expected.size === expectedTools.length && tools.length === expected.size
+    && tools.every(tool => expected.delete(tool));
+}
 
 type WireId = string;
 
@@ -110,6 +141,7 @@ interface TurnState {
 }
 
 interface SessionState {
+  toolProfile?: ToolProfile;
   kind: 'session' | 'sidechat';
   streamId: string;
   sequence: number;
@@ -514,6 +546,10 @@ export class HostProtocolValidator {
       }
     }
     if (request.method === 'session.create') {
+      if (request.params.toolProfile === 'host_only'
+        && this.negotiated?.capabilities['session.toolProfile'] === undefined) {
+        throw requestViolation('CAPABILITY_NOT_SUPPORTED', 'host_only requires session.toolProfile.');
+      }
       if (
         request.params.nativeSession?.history === 'replay'
         && this.negotiated?.capabilities['session.replay'] === undefined
@@ -681,11 +717,16 @@ export class HostProtocolValidator {
       const session = (result.data as { session: {
         id: string;
         streamId: string;
+        toolProfile?: ToolProfile;
         sessionConfig: Record<string, ConfigValue>;
         turnConfigOptions?: Array<ConfigOption>;
         availableActions?: AvailableActions;
       } }).session;
-      const params = pending.params as { sessionId: string };
+      const params = pending.params as { sessionId: string; toolProfile?: ToolProfile };
+      const toolProfile = params.toolProfile ?? 'full';
+      if ((session.toolProfile ?? 'full') !== toolProfile) {
+        throw protocolViolation('session.create returned a different toolProfile.');
+      }
       if (session.id !== params.sessionId) {
         throw protocolViolation(
           `session.create returned ${session.id}; expected Host session ${params.sessionId}.`,
@@ -696,12 +737,16 @@ export class HostProtocolValidator {
       // An idempotent reattach to the same stream is a snapshot, not a new
       // stream. Preserve sequence, accepted Turns and terminal event fencing.
       if (existing?.streamId === session.streamId) {
+        if ((existing.toolProfile ?? 'full') !== toolProfile) {
+          throw protocolViolation('session.create changed toolProfile on replay.');
+        }
         existing.sessionConfig = session.sessionConfig;
         existing.configOptions = this.mergeCatalogWithTurnOptions(session.turnConfigOptions);
         return envelope;
       }
       this.sessions.set(session.id, {
         kind: 'session',
+        toolProfile,
         streamId: session.streamId,
         sequence: 0,
         sessionConfig: session.sessionConfig,
@@ -762,6 +807,7 @@ export class HostProtocolValidator {
       const session = (result.data as { session: {
         id: string;
         streamId: string;
+        toolProfile?: ToolProfile;
         sessionConfig: Record<string, ConfigValue>;
         turnConfigOptions?: ConfigOption[];
       } }).session;
@@ -775,6 +821,9 @@ export class HostProtocolValidator {
           return { id: envelope.id, result: result.data };
         }
         throw protocolViolation(`session.get returned an unattached session ${params.sessionId}.`);
+      }
+      if ((session.toolProfile ?? 'full') !== (state.toolProfile ?? 'full')) {
+        throw protocolViolation('session.get returned a different toolProfile.');
       }
       if (session.streamId !== state.streamId) {
         throw protocolViolation('session.get returned a different session attachment.');

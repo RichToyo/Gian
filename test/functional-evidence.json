@@ -55,7 +55,7 @@
     {
       "id": "files-attachments-open",
       "prefixes": ["FT-FILE", "FT-ATT", "FT-OPEN"],
-      "evidence": ["packages/host/test/attachments-path.test.ts", "packages/host/test/bounded-file.test.ts", "packages/host/test/file-*.test.ts", "packages/host/test/input-items.test.ts", "packages/host/test/safe-path.test.ts", "packages/host/test/open-*.test.ts", "packages/web/test/*attachment*.test.ts*", "packages/web/test/*file*.test.ts*", "packages/web/test/insert-preview-tab.test.ts", "packages/web/test/screenshot-scope.test.ts", "scripts/run-provider-attachment-canary.test.mjs", "e2e/specs/06-raw-preview.spec.ts"]
+      "evidence": ["packages/host/test/attachments-path.test.ts", "packages/host/test/bounded-file.test.ts", "packages/host/test/file-*.test.ts", "packages/host/test/input-items.test.ts", "packages/host/test/safe-path.test.ts", "packages/host/test/open-*.test.ts", "packages/web/test/*attachment*.test.ts*", "packages/web/test/*file*.test.ts*", "packages/web/test/sheet-tab-timing.test.tsx", "packages/web/test/screenshot-scope.test.ts", "scripts/run-provider-attachment-canary.test.mjs", "e2e/specs/06-raw-preview.spec.ts"]
     },
     {
       "id": "git-worktree-history",

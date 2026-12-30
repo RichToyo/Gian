@@ -520,17 +520,6 @@ func CurrentPlatform() PlatformID {
 	}
 }
 
-func ResolvePlatformArtifact(entry CompiledCatalogEntryV1, platform PlatformID) (DownloadAsset, error) {
-	if platform == "" {
-		platform = CurrentPlatform()
-	}
-	asset, ok := entry.Stable.Artifacts[platform]
-	if !ok {
-		return DownloadAsset{}, fmt.Errorf("catalog: plugin %q has no artifact for platform %q", entry.PluginID, platform)
-	}
-	return asset, nil
-}
-
 func (m *Manager) CurrentIndex() *CatalogIndexV1 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -2262,19 +2251,6 @@ func (m *Manager) InstallPluginFromCatalogWithProgress(
 	return state, nil
 }
 
-func highestMatchingProtocolVersion(rangeExpr string) string {
-	for i := len(proxy.KnownProtocolVersions) - 1; i >= 0; i-- {
-		v := proxy.KnownProtocolVersions[i]
-		if v == "2.3" && strings.Contains(rangeExpr, "<2.3") {
-			continue
-		}
-		if v == "2.2" || v == "2.3" {
-			return v
-		}
-	}
-	return "2.2"
-}
-
 // verifyPluginGenerationOnDisk derives the executable entry path strictly from the verified
 // manifest.json + install-receipt.json inventory on disk, validates canonical directory identity,
 // and rejects tampered/non-receipted/nonexistent entryPath values (P0-01).
@@ -2433,22 +2409,6 @@ func (m *Manager) RollbackPlugin(ctx context.Context, pluginID string) (*PluginI
 	}
 	m.invalidateVerification(pluginID)
 	return restored, nil
-}
-
-// UninstallPlugin removes the active plugin pointer and installed plugin files cleanly (P1-10).
-func (m *Manager) UninstallPlugin(ctx context.Context, pluginID string) error {
-	if !proxy.ValidatePluginID(pluginID) {
-		return fmt.Errorf("%w: invalid pluginId", ErrInvalidManifest)
-	}
-	unlock := m.lockProvider(pluginID)
-	defer unlock()
-
-	pluginRoot := filepath.Join(m.dataDir, "plugins", pluginID)
-	if err := os.RemoveAll(pluginRoot); err != nil {
-		return err
-	}
-	m.invalidateVerification(pluginID)
-	return nil
 }
 
 // InstallManagedRuntime performs serialized, content-addressed download -> SHA-256 verify ->

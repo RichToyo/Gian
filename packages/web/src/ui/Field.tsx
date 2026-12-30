@@ -5,6 +5,7 @@ import { clockHours, formatClock, readClock } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { IconButton } from './Button.js';
 import { cx } from './cx.js';
+import { LiveInput, ofInputMethod } from './LiveInput.js';
 
 /** What a field tells the control in it. */
 export interface FieldLink {
@@ -90,27 +91,32 @@ export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 
   icon?: ReactNode;
   /** After it: a button of the size "sm". */
   end?: ReactNode;
+  /** In place of `onChange`, for words that are used while somebody types (LiveInput). */
+  onValueChange?: (value: string) => void;
 }
 
 /** The one line to type in. */
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { size = 'md', code, icon, end, className, type = 'text', ...rest },
+  { size = 'md', code, icon, end, className, type = 'text', onValueChange, ...rest },
   ref,
 ) {
   const link = useFieldLink(rest as FieldLink);
   const look = cx('ui-input', size !== 'md' && `ui-input-${size}`, code && 'is-code');
-  if (!icon && end === undefined) return <input ref={ref} type={type} className={cx(look, className)} {...rest} {...link} />;
+  const field = (own?: string) => (onValueChange
+    ? <LiveInput ref={ref} type={type} className={own} {...rest} {...link} value={String(rest.value ?? '')} onValueChange={onValueChange} />
+    : <input ref={ref} type={type} className={own} {...rest} {...link} />);
+  if (!icon && end === undefined) return field(cx(look, className));
   return (
     // A click on the picture is one into the field.
     <span className={cx(look, 'ui-input-box', className)} onMouseDown={event => { if (!(event.target as Element).closest('input, button')) { event.preventDefault(); event.currentTarget.querySelector('input')?.focus(); } }}>
       {icon}
-      <input ref={ref} type={type} {...rest} {...link} />
+      {field()}
       {end}
     </span>
   );
 });
 
-export interface TimeInputProps extends Omit<InputProps, 'value' | 'onChange' | 'type' | 'icon' | 'end' | 'code'> {
+export interface TimeInputProps extends Omit<InputProps, 'value' | 'onValueChange' | 'onChange' | 'type' | 'icon' | 'end' | 'code'> {
   /** As it is stored: "16:05", or empty. */
   value: string;
   onValueChange: (time: string) => void;
@@ -180,7 +186,7 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
   return <textarea ref={ref} className={cx('ui-input', size === 'sm' && 'ui-input-sm', code && 'is-code', className)} {...rest} {...link} />;
 });
 
-export interface SearchInputProps extends Omit<InputProps, 'value' | 'onChange' | 'icon' | 'end' | 'code'> {
+export interface SearchInputProps extends Omit<InputProps, 'value' | 'onValueChange' | 'onChange' | 'icon' | 'end' | 'code'> {
   value: string;
   onValueChange: (value: string) => void;
   clearTestId?: string;
@@ -202,10 +208,10 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
       spellCheck={false}
       autoComplete="off"
       value={value}
-      onChange={event => onValueChange(event.target.value)}
+      onValueChange={onValueChange}
       onKeyDown={event => {
         onKeyDown?.(event);
-        if (!onEnter || event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented || !value.trim()) return;
+        if (!onEnter || event.key !== 'Enter' || event.defaultPrevented || !value.trim()) return;
         event.preventDefault();
         if (!event.repeat) onEnter();
       }}
@@ -249,7 +255,7 @@ export function NameField({ initial, label, on, onSubmit, onCancel, testId }: {
       onKeyDown={event => {
         // The app's shortcuts still go on.
         if (!event.metaKey && !event.ctrlKey) event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
+        if (ofInputMethod(event)) return;
         if (event.key === 'Enter') finish(true);
         // The pane beside it stays open.
         if (event.key === 'Escape') { event.preventDefault(); finish(false); }

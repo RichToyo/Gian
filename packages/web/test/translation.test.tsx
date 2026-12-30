@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { DEFAULT_TRANSLATION_PREFERENCES, OPENAI_TRANSLATION_AGENT_ID, type SystemConfig, type TranslationRecord, type UserAgentStatus } from '@gian/shared';
-import { ChatUiI18nProvider } from '@gian/chat-ui';
+import { ChatUiI18nContext } from '@gian/chat-ui';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { EN } from '../src/i18n/en.js';
 import { Transcript } from '../src/transcript/Transcript.js';
@@ -49,7 +49,7 @@ function controller(): TranslationController {
   } as unknown as TranslationController;
 }
 const wrap = (children: React.ReactNode) => <LocaleProvider locale="en">
-  <ChatUiI18nProvider t={key => EN[key] ?? key}>{children}</ChatUiI18nProvider>
+  <ChatUiI18nContext.Provider value={key => EN[key] ?? key}>{children}</ChatUiI18nContext.Provider>
 </LocaleProvider>;
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); wireMessageEchoSink(null); localStorage.clear(); __resetFeedback(); });

@@ -3,6 +3,7 @@ import { formatDayTime, terminalState, withTurnEnds } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import type { PaJobDetail } from '../assistants/pa-client.js';
 import type { TranscriptItem } from '../types.js';
+import { agentLook } from '../transcript/authors.js';
 import { AgentLogo } from './AgentLogo.js';
 import { AssistantAvatar } from './AssistantAvatar.js';
 import { chatStateWord, elapsed, saysSomething, StatusSections, useStatusModel, type StatusSource } from './ChatStatus.js';
@@ -72,7 +73,7 @@ export function SessionStatusBody({ pinned = false, onShowLastTurn, ...source }:
 /** Rows without anything to say are left out. */
 function StatusOverview({ session, items, job, now }: { session: Session; items: TranscriptItem[]; job: PaJobDetail | null; now: number }) {
   const t = useT();
-  const agentName = session.agent_name ?? session.executor;
+  const { name: agentName } = agentLook(session);
   const word = chatStateWord(session, items, now, t);
   const state: WorkWord | null = word && (word.key === 'running' ? 'running' : word.key === 'needs' ? 'needs-you' : 'failed');
 

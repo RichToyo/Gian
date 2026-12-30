@@ -1396,6 +1396,13 @@ export function useWorkbench({
     });
   }
 
+  /** Bring the Browser on screen with this tab in front. */
+  function showBrowserTab(tabId: string): void {
+    revealSheetTab('browser', tabId);
+    onShowBrowserPanel?.();
+    setActiveRail('browser');
+  }
+
   /** Open an arbitrary http(s) link (transcript, Sheet, user messages,
    *  Catalog docs) in a desktop Browser tab, sharing openBrowserPreview's
    *  blank-tab reuse. Returns false off-Electron so the link behavior falls
@@ -1406,11 +1413,8 @@ export function useWorkbench({
       urls: browserTabUrlsRef.current,
       claimTab: (tabId, target) => { browserTabUrlsRef.current.set(tabId, target); },
       revealBrowserTab: (tabId) => {
-        if (tabId) {
-          revealSheetTab('browser', tabId);
-          onShowBrowserPanel?.();
-        }
-        setActiveRail('browser');
+        if (tabId) showBrowserTab(tabId);
+        else setActiveRail('browser');
       },
       createBrowserTab: navigate => createAndRevealBrowserTab((browser, tabId) => {
         navigate(browser, tabId);
@@ -1468,6 +1472,7 @@ export function useWorkbench({
     openWorkspaceInSheet,
     openProjectInBrowser,
     openUrlInBrowser,
+    showBrowserTab,
     openConversationUrl,
   };
 }

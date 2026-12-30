@@ -40,7 +40,7 @@ export interface SessionCommands {
   onApprove: (
     sessionId: string,
     approvalId: string,
-    decision: ApprovalDecision,
+    decision: ApprovalDecision | undefined,
     answers?: Record<string, string | boolean | string[]>,
     context?: ApprovalActionContext,
   ) => void;

@@ -12,7 +12,7 @@ import { ImageZoomContext } from '@gian/chat-ui';
 import { ImageLightbox, type ZoomImage } from '../src/components/ImageLightbox.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory, scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import type { ConversationOwnerSend } from '../src/conversations/shared-types.js';
 import type { ImUploader } from '../src/im-composer/ImComposer.js';

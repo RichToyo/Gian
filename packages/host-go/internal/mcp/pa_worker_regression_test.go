@@ -2,6 +2,8 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,27 +12,10 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
 
-type providerResolvingRuntime struct {
-	stack    *testStack
-	decision string
-	actor    string
-}
+type runtimeFunc func(context.Context, mcp.InteractionRespondRequest) error
 
-func (r *providerResolvingRuntime) RespondInteraction(ctx context.Context, req mcp.InteractionRespondRequest) error {
-	decision := r.decision
-	if decision == "" {
-		decision = req.NativeOptionID
-	}
-	actor := r.actor
-	if actor == "" {
-		actor = "auto"
-	}
-	_, err := r.stack.db.Writer().ExecContext(ctx, `
-		UPDATE proxy_interactions
-		SET status = 'resolved', decision = ?, resolved_by = ?, resolved_at = datetime('now'), revision = revision + 1
-		WHERE id = ? AND session_id = ? AND status = 'resolving'
-	`, decision, actor, req.InteractionID, req.SessionID)
-	return err
+func (f runtimeFunc) RespondInteraction(ctx context.Context, req mcp.InteractionRespondRequest) error {
+	return f(ctx, req)
 }
 
 func adminActorForRegression(t *testing.T, st *testStack, id string) mcp.Actor {
@@ -46,68 +31,139 @@ func adminActorForRegression(t *testing.T, st *testStack, id string) mcp.Actor {
 	return actor
 }
 
+// The agent's report of an answer can close the question before the answer is written down. The Host then
+// leaves the name of the attempt in the row; everybody else who closes it writes their own.
 func TestInteractionRespondAcceptsProviderSideResolution(t *testing.T) {
 	ctx := context.Background()
 	st := setupMCPStack(t)
-	actor := adminActorForRegression(t, st, "provider-resolution-admin")
 	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "provider-resolution-session", Executor: "codex", Status: "idle"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := &providerResolvingRuntime{stack: st, decision: "allow_session"}
-	disp, err := mcp.NewDispatcher(mcp.DispatcherOptions{DB: st.db, InteractionRuntime: runtime})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer disp.Close()
-	cred, err := disp.Credentials().IssueExternalCredential(ctx, "provider-runtime-admin", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actor, err = disp.Credentials().AuthenticateBearer(ctx, "Bearer "+cred.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.db.Writer().ExecContext(ctx, `
-		INSERT INTO proxy_interactions (id, session_id, category, description, native_options_json, status, revision)
-		VALUES ('provider-resolution', ?, 'native_choice', 'Allow command', '[{"optionId":"acceptForSession","label":"Allow for session"}]', 'pending', 1)
-	`, sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	result := disp.Dispatch(ctx, actor, "provider-resolution-request", "interaction.respond", map[string]any{
-		"session_id": sess.ID, "interaction_id": "provider-resolution", "native_option_id": "acceptForSession",
-	}, "provider-resolution-idempotency")
-	if !result.OK {
-		t.Fatalf("provider-side resolution must be an idempotent success: %+v", result)
-	}
-
-	if _, err := st.db.Writer().ExecContext(ctx, `
-		INSERT INTO proxy_interactions (id, session_id, category, description, native_options_json, status, revision)
-		VALUES ('provider-mismatch', ?, 'native_choice', 'Allow command', '[{"optionId":"accept","label":"Allow"}]', 'pending', 1)
-	`, sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	runtime.decision = "different-decision"
-	mismatch := disp.Dispatch(ctx, actor, "provider-mismatch-request", "interaction.respond", map[string]any{
-		"session_id": sess.ID, "interaction_id": "provider-mismatch", "native_option_id": "accept",
-	}, "provider-mismatch-idempotency")
-	if mismatch.OK || mismatch.Error == nil || mismatch.Error.Code != mcp.ErrCodeUnknownOutcome {
-		t.Fatalf("a different provider decision must not be accepted: %+v", mismatch)
-	}
-
-	if _, err := st.db.Writer().ExecContext(ctx, `
-		INSERT INTO proxy_interactions (id, session_id, category, description, native_options_json, status, revision)
-		VALUES ('provider-actor-mismatch', ?, 'native_choice', 'Allow command', '[{"optionId":"accept","label":"Allow"}]', 'pending', 1)
-	`, sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	runtime.decision = "accept"
-	runtime.actor = "different-actor"
-	actorMismatch := disp.Dispatch(ctx, actor, "provider-actor-mismatch-request", "interaction.respond", map[string]any{
-		"session_id": sess.ID, "interaction_id": "provider-actor-mismatch", "native_option_id": "accept",
-	}, "provider-actor-mismatch-idempotency")
-	if actorMismatch.OK || actorMismatch.Error == nil || actorMismatch.Error.Code != mcp.ErrCodeUnknownOutcome {
-		t.Fatalf("a different resolving actor must not be accepted: %+v", actorMismatch)
+	for _, c := range []struct {
+		name, options, pick string
+		answers             map[string]any
+		status, decision    string
+		by                  string // empty: the name stays
+		want                string // the decision that is written down, or empty when the answer is refused
+	}{
+		{"for the session", `[{"optionId":"acceptForSession","label":"Allow for session"}]`, "acceptForSession", nil, "resolved", "allow_session", "", "allow_session"},
+		{"typed", `[{"optionId":"submit","label":"Submit","kind":"submit"}]`, "submit", map[string]any{"where": "north"}, "resolved", "submit", "", "submit"},
+		{"no word about the decision", `[{"optionId":"submit","label":"Submit","kind":"submit"}]`, "submit", nil, "resolved", "", "", "submit"},
+		{"a no", `[{"optionId":"cancel","label":"Cancel","kind":"cancel"}]`, "cancel", nil, "cancelled", "", "", "decline"},
+		{"a different decision", `[{"optionId":"accept","label":"Allow"}]`, "accept", nil, "resolved", "decline", "", ""},
+		{"a yes to a cancelled question", `[{"optionId":"accept","label":"Allow"}]`, "accept", nil, "cancelled", "", "", ""},
+		{"somebody else, the same decision", `[{"optionId":"accept","label":"Allow"}]`, "accept", nil, "resolved", "accept", "im", ""},
+		{"the turn ended", `[{"optionId":"cancel","label":"Cancel","kind":"cancel"}]`, "cancel", nil, "cancelled", "", "auto", ""},
+		{"expired", `[{"optionId":"accept","label":"Allow"}]`, "accept", nil, "expired", "", "auto", ""},
+	} {
+		for _, moment := range []string{"before", "in the middle"} {
+			t.Run(c.name+", "+moment, func(t *testing.T) {
+				id := "provider-resolution " + t.Name()
+				if _, err := st.db.Writer().ExecContext(ctx, `
+					INSERT INTO proxy_interactions (id, session_id, category, description, native_options_json, status, revision)
+					VALUES (?, ?, 'native_choice', 'Allow command', ?, 'pending', 1)
+				`, id, sess.ID, c.options); err != nil {
+					t.Fatal(err)
+				}
+				closed := make(chan error, 1)
+				closeQuestion := func() {
+					_, err := st.db.Writer().ExecContext(ctx, `
+						UPDATE proxy_interactions
+						SET status = ?, decision = NULLIF(?, ''), resolved_by = COALESCE(NULLIF(?, ''), resolved_by)
+						WHERE id = ? AND status = 'resolving'
+					`, c.status, c.decision, c.by, id)
+					closed <- err
+				}
+				var replied atomic.Bool
+				disp, err := mcp.NewDispatcher(mcp.DispatcherOptions{
+					DB: st.db, LeaseRenewalInterval: time.Hour,
+					InteractionRuntime: runtimeFunc(func(context.Context, mcp.InteractionRespondRequest) error {
+						if moment == "before" {
+							closeQuestion()
+						}
+						replied.Store(true)
+						return nil
+					}),
+					// The bookkeeping reads the clock inside its first transaction. What waits for the database then
+					// is served before the next one, which closes the question.
+					Clock: func() time.Time {
+						if replied.CompareAndSwap(true, false) && moment == "in the middle" {
+							waiting := st.db.Writer().Stats().WaitCount
+							go closeQuestion()
+							for deadline := time.Now().Add(20 * time.Second); st.db.Writer().Stats().WaitCount == waiting; time.Sleep(time.Millisecond) {
+								if time.Now().After(deadline) {
+									t.Error("nothing waits for the database")
+									break
+								}
+							}
+						}
+						return time.Now()
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer disp.Close()
+				cred, err := disp.Credentials().IssueExternalCredential(ctx, id, mcp.RoleAdmin, nil, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actor, err := disp.Credentials().AuthenticateBearer(ctx, "Bearer "+cred.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := map[string]any{"session_id": sess.ID, "interaction_id": id, "native_option_id": c.pick}
+				if c.answers != nil {
+					params["answers"] = c.answers
+				}
+				result := disp.Dispatch(ctx, actor, "request", "interaction.respond", params, id)
+				if err := <-closed; err != nil {
+					t.Fatal(err)
+				}
+				row := func() string {
+					var row string
+					if err := st.db.Reader().QueryRowContext(ctx, `
+						SELECT json_array(status, decision, answers_json, CASE WHEN resolved_by LIKE 'inflight:%' THEN 'the attempt' ELSE resolved_by END)
+						FROM proxy_interactions WHERE id = ?
+					`, id).Scan(&row); err != nil {
+						t.Fatal(err)
+					}
+					return row
+				}
+				if c.want == "" {
+					var decision, by any = nil, "the attempt"
+					if c.decision != "" {
+						decision = c.decision
+					}
+					if c.by != "" {
+						by = c.by
+					}
+					if result.OK || result.Error.Code != mcp.ErrCodeUnknownOutcome {
+						t.Errorf("the answer must be refused: %+v", result)
+					}
+					if want, _ := json.Marshal([]any{c.status, decision, nil, by}); row() != string(want) {
+						t.Errorf("the question is %s, want it untouched: %s", row(), want)
+					}
+					return
+				}
+				if !result.OK {
+					t.Errorf("the answer must be a success: %+v", result.Error)
+				}
+				var answers any
+				if c.answers != nil {
+					raw, _ := json.Marshal(c.answers)
+					answers = string(raw)
+				}
+				if want, _ := json.Marshal([]any{"resolved", c.want, answers, actor.CallerID}); row() != string(want) {
+					t.Errorf("the question is %s, want %s", row(), want)
+				}
+				var left int
+				if err := st.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM config WHERE key LIKE 'mcp.interaction%' AND instr(key, ?)`, id).Scan(&left); err != nil || left != 0 {
+					t.Errorf("%d markers stayed behind (%v)", left, err)
+				}
+			})
+		}
 	}
 }
 

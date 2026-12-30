@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 	"github.com/google/uuid"
 )
@@ -300,6 +301,11 @@ func (m *Manager) startNextQueued(ctx context.Context, sessionID string) (more b
 		return false, 0
 	case ctx.Err() != nil, errors.Is(err, ErrSessionBusy), errors.Is(err, errQueueHeadClaimed), errors.Is(err, ErrNotFound) && !m.sessionExists(ctx, sessionID):
 		return false, 0
+	case errors.Is(err, errStartRecovery), staleStart(err):
+		// A fresh stream already got its one chance. Keep the entry available
+		// to the owner without generating another turn or user message.
+		m.holdQueueEntry(ctx, sessionID, entryID, "The agent could not resume. Recover the session and retry.")
+		return true, 0
 	case errors.Is(err, errQueueNoOrigin):
 		m.holdQueueEntry(ctx, sessionID, entryID, holdReasonNoOrigin)
 		return true, 0
@@ -369,13 +375,11 @@ func (m *Manager) nextStartable(ctx context.Context, sessionID string) (string, 
 }
 
 func (m *Manager) holdQueueEntry(ctx context.Context, sessionID, entryID, reason string) {
-	m.writeMu.Lock()
-	_, err := m.db.Writer().ExecContext(ctx, `
+	_, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		INSERT INTO queue_entry_holds (queue_id, session_id, reason)
 		SELECT id, session_id, ? FROM queue_entries WHERE id = ? AND session_id = ?
 		ON CONFLICT(queue_id) DO UPDATE SET reason = excluded.reason
 	`, reason, entryID, sessionID)
-	m.writeMu.Unlock()
 	if err != nil {
 		slog.Warn("session: queued message not set aside", "session_id", sessionID, "error", err)
 		return

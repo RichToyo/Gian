@@ -145,3 +145,34 @@ func TestRoutingCapabilityHintsFilterLiveMCPProxiesWithoutGrants(t *testing.T) {
 		t.Fatalf("expected 0 pa.assignment_grants.* rows (hints are not grants), got %d", grantRows)
 	}
 }
+
+func TestRoutingLiveModelRoleDefault(t *testing.T) {
+	ctx := context.Background()
+	eng, db, _, _ := setupPATestEnv(t)
+	if _, err := db.Agents().Create(ctx, storage.Agent{ID: "mcode", Name: "MiniMax", Executor: "io.minimax.code", PluginID: "io.minimax.code", Enabled: true, ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	bot, err := eng.CreateBot(ctx, pa.CreateBotRequest{Name: "Router", AgentID: "agent-claude", WorkspaceID: "ws-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cat pa.RouteCatalog
+	cat.AddConfigOption(proxy.ConfigOption{Role: "model", DefaultValue: "pro", Choices: []proxy.ConfigChoice{{Value: "base"}, {Value: "pro"}}})
+	eng.SetRouteAdvisor(&staticCapabilityAdvisor{catalogs: map[string]pa.RouteCatalog{"mcode": cat}})
+	for _, model := range []string{"", "base", "unknown"} {
+		routes, err := eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{AgentID: "mcode", Difficulty: "standard", Model: model})
+		if model == "unknown" {
+			if err == nil {
+				t.Fatal("unsupported explicit model accepted")
+			}
+			continue
+		}
+		want := model
+		if want == "" {
+			want = "pro"
+		}
+		if err != nil || len(routes) != 1 || routes[0].Model != want {
+			t.Fatalf("model %q: routes %v, error %v", model, routes, err)
+		}
+	}
+}

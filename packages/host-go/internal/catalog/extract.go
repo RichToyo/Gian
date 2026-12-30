@@ -210,69 +210,6 @@ func openSafeConfinedDest(absDest string) (*os.Root, error) {
 	return root, nil
 }
 
-// ExtractTarGzInRoot creates relDest inside an already-trusted os.Root and extracts archiveBytes
-// strictly through root-relative descriptor operations (P1-05).
-func ExtractTarGzInRoot(baseRoot *os.Root, relDest string, archiveBytes []byte, runtime bool) ([]ReceiptFileEntry, error) {
-	maxBytes := MaxPluginArchiveBytes
-	if runtime {
-		maxBytes = MaxRuntimeArchiveBytes
-	}
-	if len(archiveBytes) > maxBytes {
-		return nil, fmt.Errorf("%w: archive exceeds %d bytes", ErrArchiveLimit, maxBytes)
-	}
-	canon, err := ValidateCanonicalRelPath(relDest)
-	if err != nil {
-		return nil, err
-	}
-	cur := baseRoot
-	var opened []*os.Root
-	defer func() {
-		for i := len(opened) - 1; i >= 0; i-- {
-			_ = opened[i].Close()
-		}
-	}()
-	for _, seg := range strings.Split(canon, "/") {
-		if info, err := cur.Lstat(seg); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return nil, fmt.Errorf("%w: enclosing component %q is a symlink", ErrPathTraversal, seg)
-			}
-		} else if errors.Is(err, os.ErrNotExist) {
-			if err := cur.Mkdir(seg, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return nil, err
-			}
-		} else {
-			return nil, err
-		}
-		next, err := cur.OpenRoot(seg)
-		if err != nil {
-			return nil, err
-		}
-		opened = append(opened, next)
-		cur = next
-	}
-	pol := extractPolicy{
-		maxUnpackedBytes: MaxPluginUnpackedBytes,
-		maxSingleFile:    MaxPluginSingleFile,
-		maxEntries:       MaxPluginEntries,
-		runtimeArchive:   false,
-		preserveExecBit:  true,
-		forbidFiles:      map[string]bool{"install-receipt.json": true},
-		rejectDangerous:  true,
-	}
-	if runtime {
-		pol = extractPolicy{
-			maxUnpackedBytes: MaxRuntimeUnpacked,
-			maxSingleFile:    MaxRuntimeArchiveBytes,
-			maxEntries:       MaxRuntimeEntries,
-			runtimeArchive:   true,
-			preserveExecBit:  true,
-			forbidFiles:      map[string]bool{".gian-runtime-artifact.json": true},
-			rejectDangerous:  false,
-		}
-	}
-	return extractTarGzIntoRoot(archiveBytes, cur, pol)
-}
-
 func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy) ([]ReceiptFileEntry, error) {
 
 	gzr, err := gzip.NewReader(bytes.NewReader(archiveBytes))

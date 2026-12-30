@@ -25,10 +25,7 @@ import {
   type PastedTextContextItem,
 } from '@gian/shared';
 import { attachmentInputItem, isNativeImageMime } from '../attachments.js';
-
-/** A paste this long (or longer) folds into a chip (same rule as the Worker composer). */
-export const FOLD_MIN_CHARS = 800;
-export const FOLD_MIN_LINES = 8;
+import { longPaste, storedPasteFile, type LongPaste } from '../components/composer/long-paste.js';
 
 export type UploadState = 'uploading' | 'ready' | 'failed';
 
@@ -51,12 +48,8 @@ export interface ImUpload {
   waiting?: true;
   /** A paste over the per-item cap, stored as a text attachment: shown as a
    *  folded paste (the owner never sees a "file"). */
-  paste?: { text: string; lineCount: number; byteSize: number };
+  paste?: LongPaste;
 }
-
-/** The name a paste over the cap is stored under (as the Worker composer does). */
-export const storedPasteName = (at = Date.now()): string => `pasted-text-${at}.txt`;
-export const isStoredPasteName = (name: string): boolean => /^pasted-text-\d+\.txt$/.test(name);
 
 export type PathItem = FileContextItem | FolderContextItem;
 
@@ -78,9 +71,6 @@ export const contextCount = (parts: ImParts): number => parts.pastes.length + pa
 let ids = 0;
 export const partId = (): string =>
   globalThis.crypto?.randomUUID?.() ?? `im-${Date.now().toString(36)}-${(ids += 1).toString(36)}`;
-
-const byteSize = (text: string): number => new TextEncoder().encode(text).byteLength;
-const lineCount = (text: string): number => text.split(/\r\n|\r|\n/).length;
 
 /** An absolute local path (POSIX or Windows), one per line. */
 const ABSOLUTE = /^(\/[^\0\n]*|[A-Za-z]:\\[^\0\n]*|~\/[^\0\n]*)$/;
@@ -110,7 +100,7 @@ export type PasteAction =
   | { kind: 'fold'; item: PastedTextContextItem }
   /** Over the pasted-text cap: stored as a text attachment in the session
    *  store (clipboard text has no Host path), shown as a paste. */
-  | { kind: 'store'; file: File; paste: NonNullable<ImUpload['paste']> };
+  | { kind: 'store'; file: File; paste: LongPaste };
 
 /** What a text paste becomes: paths, a folded chip, ordinary text, or —
  *  over the pasted-text cap — a stored text attachment. */
@@ -122,14 +112,12 @@ export function classifyPaste(text: string, parts: ImParts): PasteAction {
     const known = new Set(parts.paths.map(item => item.path));
     return { kind: 'paths', paths: paths.filter(path => !known.has(path)).map(pathItem) };
   }
-  const lines = lineCount(text);
-  if (text.length < FOLD_MIN_CHARS && lines < FOLD_MIN_LINES) return { kind: 'inline' };
-  const size = byteSize(text);
-  if (size > MAX_PASTED_TEXT_BYTES) {
-    return { kind: 'store', file: new File([text], storedPasteName(), { type: 'text/plain' }), paste: { text, lineCount: lines, byteSize: size } };
-  }
+  const paste = longPaste(text);
+  if (!paste) return { kind: 'inline' };
+  // Stored before the room is looked at: an upload takes none of it.
+  if (paste.byteSize > MAX_PASTED_TEXT_BYTES) return { kind: 'store', file: storedPasteFile(paste), paste };
   if (room <= 0) return { kind: 'inline' };
-  return { kind: 'fold', item: { type: 'pastedText', id: partId(), text, lineCount: lines, byteSize: size } };
+  return { kind: 'fold', item: { type: 'pastedText', id: partId(), ...paste } };
 }
 
 const IMAGE_TYPES: Record<string, string> = {

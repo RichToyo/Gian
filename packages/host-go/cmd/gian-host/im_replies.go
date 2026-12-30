@@ -17,6 +17,8 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imwake"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/lanes"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
@@ -62,12 +64,33 @@ type finishedTurn struct {
 	started, ended time.Time
 }
 
-func newIMReplies(store *sqlite.DB, engine *pa.Engine, rt *imv2.Runtime, tracker *imWakeTracker, wakes *imwake.Store, logger *slog.Logger) *imReplies {
-	return &imReplies{store: store, pa: engine, rt: rt, tracker: tracker, wakes: wakes, logger: logger, lanes: lanes.New()}
+func newIMReplies(store *sqlite.DB, engine *pa.Engine, tracker *imWakeTracker, logger *slog.Logger) *imReplies {
+	return &imReplies{store: store, pa: engine, tracker: tracker, wakes: tracker.wakes, logger: logger, lanes: lanes.New()}
 }
 
-// start takes up what the last run left behind and listens for turns that end. It runs before
-// anything can start a turn.
+func (p *imReplies) options(o *imv2.Options) {
+	o.WakeFunc = (&imBotWakeAdapter{pa: p.pa, store: p.store, tracker: p.tracker, logger: p.logger}).WakeBot
+	o.WakeMaxAge = session.QueueAutoStartMaxAge
+	o.OnExplicitPost = p.tracker.MarkExplicitPostedForRoot
+}
+
+func (p *imReplies) use(rt *imv2.Runtime) { p.rt = rt }
+
+func (p *imReplies) turnReserved(ctx context.Context, _, turnID, queueID, deliveryID string) {
+	orig, ok := p.tracker.BindQueuedTurn(ctx, p.store, queueID, deliveryID, turnID)
+	if !ok || strings.TrimSpace(queueID) == "" {
+		return
+	}
+	phase := im.PhaseWorking
+	for _, mid := range orig.MessageIDs {
+		p.rt.UpdateReceipt(orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID)
+	}
+}
+
+func (p *imReplies) activity(ctx context.Context, sessionID string, turn int, kind string) {
+	onIMV2Activity(ctx, p.store, p.rt, p.tracker, sessionID, turn, kind)
+}
+
 func (p *imReplies) start(ctx context.Context, evBus *bus.Bus) {
 	if evBus != nil {
 		ch, unsub := evBus.Subscribe("session:turn-finished", 1024)
@@ -78,6 +101,10 @@ func (p *imReplies) start(ctx context.Context, evBus *bus.Bus) {
 				p.turnFinished(ev)
 			}
 		}()
+	}
+	// What ran on the request store before goes on here.
+	if err := parequest.New(p.store, parequest.Options{}).HandBack(ctx); err != nil {
+		p.logger.Warn("open requests were not taken over", "error", err)
 	}
 	if err := p.resume(ctx); err != nil {
 		p.logger.Warn("messages waiting for an answer were not read", "error", err)
@@ -165,6 +192,11 @@ func (p *imReplies) resume(ctx context.Context) error {
 			}
 			continue
 		}
+		if parequest.IsDelivery(w.DeliveryID) {
+			// Primary looks at the last delivery only, so a message that waited over a restart and was
+			// answered before Gian ended once more counts as unanswered. Those of the requests don't.
+			at.Primary = at.Began
+		}
 		p.tracker.restore(w, at)
 		if at.Waiting {
 			phase, queued := im.PhasePickedUp, im.DispatchQueued
@@ -190,11 +222,7 @@ func (p *imReplies) resume(ctx context.Context) error {
 	return nil
 }
 
-// close posts what is due and ends. The sessions are closed by now.
 func (p *imReplies) close(ctx context.Context) error {
-	if p == nil {
-		return nil
-	}
 	if p.unsub != nil {
 		p.unsub()
 		select {
@@ -205,13 +233,10 @@ func (p *imReplies) close(ctx context.Context) error {
 	return p.lanes.Finish(ctx)
 }
 
-// stopping tells that the agents are about to be stopped.
 func (p *imReplies) stopping() {
-	if p != nil {
-		p.mu.Lock()
-		p.closing = true
-		p.mu.Unlock()
-	}
+	p.mu.Lock()
+	p.closing = true
+	p.mu.Unlock()
 }
 
 const imReplyPrefix = "turn-reply-"
@@ -293,4 +318,177 @@ func reacted(ctx context.Context, rt *imv2.Runtime, orig *imWakeOrigin, memberID
 		}
 	}
 	return false
+}
+
+func onIMV2Activity(ctx context.Context, db *sqlite.DB, rt *imv2.Runtime, tracker *imWakeTracker, sid string, turn int, kind string) {
+	if rt == nil || tracker == nil || db == nil {
+		return
+	}
+	phase, ok := activityPhase(kind)
+	if !ok {
+		return
+	}
+	tracker.mu.Lock()
+	needed := false
+	for _, o := range tracker.entries {
+		if o.TurnID != "" && o.LastPhase != phase {
+			needed = true
+			break
+		}
+	}
+	tracker.mu.Unlock()
+	if !needed {
+		return
+	}
+	var tid string
+	if err := db.Reader().QueryRowContext(ctx, "SELECT id FROM turns WHERE session_id=? AND turn_number=?", sid, turn).Scan(&tid); err != nil {
+		return
+	}
+	var origins []imWakeOrigin
+	tracker.mu.Lock()
+	for _, o := range tracker.entries {
+		if o.TurnID == tid && o.LastPhase != phase {
+			o.LastPhase = phase
+			origins = append(origins, *o)
+		}
+	}
+	tracker.mu.Unlock()
+	for _, o := range origins {
+		for _, mid := range o.MessageIDs {
+			rt.UpdateReceiptUnlessFinal(o.ConversationID, im.Receipt{
+				MessageID:   mid,
+				BotMemberID: o.BotMemberID,
+				Phase:       &phase,
+			}, o.DeliveryID)
+		}
+	}
+}
+
+func completeIMV2WakeOnTurnFinished(
+	ctx context.Context,
+	store *sqlite.DB,
+	paEngine *pa.Engine,
+	imv2Rt *imv2.Runtime,
+	tracker *imWakeTracker,
+	wakes *imwake.Store,
+	turn finishedTurn,
+	logger *slog.Logger,
+) {
+	if imv2Rt == nil || tracker == nil || ctx.Err() != nil {
+		return
+	}
+	bot, turnID, turnStatus, errMsg := turn.bot, turn.id, turn.status, turn.err
+	origins := tracker.ConsumeAllForTurn(ctx, store, bot.ID, turnID)
+	if len(origins) == 0 {
+		return
+	}
+
+	targets := map[imWritebackTarget]bool{}
+	hasPrimary, needReplyText := false, false
+	for _, orig := range origins {
+		if orig != nil && orig.ConversationID != "" {
+			targets[imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}] = true
+			hasPrimary = hasPrimary || orig.Primary || startedTurn(ctx, wakes, orig, turnID)
+			orig.ExplicitPosted = orig.ExplicitPosted || answeredItself(ctx, imv2Rt, turn, orig)
+			needReplyText = needReplyText || !orig.ExplicitPosted
+		}
+	}
+	var replyText string
+	if turn.late && turnStatus != "completed" {
+		needReplyText = false // what there is of it isn't an answer
+	}
+	if needReplyText && paEngine != nil && bot.SessionID != "" {
+		replyText = strings.TrimSpace(paEngine.ExtractAssistantTurnReply(ctx, bot.SessionID, turnID))
+	}
+	// A text that may be about something else isn't posted. Without any text there was nothing to say.
+	unanswered := replyText != "" && (len(targets) != 1 || !hasPrimary)
+	if unanswered {
+		replyText = ""
+	}
+
+	sentTargets := map[imWritebackTarget]bool{}
+	failedTargets := map[imWritebackTarget]string{}
+	unsettled := map[imWritebackTarget]bool{}
+	finalizedReceipts := map[imReceiptKey]bool{}
+
+	for _, orig := range origins {
+		if orig == nil || orig.ConversationID == "" {
+			continue
+		}
+		botMemberID := orig.BotMemberID
+		if botMemberID == "" || (imv2Rt.Mode() == imv2.ModeRemote && botMemberID == "bot_"+bot.ID) {
+			if ensured := imv2Rt.EnsureLocalBotPublished(ctx, bot.ID); ensured != "" {
+				botMemberID = ensured
+			} else if lb, ok := imv2Rt.LookupLocalBot(bot.ID); ok && lb.MemberID != "" {
+				botMemberID = lb.MemberID
+			} else {
+				botMemberID = "bot_" + bot.ID
+			}
+		}
+		target := imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}
+		if !orig.ExplicitPosted && !sentTargets[target] && failedTargets[target] == "" && replyText != "" {
+			actor := contract.Actor{
+				Kind:   contract.Bot,
+				ID:     botMemberID,
+				HostID: imv2Rt.LocalHostID(),
+			}
+			sentMsg, settled, sendErr := postIMReply(ctx, imv2Rt, contract.SendMessageCmd{
+				ClientMsgID:    imReplyID(turnID, orig.RootID),
+				Actor:          actor,
+				ConversationID: orig.ConversationID,
+				Body:           replyText,
+				RootID:         orig.RootID,
+			})
+			if ctx.Err() != nil && !settled {
+				return // Gian is closing; the next start posts it
+			}
+			unsettled[target] = !settled
+			if sendErr != nil {
+				failedTargets[target] = sendErr.Error()
+				if logger != nil {
+					logger.Warn("imv2 bot reply writeback failed",
+						"bot_id", bot.ID,
+						"conversation_id", orig.ConversationID,
+						"error", sendErr)
+				}
+			} else {
+				sentTargets[target] = true
+				linkReply(ctx, store, sentMsg, parequest.Request{ConversationID: orig.ConversationID}, turnID, bot)
+			}
+		}
+
+		finalPhase := im.PhaseDone
+		detail := ""
+		if failedTargets[target] != "" || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "stopped" {
+			finalPhase = im.PhaseFailed
+			detail = strings.TrimSpace(errMsg)
+			if detail == "" {
+				detail = strings.TrimSpace(failedTargets[target])
+			}
+			if detail == "" {
+				detail = turnStatus
+			}
+		} else if unanswered && !orig.ExplicitPosted && !reacted(ctx, imv2Rt, orig, botMemberID) {
+			finalPhase, detail = im.PhaseFailed, errUnanswered
+		}
+		if !unsettled[target] {
+			state := imwake.Done
+			if finalPhase == im.PhaseFailed {
+				state = imwake.Failed
+			}
+			_ = wakes.Finish(ctx, orig.DeliveryID, state)
+		}
+		for _, mid := range orig.MessageIDs {
+			rk := imReceiptKey{convID: orig.ConversationID, messageID: mid, botMemberID: botMemberID}
+			if finalizedReceipts[rk] {
+				continue
+			}
+			finalizedReceipts[rk] = true
+			imv2Rt.UpdateReceipt(orig.ConversationID, im.Receipt{
+				MessageID:   mid,
+				BotMemberID: botMemberID,
+				Phase:       &finalPhase,
+			}, detail)
+		}
+	}
 }

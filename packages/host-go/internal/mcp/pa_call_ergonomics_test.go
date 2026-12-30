@@ -144,8 +144,8 @@ func TestPACallErgonomics(t *testing.T) {
 	preview["limit"] = 2
 	reject("schedule.preview", preview, ">= 3")
 
-	reject("im.messages.send", obj{"text": "hello"}, "idempotency_key")
-	reject("pa.work", obj{"title": "Check"}, "idempotency_key")
+	reject("im.messages.send", obj{"text": "hello", "idempotency_key": 123}, "idempotency_key")
+	success("pa.work", obj{"title": "Check"})
 	reject("pa.work", obj{"title": "Check", "extra": true}, "pa.work (write) {title*, goal}")
 	delegate := obj{"difficulty": "standard", "spec": "Run tests", "reason": "Verify"}
 	reject("pa.delegate", delegate, "difficulty, title, spec, reason")
@@ -191,7 +191,7 @@ func TestPACallAdvertisedSchema(t *testing.T) {
 		if err := mcp.ValidatePortableSchema(tool.Name, tool.InputSchema); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"Every (write) method requires a non-empty top-level idempotency_key", "pa.delegate requires difficulty, title, spec, reason", "limit defaults to 5; range 3-10"} {
+		for _, want := range []string{"Writes generate a key per call by default", "pa.delegate requires difficulty, title, spec, reason", "limit defaults to 5; range 3-10"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("missing %q in %s", want, tool.Description)
 			}
@@ -201,7 +201,7 @@ func TestPACallAdvertisedSchema(t *testing.T) {
 		}
 		props := tool.InputSchema["properties"].(map[string]any)
 		desc := props["params"].(map[string]any)["description"].(string)
-		for _, want := range []string{"pa.memory.list {} gian_pa_call only: optional path or prefix", "max_chars <= 8192", "im.messages.send (write) {conversation_id, text*"} {
+		for _, want := range []string{"pa.memory.list {} gian_pa_call accepts optional path or prefix", "max_chars <= 8192", "im.messages.send (write) {conversation_id, text*"} {
 			if !strings.Contains(desc, want) || !strings.Contains(tool.Description, want) {
 				t.Errorf("expected %q in both PA descriptions", want)
 			}

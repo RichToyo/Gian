@@ -46,14 +46,6 @@ export function formatNextRun(iso: string | null, t: Translate, now: number = Da
   return t('schedule.time.inDays').replace('{n}', String(days));
 }
 
-/** Compact interval label for the list column and the confirmation card. */
-export function formatInterval(everyMs: number): string {
-  if (everyMs % 86_400_000 === 0) return `${everyMs / 86_400_000}d`;
-  if (everyMs % 3_600_000 === 0) return `${everyMs / 3_600_000}h`;
-  if (everyMs % 60_000 === 0) return `${everyMs / 60_000}m`;
-  return `${Math.round(everyMs / 60_000)}m`;
-}
-
 /** Humanized trigger label (2026-09-15 owner: raw cron expressions never
  *  reach the UI — a cron no wording covers falls back to the verbatim
  *  expression). Full: "Weekdays at 09:00", "Once, today at 14:30"; compact

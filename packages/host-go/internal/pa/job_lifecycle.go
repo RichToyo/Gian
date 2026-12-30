@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func jobAcceptsWork(status string) bool {
@@ -115,4 +116,80 @@ func (e *Engine) cancelOpenJob(ctx context.Context, jobID string) (Job, []string
 		return Job{}, nil, err
 	}
 	return job, ids, tx.Commit()
+}
+
+// Explicit IDs can select terminal rows for an exact finish retry. Implicit
+// selection must never guess between visible live jobs or match a closed one.
+func resolveWorkTx(ctx context.Context, tx *sql.Tx, botID, jobID string, origin TurnOrigin) (Job, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, bot_id, title, goal, status, outcome, summary, created_at, updated_at
+		FROM pa_jobs WHERE bot_id = ? AND (id = ? OR (? = '' AND status IN ('open', 'waiting')))
+	`, botID, jobID, jobID)
+	if err != nil {
+		return Job{}, err
+	}
+	defer rows.Close()
+	var found Job
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return Job{}, err
+		}
+		stored, has, err := loadOriginTx(ctx, tx, paJobOriginPrefix+job.ID)
+		if err != nil {
+			return Job{}, err
+		}
+		if !originVisibleToCaller(stored, has, "dm", origin) {
+			if jobID != "" {
+				return Job{}, ErrPermissionDenied
+			}
+			continue
+		}
+		if found.ID != "" {
+			return Job{}, fmt.Errorf("%w: multiple open work items, specify job_id explicitly", ErrConflict)
+		}
+		found = job
+	}
+	if err := rows.Err(); err != nil {
+		return Job{}, err
+	}
+	if found.ID == "" {
+		return Job{}, ErrNotFound
+	}
+	return found, nil
+}
+
+// RecordWorkProgress records a supervisor note on its own live work item.
+// Worker progress remains bound to the worker's assignment and session.
+func (e *Engine) RecordWorkProgress(ctx context.Context, botID, jobID, note string, origin TurnOrigin) (string, error) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return "", fmt.Errorf("%w: note is required", ErrInvalidArgument)
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	tx, err := e.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	job, err := resolveWorkTx(ctx, tx, botID, strings.TrimSpace(jobID), origin)
+	if err != nil {
+		return "", err
+	}
+	if !jobAcceptsWork(job.Status) {
+		return "", fmt.Errorf("%w: work item is already %s", ErrConflict, job.Status)
+	}
+	now := e.nowISO()
+	if _, err = tx.ExecContext(ctx, "UPDATE pa_jobs SET updated_at=? WHERE id=? AND bot_id=?", now, job.ID, botID); err != nil {
+		return "", err
+	}
+	if _, err = e.recordEventWithOriginTx(ctx, tx, botID, job.ID, "", "work.progress", string(origin.Scope), map[string]string{"note": note}, origin, now); err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	e.publishChanged(botID)
+	return job.ID, nil
 }

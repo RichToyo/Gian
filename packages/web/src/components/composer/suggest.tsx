@@ -23,6 +23,7 @@ import { pageZoom } from '../../ui/place.js';
 import { KeyHelp, tip } from '../../ui/index.js';
 import { $createReferenceNode } from './reference-node.js';
 import { highlightMatch } from './highlight-match.js';
+import { ofInputMethod } from '../../ui/LiveInput.js';
 
 export interface SuggestItem {
   key: string;
@@ -226,7 +227,7 @@ export function SuggestPlugin({ sources }: { sources: readonly SuggestSource[] }
   useEffect(() => {
     /** What Enter or Tab does with the text as it is now. */
     const accept = (event: KeyboardEvent): boolean => {
-      if (event.isComposing || event.keyCode === 229 || (event.key === 'Enter' && event.shiftKey)) return false;
+      if (ofInputMethod(event) || (event.key === 'Enter' && event.shiftKey)) return false;
       const match = $match(latest.current);
       if (!match || isClosed(closed.current, match)) return false;
       const { source, query } = match;
@@ -255,7 +256,7 @@ export function SuggestPlugin({ sources }: { sources: readonly SuggestSource[] }
     };
     const step = (delta: 1 | -1) => (event: KeyboardEvent): boolean => {
       const drawn = seen.current;
-      if (!drawn || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) return false;
+      if (!drawn || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || ofInputMethod(event)) return false;
       event.preventDefault();
       const count = drawn.items?.length ?? 0;
       if (count) {

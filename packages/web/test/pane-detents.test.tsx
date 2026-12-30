@@ -13,7 +13,7 @@ import { RIGHT_PANEL_WIDTH, fitWidths, fitWindow } from '../src/workbench/fit.js
 import { IDE_LAYOUT_STORAGE_KEY, useIdeLayout } from '../src/workbench/use-ide-layout.js';
 
 /** At 1440px, where the sidebar's default is 248. */
-const SIDEBAR: ResizePlan = { min: 180, max: 560, detents: [248], magnet: SIDEBAR_MAGNET };
+const SIDEBAR: ResizePlan = { min: 180, max: 450, detents: [248], magnet: SIDEBAR_MAGNET };
 /** Panel 2, half and its default. */
 const PANEL: ResizePlan = { min: 300, max: 745, detents: [525, 410], magnet: MAGNET };
 const plans = [['the sidebar', SIDEBAR], ['Panel 2', PANEL]] as const;
@@ -29,7 +29,7 @@ const range = (from: number, to: number) => Array.from({ length: Math.abs(to - f
 
 describe('a stop', () => {
   it('holds the pane within 16px; everywhere else the pane is where the pointer is', () => {
-    expect([MAGNET, SIDEBAR_MAGNET]).toEqual([{ enter: 16, leave: 20, gap: 40 }, { enter: 16, leave: 32, gap: 1, catches: true }]);
+    expect([MAGNET, SIDEBAR_MAGNET]).toEqual([{ enter: 16, leave: 32, gap: 56, catches: true }, { enter: 16, leave: 32, gap: 1, catches: true }]);
     for (const [, plan] of plans) {
       const { enter } = plan.magnet;
       for (const at of plan.detents) {
@@ -63,8 +63,10 @@ describe('a stop', () => {
   it('needs room: near a limit or another stop it goes, the least important first', () => {
     expect(stopsBetween(300, 745, [525, 410], MAGNET)).toEqual([525, 410]);
     expect(stopsBetween(300, 582, [445, 410], MAGNET)).toEqual([445]); // the default is too close to half
-    expect(stopsBetween(300, 379, [339, 410], MAGNET)).toEqual([]);
-    expect(stopsBetween(300, 380, [340, 410], MAGNET)).toEqual([340]);
+    expect(stopsBetween(300, 411, [355, 410], MAGNET)).toEqual([]);
+    expect(stopsBetween(300, 412, [356, 410], MAGNET)).toEqual([356]);
+    // So between two of them, from where one lets go to where the next takes, some way is free.
+    expect(MAGNET.gap).toBeGreaterThan(MAGNET.enter + MAGNET.leave);
     expect(stopsBetween(300, 300, [300, 410], MAGNET)).toEqual([]);
     // The sidebar has only one, and keeps it right beside a limit; the limit itself holds without one.
     expect(stopsBetween(180, 217, [216], SIDEBAR_MAGNET)).toEqual([216]);
@@ -119,8 +121,9 @@ describe('the sidebar over its default width', () => {
     expect(run([200, 240, 330], SIDEBAR).map(state => state.held)).toEqual([null, at, null]);
     // A drag past the narrowest width closes the pane all the same.
     expect(run([320, 100], SIDEBAR).at(-1)).toEqual({ width: 180, open: false, held: null });
-    // Panel 2 has the stops it had.
-    expect(run([420 + 60, 340], PANEL).map(state => state.held)).toEqual([null, null]);
+    // The same for the others: over two of them it lands on one, and goes on.
+    expect(run([480, 340, 339], PANEL).map(state => state.held)).toEqual([null, 410, null]);
+    expect(run([310, 700, 701], PANEL).map(state => state.width)).toEqual([310, 525, 701]);
   });
 });
 
@@ -508,9 +511,10 @@ describe('the separators', () => {
     // Both limits, closing and opening again: none.
     expect(taps(1140, 1160)).toBe(0);
     expect(taps(1240, 1160)).toBe(0);
-    expect(taps(820, 700, 400)).toBe(0); // past half in one step, on to the widest
+    expect(taps(820, 700, 400)).toBe(1); // over half in one step: it lands on it, and goes on to the widest
     drop();
     // A drag that starts on a stop has not entered it.
+    align.mockClear();
     fireEvent.doubleClick(panel());
     expect(layout().right.width).toBe(RIGHT_PANEL_WIDTH.initial);
     drag(panel(), 1000, 995, 990, 1005, 1000);

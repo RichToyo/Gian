@@ -404,7 +404,7 @@ func (e *Engine) undoUnsentAssignment(ctx context.Context, assignmentID, deliver
 	if _, err := e.db.Writer().ExecContext(ctx, `DELETE FROM pa_assignments WHERE id = ?`, assignmentID); err != nil {
 		return false
 	}
-	_, _ = e.db.Writer().ExecContext(ctx, `DELETE FROM config WHERE key = ?`, paAssignOriginPrefix+assignmentID)
+	_, _ = e.db.Writer().ExecContext(ctx, `DELETE FROM config WHERE key IN (?,?)`, paAssignOriginPrefix+assignmentID, externalGroupPrefix+assignmentID)
 	return true
 }
 
@@ -427,11 +427,13 @@ func (e *Engine) CloseAnsweredRequests(ctx context.Context) {
 	}
 	_ = rows.Close()
 	for _, ask := range asks {
-		e.writeMu.Lock()
-		res, err := e.db.Writer().ExecContext(ctx, `
+		res, err := func() (sql.Result, error) {
+			e.writeMu.Lock()
+			defer e.writeMu.Unlock()
+			return e.db.Writer().ExecContext(ctx, `
 			UPDATE pa_asks SET status = 'cancelled', answered_at = ? WHERE id = ? AND status = 'pending'
 		`, e.nowISO(), ask[0])
-		e.writeMu.Unlock()
+		}()
 		if err != nil {
 			continue
 		}

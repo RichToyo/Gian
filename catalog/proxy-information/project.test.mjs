@@ -30,7 +30,7 @@ test('history evidence accepts only the exact new and retained public repositori
 });
 
 test('authored histories remain complete and their Markdown projection matches', () => {
-  assert.deepEqual(validateReview(), { proxies: 6, versions: 170, distributions: 173, metadataOnly: 26 });
+  assert.deepEqual(validateReview(), { proxies: 9, versions: 184, distributions: 187, metadataOnly: 28 });
 });
 
 test('v1 tutorial concatenation preserves all nine chapters byte for byte', () => {

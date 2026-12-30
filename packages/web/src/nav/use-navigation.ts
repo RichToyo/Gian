@@ -123,5 +123,3 @@ export function useNavigation({ location, exists, open, describe }: {
     opened,
   }), [state, exists, go, back, clear, intent, closed, led, opened]);
 }
-
-export type Navigation = ReturnType<typeof useNavigation>;

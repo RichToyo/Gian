@@ -12,9 +12,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { LocalImExtrasContext, type LocalImExtras } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras } from '../harness/fixtures/local-im-extras-mock.js';
 import { clearScopeMemory, scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import { NO_PARTS } from '../src/im-composer/model.js';
 

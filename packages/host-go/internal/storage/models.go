@@ -526,7 +526,9 @@ var productExecutorNames = map[string]struct {
 	"claude":              {Proxy: "claude", ProxyName: "Claude Code", InstallURL: "https://docs.anthropic.com/en/docs/claude-code"},
 	"codex":               {Proxy: "codex", ProxyName: "Codex", InstallURL: "https://github.com/openai/codex"},
 	"kimi":                {Proxy: "kimi", ProxyName: "Kimi Code", InstallURL: "https://github.com/MoonshotAI/kimi-cli"},
+	"io.minimax.code":     {ProxyName: "MiniMax Code", InstallURL: "https://www.npmjs.com/package/@minimax-ai/code"},
 	"grok":                {Proxy: "grok", ProxyName: "Grok CLI", InstallURL: "https://x.ai/cli"},
+	"works.earendil.pi":   {Proxy: "pi", ProxyName: "Pi", InstallURL: "https://github.com/RichToyo/Gian-Proxies"},
 	"ai.deepseek.harness": {Proxy: "dsh", ProxyName: "DeepSeek Harness", InstallURL: "https://github.com/RichToyo/Gian-Proxies"},
 	"com.zhipu.zcode":     {Proxy: "zcode", ProxyName: "ZCode", InstallURL: "https://github.com/RichToyo/Gian-Proxies"},
 	"io.gian.antigravity": {Proxy: "antigravity", ProxyName: "Antigravity", InstallURL: "https://github.com/RichToyo/Gian-Proxies"},
@@ -741,6 +743,10 @@ func (s Session) ToWire() SessionWire {
 	executor := strings.TrimSpace(s.Executor)
 	var proxyPluginID *string
 	switch executor {
+	case "pi":
+		executor = "works.earendil.pi"
+		p := executor
+		proxyPluginID = &p
 	case "dsh":
 		p := "ai.deepseek.harness"
 		proxyPluginID = &p

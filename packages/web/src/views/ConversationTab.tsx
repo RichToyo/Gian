@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { Session, Workspace } from '@gian/shared';
 import { LinkPreviewContext } from '@gian/chat-ui';
 import { useCatalogActions } from '../controllers/use-catalog-actions.js';
+import type { SignedOutWays } from '../agents/signed-out.js';
 import type { SessionCommands } from '../controllers/use-session-commands.js';
 import type { TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
 import { sessionActionControlState } from '../components/action-gating.js';
@@ -9,18 +10,9 @@ import { createLinkPreviewClient } from '../links/link-preview-client.js';
 import type { ChatPanelRequest } from '../presentation/chat-panel.js';
 import { SessionDirectoryContext, type SessionDirectory } from '../presentation/session-directory.js';
 import type { PlanOpenPayload } from '../transcript/items.js';
+import type { MessageContextRequest, MessageFocus } from '../transcript/message-focus.js';
 import type { DiffItem, QueueEntry, TranscriptItem } from '../types.js';
 import { SessionSurface } from './SessionSurface.js';
-
-export interface MessageFocus {
-  messageId?: string;
-  interactionId?: string;
-  turn?: number;
-  nonce: number;
-  turnId?: string;
-  documentId?: string;
-  textRevision?: string;
-}
 
 /** What a conversation tab needs from App, bound to the pane it is in. */
 export interface ConversationTabProps {
@@ -43,9 +35,10 @@ export interface ConversationTabProps {
   onOpenChat: (request: ChatPanelRequest) => void;
   onReopen: () => void;
   onOpenAgents: () => void;
+  signedOutWays: SignedOutWays;
   onLoadOlder: () => void;
   onRetryHistory: () => void;
-  onLoadMessageContext: (focus: { turnId?: string; turn?: number; documentId?: string; textRevision?: string }) => Promise<boolean>;
+  onLoadMessageContext: (focus: MessageContextRequest) => Promise<boolean>;
   onReturnToLatest: () => void;
   scheduleFocus: { runId: string } | null;
   onConsumeScheduleFocus: () => void;
@@ -98,6 +91,7 @@ export function ConversationTab(props: ConversationTabProps) {
           fileRehype={props.fileRehype}
           onReopen={props.onReopen}
           onOpenAgents={props.onOpenAgents}
+          signedOutWays={props.signedOutWays}
           forkAtTurnControl={forkAtTurnControl}
           sideChatControl={sideChatControl}
           scheduleFocus={props.scheduleFocus}

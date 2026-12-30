@@ -210,22 +210,20 @@ func jsonPointerEscape(token string) string {
 
 func (s *EventStore) AppendEvent(ctx context.Context, sessionID, turnID, callID, eventType string, data map[string]any) (EventRecord, error) {
 	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	tx, err := s.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		s.writeMu.Unlock()
 		return EventRecord{}, err
 	}
+	defer tx.Rollback()
 	rec, err := s.AppendEventTx(ctx, tx, "", sessionID, turnID, callID, eventType, data, "")
 	if err != nil {
 		_ = tx.Rollback()
-		s.writeMu.Unlock()
 		return EventRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
 		return EventRecord{}, err
 	}
-	s.writeMu.Unlock()
 	return rec, nil
 }
 
@@ -383,11 +381,11 @@ func (s *EventStore) AppendTraceEventTx(ctx context.Context, tx *sql.Tx, id, ses
 func (s *EventStore) AppendTraceEvent(ctx context.Context, sessionID, turnID, method string, sequence int, rawData json.RawMessage) (TraceRecord, error) {
 	id := uuid.NewString()
 	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.Writer().ExecContext(ctx, `
 		INSERT INTO trace_events (id, session_id, turn_id, method, sequence, data_json)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, id, sessionID, nullStr(turnID), method, sequence, string(rawData))
-	s.writeMu.Unlock()
 	if err != nil {
 		return TraceRecord{}, err
 	}

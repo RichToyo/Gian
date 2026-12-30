@@ -503,7 +503,12 @@ function refineTurnConfigPair(
   }
 }
 
+export const toolProfileSchema = z.enum(['full', 'host_only']);
+export type ToolProfile = z.infer<typeof toolProfileSchema>;
+
 export const sessionSchema = z.strictObject({
+  toolProfile: toolProfileSchema.optional(),
+  reportedTools: z.array(nonEmptyStringSchema).optional(),
   id: nonEmptyStringSchema,
   nativeSession: z.strictObject({ id: nonEmptyStringSchema }).optional(),
   streamId: nonEmptyStringSchema,
@@ -645,6 +650,7 @@ export const inputItemSchema = z.discriminatedUnion('type', [
 ]);
 
 const sessionCreateParamsSchema = z.strictObject({
+  toolProfile: toolProfileSchema.optional(),
   sessionId: nonEmptyStringSchema,
   workspace: z.strictObject({
     cwd: nonEmptyStringSchema,
@@ -657,6 +663,9 @@ const sessionCreateParamsSchema = z.strictObject({
   })).max(10_000).optional(),
   config: configMapSchema,
   hostServices: z.array(hostServiceDescriptorSchema).optional(),
+}).refine(params => params.toolProfile !== 'host_only' || params.nativeSession === undefined, {
+  path: ['nativeSession'],
+  message: 'host_only requires a fresh session.',
 });
 
 const sessionAndStreamSchema = z.strictObject({

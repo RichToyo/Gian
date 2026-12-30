@@ -73,6 +73,11 @@ export const CAPABILITY_NAMES = [
   'session.replay',
   'session.create.forkBoundaries',
   'session.create.hostBindingProof',
+  'session.toolProfile',
+  'session.toolProfile.host_only.strict',
+  'session.toolProfile.host_only.best_effort',
+  'session.toolProfile.host_only.residual.localRead',
+  'session.toolProfile.host_only.residual.resourcesAndTasks',
   'sidechat',
   'session.fork',
   'session.fork.atTurn',
@@ -152,6 +157,10 @@ export const ACTION_REQUIRED_CAPABILITIES = {
 } as const;
 
 export const CAPABILITY_DEPENDENCIES = {
+  'session.toolProfile.host_only.strict': ['session.toolProfile'],
+  'session.toolProfile.host_only.best_effort': ['session.toolProfile'],
+  'session.toolProfile.host_only.residual.localRead': ['session.toolProfile.host_only.best_effort'],
+  'session.toolProfile.host_only.residual.resourcesAndTasks': ['session.toolProfile.host_only.best_effort'],
   'session.fork': ['session.replay'],
   'session.fork.atTurn': ['session.fork'],
 } as const;

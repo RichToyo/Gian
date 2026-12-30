@@ -206,14 +206,7 @@ func (w *OutboxWorker) SetActiveEnrollment(enrollmentID string, paused bool) {
 	w.mu.Unlock()
 }
 
-// PauseAndDrain cancels any in-flight HTTP outbox call, blocks until flushSem is released
-// (proving ZERO in-flight requests remain for the prior enrollment/connection), and
-// keeps the worker paused until SetActiveEnrollment(..., false) is called (P0-1, P1-9).
-func (w *OutboxWorker) PauseAndDrain() {
-	_ = w.PauseAndDrainCtx(context.Background())
-}
-
-// PauseAndDrainCtx is the cancellation-aware variant of PauseAndDrain so contended flushSem
+// PauseAndDrainCtx pauses the outbox and waits for the running flush. Contended flushSem
 // waits honor Unenroll/Close context cancellation promptly (R14-P1-3).
 func (w *OutboxWorker) PauseAndDrainCtx(ctx context.Context) error {
 	w.mu.Lock()
@@ -231,13 +224,7 @@ func (w *OutboxWorker) PauseAndDrainCtx(ctx context.Context) error {
 	return nil
 }
 
-// ResetAndDrain clears the active enrollment ID, cancels any in-flight flush, and
-// blocks until all in-flight outbox dispatches have completely terminated (P0-1).
-func (w *OutboxWorker) ResetAndDrain() {
-	_ = w.ResetAndDrainCtx(context.Background())
-}
-
-// ResetAndDrainCtx is the cancellation-aware variant of ResetAndDrain so contended flushSem
+// ResetAndDrainCtx also forgets the enrollment and its retry times. Contended flushSem
 // waits honor Unenroll/Close context cancellation promptly (R14-P1-3).
 func (w *OutboxWorker) ResetAndDrainCtx(ctx context.Context) error {
 	w.mu.Lock()

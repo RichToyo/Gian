@@ -14,8 +14,9 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { __resetSessionSidesForTests, SessionFrame, setSessionSide } from '../src/panels8/SessionSide.js';
 import type { FolderNav } from '../src/panels8/FolderBar.js';
 import {
-  __resetFolderNavForTests, configureFolderApi, createMockFolderApi, recentFolders, resolveInTrees, sessionFolder,
+  __resetFolderNavForTests, configureFolderApi, recentFolders, resolveInTrees, sessionFolder,
 } from '../src/panels8/folder-nav.js';
+import { createMockFolderApi } from '../harness/fixtures/folder-mock.js';
 import { resetV08Prefs, updateV08Prefs } from '../src/settings/prefs-adapter.js';
 import { applyStartView, initialIdeLayout, type IdeLayout } from '../src/workbench/use-ide-layout.js';
 

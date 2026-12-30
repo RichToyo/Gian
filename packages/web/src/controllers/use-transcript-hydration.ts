@@ -240,9 +240,13 @@ export function useTranscriptHydration({
           setPlanStateBySession(previous => ({ ...previous, [sessionId]: plan }));
         }
       } else {
+        // A message whose event was missed is on the page: its echo goes.
+        const sent = new Set(page.events.map(event => event.data?.send_id).filter(Boolean));
         setItemsBySession(previous => ({
           ...previous,
-          [sessionId]: mergeLatestItems(previous[sessionId] ?? [], items),
+          [sessionId]: mergeLatestItems((previous[sessionId] ?? []).filter(item => (
+            item.kind !== 'user' || !sent.has(item.sendRetry?.sendId ?? item.sendId)
+          )), items),
         }));
         // Refresh is authoritative for lifecycle frames too. Fold it over the
         // retained plan so a plan update just outside the latest page still
@@ -557,7 +561,8 @@ export function useTranscriptHydration({
       loadFirstPage(activeSessionId, executor, 'initial');
       return;
     }
-    if (!reentered || history?.loading) return;
+    // After a cut line too: what came meanwhile was not sent to this window.
+    if (!(reentered || reconnected) || history?.loading) return;
     // A detached context window survives re-entry: refreshing the latest
     // page would merge non-contiguous items into it. The user returns to
     // the tail explicitly.
@@ -629,11 +634,23 @@ export function useTranscriptHydration({
   };
 }
 
+/** Words that steer a turn and came live before its question was read stand
+ *  under the question's id. A page has read the whole turn and knows better. */
+function namedAsRead(items: TranscriptItem[], page: readonly TranscriptItem[]): TranscriptItem[] {
+  const read = page.filter(item => item.kind === 'user' && item.eventId);
+  return items.map(item => {
+    if (item.kind !== 'user' || !item.eventId) return item;
+    const same = read.find(other => other.kind === 'user' && other.eventId === item.eventId);
+    const id = same?.id ?? (read.some(other => other.turn === item.turn && other.id === item.id) ? item.eventId : item.id);
+    return id === item.id ? item : { ...item, id };
+  });
+}
+
 /** Historical first page arrives after live events in reconnect races. */
 function mergeHydratedItems(history: TranscriptItem[], live: TranscriptItem[]): TranscriptItem[] {
   if (live.length === 0) return history;
   let next = history.slice();
-  for (const item of live) {
+  for (const item of namedAsRead(live, history)) {
     if (item.kind === 'user' && item.pending && next.some(candidate => (
       candidate.kind === 'user' && candidate.text === item.text
     ))) continue;
@@ -647,12 +664,29 @@ function prependOlderItems(older: TranscriptItem[], current: TranscriptItem[]): 
   return [...older.filter(item => !currentKeys.has(transcriptItemMergeIdentity(item))), ...current];
 }
 
+/** The latest page in its own order. What only this window has stays behind the
+ *  item it stood behind; what is newer than the page, or on its way, comes last. */
 function mergeLatestItems(current: TranscriptItem[], latest: TranscriptItem[]): TranscriptItem[] {
-  let next = current.slice();
-  for (const item of latest) {
-    next = upsertMergedItem(next, item);
-  }
-  return next;
+  const items = namedAsRead(current, latest);
+  const onPage = new Set(latest.map(transcriptItemMergeIdentity));
+  let end = items.length;
+  while (end > 0 && !onPage.has(transcriptItemMergeIdentity(items[end - 1]!))) end -= 1;
+  if (end === 0) return [...items, ...latest];
+  const newest = Math.max(...latest.map(item => item.ts));
+  const behind = new Map<string, TranscriptItem[]>();
+  const after: TranscriptItem[] = [];
+  let last = '';
+  items.forEach((item, index) => {
+    const key = transcriptItemMergeIdentity(item);
+    if (onPage.has(key)) last = key;
+    else if (index >= end || item.ts > newest) after.push(item);
+    else behind.set(last, [...behind.get(last) ?? [], item]);
+  });
+  return [
+    ...behind.get('') ?? [],
+    ...latest.flatMap(item => [item, ...behind.get(transcriptItemMergeIdentity(item)) ?? []]),
+    ...after,
+  ];
 }
 
 /** Replace every stale projection for a logical item while preserving the

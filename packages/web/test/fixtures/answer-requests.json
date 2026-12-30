@@ -1,0 +1,72 @@
+{
+  "answered": {
+    "frames": [
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "received", "request_state": "received", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:51.338314000Z", "transition": "received"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "queued", "request_state": "main_queued", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:51.339890000Z", "transition": "queued"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "running", "request_state": "main_running", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:51.367075000Z", "transition": "running"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "posting", "request_state": "posting", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:54.386021000Z", "transition": "posting"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "answered", "request_state": "done", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:54.389897000Z", "transition": "answered"}
+    ]
+  },
+  "firstReply": {
+    "frames": [
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "received", "request_state": "received", "ack_state": "open", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:55.111525000Z", "transition": "received"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "queued", "request_state": "main_queued", "ack_state": "open", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:55.114198000Z", "transition": "queued"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "running", "request_state": "main_running", "ack_state": "open", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:55.123539000Z", "transition": "running"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "running", "request_state": "main_running", "ack_state": "sent", "enforcement": "strict", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:53:56.039138000Z", "transition": "ack_sent"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "posting", "request_state": "posting", "ack_state": "sent", "enforcement": "strict", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:05.142096000Z", "transition": "posting"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "answered", "request_state": "done", "ack_state": "sent", "enforcement": "strict", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:05.146479000Z", "transition": "answered"}
+    ]
+  },
+  "failedThenAnswered": {
+    "frames": [
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "received", "request_state": "received", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:05.881090000Z", "transition": "received"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "queued", "request_state": "main_queued", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:05.882274000Z", "transition": "queued"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "running", "request_state": "main_running", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:05.889149000Z", "transition": "running"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "failed", "request_state": "failed", "ack_state": "skipped", "enforcement": "", "retryable": true, "error_summary": "failed", "updated_at": "2026-12-29T13:54:07.407531000Z", "transition": "failed"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 2, "state": "queued", "request_state": "main_queued", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:07.925199000Z", "transition": "queued"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 2, "state": "running", "request_state": "main_running", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:07.937477000Z", "transition": "running"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 2, "state": "posting", "request_state": "posting", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:09.461215000Z", "transition": "posting"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 2, "state": "answered", "request_state": "done", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:09.465278000Z", "transition": "answered"}
+    ],
+    "requests": [
+      {"id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "failed", "request_state": "failed", "ack_state": "skipped", "enforcement": "", "retryable": true, "error_summary": "failed", "updated_at": "2026-12-29T13:54:07.411811000Z"}
+    ],
+    "receipts": [
+      {"message_id": "question", "bot_member_id": "bot_inbox", "phase": "failed", "dispatch": null, "status_detail": "The agent stopped answering while it ran the tests.", "queue_position": null, "updated_at": "2026-12-29T13:54:07.408Z", "request": {"id": "request-1", "epoch": 1, "state": "failed", "reason": "turn_failed", "retry": true}}
+    ],
+    "retry": {"old": {"status": 409, "body": {"error": "request cannot be retried"}}, "go": {"status": 200, "body": {"id": "request-1", "epoch": 2, "state": "main_queued", "retry": false}}, "unknown": {"status": 404, "body": {"error": "request not found"}}}
+  },
+  "pausedThenAnswered": {
+    "frames": [
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "received", "request_state": "received", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:10.088957000Z", "transition": "received"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "held", "request_state": "held", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:10.090102000Z", "transition": "held"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "queued", "request_state": "main_queued", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:11.606511000Z", "transition": "queued"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "running", "request_state": "main_running", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:11.614554000Z", "transition": "running"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "posting", "request_state": "posting", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:11.627865000Z", "transition": "posting"},
+      {"type": "pa.request.updated", "id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "answered", "request_state": "done", "ack_state": "skipped", "enforcement": "", "retryable": false, "error_summary": "", "updated_at": "2026-12-29T13:54:11.630580000Z", "transition": "answered"}
+    ],
+    "receipts": [
+      {"message_id": "question", "bot_member_id": "bot_inbox", "phase": "picked_up", "dispatch": null, "queue_position": null, "updated_at": "2026-12-29T13:54:10.090Z", "request": {"id": "request-1", "epoch": 1, "state": "held", "reason": "paused", "retry": false}}
+    ]
+  },
+  "closedAtWork": {
+    "requests": [
+      {"id": "request-1", "conversation_id": "build", "root_id": "", "message_id": "question", "bot_id": "inbox", "epoch": 1, "state": "failed", "request_state": "failed", "ack_state": "skipped", "enforcement": "", "retryable": true, "error_summary": "failed", "updated_at": "2026-12-29T13:53:48.712592000Z"}
+    ],
+    "receipts": [
+      {"message_id": "question", "bot_member_id": "bot_inbox", "phase": "failed", "dispatch": null, "status_detail": "Gian was closed while the assistant was working on this. Send it again if you still need an answer.", "queue_position": null, "updated_at": "2026-12-29T13:53:48.710Z", "request": {"id": "request-1", "epoch": 1, "state": "failed", "reason": "turn_failed", "retry": true}}
+    ]
+  },
+  "settings": {
+    "off": {"workerStallMinutes": 15, "pa_front_mode": "off", "quickReplies": false, "requestPathEnabled": true},
+    "on": {"workerStallMinutes": 15, "pa_front_mode": "ack", "quickReplies": true, "requestPathEnabled": true}
+  },
+  "front": {
+    "follows": {"mode": "off", "model": "", "effort": "", "state": "off", "stateReason": "unverified", "override": false, "provider": "claude", "enforcement": "", "eligible": false, "agentId": "claude"},
+    "own": {"mode": "ack", "model": "", "effort": "", "state": "configured", "stateReason": "unverified", "override": true, "provider": "claude", "enforcement": "", "eligible": false, "agentId": "claude"},
+    "model": {"mode": "ack", "model": "haiku", "effort": "low", "state": "configured", "stateReason": "unverified", "override": true, "provider": "claude", "enforcement": "", "eligible": false, "agentId": "claude"},
+    "ownOff": {"mode": "off", "model": "", "effort": "", "state": "off", "stateReason": "unverified", "override": true, "provider": "claude", "enforcement": "", "eligible": false, "agentId": "claude"},
+    "ready": {"mode": "ack", "model": "", "effort": "", "state": "ready", "stateReason": "", "override": true, "provider": "claude", "enforcement": "strict", "eligible": true, "agentId": "claude"}
+  }
+}

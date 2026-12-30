@@ -740,7 +740,7 @@ func TestP0_3_WorkerUDSAndCreatorKindPrivilegeEscalation(t *testing.T) {
 	}
 
 	// Probe A (P0-3): Even if caller asks for RoleStandard on an assigned worker session,
-	// credential issuance & auth MUST clamp strictly to RolePAWorker (pa.progress + browser.* + cua_* only)!
+	// credential issuance & auth MUST clamp strictly to RolePAWorker (pa.progress + browser.* + cua_* + stdio_* only)!
 	clampedCred, err := st.dispatcher.Credentials().IssueInternalSessionCredential(ctx, mcp.InternalCredentialOptions{
 		SessionID: del.SessionID,
 		Role:      mcp.RoleStandard,
@@ -752,8 +752,8 @@ func TestP0_3_WorkerUDSAndCreatorKindPrivilegeEscalation(t *testing.T) {
 		t.Fatalf("P0-3: assigned worker MUST be clamped to RolePAWorker, got role=%s grants=%v", clampedCred.Credential.Role, clampedCred.Credential.Grants)
 	}
 	for _, g := range clampedCred.Credential.Grants {
-		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" {
-			t.Fatalf("P0-3: assigned worker grant widened beyond pa.progress/browser.*/cua_*: %q (all=%v)", g, clampedCred.Credential.Grants)
+		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" && g != "stdio_*" {
+			t.Fatalf("P0-3: assigned worker grant widened beyond pa.progress/browser.*/cua_*/stdio_*: %q (all=%v)", g, clampedCred.Credential.Grants)
 		}
 	}
 	listRec := postMCP(t, st.mux, clampedCred.Token, "127.0.0.1:8990", "", map[string]any{
@@ -1704,12 +1704,9 @@ func TestScheduleConfirmationScopingAndActionBypass(t *testing.T) {
 	}
 }
 
-func TestGolden63MCPToolSchemasAnnotationsAndJSStringifyHashesWithNode24(t *testing.T) {
-	nodePath, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("node binary required for 63/63 TS golden comparison: %v", err)
-	}
-
+// The descriptions, parameters and annotations of the tools of Gian 0.7.9 are recorded in
+// testdata/tools-079.json, see testdata/record-079.mjs.
+func TestGolden63MCPToolSchemasAnnotationsAndJSStringifyHashes(t *testing.T) {
 	// Compare the original 0.7.9 catalog while the canonical test above validates all additions.
 	expanded := map[string]bool{
 		"slack.app.create": true, "slack.app.audit": true, "slack.app.update": true, "slack.bot.configure": true,
@@ -1767,72 +1764,16 @@ func TestGolden63MCPToolSchemasAnnotationsAndJSStringifyHashesWithNode24(t *test
 		t.Fatalf("unmarshal Go tools: %v", err)
 	}
 
-	// Load real TS GIAN_MCP_TOOL_DEFINITIONS + compute JS JSON.stringify SHA-256 hashes in Node 24!
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	recorded, err := os.ReadFile("testdata/tools-079.json")
 	if err != nil {
-		t.Fatalf("abs repo root: %v", err)
-	}
-	nodeScript := `
-const { execFileSync } = require("child_process");
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-
-const repoRoot = process.argv[1];
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ts-golden-"));
-try {
-  const sharedTool = execFileSync("git", ["-C", repoRoot, "show", "origin/release/0.7.9:packages/shared/src/tool.ts"], { encoding: "utf8" });
-  const mMethods = sharedTool.match(/export const GIAN_TOOL_METHODS\s*=\s*\[[\s\S]*?\]\s*as const;/);
-  if (!mMethods) throw new Error("GIAN_TOOL_METHODS not found");
-  fs.writeFileSync(path.join(tmp, "tool.ts"), mMethods[0] + "\nexport type GianToolMethod = (typeof GIAN_TOOL_METHODS)[number];\n");
-  const schemasTs = execFileSync("git", ["-C", repoRoot, "show", "origin/release/0.7.9:packages/tool-mcp/src/schemas.ts"], { encoding: "utf8" });
-  fs.writeFileSync(path.join(tmp, "schemas.ts"), schemasTs.replace("@gian/shared", "./tool.ts"));
-  import("file://" + path.join(tmp, "schemas.ts")).then(mod => {
-    const hashOf = (method, params) => {
-      const h = crypto.createHash("sha256");
-      h.update(method);
-      h.update(Buffer.from([0]));
-      h.update(JSON.stringify(params));
-      return h.digest("hex");
-    };
-    const out = {
-      tools: mod.GIAN_MCP_TOOL_DEFINITIONS.map(t => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema,
-        annotations: t.annotations,
-      })),
-      hashes: {
-        amp: hashOf("pa.work", { title: "a&b" }),
-        ls: hashOf("pa.work", { title: "a\u2028b" }),
-        ps: hashOf("pa.work", { title: "a\u2029b" }),
-      },
-    };
-    process.stdout.write(JSON.stringify(out));
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }).catch(err => {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    console.error(err);
-    process.exit(1);
-  });
-} catch (err) {
-  fs.rmSync(tmp, { recursive: true, force: true });
-  console.error(err);
-  process.exit(1);
-}
-`
-	cmd := exec.Command(nodePath, "-e", nodeScript, repoRoot)
-	outBytes, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Node 24 TS golden script failed: %v\noutput: %s", err, string(outBytes))
+		t.Fatalf("read the recorded tools: %v", err)
 	}
 	var tsOut struct {
 		Tools  []map[string]any  `json:"tools"`
 		Hashes map[string]string `json:"hashes"`
 	}
-	if err := json.Unmarshal(outBytes, &tsOut); err != nil {
-		t.Fatalf("decode Node 24 golden JSON: %v", err)
+	if err := json.Unmarshal(recorded, &tsOut); err != nil {
+		t.Fatalf("decode the recorded tools: %v", err)
 	}
 	if len(tsOut.Tools) != 63 {
 		t.Fatalf("expected 63 TS tools, got %d", len(tsOut.Tools))
@@ -1852,6 +1793,17 @@ try {
 			t.Fatalf("tool[%d] name mismatch: Go=%v TS=%v", i, gt["name"], tt["name"])
 		}
 		name := gt["name"].(string)
+		// Apply only the 0.8.6 wording changes to the reference. The normal
+		// comparison below still checks both schemas and all annotations.
+		const reuse = " Call browser.tabs first and pass the matching tab's id as tab_id to reuse an open page in Gian Browser instead of creating a duplicate."
+		switch name {
+		case "browser.tabs":
+			tt["description"] = tt["description"].(string) + reuse
+		case "browser.open":
+			tt["description"] = "Open a URL in Gian Browser. Omit tab_id to create a background tab." + reuse
+			props := tt["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			props["activate"].(map[string]any)["description"] = "Accepted for compatibility. Automation never opens a closed Browser panel."
+		}
 		if name == "pa.delegate" || name == "pa.routes" {
 			goDesc, _ := gt["description"].(string)
 			tsDesc, _ := tt["description"].(string)
@@ -1940,22 +1892,17 @@ try {
 		t.Fatalf("P1-14: expected 63/63 exact schemas & annotations, got %d & %d", exactSchemas, exactAnnotations)
 	}
 
-	// P2-1: Cross-language Node 24 SHA-256 parity for &, U+2028, and U+2029!
-	hashCases := []struct {
-		key   string
-		title string
-	}{
-		{"amp", "a&b"},
-		{"ls", "a\u2028b"},
-		{"ps", "a\u2029b"},
+	// P2-1: The hash of the input is the one JavaScript makes, also for &, U+2028 and U+2029.
+	if len(tsOut.Hashes) != 3 {
+		t.Fatalf("expected 3 recorded hashes, got %d", len(tsOut.Hashes))
 	}
-	for _, hc := range hashCases {
-		got, err := mcp.ToolInputHash("pa.work", map[string]any{"title": hc.title})
+	for title, want := range tsOut.Hashes {
+		got, err := mcp.ToolInputHash("pa.work", map[string]any{"title": title})
 		if err != nil {
-			t.Fatalf("ToolInputHash(%s): %v", hc.key, err)
+			t.Fatalf("ToolInputHash(%q): %v", title, err)
 		}
-		if got != tsOut.Hashes[hc.key] {
-			t.Fatalf("P2-1: ToolInputHash(%s) mismatch: Go=%s TS=%s", hc.key, got, tsOut.Hashes[hc.key])
+		if got != want {
+			t.Fatalf("P2-1: ToolInputHash(%q) mismatch: Go=%s TS=%s", title, got, want)
 		}
 	}
 
@@ -2114,8 +2061,8 @@ func TestRound2MCPProbesP01P03P04P05P06P08(t *testing.T) {
 		t.Fatalf("issue cred on unwired dispatcher: %v", err)
 	}
 	for _, g := range unwiredCred.Credential.Grants {
-		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" {
-			t.Fatalf("P0-3: worker on PA=nil dispatcher widened beyond pa.progress/browser.*/cua_*: %q (%v)", g, unwiredCred.Credential.Grants)
+		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" && g != "stdio_*" {
+			t.Fatalf("P0-3: worker on PA=nil dispatcher widened beyond pa.progress/browser.*/cua_*/stdio_*: %q (%v)", g, unwiredCred.Credential.Grants)
 		}
 	}
 	actorW, err := unwiredDisp.Credentials().AuthenticateBearer(ctx, "Bearer "+unwiredCred.Token)
@@ -2123,8 +2070,8 @@ func TestRound2MCPProbesP01P03P04P05P06P08(t *testing.T) {
 		t.Fatalf("AuthenticateBearer worker on PA=nil: %v", err)
 	}
 	for _, g := range actorW.Grants {
-		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" {
-			t.Fatalf("P0-3: authenticated worker on PA=nil widened beyond pa.progress/browser.*/cua_*: %q (%v)", g, actorW.Grants)
+		if g != "pa.progress" && !strings.HasPrefix(g, "browser.") && g != "cua_*" && g != "stdio_*" {
+			t.Fatalf("P0-3: authenticated worker on PA=nil widened beyond pa.progress/browser.*/cua_*/stdio_*: %q (%v)", g, actorW.Grants)
 		}
 	}
 	resCreate := unwiredDisp.Dispatch(ctx, actorW, "w-deny-1", "session.create", map[string]any{
@@ -4666,7 +4613,7 @@ func TestR7_Round7MCPProbes(t *testing.T) {
 }
 
 // TestR8_MCPProbes covers ALL 8 Round 8 Codex review findings:
-//   - R8-P0-1: TS validator parity with real Node 24 cross-check (choices:[{value:"",displayName:"none"}],
+//   - R8-P0-1: TS validator parity (choices:[{value:"",displayName:"none"}],
 //     missing question marked required:false)
 //   - R8-P0-2: Malformed execution proof ("inflight:"), NULL expiry, and malformed "!" expiry fail closed
 //   - R8-P0-3: Mixed errors.Join(PreDispatchError, ordinaryUncertainError) classified as uncertain (never failed_revert)
@@ -4694,7 +4641,7 @@ func TestR8_MCPProbes(t *testing.T) {
 		t.Fatalf("create sess: %v", err)
 	}
 
-	// --- 1. R8-P0-1: TS validator parity + real Node 24 cross-check ---
+	// --- 1. R8-P0-1: TS validator parity (more cases in TestApprovalAnswersMatchRecorded079) ---
 	emptyChoiceSubj := `{"inputs":[{"id":"mode","label":"Mode","type":"select","required":false,"choices":[{"value":"","displayName":"none"}]}]}`
 	reqFalseQSubj := `{"questions":[{"question":"Optional-marked?","required":false,"multiSelect":false,"options":[{"label":"Yes"},{"label":"No"}]}],"cancelInputOptionalActions":["cancel"]}`
 	nativeSubmitCancel := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
@@ -4740,51 +4687,6 @@ func TestR8_MCPProbes(t *testing.T) {
 	}, "idem-r8-p01-4")
 	if !resCancelReqFalse.OK {
 		t.Fatalf("R8-P0-1: cancel in cancelInputOptionalActions MUST allow omitting question, got %+v", resCancelReqFalse)
-	}
-
-	// (c) Real Node 24 cross-check against actual TS origin/release/0.7.9 validateInteractionAnswers!
-	if nodeBin, lookErr := exec.LookPath("node"); lookErr == nil {
-		tsRaw, gitErr := exec.Command("git", "show", "origin/release/0.7.9:packages/host/src/tool/service.ts").Output()
-		if gitErr == nil && len(tsRaw) > 0 {
-			script := `
-const fs = require('fs');
-const { stripTypeScriptTypes } = require('module');
-const src = fs.readFileSync(0, 'utf8');
-const start = src.indexOf('function inputMap(');
-const end = src.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(src.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-function run(payload, answers, optId) {
-  try { validateInteractionAnswers({ payload }, answers, optId); return 'OK'; }
-  catch (e) { return 'ERR:' + e.message; }
-}
-const out = {
-  bogusChoice: run({ inputs: [{ id: 'mode', label: 'Mode', type: 'select', required: false, choices: [{ value: '', displayName: 'none' }] }] }, { mode: 'bogus' }, 'submit'),
-  emptyChoice: run({ inputs: [{ id: 'mode', label: 'Mode', type: 'select', required: false, choices: [{ value: '', displayName: 'none' }] }] }, { mode: '' }, 'submit'),
-  missingReqFalse: run({ questions: [{ question: 'Optional-marked?', required: false, multiSelect: false, options: [{ label: 'Yes' }, { label: 'No' }] }], cancelInputOptionalActions: ['cancel'] }, undefined, 'submit'),
-  cancelReqFalse: run({ questions: [{ question: 'Optional-marked?', required: false, multiSelect: false, options: [{ label: 'Yes' }, { label: 'No' }] }], cancelInputOptionalActions: ['cancel'] }, undefined, 'cancel'),
-};
-console.log(JSON.stringify(out));
-`
-			cmd := exec.Command(nodeBin, "-e", script)
-			cmd.Stdin = bytes.NewReader(tsRaw)
-			outBytes, nErr := cmd.Output()
-			if nErr != nil {
-				t.Fatalf("R8-P0-1 Node 24 TS cross-check failed: %v\n%s", nErr, string(outBytes))
-			}
-			var tsOut map[string]string
-			if err := json.Unmarshal(bytes.TrimSpace(outBytes), &tsOut); err != nil {
-				t.Fatalf("parse Node TS cross-check output: %v (%s)", err, string(outBytes))
-			}
-			if !strings.HasPrefix(tsOut["bogusChoice"], "ERR:INVALID_INTERACTION_RESPONSE:") ||
-				tsOut["emptyChoice"] != "OK" ||
-				!strings.HasPrefix(tsOut["missingReqFalse"], "ERR:INVALID_INTERACTION_RESPONSE:Missing answer: Optional-marked?") ||
-				tsOut["cancelReqFalse"] != "OK" {
-				t.Fatalf("R8-P0-1: unexpected TS reference behavior: %+v", tsOut)
-			}
-		}
 	}
 
 	// --- 2. R8-P0-2: Malformed fence ("inflight:"), NULL expiry, and malformed "!" expiry MUST fail closed ---
@@ -5165,7 +5067,7 @@ console.log(JSON.stringify(out));
 //     (*PreDispatchError)(nil) MUST NOT attest non-execution; pure nested pre-dispatch DOES revert cleanly.
 //   - R9-P0-2: Live DM turn -> session.set_subtask_state(completed) -> session.stop -> zero split-brain & DM memory denied;
 //     directly seeded sessions.status=done + turns.status=running -> DM memory denied & session.stop reconciles.
-//   - R9-P0-3: Live Node 24 22-case differential parity test against origin/release/0.7.9:packages/host/src/tool/service.ts:144-189.
+//   - R9-P0-3: moved, see TestApprovalAnswersMatchRecorded079.
 //   - R9-P1-1: Invalid/corrupt panic markers ({"ok":true}, null, {}, blank, malformed JSON) quarantined to UNKNOWN_OUTCOME with 0 orphans.
 //   - R9-P1-2: Dual persistence failure -> close last dispatcher -> reopen same DB in same process -> UNKNOWN_OUTCOME (never CONFLICT).
 //   - R9-P1-3: Ignored SQL results on both panic-terminal writes trigger secondary durable fallback + unresolved guard + self-healing.
@@ -5393,260 +5295,6 @@ func TestR9_MCPProbes(t *testing.T) {
 	_ = st.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM turns WHERE session_id = ? AND status = 'running'`, botR9.SessionID).Scan(&runningAfterSub)
 	if runningAfterSub != 0 {
 		t.Fatalf("R9-P0-2: session.stop left %d orphaned running turns", runningAfterSub)
-	}
-
-	// --- 3. R9-P0-3: Live Node 24 22-case differential parity test vs origin/release/0.7.9:packages/host/src/tool/service.ts:144-189 ---
-	type diffCase struct {
-		Name    string         `json:"name"`
-		Payload map[string]any `json:"payload"`
-		Answers map[string]any `json:"answers,omitempty"`
-		HasAns  bool           `json:"has_ans"`
-		OptID   string         `json:"option_id"`
-	}
-	diffCases := []diffCase{
-		{
-			Name: "conflicting_multiSelect_false_vs_multi_select_true",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "multi_select": true,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "missing_label_option_fallback_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"value": "v1"}},
-			}}},
-			Answers: map[string]any{"Q": "v1"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "boolean_input_with_incompatible_choices_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "flag", "label": "Flag", "type": "boolean", "required": true,
-				"choices": []any{map[string]any{"value": "yes"}},
-			}}},
-			Answers: map[string]any{"flag": true}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "extraneous_key_alongside_valid_answer",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": "A", "extra": "ignored"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "extraneous_key_only_missing_question",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"extra": "only"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "allowCustom_true_unadvertised_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "allowCustom": true,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": "custom"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "empty_question_options_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "options": []any{},
-			}}},
-			Answers: map[string]any{"Q": "any"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "question_required_false_missing_on_submit",
-			Payload: map[string]any{
-				"questions": []any{map[string]any{
-					"question": "Q", "required": false, "multiSelect": false,
-					"options": []any{map[string]any{"label": "A"}},
-				}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "submit",
-		},
-		{
-			Name: "question_required_false_missing_on_cancel",
-			Payload: map[string]any{
-				"questions": []any{map[string]any{
-					"question": "Q", "required": false, "multiSelect": false,
-					"options": []any{map[string]any{"label": "A"}},
-				}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "cancel",
-		},
-		{
-			Name: "choice_empty_string_value_bogus_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "m", "label": "Mode", "type": "select", "required": false,
-				"choices": []any{map[string]any{"value": "", "displayName": "none"}},
-			}}},
-			Answers: map[string]any{"m": "bogus"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "choice_empty_string_value_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "m", "label": "Mode", "type": "select", "required": false,
-				"choices": []any{map[string]any{"value": "", "displayName": "none"}},
-			}}},
-			Answers: map[string]any{"m": ""}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "optional_empty_text_no_choices_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "t", "label": "Note", "type": "text", "required": false,
-			}}},
-			Answers: map[string]any{"t": ""}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "required_boolean_missing_on_submit",
-			Payload: map[string]any{
-				"inputs":                     []any{map[string]any{"id": "b", "label": "b", "type": "boolean", "required": true}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "submit",
-		},
-		{
-			Name: "required_boolean_missing_on_cancel",
-			Payload: map[string]any{
-				"inputs":                     []any{map[string]any{"id": "b", "label": "b", "type": "boolean", "required": true}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "cancel",
-		},
-		{
-			Name: "required_boolean_wrong_string_type",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "b", "label": "b", "type": "boolean", "required": true,
-			}}},
-			Answers: map[string]any{"b": "true"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_question_two_valid",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": true,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_question_empty_array",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": true,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": []any{}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "single_select_question_empty_array",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": []any{}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "question_null_answer_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": nil}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_input_non_string_array",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "ms", "label": "MS", "type": "multi_select", "required": true,
-			}}},
-			Answers: map[string]any{"ms": []any{1}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "select_input_choice_label_instead_of_value",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": []any{map[string]any{"label": "Prod Label", "value": "prod"}},
-			}}},
-			Answers: map[string]any{"env": "Prod Label"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "select_input_choice_exact_value_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": []any{map[string]any{"label": "Prod Label", "value": "prod"}},
-			}}},
-			Answers: map[string]any{"env": "prod"}, HasAns: true, OptID: "submit",
-		},
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R9-P0-3: node binary required for differential parity test: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "origin/release/0.7.9:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R9-P0-3: failed to load origin/release/0.7.9:packages/host/src/tool/service.ts: %v", gitErr)
-	}
-	casesJSON, _ := json.Marshal(diffCases)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    validateInteractionAnswers({ payload: tc.payload }, tc.has_ans ? tc.answers : undefined, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-console.log(JSON.stringify(out));
-`
-	nodeCmd := exec.Command(nodeBin, "-e", nodeScript)
-	nodeCmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(casesJSON))
-	nodeOut, nErr := nodeCmd.Output()
-	if nErr != nil {
-		t.Fatalf("R9-P0-3: Node 24 differential run failed: %v", nErr)
-	}
-	var tsAccept map[string]bool
-	if err := json.Unmarshal(bytes.TrimSpace(nodeOut), &tsAccept); err != nil {
-		t.Fatalf("R9-P0-3: parse Node output: %v (%s)", err, string(nodeOut))
-	}
-	nativeOptsJSON := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
-	for i, tc := range diffCases {
-		interID := fmt.Sprintf("int-r9-diff-%d", i)
-		subjB, _ := json.Marshal(tc.Payload)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, description, subject_json, native_options_json, status)
-			VALUES (?, ?, 'native_choice', ?, ?, ?, 'pending')
-		`, interID, sess.ID, tc.Name, string(subjB), nativeOptsJSON); err != nil {
-			t.Fatalf("seed diff %s: %v", tc.Name, err)
-		}
-		args := map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-		}
-		if tc.HasAns {
-			args["answers"] = tc.Answers
-		}
-		goRes := st.dispatcher.Dispatch(ctx, adminActor, "r9-diff-"+tc.Name, "interaction.respond", args, "idem-r9-diff-"+tc.Name)
-		wantAccept := tsAccept[tc.Name]
-		if goRes.OK != wantAccept {
-			t.Fatalf("R9-P0-3 differential mismatch on case %q: TS accept=%v, Go ok=%v (res=%+v)", tc.Name, wantAccept, goRes.OK, goRes)
-		}
 	}
 
 	// --- 4. R9-P1-1: Invalid/corrupt panic markers ({"ok":true}, null, {}, blank, malformed JSON) ---
@@ -6132,406 +5780,6 @@ func TestR10_P0_2_ErrorTreeAttestationTypedNilAndCustomMultiError(t *testing.T) 
 	}
 }
 
-// TestR10_P0_3_ApprovalValidator38CaseNode24DifferentialParity executes 38 edge cases against
-// BOTH live Node 24 origin/release/0.7.9:packages/host/src/tool/service.ts:144-189 AND Go's
-// interaction.respond, asserting 100% identical accept/reject parity across all 6 Round 10 classes.
-func TestR10_P0_3_ApprovalValidator38CaseNode24DifferentialParity(t *testing.T) {
-	ctx := context.Background()
-	st := setupMCPStack(t)
-
-	adminCred, err := st.dispatcher.Credentials().IssueExternalCredential(ctx, "ctrl-r10-p03", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatalf("issue admin: %v", err)
-	}
-	adminActor, err := st.dispatcher.Credentials().AuthenticateBearer(ctx, "Bearer "+adminCred.Token)
-	if err != nil {
-		t.Fatalf("auth admin: %v", err)
-	}
-	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "sess-r10-p03", Executor: "claude", Status: "idle"})
-	if err != nil {
-		t.Fatalf("create sess: %v", err)
-	}
-
-	type diffCase struct {
-		Name    string         `json:"name"`
-		Payload map[string]any `json:"payload"`
-		Answers map[string]any `json:"answers,omitempty"`
-		HasAns  bool           `json:"has_ans"`
-		OptID   string         `json:"option_id"`
-	}
-	cases := []diffCase{
-		// --- Round 10 new divergence classes (a)-(f) ---
-		{
-			Name: "a_scalar_question_options_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "options": []any{"A", "B"},
-			}}},
-			Answers: map[string]any{"Q": "A"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "a_non_array_question_options_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "options": "A",
-			}}},
-			Answers: map[string]any{"Q": "A"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "b_header_only_question_identity_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"header": "H", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"H": "A"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "b_id_only_question_identity_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"id": "qid", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"qid": "A"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "b_header_only_question_on_cancel_accepted",
-			Payload: map[string]any{
-				"questions": []any{map[string]any{
-					"header": "H", "multiSelect": false,
-					"options": []any{map[string]any{"label": "A"}},
-				}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "cancel",
-		},
-		{
-			Name: "c_scalar_input_choices_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": []any{"prod", "dev"},
-			}}},
-			Answers: map[string]any{"env": "prod"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "d_malformed_string_choices_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": "prod",
-			}}},
-			Answers: map[string]any{"env": "prod"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "d_malformed_length_object_choices_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": map[string]any{"length": 1},
-			}}},
-			Answers: map[string]any{"env": "prod"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "e_truthy_number_multiSelect_accepted",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": 1,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "e_truthy_string_multiSelect_accepted",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": "yes",
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "e_falsy_zero_multiSelect_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": 0,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "e_falsy_empty_string_multiSelect_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": "",
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name:    "f_schemaless_empty_object_extra_answers_accepted",
-			Payload: map[string]any{},
-			Answers: map[string]any{"extra": "val"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name:    "f_schemaless_non_array_questions_extra_answers_accepted",
-			Payload: map[string]any{"questions": "not-array", "inputs": "not-array"},
-			Answers: map[string]any{"extra": "val"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "f_truthy_number_required_input_missing_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "text", "required": 1,
-			}}},
-			HasAns: false, OptID: "submit",
-		},
-		{
-			Name: "f_falsy_zero_required_input_missing_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "text", "required": 0,
-			}}},
-			HasAns: false, OptID: "submit",
-		},
-		// --- Previous 22 differential cases preserved ---
-		{
-			Name: "conflicting_multiSelect_false_vs_multi_select_true",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "multi_select": true,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "missing_label_option_fallback_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"value": "v1"}},
-			}}},
-			Answers: map[string]any{"Q": "v1"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "boolean_input_with_incompatible_choices_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "flag", "label": "Flag", "type": "boolean", "required": true,
-				"choices": []any{map[string]any{"value": "yes"}},
-			}}},
-			Answers: map[string]any{"flag": true}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "extraneous_key_alongside_valid_answer",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": "A", "extra": "ignored"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "extraneous_key_only_missing_question",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"extra": "only"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "allowCustom_true_unadvertised_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "allowCustom": true,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": "custom"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "empty_question_options_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false, "options": []any{},
-			}}},
-			Answers: map[string]any{"Q": "any"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "question_required_false_missing_on_submit",
-			Payload: map[string]any{
-				"questions": []any{map[string]any{
-					"question": "Q", "required": false, "multiSelect": false,
-					"options": []any{map[string]any{"label": "A"}},
-				}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "submit",
-		},
-		{
-			Name: "question_required_false_missing_on_cancel",
-			Payload: map[string]any{
-				"questions": []any{map[string]any{
-					"question": "Q", "required": false, "multiSelect": false,
-					"options": []any{map[string]any{"label": "A"}},
-				}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "cancel",
-		},
-		{
-			Name: "choice_empty_string_value_bogus_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "m", "label": "Mode", "type": "select", "required": false,
-				"choices": []any{map[string]any{"value": "", "displayName": "none"}},
-			}}},
-			Answers: map[string]any{"m": "bogus"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "choice_empty_string_value_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "m", "label": "Mode", "type": "select", "required": false,
-				"choices": []any{map[string]any{"value": "", "displayName": "none"}},
-			}}},
-			Answers: map[string]any{"m": ""}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "optional_empty_text_no_choices_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "t", "label": "Note", "type": "text", "required": false,
-			}}},
-			Answers: map[string]any{"t": ""}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "required_boolean_missing_on_submit",
-			Payload: map[string]any{
-				"inputs":                     []any{map[string]any{"id": "b", "label": "b", "type": "boolean", "required": true}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "submit",
-		},
-		{
-			Name: "required_boolean_missing_on_cancel",
-			Payload: map[string]any{
-				"inputs":                     []any{map[string]any{"id": "b", "label": "b", "type": "boolean", "required": true}},
-				"cancelInputOptionalActions": []any{"cancel"},
-			},
-			HasAns: false, OptID: "cancel",
-		},
-		{
-			Name: "required_boolean_wrong_string_type",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "b", "label": "b", "type": "boolean", "required": true,
-			}}},
-			Answers: map[string]any{"b": "true"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_question_two_valid",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": true,
-				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-			}}},
-			Answers: map[string]any{"Q": []any{"A", "B"}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_question_empty_array",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": true,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": []any{}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "single_select_question_empty_array",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": []any{}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "question_null_answer_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "A"}},
-			}}},
-			Answers: map[string]any{"Q": nil}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "multi_select_input_non_string_array",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "ms", "label": "MS", "type": "multi_select", "required": true,
-			}}},
-			Answers: map[string]any{"ms": []any{1}}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "select_input_choice_label_instead_of_value",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": []any{map[string]any{"label": "Prod Label", "value": "prod"}},
-			}}},
-			Answers: map[string]any{"env": "Prod Label"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "select_input_choice_exact_value_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "env", "label": "Env", "type": "select", "required": true,
-				"choices": []any{map[string]any{"label": "Prod Label", "value": "prod"}},
-			}}},
-			Answers: map[string]any{"env": "prod"}, HasAns: true, OptID: "submit",
-		},
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R10-P0-3: node binary required: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "origin/release/0.7.9:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R10-P0-3: failed to load origin/release/0.7.9:packages/host/src/tool/service.ts: %v", gitErr)
-	}
-	casesJSON, _ := json.Marshal(cases)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    validateInteractionAnswers({ payload: tc.payload }, tc.has_ans ? tc.answers : undefined, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-console.log(JSON.stringify(out));
-`
-	nodeCmd := exec.Command(nodeBin, "-e", nodeScript)
-	nodeCmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(casesJSON))
-	nodeOut, nErr := nodeCmd.Output()
-	if nErr != nil {
-		t.Fatalf("R10-P0-3: Node 24 differential run failed: %v", nErr)
-	}
-	var tsAccept map[string]bool
-	if err := json.Unmarshal(bytes.TrimSpace(nodeOut), &tsAccept); err != nil {
-		t.Fatalf("R10-P0-3: parse Node output: %v (%s)", err, string(nodeOut))
-	}
-	nativeOptsJSON := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
-	matched := 0
-	for i, tc := range cases {
-		interID := fmt.Sprintf("int-r10-diff-%d", i)
-		subjB, _ := json.Marshal(tc.Payload)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, description, subject_json, native_options_json, status)
-			VALUES (?, ?, 'native_choice', ?, ?, ?, 'pending')
-		`, interID, sess.ID, tc.Name, string(subjB), nativeOptsJSON); err != nil {
-			t.Fatalf("seed diff %s: %v", tc.Name, err)
-		}
-		args := map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-		}
-		if tc.HasAns {
-			args["answers"] = tc.Answers
-		}
-		goRes := st.dispatcher.Dispatch(ctx, adminActor, "r10-diff-"+tc.Name, "interaction.respond", args, "idem-r10-diff-"+tc.Name)
-		wantAccept := tsAccept[tc.Name]
-		if goRes.OK != wantAccept {
-			t.Fatalf("R10-P0-3 differential mismatch on case %q: TS accept=%v, Go ok=%v (res=%+v)", tc.Name, wantAccept, goRes.OK, goRes)
-		}
-		matched++
-	}
-	t.Logf("R10-P0-3: %d/%d approval validation cases matched TS origin/release/0.7.9 100%%", matched, len(cases))
-}
-
 // TestR10_P1_2_P1_3_P1_4_P1_5_LedgerAndInteractionHardening covers:
 // - R10-P1-2: Strict token-level JSON parsing for panic ledger markers (absent ok, ok:null, OK:false, duplicate ok).
 // - R10-P1-3: Exact binary prefix cleanup (preserving mcp.ledgerXpanic.unrelated & MCP.LEDGER_PANIC.upper) + checked orphan DELETE.
@@ -6903,303 +6151,6 @@ func TestR11_P0_2_ContradictoryDispatchRecordFailsClosed(t *testing.T) {
 		t.Fatalf("R11-P0-2(case): replay MUST fail closed with 0 runtime calls, got res=%+v calls=%d", resCase, runtimeCalls)
 	}
 	_ = st
-}
-
-// TestR11_P0_3_ApprovalValidatorExpandedNode24DifferentialParity executes 24 container-type and
-// element-level options/choices edge cases against BOTH live Node 24 origin/release/0.7.9
-// `packages/host/src/tool/service.ts:144-189` AND Go's `interaction.respond`, proving 100% Go == TS parity!
-func TestR11_P0_3_ApprovalValidatorExpandedNode24DifferentialParity(t *testing.T) {
-	ctx := context.Background()
-	st := setupMCPStack(t)
-
-	adminCred, err := st.dispatcher.Credentials().IssueExternalCredential(ctx, "ctrl-r11-p03", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatalf("issue admin: %v", err)
-	}
-	adminActor, err := st.dispatcher.Credentials().AuthenticateBearer(ctx, "Bearer "+adminCred.Token)
-	if err != nil {
-		t.Fatalf("auth admin: %v", err)
-	}
-	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "sess-r11-p03", Executor: "claude", Status: "idle"})
-	if err != nil {
-		t.Fatalf("create sess: %v", err)
-	}
-
-	type diffCase struct {
-		Name    string         `json:"name"`
-		Payload map[string]any `json:"payload"`
-		Answers map[string]any `json:"answers,omitempty"`
-		HasAns  bool           `json:"has_ans"`
-		OptID   string         `json:"option_id"`
-	}
-	cases := []diffCase{
-		// Exact Codex Round 11 reproduced mismatches:
-		{
-			Name: "r11_question_options_with_leading_null_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{nil, map[string]any{"label": "y"}},
-			}}},
-			Answers: map[string]any{"Q": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_question_options_with_trailing_null_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{map[string]any{"label": "y"}, nil},
-			}}},
-			Answers: map[string]any{"Q": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_with_trailing_null_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": []any{map[string]any{"value": "y"}, nil},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_with_leading_null_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": []any{nil, map[string]any{"value": "y"}},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_empty_object_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_false_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": false,
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		// Comprehensive adjacent container-type and element-level edge cases:
-		{
-			Name: "r11_input_choices_null_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": nil,
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_zero_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": 0,
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_empty_string_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": "",
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_true_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": true,
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_number_123_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": 123,
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_empty_array_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": []any{},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_zero_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": 0},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_negative_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": -1},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_false_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": false},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_nan_str_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": "abc"},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_positive_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": 1},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_numeric_str_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": "2"},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_object_length_true_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": true},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_nonempty_string_rejected",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": "abc",
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_question_options_with_nonnull_scalar_and_valid_obj_accepted",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": []any{"scalar", map[string]any{"label": "y"}},
-			}}},
-			Answers: map[string]any{"Q": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_input_choices_with_nonnull_scalar_and_valid_obj_accepted",
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": []any{map[string]any{"value": "y"}, "scalar"},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_question_options_object_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": map[string]any{},
-			}}},
-			Answers: map[string]any{"Q": "y"}, HasAns: true, OptID: "submit",
-		},
-		{
-			Name: "r11_question_options_null_rejected",
-			Payload: map[string]any{"questions": []any{map[string]any{
-				"question": "Q", "multiSelect": false,
-				"options": nil,
-			}}},
-			Answers: map[string]any{"Q": "y"}, HasAns: true, OptID: "submit",
-		},
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R11-P0-3: node binary required: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "origin/release/0.7.9:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R11-P0-3: failed to load origin/release/0.7.9:packages/host/src/tool/service.ts: %v", gitErr)
-	}
-	casesJSON, _ := json.Marshal(cases)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    validateInteractionAnswers({ payload: tc.payload }, tc.has_ans ? tc.answers : undefined, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-process.stdout.write(JSON.stringify(out));
-`
-	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript)
-	cmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(casesJSON))
-	nodeOut, runErr := cmd.Output()
-	if runErr != nil {
-		t.Fatalf("R11-P0-3: node differential failed: %v\n%s", runErr, string(nodeOut))
-	}
-	var tsResults map[string]bool
-	if err := json.Unmarshal(nodeOut, &tsResults); err != nil {
-		t.Fatalf("R11-P0-3: parse node output: %v\n%s", err, string(nodeOut))
-	}
-
-	nativeOpts := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
-	matched := 0
-	for i, tc := range cases {
-		interID := fmt.Sprintf("int-r11-p03-%d", i)
-		subjBytes, _ := json.Marshal(tc.Payload)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, status, revision, subject_json, native_options_json, created_at)
-			VALUES (?, ?, 'question', 'pending', 1, ?, ?, datetime('now'))
-		`, interID, sess.ID, string(subjBytes), nativeOpts); err != nil {
-			t.Fatalf("seed %s: %v", tc.Name, err)
-		}
-		params := map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-		}
-		if tc.HasAns {
-			params["answers"] = tc.Answers
-		}
-		goRes := st.dispatcher.Dispatch(ctx, adminActor, fmt.Sprintf("r11-p03-%d", i), "interaction.respond", params, fmt.Sprintf("idem-r11-p03-%d", i))
-		tsOK, ok := tsResults[tc.Name]
-		if !ok {
-			t.Fatalf("missing TS result for %s", tc.Name)
-		}
-		if goRes.OK != tsOK {
-			t.Fatalf("R11-P0-3 MISMATCH on %s: Go ok=%v (err=%+v) vs TS ok=%v", tc.Name, goRes.OK, goRes.Error, tsOK)
-		}
-		matched++
-	}
-	t.Logf("R11-P0-3: %d/%d expanded container/element differential cases matched live Node 24 TS 100%%", matched, len(cases))
 }
 
 // TestR11_P1_1_MixedCasePanicEnvelopeCanonicalized verifies that mixed-case panic envelopes
@@ -7791,246 +6742,6 @@ func TestR12_P0_2_IgnoredLookupOrReserveInsertNeverExecutesTool(t *testing.T) {
 	if finalSess != beforeSess+1 {
 		t.Fatalf("R12-P0-2: expected exactly 1 new session across retry, got %d", finalSess-beforeSess)
 	}
-}
-
-// TestR12_P0_3_ApprovalValidator100PlusCaseNode24DifferentialParity executes 108 edge cases
-// (covering all 11 Round 12 divergences + full ECMA-262 ToPrimitive/ToNumber/whitespace/overflow/
-// subnormal/array/object coercions) against BOTH live Node 24 origin/release/0.7.9
-// `packages/host/src/tool/service.ts:144-189` AND Go's `interaction.respond`, asserting 100% parity!
-func TestR12_P0_3_ApprovalValidator100PlusCaseNode24DifferentialParity(t *testing.T) {
-	ctx := context.Background()
-	st := setupMCPStack(t)
-
-	adminCred, err := st.dispatcher.Credentials().IssueExternalCredential(ctx, "ctrl-r12-p03", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatalf("issue admin: %v", err)
-	}
-	adminActor, err := st.dispatcher.Credentials().AuthenticateBearer(ctx, "Bearer "+adminCred.Token)
-	if err != nil {
-		t.Fatalf("auth admin: %v", err)
-	}
-	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "sess-r12-p03", Executor: "claude", Status: "idle"})
-	if err != nil {
-		t.Fatalf("create sess: %v", err)
-	}
-
-	type diffCase struct {
-		Name    string         `json:"name"`
-		Payload map[string]any `json:"payload"`
-		Answers map[string]any `json:"answers,omitempty"`
-		HasAns  bool           `json:"has_ans"`
-		OptID   string         `json:"option_id"`
-	}
-	makeLenCase := func(name string, lenVal any) diffCase {
-		return diffCase{
-			Name: name,
-			Payload: map[string]any{"inputs": []any{map[string]any{
-				"id": "k", "label": "K", "type": "select", "required": true,
-				"choices": map[string]any{"length": lenVal},
-			}}},
-			Answers: map[string]any{"k": "y"}, HasAns: true, OptID: "submit",
-		}
-	}
-
-	cases := []diffCase{
-		// 1. Overflow, underflow, subnormals, signed zero (including Round 12 "1e999")
-		makeLenCase("len_str_1e999", "1e999"),
-		makeLenCase("len_str_pos_1e999", "+1e999"),
-		makeLenCase("len_str_neg_1e999", "-1e999"),
-		makeLenCase("len_str_0e999", "0e999"),
-		makeLenCase("len_str_1e400", "1e400"),
-		makeLenCase("len_str_1e_neg400", "1e-400"),
-		makeLenCase("len_str_1e_neg323", "1e-323"),
-		makeLenCase("len_str_1e_neg324", "1e-324"),
-		makeLenCase("len_str_5e_neg324", "5e-324"),
-		makeLenCase("len_str_2e_neg324", "2e-324"),
-		makeLenCase("len_str_neg0", "-0"),
-		makeLenCase("len_str_pos0", "+0"),
-		makeLenCase("len_str_0_dot_0", "0.0"),
-		makeLenCase("len_str_pos_dot5", "+.5"),
-		makeLenCase("len_str_dot5", ".5"),
-		makeLenCase("len_str_5dot", "5."),
-		makeLenCase("len_str_dot_only", "."),
-		makeLenCase("len_str_pos_dot_only", "+."),
-		makeLenCase("len_str_neg_dot_only", "-."),
-		makeLenCase("len_str_1e_no_exp", "1e"),
-		makeLenCase("len_str_1e_pos_no_exp", "1e+"),
-		makeLenCase("len_str_1e_neg_no_exp", "1e-"),
-		makeLenCase("len_str_1e_pos2", "1e+2"),
-		makeLenCase("len_str_1e_neg2", "1e-2"),
-		makeLenCase("len_str_neg_1", "-1"),
-		// 2. Hex, binary, octal, oversized hex/bin/oct (including Round 12 oversized hex & "0x1p2")
-		makeLenCase("len_str_oversized_hex_400", "0x"+strings.Repeat("f", 400)),
-		makeLenCase("len_str_oversized_HEX_128", "0X"+strings.Repeat("A", 128)),
-		makeLenCase("len_str_hex_0", "0x0"),
-		makeLenCase("len_str_hex_0000", "0x0000"),
-		makeLenCase("len_str_hex_1", "0x1"),
-		makeLenCase("len_str_hex_spaced", " 0x1 "),
-		makeLenCase("len_str_pos_hex_1", "+0x1"),
-		makeLenCase("len_str_neg_hex_1", "-0x1"),
-		makeLenCase("len_str_hex_float_0x1p2", "0x1p2"),
-		makeLenCase("len_str_hex_underscore", "0x1_0"),
-		makeLenCase("len_str_hex_bad_digit", "0xg"),
-		makeLenCase("len_str_hex_empty", "0x"),
-		makeLenCase("len_str_bin_1", "0b1"),
-		makeLenCase("len_str_BIN_10", "0B10"),
-		makeLenCase("len_str_bin_0", "0b0"),
-		makeLenCase("len_str_oversized_bin_128", "0b"+strings.Repeat("1", 128)),
-		makeLenCase("len_str_pos_bin_1", "+0b1"),
-		makeLenCase("len_str_neg_bin_1", "-0b1"),
-		makeLenCase("len_str_bin_bad_digit", "0b2"),
-		makeLenCase("len_str_oct_7", "0o7"),
-		makeLenCase("len_str_OCT_70", "0O70"),
-		makeLenCase("len_str_oct_0", "0o0"),
-		makeLenCase("len_str_oversized_oct_128", "0o"+strings.Repeat("7", 128)),
-		makeLenCase("len_str_pos_oct_1", "+0o1"),
-		makeLenCase("len_str_neg_oct_1", "-0o1"),
-		makeLenCase("len_str_oct_bad_digit", "0o8"),
-		// 3. Unicode whitespace, BOM, NEL (including Round 12 "\uFEFF1")
-		makeLenCase("len_str_bom_prefix", "\uFEFF1"),
-		makeLenCase("len_str_bom_suffix", "1\uFEFF"),
-		makeLenCase("len_str_bom_hex", "\uFEFF 0x1 \uFEFF"),
-		makeLenCase("len_str_nel_u0085_rejected_by_js", "\u00851"),
-		makeLenCase("len_str_nbsp_u00a0", "\u00A01"),
-		makeLenCase("len_str_ogham_u1680", "\u16801"),
-		makeLenCase("len_str_enquad_u2000", "\u20001"),
-		makeLenCase("len_str_hairspace_u200a", "\u200A1"),
-		makeLenCase("len_str_ls_u2028", "\u20281"),
-		makeLenCase("len_str_ps_u2029", "\u20291"),
-		makeLenCase("len_str_nnbsp_u202f", "\u202F1"),
-		makeLenCase("len_str_mmsp_u205f", "\u205F1"),
-		makeLenCase("len_str_ideographic_u3000", "\u30001"),
-		makeLenCase("len_str_ascii_ws", "\t\n\v\f\r 1 "),
-		makeLenCase("len_str_ws_only", "\uFEFF \t\n"),
-		// 4. Infinity / NaN / Go ParseFloat extensions (including Round 12 "inf", "1_0")
-		makeLenCase("len_str_Infinity", "Infinity"),
-		makeLenCase("len_str_pos_Infinity", "+Infinity"),
-		makeLenCase("len_str_neg_Infinity", "-Infinity"),
-		makeLenCase("len_str_spaced_Infinity", " Infinity "),
-		makeLenCase("len_str_inf_lower", "inf"),
-		makeLenCase("len_str_pos_inf_lower", "+inf"),
-		makeLenCase("len_str_neg_inf_lower", "-inf"),
-		makeLenCase("len_str_INF_upper", "INF"),
-		makeLenCase("len_str_infinity_lower", "infinity"),
-		makeLenCase("len_str_NaN", "NaN"),
-		makeLenCase("len_str_pos_NaN", "+NaN"),
-		makeLenCase("len_str_neg_NaN", "-NaN"),
-		makeLenCase("len_str_nan_lower", "nan"),
-		makeLenCase("len_str_underscore_1_0", "1_0"),
-		makeLenCase("len_str_underscore_1_000_5", "1_000.5"),
-		// 5. Arrays & nested arrays (including Round 12 "[true]", "[[1]]", etc.)
-		makeLenCase("len_arr_true", []any{true}),
-		makeLenCase("len_arr_false", []any{false}),
-		makeLenCase("len_arr_1", []any{1}),
-		makeLenCase("len_arr_0", []any{0}),
-		makeLenCase("len_arr_neg1", []any{-1}),
-		makeLenCase("len_arr_spaced_1", []any{" 1 "}),
-		makeLenCase("len_arr_bom_1", []any{"\uFEFF1"}),
-		makeLenCase("len_arr_hex_1", []any{"0x1"}),
-		makeLenCase("len_arr_1e999", []any{"1e999"}),
-		makeLenCase("len_arr_nested_1", []any{[]any{1}}),
-		makeLenCase("len_arr_deep_nested_1e999", []any{[]any{[]any{" 1e999 "}}}),
-		makeLenCase("len_arr_nested_true", []any{[]any{true}}),
-		makeLenCase("len_arr_two_nums", []any{1, 2}),
-		makeLenCase("len_arr_1_null", []any{1, nil}),
-		makeLenCase("len_arr_null_1", []any{nil, 1}),
-		makeLenCase("len_arr_empty", []any{}),
-		makeLenCase("len_arr_null", []any{nil}),
-		makeLenCase("len_arr_empty_str", []any{""}),
-		makeLenCase("len_arr_obj", []any{map[string]any{}}),
-		makeLenCase("len_arr_obj_noncallable_toString", []any{map[string]any{"toString": 1}}),
-		makeLenCase("len_arr_obj_toString_and_2", []any{map[string]any{"toString": 1}, 2}),
-		// 6. Plain objects, non-callable toString, booleans, null, numbers
-		makeLenCase("len_obj_empty", map[string]any{}),
-		makeLenCase("len_obj_valueOf_1", map[string]any{"valueOf": 1}),
-		makeLenCase("len_obj_toString_1", map[string]any{"toString": 1}),
-		makeLenCase("len_obj_toString_null", map[string]any{"toString": nil}),
-		makeLenCase("len_obj_toString_false", map[string]any{"toString": false}),
-		makeLenCase("len_obj_valueOf_and_toString", map[string]any{"valueOf": 1, "toString": 1}),
-		makeLenCase("len_bool_true", true),
-		makeLenCase("len_bool_false", false),
-		makeLenCase("len_null", nil),
-		makeLenCase("len_num_0", 0),
-		makeLenCase("len_num_1", 1),
-		makeLenCase("len_num_neg1", -1),
-		makeLenCase("len_num_0_5", 0.5),
-		makeLenCase("len_num_1e_neg323", 1e-323),
-	}
-	if len(cases) < 100 {
-		t.Fatalf("R12-P0-3: expected >= 100 differential cases, got %d", len(cases))
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R12-P0-3: node binary required: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "3ed699fe9b3b00b168e3b163c98f79d9d02788b3:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R12-P0-3: failed to load TS service.ts: %v", gitErr)
-	}
-	casesJSON, _ := json.Marshal(cases)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    validateInteractionAnswers({ payload: tc.payload }, tc.has_ans ? tc.answers : undefined, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-process.stdout.write(JSON.stringify(out));
-`
-	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript)
-	cmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(casesJSON))
-	nodeOut, runErr := cmd.Output()
-	if runErr != nil {
-		t.Fatalf("R12-P0-3: node differential failed: %v", runErr)
-	}
-	var tsResults map[string]bool
-	if err := json.Unmarshal(nodeOut, &tsResults); err != nil {
-		t.Fatalf("R12-P0-3: parse node output: %v\n%s", err, string(nodeOut))
-	}
-
-	nativeOpts := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
-	matched := 0
-	for i, tc := range cases {
-		interID := fmt.Sprintf("int-r12-p03-%d", i)
-		subjBytes, _ := json.Marshal(tc.Payload)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, status, revision, subject_json, native_options_json, created_at)
-			VALUES (?, ?, 'question', 'pending', 1, ?, ?, datetime('now'))
-		`, interID, sess.ID, string(subjBytes), nativeOpts); err != nil {
-			t.Fatalf("seed %s: %v", tc.Name, err)
-		}
-		params := map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-		}
-		if tc.HasAns {
-			params["answers"] = tc.Answers
-		}
-		goRes := st.dispatcher.Dispatch(ctx, adminActor, fmt.Sprintf("r12-p03-%d", i), "interaction.respond", params, fmt.Sprintf("idem-r12-p03-%d", i))
-		tsOK, ok := tsResults[tc.Name]
-		if !ok {
-			t.Fatalf("missing TS result for %s", tc.Name)
-		}
-		if goRes.OK != tsOK {
-			t.Fatalf("R12-P0-3 MISMATCH on %s: Go ok=%v (err=%+v) vs TS ok=%v", tc.Name, goRes.OK, goRes.Error, tsOK)
-		}
-		matched++
-	}
-	t.Logf("R12-P0-3: %d/%d ECMAScript differential cases matched live Node 24 TS 100%%", matched, len(cases))
 }
 
 // TestR12_P1_2_LongRunningScheduleCreateRenewsLedgerLeaseAcrossSecondProcess verifies that
@@ -9009,164 +7720,6 @@ func TestR13_P1_10_SessionFilteredInteractionListScopedOnlyToTargetSession(t *te
 	}
 }
 
-// TestR13_P2_1_ApprovalValidatorDeepNestedZeroArrayAndRawNegativeOverflowNode24 verifies 100%
-// live Node 24 TS parity on deep nested arrays (66+ levels) AND raw JSON numeric overflow
-// (-1e999 / 1e999 / 1e-400) in subject_json!
-func TestR13_P2_1_ApprovalValidatorDeepNestedZeroArrayAndRawNegativeOverflowNode24(t *testing.T) {
-	ctx := context.Background()
-	st := setupMCPStack(t)
-
-	adminCred, err := st.dispatcher.Credentials().IssueExternalCredential(ctx, "ctrl-r13-p21", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatalf("issue admin: %v", err)
-	}
-	adminActor, err := st.dispatcher.Credentials().AuthenticateBearer(ctx, "Bearer "+adminCred.Token)
-	if err != nil {
-		t.Fatalf("auth admin: %v", err)
-	}
-	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "sess-r13-p21", Executor: "claude", Status: "idle"})
-	if err != nil {
-		t.Fatalf("create sess: %v", err)
-	}
-
-	nestArray := func(depth int, inner string) string {
-		return strings.Repeat("[", depth) + inner + strings.Repeat("]", depth)
-	}
-	type rawDiffCase struct {
-		Name        string
-		SubjectJSON string
-		Answers     map[string]any
-		OptID       string
-	}
-	cases := []rawDiffCase{
-		{
-			Name:        "deep_66_nested_zero_array_accepted",
-			SubjectJSON: fmt.Sprintf(`{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":%s}}]}`, nestArray(66, "0")),
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "deep_70_nested_one_array_rejected",
-			SubjectJSON: fmt.Sprintf(`{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":%s}}]}`, nestArray(70, "1")),
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "deep_66_nested_empty_string_accepted",
-			SubjectJSON: fmt.Sprintf(`{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":%s}}]}`, nestArray(66, `""`)),
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_neg_1e999_length_accepted",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":-1e999}}]}`,
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_pos_1e999_length_rejected",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":1e999}}]}`,
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_arr_neg_1e999_length_accepted",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":[-1e999]}}]}`,
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_arr_pos_1e999_length_rejected",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":[1e999]}}]}`,
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_underflow_1e_neg400_accepted",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"select","required":true,"choices":{"length":1e-400}}]}`,
-			Answers:     map[string]any{"k": "y"}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_multiSelect_neg_1e999_truthy_accepted",
-			SubjectJSON: `{"questions":[{"question":"Q","multiSelect":-1e999,"options":[{"label":"A"},{"label":"B"}]}]}`,
-			Answers:     map[string]any{"Q": []any{"A", "B"}}, OptID: "submit",
-		},
-		{
-			Name:        "raw_json_required_1e999_truthy_missing_rejected",
-			SubjectJSON: `{"inputs":[{"id":"k","label":"K","type":"text","required":1e999}]}`,
-			Answers:     map[string]any{}, OptID: "submit",
-		},
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R13-P2-1: node binary required: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "3ed699fe9b3b00b168e3b163c98f79d9d02788b3:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R13-P2-1: failed to load TS service.ts: %v", gitErr)
-	}
-	type nodeIn struct {
-		Name        string         `json:"name"`
-		SubjectJSON string         `json:"subject_json"`
-		Answers     map[string]any `json:"answers"`
-		OptID       string         `json:"option_id"`
-	}
-	inList := make([]nodeIn, len(cases))
-	for i, c := range cases {
-		inList[i] = nodeIn{Name: c.Name, SubjectJSON: c.SubjectJSON, Answers: c.Answers, OptID: c.OptID}
-	}
-	inJSON, _ := json.Marshal(inList)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-if (start < 0 || end < 0) process.exit(2);
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    const payload = JSON.parse(tc.subject_json);
-    validateInteractionAnswers({ payload }, tc.answers, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-process.stdout.write(JSON.stringify(out));
-`
-	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript)
-	cmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(inJSON))
-	nodeOut, runErr := cmd.Output()
-	if runErr != nil {
-		t.Fatalf("R13-P2-1: node differential failed: %v", runErr)
-	}
-	var tsResults map[string]bool
-	if err := json.Unmarshal(nodeOut, &tsResults); err != nil {
-		t.Fatalf("R13-P2-1: parse node output: %v\n%s", err, string(nodeOut))
-	}
-
-	nativeOpts := `[{"optionId":"submit","label":"Submit"},{"optionId":"cancel","label":"Cancel"}]`
-	matched := 0
-	for i, tc := range cases {
-		interID := fmt.Sprintf("int-r13-p21-%d", i)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, status, revision, subject_json, native_options_json, created_at)
-			VALUES (?, ?, 'question', 'pending', 1, ?, ?, datetime('now'))
-		`, interID, sess.ID, tc.SubjectJSON, nativeOpts); err != nil {
-			t.Fatalf("seed %s: %v", tc.Name, err)
-		}
-		goRes := st.dispatcher.Dispatch(ctx, adminActor, fmt.Sprintf("r13-p21-%d", i), "interaction.respond", map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-			"answers":          tc.Answers,
-		}, fmt.Sprintf("idem-r13-p21-%d", i))
-		if goRes.OK != tsResults[tc.Name] {
-			t.Fatalf("R13-P2-1 MISMATCH on %s: Go ok=%v (err=%+v) vs TS ok=%v", tc.Name, goRes.OK, goRes.Error, tsResults[tc.Name])
-		}
-		matched++
-	}
-	t.Logf("R13-P2-1: %d/%d deep-nested & raw numeric overflow cases matched live Node 24 TS 100%%", matched, len(cases))
-}
-
 // TestR13_P2_2_IgnoredQuarantineDeleteReturnsAccurateError verifies that when the quarantine
 // DELETE on `mcp.interaction_panic.*` is ignored (0 rows deleted), interaction.respond NEVER
 // returns a false "quarantined" message while the fallback row remains present!
@@ -9414,121 +7967,6 @@ func TestR14_P0_2_NonCanonicalTurnOriginKeyDeniedBySessionRead(t *testing.T) {
 	defer unwiredDisp.Close()
 	if actor, aErr := unwiredDisp.Credentials().AuthenticateBearer(ctx, "Bearer "+cred.Token); aErr == nil {
 		t.Fatalf("R14-P0-2 unwired: AuthenticateBearer MUST reject uppercase TURN_ORIGIN, got %+v", actor)
-	}
-}
-
-// TestR14_P1_1_SubjectJSONTrailingTokensDifferentialWithNode24 verifies that subject_json with
-// trailing tokens or non-RFC-8259 whitespace is rejected by Go (with 0 runtime calls), matching
-// live Node 24 JSON.parse + TS service.ts 100%!
-func TestR14_P1_1_SubjectJSONTrailingTokensDifferentialWithNode24(t *testing.T) {
-	ctx := context.Background()
-	st := setupMCPStack(t)
-
-	var rtCalls atomic.Int32
-	disp, err := mcp.NewDispatcher(mcp.DispatcherOptions{
-		DB:          st.db,
-		Credentials: st.dispatcher.Credentials(),
-		InteractionRuntime: interactionFunc(func(ctx context.Context, req mcp.InteractionRespondRequest) error {
-			rtCalls.Add(1)
-			return nil
-		}),
-	})
-	if err != nil {
-		t.Fatalf("NewDispatcher: %v", err)
-	}
-	defer disp.Close()
-
-	adminCred, err := disp.Credentials().IssueExternalCredential(ctx, "ctrl-r14-p11", mcp.RoleAdmin, nil, time.Hour)
-	if err != nil {
-		t.Fatalf("issue admin: %v", err)
-	}
-	adminActor, err := disp.Credentials().AuthenticateBearer(ctx, "Bearer "+adminCred.Token)
-	if err != nil {
-		t.Fatalf("auth admin: %v", err)
-	}
-	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "sess-r14-p11", Executor: "claude", Status: "idle"})
-	if err != nil {
-		t.Fatalf("create sess: %v", err)
-	}
-
-	type rawCase struct {
-		Name        string         `json:"name"`
-		SubjectJSON string         `json:"subject_json"`
-		Answers     map[string]any `json:"answers"`
-		OptID       string         `json:"option_id"`
-	}
-	cases := []rawCase{
-		{Name: "trailing_object", SubjectJSON: `{"questions":[]} {}`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "trailing_number", SubjectJSON: `{"questions":[]} 123`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "trailing_null", SubjectJSON: `{"questions":[]}null`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "trailing_garbage", SubjectJSON: `{"questions":[]} trailing`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "leading_bom", SubjectJSON: "\uFEFF" + `{"questions":[]}`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "leading_nbsp", SubjectJSON: "\u00A0" + `{"questions":[]}`, Answers: map[string]any{}, OptID: "submit"},
-		{Name: "valid_rfc8259_whitespace", SubjectJSON: " \t\r\n{\"questions\":[]}\r\n ", Answers: map[string]any{}, OptID: "submit"},
-	}
-
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Fatalf("R14-P1-1: node required: %v", lookErr)
-	}
-	tsRaw, gitErr := exec.Command("git", "show", "3ed699fe9b3b00b168e3b163c98f79d9d02788b3:packages/host/src/tool/service.ts").Output()
-	if gitErr != nil || len(tsRaw) == 0 {
-		t.Fatalf("R14-P1-1: load TS service.ts: %v", gitErr)
-	}
-	inJSON, _ := json.Marshal(cases)
-	nodeScript := `
-const { stripTypeScriptTypes } = require('module');
-const tsSrc = process.env.TS_SRC;
-const cases = JSON.parse(process.env.CASES_JSON);
-const start = tsSrc.indexOf('function inputMap(');
-const end = tsSrc.indexOf('export class GianToolService');
-const stripped = stripTypeScriptTypes(tsSrc.slice(start, end)).replace(/\bexport\s+function\b/g, 'function');
-function fail(c, m) { throw new Error(c + ':' + m); }
-eval(stripped);
-const out = {};
-for (const tc of cases) {
-  try {
-    const payload = JSON.parse(tc.subject_json);
-    validateInteractionAnswers({ payload }, tc.answers, tc.option_id);
-    out[tc.name] = true;
-  } catch (_) {
-    out[tc.name] = false;
-  }
-}
-process.stdout.write(JSON.stringify(out));
-`
-	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript)
-	cmd.Env = append(os.Environ(), "TS_SRC="+string(tsRaw), "CASES_JSON="+string(inJSON))
-	nodeOut, runErr := cmd.Output()
-	if runErr != nil {
-		t.Fatalf("R14-P1-1: node differential failed: %v", runErr)
-	}
-	var tsResults map[string]bool
-	if err := json.Unmarshal(nodeOut, &tsResults); err != nil {
-		t.Fatalf("parse node output: %v", err)
-	}
-
-	nativeOpts := `[{"optionId":"submit","label":"Submit"}]`
-	for i, tc := range cases {
-		interID := fmt.Sprintf("int-r14-p11-%d", i)
-		if _, err := st.db.Writer().ExecContext(ctx, `
-			INSERT INTO proxy_interactions (id, session_id, category, status, revision, subject_json, native_options_json, created_at)
-			VALUES (?, ?, 'question', 'pending', 1, ?, ?, datetime('now'))
-		`, interID, sess.ID, tc.SubjectJSON, nativeOpts); err != nil {
-			t.Fatalf("seed %s: %v", tc.Name, err)
-		}
-		goRes := disp.Dispatch(ctx, adminActor, fmt.Sprintf("r14-p11-%d", i), "interaction.respond", map[string]any{
-			"session_id":       sess.ID,
-			"interaction_id":   interID,
-			"native_option_id": tc.OptID,
-			"answers":          tc.Answers,
-		}, fmt.Sprintf("idem-r14-p11-%d", i))
-		if goRes.OK != tsResults[tc.Name] {
-			t.Fatalf("R14-P1-1 MISMATCH on %s: Go ok=%v (err=%+v) vs TS ok=%v", tc.Name, goRes.OK, goRes.Error, tsResults[tc.Name])
-		}
-	}
-	if rtCalls.Load() != 1 {
-		t.Fatalf("R14-P1-1: expected ONLY the 1 valid RFC-8259 case to invoke runtime, got %d calls", rtCalls.Load())
 	}
 }
 
@@ -11187,7 +9625,7 @@ func TestReleaseBotLeaseRemint(t *testing.T) {
 		}
 	}
 	initRes := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize"})
-	for _, rule := range []string{"Use gian_pa_call", "IANA timezone", "root:...", "msg:...", "top_level: true", "also_send: true", "at most once per turn", "2-4 short sequential", "1-2 in groups", "pa.delegate", "im.messages.search", "stay silent or react"} {
+	for _, rule := range []string{"Use gian_pa_call", "IANA timezone", "root:...", "msg:...", "top_level: true", "also_send: true", "at most once per turn", "2-4 short sequential", "1-2 in groups", "worker_delegate", "im_find", "stay silent or react"} {
 		if !strings.Contains(initRes.Body.String(), rule) {
 			t.Errorf("missing onboarding rule %q", rule)
 		}

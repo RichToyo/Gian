@@ -55,7 +55,7 @@ func TestHungAssistantOnlyHoldsUpItsOwnMessages(t *testing.T) {
 	ctx := context.Background()
 	var log wakeLog
 	timeout := make(chan struct{})
-	rt, err := NewRuntime(ctx, Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(ctx context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
+	rt, err := NewRuntime(ctx, EitherWay(t, Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(ctx context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
 		log.add(r.LocalBotID + " " + r.Message.Body)
 		if r.Message.Body == "hang" {
 			<-timeout
@@ -66,7 +66,7 @@ func TestHungAssistantOnlyHoldsUpItsOwnMessages(t *testing.T) {
 			return im.BotWakeResult{}, ctx.Err()
 		}
 		return im.BotWakeResult{}, nil
-	}})
+	}}, "a", "b"))
 	if err != nil {
 		t.Fatal(err)
 	}

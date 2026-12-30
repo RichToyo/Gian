@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import type { HttpConversationAdapter } from '../src/conversations/conversations-http.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationTab, useHostConversations } from '../src/conversations/HostConversations.js';
 import type { HostConversations } from '../src/conversations/host-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';

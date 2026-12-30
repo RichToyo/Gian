@@ -143,7 +143,11 @@ test('certification catalog fails closed when package or shipping inventory drif
   );
 });
 
-test('real Proxy runner lets an explicit latest DSH binary override the catalog fixture path', () => {
+test('real Proxy runner respects explicit DSH and pinned ZCode paths without resolving desktop shims', () => {
+  const entry = '/managed/zcode/agent/zcode.cjs';
+  assert.equal(configuredProviderBinary('zcode', { binary: 'zcode' }, { ZCODE_BIN: entry }), entry);
+  assert.throws(() => configuredProviderBinary('zcode', { binary: 'zcode' }, {}), /ZCODE_BIN/);
+  assert.throws(() => configuredProviderBinary('zcode', {}, { ZCODE_BIN: '/bin/zcode' }), /ZCODE_BIN/);
   assert.equal(
     configuredProviderBinary('dsh', { binary: 'packages/old/dsh' }, {
       DSH_BIN: '/managed/latest/node_modules/.bin/dsh',

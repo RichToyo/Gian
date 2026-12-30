@@ -1,4 +1,4 @@
-import { isQuietSession } from '../presentation/messages-inbox.js';
+import { isQuietSession } from '@gian/shared';
 import type { SessionStatus } from '@gian/shared';
 
 /** The dot at the right end of a conversation tab (0.7.0 mockup): only when

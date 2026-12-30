@@ -229,7 +229,9 @@ func (d *SQLiteSessionDriver) buildSessionModel(ctx context.Context, req CreateS
 		actorKind = "internal_session"
 	}
 	approvalMode := strings.TrimSpace(req.ApprovalMode)
-	if approvalMode == "" {
+	// Manager requests already resolved the advertised modes. An empty
+	// selection keeps the agent default, including across offline rotation.
+	if approvalMode == "" && rawSessType != "manager" {
 		approvalMode = DefaultFullAccessApprovalMode(executor)
 	}
 	sessType := rawSessType

@@ -180,7 +180,7 @@ const browser: GianBrowserApi = {
   reload: state,
   recover: state,
   stop: state,
-  setLayout: async () => true,
+  setLayout: async (_tabId, bounds) => bounds,
   captureFrame: async () => null,
   capturePageSnapshot: async () => null,
   capturePageScreenshot: async () => null,

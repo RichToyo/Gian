@@ -10,13 +10,14 @@ import { Compass, Pin, Timer } from 'lucide-react';
 import type { ProductExecutor, Session } from '@gian/shared';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useChatRowMenu } from '../components/chat-row-menu.js';
+import { agentLook } from '../transcript/authors.js';
 import { useSessionOnScreen } from '../workbench/on-screen.js';
 import { OPENS } from '../workbench/open-gesture.js';
 import { useApprovalChoice } from '../controllers/approval-choice.js';
 import { useScheduledSessionIds } from '../controllers/use-schedules.js';
 import { useT } from '../i18n/index.js';
 import { useSessionOperationPending } from '../operations/use-operations.js';
-import { isQuietSession } from '../presentation/messages-inbox.js';
+import { isQuietSession } from '@gian/shared';
 import { Button, named, SideRow, Status, type StatusState } from '../ui/index.js';
 import { RowSign, RowTime } from './status.js';
 
@@ -40,7 +41,7 @@ export function sessionRowState(session: Session, shown: boolean): RowState | nu
  *  chat lives (its bot or repo), and the branch. */
 export function sessionRowSubtitle(session: Session, place?: string | null): string {
   return [
-    session.agent_name || session.executor,
+    agentLook(session).name,
     place,
     session.branch,
   ].filter(Boolean).join(' · ');
@@ -74,7 +75,7 @@ export function SessionRow({ session, active, delegatedCaller, onSelect, onPin, 
   // side pane covers it on a narrow page.
   const shown = useSessionOnScreen(session.id);
   const state = sessionRowState(session, shown);
-  const agentName = session.agent_name || session.executor;
+  const { name: agentName } = agentLook(session);
   const asking = needsYou && request
     ? request.category === 'question'
       ? t('chats.needsYou.asks')

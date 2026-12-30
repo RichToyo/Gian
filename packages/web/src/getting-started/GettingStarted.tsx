@@ -16,7 +16,9 @@ import {
 } from '../api.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
 import { sortCatalogItems } from '../agents/catalog-model.js';
-import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
+import { canLogInHere } from '../agents/login-support.js';
+import { knownAccount, officialAgent } from '../agents/official-agents.js';
+import { canTellSignedOut, useSignedOut } from '../agents/signed-out.js';
 import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, EmptyLine, FieldError, Meter, Page, PageHeader, Row, Section, Status, StepMark, type StatusState } from '../ui/index.js';
@@ -46,16 +48,20 @@ function unchecked(status: string | undefined): boolean {
 }
 
 /** Ready unless the Host reports its official account signed out; while the
- *  Host is still checking the account, say so instead of claiming Ready. */
+ *  Host is still checking the account, say so instead of claiming Ready.
+ *  `signedOut` is what the Agent itself said, for one without an account
+ *  there; null while it is asked. */
 export function agentRowState(
   agent: UserAgentStatus,
   quota: OfficialQuotaSnapshot | null,
   checkGraceOver = false,
+  signedOut: boolean | null = false,
 ): AgentRowState {
   if (!agent.ready) return 'setup';
+  if (signedOut) return 'signin';
   const account = quota?.accounts.find(item => item.agentIds.includes(agent.id));
   if (account?.status === 'auth_required') return 'signin';
-  if (!checkGraceOver && (quota === null || unchecked(account?.status))) return 'checking';
+  if (!checkGraceOver && (quota === null || signedOut === null || unchecked(account && knownAccount(account).status))) return 'checking';
   return 'ready';
 }
 
@@ -68,16 +74,6 @@ interface AgentChoice {
   logo?: { light: string; dark: string };
   agent: UserAgentStatus | null;
 }
-
-/** Who makes each official Agent, for a Catalog without a tagline. */
-const AGENT_VENDORS: Readonly<Record<string, string>> = {
-  'io.gian.antigravity': 'Google',
-  claude: 'Anthropic',
-  codex: 'OpenAI',
-  'ai.deepseek.harness': 'DeepSeek',
-  grok: 'xAI',
-  kimi: 'Moonshot AI',
-};
 
 /** The saved Agent that speaks for an Integration: an enabled, ready one
  *  first ("Claude Code (my login)" over a disabled pre-created "Claude
@@ -128,6 +124,7 @@ export function GettingStarted({
   onAddProject,
   onNewChat,
   onOpenAgents,
+  onOpenSignIn,
 }: {
   ws: GianWs | null;
   workspaces: Workspace[];
@@ -136,6 +133,8 @@ export function GettingStarted({
   onAddProject: () => void;
   onNewChat: () => void;
   onOpenAgents: () => void;
+  /** To where this Agent says how to sign in to it. */
+  onOpenSignIn: (agentId: string) => void;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -192,9 +191,11 @@ export function GettingStarted({
   }, [accountsUnchecked, checkGraceOver, refreshQuota]);
 
   const choices = useMemo(() => agentChoices(catalog?.items ?? [], agents ?? []), [catalog, agents]);
-  const stateOf = useCallback((choice: AgentChoice): ChoiceState => (
-    choice.agent ? agentRowState(choice.agent, quota, checkGraceOver) : 'add'
-  ), [quota, checkGraceOver]);
+  // Without quota data, the Agent itself says whether somebody is signed in.
+  const signedOut = useSignedOut(choices.flatMap(choice => choice.agent ?? []));
+  const stateOf = (choice: AgentChoice): ChoiceState => (
+    choice.agent ? agentRowState(choice.agent, quota, checkGraceOver, signedOut.of(choice.agent.id)) : 'add'
+  );
 
   const done: Record<StepId, boolean> = {
     agent: choices.some(choice => stateOf(choice) === 'ready'),
@@ -278,6 +279,10 @@ export function GettingStarted({
     const agent = login?.agent;
     setLogin(null);
     if (!agent) return;
+    if (canTellSignedOut(agent)) {
+      signedOut.again(agent);
+      return;
+    }
     void waitForRunSettle(store, dispatch('agent.refreshQuota', { agentId: agent.id }).id).then(settled => {
       if (settled.phase === 'confirmed') setQuota(settled.result as OfficialQuotaSnapshot);
       else void refreshQuota();
@@ -315,11 +320,10 @@ export function GettingStarted({
                 const working = Boolean(busy[choice.pluginId]);
                 const agent = choice.agent;
                 const error = errors[choice.pluginId];
-                const canLogin = Boolean(ws && agent?.home?.path
-                  && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? agent.pluginId));
-                const tagline = choice.tagline || (AGENT_VENDORS[choice.pluginId]
-                  ? t('gettingStarted.agents.by').replace('{vendor}', AGENT_VENDORS[choice.pluginId]!)
-                  : '');
+                const canLogin = Boolean(ws && agent && canLogInHere(agent));
+                const official = officialAgent(choice.pluginId);
+                const tagline = choice.tagline || (official ? t('gettingStarted.agents.by').replace('{vendor}', official.vendor) : '');
+                const signInItself = official?.signIn === 'agent' && t('gettingStarted.agents.signInItself').replace('{name}', official.name);
                 return (
                   <Row
                     key={choice.pluginId}
@@ -328,7 +332,7 @@ export function GettingStarted({
                     data-testid={`getting-started-agent-${choice.pluginId}`}
                     leading={<AgentLogo proxy={choice.pluginId} {...(choice.logo ? { logo: choice.logo } : {})} fallback={choice.name} size={20} />}
                     label={choice.name}
-                    help={error ? <FieldError>{error}</FieldError> : tagline}
+                    help={error ? <FieldError>{error}</FieldError> : signInItself ? `${tagline.replace(/\.$/, '')}. ${signInItself}` : tagline}
                     control={(
                       <>
                         {error ? <Status state="failed" /> : <Status state={AGENT_LOOK[state]}>{t(`gettingStarted.agents.state.${state}`)}</Status>}
@@ -339,6 +343,8 @@ export function GettingStarted({
                         )}
                         {state === 'signin' && agent && (canLogin ? (
                           <Button size="sm" onClick={() => signIn(agent)}>{t('gettingStarted.agents.signIn')}</Button>
+                        ) : signInItself ? (
+                          <Button size="sm" onClick={() => onOpenSignIn(agent.id)}>{t('signedOut.go')}</Button>
                         ) : (
                           <Button size="sm" onClick={onOpenAgents}>{t('gettingStarted.agents.openAgents')}</Button>
                         ))}
@@ -392,6 +398,8 @@ export function GettingStarted({
           agentId={login.agent.id}
           agentName={login.agent.name}
           homePath={login.agent.home.path}
+          pluginId={login.agent.pluginId}
+          cliPath={login.agent.cli.path}
           termId={login.termId}
           {...(terminalPreferences ? { preferences: terminalPreferences } : {})}
           onClose={closeLogin}

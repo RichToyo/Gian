@@ -31,7 +31,7 @@ func setupQAR1TestStack(t *testing.T) (http.Handler, *sqlite.DB, *m2Runtime, *m4
 	}
 	for _, binName := range []string{
 		"antigravity-proxy", "cc-proxy", "codex-proxy",
-		"dsh-proxy", "grok-proxy", "kimi-proxy",
+		"dsh-proxy", "grok-proxy", "kimi-proxy", "zcode-proxy",
 	} {
 		if err := os.WriteFile(filepath.Join(bundledDir, binName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatalf("write stub proxy %s: %v", binName, err)
@@ -62,14 +62,14 @@ func setupQAR1TestStack(t *testing.T) (http.Handler, *sqlite.DB, *m2Runtime, *m4
 	wsHub := ws.NewHub(ws.HubOptions{})
 	t.Cleanup(func() { _ = wsHub.Close(context.Background()) })
 
-	cfg := config.Config{
+	cfg := shippedIM(config.Config{
 		Host:              "127.0.0.1",
 		Port:              48089,
 		DataDir:           dataDir,
 		ReleaseVersion:    "0.8.0",
 		InstanceID:        "qa-r1-test-inst",
 		BundledProxiesDir: bundledDir,
-	}
+	})
 
 	m2, err := newM2Runtime(ctx, cfg, store, evBus, wsHub, nil, nil)
 	if err != nil {
@@ -96,7 +96,7 @@ func setupQAR1TestStack(t *testing.T) (http.Handler, *sqlite.DB, *m2Runtime, *m4
 	return srv, store, m2, m4m5, fakeHome
 }
 
-func TestQAR1_Case1_CamelCaseAgentCreateAndAllSixPlugins(t *testing.T) {
+func TestQAR1_Case1_CamelCaseAgentCreateAndAllSevenPlugins(t *testing.T) {
 	handler, _, _, _, _ := setupQAR1TestStack(t)
 
 	expectedNames := map[string]string{
@@ -106,6 +106,7 @@ func TestQAR1_Case1_CamelCaseAgentCreateAndAllSixPlugins(t *testing.T) {
 		"kimi":                "Kimi Code",
 		"grok":                "Grok CLI",
 		"ai.deepseek.harness": "DeepSeek Harness",
+		"com.zhipu.zcode":     "ZCode",
 	}
 
 	for pluginID, wantName := range expectedNames {
@@ -201,7 +202,7 @@ func TestQAR1_Case2_PABotSessionConformsToSharedContract(t *testing.T) {
 func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) {
 	handler, _, _, _, fakeHome := setupQAR1TestStack(t)
 
-	// 1. GET /api/proxies must populate top-level `plugins` with all 6 bundled proxies
+	// 1. GET /api/proxies must populate top-level `plugins` with all 7 bundled proxies
 	recProx := httptest.NewRecorder()
 	handler.ServeHTTP(recProx, httptest.NewRequest(http.MethodGet, "/api/proxies", nil))
 	if recProx.Code != http.StatusOK {
@@ -228,11 +229,11 @@ func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) 
 	if err := json.Unmarshal(recProx.Body.Bytes(), &proxBody); err != nil {
 		t.Fatalf("decode /api/proxies: %v", err)
 	}
-	if len(proxBody.Plugins) != 6 {
-		t.Fatalf("Case #4: expected 6 top-level plugins, got %d (%s)", len(proxBody.Plugins), recProx.Body.String())
+	if len(proxBody.Plugins) != 7 {
+		t.Fatalf("Case #4: expected 7 top-level plugins, got %d (%s)", len(proxBody.Plugins), recProx.Body.String())
 	}
-	if len(proxBody.Catalog.Items) != 6 {
-		t.Fatalf("Case #4: expected 6 catalog items, got %d", len(proxBody.Catalog.Items))
+	if len(proxBody.Catalog.Items) != 7 {
+		t.Fatalf("Case #4: expected 7 catalog items, got %d", len(proxBody.Catalog.Items))
 	}
 
 	// Verify Case #5: every advertised logo (both query and path variant) and doc URL returns 200 OK!
@@ -319,6 +320,36 @@ func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) 
 		if a.PluginID == "claude" && (a.CLI.Path == nil || *a.CLI.Path != customClaude) {
 			t.Fatalf("Case #3: expected persisted custom claude path %q, got %+v", customClaude, a.CLI.Path)
 		}
+	}
+}
+
+func TestZCodeBrokenPathWrapperNeverReportsReady(t *testing.T) {
+	handler, _, m2, _, home := setupQAR1TestStack(t)
+	dir := filepath.Join(home, ".local", "bin")
+	wrapper := filepath.Join(dir, "zcode")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\necho 'MODULE_NOT_FOUND: missing ZCode.app' >&2\necho 'Node.js v24.14.0' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZCODE_BIN", "")
+	t.Setenv("ZCODE_CJS", "")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	const id = "com.zhipu.zcode"
+	ag := storage.Agent{ID: "fixture", PluginID: id, Enabled: true}
+	for _, source := range []string{"path", "override", "custom"} {
+		if source == "override" {
+			t.Setenv("ZCODE_BIN", wrapper)
+		} else if source == "custom" {
+			ag.RuntimeJSON = `{"kind":"custom","path":"` + wrapper + `"}`
+		}
+		status := m2.Sessions.HydrateAgent(t.Context(), ag)
+		if status.Plugin.State != "ready" || status.Ready || status.CLI.State == "ready" || status.CLI.Path != nil || status.RuntimeProfile != nil {
+			t.Fatalf("%s: unexpected status %+v", source, status)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/proxies/"+id+"/runtime", strings.NewReader(`{"path":"`+wrapper+`"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("selected broken wrapper: %d", rec.Code)
 	}
 }
 

@@ -29,6 +29,8 @@ var proxyLogoFileBase = map[string]string{
 	"grok":                "grok",
 	"ai.deepseek.harness": "dsh",
 	"com.zhipu.zcode":     "zcode",
+	"io.minimax.code":     "minimax",
+	"works.earendil.pi":   "pi",
 }
 
 func (m *Manager) serveProxyLogo(w http.ResponseWriter, r *http.Request, rawPluginID, variant string) {

@@ -9,7 +9,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationPage } from '../src/components/ConversationPage.js';
 import { PaneResizeHandle, paneWidthKey, usePaneWidth } from '../src/components/pane-resize.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 
@@ -67,7 +67,7 @@ describe('the handle', () => {
     pointer(handle(), 'pointerdown', 1000);
     pointer(window, 'pointermove', 900);
     expect(live()).toBe('480px');
-    expect(handle()).toHaveAttribute('data-dragging', 'true');
+    expect(handle()).toHaveClass('pane-resize', 'drag');
     expect(localStorage.getItem(paneWidthKey('test'))).toBeNull();
     pointer(window, 'pointermove', -5000);
     expect(live()).toBe('1200px');
@@ -78,7 +78,7 @@ describe('the handle', () => {
     expect(shown()).toBe(680);
     expect(live()).toBe('680px');
     expect(localStorage.getItem(paneWidthKey('test'))).toBe('680');
-    expect(handle()).not.toHaveAttribute('data-dragging');
+    expect(handle()).not.toHaveClass('drag');
   });
 
   it('puts a cancelled drag back', () => {

@@ -11,6 +11,7 @@ import { LinkAnchor } from './links/LinkAnchor.js';
 import type { ApprovalItem, OnApprove } from './types.js';
 import { ICON_SIZE_SMALL } from './icons.js';
 import { buttonClass } from './button-class.js';
+import { approvalAnswer } from './approval-answer.js';
 
 /**
  * Caret used in expand toggles: a right-pointing chevron the parent's `.open`
@@ -193,7 +194,7 @@ export function ApprovalCard({ item, onApprove, resolving: resolvingProp = false
   // Only surface "Allow session" when the category supports it (host
   // disables session scope for `other` / `exit_plan_mode` / `question`).
   const allowSession = sessionScopeAllowed;
-  const button = (kind: 'yes' | 'other' | 'no', label: string, decision: ApprovalDecision, nativeOptionId?: string) => (
+  const button = (kind: 'yes' | 'other' | 'no', label: string, decision: ApprovalDecision | undefined, nativeOptionId?: string) => (
     <button
       key={nativeOptionId ?? decision}
       type="button"
@@ -209,9 +210,8 @@ export function ApprovalCard({ item, onApprove, resolving: resolvingProp = false
   const native = isNative ? dangerLastNative(item.nativeOptions!) : [];
   const firstYes = native.find(option => !option.kind.startsWith('reject'));
   const actions = isNative ? native.map(option => {
-    const rejected = option.kind.startsWith('reject');
-    return button(rejected ? 'no' : option === firstYes ? 'yes' : 'other', option.label,
-      rejected ? 'decline' : option.kind === 'allow_always' ? 'allow_session' : 'allow_once', option.optionId);
+    const look = option.kind.startsWith('reject') ? 'no' : option === firstYes ? 'yes' : 'other';
+    return button(look, option.label, approvalAnswer({ id: option.optionId, kind: option.kind }), option.optionId);
   }) : isPlanExit ? (
     <>
       {button('yes', t('transcript.approval.manualApprove'), 'accept_with_ask')}
@@ -258,8 +258,10 @@ function ProtocolActions({ item, disabled, inputsReady, answers, opened, onAppro
 }) {
   const t = useChatUiT();
   const actions = dangerLast(item.actions ?? []);
+  const answer = (action: { id: string; style: string }) => cancelsWithoutInputs(item, action.id) ? 'decline'
+    : approvalAnswer({ id: action.id, kind: item.nativeOptions?.find(option => option.optionId === action.id)?.kind, style: action.style });
   const yes = actions.find(action => action.style === 'primary')
-    ?? actions.find(action => action.style !== 'danger' && actionDecision(action.id) !== 'decline');
+    ?? actions.find(action => action.style !== 'danger' && answer(action) !== 'decline');
   return (
     <>
       {actions.map(action => {
@@ -273,7 +275,7 @@ function ProtocolActions({ item, disabled, inputsReady, answers, opened, onAppro
             disabled={disabled || (!leaves && !inputsReady) || (signsIn && !opened)}
             onClick={() => onApprove(
               item.approvalId,
-              leaves ? 'decline' : actionDecision(action.id),
+              answer(action),
               answers,
               { category: item.category, nativeOptionId: action.id },
             )}
@@ -300,14 +302,6 @@ function dangerLastNative<T extends { kind: string }>(options: T[]): T[] {
 // opts into valueless cancellation. Rejection with feedback is not cancellation.
 function cancelsWithoutInputs(item: ApprovalItem, actionId: string): boolean {
   return item.cancelInputOptionalActions?.includes(actionId) === true;
-}
-
-function actionDecision(actionId: string): ApprovalDecision {
-  if (actionId.startsWith('reject') || ['decline', 'cancel', 'cancelled', 'dismiss'].includes(actionId)) {
-    return 'decline';
-  }
-  if (actionId.includes('always') || actionId.includes('session')) return 'allow_session';
-  return 'allow_once';
 }
 
 function interactionAnswers(
@@ -665,7 +659,7 @@ function KimiQuestionCard({ item, onApprove, resolving: resolvingProp = false, l
             type="button"
             className={buttonClass('primary')}
             disabled={!picked || resolving}
-            onClick={() => picked && onApprove(item.approvalId, 'allow_once', undefined, { category: item.category, nativeOptionId: picked })}
+            onClick={() => picked && onApprove(item.approvalId, approvalAnswer({ id: picked, kind: options.find(o => o.optionId === picked)?.kind }), undefined, { category: item.category, nativeOptionId: picked })}
           >
             {t('common.submit')}
           </button>

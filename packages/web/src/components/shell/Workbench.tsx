@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useContext,
   useRef,
   memo,
@@ -18,6 +17,10 @@ import {
   type Tab,
   type WorkbenchState,
 } from '../../workbench/model.js';
+import { MAGNET } from '../../workbench/detents.js';
+import { fitSplit } from '../../workbench/fit.js';
+import { windowWidth } from '../../workbench/use-ide-layout.js';
+import { useSash } from '../../workbench/use-sash.js';
 import { useScrollMemory } from '../../workbench/scroll-memory.js';
 import { type MenuEntry } from '../../ui/index.js';
 import { ToastHost } from '../ToastHost.js';
@@ -48,6 +51,8 @@ interface WorkbenchProps {
   /** The window has room for one pane only (workbench/fit.ts): the one in use
    *  shows, and its row lists the tabs of the other too. */
   alone?: boolean;
+  /** The width of the main area (workbench/fit.ts). */
+  main?: number;
 }
 
 /**
@@ -57,7 +62,8 @@ interface WorkbenchProps {
  * pane (move), or onto the right part of a single pane (split).
  */
 export function Workbench(props: WorkbenchProps) {
-  const { state, update, alone = false } = props;
+  const { state, update, alone = false, main = windowWidth() } = props;
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const { drag, ghost, start, suppressClick } = useTabDrag();
 
@@ -71,26 +77,24 @@ export function Workbench(props: WorkbenchProps) {
     });
   };
 
-  const sashDrag = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    const root = rootRef.current;
-    if (!root || event.button !== 0) return;
-    event.preventDefault();
-    const rect = root.getBoundingClientRect();
-    const sash = event.currentTarget;
-    sash.classList.add('drag');
-    document.body.classList.add('pane-resizing');
-    const onMove = (move: PointerEvent) => {
-      update(s => setSplit(s, (move.clientX - rect.left) / Math.max(1, rect.width)));
-    };
-    const onUp = () => {
-      sash.classList.remove('drag');
-      document.body.classList.remove('pane-resizing');
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  }, [update]);
+  // The share somebody gave the first pane, as far as both have their least.
+  const split = fitSplit(state.split, main);
+  const part = split.width === Math.round(main * state.split) ? state.split : split.width / main;
+  const flexOf = (index: number, first = part) => `${index === 0 ? first : 1 - first} 1 0`;
+  const sash = useSash({
+    label: t('pane.resize.split'),
+    width: split.width,
+    min: split.min,
+    max: split.max,
+    initial: Math.round(main / 2),
+    detents: () => split.stops,
+    magnet: MAGNET,
+    grows: 'right',
+    onWidth: width => update(s => setSplit(s, split.share(width))),
+    // On the panes themselves: nothing else is drawn for a drag.
+    draw: width => rootRef.current?.querySelectorAll<HTMLElement>(':scope > [data-pane-id]')
+      .forEach((pane, index) => { pane.style.flex = flexOf(index, width === null ? part : width / main); }),
+  });
 
   const draggedTab = drag ? state.panes.flatMap(pane => pane.tabs).find(tab => tab.id === drag.id) : undefined;
 
@@ -105,12 +109,12 @@ export function Workbench(props: WorkbenchProps) {
           hidden={alone && pane.id !== state.focusedPaneId}
           other={alone ? state.panes.find(candidate => candidate !== pane) : undefined}
           style={state.panes.length === 2 && !alone
-            ? { flex: `${index === 0 ? state.split : 1 - state.split} 1 0` }
+            ? { flex: flexOf(index) }
             : undefined}
           drag={drag}
           onTabPointerDown={startDrag}
           suppressClickRef={suppressClick}
-          sash={index === 1 && !alone ? <div className="sash" role="separator" aria-orientation="vertical" onPointerDown={sashDrag} /> : null}
+          sash={index === 1 && !alone ? <div {...sash} className={`sash${sash.className}`} data-testid="split-resize" /> : null}
         />
       ))}
       {drag && draggedTab && (

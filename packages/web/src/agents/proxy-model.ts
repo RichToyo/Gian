@@ -305,16 +305,6 @@ export function eventNeedsRefetch(event: ProxyStatusEvent): boolean {
 
 // ── Error codes (§11.1) ────────────────────────────────────────────────────
 
-export const PROXY_ERROR_CODES = [
-  'CHECKSUM_MISMATCH',
-  'INVALID_SIGNATURE',
-  'UNTRUSTED_URL',
-  'INVALID_MANIFEST',
-  'INVALID_CATALOG',
-  'UPSTREAM_RATE_LIMITED',
-  'NETWORK_UNAVAILABLE',
-] as const;
-
 /** The i18n family for an error code: `agents.proxy.error.<slug>.{word,title,body}`.
  *  Q-PD10: any other code (self-test, disk, extract) is the generic one,
  *  whose body is the Host's message. */
@@ -368,6 +358,7 @@ export type AgentStatusKind =
   | 'runtime-check-failed' // V7
   | 'needs-setup' // any other CLI issue
   | 'runtime-unverified' // V2
+  | 'signed-out' // v0.8.6: nobody is signed in to it, and it says so
   | 'proxy-updating' // P5
   | 'update-available' // P4
   | 'ready'; // V1
@@ -399,6 +390,7 @@ const STATUS: Record<AgentStatusKind, Omit<AgentStatus, 'kind' | 'percent'>> = {
   'runtime-check-failed': { look: 'setup', listKey: 'agents.status.checkFailed', pillKey: 'agents.status.checkFailed', proxyBlocks: false },
   'needs-setup': { look: 'setup', listKey: 'agents.status.needsSetup', pillKey: 'agents.status.needsSetup', proxyBlocks: false },
   'runtime-unverified': { look: 'setup', listKey: 'agents.status.unverified', pillKey: 'agents.status.unverified', proxyBlocks: false },
+  'signed-out': { look: 'setup', listKey: 'agents.status.signedOut', pillKey: 'agents.status.signedOut', proxyBlocks: false },
   'proxy-updating': { look: 'update', listKey: 'agents.proxy.agent.updating', pillKey: 'agents.status.ready', proxyBlocks: false },
   'update-available': { look: 'update', listKey: 'agents.proxy.agent.update', pillKey: 'agents.status.ready', proxyBlocks: false },
   ready: { look: 'ready', listKey: 'agents.status.ready', pillKey: 'agents.status.ready', proxyBlocks: false },
@@ -428,11 +420,11 @@ export function cliStatusKind(agent: Pick<UserAgentStatus, 'cli'>, checking = fa
 
 /**
  * One Agent's status (§11.2). Precedence, highest first: Off → P7 → P6 (first
- * install) → P2 → P1 → uninstalling → CLI V3–V7 → V2 → P5 → P4 → Ready.
+ * install) → P2 → P1 → uninstalling → CLI V3–V7 → V2 → signed out → P5 → P4 → Ready.
  * `proxy` is null when the Host lists no catalog item for the Agent (a Host
  * before download mode, or a Proxy outside the catalog): the CLI decides.
  */
-export function agentStatus(agent: Pick<UserAgentStatus, 'enabled' | 'cli'>, proxy: ProxyView | null, options: { checking?: boolean } = {}): AgentStatus {
+export function agentStatus(agent: Pick<UserAgentStatus, 'enabled' | 'cli'>, proxy: ProxyView | null, options: { checking?: boolean; signedOut?: boolean } = {}): AgentStatus {
   if (agent.enabled === false) return status('off');
   if (proxy) {
     switch (proxy.state) {
@@ -446,6 +438,7 @@ export function agentStatus(agent: Pick<UserAgentStatus, 'enabled' | 'cli'>, pro
   }
   const cli = cliStatusKind(agent, options.checking);
   if (cli !== 'ready') return status(cli);
+  if (options.signedOut) return status('signed-out');
   if (proxy?.state === 'updating') return status('proxy-updating');
   if (proxy?.state === 'update') return status('update-available');
   return status('ready');

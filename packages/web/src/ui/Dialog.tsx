@@ -8,6 +8,7 @@ import { cx } from './cx.js';
 import { enter, focusables, goBack, isOnTop, keepTrail, lastFocus, trailOf, type Trail } from './dialog-stack.js';
 import { Alert } from './Notice.js';
 import { watchTyped, type Typed } from './typed.js';
+import { ofInputMethod } from './LiveInput.js';
 
 export interface DialogPanelProps extends Omit<HTMLAttributes<HTMLElement>, 'title' | 'onSubmit'> {
   title: ReactNode;
@@ -107,9 +108,6 @@ export interface DialogProps extends Omit<DialogPanelProps, 'onClose'> {
   unsaved?: boolean;
 }
 
-/** Text of an input method that is not in the field yet. */
-const composing = (event: KeyboardEvent): boolean => event.isComposing || event.keyCode === 229;
-
 /** The first field to fill in; one to tick is no start. */
 const firstField = (frame: HTMLElement): HTMLElement | undefined =>
   [...frame.querySelectorAll<HTMLElement>('.ui-dialog-body input, .ui-dialog-body textarea, .ui-dialog-body [role="combobox"]')]
@@ -203,7 +201,7 @@ function OpenDialog({ onClose, hideClose, role = 'dialog', unasked = false, stay
     const native = 'nativeEvent' in event ? event.nativeEvent : event;
     const frame = frameRef.current!;
     const target = event.target instanceof Element ? event.target : null;
-    if (event.defaultPrevented || composing(native) || !isOnTop(frame)) return;
+    if (event.defaultPrevented || ofInputMethod(native) || !isOnTop(frame)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

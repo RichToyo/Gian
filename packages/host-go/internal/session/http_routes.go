@@ -1157,13 +1157,30 @@ type bundledProxyMetadata struct {
 	OfficialInstallURL string
 }
 
+// An empty bundled tagline reserves the byline for the frontend's vendor
+// label, even when an older signed catalog contains a marketing description.
 var canonicalBundledProxyCatalog = []bundledProxyMetadata{
+	{PluginID: "works.earendil.pi", LegacyID: "pi", DisplayName: "Pi", RuntimeDisplayName: "Pi CLI", OfficialInstallURL: "https://github.com/earendil-works/pi"},
 	{PluginID: "io.gian.antigravity", LegacyID: "antigravity", DisplayName: "Antigravity", Tagline: "Google Antigravity CLI integration", RuntimeDisplayName: "Antigravity CLI", OfficialInstallURL: "https://antigravity.google"},
 	{PluginID: "claude", LegacyID: "claude", DisplayName: "Claude Code", Tagline: "Anthropic Claude Code CLI integration", RuntimeDisplayName: "Claude Code CLI", OfficialInstallURL: "https://docs.anthropic.com/en/docs/claude-code"},
 	{PluginID: "codex", LegacyID: "codex", DisplayName: "Codex", Tagline: "OpenAI Codex CLI integration", RuntimeDisplayName: "Codex CLI", OfficialInstallURL: "https://github.com/openai/codex"},
 	{PluginID: "ai.deepseek.harness", LegacyID: "dsh", DisplayName: "DeepSeek Harness", Tagline: "DeepSeek Harness CLI integration", RuntimeDisplayName: "DeepSeek Harness", OfficialInstallURL: "https://deepseek.com"},
 	{PluginID: "grok", LegacyID: "grok", DisplayName: "Grok CLI", Tagline: "xAI Grok CLI integration", RuntimeDisplayName: "Grok CLI", OfficialInstallURL: "https://x.ai"},
 	{PluginID: "kimi", LegacyID: "kimi", DisplayName: "Kimi Code", Tagline: "Moonshot Kimi Code CLI integration", RuntimeDisplayName: "Kimi Code CLI", OfficialInstallURL: "https://kimi.moonshot.cn"},
+	{PluginID: "com.zhipu.zcode", LegacyID: "zcode", DisplayName: "ZCode", RuntimeDisplayName: "ZCode Runtime", OfficialInstallURL: "https://github.com/zai-org/ZCode"},
+	{PluginID: "io.minimax.code", LegacyID: "io.minimax.code", DisplayName: "MiniMax Code", RuntimeDisplayName: "MiniMax Code CLI", OfficialInstallURL: "https://www.npmjs.com/package/@minimax-ai/code"},
+}
+
+// Apply the Host display policy to a copy, leaving signed catalog data intact.
+func hostCatalogEntry(entry catalog.CompiledCatalogEntryV1) catalog.CompiledCatalogEntryV1 {
+	id := proxy.CanonicalProviderID(entry.PluginID)
+	for _, meta := range canonicalBundledProxyCatalog {
+		if meta.PluginID == id && meta.Tagline == "" {
+			entry.Tagline = ""
+			break
+		}
+	}
+	return entry
 }
 
 func compareCatalogEntryOrder(aName, aPluginID, bName, bPluginID string) int {
@@ -1177,7 +1194,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.5"
+	return "0.8.6"
 }
 
 func managedRuntimeUpdateAvailable(active *catalog.ManagedRuntimeGeneration, latest *catalog.CertifiedRuntimeCombination) bool {
@@ -1466,8 +1483,9 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 	plugins = []catalog.CompiledCatalogEntryV1{}
 	catalogByID := map[string]catalog.CompiledCatalogEntryV1{}
 	if idx != nil {
-		plugins = append(plugins, idx.Plugins...)
-		for _, p := range idx.Plugins {
+		for _, plugin := range idx.Plugins {
+			p := hostCatalogEntry(plugin)
+			plugins = append(plugins, p)
 			catalogByID[proxy.CanonicalProviderID(p.PluginID)] = p
 		}
 	}
@@ -1546,8 +1564,7 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 	if idx != nil {
 		for _, p := range idx.Plugins {
 			canonID := proxy.CanonicalProviderID(p.PluginID)
-			// Older signed indexes still include the retired ZCode integration.
-			if seenCanon[canonID] || canonID == "com.zhipu.zcode" || canonID == "zcode" {
+			if seenCanon[canonID] {
 				continue
 			}
 			rtName := p.DisplayName
@@ -1678,12 +1695,12 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 							break
 						}
 					}
-					pCopy := p
+					pCopy := hostCatalogEntry(p)
 					item := m.buildProxyCatalogItem(r.Context(), meta, &pCopy, idx)
 					writeJSON(w, http.StatusOK, map[string]any{
 						"pluginId":    p.PluginID,
 						"displayName": p.DisplayName,
-						"tagline":     p.Tagline,
+						"tagline":     pCopy.Tagline,
 						"stable":      p.Stable,
 						"proxy":       item,
 						"status":      item["status"],
@@ -2311,6 +2328,7 @@ func (m *Manager) handleGetProxyCapabilities(w http.ResponseWriter, r *http.Requ
 	}
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
+			"paFront":       proxy.FrontCapability{},
 			"capabilities":  map[string]int{},
 			"configOptions": []any{},
 			"slashCommands": []any{},
@@ -2322,6 +2340,7 @@ func (m *Manager) handleGetProxyCapabilities(w http.ResponseWriter, r *http.Requ
 	out := map[string]any{
 		"protocolVersion": info.Protocol.Version,
 		"capabilities":    info.Capabilities,
+		"paFront":         proxy.InspectFront(info.Plugin.ID, info.Capabilities),
 	}
 	actionsByID := map[string]proxy.CatalogActionDesc{}
 	var actionsOrder []string
@@ -2444,7 +2463,22 @@ func (m *Manager) handleResolveProxyCatalog(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "catalog.resolve requires sessionId when streamId is provided"})
 		return
 	}
+	// Only retry a session-bound settings request against its own
+	// replacement. A delayed error must never detach a newer stream.
+	old := m.getLiveSession(params.SessionID)
 	res, err := client.CatalogResolve(r.Context(), params)
+	if staleStart(err) && old != nil && old.client == client && old.streamID == params.StreamID &&
+		old.agentID == agentID && proxy.CanonicalProviderID(old.executor) == proxy.CanonicalProviderID(routeExec) {
+		if _, err = m.recoverSessionIfCurrent(r.Context(), params.SessionID, true, old); err == nil {
+			fresh := m.getLiveSession(params.SessionID)
+			if fresh == nil || fresh.client == nil || fresh.agentID != old.agentID || fresh.executor != old.executor {
+				err = ErrProxyNotReady
+			} else {
+				params.StreamID = fresh.streamID
+				res, err = fresh.client.CatalogResolve(r.Context(), params)
+			}
+		}
+	}
 	if err != nil {
 		var rpcErr *proxy.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.DomainCodeValue() == proxy.DomainConflict {

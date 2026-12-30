@@ -116,6 +116,17 @@ describe('frameState', () => {
 });
 
 describe('applyAppearance', () => {
+  it('follows macOS with System, and only then', () => {
+    const painted = (appearance_mode: 'light' | 'dark' | 'system', systemDark: boolean) => {
+      const element = document.createElement('div');
+      applyAppearance(element, { appearance_mode }, systemDark, MAC);
+      return element.dataset.theme;
+    };
+    expect([painted('system', true), painted('system', false)]).toEqual(['dark', 'light']);
+    expect([painted('light', true), painted('light', false)]).toEqual(['light', 'light']);
+    expect([painted('dark', true), painted('dark', false)]).toEqual(['dark', 'dark']);
+  });
+
   it('paints the attributes and the frame opacity on the element', () => {
     const element = document.createElement('div');
     const applied = applyAppearance(element, { appearance_mode: 'dark', app_theme: 'harbor', sidebar_translucency: 'on', frame_opacity: 70 }, false, MAC);

@@ -61,17 +61,17 @@ describe('frames', () => {
 
 describe('fields', () => {
   it('a page has no select, box to tick or line of text of its own', () => {
-    const own = tags.filter(tag => tag.name === 'select' || tag.name === 'textarea' || (tag.name === 'input' && !/hidden|file|range|color/.test(tag.has('type') ?? '')));
+    const own = tags.filter(tag => tag.name === 'select' || tag.name === 'textarea' || (/^(?:input|LiveInput)$/.test(tag.name) && !/hidden|file|range|color/.test(tag.has('type') ?? '')));
     expect(count(own.map(tag => `${tag.file} ${tag.name}`))).toEqual({
       // Written where the thing itself stands: its title, an address, a path.
-      'components/BrowserPanel.tsx input': 1,
-      'panels8/FolderBar.tsx input': 1,
+      'components/BrowserPanel.tsx LiveInput': 1,
+      'panels8/FolderBar.tsx LiveInput': 1,
       'views/new-session-view.tsx input': 1,
       // Part of something larger: the search, the emoji picker, the composer's menus, chips to type in, a source.
       'agents/ArgsEditor.tsx input': 1,
       'bots/BotMemoryTab.tsx textarea': 1,
-      'components/CommandPalette.tsx input': 1,
-      'components/composer/EmojiPicker.tsx input': 1,
+      'components/CommandPalette.tsx LiveInput': 1,
+      'components/composer/EmojiPicker.tsx LiveInput': 1,
       'components/composer/composer-options.tsx input': 1,
       // Pictures to pick one of.
       'connectors8/connector-parts.tsx input': 1,

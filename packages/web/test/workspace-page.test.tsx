@@ -99,7 +99,7 @@ describe('the page of a workspace', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Archived' }));
     const old = await screen.findByTestId('archived-session-old');
     expect(old).toHaveTextContent('An old session');
-    expect(old).toHaveTextContent(/codex · fix\/old · Jan 5, \d\d:30/);
+    expect(old).toHaveTextContent(/Codex · fix\/old · Jan 5, \d\d:30/);
     await userEvent.click(within(old).getByRole('button', { name: 'Restore' }));
     expect(world.dispatch).toHaveBeenCalledWith('session.archive', { sessionId: 'old', archived: false });
   });

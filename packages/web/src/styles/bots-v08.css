@@ -11,6 +11,7 @@
 
 /* ---------- Bot settings: a page (page.css) in the right pane ---------- */
 .gear8-quote { display: -webkit-box; margin: 0; overflow: hidden; color: var(--text-2); white-space: pre-line; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.gear8-said { color: var(--text-2); font-size: var(--fs-small); }
 
 /* ---------- Tasks and Memory ---------- */
 /* What a job is there for, and what came of it. */

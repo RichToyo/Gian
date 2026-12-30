@@ -45,6 +45,18 @@
 .cv-edited, .cv-edit-hint { color: var(--text-3); font-size: var(--msg-small); }
 .cv-edit-hint { font-style: italic; }
 .cv-cont-meta { display: flex; gap: 6px; }
+/* The Workers a message started: words in the line of its name, which take only
+   the room that is left there, so the line never becomes two. In a message
+   without that line, a sign in the margin. */
+.cv-workers { display: flex; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; margin-left: -8px; padding-left: 8px; overflow-x: clip; }
+.cv-workers-run { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--msg-small); text-overflow: ellipsis; white-space: nowrap; }
+:is(.cv-workers, .cv-tl-also) > .ui-word { flex: none; font-size: var(--msg-small); line-height: inherit; }
+.cv-workers > :is(.cv-workers-run, .ui-word) { line-height: var(--lh-small-text); }
+/* A narrow pane has room for one of the two: what waits for the owner. */
+@container chat-pane (max-width: 420px) { .cv-workers-run:has(+ .ui-word) { display: none; } }
+.cv-workers-sign { display: flex; align-items: center; justify-content: flex-end; width: 100%; color: var(--text-3); }
+.cv-workers-sign[data-needs="true"] { color: var(--st-warn); }
+.cv-workers-sign svg { width: 14px; height: 14px; }
 .cv-edit { margin-top: 4px; }
 /* What it says: nothing of the Markdown is restyled here (see the top). */
 .cv-tombstone { color: var(--text-3); font-size: var(--msg); font-style: italic; line-height: var(--msg-row-line); }

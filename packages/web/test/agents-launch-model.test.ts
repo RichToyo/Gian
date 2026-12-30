@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentLaunchConfig, AgentLaunchPreview, ProviderLaunchCatalog } from '@gian/shared';
 import {
-  LAUNCH_PROVIDERS,
   SECRET_MASK,
   buildLaunchPatch,
   buildPreviewPatch,
@@ -411,12 +410,11 @@ describe('launchProviderSupported: the Host decides, the fallback list only fill
   const off = { supported: false };
   const none = { catalog: null, hostLaunch: null, agentLaunch: undefined };
 
-  it('lists Antigravity, by canonical plugin ID and Host aliases, next to Claude Code and Codex', () => {
-    for (const key of ['claude', 'codex', 'io.gian.antigravity', 'antigravity', 'agy']) {
-      expect(LAUNCH_PROVIDERS.has(key)).toBe(true);
+  it('lists Antigravity, by canonical plugin ID and Host aliases, and MiniMax Code next to Claude Code and Codex', () => {
+    for (const key of ['claude', 'codex', 'io.gian.antigravity', 'antigravity', 'agy', 'io.minimax.code']) {
       expect(launchProviderSupported({ ...none, providerKey: key })).toBe(true);
     }
-    for (const key of ['kimi', 'grok', 'ai.deepseek.harness', 'com.zhipu.zcode', '']) {
+    for (const key of ['kimi', 'grok', 'ai.deepseek.harness', 'com.zhipu.zcode', 'works.earendil.pi', '']) {
       expect(launchProviderSupported({ ...none, providerKey: key })).toBe(false);
     }
   });

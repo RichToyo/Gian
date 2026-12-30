@@ -269,3 +269,12 @@ test('private memory authority binds the authenticated bot to its active DM', as
     assert.throws(() => privateMemoryBotId(dispatch, 'inbox'));
   }
 });
+
+test('Browser Use accepts an existing tab and preserves explicit activation preferences', () => {
+  assert.deepEqual(validateGianToolParams('browser.tabs', {}), {});
+  for (const activate of [true, false]) {
+    const input = { url: 'https://example.test', tab_id: 'existing-tab', activate };
+    assert.deepEqual(validateGianToolParams('browser.open', input), input);
+  }
+  assert.throws(() => validateGianToolParams('browser.open', { url: 'https://example.test', activate: 'true' }));
+});

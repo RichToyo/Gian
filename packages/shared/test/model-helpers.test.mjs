@@ -6,7 +6,9 @@ import {
   usesNativeExecutorConfig,
 } from '../dist/index.js';
 
-test('usesNativeExecutorConfig is true only for kimi and grok', () => {
+test('native executor config includes Pi by canonical identity only', () => {
+  assert.equal(usesNativeExecutorConfig('works.earendil.pi'), true);
+  assert.equal(usesNativeExecutorConfig('pi'), false);
   assert.equal(usesNativeExecutorConfig('kimi'), true);
   assert.equal(usesNativeExecutorConfig('grok'), true);
   assert.equal(usesNativeExecutorConfig('claude'), false);

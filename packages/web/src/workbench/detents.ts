@@ -1,6 +1,8 @@
 /**
- * How the sidebar and Panel 2 feel while they are dragged (v0.8.4). Pure: the
- * width the pointer asks for goes in, the width the pane gets comes out.
+ * How the four dividers feel while they are dragged (v0.8.4; all of them since
+ * v0.8.6): the sidebar's, a page's right pane's, the split's and Panel 2's. Pure:
+ * the width the pointer asks for goes in, the width the pane gets comes out.
+ * Which stops there are, and the limits, is fit.ts.
  *
  * **Stops** are magnetic widths between the two limits. Within the magnet's
  * `enter` px of one the pane sits on it; everywhere else it has the pointer's
@@ -8,10 +10,9 @@
  * entering, so an unsteady hand at the edge does not flicker. The limits are
  * plain ends, not stops.
  *
- * The sidebar's stop is stronger (v0.8.5): it was held for 15 to 30 ms of a
- * normal drag, and a quick one went over it between two moves. It takes and
- * holds from further away now, and a move that would jump over it lands on it
- * first; the next move lets go.
+ * A stop held for 15 to 30 ms of a normal drag, and a quick one went over it
+ * between two moves. It holds from further away now (v0.8.5, the sidebar's), and
+ * a move that would jump over it lands on it first; the next move lets go.
  *
  * **The pull** is what the eye sees of a stop (v0.8.5): the edge flies onto it,
  * faster and faster, and springs back to the pointer when it lets go. It is only
@@ -29,12 +30,12 @@ export interface Magnet {
   /** A move from one side of a stop to the other lands on it first. */
   catches?: boolean;
 }
-/** Panel 2's stops: half the window, and its default. */
-export const MAGNET: Magnet = { enter: 16, leave: 20, gap: 40 };
-/** The sidebar's one stop, its default width: it takes the pane from 16px away and
- *  holds it against a pull of 32. It is there wherever the default is between the
- *  limits, also right beside one (a small window with Panel 2). */
-export const SIDEBAR_MAGNET: Magnet = { enter: 16, leave: 32, gap: 1, catches: true };
+/** One magnet for all four: it takes the pane from 16px away and holds it against
+ *  a pull of 32. Between two stops there is always some way that is free. */
+export const MAGNET: Magnet = { enter: 16, leave: 32, gap: 56, catches: true };
+/** The sidebar has one stop, its default width, and that is there wherever it is
+ *  between the limits, also right beside one (a small window with Panel 2). */
+export const SIDEBAR_MAGNET: Magnet = { ...MAGNET, gap: 1 };
 export const COLLAPSE = { close: 64, reopen: 32 };
 
 export interface ResizePlan {

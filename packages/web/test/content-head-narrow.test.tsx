@@ -40,7 +40,7 @@ describe('a header without room', () => {
     expect(at(480)).toContainEqual(':is(.content-head-open, .content-head-back) > span:last-child {display: none;}');
     expect(at(480)).not.toContainEqual(expect.stringContaining('.content-head-needs'));
     expect(at(200).filter(rule => !rule.startsWith('.page-entry') && !/\.ui-chip/.test(rule)).sort()).toEqual([
-      '.content-head .bot8-state {display: none;}', '.content-head-actions .cv-members-stack {display: none;}', '.content-head-needs > span:first-child {display: none;}',
+      '.content-head .bot8-state {display: none;}', '.content-head-actions .cv-members-stack {display: none;}', '.cv-workers-go ~ .cv-head-more {display: none;}', '.content-head-needs > span:first-child {display: none;}',
       '.content-head-needs {padding: 0 5px;}', '.content-head-back {max-width: 160px;}', ':is(.content-head-open, .content-head-back) > span:last-child {display: none;}', ':is(.content-head-open, .content-head-back) {flex: none; width: var(--icon-button); padding: 0;}', '.content-head-switch > span {display: none;}', ':is(.bot8-kind, .content-head-about) {display: none;}',
     ].sort());
   });

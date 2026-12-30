@@ -27,8 +27,8 @@ import type {
   Session,
   ThinkingEffort,
 } from '@gian/shared';
-import { usesNativeExecutorConfig } from '@gian/shared';
 
+import { hasOwnOptions } from '../agents/official-agents.js';
 import { dropSession, mergeSession, rebindDeletedSessionAgent, reorderSessions } from '../api.js';
 import { toast } from '../feedback.js';
 import { registry } from './registry.js';
@@ -220,7 +220,7 @@ const sessionCreate: OperationDefinition<SessionCreateInput> = {
     executor: input.executor,
     ...(input.name ? { name: input.name } : {}),
     ...(input.model ? { model: input.model } : {}),
-    ...(input.approvalMode && !usesNativeExecutorConfig(input.executor)
+    ...(input.approvalMode && !hasOwnOptions(input.executor)
       ? { approval_mode: input.approvalMode }
       : {}),
     ...(input.thinkingEffort ? { thinking_effort: input.thinkingEffort } : {}),
@@ -241,8 +241,8 @@ export interface SessionForkInput {
   name: string;
   /** Inherited from the source session when it is Agent-bound. */
   agentId?: string;
-  /** Inherited from the source session; omitted for Kimi (executor-native
-   *  configuration, see SessionCreateMessage). */
+  /** Inherited from the source session; not sent for an Agent with its own
+   *  options (see SessionCreateMessage). */
   approvalMode?: ApprovalMode | null;
 }
 
@@ -254,7 +254,7 @@ const sessionFork: OperationDefinition<SessionForkInput> = {
     workspace_id: input.workspaceId,
     ...(input.agentId ? { agent_id: input.agentId } : {}),
     executor: input.executor,
-    ...(input.executor !== 'kimi' && input.approvalMode ? { approval_mode: input.approvalMode } : {}),
+    ...(input.approvalMode && !hasOwnOptions(input.executor) ? { approval_mode: input.approvalMode } : {}),
     name: input.name,
   }),
   timeoutMs: CREATE_TIMEOUT_MS,

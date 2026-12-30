@@ -12,7 +12,7 @@ import { answeredHere } from '../src/conversations/answered-text.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { answerWords } from '../src/conversations/ConversationMessages.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory, writePane } from '../src/conversations/scope-memory.js';
 import type { ConversationDecision, ConversationHistory, ConversationMessage, ConversationThread, DecisionAnswerEnvelope } from '../src/conversations/shared-types.js';
 import { fakeEyes } from './eyes.js';

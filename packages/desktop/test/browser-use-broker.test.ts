@@ -11,12 +11,12 @@ import {
 } from '../src/browser-use-broker.js';
 import { BrowserAutomationError } from '../src/browser-automation.js';
 
-function request(socketPath: string, value: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+function request(socketPath: string, value: unknown, path = BROWSER_USE_BROKER_PATH): Promise<{ status: number; body: Record<string, unknown> }> {
   const body = Buffer.from(JSON.stringify(value));
   return new Promise((resolve, reject) => {
     const req = httpRequest({
       socketPath,
-      path: BROWSER_USE_BROKER_PATH,
+      path,
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': String(body.byteLength) },
     }, response => {
@@ -24,7 +24,7 @@ function request(socketPath: string, value: unknown): Promise<{ status: number; 
       response.on('data', chunk => chunks.push(Buffer.from(chunk)));
       response.once('end', () => resolve({
         status: response.statusCode ?? 0,
-        body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+        body: response.statusCode === 204 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
       }));
     });
     req.once('error', reject);
@@ -39,6 +39,7 @@ test('Browser Use broker validates the private protocol and forwards trusted act
   const broker = new BrowserUseBroker({
     socketPath,
     handler: () => ({
+      endSession(id) { calls.push(id); },
       async call(method, params, actor) {
         calls.push({ method, params, actor });
         return { revision: 1, tabs: [] } as never;
@@ -60,6 +61,13 @@ test('Browser Use broker validates the private protocol and forwards trusted act
       params: {},
       actor: { callerId: 'internal-session:session-1', sessionId: 'session-1' },
     }]);
+
+    const end = BROWSER_USE_BROKER_PATH + '/session-ended';
+    const actor = { caller_id: 'internal-session:session-1', session_id: 'session-1' };
+    assert.equal((await request(socketPath, { ...actor, session_id: 'other' }, end)).status, 400);
+    assert.equal(calls.length, 1);
+    assert.equal((await request(socketPath, actor, end)).status, 204);
+    assert.equal(calls[1], 'session-1');
 
     const invalid = await request(socketPath, {
       method: 'browser.evaluate',

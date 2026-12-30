@@ -25,11 +25,26 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 )
 
 // ProxySpawnResolver resolves a SpawnSpec for a session when attaching a live proxy.
 type ProxySpawnResolver func(ctx context.Context, sess storage.Session, workspacePath string) (proxy.SpawnSpec, error)
+
+// IsolatedProxySpec uses the configured agent launch policy without attaching
+// a transient turn to the assistant's shared client, history or MCP lease.
+func (m *Manager) IsolatedProxySpec(ctx context.Context, agentID, provider, dir string) (proxy.SpawnSpec, error) {
+	if m.proxySpawner == nil || agentID == "" {
+		return proxy.SpawnSpec{}, ErrProxyNotReady
+	}
+	agent, err := m.db.Agents().Get(ctx, agentID)
+	if err != nil || !agent.Enabled || proxy.FrontTier(provider) == "" ||
+		proxy.CanonicalProviderID(agent.Executor) != provider || proxy.CanonicalProviderID(agent.PluginID) != provider {
+		return proxy.SpawnSpec{}, ErrProxyNotReady
+	}
+	return m.proxySpawner(ctx, storage.Session{Executor: agent.Executor, AgentID: &agentID}, dir)
+}
 
 // HostServiceLease tracks one issued gian_mcp_v1 Streamable HTTP MCP credential lease for a session.
 type HostServiceLease struct {
@@ -106,6 +121,7 @@ type liveSession struct {
 	activeTurnNumber   int
 	activeTurnStarted  int64
 	workspacePath      string
+	nativeSessionID    string
 	usageSourceKey     string
 	kindReg            *InteractionKindRegistry
 	turnConfigOptions  []proxy.ConfigOption
@@ -513,8 +529,10 @@ func (m *Manager) cleanupFailedSessionCreate(ctx context.Context, sessionID stri
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	tx, err := m.db.Writer().BeginTx(cleanCtx, nil)
 	if err == nil {
+		defer tx.Rollback()
 		res, execErr := tx.ExecContext(cleanCtx, `
 			DELETE FROM sessions
 			WHERE id = ?
@@ -535,7 +553,6 @@ func (m *Manager) cleanupFailedSessionCreate(ctx context.Context, sessionID stri
 			_ = tx.Rollback()
 		}
 	}
-	m.writeMu.Unlock()
 }
 
 // cleanupFailedForkCreate performs a strictly conditional compensating DELETE for a failed
@@ -556,8 +573,10 @@ func (m *Manager) cleanupFailedForkCreate(ctx context.Context, sessionID string,
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	tx, err := m.db.Writer().BeginTx(cleanCtx, nil)
 	if err == nil {
+		defer tx.Rollback()
 		res, execErr := tx.ExecContext(cleanCtx, `
 			DELETE FROM sessions
 			WHERE id = ?
@@ -577,7 +596,6 @@ func (m *Manager) cleanupFailedForkCreate(ctx context.Context, sessionID string,
 			_ = tx.Rollback()
 		}
 	}
-	m.writeMu.Unlock()
 }
 
 // reserveGlobalID atomically checks and reserves a globally unique ID across ALL active and
@@ -751,7 +769,6 @@ func (m *Manager) reconcileOrphanedStateOnBoot(ctx context.Context) error {
 	}
 	return tx.Commit()
 }
-
 
 func (m *Manager) Events() *EventStore { return m.events }
 func (m *Manager) Usage() *UsageStore  { return m.usage }
@@ -1087,28 +1104,6 @@ func (m *Manager) BadgeCount(ctx context.Context) int {
 	return count
 }
 
-func (m *Manager) LookupAttention(ctx context.Context, refs []ws.AttentionInboxRef) []ws.AttentionControlItem {
-	qRefs := make([]storage.AttentionLookupRef, 0, len(refs))
-	for _, r := range refs {
-		qRefs = append(qRefs, storage.AttentionLookupRef{ID: r.ID, Generation: r.Generation})
-	}
-	items, err := m.db.Inbox().LookupAttentionControl(ctx, qRefs)
-	if err != nil {
-		return []ws.AttentionControlItem{}
-	}
-	out := make([]ws.AttentionControlItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, ws.AttentionControlItem{
-			ID:         it.ID,
-			Generation: it.Generation,
-			Revision:   it.Revision,
-			Read:       it.Read,
-			Terminal:   it.Terminal,
-		})
-	}
-	return out
-}
-
 // BuildStateSync loads durable state from SQLite to populate full-mode WS state_sync (P1-21).
 func (m *Manager) BuildStateSync(ctx context.Context, runner ws.RunnerInfo) (ws.StateSyncMessage, error) {
 	cfg, err := m.db.Settings().Load(ctx)
@@ -1348,6 +1343,11 @@ func (m *Manager) sessionToWire(ctx context.Context, s storage.Session) storage.
 	} else {
 		// Known bundled proxy capabilities before proxy process is spawned on demand.
 		switch proxy.CanonicalProviderID(w.Executor) {
+		case "works.earendil.pi":
+			w.AvailableActions = map[string]storage.SessionActionStateWire{
+				"session.fork":        {Enabled: true},
+				"session.fork.atTurn": {Enabled: true},
+			}
 		case "claude", "codex", "kimi", "io.gian.antigravity", "ai.deepseek.harness", "com.zhipu.zcode":
 			w.AvailableActions = map[string]storage.SessionActionStateWire{
 				"sidechat.create":     {Enabled: true},
@@ -1556,7 +1556,7 @@ func derefStrPtr(p *string) string {
 func (m *Manager) attachLiveProxySession(ctx context.Context, sess *storage.Session, workspacePath string, sessionCfg map[string]any, forkBoundaries []proxy.ForkBoundary, callerIsCreate bool) error {
 	unlockAttach := m.lockSessionAttach(sess.ID)
 	defer unlockAttach()
-	if err := m.attachLiveProxySessionLocked(ctx, sess, workspacePath, sessionCfg, forkBoundaries, callerIsCreate); err != nil {
+	if err := m.attachLiveProxySessionLocked(ctx, sess, workspacePath, sessionCfg, forkBoundaries, callerIsCreate, nil); err != nil {
 		return err
 	}
 	m.activateLiveStream(sess.ID)
@@ -1574,7 +1574,7 @@ func (m *Manager) activateLiveStream(sessionID string) {
 // attachLiveProxySessionLocked performs proxy spawn/adopt, SessionCreate, checked native_session_id
 // persistence, and live publication while the caller holds lockSessionAttach(sess.ID)
 // (R10-P0-01, R10-P1-02, P1-01, P1-02, P2-01).
-func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storage.Session, workspacePath string, sessionCfg map[string]any, forkBoundaries []proxy.ForkBoundary, callerIsCreate bool) error {
+func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storage.Session, workspacePath string, sessionCfg map[string]any, forkBoundaries []proxy.ForkBoundary, callerIsCreate bool, reserved *liveSession) error {
 	// Capture authoritative persisted session incarnation & identity (incarnation token, workspace_id,
 	// workspacePath, created_at, agent_id, executor, revision) AND plugin/agent generations BEFORE
 	// spawning/resolving spec, then revalidate ALL atomically under lockSessionOp -> lockAgentOp
@@ -1843,9 +1843,20 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	var nativeRef *proxy.NativeSessionRef
 	isNewSource := true
 	hasPersistedHistory := m.sessionHasPersistedHistory(ctx, sess.ID)
+	if reserved != nil && reserved.activeTurnNumber == 1 && len(forkBoundaries) == 0 {
+		// MiniMax may reserve a native ID without creating it on disk until
+		// the first prompt. Our rejected start alone is not provider history.
+		var empty bool
+		if err := m.db.Reader().QueryRowContext(ctx, `
+			SELECT NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ? AND id <> ?)
+			   AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = ? AND (turn_id IS NOT ? OR type <> 'user_message'))
+		`, sess.ID, reserved.activeTurnID, sess.ID, reserved.activeTurnID).Scan(&empty); err == nil && empty {
+			hasPersistedHistory = false
+		}
+	}
 	if sess.NativeSessionID != nil && *sess.NativeSessionID != "" {
 		historyMode := "replay"
-		if hasPersistedHistory ||
+		if reserved != nil || hasPersistedHistory ||
 			(proxy.CanonicalProviderID(sess.Executor) == "kimi" && len(hostServices) > 0) ||
 			!client.HasCapability(proxy.CapSessionReplay) {
 			historyMode = "none"
@@ -1925,7 +1936,11 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	// Serialize publication under strict lock order (attachOps -> sessionOps -> agentOps -> writeMu -> liveMu).
 	// Revalidate immutable session incarnation, workspace/agent/executor/revision, plugin generation fence,
 	// and live non-closed client identity BEFORE persisting native_session_id or publishing m.live[sess.ID]!
-	unlockSessPub := m.lockSessionOp(sess.ID)
+	// A rejected turn keeps its operation lock and reservation through reattachment.
+	unlockSessPub := func() {}
+	if reserved == nil {
+		unlockSessPub = m.lockSessionOp(sess.ID)
+	}
 	unlockAgentPub := m.lockAgentOp(agentID)
 
 	curSess, curSessErr := m.db.Sessions().Get(ctx, sess.ID)
@@ -1994,12 +2009,10 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 		if pendingNativeID != "" {
 			dbNative = pendingNativeID
 		}
-		m.writeMu.Lock()
-		res, nErr := m.db.Writer().ExecContext(ctx, `
+		res, nErr := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 			UPDATE sessions SET native_session_id = ?, updated_at = datetime('now')
 			WHERE id = ? AND revision = ?
 		`, dbNative, sess.ID, startSessRev)
-		m.writeMu.Unlock()
 		var rowsAff int64
 		if nErr == nil {
 			rowsAff, nErr = res.RowsAffected()
@@ -2071,12 +2084,19 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 		executor:           canonExec,
 		streamID:           createRes.Session.StreamID,
 		workspacePath:      workspacePath,
+		nativeSessionID:    derefStrPtr(sess.NativeSessionID),
 		usageSourceKey:     srcKey,
 		kindReg:            NewInteractionKindRegistry(),
 		turnConfigOptions:  turnOpts,
 		turnConfigRevision: turnRev,
 		slashCommands:      slashCmds,
 		hostLease:          hostLease,
+	}
+	if reserved != nil {
+		fresh := m.live[sess.ID]
+		fresh.activeTurnID = reserved.activeTurnID
+		fresh.activeTurnNumber = reserved.activeTurnNumber
+		fresh.activeTurnStarted = reserved.activeTurnStarted
 	}
 	delete(m.clientRetireOnZero, client)
 	releaseAttachRefLocked()
@@ -2118,12 +2138,14 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 	var firstErr error
 	for _, sid := range unique {
 		var cancelledInterIDs, stoppedTurnIDs []string
-		m.writeMu.Lock()
 		txErr := func() error {
+			m.writeMu.Lock()
+			defer m.writeMu.Unlock()
 			tx, err := m.db.Writer().BeginTx(reconcileCtx, nil)
 			if err != nil {
 				return err
 			}
+			defer tx.Rollback()
 			// 1. Collect pending/resolving interactions for this session so approval inbox items close atomically.
 			rows, err := tx.QueryContext(reconcileCtx, `
 				SELECT id FROM proxy_interactions WHERE session_id = ? AND status IN ('pending', 'resolving')
@@ -2215,7 +2237,6 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 			}
 			return tx.Commit()
 		}()
-		m.writeMu.Unlock()
 		if txErr != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("session: reconcile stopped session %q: %w", sid, txErr)
@@ -3003,9 +3024,7 @@ func (m *Manager) updateSessionFlagChanged(ctx context.Context, id string, patch
 	} else {
 		value = *patch.Unread
 	}
-	m.writeMu.Lock()
-	res, err := m.db.Writer().ExecContext(ctx, query, value, id)
-	m.writeMu.Unlock()
+	res, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), query, value, id)
 	if err != nil {
 		return storage.Session{}, false, mapStorageErr(err)
 	}
@@ -3160,12 +3179,14 @@ func (m *Manager) patchSessionLocked(ctx context.Context, id string, patch Sessi
 		laterInt = 1
 	}
 
-	m.writeMu.Lock()
 	txErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		if patch.TaskID != nil && *patch.TaskID != nil && **patch.TaskID != "" {
 			var exists int
 			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tasks WHERE id = ?`, **patch.TaskID).Scan(&exists); err != nil {
@@ -3265,7 +3286,6 @@ func (m *Manager) patchSessionLocked(ctx context.Context, id string, patch Sessi
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if txErr != nil {
 		return storage.Session{}, mapStorageErr(txErr)
 	}
@@ -3347,13 +3367,11 @@ func (m *Manager) MoveSessionWorkspace(ctx context.Context, sessionID, workspace
 	}
 
 	m.bumpSessionIncarnation(sessionID)
-	m.writeMu.Lock()
-	_, err = m.db.Writer().ExecContext(ctx, `
+	_, err = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		UPDATE sessions
 		SET workspace_id = ?, native_session_id = NULL, revision = revision + 1, updated_at = datetime('now')
 		WHERE id = ?
 	`, workspaceID, sessionID)
-	m.writeMu.Unlock()
 	if err != nil {
 		return storage.Session{}, err
 	}
@@ -3393,6 +3411,14 @@ func normalizeSessionStatus(st string) string {
 }
 
 func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage.Session, error) {
+	return m.recoverSession(ctx, sessionID, false)
+}
+
+func (m *Manager) recoverSession(ctx context.Context, sessionID string, force bool) (storage.Session, error) {
+	return m.recoverSessionIfCurrent(ctx, sessionID, force, nil)
+}
+
+func (m *Manager) recoverSessionIfCurrent(ctx context.Context, sessionID string, force bool, expected *liveSession) (storage.Session, error) {
 	// P0-01 (Round 9): Never race against or adopt an in-flight CreateSession!
 	if m.isSessionCreating(sessionID) {
 		return storage.Session{}, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
@@ -3443,6 +3469,9 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 	staleLive := curLive != nil && !liveHealthy
 	m.liveMu.RUnlock()
 
+	if expected != nil && curLive != expected {
+		return storage.Session{}, ErrConflict
+	}
 	if liveBusy {
 		return storage.Session{}, fmt.Errorf("%w: cannot recover session %q while a turn is active", ErrSessionBusy, sessionID)
 	}
@@ -3462,6 +3491,51 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 		}
 	}
 
+	if force {
+		if m.proxySpawner == nil {
+			return storage.Session{}, ErrProxyNotReady
+		}
+		staleLive, liveHealthy = curLive != nil, false
+	}
+	persistedCfg, boundaries := m.recoveryConfig(ctx, sess)
+	if staleLive {
+		// A send can reserve a turn after the initial health check.
+		m.liveMu.Lock()
+		if m.live[sessionID] != curLive || curLive.activeTurnID != "" {
+			m.liveMu.Unlock()
+			return storage.Session{}, ErrSessionBusy
+		}
+		delete(m.live, sessionID)
+		m.liveMu.Unlock()
+		m.closeDetachedSession(ctx, sessionID, curLive)
+	}
+
+	if !liveHealthy && m.proxySpawner != nil {
+		wsPath := m.resolveSessionWorkspacePath(ctx, sess)
+		if err := m.attachLiveProxySessionLocked(ctx, &sess, wsPath, persistedCfg, boundaries, false, nil); err != nil {
+			return storage.Session{}, err
+		}
+	}
+	alreadyDone := liveHealthy && sess.Status == "done"
+	recovered, err := m.finishRecovery(ctx, sessionID, origRev, alreadyDone)
+	if !liveHealthy && m.proxySpawner != nil {
+		// An early session.updated can bump revision. Deliver it after the
+		// recovery CAS, even when replay fails, before announcing readiness.
+		m.activateLiveStream(sessionID)
+	}
+	if err == nil && !alreadyDone {
+		m.hostServicesMu.RLock()
+		onRecovered := m.onSessionRecovered
+		m.hostServicesMu.RUnlock()
+		if onRecovered != nil {
+			onRecovered(ctx, sessionID)
+		}
+	}
+	return recovered, err
+}
+
+func (m *Manager) recoveryConfig(ctx context.Context, sess storage.Session) (map[string]any, []proxy.ForkBoundary) {
+	sessionID := sess.ID
 	// P1-11: Load persisted session_config_json and fork_origin_json before reattaching!
 	var sessCfgJSON, forkOriginJSON sql.NullString
 	_ = m.db.Reader().QueryRowContext(ctx, `
@@ -3490,39 +3564,16 @@ func (m *Manager) RecoverSession(ctx context.Context, sessionID string) (storage
 			}}
 		}
 	}
+	return persistedCfg, boundaries
+}
 
-	if staleLive {
-		if oldLS := m.takeLiveSession(sessionID); oldLS != nil {
-			if oldLS.streamFaultDone == nil && oldLS.client != nil && !oldLS.client.IsClosed() {
-				closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				_, _ = oldLS.client.SessionClose(closeCtx, sessionID, oldLS.streamID)
-				closeCancel()
-			}
-			m.releaseLiveSessionClient(ctx, oldLS)
-		}
+func (m *Manager) closeDetachedSession(ctx context.Context, sessionID string, old *liveSession) {
+	if old.streamFaultDone == nil && old.client != nil && !old.client.IsClosed() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, _ = old.client.SessionClose(closeCtx, sessionID, old.streamID)
+		cancel()
 	}
-	if !liveHealthy && m.proxySpawner != nil {
-		wsPath := m.resolveSessionWorkspacePath(ctx, sess)
-		if err := m.attachLiveProxySessionLocked(ctx, &sess, wsPath, persistedCfg, boundaries, false); err != nil {
-			return storage.Session{}, err
-		}
-	}
-	alreadyDone := liveHealthy && sess.Status == "done"
-	recovered, err := m.finishRecovery(ctx, sessionID, origRev, alreadyDone)
-	if !liveHealthy && m.proxySpawner != nil {
-		// An early session.updated can bump revision. Deliver it after the
-		// recovery CAS, even when replay fails, before announcing readiness.
-		m.activateLiveStream(sessionID)
-	}
-	if err == nil && !alreadyDone {
-		m.hostServicesMu.RLock()
-		onRecovered := m.onSessionRecovered
-		m.hostServicesMu.RUnlock()
-		if onRecovered != nil {
-			onRecovered(ctx, sessionID)
-		}
-	}
-	return recovered, err
+	m.releaseLiveSessionClient(ctx, old)
 }
 
 func (m *Manager) finishRecovery(ctx context.Context, sessionID string, origRev int, alreadyDone bool) (storage.Session, error) {
@@ -3715,6 +3766,30 @@ func (m *Manager) ForkSession(ctx context.Context, in ForkSessionInput) (storage
 		expectedSrcTurn := anchor.TurnID
 		if dbSourceTurnID.Valid && dbSourceTurnID.String != "" {
 			expectedSrcTurn = dbSourceTurnID.String
+		}
+		if proxy.CanonicalProviderID(src.Executor) == "com.zhipu.zcode" {
+			// Before stable bubble IDs, ZCode stored the transient execution
+			// ID. Resolve only from this turn's own persisted assistant events.
+			if anchor.SourceTurnID == anchor.TurnID {
+				anchor.SourceTurnID = expectedSrcTurn
+			}
+			if strings.HasPrefix(expectedSrcTurn, "turn_") {
+				var itemID string
+				err := m.db.Reader().QueryRowContext(ctx, `
+					SELECT call_id FROM events
+					WHERE session_id = ? AND turn_id = ? AND type = 'message'
+					  AND call_id GLOB 'msg_*' ORDER BY sequence DESC LIMIT 1
+				`, src.ID, anchor.TurnID).Scan(&itemID)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return storage.Session{}, nil, err
+				}
+				if itemID != "" {
+					if anchor.SourceTurnID == expectedSrcTurn {
+						anchor.SourceTurnID = itemID
+					}
+					expectedSrcTurn = itemID
+				}
+			}
 		}
 		if anchor.SourceTurnID != "" && anchor.SourceTurnID != expectedSrcTurn {
 			return storage.Session{}, nil, fmt.Errorf("%w: anchor source_turn_id %q does not match turn %q (%q)", ErrInvalidArgument, anchor.SourceTurnID, anchor.TurnID, expectedSrcTurn)
@@ -4091,27 +4166,26 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 		return err
 	}
 
-	m.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&m.writeMu)
+	defer releaseWrite()
 	tx, err := m.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		m.writeMu.Unlock()
 		return err
 	}
+	defer tx.Rollback()
 	for _, tr := range copiedTurns {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO turns (id, session_id, turn_number, source_turn_id, status, stop_reason, input_json, config_json)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		`, tr.newID, dstSessionID, tr.turnNumber, tr.sourceTurnID, tr.status, tr.stopReason, tr.inputJSON, tr.configJSON); err != nil {
 			_ = tx.Rollback()
-			m.writeMu.Unlock()
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		m.writeMu.Unlock()
 		return err
 	}
-	m.writeMu.Unlock()
+	releaseWrite()
 
 	// Paginate through ALL events using AfterSeq so forks never truncate past 2,000 events (P1-17).
 	afterSeq := 0
@@ -4147,14 +4221,6 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 		}
 	}
 	return nil
-}
-
-func (m *Manager) ListNativeSessions(ctx context.Context, sessionID string, params proxy.SessionNativeListParams) (proxy.SessionNativeListResult, error) {
-	ls := m.getLiveSession(sessionID)
-	if ls == nil || ls.client == nil || ls.client.IsClosed() {
-		return proxy.SessionNativeListResult{}, ErrProxyNotReady
-	}
-	return ls.client.SessionNativeList(ctx, params)
 }
 
 // ReplaySession validates contiguous stream/sequence identity, projects every replayed event
@@ -4262,12 +4328,14 @@ func (m *Manager) ReplaySession(ctx context.Context, sessionID string, cursor *s
 	}
 
 	// Atomically commit session-scoped turns, Event Storage v3 events/artifacts/traces, and replay cursor in ONE tx!
-	m.writeMu.Lock()
 	txErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		localTurnBySource := map[string]string{}
 		for _, item := range prepared {
 			resolvedTurnID, ok := localTurnBySource[item.sourceTurnID]
@@ -4316,7 +4384,6 @@ func (m *Manager) ReplaySession(ctx context.Context, sessionID string, cursor *s
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if txErr != nil {
 		return proxy.SessionReplayResult{}, txErr
 	}
@@ -4372,7 +4439,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	// P1-01 (Round 6): Serialize Send/Steer/Turn reservation under the SAME per-session lock as
 	// destructive Git worktree merge/drop operations so turn dispatch can NEVER race worktree drop!
 	unlockSessOp := m.lockSessionOp(in.SessionID)
-	defer unlockSessOp()
+	defer func() { unlockSessOp() }()
 
 	sess, err := m.GetSession(ctx, in.SessionID)
 	if err != nil {
@@ -4408,9 +4475,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 				return DeliveryReceipt{}, fmt.Errorf("%w: delivery_id %q already bound to session %q", ErrConflict, reqDeliveryID, exSessID)
 			}
 			if exState == "pre_dispatch_failed" {
-				m.writeMu.Lock()
-				_, _ = m.db.Writer().ExecContext(ctx, `DELETE FROM tool_deliveries WHERE id = ? AND state = 'pre_dispatch_failed'`, reqDeliveryID)
-				m.writeMu.Unlock()
+				_, _ = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `DELETE FROM tool_deliveries WHERE id = ? AND state = 'pre_dispatch_failed'`, reqDeliveryID)
 			} else {
 				return DeliveryReceipt{
 					DeliveryID: reqDeliveryID,
@@ -4583,21 +4648,17 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 				if isDefinitePreAckError(err) {
 					nextState = "pre_dispatch_failed"
 				}
-				m.writeMu.Lock()
-				_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+				_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 					UPDATE tool_deliveries SET state = ?, updated_at = datetime('now') WHERE id = ?
 				`, nextState, steerDeliveryID)
-				m.writeMu.Unlock()
 				if errors.Is(err, proxy.ErrCapabilityNotSupported) {
 					return DeliveryReceipt{}, fmt.Errorf("%w: %w", ErrCapabilityUnsupported, err)
 				}
 				return DeliveryReceipt{}, err
 			}
-			m.writeMu.Lock()
-			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+			_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 				UPDATE tool_deliveries SET state = 'steered', updated_at = datetime('now') WHERE id = ? AND state = 'dispatching'
 			`, steerDeliveryID)
-			m.writeMu.Unlock()
 			steerData := map[string]any{
 				"text": in.Text, "input": items, "context_items": in.ContextItems, "composer_document": in.ComposerDocument,
 			}
@@ -4637,7 +4698,16 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		}
 	}
 
-	return m.dispatchReservedTurn(ctx, sess, ls, client, streamID, turnID, items, in)
+	// Only a definite rejection can retry. Retake the locks in attachment order
+	// and verify ownership again before replacing the stream.
+	retry := func(params proxy.TurnStartParams) error {
+		unlockSessOp()
+		unlockAttach := m.lockSessionAttach(in.SessionID)
+		defer unlockAttach()
+		unlockSessOp = m.lockSessionOp(in.SessionID)
+		return m.retryRejectedStart(ctx, ls, params)
+	}
+	return m.dispatchReservedTurn(ctx, sess, ls, client, streamID, turnID, items, in, retry)
 }
 
 func isTurnEndedSteerErr(err error) bool {
@@ -4673,22 +4743,18 @@ func (m *Manager) queueMissedSteer(
 ) (DeliveryReceipt, error) {
 	if strings.TrimSpace(in.QueueID) != "" {
 		if priorDeliveryID != "" {
-			m.writeMu.Lock()
-			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+			_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 				UPDATE tool_deliveries SET state = 'pre_dispatch_failed', updated_at = datetime('now')
 				WHERE id = ? AND session_id = ? AND turn_id = ?
 			`, priorDeliveryID, in.SessionID, missedTurnID)
-			m.writeMu.Unlock()
 		}
 		return DeliveryReceipt{}, errSteerMissedTurn
 	}
 	deliveryID := strings.TrimSpace(priorDeliveryID)
 	if deliveryID != "" {
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+		_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 			DELETE FROM tool_deliveries WHERE id = ? AND session_id = ? AND turn_id = ?
 		`, deliveryID, in.SessionID, missedTurnID)
-		m.writeMu.Unlock()
 	} else {
 		deliveryID = strings.TrimSpace(in.DeliveryID)
 		if deliveryID == "" {
@@ -4736,7 +4802,7 @@ func isDefinitePreAckError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, proxy.ErrPreDispatch) || errors.Is(err, proxy.ErrCapabilityNotSupported) ||
+	if errors.Is(err, errStartRecovery) || errors.Is(err, proxy.ErrPreDispatch) || errors.Is(err, proxy.ErrCapabilityNotSupported) ||
 		errors.Is(err, proxy.ErrNotInitialized) ||
 		errors.Is(err, ErrProxyNotReady) || errors.Is(err, ErrSessionBusy) ||
 		errors.Is(err, ErrCapabilityUnsupported) || errors.Is(err, ErrInvalidArgument) ||
@@ -4749,6 +4815,7 @@ func isDefinitePreAckError(err error) bool {
 
 var knownThinkingOptionIDs = []string{
 	"effort",
+	"thinkingEffort",
 	"thinking",
 	"reasoning_effort",
 	"thought_level",
@@ -4840,6 +4907,7 @@ func (m *Manager) dispatchReservedTurn(
 	turnID string,
 	items []proxy.InputItem,
 	in SendMessageInput,
+	retry func(proxy.TurnStartParams) error,
 ) (DeliveryReceipt, error) {
 	turnCfg, inDeliveryID, inQueueID := in.TurnConfig, in.DeliveryID, in.QueueID
 	inputBytes, _ := json.Marshal(items)
@@ -5000,8 +5068,9 @@ func (m *Manager) dispatchReservedTurn(
 	if compactedBefore {
 		compactedInt = 1
 	}
-	m.writeMu.Lock()
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		if cfgErr != nil {
 			return cfgErr
 		}
@@ -5009,6 +5078,7 @@ func (m *Manager) dispatchReservedTurn(
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?`, sess.ID).Scan(&turnNumber); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -5045,7 +5115,6 @@ func (m *Manager) dispatchReservedTurn(
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		releaseReservation()
 		return DeliveryReceipt{}, err
@@ -5095,20 +5164,23 @@ func (m *Manager) dispatchReservedTurn(
 		}
 	}
 
-	if _, err := m.startTurn(ctx, client, proxy.TurnStartParams{
+	params := proxy.TurnStartParams{
 		SessionID: sess.ID,
 		StreamID:  streamID,
 		TurnID:    turnID,
 		Input:     provInput,
 		Config:    proxy.ConfigMap(turnCfg),
-	}); err != nil {
+	}
+	_, startErr := m.startTurn(ctx, client, params)
+	if staleStart(startErr) && m.proxySpawner != nil {
+		startErr = retry(params)
+	}
+	if err := startErr; err != nil {
 		// Before the end of the turn is announced, so nobody takes the message for delivered.
 		if isDefinitePreAckError(err) {
-			m.writeMu.Lock()
-			_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+			_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 				UPDATE tool_deliveries SET state = 'pre_dispatch_failed', updated_at = datetime('now') WHERE id = ?
 			`, deliveryID)
-			m.writeMu.Unlock()
 		}
 		m.finishTurnTransaction(ctx, sess.ID, turnID, "failed", "other", proxy.RedactDiagnosticText(err.Error()))
 		return DeliveryReceipt{}, err
@@ -5124,21 +5196,15 @@ func (m *Manager) dispatchReservedTurn(
 	}, nil
 }
 
-func (m *Manager) recordToolDelivery(ctx context.Context, id, sessionID, turnID string, turnNum int, queueID, state string) {
-	_ = m.recordToolDeliveryErr(ctx, id, sessionID, turnID, turnNum, queueID, state)
-}
-
 func (m *Manager) recordToolDeliveryErr(ctx context.Context, id, sessionID, turnID string, turnNum int, queueID, state string) error {
 	var turnNumArg any
 	if turnNum > 0 {
 		turnNumArg = turnNum
 	}
-	m.writeMu.Lock()
-	_, err := m.db.Writer().ExecContext(ctx, `
+	_, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		INSERT INTO tool_deliveries (id, session_id, turn_id, turn_number, queue_id, state)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, id, sessionID, nullStr(turnID), turnNumArg, nullStr(queueID), state)
-	m.writeMu.Unlock()
 	return err
 }
 
@@ -5338,12 +5404,14 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 	}
 
 	var pos, rev int
-	m.writeMu.Lock()
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) + 1 FROM queue_entries WHERE session_id = ?`, sessionID).Scan(&pos); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -5393,7 +5461,6 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return QueueEntry{}, nil, 0, err
 	}
@@ -5422,12 +5489,14 @@ func (m *Manager) UpdateQueue(ctx context.Context, sessionID, queueID, text stri
 	}
 	itemsBytes, _ := json.Marshal([]proxy.InputItem{{Type: "text", Text: text}})
 	var rev int
-	m.writeMu.Lock()
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		// P1-04: Reject mutating an actively claimed queue entry!
 		var claimed int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entry_claims WHERE queue_id = ? AND session_id = ?`, queueID, sessionID).Scan(&claimed); err != nil {
@@ -5457,7 +5526,6 @@ func (m *Manager) UpdateQueue(ctx context.Context, sessionID, queueID, text stri
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return QueueEntry{}, nil, 0, err
 	}
@@ -5484,12 +5552,14 @@ func (m *Manager) RemoveQueue(ctx context.Context, sessionID, queueID string, ex
 		return nil, 0, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
 	var rev int
-	m.writeMu.Lock()
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		// P1-04: Reject removing an actively claimed queue entry!
 		var claimed int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entry_claims WHERE queue_id = ? AND session_id = ?`, queueID, sessionID).Scan(&claimed); err != nil {
@@ -5520,7 +5590,6 @@ func (m *Manager) RemoveQueue(ctx context.Context, sessionID, queueID string, ex
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -5543,12 +5612,14 @@ func (m *Manager) ClearQueue(ctx context.Context, sessionID string, expectedRev 
 		return nil, 0, err
 	}
 	var rev int
-	m.writeMu.Lock()
 	err = func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		// P1-04: Reject clearing queue while any entry is actively claimed for delivery!
 		var claimed int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entry_claims WHERE session_id = ?`, sessionID).Scan(&claimed); err != nil {
@@ -5574,7 +5645,6 @@ func (m *Manager) ClearQueue(ctx context.Context, sessionID string, expectedRev 
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -5612,12 +5682,14 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 	var entries []QueueEntry
 	var claimedRev int
 
-	m.writeMu.Lock()
 	claimErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var curRev int
 		_ = tx.QueryRowContext(ctx, `SELECT revision FROM session_queue_state WHERE session_id = ?`, sessionID).Scan(&curRev)
 		if expectedRev != nil && curRev != *expectedRev {
@@ -5698,7 +5770,6 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 		claimedRev = newRev
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if claimErr != nil {
 		return "", nil, 0, claimErr
 	}
@@ -5707,11 +5778,9 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 	}
 
 	releaseClaim := func() {
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+		_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 			DELETE FROM queue_entry_claims WHERE queue_id = ? AND delivery_id = ?
 		`, head.ID, deliveryID)
-		m.writeMu.Unlock()
 	}
 
 	if snapshot.Origin == nil && !m.hasActiveTurn(sessionID) {
@@ -5763,9 +5832,11 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 		if errors.Is(err, errPAOriginReservation) || isDefinitePreAckError(err) {
 			releaseClaim()
 		} else {
-			m.writeMu.Lock()
-			syncErr := reconcileClaim(context.WithoutCancel(ctx), m.db.Writer(), head.ID)
-			m.writeMu.Unlock()
+			syncErr := func() error {
+				m.writeMu.Lock()
+				defer m.writeMu.Unlock()
+				return reconcileClaim(context.WithoutCancel(ctx), m.db.Writer(), head.ID)
+			}()
 			if syncErr != nil {
 				err = errors.Join(err, syncErr)
 			}
@@ -5774,13 +5845,15 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 	}
 
 	// Remove ONLY our owned claimed queue row after provider acknowledgement!
-	m.writeMu.Lock()
 	var finalRev int
 	rmErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(context.WithoutCancel(ctx), nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var owned int
 		if err := tx.QueryRowContext(context.WithoutCancel(ctx), `
 			SELECT COUNT(*) FROM queue_entry_claims WHERE queue_id = ? AND delivery_id = ?
@@ -5804,7 +5877,6 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if rmErr != nil {
 		return receipt.State, entries, claimedRev, rmErr
 	}
@@ -5854,20 +5926,38 @@ func isDeclineDecision(dec string) bool {
 	return dec == "decline" || dec == "keep_planning"
 }
 
-func isAllowOption(opt NativeInteractionOption) bool {
-	k := strings.ToLower(opt.Kind)
-	id := strings.ToLower(opt.OptionID)
-	return k == "allow_once" || k == "allow_always" ||
-		strings.HasPrefix(id, "allow") || strings.HasPrefix(id, "accept") ||
-		strings.HasPrefix(id, "approve") || strings.HasPrefix(id, "grant")
-}
-
-func isRejectOption(opt NativeInteractionOption) bool {
-	k := strings.ToLower(opt.Kind)
-	id := strings.ToLower(opt.OptionID)
-	return k == "reject_once" || k == "reject_always" ||
-		id == "decline" || id == "deny" || id == "cancel" ||
-		strings.HasPrefix(id, "reject")
+// NativeOptionDecision returns an empty string for buttons without approval
+// semantics. Permission kinds take precedence over display hints.
+func NativeOptionDecision(opt NativeInteractionOption) string {
+	kind := effectiveOptionKind(opt)
+	if kind == "allow_session" || kind == "acceptForSession" || kind == "grantForSession" {
+		return "allow_session"
+	}
+	if decision := decisionForACPKind(kind); decision != "" {
+		return decision
+	}
+	for _, word := range []string{opt.Kind, opt.OptionID} {
+		id := strings.ToLower(strings.TrimSpace(word))
+		switch id {
+		case "decline", "deny", "cancel", "cancelled", "dismiss", "keep_planning":
+			return "decline"
+		}
+		if strings.HasPrefix(id, "reject") {
+			return "decline"
+		}
+	}
+	id := strings.ToLower(strings.TrimSpace(opt.OptionID))
+	if strings.HasPrefix(id, "allow") || strings.HasPrefix(id, "accept") ||
+		strings.HasPrefix(id, "approve") || strings.HasPrefix(id, "grant") {
+		if strings.Contains(id, "always") || strings.Contains(id, "session") {
+			return "allow_session"
+		}
+		return "allow_once"
+	}
+	if opt.Style == "danger" {
+		return "decline"
+	}
+	return ""
 }
 
 func isPlanCategory(category string) bool {
@@ -5931,10 +6021,11 @@ func validateDecisionMatchesOption(decision string, category string, opt NativeI
 		}
 		return nil
 	}
-	if isDeclineDecision(decision) && isAllowOption(opt) {
+	mapped := NativeOptionDecision(opt)
+	if isDeclineDecision(decision) && isAllowDecision(mapped) {
 		return fmt.Errorf("%w: contradictory decision %q with allow option %q", ErrInvalidArgument, decision, opt.OptionID)
 	}
-	if isAllowDecision(decision) && isRejectOption(opt) {
+	if isAllowDecision(decision) && mapped == "decline" {
 		return fmt.Errorf("%w: contradictory decision %q with reject option %q", ErrInvalidArgument, decision, opt.OptionID)
 	}
 	return nil
@@ -5964,12 +6055,10 @@ func validateApprovalChoice(in RespondInteractionInput, cur Interaction) (action
 		actionID = matched.OptionID
 		decision = in.Decision
 		if decision == "" {
-			if mapped := decisionForACPKind(effectiveOptionKind(*matched)); mapped != "" {
-				decision = mapped
-			} else if isRejectOption(*matched) {
-				decision = "decline"
-			} else {
-				decision = "allow_once"
+			decision = NativeOptionDecision(*matched)
+			if decision == "" {
+				// Storage only: never treat an unclassified answer as a grant.
+				decision = "answered"
 			}
 		}
 		return actionID, decision, nil
@@ -6168,12 +6257,14 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 	// EVERY canonical field matches identically; changed answers MUST fail with ErrConflict!
 	var respID string
 	resolvingRev := cur.Revision
-	m.writeMu.Lock()
 	err = func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var existingRespID, existingAction, existingDec, existingAnswers, existingOcc string
 		rowErr := tx.QueryRowContext(ctx, `
 			SELECT response_id, action_id, decision, COALESCE(answers_json, '{}'), COALESCE(occurrence_key, '')
@@ -6226,7 +6317,6 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return Interaction{}, err
 	}
@@ -6256,12 +6346,14 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 			// SQL transaction (checking every error and RowsAffected). On rollback failure, keep both
 			// records consistent so idempotent retry works after fault removal; re-arm expiry ONLY after commit!
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			m.writeMu.Lock()
 			rbErr := func() error {
+				m.writeMu.Lock()
+				defer m.writeMu.Unlock()
 				tx, tErr := m.db.Writer().BeginTx(rbCtx, nil)
 				if tErr != nil {
 					return tErr
 				}
+				defer tx.Rollback()
 				delRes, dErr := tx.ExecContext(rbCtx, `
 					DELETE FROM proxy_interaction_responses WHERE interaction_id = ? AND response_id = ?
 				`, in.InteractionID, respID)
@@ -6294,7 +6386,6 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 				}
 				return tx.Commit()
 			}()
-			m.writeMu.Unlock()
 			rbCancel()
 			if rbErr != nil {
 				return Interaction{}, fmt.Errorf("session: interaction rejected (%v) and atomic rollback failed: %w", err, rbErr)
@@ -6435,13 +6526,18 @@ func (m *Manager) finalizeInteractionAtomic(
 	txCtx, txCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer txCancel()
 
+	// Grok and Kimi report a "no" to a question as cancelled. When that closed the row before the reply was
+	// handled, the row still has the name of the one who answered: it was the answer, not the end of a turn.
+	const answered = `(status = 'resolving' OR (status = 'cancelled' AND resolved_by <> 'auto' AND decision IN ('decline', 'keep_planning')))`
 	var affected int64
-	m.writeMu.Lock()
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(txCtx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var preEligible int64
 		if allowPending {
 			if err := tx.QueryRowContext(txCtx, `
@@ -6452,7 +6548,7 @@ func (m *Manager) finalizeInteractionAtomic(
 			}
 		} else {
 			if err := tx.QueryRowContext(txCtx, `
-				SELECT COUNT(*) FROM proxy_interactions WHERE id = ? AND session_id = ? AND status = 'resolving'
+				SELECT COUNT(*) FROM proxy_interactions WHERE id = ? AND session_id = ? AND `+answered+`
 			`, interactionID, sessionID).Scan(&preEligible); err != nil {
 				_ = tx.Rollback()
 				return err
@@ -6481,7 +6577,7 @@ func (m *Manager) finalizeInteractionAtomic(
 			res, err = tx.ExecContext(txCtx, `
 				UPDATE proxy_interactions
 				SET status = ?, resolved_at = COALESCE(resolved_at, ?)
-				WHERE id = ? AND session_id = ? AND status = 'resolving'
+				WHERE id = ? AND session_id = ? AND `+answered+`
 			`, targetStatus, nowStr, interactionID, sessionID)
 		}
 		if err != nil {
@@ -6505,7 +6601,6 @@ func (m *Manager) finalizeInteractionAtomic(
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return 0, err
 	}
@@ -6749,6 +6844,10 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 
 	switch d := n.Data.(type) {
 	case proxy.SessionUpdatedData:
+		nativeChanged := false
+		if ref := d.NativeSession; ref != nil && strings.TrimSpace(ref.ID) != "" {
+			nativeChanged = m.persistNativeSession(ctx, &sess, ls, ref.ID)
+		}
 		// P1-11: Honor explicit empty replacement slice `[]` (clearing stale options!) as well as non-empty slices.
 		// Update live turnConfigOptions/turnConfigRevision before emitSessionUpdated so listeners see the new snapshot.
 		turnCfgChanged := false
@@ -6776,7 +6875,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 				emitted = changed
 			}
 		}
-		if turnCfgChanged && !emitted {
+		if (nativeChanged || turnCfgChanged) && !emitted {
 			m.emitSessionUpdated(ctx, sess)
 		}
 		return
@@ -6832,22 +6931,18 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 	} else if n.FrameType == proxy.FrameSessionRuntimeError {
 		// P1-16: Session-scoped runtime.error without an active turn MUST NOT be dropped!
 		turnID := "runtime-err-" + n.EventID
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(ctx, `
+		_, _ = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 			INSERT OR IGNORE INTO turns (id, session_id, turn_number, source_turn_id, status, input_json, config_json)
 			VALUES (?, ?, (SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?), ?, 'failed', '{}', '{}')
 		`, turnID, sessID, sessID, turnID)
-		m.writeMu.Unlock()
 		// The unread transition needs the incoming event's persistent ID.
 		rec, err := m.events.AppendEvent(ctx, sessID, turnID, callID, evType, payload)
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(ctx, `
+		_, _ = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 			UPDATE sessions SET status = 'error', unread = CASE WHEN quiet_for_owner != 0 OR archived != 0 THEN 0
 				WHEN (SELECT `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = sessions.id) THEN unread ELSE 1 END,
 				revision = revision + 1, updated_at = datetime('now')
 			WHERE id = ?
 		`, activeTurnID, sessID)
-		m.writeMu.Unlock()
 		if err == nil {
 			m.emitEventRecord(rec, sess.Executor)
 		}
@@ -6862,7 +6957,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 		if d.StopReason == "interrupted" || d.StopReason == "cancelled" {
 			status = "stopped"
 		}
-		finishErr := m.finishTurnTransaction(ctx, sessID, n.TurnID, status, d.StopReason, "")
+		finishErr := m.finishTurnTransactionInternal(ctx, sessID, n.TurnID, status, d.StopReason, "", strings.TrimSpace(n.SourceTurnID), true)
 		m.notifyStopWaiter(sessID, n.TurnID, finishErr)
 
 	case proxy.TurnFailedData:
@@ -6886,6 +6981,42 @@ func (m *Manager) notifyStopWaiter(sessionID, turnID string, err error) {
 		default:
 		}
 	}
+}
+
+// Pi can assign its native ID only after the first prompt. Fence the write
+// against stream replacement and switch usage accounting to the same ID.
+func (m *Manager) persistNativeSession(ctx context.Context, sess *storage.Session, ls *liveSession, id string) bool {
+	pluginID := proxy.CanonicalProviderID(sess.Executor)
+	if ls.client != nil {
+		if info, ok := ls.client.ServerInfo(); ok && info.Plugin.ID != "" {
+			pluginID = info.Plugin.ID
+		}
+	}
+	key := m.resolveUsageSourceKey(ctx, *sess, pluginID, id)
+	m.writeMu.Lock()
+	m.liveMu.Lock()
+	if m.live[sess.ID] != ls || ls.streamFaultDone != nil || ls.nativeSessionID == id {
+		m.liveMu.Unlock()
+		m.writeMu.Unlock()
+		return false
+	}
+	result, err := m.db.Writer().ExecContext(ctx, `UPDATE sessions SET native_session_id = ?, updated_at = datetime('now') WHERE id = ?`, id, sess.ID)
+	var rows int64
+	if err == nil {
+		rows, err = result.RowsAffected()
+	}
+	if err == nil && rows == 1 {
+		ls.nativeSessionID, ls.usageSourceKey = id, key
+		sess.NativeSessionID = &id
+	}
+	m.liveMu.Unlock()
+	m.writeMu.Unlock()
+	if err != nil || rows != 1 {
+		slog.Warn("session: could not persist native session", "session_id", sess.ID, "error", err)
+		return false
+	}
+	_ = m.usage.BindSource(ctx, key, true)
+	return true
 }
 
 func (m *Manager) recordProxyUsage(ctx context.Context, sess storage.Session, n *proxy.Notification, d proxy.UsageUpdatedData, sourceKey string, turnStartedMs int64) {
@@ -6999,6 +7130,7 @@ func interactionOptions(d proxy.InteractionRequestedData) ([]NativeInteractionOp
 		nativeOpts = append(nativeOpts, NativeInteractionOption{
 			OptionID: a.ID,
 			Label:    a.Label,
+			Style:    a.Style,
 			Kind:     k,
 		})
 	}
@@ -7293,13 +7425,11 @@ func (m *Manager) CloseSettledRequests(ctx context.Context) {
 	_ = rows.Close()
 	for _, row := range settled {
 		inboxID := "approval:" + row[0]
-		m.writeMu.Lock()
-		res, err := m.db.Writer().ExecContext(ctx, `
+		res, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 			UPDATE inbox_items
 			SET status = 'resolved', unread = 0, read_at = COALESCE(read_at, datetime('now')), read_generation = generation, closed_at = COALESCE(closed_at, datetime('now')), revision = revision + 1, updated_at = datetime('now')
 			WHERE id = ? AND status = 'pending'
 		`, inboxID)
-		m.writeMu.Unlock()
 		if err != nil {
 			continue
 		}
@@ -7340,12 +7470,14 @@ func (m *Manager) expireInteractionAttempt(ctx context.Context, sessionID, inter
 	defer txCancel()
 
 	var affected int64
-	m.writeMu.Lock()
 	txErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(txCtx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var prePending int64
 		if err := tx.QueryRowContext(txCtx, `
 			SELECT COUNT(*) FROM proxy_interactions WHERE id = ? AND session_id = ? AND status = 'pending'
@@ -7381,7 +7513,6 @@ func (m *Manager) expireInteractionAttempt(ctx context.Context, sessionID, inter
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 
 	if txErr != nil {
 		// Suppress ALL broadcasts on failure and reschedule bounded retry so expiry completes once fault clears.
@@ -7491,10 +7622,10 @@ const quietCompletionSQL = `CASE WHEN json_valid(config_json) THEN json_type(con
 // every SQL/Commit error, returns errors to callers (and schedules full reconciliation on failure),
 // and clears live activeTurnID ONLY after commit succeeds (P0-03, P1-04, P1-05).
 func (m *Manager) finishTurnTransaction(ctx context.Context, sessionID, turnID, turnStatus, stopReason, errMsg string) error {
-	return m.finishTurnTransactionInternal(ctx, sessionID, turnID, turnStatus, stopReason, errMsg, true)
+	return m.finishTurnTransactionInternal(ctx, sessionID, turnID, turnStatus, stopReason, errMsg, "", true)
 }
 
-func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, turnID, turnStatus, stopReason, errMsg string, scheduleOnFail bool) error {
+func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, turnID, turnStatus, stopReason, errMsg, sourceTurnID string, scheduleOnFail bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -7528,17 +7659,21 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 	}
 	m.liveMu.Unlock()
 
-	m.writeMu.Lock()
 	txErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(txCtx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		// P0-03: Non-terminal turn CAS prevents repeated terminal transitions from flipping error -> done!
 		res, err := tx.ExecContext(txCtx, `
-			UPDATE turns SET status = ?, stop_reason = ?, error_json = ?, completed_at = ?
+			UPDATE turns SET status = ?, stop_reason = ?, error_json = ?, completed_at = ?,
+				source_turn_id = CASE WHEN source_turn_id IS NULL OR source_turn_id = '' OR source_turn_id = id
+					THEN COALESCE(NULLIF(?, ''), source_turn_id) ELSE source_turn_id END
 			WHERE id = ? AND session_id = ? AND status IN ('running', 'waiting_interaction')
-		`, turnStatus, nullStr(stopReason), nullStr(errJSON), nowStr, turnID, sessionID)
+		`, turnStatus, nullStr(stopReason), nullStr(errJSON), nowStr, sourceTurnID, turnID, sessionID)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -7638,7 +7773,6 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		committed = true
 		return nil
 	}()
-	m.writeMu.Unlock()
 
 	if txErr != nil || !committed {
 		if markedFinishing {
@@ -7650,7 +7784,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		}
 		// P0-03 + P1-04: Commit failed — do NOT clear live activeTurnID, schedule full reconciliation, and propagate error!
 		if scheduleOnFail {
-			m.scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReason, errMsg)
+			m.scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReason, errMsg, sourceTurnID)
 		}
 		if txErr != nil {
 			return txErr
@@ -7968,7 +8102,7 @@ func (m *Manager) EnsureAgentProxy(ctx context.Context, ag storage.Agent) (*prox
 
 // scheduleTurnReconcile retries the COMPLETE terminal transaction asynchronously with bounded backoff
 // (turns + deliveries + interaction cancellations + approval inbox closure + WS broadcasts, P1-05).
-func (m *Manager) scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReason, errMsg string) {
+func (m *Manager) scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReason, errMsg, sourceTurnID string) {
 	m.liveMu.RLock()
 	if m.closed {
 		m.liveMu.RUnlock()
@@ -7984,7 +8118,7 @@ func (m *Manager) scheduleTurnReconcile(sessionID, turnID, turnStatus, stopReaso
 				return
 			case <-time.After(delay):
 			}
-			if err := m.finishTurnTransactionInternal(m.bgCtx, sessionID, turnID, turnStatus, stopReason, errMsg, false); err == nil {
+			if err := m.finishTurnTransactionInternal(m.bgCtx, sessionID, turnID, turnStatus, stopReason, errMsg, sourceTurnID, false); err == nil {
 				return
 			}
 		}
@@ -8231,12 +8365,14 @@ func (m *Manager) CreateSidechat(ctx context.Context, parentSessionID, sidechatI
 		return SideChatPublicSnapshot{}, vErr
 	}
 
-	m.writeMu.Lock()
 	txErr := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		var dbParentAgent sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT agent_id FROM sessions WHERE id = ?`, parentSessionID).Scan(&dbParentAgent); err != nil {
 			_ = tx.Rollback()
@@ -8280,7 +8416,6 @@ func (m *Manager) CreateSidechat(ctx context.Context, parentSessionID, sidechatI
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if txErr != nil {
 		unlockAgent()
 		unlockParent()
@@ -8424,11 +8559,9 @@ func (m *Manager) ResumeSidechat(ctx context.Context, sidechatID, parentSessionI
 		return m.resumedSidechatSnapshot(ctx, sidechatID, parentSessionID)
 	}
 
-	m.writeMu.Lock()
-	_, err = m.db.Writer().ExecContext(ctx, `
+	_, err = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		UPDATE sidechat_transients SET stream_id = ?, state = ?, updated_at = datetime('now') WHERE id = ?
 	`, res.Sidechat.StreamID, res.Sidechat.State, sidechatID)
-	m.writeMu.Unlock()
 	if err != nil {
 		unlockAgent()
 		unlockParent()
@@ -8499,11 +8632,9 @@ func (m *Manager) CloseSidechat(ctx context.Context, sidechatID string) (string,
 	if err != nil {
 		return "", false, err
 	}
-	m.writeMu.Lock()
-	_, err = m.db.Writer().ExecContext(ctx, `
+	_, err = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		UPDATE sidechat_transients SET state = 'closed', stream_id = NULL, updated_at = datetime('now') WHERE id = ?
 	`, sidechatID)
-	m.writeMu.Unlock()
 	if err != nil {
 		return "", false, err
 	}
@@ -8610,7 +8741,8 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 		b, _ := json.Marshal(in.ComposerDocument)
 		compJSON = string(b)
 	}
-	m.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&m.writeMu)
+	defer releaseWrite()
 	_, err = m.db.Writer().ExecContext(ctx, `
 		INSERT INTO sidechat_user_inputs (sidechat_id, turn_id, input_json, context_items_json, composer_doc_json)
 		VALUES (?, ?, ?, ?, ?)
@@ -8620,7 +8752,7 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 			UPDATE sidechat_transients SET state = 'running', updated_at = datetime('now') WHERE id = ?
 		`, sc.ID)
 	}
-	m.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		m.liveMu.Lock()
 		if ls.activeTurnID == turnID {
@@ -8646,11 +8778,9 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 			ls.activeTurnID = ""
 		}
 		m.liveMu.Unlock()
-		m.writeMu.Lock()
-		_, _ = m.db.Writer().ExecContext(context.WithoutCancel(ctx), `
+		_, _ = writeguard.Exec(context.WithoutCancel(ctx), &m.writeMu, m.db.Writer(), `
 			UPDATE sidechat_transients SET state = 'error', updated_at = datetime('now') WHERE id = ?
 		`, sc.ID)
-		m.writeMu.Unlock()
 		return DeliveryReceipt{}, err
 	}
 
@@ -8868,11 +8998,9 @@ func (m *Manager) SetSidechatTurnConfig(ctx context.Context, sidechatID, optionI
 	}
 	rec.TurnConfig[optionID] = value
 	raw, _ := json.Marshal(rec.TurnConfig)
-	m.writeMu.Lock()
-	_, err = m.db.Writer().ExecContext(ctx, `
+	_, err = writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		UPDATE sidechat_transients SET turn_config_json = ?, updated_at = datetime('now') WHERE id = ?
 	`, string(raw), sidechatID)
-	m.writeMu.Unlock()
 	if err != nil {
 		return SideChatPublicSnapshot{}, err
 	}
@@ -8896,11 +9024,9 @@ func (m *Manager) CreateTask(ctx context.Context, name string, description *stri
 		return TaskWire{}, fmt.Errorf("%w: task name is required", ErrInvalidArgument)
 	}
 	id := uuid.NewString()
-	m.writeMu.Lock()
-	_, err := m.db.Writer().ExecContext(ctx, `
+	_, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `
 		INSERT INTO tasks (id, name, description, status) VALUES (?, ?, ?, 'open')
 	`, id, name, nullStrPtr(description))
-	m.writeMu.Unlock()
 	if err != nil {
 		return TaskWire{}, err
 	}
@@ -8969,13 +9095,15 @@ func (m *Manager) UpdateTask(ctx context.Context, id string, name *string, descr
 	if status != nil && *status != "open" && *status != "done" && *status != "archived" {
 		return TaskWire{}, fmt.Errorf("%w: invalid task status %q", ErrInvalidArgument, *status)
 	}
-	m.writeMu.Lock()
 	var updated TaskWire
 	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer tx.Rollback()
 		cur, err := scanTaskWire(tx.QueryRowContext(ctx, `
 			SELECT id, name, description, status, pinned, pinned_at, sort_order, created_at, updated_at FROM tasks WHERE id = ?
 		`, id))
@@ -9033,7 +9161,6 @@ func (m *Manager) UpdateTask(ctx context.Context, id string, name *string, descr
 		}
 		return tx.Commit()
 	}()
-	m.writeMu.Unlock()
 	if err != nil {
 		return TaskWire{}, err
 	}
@@ -9057,11 +9184,8 @@ func (m *Manager) ReorderTasks(ctx context.Context, ids []string) error {
 	return tx.Commit()
 }
 
-
 func (m *Manager) DeleteTask(ctx context.Context, id string) error {
-	m.writeMu.Lock()
-	res, err := m.db.Writer().ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
-	m.writeMu.Unlock()
+	res, err := writeguard.Exec(ctx, &m.writeMu, m.db.Writer(), `DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}

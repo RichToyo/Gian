@@ -75,17 +75,9 @@ describe('save patch', () => {
     expect(savePatch(status, draft).channelMap).toEqual({ 'ch-design-review': 'C0EXAMPLE01', 'ch-release-notes': 'C0EXAMPLE09' });
   });
 
-  it('trims the member ID, clears it with "", and names the changes in order', () => {
-    const draft = { ...draftFrom(status), owner: ' W0EXAMPLE02 ', auto: true };
-    expect(savePatch(status, draft)).toEqual({ ownerSlackUserId: 'W0EXAMPLE02', autoChannels: true });
-    expect(changesSummary(t, draftChanges(status, draft))).toBe('member ID, automatic channels');
-    expect(savePatch(status, { ...draftFrom(status), owner: '' })).toEqual({ ownerSlackUserId: '' });
-  });
-
-  it('blocks Save on a bad member ID, shortcode or channel ID', () => {
-    const draft = { ...draftFrom(status), owner: 'X123', thinking: { on: true, code: 'not valid!' }, edited: { 'ch-design-review': 'D0EXAMPLE01' } };
+  it('blocks Save on a bad shortcode or channel ID', () => {
+    const draft = { ...draftFrom(status), thinking: { on: true, code: 'not valid!' }, edited: { 'ch-design-review': 'D0EXAMPLE01' } };
     const problems = draftProblems(t, draft);
-    expect(problems.owner).toBe('Member IDs start with U or W.');
     expect(problems.thinking).toBe('Use a Slack emoji shortcode, such as :eyes:.');
     expect(problems.channels['ch-design-review']).toBe('Slack channel IDs start with C or G.');
     expect(hasProblems(problems)).toBe(true);
@@ -96,12 +88,11 @@ describe('save patch', () => {
 describe('a read never overwrites an edit', () => {
   it('keeps edited fields and follows untouched ones', () => {
     const before = seedStatus('connected');
-    const draft = { ...draftFrom(before), owner: 'U0EXAMPLE02' };
-    const after = { ...before, ownerSlackUserId: 'U0EXAMPLE03', thinkingEmoji: 'hourglass', autoChannels: true };
+    const draft = { ...draftFrom(before), thinking: { on: true, code: 'hourglass' } };
+    const after = { ...before, thinkingEmoji: 'eyes', doneEmoji: 'tada' };
     const next = rebaseDraft(before, after, draft);
-    expect(next.owner).toBe('U0EXAMPLE02');
     expect(next.thinking).toEqual({ on: true, code: 'hourglass' });
-    expect(next.auto).toBe(true);
+    expect(next.done).toEqual({ on: true, code: 'tada' });
   });
 
   it('drops an added row once the Host maps it', () => {

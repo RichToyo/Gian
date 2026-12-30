@@ -39,7 +39,7 @@ describe('errorCode → lead sentence for a failed check step', () => {
     ['socketMode', 'invalid_auth', 'Slack rejected the app-level token.'],
     ['userAuth', 'auth_failed', 'Slack rejected the user token.'],
     ['dmOpen', 'invalid_auth', 'Slack rejected the bot token.'],
-    ['dmOpen', 'user_not_found', 'Slack can’t find your member ID. Check it under You on Slack.'],
+    ['dmOpen', 'user_not_found', 'Slack can’t find your member ID. Check it under Workspace setup.'],
     ['socketMode', 'missing_scope', 'The Slack app is missing a permission. Copy the app manifest again and update the app in Slack.'],
     ['authTest', 'rate_limited', 'Slack is limiting requests for a moment.'],
     ['authTest', 'network', 'Gian can’t reach Slack right now.'],

@@ -249,6 +249,16 @@ func ValidateLaunchConfig(pluginID string, customArgs []string, customEnv map[st
 	}
 
 	cat := CatalogForProvider(pluginID)
+	if cat.PluginID == "io.minimax.code" {
+		if _, plain := customEnv["MCODE_PROVIDER_API_KEY"]; plain {
+			addErr(ValidationIssue{Code: "SECRET_REQUIRED", Field: "env", Key: "MCODE_PROVIDER_API_KEY",
+				Message: "Store the MiniMax API key as a secret."})
+		}
+		if region, set := customEnv["MCODE_REGION"]; set && region != "cn" && region != "global" {
+			addErr(ValidationIssue{Code: "INVALID_ENV_VALUE", Field: "env", Key: "MCODE_REGION",
+				Message: "MiniMax account region must be cn or global."})
+		}
+	}
 	hasCustomization := len(customArgs) > 0 || len(customEnv) > 0 || len(secretEnvKeys) > 0
 	if !cat.Supported && hasCustomization {
 		addErr(ValidationIssue{

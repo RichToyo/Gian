@@ -60,6 +60,7 @@ type MCPServer struct {
 
 // StreamArgsSpec describes the CLI flags for spawning `claude -p --input-format stream-json`.
 type StreamArgsSpec struct {
+	HostOnly        bool
 	ClaudeSessionID string
 	Resume          bool
 	Model           string
@@ -97,6 +98,17 @@ func BuildStreamArgs(spec StreamArgsSpec) []string {
 		"--verbose",
 		"--include-partial-messages",
 		"--replay-user-messages",
+	}
+	if spec.HostOnly {
+		spec.CustomArgs = nil
+		spec.Directories = nil
+		spec.PermissionMode = "default"
+		spec.Resume = false
+		args = append(args,
+			"--tools", "", "--settings", `{"disableAllHooks":true}`,
+			"--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+			"--system-prompt", "Use only the tools provided by the Host.",
+		)
 	}
 	if len(spec.Directories) > 0 {
 		args = append(args, "--add-dir")
@@ -137,6 +149,7 @@ func BuildStreamArgs(spec StreamArgsSpec) []string {
 
 // StreamCallbacks receives parsed events from a supervised Claude CLI process.
 type StreamCallbacks struct {
+	OnToolReport           func(*[]string)
 	OnTextDelta            func(itemID, delta string)
 	OnReasoningDelta       func(itemID, delta string)
 	OnToolUse              func(callID, toolName string, input map[string]any)
@@ -236,12 +249,14 @@ func (cp *claudePipe) enqueue(ctx context.Context, frame []byte) error {
 // StreamProcess supervises one long-lived `claude -p --input-format stream-json`
 // subprocess for a Claude session with bidirectional control_request/control_response.
 type StreamProcess struct {
-	binaryPath string
-	cwd        string
-	env        []string
-	getenv     func(string) string
-	customArgs []string
-	callbacks  StreamCallbacks
+	hostOnly    bool
+	hostServers []MCPServer
+	binaryPath  string
+	cwd         string
+	env         []string
+	getenv      func(string) string
+	customArgs  []string
+	callbacks   StreamCallbacks
 
 	mu              sync.Mutex
 	pipe            *claudePipe
@@ -405,6 +420,11 @@ func (sp *StreamProcess) EnsureRunning(
 	mcpServers []MCPServer,
 	displayName string,
 ) error {
+	if sp.hostOnly {
+		permissionMode = "default"
+		directories = nil
+		resume = false
+	}
 	if permissionMode == "" {
 		permissionMode = "default"
 	}
@@ -471,6 +491,9 @@ func (sp *StreamProcess) EnsureRunning(
 		return nil
 	}
 
+	if sp.hostOnly && sp.callbacks.OnToolReport != nil {
+		sp.callbacks.OnToolReport(nil)
+	}
 	var mcpPath string
 	if len(mcpServers) > 0 {
 		var err error
@@ -485,6 +508,7 @@ func (sp *StreamProcess) EnsureRunning(
 	sp.mu.Unlock()
 
 	args := BuildStreamArgs(StreamArgsSpec{
+		HostOnly:        sp.hostOnly,
 		ClaudeSessionID: claudeSessionID,
 		Resume:          resume,
 		Model:           model,
@@ -1006,6 +1030,15 @@ func (sp *StreamProcess) handleLine(cp *claudePipe, line string) {
 			sp.detectedModel = m
 		}
 		sp.mu.Unlock()
+		if sp.hostOnly && sp.callbacks.OnToolReport != nil {
+			var tools []string
+			raw, _ := json.Marshal(ev["tools"])
+			if json.Unmarshal(raw, &tools) == nil && tools != nil {
+				sp.callbacks.OnToolReport(&tools)
+			} else {
+				sp.callbacks.OnToolReport(nil)
+			}
+		}
 		if m != "" && sp.callbacks.OnDetectedModel != nil {
 			sp.callbacks.OnDetectedModel(m)
 		}
@@ -1329,6 +1362,17 @@ func (sp *StreamProcess) handleControlRequest(cp *claudePipe, ev map[string]any)
 					},
 				},
 			})
+			return
+		}
+		if sp.hostOnly {
+			behavior := "deny"
+			for _, srv := range sp.hostServers {
+				if proxysdk.HostMCPName(toolName, srv.Name) {
+					behavior = "allow"
+					break
+				}
+			}
+			_ = sp.RespondPermission(reqID, behavior, nil, "Only Host MCP tools are permitted.")
 			return
 		}
 		if sp.callbacks.OnPermissionRequest != nil {

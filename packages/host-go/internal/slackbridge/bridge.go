@@ -106,6 +106,9 @@ type Manager struct {
 	primaryBotUserID string
 	primaryBotID     string
 	primaryStatus    liveConnStatus
+	profiles         profileQueue
+	audit            PrimaryAudit
+	warnings         []ManagementWarning
 	primaryCancel    context.CancelFunc
 	primaryDone      chan struct{}
 
@@ -265,7 +268,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 			SlackAppToken:    bt.AppToken,
 		}
 		state := ConnStateUnconfigured
-		if appCfg.SlackBotToken != "" && appCfg.SlackAppToken != "" {
+		if appCfg.SlackAppToken != "" {
 			state = ConnStateStopped
 		}
 		rt := &botAppRuntime{
@@ -312,6 +315,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.stopLocked(ctx)
 	m.lifecycleMu.Unlock()
 
+	m.profiles.close()
 	m.stopAllThinkingTimers()
 	if m.store != nil {
 		return m.store.Close()
@@ -535,7 +539,7 @@ func (m *Manager) startBotRunner(parentCtx context.Context, ba *botAppRuntime) {
 	m.mu.RLock()
 	enabledNow := m.cfg.Enabled
 	m.mu.RUnlock()
-	if ba == nil || ba.client == nil || !ba.client.HasBotToken() || !ba.client.HasAppToken() {
+	if ba == nil || ba.client == nil || !ba.client.HasAppToken() {
 		if ba != nil {
 			ba.mu.Lock()
 			prev := ba.status
@@ -588,7 +592,12 @@ func (m *Manager) startBotRunner(parentCtx context.Context, ba *botAppRuntime) {
 				m.emitStatusChange("bot", botID, next, rn, en)
 			}
 		})
-		runner.admit = m.store.admitInbound
+		runner.admit = func(ctx context.Context, eventID string, ev SlackEvent) error {
+			if ev.User == "" && (ev.Type == "channel_left" || ev.Type == "group_left") {
+				ev.User = ba.config().SlackBotUserID
+			}
+			return m.store.admitInbound(ctx, eventID, ev)
+		}
 		_ = runner.Run(bCtx)
 	}()
 }
@@ -604,7 +613,7 @@ func (m *Manager) stopBotRunner(ba *botAppRuntime) {
 	ba.done = nil
 	prev := ba.status
 	botID := ba.cfg.BotID
-	if ba.client != nil && ba.client.HasBotToken() && ba.client.HasAppToken() {
+	if ba.client != nil && ba.client.HasAppToken() {
 		ba.status.state = ConnStateStopped
 		ba.status.lastError = ""
 		ba.status.errorCode = ""
@@ -644,6 +653,11 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 	pUserID := m.primaryBotUserID
 	pBotID := m.primaryBotID
 	pStatus := m.primaryStatus
+	audit, warnings := m.audit, slices.Clone(m.warnings)
+	var warning *ManagementWarning
+	if len(warnings) != 0 {
+		warning = &warnings[0]
+	}
 	m.mu.RUnlock()
 
 	primaryConfigured := toks.PrimaryBotToken != "" && toks.PrimaryAppToken != ""
@@ -716,7 +730,7 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 			if st.DisplayName == botID && bCfg.DisplayName != "" {
 				st.DisplayName = bCfg.DisplayName
 			}
-			st.Configured = st.BotTokenSet && st.AppTokenSet
+			st.Configured = st.AppTokenSet && (st.BotTokenSet || toks.PrimaryBotToken != "")
 			if st.Configured {
 				if running {
 					st.ConnectionState = bLive.state
@@ -800,6 +814,9 @@ func (m *Manager) Status(ctx context.Context) BridgeStatus {
 	}
 	return BridgeStatus{
 		Syncing: syncing, LastSyncAt: lastSync,
+		PrimaryAudit:          audit.status(toks),
+		ManagementWarning:     warning,
+		ManagementWarnings:    warnings,
 		HasUserToken:          toks.PrimaryUserToken != "",
 		HasConfigurationToken: toks.ConfigurationToken != "",
 		HasRefreshToken:       toks.RefreshToken != "",
@@ -901,11 +918,26 @@ func (m *Manager) updateConfigLocked(ctx context.Context, req ConfigUpdateReques
 		nextCfg.ChannelMap = cleaned
 	}
 
-	tokensChanged := req.PrimaryBotToken != nil || req.PrimaryAppToken != nil || req.PrimaryUserToken != nil
+	var pair appTokens
+	if req.ConfigurationToken != nil || req.RefreshToken != nil {
+		if req.ConfigurationToken == nil || req.RefreshToken == nil {
+			return BridgeStatus{}, &ValidationError{Message: "supply both configurationToken and refreshToken"}
+		}
+		pair = appTokens{Configuration: strings.TrimSpace(*req.ConfigurationToken), Refresh: strings.TrimSpace(*req.RefreshToken)}
+		if !pair.valid() {
+			return BridgeStatus{}, &ValidationError{Message: "invalid Slack configuration token pair"}
+		}
+	}
+	tokensChanged := req.ConfigurationToken != nil || req.PrimaryBotToken != nil || req.PrimaryAppToken != nil || req.PrimaryUserToken != nil
 	var nextTokens TokenBundle
 	if tokensChanged {
 		var err error
 		nextTokens, err = m.secrets.Update(func(b *TokenBundle) error {
+			if req.ConfigurationToken != nil {
+				b.ConfigurationToken, b.RefreshToken = pair.Configuration, pair.Refresh
+				b.ConfigExpiresAt, b.ConfigRotatedAt, b.ConfigTeamID = 0, 0, ""
+			}
+			oldBot, oldUser := b.PrimaryBotToken, b.PrimaryUserToken
 			if req.PrimaryBotToken != nil {
 				b.PrimaryBotToken = strings.TrimSpace(*req.PrimaryBotToken)
 			}
@@ -915,6 +947,7 @@ func (m *Manager) updateConfigLocked(ctx context.Context, req ConfigUpdateReques
 			if req.PrimaryUserToken != nil {
 				b.PrimaryUserToken = strings.TrimSpace(*req.PrimaryUserToken)
 			}
+			b.replaceGrants(oldBot, oldUser)
 			return nil
 		})
 		if err != nil {
@@ -957,6 +990,9 @@ func (m *Manager) updateConfigLocked(ctx context.Context, req ConfigUpdateReques
 		m.cfg = nextCfg
 		if tokensChanged {
 			m.tokens = nextTokens
+			if req.ConfigurationToken != nil || req.PrimaryAppToken != nil {
+				m.audit = PrimaryAudit{}
+			}
 			m.primary = NewSlackClient(m.apiBaseURL, nextTokens.PrimaryBotToken, nextTokens.PrimaryAppToken, nextTokens.PrimaryUserToken, m.httpClient)
 			m.primaryBotUserID = ""
 			m.primaryBotID = ""
@@ -1106,8 +1142,8 @@ func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpse
 	if req.AppToken != nil {
 		appToken = strings.TrimSpace(*req.AppToken)
 	}
-	if botToken == "" {
-		return BotStatus{}, nil, &ValidationError{Message: "botToken is required"}
+	if botToken == "" && !m.primaryClient().HasBotToken() {
+		return BotStatus{}, nil, &ValidationError{Message: "botToken or a configured primary bot is required"}
 	}
 	if appToken == "" {
 		return BotStatus{}, nil, &ValidationError{Message: "appToken is required"}
@@ -1116,6 +1152,12 @@ func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpse
 	slackAppID := existingBinding.SlackAppID
 	if req.SlackAppID != nil {
 		slackAppID = strings.TrimSpace(*req.SlackAppID)
+	}
+	if id := appIDFromToken(appToken); id != "" && slackAppID == "" {
+		slackAppID = id
+	}
+	if botToken == "" && (slackAppID == "" || slackAppID != appIDFromToken(appToken) || slackAppID == appIDFromToken(m.primaryClient().appToken)) {
+		return BotStatus{}, nil, &ValidationError{Message: "a dedicated app token with a matching app ID is required"}
 	}
 	if slackAppID != "" && !appIDPattern.MatchString(slackAppID) {
 		return BotStatus{}, nil, &ValidationError{Message: "invalid slackAppId"}
@@ -1131,7 +1173,7 @@ func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpse
 	}
 	slackBotUserID := existingBinding.SlackBotUserID
 	slackBotID := existingBinding.SlackBotID
-	if botToken != existingToks.BotToken && existingToks.BotToken != "" {
+	if (botToken != existingToks.BotToken && existingToks.BotToken != "") || (botToken == "" && slackAppID != existingBinding.SlackAppID) {
 		slackBotUserID, slackBotID = "", ""
 		if req.DMChannelID == nil {
 			dmChannelID = ""
@@ -1223,6 +1265,11 @@ func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpse
 	m.botAppsByBotID[botID] = newRT
 	m.rebuildBotAppIndexesLocked()
 	m.botAppsMu.Unlock()
+	if botToken == "" {
+		m.workspace.Lock()
+		m.workspace.expires = time.Time{}
+		m.workspace.Unlock()
+	}
 
 	if oldRT != nil {
 		m.stopBotRunner(oldRT)
@@ -1250,6 +1297,10 @@ func (m *Manager) upsertBotLocked(ctx context.Context, botID string, req BotUpse
 func (m *Manager) DeleteBot(ctx context.Context, botID string) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	return m.deleteBotLocked(ctx, botID)
+}
+
+func (m *Manager) deleteBotLocked(ctx context.Context, botID string) error {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
 		return &ValidationError{Message: "botId is required"}
@@ -1290,6 +1341,10 @@ func (m *Manager) DeleteBot(ctx context.Context, botID string) error {
 	if err := m.store.DeleteBotBinding(botID); err != nil {
 		return err
 	}
+	// Direct retries from the Slack settings page also resolve bot deletion.
+	m.managementResult("bot.delete", botID, nil)
+	m.managementResult("bot.profile", botID, nil)
+	m.managementResult("apps.manifest.update", botID, nil)
 	m.lifecycleMu.Lock()
 	runningNow := m.running
 	m.lifecycleMu.Unlock()
@@ -1352,6 +1407,7 @@ func (m *Manager) TestPrimary(ctx context.Context, req PrimaryTestRequest) (Prim
 	storedBot := m.tokens.PrimaryBotToken
 	storedApp := m.tokens.PrimaryAppToken
 	storedUser := m.tokens.PrimaryUserToken
+	pending := m.tokens.PrimaryReinstall
 	m.mu.RUnlock()
 
 	botToken := strings.TrimSpace(req.BotToken)
@@ -1406,17 +1462,24 @@ func (m *Manager) TestPrimary(ctx context.Context, req PrimaryTestRequest) (Prim
 		res.SocketMode = VerificationStepResult{OK: true}
 	}
 
+	var userAuth SlackAuthTest
 	if userToken == "" {
 		res.UserAuth = VerificationStepResult{OK: true, Skipped: true}
 	} else if uAuth, uErr := client.UserAuthTest(ctx); uErr != nil {
 		res.UserAuth = VerificationStepResult{OK: false, Error: SanitizeError(uErr), ErrorCode: ClassifyErrorCode(uErr)}
 	} else {
 		res.UserAuth = VerificationStepResult{OK: true}
+		userAuth = uAuth
 		res.UserDisplay = uAuth.User
 		res.UserID = strings.TrimSpace(uAuth.UserID)
 	}
 
 	res.OK = res.AuthTest.OK && res.SocketMode.OK && (res.UserAuth.OK || res.UserAuth.Skipped)
+	if res.OK && pending.forApp(appIDFromToken(storedApp)) && botToken == storedBot && appToken == storedApp && userToken == storedUser {
+		if err := m.confirmReinstall(pending, auth, userAuth, &res); err != nil {
+			return PrimaryTestResult{}, err
+		}
+	}
 	return res, nil
 }
 
@@ -1461,6 +1524,10 @@ func (m *Manager) verifyCredentials(ctx context.Context, botID, botToken, appTok
 		res.SocketMode = VerificationStepResult{OK: true}
 	}
 
+	if botToken == "" && m.primaryClient().HasBotToken() {
+		res.AuthTest = VerificationStepResult{OK: true, Skipped: true}
+		ownerSlackUserID = ""
+	}
 	if strings.TrimSpace(ownerSlackUserID) == "" {
 		res.DMOpen = VerificationStepResult{OK: true, Skipped: true}
 	} else if !res.AuthTest.OK {
@@ -1664,42 +1731,40 @@ func (m *Manager) clientAndUseUserForTokenKind(tokenKind string) (*SlackClient, 
 	return primary, false
 }
 
-func (m *Manager) ensureChannelMember(ctx context.Context, slackChannelID string, bot BotAppConfig) {
-	m.workspace.RLock()
-	known := slices.Contains(m.workspace.channels[slackChannelID], bot.GianMemberID) || m.workspace.creators[slackChannelID] == bot.GianMemberID
-	m.workspace.RUnlock()
-	if !known {
-		m.ensureBotInvited(ctx, slackChannelID, bot.SlackBotUserID)
-	}
-}
-
 func (m *Manager) ensureBotInvited(ctx context.Context, slackChannelID, botUserID string) {
-	client, _ := m.channelClient(slackChannelID)
-	if !client.HasBotToken() {
-		// An explicit mapping may precede the first workspace scan.
-		client, _ = m.channelCreator(nil)
+	// A receipt or delayed post must never undo a confirmed leave.
+	if cid, ok, _ := m.store.GianConvForSlack(slackChannelID); ok {
+		for _, app := range m.botAppConfigs() {
+			if app.SlackBotUserID == botUserID {
+				if v, _, _ := m.store.GetSyncState(membershipKey(cid, slackChannelID, app.GianMemberID)); v == "out" {
+					return
+				}
+			}
+		}
 	}
+	client, _ := m.channelClient(slackChannelID)
 	m.inviteUser(ctx, client, slackChannelID, botUserID)
 }
 
-func (m *Manager) inviteUser(ctx context.Context, client *SlackClient, slackChannelID, botUserID string) {
+func (m *Manager) inviteUser(ctx context.Context, client *SlackClient, slackChannelID, botUserID string) bool {
 	if slackChannelID == "" || botUserID == "" || !client.HasBotToken() {
-		return
+		return false
 	}
 	key := slackChannelID + ":" + botUserID
 	m.invitedMu.Lock()
 	already := m.invitedBots[key]
 	m.invitedMu.Unlock()
 	if already {
-		return
+		return true
 	}
-	if err := client.InviteToConversation(ctx, slackChannelID, botUserID); err != nil {
-		m.logger.Warn("Slack channel invitation failed", "user", botUserID, "channel", slackChannelID, "code", ClassifyErrorCode(err))
-		return
+	err := client.InviteToConversation(ctx, slackChannelID, botUserID)
+	if m.managementResult("conversations.invite", slackChannelID, err) != "" {
+		return false
 	}
 	m.invitedMu.Lock()
 	m.invitedBots[key] = true
 	m.invitedMu.Unlock()
+	return true
 }
 
 func (m *Manager) claimSlackEvent(key string) bool {
@@ -2083,7 +2148,7 @@ func (m *Manager) handleGianEvent(ctx context.Context, ev c.Event, currentRun bo
 			return err
 		}
 		return m.handleGianReactionUpdated(ctx, nil, msg)
-	case c.ConversationCreated, c.MemberUpdated:
+	case c.ConversationCreated, c.ConversationUpdated, c.MemberUpdated, c.MemberRemoved:
 		if currentRun && ev.ConversationID != "" {
 			m.syncLocalChannel(ctx, ev)
 		}
@@ -2485,17 +2550,6 @@ func (m *Manager) mirrorBundledAttachments(ctx context.Context, d *delivery, sla
 		botComment = formatOwnerDMFallbackText(comment)
 	}
 	ids, ts, uErr := share(uploadClient, uploadClient.botToken, kind, botComment)
-	if uErr != nil && primary.HasBotToken() {
-		if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil {
-			botSlackUserID := senderBotApp.config().SlackBotUserID
-			var apiErr *SlackAPIError
-			if botSlackUserID != "" && errors.As(uErr, &apiErr) && apiErr.Code == "not_in_channel" {
-				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
-					ids, ts, uErr = share(uploadClient, uploadClient.botToken, kind, botComment)
-				}
-			}
-		}
-	}
 	if uErr != nil {
 		return nil, "", "", uErr
 	}
@@ -2657,16 +2711,13 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, d *delivery, slack
 	}
 
 	// Case 2: Local channel with a configured per-bot native Slack App sender.
-	if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil {
+	if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil && senderBotApp.client.HasBotToken() {
 		cfg := senderBotApp.config()
 		botMemberID := cfg.GianMemberID
-		botSlackUserID := cfg.SlackBotUserID
+
 		botClient := senderBotApp.client
 		botTokenKind := TokenKindBotAppPrefix + botMemberID
 
-		if botSlackUserID != "" {
-			m.ensureChannelMember(ctx, slackChannelID, cfg)
-		}
 		if uploadOnly {
 			return "", botTokenKind, botClient, nil
 		}
@@ -2678,14 +2729,6 @@ func (m *Manager) postGianMessageToSlack(ctx context.Context, d *delivery, slack
 			Key:            outboundKey(msg.ID),
 		}
 		ts, _, err := m.post(ctx, d, botClient, botTokenKind, postReq)
-		if err != nil && botSlackUserID != "" && primary.HasBotToken() {
-			var apiErr *SlackAPIError
-			if errors.As(err, &apiErr) && apiErr.Code == "not_in_channel" {
-				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
-					ts, _, err = m.post(ctx, d, botClient, botTokenKind, postReq)
-				}
-			}
-		}
 		return ts, botTokenKind, botClient, err
 	}
 
@@ -2953,8 +2996,15 @@ func (m *Manager) HandleSlackEvent(ctx context.Context, ev SlackEvent) {
 
 func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) error {
 	switch ev.Type {
-	case "member_joined_channel", "member_left_channel":
-		if ev.Type == "member_left_channel" {
+	case "channel_rename", "group_rename":
+		return m.channelEvent(ctx, ev, channelChange{name: ev.Name})
+	case "channel_archive", "group_archive", "channel_unarchive", "group_unarchive":
+		archived := ev.Type == "channel_archive" || ev.Type == "group_archive"
+		return m.channelEvent(ctx, ev, channelChange{archived: &archived})
+	case "channel_topic", "group_topic":
+		return m.channelEvent(ctx, ev, channelChange{topic: &ev.Topic})
+	case "member_joined_channel", "member_left_channel", "channel_left", "group_left":
+		if ev.Type != "member_joined_channel" {
 			m.invitedMu.Lock()
 			delete(m.invitedBots, ev.Channel+":"+ev.User)
 			m.invitedMu.Unlock()
@@ -2966,8 +3016,11 @@ func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) error {
 		}
 		m.workspace.Unlock()
 		m.requestSync()
+		return m.pullMember(ctx, ev)
 	case "message", "app_mention":
 		switch ev.Subtype {
+		case "channel_topic", "group_topic":
+			return m.channelEvent(ctx, ev, channelChange{topic: &ev.Topic})
 		case "", "file_share", "thread_broadcast", "bot_message":
 			return m.handleSlackMessageCreated(ctx, ev)
 		case "message_changed":

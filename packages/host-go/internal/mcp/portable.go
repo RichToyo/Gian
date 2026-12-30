@@ -180,14 +180,41 @@ func BuildGianCallTool(granted []string) ToolDefinition {
 
 const botCall = "gian_pa_call"
 
+// Both PA surfaces operate within Gian grants and ownership checks. Stopping
+// a worker turn, toggling a session archive, canceling a job and retiring a
+// schedule control Gian state without deleting external data or OS resources.
+// Keep these closed-world controls explicitly non-destructive on the wire:
+// Codex with approval_policy=never can otherwise silently block a runaway
+// worker's stop request or prevent job and schedule management.
+func paToolAnnotations() ToolAnnotations {
+	return ToolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: false}
+}
+
+// Use the same narrow exception for discovery and dispatch. Keep the
+// canonical annotations for callers outside the PA tools unchanged.
+func regularPAMethod(def ToolDefinition) bool {
+	if def.Annotations.OpenWorldHint {
+		return false
+	}
+	switch def.Name {
+	case "session.stop", "session.archive", "pa.job.cancel", "schedule.archive":
+		return true
+	}
+	return !def.Annotations.DestructiveHint
+}
+
 func buildCallTool(toolName string, granted []string) ToolDefinition {
 	allowed := make(map[string]bool, len(granted))
 	enumVals := make([]any, 0, len(granted))
 	for _, name := range granted {
-		if _, ok := canonicalToolByKey[name]; ok && !allowed[name] {
+		if def, ok := canonicalToolByKey[name]; ok && !allowed[name] && (toolName != botCall || regularPAMethod(def)) {
 			allowed[name] = true
 			enumVals = append(enumVals, name)
 		}
+	}
+	annotations := ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: false}
+	if toolName == botCall {
+		annotations = paToolAnnotations()
 	}
 	sigs := make([]string, 0, len(allowed))
 	for _, def := range canonicalTools {
@@ -195,19 +222,27 @@ func buildCallTool(toolName string, granted []string) ToolDefinition {
 			sig := def.Signature
 			if toolName == botCall {
 				sig = paCallSignature(def)
+				annotations.ReadOnlyHint = annotations.ReadOnlyHint && def.Annotations.ReadOnlyHint
+				annotations.IdempotentHint = annotations.IdempotentHint && def.Annotations.IdempotentHint
 			}
 			sigs = append(sigs, sig)
 		}
 	}
-	paramsDesc := "Exact params object of the selected method, with no other fields. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision. Fields per method (* required; strings unless typed; = lists the allowed values; (write) methods also need idempotency_key): " + strings.Join(sigs, "; ")
+	writeHint := "; (write) methods also need idempotency_key"
+	if toolName == botCall {
+		writeHint = ""
+	}
+	paramsDesc := "Exact params object of the selected method, with no other fields. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision. Fields per method (* required; strings unless typed; = lists the allowed values" + writeHint + "): " + strings.Join(sigs, "; ")
 	desc := "Call any canonical Gian Tool method with the same params as its method-specific tool. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior. params lists each method's exact fields."
 	keyDesc := "Required for the (write) methods; omit for reads. Reuse only to retry the exact same call."
+	keyMinLength := float64(1)
 	if toolName == botCall {
+		keyMinLength = 0
 		hints := FormatPAParamHints(granted)
 		if hints == "" {
 			hints = paprompt.PAEnvelope
 		}
-		desc = "Session-bound PA bot dispatcher. See params for exact fields.\n" + hints
+		desc = "Compatibility fallback for advanced PA methods. Prefer typed tools. See params for exact fields.\n" + hints
 		keyDesc = paprompt.PAWriteRule
 		paramsDesc = keyDesc + " " + paramsDesc
 	}
@@ -231,7 +266,7 @@ func buildCallTool(toolName string, granted []string) ToolDefinition {
 				},
 				"idempotency_key": map[string]any{
 					"type":        "string",
-					"minLength":   float64(1),
+					"minLength":   keyMinLength,
 					"maxLength":   float64(256),
 					"description": keyDesc,
 				},
@@ -239,12 +274,14 @@ func buildCallTool(toolName string, granted []string) ToolDefinition {
 			"required":             []any{"method", "params"},
 			"additionalProperties": false,
 		},
-		Annotations: ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: false},
+		Annotations: annotations,
 	}
 }
 
 func paCallSignature(def ToolDefinition) string {
 	switch def.Name {
+	case "pa.connectors.list":
+		return def.Signature + " " + paprompt.PAConnectorList
 	case "pa.routes":
 		return strings.Replace(def.Signature, "difficulty*", "difficulty", 1) + " " + paprompt.PARoutesDefault
 	case "pa.memory.list":
@@ -266,6 +303,7 @@ var topPAParamHintMethods = []string{
 	"pa.routes",
 	"pa.memory.list",
 	"pa.memory.read",
+	"pa.connectors.list",
 	"schedule.preview",
 	"session.send",
 }
@@ -297,7 +335,7 @@ func FormatPAParamHints(granted []string) string {
 		lines = append(lines, line)
 	}
 	var writes []string
-	for _, name := range []string{"pa.memory.write", "schedule.create", "session.stop", "pa.connectors.create", "pa.connectors.rotate", "pa.connectors.revoke", "pa.deadline"} {
+	for _, name := range []string{"pa.memory.write", "schedule.create", "session.stop", "session.archive", "pa.job.cancel", "schedule.archive", "pa.connectors.create", "pa.connectors.rotate", "pa.connectors.revoke", "pa.deadline"} {
 		if allowed[name] && canonicalToolByKey[name].Kind == KindWrite {
 			writes = append(writes, name)
 		}

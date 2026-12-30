@@ -1,10 +1,11 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuProvider } from '../src/ui/index.js';
 import { Workbench } from '../src/components/shell/Workbench.js';
 import { describeHostTab, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import type { TabFace } from '../src/components/shell/TabRow.js';
+import { useConversationIds } from '../src/nav/places.js';
 import { initialWorkbench, openTab } from '../src/workbench/model.js';
 
 function fakeRuntime(entries: Record<string, { title: string; kind: 'dm' | 'group'; unread: number }>, unreadThreadCount: number): HostConversationsRuntime {
@@ -81,5 +82,18 @@ describe('tab bar unread badges', () => {
     expect(describeHostTab(runtime, { kind: 'im', view: 'later' }, [], t).badge).toBeUndefined();
     expect(describeHostTab(runtime, { kind: 'im', view: 'drafts' }, [], t).badge).toBeUndefined();
     expect(describeHostTab(fakeRuntime({}, 0), { kind: 'im', view: 'threads' }, [], t).unreadLabel).toBeUndefined();
+  });
+
+  it('a tab takes the new name of its conversation at once', () => {
+    let directory = [{ channelId: 'ch1', title: 'Build', unread: 0 }];
+    const listeners = new Set<() => void>();
+    const runtime = { store: {
+      getSnapshot: () => ({ directory }), entry: () => ({ ...directory[0], kind: 'group', members: [] }),
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    } } as unknown as HostConversationsRuntime;
+    const { result } = renderHook(() => { useConversationIds(runtime); return describeHostTab(runtime, { kind: 'conversation', channelId: 'ch1' }, [], t).title; });
+    expect(result.current).toBe('Build');
+    act(() => { directory = [{ channelId: 'ch1', title: 'Release', unread: 0 }]; for (const listener of listeners) listener(); });
+    expect(result.current).toBe('Release');
   });
 });

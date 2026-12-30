@@ -12,6 +12,8 @@ export async function prepareDevProxyPackages(directory, sourceSha, options = {}
   if (!/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error('Dev inputs require a precise source SHA.');
   const proxies = [];
   for (const definition of proxyDefinitions) {
+    // This legacy JS-only dev inventory must not bundle native-only releases.
+    if (definition.goOnly) continue;
     assertRuntimeManifest(definition.manifest);
     const packageDir = join(directory, definition.directory);
     await mkdir(packageDir, { recursive: true });

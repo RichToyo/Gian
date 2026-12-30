@@ -3,28 +3,14 @@ import { ArrowLeft, ArrowRight, Eye, Globe, Search, SquareTerminal, type LucideI
 import { useT } from '../i18n/index.js';
 import { PANEL2_MODES, type RightPanelView } from '../workbench/use-ide-layout.js';
 import type { KeyId } from '../shortcut-prefs.js';
-import { tip, IconButton } from '../ui/index.js';
+import { tip, IconButton, Marked } from '../ui/index.js';
+import { useAgentTabs } from '../controllers/browser-tab-registry.js';
+import { browserWork } from '../presentation/browser-work.js';
 import { keyText } from '../shortcut-prefs.js';
 
 const MODE_KEYS: Partial<Record<RightPanelView, KeyId>> = { browser: 'tool.browser', terminal: 'tool.terminal' };
 
 export type Mode = 'sessions' | 'spaces' | 'agents' | 'timer' | 'settings';
-export type ViewState = 'main' | 'both' | 'workbench';
-
-/** One step of the top bar's path: This Mac › repo › branch › conversation,
- *  or a file's folders. The path only says where you are: nothing in it
- *  switches the host, workspace or branch. */
-export interface WhereSegment {
-  id: string;
-  label: string;
-  icon?: ReactNode;
-  /** Quiet text after the label ("· Codex"). */
-  detail?: string;
-  title?: string;
-  /** The segment's place on disk: right-click offers "Copy path". */
-  path?: string;
-}
-
 interface Props {
   onOpenSearch: () => void;
   canGoBack: boolean;
@@ -38,6 +24,8 @@ interface Props {
   /** A mode button: opens Panel 2 in that mode, or collapses it when the
    *  mode is already showing (R5-D1). */
   onSelectPanel2: (view: RightPanelView) => void;
+  /** The name of the session an agent works in. */
+  agentName?: (sessionId: string) => string | null;
   browserAvailable: boolean;
   /** Why no terminal opens here (mirrored session): the button greys out. */
   terminalUnavailableReason?: string;
@@ -51,16 +39,19 @@ const MODE_LABEL = { browser: 'dock.browser', terminal: 'dock.terminal', preview
  * It never moves (v0.8.4): where everything in it sits depends on the width of
  * the window alone, not on the sidebar, a thread, Panel 2 or the view, so it
  * takes nothing from the layout. Back, Forward and History end before Search,
- * and Search starts where the main pane starts beside a sidebar of the default
+ * and Search's left edge is the content's beside a sidebar of the default
  * width. Right: Panel 2's [Browser] [Terminal] [Preview]; the active mode has a
  * soft fill, and pressing it again collapses Panel 2.
  * styles/ide-shell.css has the places and what gives way in a narrow window.
  */
 export function Topbar({
   onOpenSearch,
-  canGoBack, canGoForward, onBack, onForward, history, panel2View, onSelectPanel2, browserAvailable, terminalUnavailableReason,
+  canGoBack, canGoForward, onBack, onForward, history, panel2View, onSelectPanel2, agentName, browserAvailable, terminalUnavailableReason,
 }: Props) {
   const t = useT();
+  // While the Browser is on screen its tabs say who works there.
+  const agents = useAgentTabs();
+  const work = agents.size > 0 && panel2View !== 'browser' ? browserWork(t, agents, id => agentName?.(id) ?? null) : null;
   return (
     <header className="topbar ide-topbar" data-testid="topbar">
       <div className="tb-lead" data-testid="topbar-lead">
@@ -96,8 +87,9 @@ export function Topbar({
                 : t(MODE_LABEL[mode]);
             const disabled = (mode === 'browser' && !browserAvailable)
               || (mode === 'terminal' && terminalUnavailableReason !== undefined && !on);
+            const busy = mode === 'browser' && browserAvailable ? work : null;
             return (
-              <IconButton key={mode} size="bar" icon={<Icon />} label={label} command={MODE_KEYS[mode]} data-testid={`topbar-mode-${mode}`} aria-pressed={on} disabled={disabled}
+              <IconButton key={mode} size="bar" icon={busy ? <Marked state="running"><Icon /></Marked> : <Icon />} label={label} hint={busy ? `${label}\n${busy}` : undefined} command={MODE_KEYS[mode]} data-testid={`topbar-mode-${mode}`} aria-pressed={on} disabled={disabled}
                           onClick={() => onSelectPanel2(mode)} />
             );
           })}

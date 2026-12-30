@@ -28,6 +28,31 @@ const includeSlackBridge = true;
 const SB = settings('slack-bridge');
 const SB_PAGE = waitFor('slack-bridge-page');
 const SB_BOTS = click('sb-part-bots');
+// v0.8.6 (`&nine=`): a new session with one of the Agents, and the session of one.
+const nineNew = agent => async page => {
+  await page.keyboard.press('Meta+n');
+  await click('ns-agent-picker')(page);
+  await click(`ns-agent-option-nine-${agent}`)(page);
+  await page.waitForTimeout(700);
+};
+const nineSession = agent => async page => {
+  await scope('bots')(page);
+  const repo = page.locator('[data-testid="bots8-repo:acme"] > button[aria-expanded]');
+  if ((await repo.getAttribute('aria-expanded')) !== 'true') await repo.click();
+  await click(`[data-testid="bots8-session:nine-session-${agent}"]`)(page);
+  await page.waitForSelector('[data-testid="session-frame"]', { timeout: 15000 });
+};
+/** A message there, and what became of it; `after` the sign-in, on coming back to the window. */
+const nineSay = (box, words) => async page => {
+  await page.locator(box).click();
+  await page.keyboard.type(words);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(1500);
+};
+const nineSignsIn = async page => {
+  await page.evaluate(() => { window.nineSignsIn(); window.dispatchEvent(new Event('focus')); });
+  await page.waitForTimeout(900);
+};
 const SB_CHANNELS = click('sb-part-channels');
 const SB_SURFACE = 'Settings › Slack Bridge';
 const sbConnect = [SB, SB_PAGE, SB_BOTS, click('sb-bot-connect-bot-03'), click('sb-connect-next'), fill('sb-connect-bot-token', 'xoxb-EXAMPLE-0000-0000'), fill('sb-connect-app-token', 'xapp-EXAMPLE-0000-0000')];
@@ -46,10 +71,16 @@ const themeMenu = async page => {
   await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="context-menu"]');
 };
+/** The gear's row for quick first replies in the middle, with what belongs to it. */
+const showFirstReply = async page => { await page.locator('[data-testid="gear-first-reply"]').evaluate(row => row.scrollIntoView({ block: 'center' })); };
 const sbDirty = [SB, SB_PAGE, fill('sb-reaction-thinking-input', 'hourglass_flowing_sand'), click('sb-reaction-done-switch'),
   SB_CHANNELS, click('sb-relay-open'), click('sb-relay-pick-ch-standup'), fill('sb-relay-slack-id', 'C0EXAMPLE03'), click('sb-relay-add')];
 // v0.8.2 WS-5c: the grouped #Build with an empty composer (harness `&draft=0`).
 const IM_COMPOSE = `${IM_GROUPED}&draft=0`;
+/** #Build is in Slack, too; `refuses` is what Slack doesn't take (channel-slack-seed.ts). */
+const CH_SLACK = refuses => `${IM_COMPOSE}&groups=1&members=managed&slack=connected&slackmanage=complete&slackchannel=${refuses}`;
+const details = async page => { await click('head-title-menu')(page); await click('head-menu-details')(page); await waitFor('conversation-info-pane')(page); };
+const gear = click('bot-side-tab-settings');
 
 // v0.8.2 WS-4c: walks in the Launch tab's editor (launch-seed.ts answers its routes).
 const previewReady = waitFor('[data-testid="agent-preview-card"][data-state="ready"]');
@@ -108,6 +139,19 @@ export const SCENES = [
   // IM
   { id: 'im-channel', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build')], mockup: 'im#default' },
   { id: 'im-dm', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('inbox-dm')] },
+  // v0.8.6: where an answer stands, at its message, and quick first replies (acceptance/answers-seed.ts).
+  ...['plain', 'all', 'answered', 'working', 'posting', 'waiting', 'paused', 'quota', 'failed', 'expired', 'cancelled'].map(state => (
+    { id: `answer-${state}`, surface: 'IM sidebar, DM, channel, thread pane', query: `&answers=${state}`, steps: [channel('inbox-dm'), pause(300)] })),
+  { id: 'answer-first-reply', surface: 'IM sidebar, DM, channel, thread pane', query: '&answers=firstReply', steps: [channel('inbox-dm'), pause(300)] },
+  { id: 'answer-retry', surface: 'IM sidebar, DM, channel, thread pane', query: '&answers=failed', steps: [channel('inbox-dm'), click('delivery-retry-ask-failed-inbox'), pause(500)] },
+  { id: 'answer-retry-done', surface: 'IM sidebar, DM, channel, thread pane', query: '&answers=failed', steps: [channel('inbox-dm'), click('delivery-retry-ask-failed-inbox'), pause(4000)] },
+  ...['off', 'on', 'nothere'].map(choice => (
+    { id: `chat-first-reply-${choice}`, surface: 'Settings › Chat', query: `&firstreply=${choice}`, steps: [settings('chat'), pause(300)] })),
+  ...['off', 'on', 'strict', 'model', 'best', 'unsupported', 'agentoff', 'paused', 'mismatch', 'invalid', 'unverified', 'ineligible', 'nothere'].map(choice => (
+    { id: `gear-first-reply-${choice}`, surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: `&botcfg=1&firstreply=${choice}`,
+      steps: [botPage, click('bot-side-tab-settings'), waitFor('gear-first-reply'), showFirstReply, pause(300)] })),
+  { id: 'gear-first-reply-choices', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '&botcfg=1&firstreply=strict',
+    steps: [botPage, click('bot-side-tab-settings'), waitFor('gear-first-reply'), showFirstReply, click('gear-first-reply-select'), pause(300)], note: 'The way back to the default is there with a choice of its own too.' },
   { id: 'im-thread', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build'), click('thread-link-question'), waitFor('thread-pane')], mockup: 'im#thread', note: 'WS-5b: "Thread in #Build" head with Following, the parent, one "3 replies" label, grouped replies.' },
   { id: 'im-timeline', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build')], mockup: 'im#default', note: 'WS-5b: 5-minute grouping, date chip, saved rows, the one-line thread summary, "New" on the right, the labelled head.' },
   { id: 'im-unreads', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), key('ControlOrMeta+Shift+a'), click('section-dms-toggle')], mockup: 'im#unreads', note: 'WS-5a: the Unreads view (⌘⇧A; WS-7 removed the on-screen toggle) with Direct messages collapsed.' },
@@ -169,6 +213,25 @@ export const SCENES = [
   { id: 'im-drafts', surface: 'IM Later, Drafts, Home, Threads view', query: IM, steps: [imUtility('drafts')] },
   { id: 'im-threads', surface: 'IM Later, Drafts, Home, Threads view', query: IM, steps: [imUtility('threads')] },
   { id: 'im-forward', surface: 'IM forward dialog', query: IM, keepMouse: true, steps: [channel('build'), hoverMessage('build'), click('act-more-question'), click('act-forward-question')] },
+  // v0.8.6: a channel that is in Slack, too, and who is in it.
+  { id: 'channel-details', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), details, pause(300)], note: 'v0.8.6: rename, topic, archive, leave and delete, with what Slack makes of it.' },
+  { id: 'channel-details-saved', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), details, fill('channel-name-input', 'build-and-release'), click('channel-info-save'), waitFor('[data-testid="channel-info-said"]:has-text("Saved.")'), pause(300)], note: 'v0.8.6: renamed.' },
+  { id: 'channel-details-refused', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('rename'), steps: [channel('build'), details, fill('channel-name-input', 'build-and-release'), click('channel-info-save'), waitFor('channel-slack-trouble')], note: 'v0.8.6: renamed in Gian; Slack lacks a permission for it.' },
+  { id: 'channel-details-forbidden', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('forbidden'), steps: [channel('build'), details, fill('channel-name-input', 'build-and-release'), click('channel-info-save'), waitFor('channel-info-error')], note: 'v0.8.6: only the owner or an admin may.' },
+  { id: 'channel-details-old', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&groups=1&members=managed&slack=connected&slackchannel=1`, steps: [channel('build'), details, pause(300)], note: 'v0.8.6: an older Host: nothing about Slack, no Delete.' },
+  { id: 'channel-delete', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), details, click('channel-info-delete'), waitFor('channel-delete-dialog')], note: 'v0.8.6: the box starts empty.' },
+  { id: 'channel-delete-ticked', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), details, click('channel-info-delete'), click('channel-delete-archive-slack')], note: 'v0.8.6: the button says that Slack changes, too.' },
+  { id: 'channel-deleted', surface: 'Toasts', query: CH_SLACK('1'), steps: [channel('build'), details, click('channel-info-delete'), click('channel-delete-archive-slack'), click('channel-delete-confirm'), pause(500)], note: 'v0.8.6: gone here, archived in Slack.' },
+  { id: 'channel-deleted-refused', surface: 'Toasts', query: CH_SLACK('delete'), steps: [channel('build'), details, click('channel-info-delete'), click('channel-delete-archive-slack'), click('channel-delete-confirm'), pause(500)], note: 'v0.8.6: gone here, and Slack refused to archive it.' },
+  { id: 'channel-archived', surface: 'Toasts', query: CH_SLACK('1'), steps: [channel('build'), details, click('channel-info-archive'), pause(500)], note: 'v0.8.6: archived; its tab closes, Restore brings it back.' },
+  { id: 'channel-archived-refused', surface: 'Toasts', query: CH_SLACK('archive'), steps: [channel('build'), details, click('channel-info-archive'), waitFor('.ui-toast:has-text("still open in Slack")')], note: 'v0.8.6: archived in Gian; Slack refused.' },
+  { id: 'channel-left-refused', surface: 'Toasts', query: CH_SLACK('leave'), steps: [channel('build'), details, click('channel-info-leave'), pause(500)], note: 'v0.8.6: left in Gian, not in Slack.' },
+  { id: 'channel-browse-archived', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [scope('im'), click('channel-create-row'), waitFor('channel-browser-archived')], note: 'v0.8.6: archived channels under the ones to join.' },
+  { id: 'channel-browse-archive-failed', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('noarchive'), steps: [scope('im'), click('channel-create-row'), waitFor('channel-browser-results'), pause(400)], note: 'v0.8.6: the archived ones can’t be listed.' },
+  { id: 'channel-joined-refused', surface: 'Toasts', query: CH_SLACK('join'), steps: [scope('im'), click('channel-create-row'), click('[data-testid="channel-browser-results"] button:has-text("What ships")'), pause(500)], note: 'v0.8.6: joined in Gian; in Slack somebody has to invite you.' },
+  { id: 'members-slack-picker', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), click('members-toggle'), click('members-add'), pause(300)], note: 'v0.8.6: people and bots from Slack.' },
+  { id: 'members-slack-added', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('1'), steps: [channel('build'), click('members-toggle'), click('members-add'), click('member-pick-slack_U0EXAMPLE12'), click('members-pick-submit'), pause(400)], note: 'v0.8.6: added.' },
+  { id: 'members-slack-refused', surface: 'IM sidebar, DM, channel, thread pane', query: CH_SLACK('invite'), steps: [channel('build'), click('members-toggle'), click('members-add'), click('member-pick-slack_U0EXAMPLE12'), click('members-pick-submit'), waitFor('members-slack-trouble')], note: 'v0.8.6: added in Gian; Slack refused the invitation.' },
   { id: 'im-start-dm', surface: 'Start DM dialog', query: IM, keepMouse: true, steps: [click('bot-add')] },
   { id: 'im-unavailable', surface: 'IM unavailable', host: 'today', query: '', steps: [] },
 
@@ -191,16 +254,25 @@ export const SCENES = [
   // v0.8.5: a bot's tabs in its right pane, and what is pinned as a tab beside a conversation, with something of everything in them.
   { id: 's6-threads-question', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&mentions=1&groups=1&b2=1&decision=1`,
     steps: [imUtility('threads'), waitFor('[data-testid="followed-build-question"] .cv-decision'), pause(500)], note: 'A question on Threads has its buttons there.' },
-  { id: 's6-channel-tasks', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, steps: [click('channel:build'), pause(300), click('workers-link-question'), waitFor('status-tasks'), pause(300)] },
+  { id: 's6-channel-tasks', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, steps: [click('channel:build'), pause(300), click('head-workers'), waitFor('status-tasks'), pause(300)] },
   { id: 's6-bot-tasks', surface: BOTS, query: '&bots6=full', steps: [botPage, waitFor('botpane-job-j-ship')], note: 'What waits, what runs, what comes, what is done: one list.' },
   { id: 's9-bot-sessions', surface: BOTS, query: '&bots6=sessions', steps: [botPage, click('bot-side-tab-sessions'), waitFor('bot-sessions-workers')], note: 'Every session of a bot: its own, its Workers, archived ones, earlier chats.' },
   { id: 's10-dm', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&bots6=work`, steps: [channel('inbox-dm'), click('head-face'), waitFor('bot-profile-inbox')], note: 'A DM is a chat: Messages and Threads, and "Open in Bot" for the rest.' },
-  { id: 's10-dm-worker', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&bots6=work`, steps: [channel('inbox-dm'), click('[data-testid^="workers-link-"]'), waitFor('tasks-pane')], note: 'The Workers a message started, beside the messages.' },
+  { id: 's10-dm-worker', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&bots6=work`, steps: [channel('inbox-dm'), click('head-workers'), waitFor('tasks-pane')], note: 'The Workers of a conversation, beside the messages.' },
   { id: 's6-bot-plugins', surface: BOTS, query: '&bots6=full', steps: [botPage, click('bot-side-tab-plugin'), waitFor('botpane-automations')] },
   { id: 's6-bot-memory', surface: BOTS, query: '&bots6=full', steps: [botPage, click('bot-side-tab-memory'), waitFor('memory-core')] },
   { id: 's6-session-status', surface: 'Session view + composer', query: '&bots6=full', steps: [cartSession, click('session-side-tab-status'), waitFor('cs-changes')] },
   { id: 's6-session-summary', surface: 'Session view + composer', query: '&bots6=full', steps: [cartSession, pinSummary, waitFor('chat-status-panel'), pause(300)] },
   { id: 'ws6b-getting-started', surface: 'Getting Started guide', query: '&agents=seed&guide=1', steps: [scope('bots'), pause(800)], note: 'G-14 on the shared primitives; no 0.8.0 mock (before / after only).' },
+  // v0.8.6: a bot with an app of its own in Slack.
+  { id: 'bot-slack', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=1', steps: [botPage, gear, waitFor('gear-slack')], note: 'v0.8.6: what people in Slack read about it, apart from its instructions.' },
+  { id: 'bot-slack-sent', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=1', steps: [botPage, gear, fill('gear-slack-description', 'Sorts what comes in and answers what it can.'), click('gear-slack-save'), waitFor('[data-testid="gear-slack-said"]:has-text("Saved.")')], note: 'v0.8.6: sent.' },
+  { id: 'bot-slack-long', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=1', steps: [botPage, gear, fill('gear-slack-description', 'Sorts what comes in and answers what it can. '.repeat(4).trim())], note: 'v0.8.6: Slack takes 140 characters.' },
+  { id: 'bot-slack-refused', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=profile', steps: [botPage, gear, fill('gear-slack-description', 'Sorts what comes in and answers what it can.'), click('gear-slack-save'), waitFor('gear-slack-trouble')], note: 'v0.8.6: Slack refused it.' },
+  { id: 'bot-delete-slack', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=1', steps: [botPage, gear, click('gear-delete'), waitFor('bot-delete-slack-app')], note: 'v0.8.6: the box for its Slack app starts empty.' },
+  { id: 'bot-delete-slack-ticked', surface: BOTS, query: '&slack=connected&slackmanage=complete&slackchannel=1', steps: [botPage, gear, click('gear-delete'), click('bot-delete-slack-app')], note: 'v0.8.6: the button says so.' },
+  { id: 'bot-delete-slack-nopair', surface: BOTS, query: '&slack=connected&slackmanage=first&slackchannel=1', steps: [botPage, gear, click('gear-delete'), waitFor('bot-delete-slack-app')], note: 'v0.8.6: without the app configuration tokens Gian can’t delete it.' },
+  { id: 'bot-deleted-refused', surface: 'Toasts', query: '&slack=connected&slackmanage=complete&slackchannel=app', steps: [botPage, gear, click('gear-delete'), click('bot-delete-slack-app'), click('bot-delete-confirm'), pause(500)], note: 'v0.8.6: the bot is deleted, its app isn’t.' },
   { id: 'panels-preview', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('topbar-mode-preview')], note: 'Browser and Terminal are desktop-only; the harness shows them disabled.' },
   { id: 'panels-files', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('session-side-tab-file')] },
   { id: 'panels-git', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('session-side-tab-git')] },
@@ -251,9 +323,9 @@ export const SCENES = [
   { id: 'slack-bridge-bind-checking', surface: SB_SURFACE, query: '&slack=connected&slackhang=bind', steps: [...sbConnect, click('sb-connect-submit')], mockup: 'slack-bridge#bind-checking' },
   { id: 'slack-bridge-bind-failed', surface: SB_SURFACE, query: '&slack=connected&slackbind=fail', steps: [...sbConnect, click('sb-connect-submit'), waitFor('sb-connect-failed')], mockup: 'slack-bridge#bind-failed' },
   { id: 'slack-bridge-replace', surface: SB_SURFACE, query: '&slack=error', steps: [SB, SB_PAGE, SB_BOTS, click('[data-testid="sb-bot-error-bot-02"] button'), fill('sb-replace-app-token', 'xapp-EXAMPLE-0000-0000')], mockup: 'slack-bridge#replace' },
-  { id: 'slack-bridge-primary', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_CHANNELS, scrollSettingsTo('sb-legacy'), click('sb-shared-more'), click('[role="menuitem"]:has-text("Replace tokens…")'),
-    click('sb-shared-replace-app'), fill('sb-shared-app-token', 'xapp-EXAMPLE-0000-0000'), click('sb-shared-check'), waitFor('sb-shared-result')], mockup: 'slack-bridge#primary', note: '0.8.3: the owner token left the shared app (its own row under You on Slack).' },
-  { id: 'slack-bridge-primary-test', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_CHANNELS, click('sb-shared-test-button'), waitFor('sb-shared-test'), scrollSettingsTo('sb-legacy')], mockup: 'slack-bridge#primary-test' },
+  { id: 'slack-bridge-primary', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-more'), click('[role="menuitem"]:has-text("Replace tokens…")'),
+    fill('sb-setup-app-input', 'xapp-EXAMPLE-0000-0000'), click('sb-setup-tokens-check'), waitFor('sb-setup-tokens-result')], note: 'v0.8.6: all three tokens of Gian’s own app in one dialog; an older Host.' },
+  { id: 'slack-bridge-primary-test', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-test-button'), waitFor('sb-setup-test')], note: 'v0.8.6: the test is on the Workspace setup card.' },
   { id: 'slack-bridge-unmap', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_CHANNELS, click('sb-channel-stop-ch-release-notes'), click('sb-stop-confirm'), waitFor('.ui-toast')], mockup: 'slack-bridge#unmap', note: '0.8.3: Stop relaying asks first (sb-stop-dialog).' },
   { id: 'slack-bridge-dirty', surface: SB_SURFACE, query: '&slack=connected', steps: sbDirty, mockup: 'slack-bridge#dirty', note: 'Two reactions and one channel; the mockup also turns on automatic channels.' },
   { id: 'slack-bridge-saving', surface: SB_SURFACE, query: '&slack=connected&slackhang=config', steps: [...sbDirty, click('sb-save')], mockup: 'slack-bridge#saving' },
@@ -266,8 +338,32 @@ export const SCENES = [
   { id: 'slack-bridge-undelivered', surface: SB_SURFACE, query: '&slack=undelivered', steps: [SB, SB_PAGE, SB_CHANNELS], note: '0.8.4: messages that never reached Slack, one line per conversation.' },
   { id: 'slack-bridge-sync-error', surface: SB_SURFACE, query: '&slack=sync-error', steps: [SB, SB_PAGE, SB_CHANNELS], note: '0.8.3 WS-4: syncErrorCode missing_scope.' },
   { id: 'slack-bridge-stop-relay', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, SB_CHANNELS, click('sb-channel-stop-ch-launch-plan'), waitFor('sb-stop-dialog')], note: '0.8.3 WS-4: Stop relaying confirm (local history is kept).' },
-  { id: 'slack-bridge-owner-token', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-owner-token-set'), waitFor('sb-owner-token-dialog'), fill('sb-owner-token-input', 'xoxp-EXAMPLE-0000-0000')], note: '0.8.3 WS-4: optional owner token (masked field).' },
-  { id: 'slack-bridge-app-tokens', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_BOTS, click('sb-app-tokens-set'), waitFor('sb-app-tokens-dialog')], note: '0.8.3 WS-4: the app management token pair.' },
+  { id: 'slack-bridge-owner-token', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-user-set'), waitFor('sb-setup-tokens-dialog'), fill('sb-setup-user-input', 'xoxp-EXAMPLE-0000-0000')], note: 'v0.8.6: the owner’s user token alone, from its line on the card (masked field).' },
+  { id: 'slack-bridge-app-tokens', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-pair-set'), waitFor('sb-app-tokens-dialog')], note: 'v0.8.6: the app configuration tokens, from their line on the card.' },
+  // v0.8.6: the Workspace setup card on a Host that keeps Slack and Gian the same (`&slackmanage=`), in every state.
+  { id: 'slack-trouble-channel', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete&slackwarning=conversations.rename%7Cch-design-review%7Cmissing_scope', steps: [SB, SB_PAGE, SB_CHANNELS, waitFor('sb-channel-trouble')], note: 'v0.8.6: a change of a channel that Slack refused.' },
+  { id: 'slack-trouble-several', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete&slackwarning=conversations.setTopic%7Cch-release-notes%7Crate_limited,conversations.rename%7Cch-design-review%7Cmissing_scope', steps: [SB, SB_PAGE, SB_CHANNELS, waitFor('sb-channel-trouble')], note: 'v0.8.6: two changes that Slack refused, the newest first.' },
+  { id: 'slack-trouble-bot', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete&slackwarning=apps.manifest.update%7Cbot-02%7Crate_limited', steps: [SB, SB_PAGE, SB_BOTS, waitFor('sb-bot-trouble-bot-02')], note: 'v0.8.6: a change of a bot that Slack refused.' },
+  { id: 'slack-left-app', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete&slackleft=1', steps: [SB, SB_PAGE, SB_BOTS, waitFor('sb-left-delete-bot-05')], note: 'v0.8.6: a bot deleted in Gian whose Slack app is left.' },
+  { id: 'slack-left-app-delete', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete&slackleft=1', steps: [SB, SB_PAGE, SB_BOTS, click('sb-left-delete-bot-05'), waitFor('sb-left-dialog')], note: 'v0.8.6: its own Yes for the second try.' },
+  { id: 'slack-setup-first', surface: SB_SURFACE, query: '&slack=setup&slackmanage=first', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: nothing is saved yet; the bridge is off.' },
+  { id: 'slack-setup-first-tokens', surface: SB_SURFACE, query: '&slack=setup&slackmanage=first', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-open'), waitFor('sb-setup-tokens-dialog')], note: 'v0.8.6: the first run: steps, the manifest and three fields.' },
+  { id: 'slack-setup-half', surface: SB_SURFACE, query: '&slack=connected&slackmanage=half', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: some of the five things are missing.' },
+  { id: 'slack-setup-unchecked', surface: SB_SURFACE, query: '&slack=connected&slackmanage=unchecked', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: everything is saved, nobody has looked at the permissions.' },
+  { id: 'slack-setup-lacks', surface: SB_SURFACE, query: '&slack=connected&slackmanage=lacks', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: an app from an older version needs the update.' },
+  { id: 'slack-setup-update', surface: SB_SURFACE, query: '&slack=connected&slackmanage=lacks', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-review'), waitFor('sb-app-update-dialog')], note: 'v0.8.6: what the update adds, in words.' },
+  { id: 'slack-setup-waiting', surface: SB_SURFACE, query: '&slack=connected&slackmanage=lacks', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-review'), click('sb-app-update-confirm'), waitFor('sb-setup-waiting')], note: 'v0.8.6: updated in Slack, not installed again: not done.' },
+  { id: 'slack-setup-waiting-kept', surface: SB_SURFACE, query: '&slack=connected&slackmanage=pending', steps: [SB, SB_PAGE, SB_BOTS, waitFor('sb-setup-check')], note: 'v0.8.6: the same in another browser, from the Host’s own word.' },
+  { id: 'slack-setup-waiting-old', surface: SB_SURFACE, query: '&slack=connected&slackmanage=pending', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-check-now'), pause(400)], note: 'v0.8.6: a check finds that the tokens are still the old ones.' },
+  { id: 'slack-setup-done', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: everything is there: one line for each thing.' },
+  { id: 'slack-setup-menu', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete', keepMouse: true, steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-more'), waitFor('[role="menu"]')], note: 'v0.8.6: what the card can still do when it is done.' },
+  { id: 'slack-setup-bad-app', surface: SB_SURFACE, query: '&slack=connected&slackmanage=bad-app', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: Slack no longer accepts the app-level token.' },
+  { id: 'slack-setup-bad-user', surface: SB_SURFACE, query: '&slack=connected&slackmanage=bad-user', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-test-button'), waitFor('sb-setup-test')], note: 'v0.8.6: the test finds a user token that Slack refuses.' },
+  { id: 'slack-setup-bad-pair', surface: SB_SURFACE, query: '&slack=connected&slackmanage=bad-pair', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: the app configuration tokens are refused.' },
+  { id: 'slack-setup-expired', surface: SB_SURFACE, query: '&slack=connected&slackmanage=expired', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: the app configuration tokens ran out.' },
+  { id: 'slack-setup-offline', surface: SB_SURFACE, query: '&slack=connected&slackmanage=offline', steps: [SB, SB_PAGE, SB_BOTS], note: 'v0.8.6: the check couldn’t reach Slack.' },
+  { id: 'slack-setup-member', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-member-more'), click('[role="menuitem"]:has-text("Change…")'), waitFor('sb-member-dialog')], note: 'v0.8.6: the member ID in its own small dialog.' },
+  { id: 'slack-setup-remove', surface: SB_SURFACE, query: '&slack=connected&slackmanage=complete', steps: [SB, SB_PAGE, SB_BOTS, click('sb-setup-user-more'), click('[role="menuitem"]:has-text("Remove…")'), waitFor('sb-clear-user-dialog')], note: 'v0.8.6: what stops working without the user token.' },
   { id: 'slack-bridge-app-created', surface: SB_SURFACE, query: '&slack=apps', steps: [SB, SB_PAGE, SB_BOTS, click('sb-bot-create-app-bot-03'), waitFor('sb-app-created-bot-03')], note: '0.8.3 WS-4: Create Slack app answered install_required; Install in Slack / Generate app token, then Connect.' },
   { id: 'slack-bridge-app-connect', surface: SB_SURFACE, query: '&slack=apps', steps: [SB, SB_PAGE, SB_BOTS, click('sb-bot-create-app-bot-03'), click('sb-app-connect-bot-03'), waitFor('sb-connect-dialog')], note: '0.8.3 WS-4: bind + verify opens on Paste tokens with the new app ID.' },
   { id: 'slack-bridge-app-update', surface: SB_SURFACE, query: '&slack=apps', keepMouse: true, steps: [SB, SB_PAGE, SB_BOTS, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Update Slack app…")'), waitFor('sb-app-update-dialog')], note: '0.8.3 WS-4: Update replaces the manifest (warning).' },
@@ -284,6 +380,10 @@ export const SCENES = [
   { id: 'settings-connectors-builtin', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('[data-testid="conn8-row-gian-builtin"]')], note: 'WS-3c: Gian Built-in MCP (always on).' },
   { id: 'settings-connectors-filter', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:build monitor"]'), waitFor('conn8-inbound')], note: 'WS-3c: the Inbound filter on the title row; an inbound connector with its connected bot and the flattened configuration card.' },
   { id: 'settings-connectors-empty', surface: 'Settings › Connectors & MCP', query: '', steps: [settings('connectors')], note: 'WS-3c: nothing registered yet (built-ins only).' },
+  { id: 'connectors-agents', surface: 'Connectors', query: '&connectors=agents', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: one switch for each agent and server.' },
+  { id: 'connectors-agents-off', surface: 'Connectors', query: '&connectors=agents-off', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: servers that are off or don’t work.' },
+  { id: 'connectors-agents-old', surface: 'Connectors', query: '&connectors=agents-old', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: bots had switches of their own.' },
+  { id: 'connectors-agents-computer-use', surface: 'Connectors', query: '&connectors=agents', steps: [scope('connectors'), click('conn8-row-computer-use')], note: 'v0.8.6: the agents on one server’s page.' },
   { id: 'settings-connectors-add', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-add-button')], note: 'WS-3c: the Add dialog.' },
   { id: 'settings-files', surface: 'Settings › General › Workbench', query: '', steps: [settings('files')], mockup: 'settings-shell#files', note: 'FilesGitPage (WS-3b): Files, Diffs, History, Side Chat.' },
   { id: 'settings-browser', surface: 'Settings › General › Browser & Terminal', query: '', steps: [settings('browser')], note: 'BrowserPage (WS-3b); clearing Browser data is desktop-only.' },
@@ -338,6 +438,32 @@ export const SCENES = [
   { id: 'agents-px-catalog-error', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-error', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-error' },
   { id: 'ws7-agents-github-hint', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-rate-limited', steps: [settings('agents'), click('agent-row-ag-claude')], note: 'v0.8.4 supersedes WS-7: a rate-limited catalog sync shows the plain catalog note; Sign in with GitHub was removed.' },
   { id: 'v084-profile-account', surface: 'Settings › Profile & Account', query: '&desktop=1', steps: [settings('profile')], note: 'v0.8.4: the Account card has no GitHub row; Agents keep their own sign-in.' },
+
+  // v0.8.6: the nine official Agents (acceptance/nine-seed.ts), `in` signed in and set up, `out` not.
+  ...[['zcode', 'in'], ['zcode', 'out'], ['mcode', 'in'], ['mcode', 'out'], ['pi', 'in'], ['pi', 'out']].flatMap(([agent, state]) => [
+    ...['launch', 'defaults', 'usage', 'home'].map(tab => ({ id: `nine-${agent}-${tab}-${state}`, surface: 'Settings › Agents & Usage', query: `&nine=${state}`,
+      steps: [settings('agents'), click(`agent-row-nine-${agent}`), click(`agent-tab-${tab}`), pause(500)] })),
+    { id: `nine-${agent}-new-session-${state}`, surface: 'New session', query: `&nine=${state}&panels=1`, steps: [scope('bots'), nineNew(agent)] },
+    { id: `nine-${agent}-session-${state}`, surface: 'Session', query: `&nine=${state}`, steps: [nineSession(agent)] },
+  ]),
+  // Nobody is signed in: the first message, and the same session after the sign-in.
+  ...[['pi', [nineSession('pi'), pause(1500)]], ['zcode', [nineSession('zcode'), nineSay('.composer [contenteditable="true"]', 'Tidy up the release script, please.')]], ['new-session', [scope('bots'), nineNew('mcode'), nineSay('[data-testid="ns-message-input"]', 'Explain the cart tests, please.')]],
+    ['details', [nineSession('pi'), pause(1500), text('Show details')]], ['began', [nineSession('pi'), pause(1500), nineSignsIn]], ['zcode-began', [nineSession('zcode'), nineSay('.composer [contenteditable="true"]', 'Tidy up the release script, please.'), nineSignsIn]],
+  ].flatMap(([id, steps]) => [undefined, { width: 760, height: 900 }].map(viewport => ({ id: `nine-refused-${id}${viewport ? '-narrow' : ''}`, surface: id === 'new-session' ? 'New session' : 'Session', query: `&nine=out&first=failed${id === 'new-session' ? '&panels=1' : ''}`, steps, ...(viewport && { viewport }) }))),
+  { id: 'nine-status', surface: 'Session', query: '&nine=in', steps: [nineSession('mcode'), text('Status'), pause(400)] },
+  // Log in: which account, then the terminal; what a Host says that starts none.
+  ...[['nine-login', '', 'mcode'], ['nine-login-zcode', '', 'zcode'],
+    ['nine-login-chosen', '', 'mcode', 'China account'], ['nine-login-open', '', 'mcode', 'China account', true], ['nine-login-zcode-open', '', 'zcode', 'Z.ai', true], ['nine-login-saved', '', 'mcode', 'Leave it to MiniMax Code', true],
+    ['nine-login-slow', '&login=slow', 'mcode', 'China account', true], ['nine-login-older', '&login=older', 'mcode', 'China account', true], ['nine-login-older-zcode', '&login=older', 'zcode', 'BigModel', true],
+    ['nine-login-refused', '&login=refused', 'zcode', 'Z.ai', true], ['nine-login-failed', '&login=failed', 'mcode', 'Global account', true], ['nine-login-broken', '&login=broken', 'mcode', 'Global account', true],
+  ].map(([id, login, agent, account, start]) => ({ id, surface: 'Settings › Agents & Usage', query: `&nine=out${login}`, keepMouse: true,
+    steps: [settings('agents'), click(`agent-row-nine-${agent}`), click('agent-tab-home'), click('agent-login'), pause(300), ...(account ? [text(account)] : []), ...(start ? [click('agent-login-start'), pause(600)] : [])] })),
+  { id: 'nine-guide', surface: 'Getting Started guide', query: '&nine=out&guide=1', steps: [scope('bots'), pause(1200)], viewport: { width: 1440, height: 1100 } },
+  { id: 'nine-guide-in', surface: 'Getting Started guide', query: '&nine=in&guide=1', steps: [scope('bots'), pause(1200)], viewport: { width: 1440, height: 1100 } },
+  { id: 'nine-guide-narrow', surface: 'Getting Started guide', query: '&nine=out&guide=1', steps: [scope('bots'), pause(1200)], viewport: { width: 760, height: 1100 } },
+  { id: 'nine-new-bot', surface: 'New assistant', query: '&nine=in&panels=1', keepMouse: true, steps: [scope('bots'), click('bots8-add-row'), pause(400), click('new-assistant-agent'), pause(400)] },
+  { ...MB, id: 'menubar-nine', query: '&menubar=nine', note: 'v0.8.6: tokens of the new Agents; four report no usage and offer no refresh.' },
+  { ...MB, id: 'menubar-nine-end', query: '&menubar=nine', steps: [scrollTo('[aria-label="Accounts without quota data"]')] },
 
   // v0.8.2 WS-7: final acceptance fixes (Settings search, the IM keys in Shortcuts).
   { id: 'ws7-search-run-bots', surface: 'Command palette ⌘K', query: '', keepMouse: true, steps: [palette, type('run bots'), pause(300)], note: 'WS-7: Settings search finds Run bots in the Agents page header.' },

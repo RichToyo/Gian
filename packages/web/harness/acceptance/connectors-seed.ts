@@ -4,7 +4,10 @@
  * `&connectors=none` has none, `=empty` one without an event, `=full` a bot and
  * a minute that are nearly full, `=driver-<state>` one that installs the driver
  * of Computer Use and is at that state, `=commands` one that runs commands for
- * the agents, with their folder, variables and secrets. `window.connectorsHost` is there for scripts:
+ * the agents, with their folder, variables and secrets. `=agents` is a Host with
+ * a switch for each agent (v0.8.6), and with `-off` some servers don't work or are
+ * off, `-old` its bots had switches before, `-many` more agents and servers,
+ * `-none` no agent, `-failed` can't say it, `-loading` doesn't answer. `window.connectorsHost` is there for scripts:
  * its `event()` reaches the page over the socket, like a real one.
  */
 import { ConnectorsHost, HOST_ANSWERS, iso } from '../../test/fixtures/connectors-host.js';
@@ -14,6 +17,7 @@ const min = 60 * s;
 
 export function seedConnectors(variant: string | null, tell: (frame: unknown) => void): ConnectorsHost {
   const host = new ConnectorsHost();
+  const isAgents = /^agents(-|$)/.test(variant ?? '');
   host.dir = '/data/gian';
   host.onChanged = botId => tell({ type: 'connectors:changed', bot_id: botId });
   (window as unknown as { connectorsHost: ConnectorsHost }).connectorsHost = host;
@@ -51,17 +55,39 @@ export function seedConnectors(variant: string | null, tell: (frame: unknown) =>
     { id: 'calendar', name: 'Team calendar', description: 'Reads the calendar of the team', icon: 'globe', transport: 'streamable-http', url: 'https://calendar.example.test/mcp', args: [], env_keys: [], enabled: true },
     { id: 'staging', name: 'Staging database', icon: 'db', transport: 'stdio', command: 'db-mcp', args: ['--readonly'], env_keys: [], enabled: false },
   ];
-  if (variant === 'commands') {
+  if (variant === 'commands' || isAgents) {
     host.gateway = true;
     host.folders.push('/data/my notes');
     Object.assign(host.servers[0]!, { cwd: '/data/my notes', env: { SEARCH_LANGUAGE: 'en' }, secret_env_keys: ['SEARCH_TOKEN'], env_keys: ['PROXY_REGION'] });
     host.keychain.set('notes SEARCH_TOKEN', 'kept');
   }
-  const launch = { command: '/opt/tools/search-mcp', env: ['SEARCH_TOKEN'], env_missing: variant === 'commands' ? [] : ['SEARCH_LANGUAGE'] };
+  const launch = { command: '/opt/tools/search-mcp', env: ['SEARCH_TOKEN'], env_missing: variant === 'commands' || isAgents ? [] : ['SEARCH_LANGUAGE'] };
   host.checks = { notes: { ...HOST_ANSWERS.health_command, ...launch, duration_ms: 1 }, tracker: HOST_ANSWERS.health_http_refused! };
   host.tests = {
     notes: { ...HOST_ANSWERS.test_command, ...launch, duration_ms: 212, tools: [{ name: 'search_notes', description: 'Finds notes that contain some words' }, { name: 'read_note', description: 'Reads one note' }] },
     tracker: { ...HOST_ANSWERS.test_http, ...HOST_ANSWERS.health_http_refused, ok: false, tools: [] },
   };
+  if (isAgents) seedAgents(host, variant!);
   return host;
+}
+
+/** Its agents are those of `&agents=seed`, and its bots run on two of them. */
+function seedAgents(host: ConnectorsHost, variant: string): void {
+  host.agents = [{ id: 'ag-claude', name: 'Claude Code' }, { id: 'ag-codex', name: 'Codex (work)' }, { id: 'ag-antigravity', name: 'Antigravity' }];
+  host.agentsWithout = { 'computer-use': ['ag-codex'], notes: ['ag-antigravity'] };
+  Object.assign(host.computerUse!, { enabled: true });
+  Object.assign(host.computerUse!.status as object, { enabled: true, daemon_running: true });
+  if (variant === 'agents-off') {
+    Object.assign(host.computerUse!, { enabled: false });
+    host.browserUse = { ...host.browserUse, driver: 'unavailable', driver_note: 'Desktop Browser broker is unavailable' };
+    host.checks.notes = { ...HOST_ANSWERS.health_command_missing, command: '/opt/tools/search-mcp', env: [], env_missing: [] };
+  }
+  if (variant === 'agents-old') host.agentsWithout = {};
+  if (variant === 'agents-none') host.agents = [];
+  if (variant === 'agents-many') {
+    host.agents.push({ id: 'ag-kimi', name: 'Kimi Code' }, { id: 'ag-grok', name: 'Grok Build' }, { id: 'ag-research', name: 'Claude Code for long research' });
+    for (const [id, name, icon] of [['mail', 'Mail', 'mail'], ['charts', 'Charts and reports', 'pulse'], ['tickets', 'Support tickets', 'chat'], ['deploy', 'Deployments', 'terminal']] as const) {
+      host.servers.push({ id, name, icon, transport: 'stdio', command: `/opt/tools/${id}-mcp`, args: [], env_keys: [], enabled: true });
+    }
+  }
 }

@@ -67,6 +67,11 @@ test('the explicit Proxy mock profile uses one generic pluginId entry map', () =
 });
 
 test('the Proxy mock profile is derived for every shipping package with an owned entry', async () => {
+  const newProfiles = {
+    zcode: ['com.zhipu.zcode', 'shared', 'input.skill'],
+    minimax: ['io.minimax.code', 'session', 'catalog.modeSemantics'],
+    pi: ['works.earendil.pi', 'session', 'session.fork.atTurn'],
+  };
   for (const provider of shippingProxyIds) {
     const definition = proxyDefinitions.find(item => item.id === provider);
     const env = createE2eEnvironment({ PATH: '/bin' }, {
@@ -84,6 +89,12 @@ test('the Proxy mock profile is derived for every shipping package with an owned
     );
     assert.ok(JSON.parse(env.GIAN_E2E_PROXY_CAPABILITIES).length > 0);
     await access(JSON.parse(env.GIAN_DEV_PROXY_ENTRIES)[definition.pluginId]);
+    if (newProfiles[provider]) {
+      const [pluginId, scope, capability] = newProfiles[provider];
+      assert.equal(env.GIAN_E2E_PROXY_PLUGIN_ID, pluginId);
+      assert.equal(env.GIAN_E2E_PROXY_PROCESS_SCOPE, scope);
+      assert.ok(JSON.parse(env.GIAN_E2E_PROXY_CAPABILITIES).includes(capability));
+    }
     if (provider === 'antigravity') {
       assert.equal(definition.pluginId, 'io.gian.antigravity');
       assert.equal(env.GIAN_E2E_PROXY_PROCESS_SCOPE, 'shared');

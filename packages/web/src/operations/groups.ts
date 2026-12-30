@@ -74,13 +74,27 @@ export const runSetGroupMembership = define(
 );
 
 /** Somebody else with an account, from the Host's directory of members. */
-export interface DirectoryPerson { id: string; name: string; environmentName: string | null }
+export interface DirectoryPerson {
+  id: string;
+  name: string;
+  environmentName: string | null;
+  /** A bot of Slack's; every other bot comes from the bots here and of paired Gians. */
+  bot?: true;
+}
 
-/** The people a channel can take (`GET /api/im/members`), without the owner. */
-export async function readDirectoryPeople(signal?: AbortSignal): Promise<DirectoryPerson[]> {
-  const { members = [] } = relabelRetiredCompanyIm(await imRequest<{ members?: ImMember[] }>('members', 'GET', undefined, signal));
-  return members.filter(member => member.kind === 'human' && member.status === 'active' && !member.is_local)
-    .map(member => ({ id: member.id, name: member.display_name || member.handle, environmentName: member.host_label }));
+/** Whom the Host knows from Slack. Its own list says so nowhere else. */
+export const isSlackMember = (id: string): boolean => id.startsWith('slack_');
+
+/** The people a channel can take (`GET /api/im/members`), without the owner.
+ *  With `slack` (0.8.6) also the people and bots of the Slack workspace; a Host
+ *  that doesn't know them leaves them out. */
+export async function readDirectoryPeople(signal?: AbortSignal, slack = false): Promise<DirectoryPerson[]> {
+  const { members = [] } = relabelRetiredCompanyIm(await imRequest<{ members?: ImMember[] }>(slack ? 'members?include_slack=true' : 'members', 'GET', undefined, signal));
+  return members.filter(member => (member.kind === 'human' || isSlackMember(member.id)) && member.status === 'active' && !member.is_local)
+    .map(member => ({
+      id: member.id, name: member.display_name || member.handle, environmentName: isSlackMember(member.id) ? 'Slack' : member.host_label,
+      ...(member.kind === 'bot' ? { bot: true as const } : {}),
+    }));
 }
 
 const membersOf = (channelId: string) => `conversations/${encodeURIComponent(channelId)}/members`;
@@ -97,6 +111,87 @@ export const runRemovePerson = define(
   (input: { channelId: string; memberId: string }) => `group-person:${input.channelId}:${input.memberId}`,
   input => membership(imRequest(`${membersOf(input.channelId)}/${encodeURIComponent(input.memberId)}`, 'DELETE')),
 );
+
+// ── A channel itself (0.8.6) ───────────────────────────────────────────────
+//
+// Gian's own store of conversations, which older Hosts have too. One with a
+// Slack Bridge that manages channels brings each change to a private channel
+// there after its answer; `slackWarning` is only what it knows by then.
+
+const channelPath = (channelId: string) => `conversations/${encodeURIComponent(channelId)}`;
+
+/** Why a change of a channel was refused, for the words the page has for it. */
+export const CHANNEL_FORBIDDEN = 'channel-forbidden';
+export const CHANNEL_GONE = 'channel-gone';
+const ofChannel = <T>(write: Promise<T>): Promise<T> => write.catch((error: unknown) => {
+  if (!(error instanceof ImRequestError)) throw error;
+  throw error.status === 403 ? new Error(CHANNEL_FORBIDDEN) : error.status === 404 ? new Error(CHANNEL_GONE) : error;
+});
+
+/** What the change did in Slack, as far as the Host can say at once. */
+export interface SlackOutcome { slackWarning?: string }
+
+/** A channel as Gian's store has it. */
+export interface ChannelRecord { id: string; name: string | null; topic: string | null; archived_at?: string | null }
+
+export interface ChannelChange { name?: string; topic?: string; archived?: boolean }
+
+export const runUpdateChannel = define(
+  'group.update',
+  (input: { channelId: string; change: ChannelChange }) => `group-update:${input.channelId}:${JSON.stringify(input.change)}`,
+  input => ofChannel(imRequest<{ conversation: ChannelRecord }>(channelPath(input.channelId), 'PATCH', input.change)),
+);
+
+export const runArchiveChannel = define(
+  'group.archive',
+  (input: { channelId: string }) => `group-archive:${input.channelId}`,
+  input => ofChannel(imRequest<{ ok?: boolean }>(`${channelPath(input.channelId)}/archive`, 'POST', {})),
+);
+
+/** For good. `archiveSlack` archives its private channel in Slack as well;
+ *  without it nothing changes there. */
+export const runDeleteChannel = define(
+  'group.delete',
+  (input: { channelId: string; archiveSlack: boolean }) => `group-delete:${input.channelId}`,
+  input => ofChannel(imRequest<SlackOutcome & { slackArchived?: boolean }>(`${channelPath(input.channelId)}${input.archiveSlack ? '?archive_slack=true' : ''}`, 'DELETE')),
+);
+
+export const runLeaveChannel = define(
+  'group.leave',
+  (input: { channelId: string; memberId: string }) => `group-leave:${input.channelId}`,
+  input => ofChannel(imRequest<SlackOutcome>(`${membersOf(input.channelId)}/${encodeURIComponent(input.memberId)}`, 'DELETE')),
+);
+
+export const runJoinChannel = define(
+  'group.join',
+  (input: { channelId: string }) => `group-join:${input.channelId}`,
+  input => ofChannel(imRequest<SlackOutcome & { conversation?: ChannelRecord }>(`${channelPath(input.channelId)}/join`, 'POST', {})),
+);
+
+/** Whoever is in the channel already is asked into it again: the Host invites
+ *  in Slack whom it couldn't invite before. */
+export const runInviteAgain = define(
+  'group.inviteAgain',
+  (input: { channelId: string; memberIds: readonly string[] }) => `group-invite:${input.channelId}`,
+  input => membership(imRequest(membersOf(input.channelId), 'POST', { member_ids: input.memberIds })),
+);
+
+/** One channel, archived or not. */
+export async function readChannel(channelId: string, signal?: AbortSignal): Promise<{ conversation: ChannelRecord; members: ImMember[] }> {
+  const { conversation, members = [] } = await imRequest<{ conversation: ChannelRecord; members?: ImMember[] }>(channelPath(channelId), 'GET', undefined, signal);
+  return { conversation, members };
+}
+
+/** The archived channels, the last archived first. `more`: there are more
+ *  channels than the Host lists at once, so some may be missing. */
+export async function readArchivedChannels(signal?: AbortSignal): Promise<{ channels: ChannelRecord[]; more: boolean }> {
+  const { conversations = [], has_more: more = false } = await imRequest<{ conversations?: Array<{ conversation: ChannelRecord }>; has_more?: boolean }>(
+    'conversations?kind=channel&limit=100', 'GET', undefined, signal);
+  return {
+    channels: conversations.map(row => row.conversation).filter(one => !!one.archived_at).sort((a, b) => String(b.archived_at).localeCompare(String(a.archived_at))),
+    more,
+  };
+}
 
 export const runSetGroupVisibility = define(
   'group.visibility',

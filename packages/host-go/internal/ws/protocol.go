@@ -499,6 +499,7 @@ type EventsSubscribedMessage struct {
 
 // OperationError carries structured error info in operation:result.
 type OperationError struct {
+	Status  int    `json:"status,omitempty"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -574,13 +575,4 @@ func validateAttentionLookup(raw []byte) ([]AttentionInboxRef, error) {
 
 func isValidSubscriptionSessionID(id string) bool {
 	return isBoundedString(id, 1, SubscriptionIDMaxLen)
-}
-
-func isAllowedAttentionOutbound(msgType string) bool {
-	switch msgType {
-	case "auth_ok", "attention", "attention:control", "attention:badge":
-		return true
-	default:
-		return false
-	}
 }

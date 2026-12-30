@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RichToyo/gian-proxies-go/internal/zcode"
 	sdk "github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
 )
 
@@ -31,9 +32,11 @@ var proxies = []proxy{
 	{"dsh-proxy", "dsh", "ai.deepseek.harness", "shared"},
 	{"grok-proxy", "grok", "grok", "session"},
 	{"kimi-proxy", "kimi", "kimi", "shared"},
+	{"zcode-proxy", "zcode", "com.zhipu.zcode", "shared"},
+	{"minimax-proxy", "mcode", "io.minimax.code", "session"},
+	{"pi-proxy", "pi", "works.earendil.pi", "session"},
 }
 
-var zcode = proxy{"zcode-proxy", "zcode", "com.zhipu.zcode", "shared"}
 var binDir string
 
 func TestArtifactProxyCoverage(t *testing.T) {
@@ -80,7 +83,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	args = append(args, "./testdata/cli", "../internal/cmd/pack-ustar")
-	for _, pr := range append(proxies, zcode) {
+	for _, pr := range proxies {
 		args = append(args, "./"+pr.name)
 	}
 	cmd := exec.Command("go", args...)
@@ -139,7 +142,26 @@ func launch(t *testing.T, pr proxy, bootstrap bool) *client {
 	script := fmt.Sprintf("#!/bin/sh\nexec '%s/cli' '%s' %s \"$@\"\n", strings.ReplaceAll(binDir, "'", "'\\''"), strings.ReplaceAll(dir, "'", "'\\''"), pr.cli)
 	check(t, os.WriteFile(stub, []byte(script), 0700))
 	cmd := command(t, dir, pr.name)
-	cmd.Env = append(cmd.Env, "GIAN_RUNTIME_BIN="+stub, "GIAN_NODE_BIN="+stub, "GIAN_DSH_HOST_ENTRY="+stub, "GIAN_PLUGIN_DATA_DIR="+dir)
+	entry := stub
+	if pr.cli == "zcode" {
+		// The fake Node executable still receives a complete pinned CLI layout.
+		root := filepath.Join(dir, "runtime")
+		entry = filepath.Join(root, zcode.CertifiedSource.EntryRelativePath)
+		check(t, os.MkdirAll(filepath.Join(filepath.Dir(entry), "provider"), 0700))
+		check(t, os.WriteFile(entry, []byte("// fixture"), 0600))
+		check(t, os.WriteFile(filepath.Join(filepath.Dir(entry), "provider/zcode-builtin.json"), []byte("{}"), 0600))
+		source, err := os.ReadFile("../../proxies/zcode-proxy/src/runtime/source.json")
+		check(t, err)
+		check(t, os.WriteFile(filepath.Join(root, "zcode/gian-source.json"), source, 0600))
+		integration, err := json.Marshal(obj{
+			"schemaVersion":              zcode.CertifiedSource.IntegrationVersion,
+			"upstreamEntrypointSha256":   zcode.CertifiedSource.ProtocolEntrypointSHA256,
+			"integratedEntrypointSha256": strings.Repeat("1", 64), "catalogProjectionSha256": strings.Repeat("2", 64),
+		})
+		check(t, err)
+		check(t, os.WriteFile(filepath.Join(root, "zcode/gian-integration.json"), integration, 0600))
+	}
+	cmd.Env = append(cmd.Env, "GIAN_RUNTIME_BIN="+entry, "GIAN_NODE_BIN="+stub, "GIAN_DSH_HOST_ENTRY="+stub, "GIAN_PLUGIN_DATA_DIR="+dir)
 	if bootstrap {
 		cmd.Env = append(cmd.Env, "GIAN_RUNTIME_BOOTSTRAP=1")
 	}
@@ -372,15 +394,7 @@ func (c *client) start(sid string) obj {
 }
 
 func TestCompiled(t *testing.T) {
-	testCompiled(t, proxies)
-}
-
-func TestDormantZcode(t *testing.T) {
-	testCompiled(t, []proxy{zcode})
-}
-
-func testCompiled(t *testing.T, cases []proxy) {
-	for _, pr := range cases {
+	for _, pr := range proxies {
 		t.Run(pr.name, func(t *testing.T) {
 			t.Run("health", func(t *testing.T) {
 				cmd := command(t, t.TempDir(), pr.name, "--self-test")

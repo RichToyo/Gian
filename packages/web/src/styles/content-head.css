@@ -57,6 +57,8 @@ h2.content-head-name, .content-head-title > h2 { display: block; margin: 0; over
 }
 @container content-head (max-width: 340px) {
   .content-head-actions .cv-members-stack { display: none; }
+  /* The title has the same menu, and needs the room for its name. */
+  .cv-workers-go ~ .cv-head-more { display: none; }
 }
 /* Next to nothing: the name begins where the page's words do, without its
    picture, and the state is a dot close to it. */

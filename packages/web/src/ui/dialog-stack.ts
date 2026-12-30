@@ -57,11 +57,12 @@ export const keepTrail = (frame: Element, trail: Trail): void => { trails.set(fr
 export function goBack(trail: Trail, frames = 3): void {
   const now = document.activeElement;
   if (now && now !== document.body) return;
-  const [from, ...around] = trail;
+  const from = trail[0];
   // Locked until the answer has got there: that is a matter of a moment.
   if (from?.isConnected && from.matches(':disabled') && frames > 0) { requestAnimationFrame(() => { if (open.length === 0) goBack(trail, frames - 1); }); return; }
   if (from instanceof HTMLElement && from.isConnected && !from.matches(':disabled') && from.checkVisibility?.() !== false) { from.focus({ preventScroll: true }); return; }
-  for (const element of around) {
+  // `from` itself can be a dialog: it has the focus while it is saving.
+  for (const element of trail) {
     const outer = !element.isConnected && trails.get(element);
     if (outer) { goBack(outer); return; }
     const next = element.isConnected && focusables(element)[0];

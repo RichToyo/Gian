@@ -124,11 +124,7 @@ func TestAnswerOfAVeryShortTurnIsPosted(t *testing.T) {
 	m := h.say(conv, "q-hold", "")
 	h.agentGets("turn q-hold")
 	h.eventually("the turn to have it", func() bool { return h.state(m) == "accepted" })
-	h.m45.imWakes.mu.Lock()
-	for _, e := range h.m45.imWakes.entries {
-		e.TurnID, e.Primary = "", false
-	}
-	h.m45.imWakes.mu.Unlock()
+	h.forgetTheTurn()
 	h.release()
 	h.answered(conv, "", "answer q-hold")
 	h.marked(m, "done")

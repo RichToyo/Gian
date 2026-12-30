@@ -2,7 +2,7 @@
    container is `position: relative`; the handle sits as far from its right edge
    as the pane is wide, centred on the pane's edge. Its line is the one between
    any two panes (ide-shell.css, v0.8.5): while the pointer is on it, while it is
-   dragged, and with the keyboard's focus. */
+   dragged, on a stop, and with the keyboard's focus. The pane beside it draws that. */
 .pane-resize {
   position: absolute;
   top: 0;
@@ -14,5 +14,3 @@
   touch-action: none;
   outline: none;
 }
-:root[data-pane-resizing],
-:root[data-pane-resizing] * { cursor: col-resize !important; user-select: none !important; }

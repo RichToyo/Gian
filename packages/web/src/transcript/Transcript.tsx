@@ -38,6 +38,7 @@ import {
 } from './TranscriptSelectionActions.js';
 import { EventFeedRow } from './EventFeed.js';
 import { translationKey, useMessageActs } from './message-acts.js';
+import type { MessageContextRequest, MessageFocus } from './message-focus.js';
 import type { TranslationController } from '../translation/use-translation.js';
 import { TranslationEchoPendingRow, TranslationResult, TranslationSendRow } from '../translation/TranslationControls.js';
 
@@ -82,15 +83,7 @@ function useKept(): (key: string, from: readonly unknown[], draw: () => ReactNod
   }, []);
 }
 
-function focusRequestKeyOf(focus: {
-  nonce: number;
-  messageId?: string;
-  interactionId?: string;
-  turn?: number;
-  turnId?: string;
-  documentId?: string;
-  textRevision?: string;
-} | null): string {
+function focusRequestKeyOf(focus: MessageFocus | null): string {
   if (!focus) return '';
   return [
     focus.nonce,
@@ -127,7 +120,7 @@ export function Transcript({
   pending: boolean;
   onApprove: (
     approvalId: string,
-    decision: ApprovalDecision,
+    decision: ApprovalDecision | undefined,
     answers?: Record<string, string | boolean | string[]>,
     context?: ApprovalActionContext,
   ) => void;
@@ -163,22 +156,9 @@ export function Transcript({
   /** Exact message navigation (Issue #168): when the target is not in the
    *  loaded window, `onLoadMessageContext` fetches the bounded context
    *  window (Host search context route); chat-ui scrolls once it renders. */
-  messageFocus?: {
-    messageId?: string;
-    interactionId?: string;
-    turn?: number;
-    nonce: number;
-    turnId?: string;
-    documentId?: string;
-    textRevision?: string;
-  } | null;
+  messageFocus?: MessageFocus | null;
   onConsumeMessageFocus?: () => void;
-  onLoadMessageContext?: (focus: {
-    turnId?: string;
-    turn?: number;
-    documentId?: string;
-    textRevision?: string;
-  }) => Promise<boolean>;
+  onLoadMessageContext?: (focus: MessageContextRequest) => Promise<boolean>;
   /** Explicit Back-to-latest generation from the history layer. A newer value
    *  retires the in-flight context load for the current focus and does not
    *  start another one for that same focus. */

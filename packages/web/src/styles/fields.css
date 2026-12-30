@@ -72,6 +72,9 @@ textarea.ui-input-sm { min-height: 0; padding: 6px var(--field-sm-pad); line-hei
 }
 .ui-switch[aria-checked="true"] { border-color: transparent; background: var(--accent); }
 .ui-switch[aria-checked="true"] .ui-switch-knob { transform: translateX(calc(var(--switch-w) - var(--switch-knob) - 2 * var(--switch-in))); background: var(--on-accent); }
+/* On, but nothing comes of it now: never the colour of something that works. */
+.ui-switch.is-idle[aria-checked="true"] { background: var(--line-control); }
+.ui-switch.is-idle[aria-checked="true"] .ui-switch-knob { background: var(--surface); }
 .ui-switch:disabled { cursor: default; border-color: var(--text-disabled); }
 .ui-switch:disabled .ui-switch-knob { background: var(--text-disabled); }
 .ui-switch[aria-checked="true"]:disabled { border-color: transparent; background: var(--surface-3); }

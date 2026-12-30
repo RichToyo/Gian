@@ -104,15 +104,6 @@ export function usePendingApprovalFor(sessionId: string, approvalId?: string): P
   return undefined;
 }
 
-/** The record for one pending approval — undefined means NOT SYNCED (never
- *  "no native options"; the caller distinguishes the two). */
-export function peekPendingApproval(
-  sessionId: string,
-  approvalId: string,
-): PendingApprovalRecord | undefined {
-  return records.get(keyOf(sessionId, approvalId));
-}
-
 /** Test helper. */
 export function __resetPendingApprovals(): void {
   records = new Map();

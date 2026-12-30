@@ -162,16 +162,6 @@ export interface CatalogActionDescriptor {
   reason?: string;
 }
 
-/** Known standard Action ids (proposal §9.4). Unknown ids in a catalog are
- *  parsed but ignored by gating (forward compatibility, §9.4). */
-export const KNOWN_CATALOG_ACTION_IDS = [
-  'sidechat.create',
-  'session.fork',
-  'session.fork.atTurn',
-] as const;
-
-export type KnownCatalogActionId = typeof KNOWN_CATALOG_ACTION_IDS[number];
-
 const EMPTY_CATALOG: ComposerCatalog = { configOptions: [], input: [], slashCommands: [] };
 const catalogCache = new Map<string, ComposerCatalog>();
 const catalogPromises = new Map<string, Promise<ComposerCatalog>>();

@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContents, WebContentsView } from 'electron';
+import type { BrowserWindow, Debugger, WebContents, WebContentsView } from 'electron';
 import type { GianBrowserBounds } from '@gian/shared';
 
 interface BrowserSurface {
@@ -55,4 +55,37 @@ export async function captureBrowserFrame(contents: WebContents, dipWidth: numbe
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Native bounds alone do not size a never-mounted macOS renderer. Keep the
+// override local to one operation so a later panel layout takes precedence.
+export async function withBackgroundViewport<T>(
+  cdp: Pick<Debugger, 'sendCommand'>,
+  { width, height }: GianBrowserBounds,
+  operation: () => Promise<T>,
+): Promise<T> {
+  await cdp.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  try {
+    return await operation();
+  } finally {
+    await cdp.sendCommand('Emulation.clearDeviceMetricsOverride');
+  }
+}
+
+// Detached renderers may never acknowledge wheel events. Move the layout
+// immediately without waiting for a compositor frame.
+export async function scrollBackgroundPage(
+  cdp: Pick<Debugger, 'sendCommand'>, left: number, top: number, objectId?: string,
+): Promise<void> {
+  const options = { left, top, behavior: 'instant' };
+  const result = objectId
+    ? await cdp.sendCommand('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function(options) { this.scrollBy(options); }',
+      arguments: [{ value: options }],
+    })
+    : await cdp.sendCommand('Runtime.evaluate', {
+      expression: `window.scrollBy(${JSON.stringify(options)})`,
+    });
+  if (result.exceptionDetails) throw new Error('Browser page could not scroll');
 }

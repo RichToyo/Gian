@@ -700,7 +700,7 @@ func TestGuardrailC_BrowserUnavailableDeniesBrowserTools(t *testing.T) {
 	}
 }
 
-func TestGuardrailD_PerBotBrowserOptOutAppliesToBotAndDelegatedWorkersOnly(t *testing.T) {
+func TestGuardrailD_BrowserUsesRunningAgentAndIgnoresLegacyBotOptOuts(t *testing.T) {
 	ctx := context.Background()
 	f := setupToolAccessFixture(t)
 
@@ -752,15 +752,22 @@ func TestGuardrailD_PerBotBrowserOptOutAppliesToBotAndDelegatedWorkersOnly(t *te
 		return cred.Token
 	}
 
-	// Opted-out bot AND its delegated worker MUST both be denied browser.*.
-	if body, ok := f.callTool(t, issue(optedOutBot.SessionID, mcp.RolePABot), "browser.tabs", nil); ok || !strings.Contains(body, mcp.ErrCodePermissionDenied) {
-		t.Fatalf("opted-out bot must be denied browser.tabs: ok=%v body=%s", ok, body)
+	// Both Workers run on a different agent from their delegating bots.
+	token := issue(optedOutBot.SessionID, mcp.RolePABot)
+	if body, ok := f.callTool(t, token, "browser.tabs", nil); !ok {
+		t.Fatalf("legacy bot opt-out blocked browser: %s", body)
 	}
-	if body, ok := f.callTool(t, issue(optedOutWorker.SessionID, mcp.RolePAWorker), "browser.tabs", nil); ok || !strings.Contains(body, mcp.ErrCodePermissionDenied) {
-		t.Fatalf("worker delegated by opted-out bot must be denied browser.tabs: ok=%v body=%s", ok, body)
+	if err := f.db.SetMCPAgentEnabled(ctx, "browser", "agent-claude", false); err != nil {
+		t.Fatal(err)
 	}
-
-	// Non-opted-out bot's worker AND normal coding session (no bot) MUST still succeed.
+	for _, tok := range []string{token, issue(enabledBot.SessionID, mcp.RolePABot)} {
+		if body, ok := f.callTool(t, tok, "browser.tabs", nil); ok || !strings.Contains(body, mcp.ErrCodePermissionDenied) {
+			t.Fatalf("agent opt-out ignored: %s", body)
+		}
+	}
+	if body, ok := f.callTool(t, issue(optedOutWorker.SessionID, mcp.RolePAWorker), "browser.tabs", nil); !ok {
+		t.Fatalf("worker inherited its parent's opt-out: %s", body)
+	}
 	if body, ok := f.callTool(t, issue(enabledWorker.SessionID, mcp.RolePAWorker), "browser.tabs", nil); !ok {
 		t.Fatalf("worker delegated by enabled bot should succeed: %s", body)
 	}
@@ -769,7 +776,7 @@ func TestGuardrailD_PerBotBrowserOptOutAppliesToBotAndDelegatedWorkersOnly(t *te
 	}
 }
 
-func TestGuardrailE_WorkersCannotAnswerApprovalsOrWidenBeyondCUABrowser(t *testing.T) {
+func TestGuardrailE_WorkersCannotAnswerApprovalsOrWidenBuiltinGrants(t *testing.T) {
 	ctx := context.Background()
 	f := setupToolAccessFixture(t)
 
@@ -800,7 +807,7 @@ func TestGuardrailE_WorkersCannotAnswerApprovalsOrWidenBeyondCUABrowser(t *testi
 		t.Fatal(err)
 	}
 
-	// Worker tools/list MUST contain ONLY pa.progress, browser.*, cua_*, and gian_call.
+	// Without any stdio connectors, only pa.progress, browser.*, cua_* and gian_call are visible.
 	for _, tool := range f.listTools(t, workerCred.Token) {
 		if tool == "pa.progress" || tool == "gian_call" || strings.HasPrefix(tool, "browser.") || strings.HasPrefix(tool, "cua_") {
 			continue

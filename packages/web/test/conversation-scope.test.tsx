@@ -13,7 +13,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore, type PageQuery } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { clearScopeMemory, keepScroll, readDraft, readScroll, scopeKey, writeScroll } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory, ConversationOwnerSend, ConversationThread } from '../src/conversations/shared-types.js';

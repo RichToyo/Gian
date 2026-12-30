@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -90,12 +91,26 @@ func (d *Dispatcher) recordMCPTrace(ctx context.Context, actor Actor, method str
 		latencyMS = 0
 	}
 
+	keys := sortedParamKeys(rawParams)
+	if _, ok := ctx.Value(paInvocationKey{}).(*paInvocation); ok {
+		// A malformed PA request can put arbitrary text in a method or even a
+		// field name. Only known metadata belongs in the legacy trace as well.
+		if def, known := LookupTool(method); known {
+			props, _ := def.InputSchema["properties"].(map[string]any)
+			keys = slices.DeleteFunc(keys, func(k string) bool { _, valid := props[k]; return !valid })
+		} else {
+			keys = nil
+			if method != "gian_call" && !slices.Contains(cuaAllowed, strings.TrimPrefix(method, "cua_")) {
+				method = "unknown"
+			}
+		}
+	}
 	err := d.db.RecordMCPTrace(traceCtx, sqlite.MCPTraceEvent{
 		SessionID: sessionID,
 		TurnID:    turnID,
 		BotID:     botID,
 		Method:    method,
-		ParamKeys: sortedParamKeys(rawParams),
+		ParamKeys: keys,
 		OK:        res.OK,
 		ErrorCode: errCode,
 		LatencyMS: latencyMS,

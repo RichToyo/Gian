@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Search } from 'lucide-react';
 import { comboMatches, comboOf, keyText, type KeyId } from '../shortcut-prefs.js';
 import { cx } from './cx.js';
+import { LiveInput, ofInputMethod } from './LiveInput.js';
 import { letterKeys, type Letters } from './letters.js';
 import { besideAt, dropAt, pageZoom, pointBox, windowSize, type Box } from './place.js';
 import { tip, tipIfCut } from './tip.js';
@@ -221,7 +222,7 @@ function Surface({ place, entries, onClose, onLeft, label, first = false, align 
     const item = items[at];
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const typing = event.target === fieldRef.current;
-    if (event.nativeEvent.isComposing) return;
+    if (ofInputMethod(event)) return;
     // Typing a value is not walking the menu.
     if (!typing && event.target instanceof HTMLInputElement && event.key !== 'Escape' && event.key !== 'Tab') { event.stopPropagation(); return; }
     const keyed = open.find(entry => entry.shortcut && comboMatches(event.nativeEvent, comboOf(entry.shortcut)));
@@ -334,7 +335,7 @@ function Surface({ place, entries, onClose, onLeft, label, first = false, align 
         {filter && (
           <label className="ui-menu-filter">
             <Search aria-hidden />
-            <input
+            <LiveInput
               ref={fieldRef}
               value={query}
               placeholder={filter.placeholder}
@@ -342,7 +343,7 @@ function Surface({ place, entries, onClose, onLeft, label, first = false, align 
               aria-controls={`${id}-list`}
               aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined}
               spellCheck={false}
-              onChange={event => { setQuery(event.target.value); setNow(null); }}
+              onValueChange={words => { setQuery(words); setNow(null); }}
             />
           </label>
         )}

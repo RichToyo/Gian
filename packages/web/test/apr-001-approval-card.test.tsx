@@ -755,7 +755,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
     await user.click(submit);
     expect(onApprove).toHaveBeenCalledWith(
       'appr-1',
-      'allow_once',
+      undefined,
       { dinner: 'rice' },
       { category: 'command', nativeOptionId: 'submit' },
     );
@@ -793,7 +793,7 @@ describe('gian.proxy/2.0 interaction actions and inputs', () => {
     await user.click(submit);
     expect(onApprove).toHaveBeenCalledWith(
       'appr-1',
-      'allow_once',
+      undefined,
       { toppings: ['egg', 'pork'] },
       { category: 'command', nativeOptionId: 'submit' },
     );

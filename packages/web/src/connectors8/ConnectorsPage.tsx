@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bell, Blocks, Bot, Plug, RotateCcw, Send, Server, Wrench } from 'lucide-react';
+import { Bell, Blocks, Bot, Cpu, Plug, RotateCcw, Send, Server, Wrench } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { revokeBotConnector, type BotView } from '../bots/bots-client.js';
 import { confirm, toast } from '../feedback.js';
@@ -7,7 +7,10 @@ import { useT } from '../i18n/index.js';
 import { Alert, Button, ContentHead, ContentTabs, EmptyLine, ListPage, PageBody, Row, Segmented, SideRow, SideSection, Status, useListPage, useMenuButton, type ContentTab, type ListPageFrame, type MenuEntry } from '../ui/index.js';
 import { useKeptState } from '../workbench/kept-state.js';
 import type { PagePlace } from '../workbench/page-slots.js';
+import { useBotAgentNow, useBotAgentNowName } from '../botsv8/agent-now.js';
 import { AddConnector } from './AddConnector.js';
+import { useAgentPermissions, useOldSwitches, type AgentPermissions, type OldSwitch } from './agent-permissions.js';
+import { AgentOverview, ServerAgents } from './AgentSwitches.js';
 import { ComputerUsePanel, useComputerUse } from './computer-use-card.js';
 import { EntryIcon, HealthStatus, agoWords, errorWords, say } from './connector-parts.js';
 import {
@@ -22,6 +25,9 @@ import { McpPart, useFirstLook, type McpTab } from './McpSections.js';
 type T = ReturnType<typeof useT>;
 type Filter = 'all' | 'inbound' | 'mcp' | 'builtin';
 const FILTERS: Filter[] = ['all', 'inbound', 'mcp', 'builtin'];
+
+/** The place of the list of agents; no connector has it. */
+export const AGENTS_PLACE = ':agents';
 
 /** A registered server that no agent can take (connectors-adapter `mounted`). */
 const notTaken = (entry: ConnectorEntry) => entry.caps.mcp && entry.enabled && !entry.mounted;
@@ -62,20 +68,26 @@ function EntryRow({ entry, now, selected, onSelect }: { entry: ConnectorEntry; n
 }
 
 /** The last words of the list: who gets the servers. */
-function Coverage({ entries, bots, sessions }: { entries: ConnectorEntry[]; bots: readonly BotView[]; sessions: readonly Session[] }) {
+function Coverage({ entries, bots, sessions, older }: { entries: ConnectorEntry[]; bots: readonly BotView[]; sessions: readonly Session[]; /** The Host has a switch for each bot, not for each agent. */ older: boolean }) {
   const t = useT();
   const counts = coverage(entries, bots, sessions);
   const left = entries.filter(notTaken).length;
   const count = (n: number, one: string, many: string) => say(t, n === 1 ? one : many, { n });
   return (
     <>
-      <p className="side-note" data-testid="conn8-coverage">
+      {older && <p className="side-note" data-testid="conn8-coverage">
         {t('conn8.coverage.title')}: {[count(counts.bots, 'conn8.oneBot', 'conn8.nBots'), count(counts.sessions, 'conn8.oneSession', 'conn8.nSessions'), count(counts.mcps, 'conn8.oneServer', 'conn8.nServers')].join(' · ')}
         {counts.optedOut > 0 && <> · {say(t, counts.optedOut === 1 ? 'conn8.coverage.optedOut' : 'conn8.coverage.optedOutMany', { n: counts.optedOut })}</>}
-      </p>
+      </p>}
       {left > 0 && <p className="side-note" data-testid="conn8-coverage-left">{say(t, left === 1 ? 'conn8.coverage.left' : 'conn8.coverage.leftMany', { n: left })}</p>}
     </>
   );
+}
+
+/** How many agents, and how many switches are off. */
+function agentsWords({ agents, servers, isOn }: AgentPermissions, t: T): string {
+  const off = agents.reduce((sum, agent) => sum + servers.filter(server => isOn(server.id, agent.id) === false).length, 0);
+  return [say(t, agents.length === 1 ? 'conn8.oneAgent' : 'conn8.nAgents', { n: agents.length }), off > 0 ? say(t, 'conn8.nOff', { n: off }) : null].filter(Boolean).join(' · ');
 }
 
 type Opened = { what: 'add'; to?: { entry: ConnectorEntry; kind: 'bots' | 'server' } } | { what: 'edit'; entry: ConnectorEntry };
@@ -93,10 +105,10 @@ function partsOf({ id, caps }: ConnectorEntry, t: T): ContentTab<ConnectorTab>[]
 }
 
 /** One connector, under the same header as a conversation, its parts in the row under it. */
-function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked, computer, onOpen, onOpenBot }: {
+function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked, computer, permissions, old, onOpen, onOpenBot }: {
   entry: ConnectorEntry; tab: ConnectorTab | null; onTab: (tab: ConnectorTab) => void; back: ListPageFrame['back'];
   bots: readonly BotView[]; sessions: readonly Session[]; inbound: Inbound; marked: string | null;
-  computer: ReturnType<typeof useComputerUse>; onOpen: (dialog: Opened) => void; onOpenBot?: (botId: string) => void;
+  computer: ReturnType<typeof useComputerUse>; permissions: AgentPermissions; old: readonly OldSwitch[]; onOpen: (dialog: Opened) => void; onOpenBot?: (botId: string) => void;
 }) {
   const t = useT();
   const now = useNow();
@@ -149,12 +161,12 @@ function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked,
       {parts.length > 0 && <ContentTabs label={say(t, 'conn8.tabs.label', { name: entry.name })} active={part!} onSelect={onTab} items={parts} />}
       <PageBody key={part} label={entry.name}>
         {about && part === parts[0]?.key && <p className="ui-page-description conn-about">{about}</p>}
-        {entry.id === COMPUTER_USE_ID && <ComputerUsePanel model={computer} />}
+        {entry.id === COMPUTER_USE_ID && <ComputerUsePanel model={computer} agents={permissions.host === 'has-it' && <ServerAgents entry={entry} permissions={permissions} computer={computer.state} old={old} />} />}
         {(part === 'bots' || part === 'events' || part === 'send') && (
           <InboundPart part={part} entry={entry} bots={bots} inbound={inbound} marked={marked} onOpenBot={onOpenBot} onNewToken={link => void token.ask(link)}
                        onAddBot={() => onOpen({ what: 'add', to: { entry, kind: 'bots' } })} />
         )}
-        {(part === 'server' || part === 'agents' || part === 'tools') && <McpPart part={part} entry={entry} bots={bots} sessions={sessions} />}
+        {(part === 'server' || part === 'agents' || part === 'tools') && <McpPart part={part} entry={entry} bots={bots} sessions={sessions} permissions={permissions} old={old} />}
       </PageBody>
       {token.dialog}
     </div>
@@ -182,6 +194,9 @@ export function ConnectorsPage({ bots, sessions, place, binding = null, onOpenBo
   useMcpOptOuts();
   const { at: read, failed } = useMcpRegistry();
   const entries = useConnectors(inbound.links, computer.state);
+  const permissions = useAgentPermissions();
+  const old = useOldSwitches(bots ?? [], entries, permissions);
+  const hasAgents = permissions.host === 'has-it';
   const [filter, setFilter] = useState<Filter>('all');
   const [kept, setKept] = useKeptState<string | null>('connectors', null);
   const [part, setPart] = useKeptState<{ of: string | null; marked: string | null; tab: ConnectorTab | null }>('connectors:tab', { of: null, marked: null, tab: null });
@@ -193,11 +208,12 @@ export function ConnectorsPage({ bots, sessions, place, binding = null, onOpenBo
   const bound = boundId ? entries.find(entry => entry.inbound.some(link => link.bot.id === boundBot && link.binding.id === boundId)) : undefined;
   const picked = place ? place.id : kept;
   const wanted = bound ?? (boundId ? undefined : entries.find(entry => entry.id === picked));
+  const onAgents = hasAgents && !boundId && picked === AGENTS_PLACE;
   // What was asked for may be in the part that is not read yet.
-  const waits = loading && !wanted && (!!boundId || !!picked);
+  const waits = !wanted && !onAgents && (loading ? !!boundId || !!picked : picked === AGENTS_PLACE && permissions.host === null && !permissions.failed);
   const gone = !!boundId && !bound && !loading;
-  const frame = useListPage(!!wanted || waits || gone, () => select(null));
-  const current = wanted ?? (gone || waits || frame.narrow ? null : entries.find(entry => entry.group === 'registered') ?? entries[0]!);
+  const frame = useListPage(!!wanted || waits || gone || onAgents, () => select(null));
+  const current = wanted ?? (gone || waits || onAgents || frame.narrow ? null : entries.find(entry => entry.group === 'registered') ?? entries[0]!);
   const marked = bound ? boundId : null;
   const shown = entries.filter(entry => filter === 'all' || (filter === 'builtin' ? entry.group === 'builtin' : filter === 'mcp' ? entry.caps.mcp : entry.caps.inbound));
   const problems = [
@@ -214,6 +230,10 @@ export function ConnectorsPage({ bots, sessions, place, binding = null, onOpenBo
           {text}
         </Alert>
       ))}
+      {hasAgents && filter !== 'inbound' && (
+        <SideRow icon={<Cpu aria-hidden />} name={t('conn8.agents')} more={agentsWords(permissions, t)} current={onAgents} data-testid="conn8-row-agents"
+                 onClick={() => select(AGENTS_PLACE, t('conn8.agents'))} />
+      )}
       {(['builtin', 'registered'] as const).map(group => {
         const rows = shown.filter(entry => entry.group === group);
         return rows.length > 0 && (
@@ -226,7 +246,7 @@ export function ConnectorsPage({ bots, sessions, place, binding = null, onOpenBo
       {!loading && problems.length === 0 && filter !== 'builtin' && !entries.some(entry => entry.group === 'registered') && (
         <p className="side-note" data-testid="conn8-empty">{t('conn8.empty')}</p>
       )}
-      <Coverage entries={entries} bots={bots ?? []} sessions={sessions} />
+      <Coverage entries={entries} bots={bots ?? []} sessions={sessions} older={permissions.host === 'older'} />
     </>
   );
   return (
@@ -243,8 +263,16 @@ export function ConnectorsPage({ bots, sessions, place, binding = null, onOpenBo
         listLabel={t('settings8.nav.connectors')}
         list={list}
       >
-        {current ? (
-          <EntryDetail key={current.id} computer={computer} entry={current} back={frame.back} marked={marked}
+        {onAgents ? (
+          <div className="page-entry" data-testid="conn8-agents">
+            <ContentHead back={frame.back} mark={<Cpu />} title={t('conn8.agents')} />
+            <PageBody label={t('conn8.agents')} wide>
+              <p className="ui-page-description conn-about">{t('conn8.perm.about')}</p>
+              <AgentOverview entries={entries} permissions={permissions} computer={computer.state} old={old} onOpen={entry => select(entry.id, entry.name)} />
+            </PageBody>
+          </div>
+        ) : current ? (
+          <EntryDetail key={current.id} computer={computer} permissions={permissions} old={old} entry={current} back={frame.back} marked={marked}
                        tab={part.of === current.id && part.marked === marked ? part.tab : null} onTab={tab => setPart({ of: current.id, marked, tab })}
                        bots={bots ?? []} sessions={sessions} inbound={inbound} onOpen={setDialog} onOpenBot={onOpenBot} />
         ) : (
@@ -270,17 +298,27 @@ export function BotMcpSummary({ bot }: { bot: BotView }) {
   useBotMcpOptOuts(mine);
   useMcpOptOuts();
   const entries = useConnectors(NO_LINKS, useComputerUse().state);
+  const permissions = useAgentPermissions();
+  const old = useOldSwitches(mine, entries, permissions);
+  // The Host goes by the agent of the bot's conversation, not by the next one.
+  const agent = useBotAgentNow(bot);
+  const agentName = useBotAgentNowName(bot) ?? permissions.agents.find(({ id }) => id === agent)?.name;
+  const older = permissions.host === 'older';
   return (
     <div role="list" data-testid="gear-mcp-summary">
       {entries.filter(entry => entry.caps.mcp).map(entry => {
-        const on = !!entry.alwaysOn || (entry.enabled && entry.mounted && isMcpOn(entry.id, bot.id));
-        // Whether Gian's own are switched on is known once the Host said so.
-        const known = entry.alwaysOn || entry.health.state !== 'unchecked' || entry.group === 'registered';
+        const mayUse = older ? isMcpOn(entry.id, bot.id) : !agent || permissions.isOn(entry.id, agent) !== false;
+        const on = !!entry.alwaysOn || (entry.enabled && entry.mounted && mayUse);
+        // Whether Gian's own are switched on is known once the Host said so, and whose switches count.
+        const known = entry.alwaysOn || ((entry.health.state !== 'unchecked' || entry.group === 'registered') && (!entry.enabled || older || !!permissions.matrix));
+        const was = old.some(({ server }) => server === entry.id);
+        const offWord = older || !agentName ? t('bots8.gear.off') : say(t, 'conn8.perm.offFor', { agent: agentName });
         return (
-          <Row key={entry.id} role="listitem" off={!on} label={entry.name} control={(
+          <Row key={entry.id} role="listitem" off={!on} label={entry.name}
+               help={was && <span data-testid={`gear-old-switch-${entry.id}`}>{t(agent && permissions.isOn(entry.id, agent) === null ? 'conn8.old.botAddress' : 'conn8.old.bot')}</span>} control={(
             <>
               <HealthStatus health={entry.health} as="word" />
-              {known && <span className="ui-row-value">{t(entry.alwaysOn ? 'conn8.alwaysOn' : !entry.enabled ? 'conn8.disabledForAll' : notTaken(entry) ? 'conn8.notTaken' : on ? 'bots8.gear.on' : 'bots8.gear.off')}</span>}
+              {known && <span className="ui-row-value">{entry.alwaysOn ? t('conn8.alwaysOn') : !entry.enabled ? t('conn8.disabledForAll') : notTaken(entry) ? t('conn8.notTaken') : on ? t('bots8.gear.on') : offWord}</span>}
             </>
           )} />
         );

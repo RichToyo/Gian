@@ -25,6 +25,7 @@ const { MenuProvider } = await import('../src/ui/index.js');
 const { LocaleProvider } = await import('../src/i18n/index.js');
 const { AutomationsSettingsPage } = await import('../src/automations8/AutomationsV8.js');
 const adapter = await import('../src/automations8/automations-adapter.js');
+const { createMockAutomationsApi } = await import('../harness/fixtures/automations-mock.js');
 
 function bot(id: string, name: string, sessionId: string): BotView {
   return {
@@ -154,7 +155,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
     mockFetch(router.handler);
     const store = { schedules: SCHEDULES };
     let release!: () => void;
-    const mock = adapter.createMockAutomationsApi(store);
+    const mock = createMockAutomationsApi(store);
     adapter.configureAutomationsApi({
       ...mock,
       remove: (id, revision) => new Promise<void>((resolve, reject) => { release = () => { mock.remove(id, revision).then(resolve, reject); }; }),
@@ -181,7 +182,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
 
   it('Delete keeps the automation and says why when the adapter refuses', async () => {
     mockFetch(scheduleRoutes().handler);
-    adapter.configureAutomationsApi(adapter.createMockAutomationsApi({ schedules: SCHEDULES }, { fail: 'The Host is busy.' }));
+    adapter.configureAutomationsApi(createMockAutomationsApi({ schedules: SCHEDULES }, { fail: 'The Host is busy.' }));
     const user = userEvent.setup();
     render(inApp(<AutomationsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }} />));
     await user.click(await screen.findByTestId('auto8-row-digest'));
@@ -194,7 +195,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
   it('when Create and Delete are gated: + New is disabled with the reason and Delete is greyed, no archive', async () => {
     const router = scheduleRoutes();
     mockFetch(router.handler);
-    adapter.configureAutomationsApi(adapter.createMockAutomationsApi({ schedules: SCHEDULES }, { capabilities: { create: false, delete: false } }));
+    adapter.configureAutomationsApi(createMockAutomationsApi({ schedules: SCHEDULES }, { capabilities: { create: false, delete: false } }));
     const user = userEvent.setup();
     render(inApp(<AutomationsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }} />));
     const button = await screen.findByTestId('auto8-new-button');
@@ -212,7 +213,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
 
   it('+ New targets a Bot or a Session with a time zone (C5) and lands in the list', async () => {
     mockFetch(scheduleRoutes().handler);
-    adapter.configureAutomationsApi(adapter.createMockAutomationsApi({ schedules: SCHEDULES }));
+    adapter.configureAutomationsApi(createMockAutomationsApi({ schedules: SCHEDULES }));
     const user = userEvent.setup();
     render(inApp(<AutomationsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }} />));
     expect(screen.queryByTestId('auto8-create-gated')).toBeNull();

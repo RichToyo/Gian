@@ -20,17 +20,6 @@ import {
   type SideChatInfo,
 } from '@gian/shared';
 
-/** Records bound to one parent Session, oldest first (chip/tab order). */
-export function sideChatsForParent(
-  sideChats: readonly SideChatInfo[],
-  parentSessionId: string,
-): SideChatInfo[] {
-  return sideChats
-    .filter(entry => entry.parent_session_id === parentSessionId)
-    .slice()
-    .sort((a, b) => a.created_at.localeCompare(b.created_at));
-}
-
 /**
  * Display label for a Side Chat chip/tab. The Host-owned creation ordinal
  * gives an unnamed record its stable `ChatN` label; the first completed Agent

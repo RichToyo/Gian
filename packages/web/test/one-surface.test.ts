@@ -159,15 +159,14 @@ describe('the edge of the right pane', () => {
     expect(decl(handle, 'cursor')).toBe('col-resize');
   });
 
-  it('has the sidebar\'s line, in the same rules: under the pointer, dragged, with the keyboard\'s focus', () => {
-    for (const [side, pane] of [
-      ['.side-sash::after', '.pane-resize::after'], ['.side-sash:hover::after', '.pane-resize:hover::after'],
-      ['.side-sash.drag::after', '.pane-resize[data-dragging]::after'], ['.side-sash:focus-visible::after', '.pane-resize:focus-visible::after'],
-    ] as const) {
-      const rules = shell.filter(rule => rule.selectors.includes(side));
-      expect([pane, rules.length]).toEqual([pane, 1]);
-      expect([pane, rules[0]!.selectors.includes(pane)]).toEqual([pane, true]);
+  it('has the sidebar\'s line, in the same rules: under the pointer, dragged, with the keyboard\'s focus; the split and Panel 2 too', () => {
+    for (const state of ['', ':hover', '.drag', ':focus-visible']) {
+      const rules = shell.filter(rule => rule.selectors.includes(`.side-sash${state}::after`));
+      expect([state, rules.length]).toEqual([state, 1]);
+      expect([state, rules[0]!.selectors]).toEqual([state, expect.arrayContaining([`.sash${state}::after`, `.rp-sash${state}::after`, `.pane-resize${state} + .right-pane::after`])]);
     }
+    // On a stop, and on the way there, all four in one.
+    for (const rule of ['body.pane-resizing :is(.side-sash, .rp-sash, .sash)::after, body.pane-resizing .pane-resize + .right-pane::after', ':is(.side-sash, .rp-sash, .sash).held::after, .pane-resize.held + .right-pane::after']) expect(readFileSync('src/styles/ide-shell.css', 'utf8')).toContain(rule);
     // Nothing of its own that could take it away.
     expect(resize.filter(rule => rule.selectors.some(selector => selector.includes('::')))).toEqual([]);
   });

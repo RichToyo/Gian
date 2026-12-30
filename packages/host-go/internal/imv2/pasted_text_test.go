@@ -20,7 +20,7 @@ func setupPastedTextTestRuntime(t *testing.T) (*Runtime, *PABridge, *ChannelDriv
 	t.Helper()
 	ctx := context.Background()
 	wakes := make(chan im.BotWakeRequest, 16)
-	rt, err := NewRuntime(ctx, Options{
+	rt, err := NewRuntime(ctx, EitherWay(t, Options{
 		DataDir:          t.TempDir(),
 		StandaloneHostID: "host-paste-test",
 		WakeFunc: func(_ context.Context, req im.BotWakeRequest) (im.BotWakeResult, error) {
@@ -28,7 +28,7 @@ func setupPastedTextTestRuntime(t *testing.T) (*Runtime, *PABridge, *ChannelDriv
 			phase := im.PhaseWorking
 			return im.BotWakeResult{Phase: &phase}, nil
 		},
-	})
+	}, "bot-alpha"))
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}

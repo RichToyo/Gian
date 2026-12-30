@@ -52,7 +52,7 @@ export function normalizeReceiptEvent(raw: unknown): unknown {
 }
 
 /** The Host surface the store reads through. The fixture adapter
- *  (`fixture-conversations.ts`) and a Host adapter implement it. */
+ *  (`harness/fixtures/fixture-conversations.ts`) and a Host adapter implement it. */
 export interface ConversationAdapter {
   directory(signal?: AbortSignal): Promise<unknown>;
   history(channelId: string, query: PageQuery, signal?: AbortSignal): Promise<unknown>;

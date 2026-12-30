@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 )
 
@@ -99,10 +102,11 @@ type ptySession struct {
 type Manager struct {
 	hub *ws.Hub
 
-	mu      sync.Mutex
-	terms   map[string]*ptySession
-	busy    map[string]chan struct{}
-	drained chan struct{}
+	mu           sync.Mutex
+	terms        map[string]*ptySession
+	busy         map[string]chan struct{}
+	drained      chan struct{}
+	resolveLogin func(context.Context, string, string) (*exec.Cmd, error)
 }
 
 // NewManager creates a Workbench PTY Manager broadcasting output/exit frames to hub.
@@ -112,6 +116,13 @@ func NewManager(hub *ws.Hub) *Manager {
 		terms: make(map[string]*ptySession),
 		busy:  make(map[string]chan struct{}),
 	}
+}
+
+// SetAgentLoginResolver binds the Host's saved-agent lookup before serving requests.
+func (m *Manager) SetAgentLoginResolver(resolve func(context.Context, string, string) (*exec.Cmd, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resolveLogin = resolve
 }
 
 // SpawnOptions configures a new PTY terminal instance.
@@ -212,6 +223,10 @@ func (m *Manager) endChange(id string) {
 
 // Spawn starts (or restarts) a PTY shell for opts.TermID.
 func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
+	return m.spawn(opts, nil)
+}
+
+func (m *Manager) spawn(opts SpawnOptions, cmd *exec.Cmd) (ReplaySnapshot, error) {
 	termID := strings.TrimSpace(opts.TermID)
 	if termID == "" || len(termID) > 128 || strings.ContainsRune(termID, 0) {
 		return ReplaySnapshot{}, &ws.CommandError{Code: "invalid_argument", Message: "term_id is required"}
@@ -243,22 +258,25 @@ func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
 	if rows <= 0 {
 		rows = 24
 	}
-	cwd := resolveCWD(opts.CWD)
-	shell := resolveShell(opts.Shell)
+	if cmd == nil {
+		shell := resolveShell(opts.Shell)
+		var args []string
+		switch filepath.Base(shell) {
+		case "zsh", "bash", "fish":
+			args = []string{"-l"}
+		}
+		cmd = exec.Command(shell, args...)
+		cmd.Dir = resolveCWD(opts.CWD)
+		cmd.Env = buildTerminalEnv()
+	} else {
+		cmd.Env = append(config.SanitizeChildEnv(buildTerminalEnv()), cmd.Env...)
+	}
 
 	master, slave, err := openPTY(cols, rows)
 	if err != nil {
 		return ReplaySnapshot{}, err
 	}
 
-	args := []string{}
-	baseShell := filepath.Base(shell)
-	if baseShell == "zsh" || baseShell == "bash" || baseShell == "fish" {
-		args = []string{"-l"}
-	}
-	cmd := exec.Command(shell, args...)
-	cmd.Dir = cwd
-	cmd.Env = buildTerminalEnv()
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -271,7 +289,7 @@ func (m *Manager) Spawn(opts SpawnOptions) (ReplaySnapshot, error) {
 	if err := cmd.Start(); err != nil {
 		_ = slave.Close()
 		_ = master.Close()
-		return ReplaySnapshot{}, fmt.Errorf("spawn terminal shell %q: %w", shell, err)
+		return ReplaySnapshot{}, fmt.Errorf("spawn terminal process %q: %w", cmd.Path, err)
 	}
 	_ = slave.Close()
 
@@ -548,6 +566,45 @@ func (m *Manager) get(termID string) *ptySession {
 	return m.terms[termID]
 }
 
+// Decode targeted frames separately: no shell, cwd, executable, environment
+// or argument overrides are part of an agent login.
+func (m *Manager) loginCommand(ctx context.Context, raw json.RawMessage) (*exec.Cmd, error) {
+	var frame struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+		TermID    string `json:"term_id"`
+		Cols      int    `json:"cols"`
+		Rows      int    `json:"rows"`
+		Target    *struct {
+			Kind    string       `json:"kind"`
+			AgentID string       `json:"agent_id"`
+			Action  string       `json:"action"`
+			Variant loginVariant `json:"variant"`
+		} `json:"target"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&frame); err != nil || decoder.Decode(new(any)) != io.EOF || frame.Target == nil || frame.Target.Kind != "agent_cli" ||
+		frame.Target.Action != "login" || proxy.ValidateAgentID(frame.Target.AgentID) != nil {
+		return nil, &ws.CommandError{Status: 400, Code: "TERMINAL_TARGET_INVALID", Message: "Expected an agent_cli login target without overrides."}
+	}
+	return m.resolveLoginCommand(ctx, frame.Target.AgentID, frame.Target.Variant.value)
+}
+
+func (m *Manager) resolveLoginCommand(ctx context.Context, agentID, variant string) (*exec.Cmd, error) {
+	m.mu.Lock()
+	resolve := m.resolveLogin
+	m.mu.Unlock()
+	if resolve == nil {
+		return nil, &ws.CommandError{Code: "AGENT_LOGIN_UNAVAILABLE", Message: "Agent login is unavailable."}
+	}
+	cmd, err := resolve(ctx, agentID, variant)
+	if err == nil && cmd == nil {
+		return nil, &ws.CommandError{Code: "AGENT_LOGIN_UNAVAILABLE", Message: "Agent login command is unavailable."}
+	}
+	return cmd, err
+}
+
 // RegisterWSCommands mounts all `term:*` WebSocket commands (`term:spawn`, `term:open`,
 // `term:input`, `term:resize`, `term:replay-request`, `term:close`) onto hub.
 func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
@@ -556,22 +613,31 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 	}
 	spawnHandler := func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
 		var msg struct {
-			TermID string `json:"term_id"`
-			CWD    string `json:"cwd"`
-			Cols   int    `json:"cols"`
-			Rows   int    `json:"rows"`
-			Shell  string `json:"shell"`
+			TermID string          `json:"term_id"`
+			CWD    string          `json:"cwd"`
+			Cols   int             `json:"cols"`
+			Rows   int             `json:"rows"`
+			Shell  string          `json:"shell"`
+			Target json.RawMessage `json:"target"`
 		}
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			return nil, &ws.CommandError{Code: "invalid_json", Message: "invalid term spawn payload"}
 		}
-		snap, err := m.Spawn(SpawnOptions{
+		var cmd *exec.Cmd
+		if msg.Target != nil {
+			var err error
+			cmd, err = m.loginCommand(ctx, raw)
+			if err != nil {
+				return nil, err
+			}
+		}
+		snap, err := m.spawn(SpawnOptions{
 			TermID: msg.TermID,
 			CWD:    msg.CWD,
 			Cols:   msg.Cols,
 			Rows:   msg.Rows,
 			Shell:  msg.Shell,
-		})
+		}, cmd)
 		if err != nil {
 			return nil, err
 		}

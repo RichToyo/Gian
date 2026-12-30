@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/slackbridge"
 )
 
@@ -26,19 +25,15 @@ func (d *Dispatcher) checkSlackAccess(ctx context.Context, a Actor, reqID, key s
 		result := errResult("", ErrCodeInvalidArgument, "non-secret request identifiers required")
 		return &result
 	}
-	denied := errResult(reqID, ErrCodePermissionDenied, "Slack onboarding requires a live owner DM")
-	if a.Kind != ActorInternalSession || a.Role != RolePABot || a.SearchScope != pa.SearchScopeDM || a.BotID == "" || d.pa == nil {
+	denied := errResult(reqID, ErrCodePermissionDenied, "Slack onboarding requires a live owner DM or private owner and bot channel")
+	if a.Kind != ActorInternalSession || a.Role != RolePABot || !validPAScope(a.SearchScope) || a.BotID == "" || d.pa == nil {
 		return &denied
 	}
 	origin, live, err := d.pa.VerifiedActiveOrigin(ctx, a.BotID)
-	if err != nil || !live || origin.Scope != pa.SearchScopeDM || origin.TurnID == "" {
+	if err != nil || !live || origin.Scope != a.SearchScope || origin.TurnID == "" {
 		return &denied
 	}
-	var owner int
-	err = d.db.Reader().QueryRowContext(ctx, `SELECT 1 FROM turns t JOIN pa_bots b ON b.session_id=t.session_id
- WHERE t.id=? AND t.session_id=? AND b.id=? AND b.deleted_at IS NULL AND t.status='running'
- AND t.trigger_kind='dm' AND json_extract(t.config_json,'$.owner_dm_turn_id')=t.id`, origin.TurnID, a.SessionID, a.BotID).Scan(&owner)
-	if err != nil || owner != 1 {
+	if !d.ownerConversation(ctx, a, origin) {
 		return &denied
 	}
 	return nil

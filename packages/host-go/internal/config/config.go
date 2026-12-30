@@ -52,6 +52,7 @@ const (
 	EnvIMWakeMaxLookback       = "GIAN_IM_WAKE_MAX_LOOKBACK"
 	EnvIMV2Enabled             = "GIAN_IM_V2_ENABLED"
 	EnvIMV2RemoteURL           = "GIAN_IM_V2_REMOTE_URL"
+	EnvPARequestPath           = "GIAN_PA_REQUEST_PATH"
 )
 
 // ErrInsecureNonLoopbackBind is returned when a non-loopback bind host is
@@ -96,6 +97,7 @@ type Config struct {
 	IMWakeMaxLookback       time.Duration
 	IMV2Enabled             bool
 	IMV2RemoteURL           string
+	PARequestPathDisabled   bool
 }
 
 // LoadFromEnv parses Config from the provided lookup function (typically os.LookupEnv).
@@ -144,7 +146,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 
 	releaseVersion := getVal(EnvReleaseVersion)
 	if releaseVersion == "" {
-		releaseVersion = "0.8.5"
+		releaseVersion = "0.8.6"
 	}
 
 	releaseRepo := getVal(EnvReleaseRepository)
@@ -180,6 +182,15 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		case "1", "true", "on", "yes":
 			imV2Enabled = true
 		}
+	}
+
+	var disableRequests bool
+	switch strings.ToLower(getVal(EnvPARequestPath)) {
+	case "0", "false", "off", "no":
+		disableRequests = true
+	case "", "1", "true", "on", "yes":
+	default:
+		return Config{}, fmt.Errorf("config: invalid %s, expected a boolean", EnvPARequestPath)
 	}
 
 	return Config{
@@ -219,6 +230,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		IMWakeMaxLookback:       imWakeMaxLookback,
 		IMV2Enabled:             imV2Enabled,
 		IMV2RemoteURL:           getVal(EnvIMV2RemoteURL),
+		PARequestPathDisabled:   disableRequests,
 	}, nil
 }
 

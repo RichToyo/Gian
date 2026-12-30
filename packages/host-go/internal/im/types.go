@@ -1007,6 +1007,16 @@ type Receipt struct {
 	StatusDetail  string         `json:"status_detail,omitempty"`
 	QueuePosition *int           `json:"queue_position"`
 	UpdatedAt     string         `json:"updated_at"`
+	Request       *RequestInfo   `json:"request,omitempty"` // only with messages that run on the request store
+}
+
+// RequestInfo is what Retry needs to know about the request behind a message.
+type RequestInfo struct {
+	ID     string `json:"id"`
+	Epoch  int    `json:"epoch"` // the run that Retry has to name
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	Retry  bool   `json:"retry"` // whether Retry is possible now
 }
 
 // WorkingBarItem represents an active bot work-item chip for the PR #25 Working Bar.
@@ -1137,18 +1147,6 @@ func ValidateDeviceLabel(label string) error {
 		return NewHostError(HostErrInvalidArgument, errors.New("invalid device_label"))
 	}
 	return nil
-}
-
-func ValidatePlatform(p DevicePlatform) (DevicePlatform, error) {
-	if p == "" {
-		return DevicePlatformUnknown, nil
-	}
-	switch p {
-	case DevicePlatformMacOS, DevicePlatformLinux, DevicePlatformWindows, DevicePlatformIOS, DevicePlatformUnknown:
-		return p, nil
-	default:
-		return "", NewHostError(HostErrInvalidArgument, fmt.Errorf("unsupported platform %q", p))
-	}
 }
 
 func ValidatePublicKey(pub string) (ed25519.PublicKey, error) {

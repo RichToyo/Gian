@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { readPane, writePane } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory } from '../src/conversations/shared-types.js';
 
@@ -130,11 +130,9 @@ describe('one pane on the right', () => {
     expect(screen.queryByTestId('right-pane-back')).toBeNull();
   });
 
-  it('the Workers a message started: its bar opens them, a Worker opens in the same pane, and Back leads all the way', async () => {
+  it('the Workers of a conversation: the button in its head opens them, a Worker opens in the same pane, and Back leads all the way', async () => {
     const { user, openWorker } = await mount();
-    const bar = await screen.findByTestId('workers-link-question');
-    expect(bar).toHaveTextContent('1 Worker');
-    await user.click(bar);
+    await user.click(await screen.findByRole('button', { name: /^1 Worker\b/ }));
     expect(paneTitle()).toBe('Tasks');
     const tasks = screen.getByTestId('status-tasks');
     expect(within(tasks).getByTestId('task-task')).toBeInTheDocument();
@@ -156,14 +154,14 @@ describe('one pane on the right', () => {
 
   it('a pane without a tab of its own leaves "Messages" marked, also one opened from it; "Messages" closes it', async () => {
     const { user } = await mount();
-    const bar = await screen.findByTestId('workers-link-question');
-    await user.click(bar);
+    const button = await screen.findByTestId('head-workers');
+    await user.click(button);
     expect([paneTitle(), openTab()]).toEqual(['Tasks', ['Messages']]);
     await user.click(within(screen.getByTestId('status-tasks')).getByTestId('task-worker-open-worker'));
     expect([paneTitle(), openTab()]).toEqual(['Check build', ['Messages']]);
     await user.click(screen.getByTestId('head-messages'));
     expect([panes(), openTab()]).toEqual([[], ['Messages']]);
-    await user.click(bar);
+    await user.click(button);
     expect(paneTitle()).toBe('Tasks');
     await user.click(screen.getByTestId('head-messages'));
     expect([panes(), openTab()]).toEqual([[], ['Messages']]);

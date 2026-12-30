@@ -3,9 +3,10 @@ import { LineCounts } from './DocParts.js';
 import type { Session } from '@gian/shared';
 import { formatDayTime } from '@gian/chat-ui';
 import { Bot, Circle, CircleCheck, Diff, Plug, Timer } from 'lucide-react';
+import { agentName } from '../agents/official-agents.js';
 import { useT } from '../i18n/index.js';
 import { ChatPanelOpenContext } from '../presentation/chat-panel.js';
-import { projectSessionContext, type AgentRunDisplayItem } from '../presentation/session-context.js';
+import { projectSessionContext } from '../presentation/session-context.js';
 import { projectTurnDiff } from '../presentation/turn-diff.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
 import { useAssistantJob } from '../controllers/use-assistant-job.js';
@@ -157,13 +158,6 @@ export function elapsed(ms: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
-}
-
-function providerName(provider: AgentRunDisplayItem['provider']): string {
-  if (provider === 'claude') return 'Claude';
-  if (provider === 'codex') return 'Codex';
-  if (provider === 'zcode') return 'ZCode';
-  return 'Kimi';
 }
 
 /** What a chat is doing in one word (owner rule 2026-12-05: only Running,
@@ -359,8 +353,8 @@ export function StatusSections({ model, onShowLastTurn }: {
             <OpenRow
               key={agent.id}
               leading={<Bot aria-hidden />}
-              label={agent.agentType || providerName(agent.provider)}
-              help={<><span>{agent.description}</span>{agent.agentType && <span>{providerName(agent.provider)}</span>}</>}
+              label={agent.agentType || agentName(agent.provider)}
+              help={<><span>{agent.description}</span>{agent.agentType && <span>{agentName(agent.provider)}</span>}</>}
               end={<Status state={workStatus(agent.status)} />}
               onOpen={openChatPanel ? () => openChatPanel({ kind: 'agent', id: agent.id }) : undefined}
             />

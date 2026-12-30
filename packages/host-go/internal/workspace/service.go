@@ -178,11 +178,6 @@ func NewService(deps ServiceDeps) *Service {
 	}
 }
 
-// Git returns the underlying asynchronous GitRunner.
-func (s *Service) Git() *GitRunner {
-	return s.git
-}
-
 // CreateWorkspaceInput specifies parameters for creating or adopting a workspace.
 type CreateWorkspaceInput struct {
 	Name      string `json:"name"`

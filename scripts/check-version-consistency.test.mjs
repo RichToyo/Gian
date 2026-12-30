@@ -181,8 +181,8 @@ var BundledProxyVersions = map[string]string{
 `), /duplicate BundledProxyVersions/);
 });
 
-test('repository proxy version sources stay aligned across all 6 proxies', () => {
+test('repository proxy version sources stay aligned across all 9 proxies', () => {
   const sources = loadProxyVersionSources();
-  assert.equal(sources.proxies.length, 6);
+  assert.equal(sources.proxies.length, 9);
   assert.deepEqual(validateProxyVersionConsistency(sources), []);
 });

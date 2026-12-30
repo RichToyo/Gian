@@ -42,6 +42,7 @@
 .cv-mp-note { padding: 0 16px 10px; }
 .cv-mp-said { margin: 0 16px 8px; color: var(--text-2); font-size: var(--fz-12); line-height: 1.45; }
 .cv-mp-said:empty { margin: 0; }
+.cv-mp-trouble { margin: 0 16px 8px; }
 .cv-mp-top { display: flex; align-items: center; gap: 6px; flex: none; margin: 8px 12px 0 8px; }
 .cv-mp-top h4 { margin: 0; color: var(--text); font-size: var(--fz-13); font-weight: 700; }
 .cv-mp-face { display: inline-flex; flex: none; }

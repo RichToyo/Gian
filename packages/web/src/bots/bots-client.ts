@@ -9,13 +9,15 @@ import type { ComposerSendFields } from '../im-composer/model.js';
 import type { BotAgentSupport, PaBotActivityView, Schedule } from '@gian/shared';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
 import type { IdentityLook } from '../identity/looks.js';
+import { officialAgent } from '../agents/official-agents.js';
 import { loadPaResource } from '../api.js';
 import {
   runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation,
   runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSendBotMessage, runSwitchBotAgent,
-  runUpdateBotConnector, runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
+  runUpdateBotConnector, runUpdateBotDescription, runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
 } from '../operations/bots.js';
 import { hostTime } from '../utils/host-time.js';
+import type { BotFront } from './quick-replies.js';
 
 export type BotActivity = 'idle' | 'working' | 'needs_you' | 'paused';
 export type BotDelivery = 'sent' | 'seen' | 'failed' | 'cancelled';
@@ -49,6 +51,8 @@ export interface BotView {
   activeWorkers: number;
   /** Workers whose last turn ended by asking something. */
   workersAwaitingReply?: number;
+  /** Its quick first replies (v0.8.6); an older Host omits it. */
+  front?: BotFront;
   /** May join channels on the owner's other Gians (0.7.7; default off;
    *  `/api/pa/bots` sends it). An older Host omits it: the toggle stays hidden. */
   allowExternalChannels?: boolean;
@@ -184,11 +188,22 @@ export interface BotAgent {
   proxy?: string | null;
   /** Whether a bot can run on it (older Hosts omit it: not known). */
   canRunBots?: BotAgentSupport;
+  /** What it starts with. */
+  defaults?: { model?: string };
+  enabled?: boolean;
+}
+
+/** The Agents a Host lists for bots. It learns that one takes no tools from it
+ *  when that Agent first runs; an official one is known before. */
+export function botAgents(value: unknown): BotAgent[] {
+  return list<BotAgent>(value).map(agent => (
+    agent.canRunBots !== 'yes' && officialAgent(agent.pluginId ?? agent.proxy)?.noHostTools ? { ...agent, canRunBots: 'no' } : agent
+  ));
 }
 
 export async function loadBots(signal?: AbortSignal): Promise<{ bots: BotView[]; agents: BotAgent[]; enabled: boolean }> {
   const body = await getJson<{ bots?: BotView[]; agents?: BotAgent[]; enabled?: boolean }>('/api/pa/bots', signal);
-  return { bots: list<BotView>(body.bots), agents: list<BotAgent>(body.agents), enabled: body.enabled !== false };
+  return { bots: list<BotView>(body.bots), agents: botAgents(body.agents), enabled: body.enabled !== false };
 }
 
 /** A bot's pre-0.7 job chat, kept as read-only history. */
@@ -366,9 +381,16 @@ export async function revokeBotConnector(botId: string, bindingId: string): Prom
   return (await runRevokeBotConnector({ botId, bindingId })).revoked === true;
 }
 
-/** Deletes a bot. Its Task, conversation and Workers stay as history. */
-export async function deleteBot(botId: string): Promise<void> {
-  await runDeleteBot({ botId });
+/** What people read under the bot's name in Slack; the Host never says what
+ *  stands there now. */
+export async function updateBotDescription(botId: string, description: string): Promise<void> {
+  await runUpdateBotDescription({ botId, description });
+}
+
+/** Deletes a bot. Its Task, conversation and Workers stay as history. With
+ *  `withSlackApp` its app in Slack goes as well; the answer says whether. */
+export function deleteBot(botId: string, withSlackApp = false): ReturnType<typeof runDeleteBot> {
+  return runDeleteBot({ botId, withSlackApp });
 }
 
 export interface BotMemoryFile {

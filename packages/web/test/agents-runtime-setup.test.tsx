@@ -21,7 +21,6 @@ vi.mock('../src/api.js', async () => {
   return {
     ...actual,
     loadAgents: vi.fn(),
-    loadProxies: vi.fn(),
     loadProxyCatalog: vi.fn(),
     // 0.8.2 WS-4a: the Agents page reads the download-mode list and runs
     // install/update through the NDJSON helper.
@@ -29,7 +28,6 @@ vi.mock('../src/api.js', async () => {
     loadProxyItem: vi.fn(),
     runProxyInstall: vi.fn(),
     loadAgentDraftDefaults: vi.fn(),
-    loadManagedRuntimeStatus: vi.fn(),
     loadProxyCapabilities: vi.fn(),
     loadResolvedProxyCatalog: vi.fn(),
     createAgent: vi.fn(),
@@ -147,7 +145,6 @@ function mockApi(
   items: ProxyCatalogItem[] = [EXTERNAL],
 ) {
   vi.mocked(api.loadAgents).mockResolvedValue(agents);
-  vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
   vi.mocked(api.loadProxyCatalog).mockResolvedValue({
     proxies: LEGACY_PROXIES,
     catalog: catalogList(items),
@@ -161,11 +158,6 @@ function mockApi(
     return found ? asProxyItem(found) : null;
   });
   vi.mocked(api.loadAgentDraftDefaults).mockResolvedValue({ name: 'Acme External', cliPath: null });
-  vi.mocked(api.loadManagedRuntimeStatus).mockImplementation(async pluginId => ({
-    pluginId,
-    active: null,
-    staged: [],
-  }));
   vi.mocked(api.createAgent).mockImplementation(async input => agent({
     name: input.name,
     pluginId: input.pluginId ?? 'claude',

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MenuProvider } from '../src/ui/index.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConnectorsPage } from '../src/connectors8/ConnectorsPage.js';
-import { ComputerUseCard } from '../src/connectors8/computer-use-card.js';
+import { ComputerUsePanel, useComputerUse } from '../src/connectors8/computer-use-card.js';
 
 function connector(screenRecording: string, accessibility: boolean) {
   return {
@@ -26,7 +26,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('ComputerUseCard permissions', () => {
+/** The part of the Connectors page about computer use. */
+function Page() {
+  return <ComputerUsePanel model={useComputerUse()} />;
+}
+
+describe('computer use: permissions', () => {
   it('shares live status across the list and header and separates tool badges', async () => {
     const user = userEvent.setup();
     const data = connector('granted', true);
@@ -55,7 +60,7 @@ describe('ComputerUseCard permissions', () => {
     const data = connector('unknown', false);
     data.status.installed = false;
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)));
-    render(<ComputerUseCard />);
+    render(<Page />);
     expect(await screen.findByText(/Not installed/)).toBeVisible();
     expect(screen.getByTestId('computer-use-toggle')).toBeDisabled();
     expect(screen.queryByTestId('computer-use-request-permissions')).toBeNull();
@@ -70,7 +75,7 @@ describe('ComputerUseCard permissions', () => {
     const openPermissionSettings = vi.fn().mockResolvedValue({ supported: true });
     window.gianDesktop = { computerUse: { requestPermissions, openPermissionSettings } };
     const user = userEvent.setup();
-    render(<ComputerUseCard />);
+    render(<Page />);
 
     const request = await screen.findByTestId('computer-use-request-permissions');
     await user.click(request);
@@ -92,7 +97,7 @@ describe('ComputerUseCard permissions', () => {
     const openPermissionSettings = vi.fn().mockResolvedValue({ supported: true });
     window.gianDesktop = { computerUse: { requestPermissions, openPermissionSettings } };
     const user = userEvent.setup();
-    render(<ComputerUseCard />);
+    render(<Page />);
 
     await user.click(await screen.findByTestId('computer-use-open-permission-settings'));
     await waitFor(() => expect(openPermissionSettings).toHaveBeenCalledTimes(1));

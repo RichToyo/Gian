@@ -30,6 +30,7 @@ import { CandidateMain, PickerRows, type AddMembers } from './MemberPicker.js';
 import { moveInList, usePanelKeys } from './panel-keys.js';
 import { Alert, Checkbox, EmptyLine, SearchInput, Status, tip } from '../ui/index.js';
 import './im-panels.css';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -99,13 +100,15 @@ const matches = (query: string, ...values: Array<string | null | undefined>) =>
 const together = (t: (key: string) => string, names: readonly string[]) =>
   (names.length < 2 ? names.join('') : fill(t('im.members.and'), { names: names.slice(0, -1).join(', '), last: names.at(-1)! }));
 
-export function MembersPanel({ members, adding = null, devices = [], busy = false, error = null, onRemove, onVisibility, readOnlyNote = null }: {
+export function MembersPanel({ members, adding = null, devices = [], busy = false, error = null, note = null, onRemove, onVisibility, readOnlyNote = null }: {
   members: readonly PanelMember[];
   /** Null: nobody can be added here (`readOnlyNote` says why). */
   adding?: AddMembers | null;
   devices?: readonly PanelDevice[];
   busy?: boolean;
   error?: string | null;
+  /** What Slack has refused of the last change (v0.8.6). */
+  note?: ReactNode;
   /** Answers whether the member is gone. */
   onRemove?: (id: string) => Promise<boolean>;
   onVisibility?: (deviceId: string, visible: boolean) => void;
@@ -150,7 +153,7 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
     const names = (of: readonly string[]) => together(t, of.map(key => byKey.get(key)!.name));
     if (result.added.length > 0) {
       const slack = result.added.map(key => byKey.get(key)!.slack);
-      setSaid(fill(t(slack.includes('invited') ? 'im.members.addedSlack' : slack.some(Boolean) ? 'im.members.addedGian' : 'im.members.added'), { names: names(result.added) }));
+      setSaid(fill(t(slack.includes('invited') || slack.includes('asked') ? 'im.members.addedSlack' : slack.some(Boolean) ? 'im.members.addedGian' : 'im.members.added'), { names: names(result.added) }));
     }
     const reasons = new Map<string, string[]>();
     for (const { key, reason } of result.failed) reasons.set(reason, [...reasons.get(reason) ?? [], key]);
@@ -181,7 +184,7 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
   return (
     <div className="cv-mp" data-testid="members-popover"
          onKeyDownCapture={event => {
-           if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+           if (!open || event.key !== 'Escape' || ofInputMethod(event)) return;
            event.preventDefault();
            event.stopPropagation();
            show(false);
@@ -198,7 +201,7 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
                      aria-describedby={!adding && readOnlyNote ? noteId : undefined}
                      data-testid={open ? 'members-pick-search' : 'members-search'} onValueChange={setQuery}
                      onKeyDown={event => {
-                       if (!open || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                       if (!open || event.key !== 'Enter') return;
                        event.preventDefault();
                        // Enter ticks who was looked for, and Enter again adds.
                        if (q && found[0] && !found.some(who => ticked.has(who.key))) tick(found[0].key, true);
@@ -211,6 +214,7 @@ export function MembersPanel({ members, adding = null, devices = [], busy = fals
       )}
       {!open && !adding && readOnlyNote && <EmptyLine id={noteId} className="cv-mp-note" data-testid="members-read-only">{readOnlyNote}</EmptyLine>}
       <p className="cv-mp-said" role="status" data-testid="members-status">{said}</p>
+      {note && <div className="cv-mp-trouble">{note}</div>}
       {errors.length > 0 && <Alert small tone="danger" className="cv-panel-error" data-testid="members-error">{errors.map(text => <p key={text}>{text}</p>)}</Alert>}
       {open ? (
         <div className="cv-mp-scroll" ref={listRef} data-testid="members-picker">

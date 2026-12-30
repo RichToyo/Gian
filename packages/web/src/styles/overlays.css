@@ -64,6 +64,8 @@
 
 /* ---------- Things to pick one of ---------- */
 .ui-pick { display: flex; flex-direction: column; min-width: 0; margin: 0 calc(-1 * var(--pick-pad)); padding: 0; list-style: none; }
+/* Over a second list in the same box. */
+.ui-pick-label { margin: 0 0 -12px; color: var(--text-2); font: var(--fw-bold) var(--fs-small)/1.4 var(--font-sans); }
 .ui-pick-row {
   box-sizing: border-box;
   display: flex; align-items: center; gap: 12px;

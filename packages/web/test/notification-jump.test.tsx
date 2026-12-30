@@ -619,3 +619,45 @@ describe('what the app does for its pages and its Host', () => {
     expect(getMockWebSockets()).toHaveLength(2);
   });
 });
+
+// A browser window (no desktop app) shows the notification itself; the desktop app reads the item in its main process.
+describe('clicking a notification the window showed itself', () => {
+  const shown: Array<{ onclick: (() => void) | null }> = [];
+  const original = globalThis.Notification;
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('gian.gettingStarted.hidden', '1');
+    shown.length = 0;
+    class Shown { static permission = 'granted'; onclick: (() => void) | null = null; close(): void {} constructor() { shown.push(this); } }
+    vi.stubGlobal('Notification', Shown);
+    vi.spyOn(window, 'focus').mockImplementation(() => undefined);
+  });
+  afterEach(() => { vi.unstubAllGlobals(); globalThis.Notification = original; delete (window as { gianDesktop?: unknown }).gianDesktop; clearScopeMemory(); });
+
+  it.each([
+    ['of a session', { session_id: 'chat-1', turn: 5, kind: 'approval', event: 'approval_needed', session_name: 'Plain chat',
+      target: { type: 'session', session_id: 'chat-1', turn: 5, interaction_id: 'approval-1' } }, 'chat:chat-1'],
+    ['that asks to confirm a Timer', { session_id: 'chat-1', kind: 'approval', event: 'schedule_confirmation', session_name: 'Plain chat',
+      target: { type: 'schedule_confirmation', confirmation_id: 'confirm-1' } }, null],
+  ])('marks exactly the item %s as read, once, and says nothing when it moved on', async (_name, message, opens) => {
+    const { socket } = await boot();
+    const posts: Array<[string, unknown]> = [];
+    const answer = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(input).startsWith('/api/inbox')) {
+        posts.push([String(input), JSON.parse(String(init.body))]);
+        return json({ error: 'stale', message: 'The item moved on.' }, 409);
+      }
+      return answer(input, init);
+    });
+    act(() => socket.fakeMessage({ type: 'attention', id: 'gian:attention:1', timestamp: 1, title: 'Plain chat', body: '', provider: 'claude',
+      inbox_ref: { id: 'item-1', generation: 4 }, ...message } as never));
+    expect(shown).toHaveLength(1);
+    expect(posts).toEqual([]);
+    act(() => shown[0]!.onclick!());
+    await waitFor(() => expect(frontTab()).toBe(opens));
+    await act(async () => { await new Promise(done => { setTimeout(done, 50); }); });
+    expect(posts).toEqual([['/api/inbox/item-1/read', { generation: 4 }]]);
+    expect(screen.queryByText(/moved on/)).toBeNull();
+  });
+});

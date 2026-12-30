@@ -41,6 +41,10 @@ func TestChannelAddMembersSlackBridge(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true}`)
 	})
 	m.host.(*testHostAdapter).client = rt.LocalClient()
+	m.workspace.channels = map[string][]string{"C_MAPPED": {"bot_one"}}
+	if err := m.saveChannelState(conv.ID, "C_MAPPED", channelState{Name: "Mapped", SlackName: "mapped"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.store.SetChannelMap(conv.ID, "C_MAPPED"); err != nil {
 		t.Fatal(err)
 	}

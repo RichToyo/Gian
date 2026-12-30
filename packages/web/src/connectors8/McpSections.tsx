@@ -8,6 +8,8 @@ import { BotAvatar } from '../components/AssistantAvatar.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, EmptyLine, Row, Section, Spinner, Status, Switch } from '../ui/index.js';
+import type { AgentPermissions, OldSwitch } from './agent-permissions.js';
+import { ServerAgents } from './AgentSwitches.js';
 import { HealthStatus, ToolNames, agoWords, errorWords, healthReason, say } from './connector-parts.js';
 import {
   checkConnector, coverage, isMcpOn, joinCommand, setMcpOn, testConnector, useMcpOptOuts, useProbe, type ConnectorEntry, type McpConfig,
@@ -20,8 +22,10 @@ export type McpTab = 'server' | 'agents' | 'tools';
 
 /** A connector as an MCP server: whether it works and how it is set up, who gets
  *  its tools, and what they are. */
-export function McpPart({ part, entry, bots, sessions }: { part: McpTab; entry: ConnectorEntry; bots: readonly BotView[]; sessions: readonly Session[] }) {
-  if (part === 'agents') return <Agents entry={entry} bots={bots} sessions={sessions} />;
+export function McpPart({ part, entry, bots, sessions, permissions, old }: {
+  part: McpTab; entry: ConnectorEntry; bots: readonly BotView[]; sessions: readonly Session[]; permissions: AgentPermissions; old: readonly OldSwitch[];
+}) {
+  if (part === 'agents') return permissions.host === 'older' ? <Agents entry={entry} bots={bots} sessions={sessions} /> : <ServerAgents entry={entry} permissions={permissions} computer={null} old={old} />;
   if (part === 'tools') return <Tools entry={entry} />;
   return (
     <>
@@ -86,12 +90,13 @@ function Health({ entry }: { entry: ConnectorEntry }) {
   );
 }
 
+/** On a Host without a switch for each agent: one for each bot. */
 function Agents({ entry, bots, sessions }: { entry: ConnectorEntry; bots: readonly BotView[]; sessions: readonly Session[] }) {
   const t = useT();
   useMcpOptOuts();
   // The Host runs a command for a bot and a coding session, not for a bot's Workers.
   const command = entry.mcp?.transport === 'stdio';
-  const { activeBots, coding } = coverage([entry], bots, command ? sessions.filter(session => session.type !== 'subtask') : sessions);
+  const { activeBots, coding, without } = coverage([entry], bots, command ? sessions.filter(session => session.type !== 'subtask') : sessions);
   const optedOut = activeBots.filter(bot => !isMcpOn(entry.id, bot.id));
   const line = entry.alwaysOn ? 'conn8.agents.always' : !entry.enabled ? 'conn8.agents.off' : entry.mounted ? (command ? 'conn8.agents.lineCommand' : 'conn8.agents.line')
     : entry.mcp?.transport === 'sse' ? 'conn8.agents.noneSse' : 'conn8.agents.none';
@@ -100,7 +105,7 @@ function Agents({ entry, bots, sessions }: { entry: ConnectorEntry; bots: readon
   };
   const shown = entry.enabled && entry.mounted;
   return (
-    <Section title={t('conn8.agents')} data-testid="conn8-mcp-coverage" data-mounted={entry.mounted ? 'yes' : 'no'} about={<span data-testid="conn8-agents-line">{t(line)}</span>}
+    <Section title={t('conn8.agents')} data-testid="conn8-mcp-coverage" data-mounted={entry.mounted ? 'yes' : 'no'} about={<span data-testid="conn8-agents-line">{t(line)}{shown && without.length > 0 && ` ${say(t, 'conn8.agents.without', { agents: without.join(', ') })}`}</span>}
              foot={shown && !entry.alwaysOn && (
                <span data-testid="conn8-p2-note">{optedOut.length > 0 ? say(t, 'conn8.p2.some', { bots: optedOut.map(bot => bot.name).join(', '), name: entry.name }) : t('conn8.p2.none')}</span>
              )}>

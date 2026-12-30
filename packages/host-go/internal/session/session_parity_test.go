@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 )
@@ -314,6 +315,37 @@ func TestParitySidechat(t *testing.T) {
 					t.Fatal("stale response accepted")
 				}
 			})
+		}
+	}
+}
+
+func TestToolApprovalPreview(t *testing.T) {
+	for _, kind := range []string{"permission", "approval", "command"} {
+		for _, tc := range []struct{ tool, key, value string }{
+			{"Bash", "command", "echo hello"}, {"Edit", "file_path", "src/example.go"}, {"Edit", "filePath", "src/example.go"}, {"Edit", "path", "src/example.go"},
+		} {
+			d := proxy.InteractionRequestedData{Presentation: proxy.InteractionPresentation{Kind: kind}, Context: map[string]any{"toolName": tc.tool, "input": map[string]any{tc.key: tc.value, "new_string": "private"}}}
+			category, target, tool := approvalPreview(d)
+			if target != tc.value || tool != tc.tool || (tool == "Bash" && category != "command") {
+				t.Errorf("%s %s: %s %q", kind, tool, category, target)
+			}
+		}
+	}
+}
+
+func TestApprovalCommandVisibleAndBounded(t *testing.T) {
+	for _, cmd := range []string{"echo " + strings.Repeat("x", 5000), "echo " + strings.Repeat("\u20ac", 1800), "echo \u202eok\u200b\x00\x1b"} {
+		d := proxy.InteractionRequestedData{Presentation: proxy.InteractionPresentation{Kind: "permission"}, Context: map[string]any{"toolName": "Bash", "input": map[string]any{"command": cmd}}}
+		category, preview, _ := approvalPreview(d)
+		if category != "command" || !strings.HasPrefix(preview, "echo ") || !utf8.ValidString(preview) || len(preview) > 4096 {
+			t.Fatalf("bad preview: %q", preview)
+		}
+		if len(cmd) > 4096 {
+			if !strings.HasSuffix(preview, " bytes omitted]") || strings.ContainsRune(preview, utf8.RuneError) {
+				t.Fatalf("unsafe truncation: %q", preview)
+			}
+		} else if preview != "echo <U+202E>ok<U+200B><U+0000><U+001B>" {
+			t.Fatalf("hidden controls: %q", preview)
 		}
 	}
 }

@@ -123,10 +123,38 @@ export function pairLine(t: Translate, { expires_at: until, last_rotated_at: ren
   ].filter(Boolean).join(' ');
 }
 
+export interface AddedGroup {
+  id: 'bot' | 'user' | 'events' | 'settings';
+  title: string;
+  /** `name`: what Slack calls it. */
+  items: Array<{ words: string; name?: string }>;
+}
+
+/** What an update adds, in plain words; a name Gian has no words for stays. */
+export function addedGroups(t: Translate, diff: SlackAppDiff): AddedGroup[] {
+  const named = (blocks: string[], names: string[] = []) => names.map(name => {
+    const key = blocks.map(block => `slackBridge.${block}.${name}`).find(one => t(one) !== one);
+    return { words: t(key ?? 'slackBridge.adds.unknown'), name };
+  });
+  const settings = [
+    diff.socket_mode_enabled ? null : t('slackBridge.adds.socket'),
+    diff.messages_tab_enabled && !diff.messages_tab_read_only_enabled ? null : t('slackBridge.adds.messages'),
+  ].filter((words): words is string => !!words);
+  const groups: AddedGroup[] = [
+    { id: 'bot', title: t('slackBridge.adds.bot'), items: named(['scope'], diff.missing_scopes) },
+    { id: 'user', title: t('slackBridge.adds.user'), items: named(['userScope', 'scope'], diff.missing_user_scopes) },
+    { id: 'events', title: t('slackBridge.adds.events'), items: named(['event'], diff.missing_events) },
+    { id: 'settings', title: t('slackBridge.adds.settings'), items: settings.map(words => ({ words })) },
+  ];
+  const filled = groups.filter(group => group.items.length > 0);
+  return filled.length > 0 ? filled : [{ ...groups[3]!, items: [{ words: t('slackBridge.adds.other') }] }];
+}
+
 /** What the app lacks, a line each. */
 export function diffLines(t: Translate, diff: SlackAppDiff): string[] {
   const lines = [
     diff.missing_scopes.length > 0 ? fmt(t, 'slackBridge.appCheck.scopes', { names: diff.missing_scopes.join(', ') }) : null,
+    diff.missing_user_scopes?.length ? fmt(t, 'slackBridge.appCheck.userScopes', { names: diff.missing_user_scopes.join(', ') }) : null,
     diff.missing_events.length > 0 ? fmt(t, 'slackBridge.appCheck.events', { names: diff.missing_events.join(', ') }) : null,
     diff.socket_mode_enabled ? null : t('slackBridge.appCheck.socketOff'),
     !diff.messages_tab_enabled ? t('slackBridge.appCheck.messagesOff') : diff.messages_tab_read_only_enabled ? t('slackBridge.appCheck.messagesReadOnly') : null,

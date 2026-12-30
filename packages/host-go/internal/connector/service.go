@@ -25,6 +25,7 @@ import (
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 const (
@@ -878,11 +879,9 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 			}
 			finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			s.writeMu.Lock()
-			uRes, uErr := s.db.Writer().ExecContext(finCtx, `
+			uRes, uErr := writeguard.Exec(finCtx, &s.writeMu, s.db.Writer(), `
 				UPDATE pa_connector_audit SET status = ? WHERE id = ? AND status = 'pending'
 			`, nextAuditStatus, auditID)
-			s.writeMu.Unlock()
 			if uErr != nil {
 				return IngestEventResponse{}, kind, fmt.Errorf("waker failed (%v) and audit transition to %s failed: %w", err, nextAuditStatus, uErr)
 			}
@@ -898,11 +897,9 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 	// was rotated concurrently during wake — preserving accepted evidence prevents duplicate wakes!
 	finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	s.writeMu.Lock()
-	res, err := s.db.Writer().ExecContext(finCtx, `
+	res, err := writeguard.Exec(finCtx, &s.writeMu, s.db.Writer(), `
 		UPDATE pa_connector_audit SET status = 'accepted' WHERE id = ? AND status = 'pending'
 	`, auditID)
-	s.writeMu.Unlock()
 	if err != nil {
 		return IngestEventResponse{}, kind, err
 	}

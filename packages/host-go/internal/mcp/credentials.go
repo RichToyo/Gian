@@ -303,12 +303,11 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 	}
 
 	grants := opts.Grants
-	if role == RolePAWorker {
-		return RolePAWorker, append(PAWorkerToolGrants(), cuaGrant), "", nil
-	}
 
 	if len(grants) == 0 {
 		switch role {
+		case RolePAWorker:
+			return role, append(PAWorkerToolGrants(), cuaGrant, stdioGrant), "", nil
 		case RolePABot:
 			epochReady := opts.ChannelEpochReady
 			if s.paEngine != nil && botID != "" && s.paEngine.IsChannelEpochReady(ctx, botID) {
@@ -329,6 +328,9 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 				return "", nil, "", fmt.Errorf("%w: non-admin credential cannot hold admin-only method %q", ErrCredentialInvalid, g)
 			}
 		}
+	}
+	if role == RolePAWorker {
+		grants = workerGrants(grants)
 	}
 	return role, grants, botID, nil
 }
@@ -367,11 +369,12 @@ func (s *CredentialStore) IssueInternalSessionCredential(ctx context.Context, op
 
 	// P0-1: Persist credential row AND scope row atomically in ONE transaction!
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	tx, txErr := s.db.Writer().BeginTx(ctx, nil)
 	if txErr != nil {
-		s.mu.Unlock()
 		return IssuedCredential{}, txErr
 	}
+	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO tool_credentials (
 			id, actor_kind, actor_id, session_id, role, token_hash, grants_json,
@@ -390,7 +393,6 @@ func (s *CredentialStore) IssueInternalSessionCredential(ctx context.Context, op
 	} else {
 		_ = tx.Rollback()
 	}
-	s.mu.Unlock()
 	if err != nil {
 		return IssuedCredential{}, err
 	}
@@ -574,7 +576,7 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 		}
 		s.mu.Unlock()
 		if actor.Role == RolePAWorker {
-			actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
+			actor.Grants = workerGrants(actor.Grants)
 		}
 		return actor, nil
 	}
@@ -648,7 +650,7 @@ func (s *CredentialStore) AuthenticateBearer(ctx context.Context, authHeader str
 		switch {
 		case trusted.Role == RolePAWorker || actor.Role == RolePAWorker:
 			actor.Role = RolePAWorker
-			actor.Grants = append(PAWorkerToolGrants(), cuaGrant)
+			actor.Grants = workerGrants(actor.Grants)
 		case trusted.Role == RolePABot && actor.Role == RolePABot:
 			actor.BotID = trusted.BotID
 			var origin pa.TurnOrigin

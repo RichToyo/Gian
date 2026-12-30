@@ -45,6 +45,7 @@ var (
 
 // AgyLaunchProfile captures process-level launch settings for one agy lane.
 type AgyLaunchProfile struct {
+	HostOnly bool `json:",omitempty"`
 	NeverAsk bool
 	Settings map[string]any
 }
@@ -181,15 +182,6 @@ func effectiveGetenvFromOptions(getenv func(string) string, envSlice []string) f
 		}
 	}
 	return os.Getenv
-}
-
-// QueryCLIModels runs `<agy> --output-format json models` in a private temp dir
-// and returns the native ACP `model` select option.
-func QueryCLIModels(ctx context.Context, binaryPath string, timeout time.Duration) (ACPConfigOption, bool, error) {
-	return QueryCLIModelsWithOptions(ctx, CLIModelsOptions{
-		BinaryPath: binaryPath,
-		Timeout:    timeout,
-	})
 }
 
 // QueryCLIModelsWithOptions runs `<agy> --output-format json models` in a

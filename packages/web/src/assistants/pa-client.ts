@@ -2,7 +2,7 @@
  *  surfaces that show an assistant's work outside its own page. */
 import type { BotAgentSupport } from '@gian/shared';
 import { loadPaResource } from '../api.js';
-import type { BotAgent } from '../bots/bots-client.js';
+import { botAgents, type BotAgent } from '../bots/bots-client.js';
 import { runCancelPaJob } from '../operations/bots.js';
 
 export type PaJobStatus = 'open' | 'working' | 'waiting' | 'needs_user' | 'done' | 'cancelled';
@@ -141,7 +141,7 @@ export async function loadPaDirectory(signal?: AbortSignal): Promise<{
     '/api/pa/bots', signal);
   return {
     bots: Array.isArray(body.bots) ? body.bots : [],
-    agents: Array.isArray(body.agents) ? body.agents : [],
+    agents: botAgents(body.agents),
     enabled: body.enabled !== false,
   };
 }

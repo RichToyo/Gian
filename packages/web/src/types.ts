@@ -72,6 +72,9 @@ export interface MessageSendPayload {
 
 export interface MsgItem extends ChatMsgItem {
   kind: 'user' | 'assistant';
+  /** The event it came with. The question of a turn and the words that steer
+   *  it share their call id, not this. */
+  eventId?: string;
   /** Operation run id of the send that produced this echo — the bubble
    *  derives the unknown-outcome ("may not have been sent") state from the
    *  run's `timed-out` phase in the operation store. */

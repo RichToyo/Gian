@@ -10,9 +10,10 @@ This directory holds tutorials and version history. After review, the Gian-Proxi
 | Codex | [Basic information](codex/basic.md) | [Tutorial](codex/tutorial.md) | [Version history](codex/changelog.md) |
 | Kimi Code | [Basic information](kimi/basic.md) | [Tutorial](kimi/tutorial.md) | [Version history](kimi/changelog.md) |
 | DeepSeek Harness | [Basic information](ai.deepseek.harness/basic.md) | [Tutorial](ai.deepseek.harness/tutorial.md) | [Version history](ai.deepseek.harness/changelog.md) |
+| ZCode | [Basic information](com.zhipu.zcode/basic.md) | [Tutorial](com.zhipu.zcode/tutorial.md) | [Version history](com.zhipu.zcode/changelog.md) |
 | Grok Build | [Basic information](grok/basic.md) | [Tutorial](grok/tutorial.md) | [Version history](grok/changelog.md) |
 
-Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's per-session Runtime. All six tutorials use the same nine chapters. Capabilities, runtime behavior, and limits follow each implementation. They do not share one capability sheet.
+Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's per-session Runtime. All seven tutorials use the same nine chapters. Capabilities, runtime behavior, and limits follow each implementation. They do not share one capability sheet.
 
 ## Boundaries of this draft
 
@@ -33,7 +34,7 @@ Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's pe
 
 ## Files used by implementation and publication
 
-- `localizations.json`: display name and tagline for the six Proxies. `en` and `zh-CN` locale keys both carry the same English product copy so the signed localization shape stays compatible. `tutorial.md` is the only tutorial. `changelog.json` is the only structured history, including the English notes. There is no `history-copy.en.json` and no `tutorial.en.md`.
+- `localizations.json`: display name and tagline for the seven Proxies. `en` and `zh-CN` locale keys both carry the same English product copy so the signed localization shape stays compatible. `tutorial.md` is the only tutorial. `changelog.json` is the only structured history, including the English notes. There is no `history-copy.en.json` and no `tutorial.en.md`.
 - Bilingual compilation still adds the signed assets `catalog-localizations-v1.json` and `docs/<pluginId>/<locale>/*.md`. It does not change old v1 index fields. Gian selects `en` or `zh-CN` from the interface language. Document URLs and caches stay isolated by language. An old Catalog without localization assets keeps its original content. This source does not invent a translation that was not published.
 - [Information and publication contract](CONTRACT.md): field sources, the three-line display, validation rules, legacy migration, and acceptance.
 - Each Proxy's changelog.json is the only structured history. changelog.md is the review projection. Do not maintain two histories.

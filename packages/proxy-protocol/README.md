@@ -29,6 +29,38 @@ Package SemVer is independent of the `gian.proxy` wire versions. A package
 upgrade does not grant support for a wire version or optional capability that
 the peer did not negotiate.
 
+## Session tool profiles
+
+The optional `session.create.params.toolProfile` is `full` (default) or
+`host_only`. Omit it for older proxies. Unknown values including null are
+invalid parameters. The default does not change provider arguments, session
+snapshots or replay identity. A restricted session must be fresh; do not
+attach native history or fork it. Its create and get snapshots must identify
+`session.toolProfile: "host_only"`. Never retry a refusal as a normal session.
+
+Initialize capabilities remain a map of positive integer revisions:
+`session.toolProfile: 1` and one of `session.toolProfile.host_only.strict: 1`
+or `session.toolProfile.host_only.best_effort: 1`. Use
+`hostOnlyToolProfileSupport` to read the tier. It is not an S1 admission check.
+The optional `session.reportedTools` is the agent's inventory, not the proxy's
+list of configured servers. After launch the Host must check it via
+`session.get` before accepting output. `hasHostOnlyToolProof` compares it
+against independently known tool names and rejects missing evidence,
+duplicates, extra or absent tools, and non-strict tiers. Close on failure.
+Supply sensitive instructions via input, not custom arguments or CLI flags.
+
+| Proxy | Enforcement | Limits |
+| --- | --- | --- |
+| Claude | strict | Empty built-ins, no settings sources, hooks, slash commands, custom arguments or session persistence. The first stream init supplies evidence. Managed policy or missing proof disqualifies the session. |
+| Codex | best_effort | Ephemeral read-only sandbox, no approvals, notify commands or inherited MCP. `session.toolProfile.host_only.residual.localRead` means local file, directory, search or image reads may remain available depending on the runtime. No complete inventory. |
+| Antigravity | best_effort | Qualified isolated worker, sandbox and request review. Only relay-listed tools can receive a one-time grant. `session.toolProfile.host_only.residual.resourcesAndTasks` covers `list_resources`, `read_resource` and `manage_task`. No complete inventory or no-save guarantee. |
+| DSH | best_effort | Requires an advertised read-only preset. The bridge's approval title is generated from the native tool name. Neither an isolated tool inventory nor ephemeral storage is guaranteed. |
+| Kimi | best_effort | ACP default approval mode only, no Web fallback. Ambiguous permission metadata is refused. Native reads and persistence cannot be ruled out. |
+| ZCode | best_effort | Plan mode, one-time grants only for attached MCP names on the active turn. Provider storage and unprompted tools are not controlled. |
+
+Permission filters cannot block actions for which a runtime never asks.
+Best-effort sessions are for contract validation, not System 1 traffic.
+
 ## Cancellation input requirements
 
 SDK 1.0.2 keeps the released 1.0.1 required-input rules by default. A Proxy

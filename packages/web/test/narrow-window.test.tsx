@@ -138,6 +138,9 @@ describe('the sidebar in a narrow window', () => {
     if (how === 'Escape from nowhere') (document.activeElement as HTMLElement).blur();
     const other = vi.fn();
     window.addEventListener('keydown', other);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', keyCode: 229 });
+    expect(sidebar()).not.toBeNull();
+    other.mockClear();
     if (how === 'a click beside it') await user.click(screen.getByTestId('sidebar-cover'));
     else if (how === 'the rail again') await user.click(rail('bots'));
     else {
@@ -213,6 +216,10 @@ describe('Panel 2 in a narrow window', () => {
     expect(shell()).toHaveClass('p2-full');
     act(() => ide.open(chat('c'), {}, { background: true }));
     expect(ide.layout.right.view).toBe('terminal');
+    // An input method drops a word with it: that is not for Panel 2.
+    fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(document.body, { key: 'Escape', keyCode: 229 });
+    expect(ide.layout.right.view).toBe('terminal');
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(ide.layout.right.view).toBeNull();
   });
@@ -254,23 +261,24 @@ describe('Panel 2 in a narrow window', () => {
     expect([sidebar(), ide.layout.right.width]).toEqual([null, 320]);
     pointer(window, 'pointerup', 690);
     expect(sidebar()).not.toBeNull();
-    // Its widest leaves the main pane 300.
+    // Its widest leaves the main pane 300. (Over half in one go: it lands there first.)
     width(1400);
     pointer(screen.getByTestId('panel2-resize'), 'pointerdown', 1000);
     pointer(window, 'pointermove', -5000);
-    pointer(window, 'pointerup', -5000);
+    pointer(window, 'pointermove', -5001);
+    pointer(window, 'pointerup', -5001);
     expect(shell().style.getPropertyValue('--rp-w')).toBe('791px');
     // And the sidebar's, without Panel 2, is its own limit.
     act(() => ide.setRightView(null));
     pointer(screen.getByTestId('sidebar-resize'), 'pointerdown', 0);
     pointer(window, 'pointermove', 5000);
     pointer(window, 'pointerup', 5000);
-    expect(shell().style.getPropertyValue('--side-w')).toBe('560px');
+    expect(shell().style.getPropertyValue('--side-w')).toBe('450px');
     // In a smaller window both give back what they have more than usual.
     act(() => ide.setRightView('preview'));
     width(1100);
-    expect([shell().style.getPropertyValue('--side-w'), shell().style.getPropertyValue('--rp-w')]).toEqual(['322px', '410px']);
-    expect(ide.layout.sidebar.width).toBe(560);
+    expect([shell().style.getPropertyValue('--side-w'), shell().style.getPropertyValue('--rp-w')]).toEqual(['311px', '410px']);
+    expect(ide.layout.sidebar.width).toBe(450);
   });
 });
 

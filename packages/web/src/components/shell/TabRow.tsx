@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Plus, X } from 'lucide-react';
+import { Bot, ChevronDown, Plus, X } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
 import type { TabDot } from '../../workbench/tab-status.js';
-import { Count, IconButton, NameField, named, Status, tip, tipIfCut, useAnchoredMenu, useContextMenu, type MenuEntry, type StatusState } from '../../ui/index.js';
+import { AtWork, Count, IconButton, NameField, named, Status, tip, tipIfCut, useAnchoredMenu, useContextMenu, type MenuEntry, type StatusState } from '../../ui/index.js';
 import { measureTabs, useTabDrag, type DragState } from './useTabDrag.js';
 
 /** What a tab shows: its title, icon, and a status dot ('dirty' for an
@@ -35,13 +35,20 @@ export function TabMarks({ id, face }: { id: string; face: TabFace }) {
   );
 }
 
+const WorkMark = ({ says }: { says: string }) => (
+  <span className="wtab-mark is-work" data-testid="tab-agent-at-work" role="img" {...named(says)}><Bot aria-hidden /></span>
+);
+
 export interface RowTab {
   id: string;
   face: TabFace;
   /** Not kept yet: in italics, and a double click keeps it. */
   passing?: boolean;
-  /** A mark of its own after the name (a page an agent is using). */
+  /** A mark of its own after the name (another session's page). */
   mark?: ReactNode;
+  /** An agent works in it now, in words ("Dev Bot is working in this tab"):
+   *  its light and its mark, also in the list of all tabs. */
+  work?: string;
   /** The id of its page. */
   page?: string;
   testId?: string;
@@ -124,11 +131,11 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
     event.preventDefault();
   };
 
-  const listed = ({ id, face }: RowTab): MenuEntry => ({
+  const listed = ({ id, face, work }: RowTab): MenuEntry => ({
     id,
     label: face.title,
     picture: face.icon,
-    marks: <span className="ctx-marks"><TabMarks id={id} face={face} /></span>,
+    marks: <span className="ctx-marks">{work && <WorkMark says={work} />}<TabMarks id={id} face={face} /></span>,
     checked: id === activeId,
     onSelect: () => onActivate(id),
   });
@@ -143,7 +150,7 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
       {...drops}
     >
       <div className={`wtabs-list${drag ? ' sliding' : ''}`} ref={listRef} {...(tabs.length > 0 && { role: 'tablist', 'aria-label': label })}>
-        {tabs.map(({ id, face, passing, mark, page, testId: tabTestId, closeTestId }, index) => {
+        {tabs.map(({ id, face, passing, mark, work, page, testId: tabTestId, closeTestId }, index) => {
           const on = id === activeId;
           const source = drag?.id === id;
           const shift = gapAt !== null && !source && place >= gapAt ? drag!.width + 4 : 0;
@@ -169,11 +176,12 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
               onKeyDown={event => onKeyDown(event, id)}
               onContextMenu={event => openMenu(event, () => tabMenu(id))}
             >
+              {work && <AtWork />}
               <span className="tl" aria-hidden>{face.icon}</span>
               {renamingId === id
                 ? <NameField on="tab" initial={face.title} label={t('path.menu.rename')} onSubmit={name => onRename?.(id, name)} onCancel={() => onRenameCancel?.()} />
                 : <span className="tt">{face.title}</span>}
-              {mark}
+              {work ? <WorkMark says={work} /> : mark}
               <TabMarks id={id} face={face} />
               <button
                 type="button"

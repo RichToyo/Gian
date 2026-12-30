@@ -1,6 +1,7 @@
 import type { GianScreenshotCapture } from '@gian/shared';
 import { hostFetch, ImRequestError, imRequest } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
+import { noteReceiptRequests } from './answer-requests.js';
 import { unsupportedLocalImExtras, type ForwardCard, type ForwardInput, type LaterItem,
   type LocalEdit, type LocalImExtras, type LocalMention, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
 import type { ConversationActor } from './shared-types.js';
@@ -205,6 +206,8 @@ export const hostImExtras: LocalImExtras = {
     type Row = Partial<LocalPhase> & { message_id?: string; bot_member_id?: string };
     const data = await imRequest<{ items?: Row[]; receipts?: Row[] }>(
       'conversations/' + encodeURIComponent(channel) + '/receipts', 'GET', undefined, signal);
+    // The same answer says why a message waits (v0.8.6).
+    noteReceiptRequests(channel, data.receipts);
     const list = Array.isArray(data.items) ? data.items : data.receipts;
     const result: LocalPhase[] = [];
     for (const row of Array.isArray(list) ? list : []) {

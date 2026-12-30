@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 // DeletedBotReconcileCounts reports the number of orphaned resources archived
@@ -364,12 +365,13 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	}
 	now := e.nowISO()
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		e.writeMu.Unlock()
 		return counts, err
 	}
+	defer tx.Rollback()
 
 	// 1. Seed all sessions (archived or unarchived) provably tied to soft-deleted bots.
 	owned := make(map[string]ownedSessionMeta)
@@ -423,7 +425,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 		AND NOT `+activeBotProtectedSessionExpr)
 	if err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return counts, err
 	}
 	for seedRows.Next() {
@@ -432,7 +433,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 		if sErr := seedRows.Scan(&sid, &status, &archived, &isRem, &isSub); sErr != nil {
 			_ = seedRows.Close()
 			_ = tx.Rollback()
-			e.writeMu.Unlock()
 			return counts, sErr
 		}
 		owned[sid] = ownedSessionMeta{
@@ -445,7 +445,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	if rErr := seedRows.Err(); rErr != nil {
 		_ = seedRows.Close()
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return counts, rErr
 	}
 	_ = seedRows.Close()
@@ -453,7 +452,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	// 2. Transitively expand descendants of sessions provably tied to deleted bots.
 	if err := expandTransitiveOwnedSessionsTx(ctx, tx, owned); err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return counts, err
 	}
 
@@ -473,7 +471,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 		`, now, sid)
 		if uErr != nil {
 			_ = tx.Rollback()
-			e.writeMu.Unlock()
 			return counts, uErr
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
@@ -517,7 +514,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	)
 	if err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return counts, err
 	}
 	var archivedSchedules []archivedScheduleNotice
@@ -527,7 +523,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 		if sErr := schedRows.Scan(&id, &rev); sErr != nil {
 			_ = schedRows.Close()
 			_ = tx.Rollback()
-			e.writeMu.Unlock()
 			return counts, sErr
 		}
 		archivedSchedules = append(archivedSchedules, archivedScheduleNotice{id: id, revision: rev + 1})
@@ -535,7 +530,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	if err := schedRows.Err(); err != nil {
 		_ = schedRows.Close()
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return counts, err
 	}
 	_ = schedRows.Close()
@@ -548,7 +542,6 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 		`, now, sc.id)
 		if uErr != nil {
 			_ = tx.Rollback()
-			e.writeMu.Unlock()
 			return counts, uErr
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
@@ -557,10 +550,9 @@ func (e *Engine) ReconcileDeletedBotOrphans(ctx context.Context, logger *slog.Lo
 	}
 
 	if err := tx.Commit(); err != nil {
-		e.writeMu.Unlock()
 		return counts, err
 	}
-	e.writeMu.Unlock()
+	releaseWrite()
 
 	for _, sid := range archivedSessionIDs {
 		e.emitSessionWorkspaceUpdated(ctx, sid)

@@ -7,15 +7,8 @@ import { useT } from '../i18n/index.js';
 import { agentIdEntityKey } from '../operations/agents.js';
 import { usePendingOperations } from '../operations/use-operations.js';
 import { Button, Row, Section } from '../ui/index.js';
-
-function dshOfficialWebCommand(agent: UserAgentStatus): string | null {
-  const path = agent.cli.path;
-  const home = agent.home?.path;
-  if (!path || !home) return null;
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  const command = /\.[cm]?js$/i.test(path) ? `node ${quote(path)}` : quote(path);
-  return `DSH_HOME=${quote(home)} ${command} --profile web`;
-}
+import { terminalCommand } from './login-support.js';
+import { officialAgent } from './official-agents.js';
 
 /**
  * The Home & login tab (agents-page.md §3): the HOME this Agent signs in
@@ -33,7 +26,8 @@ export function AgentHomeTab({ agent, onChangeHome, onLogin }: {
   const [changing, setChanging] = useState(false);
   const executorId = executorIdForPluginId(agent.pluginId);
   const external = agent.home === null;
-  const webCommand = executorId === 'dsh' ? dshOfficialWebCommand(agent) : null;
+  const webCommand = executorId === 'dsh' ? terminalCommand(agent, '--profile web') : null;
+  const official = officialAgent(agent.pluginId);
 
   async function change(): Promise<void> {
     setChanging(true);
@@ -64,7 +58,7 @@ export function AgentHomeTab({ agent, onChangeHome, onLogin }: {
       {onLogin && (
         <Row
           label={t('agents.home.login')}
-          help={t('agents.home.loginHelp')}
+          help={t(official?.loginChoices ? 'agents.home.loginAsks' : 'agents.home.loginHelp')}
           control={(
             <Button size="sm" icon={<LogIn />} data-testid="agent-login" disabled={busy || !agent.home?.path || !agent.cli.path} onClick={onLogin}>
               {t('agents.detail.login')}
@@ -72,13 +66,24 @@ export function AgentHomeTab({ agent, onChangeHome, onLogin }: {
           )}
         />
       )}
+      {official?.pluginId === 'io.minimax.code' && <p className="ui-section-foot">{t('agents.home.minimaxKey')}</p>}
+      {official?.signIn === 'agent' && (
+        <CommandRow label={t('agents.home.login')} help={t('agents.home.loginItself').replaceAll('{name}', official.name)} command={terminalCommand(agent, '')} testId="agent-login-itself" />
+      )}
       {executorId === 'dsh' && (
-        <Row label={t('agents.detail.dshLoginHelp')} data-testid={webCommand ? 'dsh-official-web-command' : undefined}
-             control={webCommand && <CopyButton text={webCommand} title={t('common.copy')} className="ui-ibtn" />}>
-          {webCommand && <code className="mono agent-path-text">{webCommand}</code>}
-        </Row>
+        <CommandRow label={t('agents.detail.dshLoginHelp')} command={webCommand} testId="dsh-official-web-command" />
       )}
       {executorId === 'zcode' && <p className="ui-section-foot">{t('agents.detail.zcodeHomeHelp')}</p>}
     </Section>
+  );
+}
+
+function CommandRow({ label, help, command, testId }: { label: string; help?: string; command: string | null; testId: string }) {
+  const t = useT();
+  return (
+    <Row label={label} help={help} data-testid={command ? testId : undefined}
+         control={command && <CopyButton text={command} title={t('common.copy')} className="ui-ibtn" />}>
+      {command && <code className="mono agent-path-text">{command}</code>}
+    </Row>
   );
 }

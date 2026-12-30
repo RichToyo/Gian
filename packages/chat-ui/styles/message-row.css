@@ -58,6 +58,9 @@
 /* A message that goes on has its time in the margin, under the pointer. */
 .cv-gut-time { display: flex; justify-content: flex-end; color: var(--text-3); font-size: var(--msg-meta); line-height: var(--msg-row-line); white-space: nowrap; visibility: hidden; }
 .cv-msg:hover .cv-gut-time, .cv-msg:focus-visible .cv-gut-time, .cv-msg:has(:focus-visible) .cv-gut-time { visibility: visible; }
+/* A sign in the same place, which the time takes over. */
+.cv-gut > .cv-gut-sign { position: absolute; top: 4px; left: var(--msg-edge); display: flex; justify-content: flex-end; box-sizing: border-box; width: var(--msg-face); height: var(--msg-row-line); margin: 0; }
+:is(.cv-msg:hover, .cv-msg:focus-visible, .cv-msg:has(:focus-visible)) .cv-gut-sign svg { visibility: hidden; }
 .cv-main { flex: 1; min-width: 0; font-size: var(--msg); }
 .cv-hd { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; line-height: var(--msg-row-line); }
 .cv-hd > * { line-height: 1; }
@@ -69,9 +72,8 @@
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---------- The bar under a message ---------- */
-/* Its thread, or the Workers it started. Under the pointer it says what it
-   opens, in the place of the time: both words have the same place, so nothing
-   moves. */
+/* Its thread. Under the pointer it says what it opens, in the place of the
+   time: both words have the same place, so nothing moves. */
 .cv-tl { display: flex; max-width: 600px; margin: 4px 0 0 -5px; }
 .cv-threadlink, .cv-reply { position: relative; display: flex; align-items: center; gap: 6px; box-sizing: border-box; min-width: 0; height: 34px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px;
   background: none; color: var(--text-3); font: var(--fw-regular) var(--msg-small)/var(--lh-text) var(--font-sans); text-align: left; white-space: nowrap; cursor: pointer; }
@@ -89,6 +91,15 @@
 .cv-tl-chev { flex: 0 99 16px; min-width: 0; height: 16px; color: var(--text-2); }
 :is(.cv-threadlink:hover, .cv-threadlink:focus-visible) :is(.cv-tl-go, .cv-tl-chev) { opacity: 1; }
 :is(.cv-threadlink:hover, .cv-threadlink:focus-visible) .cv-tl-sub { opacity: 0; }
+/* More about the thread, after the time: it stays there under the pointer. In a
+   narrow pane the time goes first, then the arrow, then this; never the count. */
+.cv-threadlink:has(> .cv-tl-also) > b { flex: none; }
+.cv-tl-say:has(+ .cv-tl-also) { flex: 0 9999 auto; }
+.cv-tl-also { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; }
+.cv-tl-also::before { content: "\00b7"; margin-right: -2px; }
+.cv-tl-also + .cv-tl-chev { margin-left: auto; }
+/* No room for both: the time stays for a screen reader. */
+@container chat-pane (max-width: 420px) { .cv-tl-say:has(+ .cv-tl-also) { flex: 0 0 0; margin-left: -6px; } }
 /* The steps of a turn: how it went, and while it runs, what happens now. That
    is not covered by what a click does: the arrow alone comes, and stays while
    they are open. */

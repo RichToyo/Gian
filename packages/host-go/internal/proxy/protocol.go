@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +47,11 @@ const (
 	CapSessionReplay             = "session.replay"
 	CapSessionCreateForkBoundary = "session.create.forkBoundaries"
 	CapSessionCreateHostBinding  = "session.create.hostBindingProof"
+	CapToolProfile               = "session.toolProfile"
+	CapHostOnlyStrict            = "session.toolProfile.host_only.strict"
+	CapHostOnlyBestEffort        = "session.toolProfile.host_only.best_effort"
+	CapResidualRead              = "session.toolProfile.host_only.residual.localRead"
+	CapResidualTasks             = "session.toolProfile.host_only.residual.resourcesAndTasks"
 	CapSessionFork               = "session.fork"
 	CapSessionForkAtTurn         = "session.fork.atTurn"
 	CapSidechat                  = "sidechat"
@@ -68,7 +71,7 @@ const (
 	CapAccountQuotaRead          = "account.quota.read"
 )
 
-// AllCapabilities is the exact closed set of 28 protocol capability names.
+// AllCapabilities is the closed set of protocol capability names.
 var AllCapabilities = []string{
 	CapInputLocalFile,
 	CapInputLocalImage,
@@ -81,6 +84,7 @@ var AllCapabilities = []string{
 	CapSessionReplay,
 	CapSessionCreateForkBoundary,
 	CapSessionCreateHostBinding,
+	CapToolProfile, CapHostOnlyStrict, CapHostOnlyBestEffort, CapResidualRead, CapResidualTasks,
 	CapSessionFork,
 	CapSessionForkAtTurn,
 	CapSidechat,
@@ -150,6 +154,10 @@ func ValidateCapabilities(caps map[string]int) error {
 	if caps[CapSessionForkAtTurn] > 0 && caps[CapSessionFork] == 0 {
 		return fmt.Errorf("%w: capability %s requires %s", ErrProtocolViolation, CapSessionForkAtTurn, CapSessionFork)
 	}
+	if (caps[CapHostOnlyStrict] > 0 || caps[CapHostOnlyBestEffort] > 0) && caps[CapToolProfile] == 0 ||
+		(caps[CapResidualRead] > 0 || caps[CapResidualTasks] > 0) && caps[CapHostOnlyBestEffort] == 0 {
+		return fmt.Errorf("%w: missing tool profile capability dependency", ErrProtocolViolation)
+	}
 	return nil
 }
 
@@ -169,33 +177,6 @@ func ValidateCapabilitiesForVersion(version string, caps map[string]int) error {
 		return fmt.Errorf("%w: capability %s requires protocol >= 2.3 (got %s)", ErrProtocolViolation, CapCustomizationList, version)
 	}
 	return nil
-}
-
-// Sidechat method guard sets per Section 1.2.
-var sidechatAllowedMethods = map[string]bool{
-	"turn.start":          true,
-	"turn.interrupt":      true,
-	"turn.steer":          true,
-	"interaction.respond": true,
-	"sidechat.create":     true,
-	"sidechat.resume":     true,
-	"sidechat.close":      true,
-}
-
-var sidechatRejectedMethods = map[string]bool{
-	"session.get":     true,
-	"session.rename":  true,
-	"session.replay":  true,
-	"session.close":   true,
-	"catalog.resolve": true,
-}
-
-// IsSidechatMethodAllowed reports whether method may be invoked on a sidechat stream.
-func IsSidechatMethodAllowed(method string) bool {
-	if sidechatRejectedMethods[method] {
-		return false
-	}
-	return sidechatAllowedMethods[method]
 }
 
 // Standard JSON-RPC 2.0 error codes per Section 1.5.
@@ -662,13 +643,6 @@ func ValidateExtensions(ext Extensions) error {
 	return nil
 }
 
-// CustomizationStableID computes the deterministic customization ID per Section 1.3.
-func CustomizationStableID(provider, kind, scopeKey, canonicalSourceLocator, nativeIdentity string) string {
-	joined := strings.Join([]string{provider, kind, scopeKey, canonicalSourceLocator, nativeIdentity}, "\x00")
-	sum := sha256.Sum256([]byte(joined))
-	return "ci1_" + hex.EncodeToString(sum[:])[:32]
-}
-
 // JSON-RPC 2.0 wire envelopes.
 type rpcRequest struct {
 	JSONRPC    string     `json:"jsonrpc"`
@@ -860,6 +834,7 @@ type HostServiceDescriptor struct {
 }
 
 type SessionCreateParams struct {
+	ToolProfile    string                  `json:"toolProfile,omitempty"`
 	SessionID      string                  `json:"sessionId"`
 	Workspace      WorkspaceSpec           `json:"workspace"`
 	NativeSession  *NativeSessionRef       `json:"nativeSession,omitempty"`
@@ -874,6 +849,8 @@ type AvailableAction struct {
 }
 
 type WireSession struct {
+	ToolProfile        string                     `json:"toolProfile,omitempty"`
+	ReportedTools      *[]string                  `json:"reportedTools,omitempty"`
 	ID                 string                     `json:"id"`
 	NativeSession      *NativeSessionRef          `json:"nativeSession,omitempty"`
 	StreamID           string                     `json:"streamId"`
@@ -1616,12 +1593,6 @@ type notificationEnvelope struct {
 	SourceTurnID string          `json:"sourceTurnId,omitempty"`
 	EmittedAt    string          `json:"emittedAt"`
 	Data         json.RawMessage `json:"data"`
-}
-
-// ParseNotification parses and validates any of the 19 typed proxy notifications.
-// When isLive is true, input.recorded is rejected (it is replay-only per P1-02).
-func ParseNotification(method string, rawParams json.RawMessage, ext Extensions) (*Notification, error) {
-	return ParseNotificationWithMode(method, rawParams, ext, false)
 }
 
 // ParseNotificationWithMode parses a notification with explicit live vs replay validation.

@@ -175,3 +175,40 @@ test('loopback CDP endpoint bridges only the requested managed tab', async t => 
   assert.match(endpoint.websocketForTab('managed-tab'), /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/page\//);
   socket.close();
 });
+
+test('the agent-browser bridge scrolls and captures hidden tabs without sending a native wheel event', async t => {
+  const commands: string[] = [];
+  const debuggerApi = Object.assign(new EventEmitter(), {
+    isAttached: () => false,
+    attach() {},
+    async sendCommand(method: string, params?: Record<string, unknown>) {
+      commands.push(method);
+      if (method === 'Runtime.evaluate') assert.match(String(params?.expression), /window\.scrollBy.*"top":200/);
+      if (method === 'Page.captureScreenshot') return { data: 'frame' };
+      return {};
+    },
+  });
+  const contents = { debugger: debuggerApi, isDestroyed: () => false };
+  const endpoint = new BrowserCdpEndpoint({
+    automationPage: () => ({ contents, backgroundViewport: { x: 0, y: 0, width: 960, height: 540 } }),
+    getState: () => ({ title: 'Hidden', url: 'https://example.test/' }),
+  } as unknown as BrowserController);
+  await endpoint.start();
+  t.after(() => endpoint.close());
+  const socket = new WebSocket(endpoint.websocketForTab('background'));
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', () => reject(new Error('CDP socket failed')), { once: true });
+  });
+  const call = (id: number, method: string, params: Record<string, unknown>) => new Promise(resolve => {
+    socket.addEventListener('message', event => resolve(JSON.parse(String(event.data))), { once: true });
+    socket.send(JSON.stringify({ id, method, params, sessionId: 'gian-background' }));
+  });
+  assert.deepEqual(await call(1, 'Input.dispatchMouseEvent', { type: 'mouseWheel', deltaY: 200 }), { id: 1, result: {} });
+  assert.deepEqual(await call(2, 'Page.captureScreenshot', { format: 'png' }), { id: 2, result: { data: 'frame' } });
+  assert.deepEqual(commands, [
+    'Emulation.setDeviceMetricsOverride', 'Runtime.evaluate', 'Emulation.clearDeviceMetricsOverride',
+    'Emulation.setDeviceMetricsOverride', 'Page.captureScreenshot', 'Emulation.clearDeviceMetricsOverride',
+  ]);
+  socket.close();
+});

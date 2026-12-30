@@ -20,6 +20,7 @@
 .right-pane-covered { visibility: hidden; }
 
 .right-pane-head {
+  container: right-pane-head / inline-size;
   display: flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: var(--head-h); min-width: 0; padding: 0 12px 0 16px;
 }
 .right-pane-head:has(> .ui-ibtn:first-child) { padding-left: 10px; }

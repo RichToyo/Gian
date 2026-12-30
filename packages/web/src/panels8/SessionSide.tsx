@@ -17,27 +17,10 @@ import { comboMatches, FIXED_KEYS } from '../shortcut-prefs.js';
 export type SessionSideKind = 'status' | 'file' | 'git';
 export type SessionGitSubtab = 'diff' | 'history';
 
-const LAST_TAB_KEY = 'gian.v08.sessionSide.lastTab';
 const sides = new Map<string, SessionSideKind>();
 const gitSubtabs = new Map<string, SessionGitSubtab>();
 const listeners = new Set<() => void>();
 let revision = 0;
-
-function readLastSessionTab(): SessionSideKind {
-  try {
-    const raw = localStorage.getItem(LAST_TAB_KEY);
-    if (raw === 'status' || raw === 'file' || raw === 'git') return raw;
-  } catch { /* ignore */ }
-  return 'status';
-}
-
-function writeLastSessionTab(kind: SessionSideKind): void {
-  try { localStorage.setItem(LAST_TAB_KEY, kind); } catch { /* ignore */ }
-}
-
-export function lastSessionSideTab(): SessionSideKind {
-  return readLastSessionTab();
-}
 
 export function sessionSide(sessionId: string): SessionSideKind | null {
   return sides.get(sessionId) ?? null;
@@ -46,7 +29,6 @@ export function sessionSide(sessionId: string): SessionSideKind | null {
 export function setSessionSide(sessionId: string, side: SessionSideKind | null): void {
   if (side) {
     sides.set(sessionId, side);
-    writeLastSessionTab(side);
   } else {
     sides.delete(sessionId);
   }

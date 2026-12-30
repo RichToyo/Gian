@@ -12,7 +12,7 @@ import type { RemoteBotSummary } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms, type Scene } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms, type Scene } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { ConversationActor, ConversationOwnerSend } from '../src/conversations/shared-types.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';

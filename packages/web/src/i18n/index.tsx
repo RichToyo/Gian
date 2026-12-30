@@ -5,12 +5,10 @@ import type { Locale, MessageKey } from './messages.js';
 import { EN } from './en.js';
 
 interface LocaleCtx {
-  locale: Locale;
   t: (key: MessageKey) => string;
 }
 
 const Ctx = createContext<LocaleCtx>({
-  locale: 'en',
   t: (k) => EN[k] ?? k,
 });
 
@@ -31,7 +29,7 @@ export function LocaleProvider({
   // Chat-ui reads copy through its own context. Web's MessageKey union is a
   // superset of the chat-ui keys, and both stay on the English table.
   return (
-    <Ctx.Provider value={{ locale: 'en', t }}>
+    <Ctx.Provider value={{ t }}>
       <ChatUiI18nContext.Provider value={t}>{children}</ChatUiI18nContext.Provider>
     </Ctx.Provider>
   );
@@ -39,10 +37,6 @@ export function LocaleProvider({
 
 export function useT(): (key: MessageKey) => string {
   return useContext(Ctx).t;
-}
-
-export function useLocale(): Locale {
-  return useContext(Ctx).locale;
 }
 
 export type { Locale, MessageKey };

@@ -43,6 +43,7 @@ import {
   ImageZoomContext,
   ScheduleOpenContext,
 } from './transcript/items.js';
+import type { MessageContextRequest, MessageFocus } from './transcript/message-focus.js';
 import { LinkBehaviorProvider } from './links/LinkBehaviorProvider.js';
 import { installLinkClickHandler } from './links/external-link-click.js';
 import { ScheduleConfirmationHost } from './components/ScheduleConfirmations.js';
@@ -85,6 +86,7 @@ import { SHOW_GETTING_STARTED_EVENT, useGettingStartedHidden } from './getting-s
 import type { WorkspaceDialogState } from './views/workspace-dialog.js';
 import { SessionDirectoryContext, type SessionDirectory, type SessionRequest } from './presentation/session-directory.js';
 import { ChatChromeContext, type ChatChrome } from './presentation/chat-chrome.js';
+import { ofInputMethod } from './ui/LiveInput.js';
 // The primary view is imported statically: lazy-loading it served no purpose
 // (it renders on every launch) and its suspension used to tear down the whole
 // shell via the root Suspense boundary (the "full-screen flash" bug).
@@ -118,6 +120,7 @@ import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
 import { useTopbarModel } from './controllers/use-topbar-model.js';
 import { useWorkbench } from './controllers/use-workbench.js';
+import { latestAgentTab } from './controllers/browser-tab-registry.js';
 import { useAppShortcuts } from './controllers/use-app-shortcuts.js';
 import { useSessionSelection } from './controllers/use-session-selection.js';
 import { useNavigation } from './nav/use-navigation.js';
@@ -136,7 +139,6 @@ import {
   peekForkNavigationSequence,
   retireForkNavigationIntent,
 } from './presentation/fork-navigation.js';
-import { invalidateInbox, markInboxRefRead } from './controllers/inbox.js';
 import { nextPanel2View, useIdeLayout, type RightPanelView } from './workbench/use-ide-layout.js';
 import { IdeShell } from './workbench/IdeShell.js';
 import {
@@ -171,6 +173,7 @@ import { useBots, putBot, invalidateBot, invalidateAllBots } from './bots/bots-s
 import { ensureBotConversation, pauseBot, type BotView } from './bots/bots-client.js';
 import { BOT_MEMORY_CORE, BotMemoryTab } from './bots/BotMemoryTab.js';
 import { isTabDirty, saveDirtyTab, setTabDirty, tabStays, useDirtyTabs } from './workbench/dirty-tabs.js';
+import { keepState } from './workbench/kept-state.js';
 import { openHow, watchOpenGestures, type OpenHow } from './workbench/open-gesture.js';
 import { forgetScroll } from './workbench/scroll-memory.js';
 import { ShowsSession, onScreen } from './workbench/on-screen.js';
@@ -191,6 +194,8 @@ import type { TabFace } from './components/shell/TabRow.js';
 import { MessageFilesProvider } from './panels8/MessageFiles.js';
 import { previewKind } from './panels8/shared-file.js';
 import { FilesActions, FilesView, showInFiles } from './files/FilesView.js';
+import type { AgentTab } from './agents/AgentDetail.js';
+import type { AgentsSelection } from './agents/AgentsList.js';
 import { AgentsPageChromeProvider } from './agents/agents-page-context.js';
 import { HostStatusChip, UpdateReadyChip } from './components/shell/StatusChips.js';
 import { Button, keepStillInTheBack, type MenuEntry, MenuProvider, TooltipHost } from './ui/index.js';
@@ -207,7 +212,8 @@ import { BotActivitySkeleton } from './botsv8/BotSkeleton.js';
 import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotDelete.js';
 import { AutomationsSettingsPage, NewAutomationDialog, type AutomationLinks } from './automations8/AutomationsV8.js';
 import { automationsApi } from './automations8/automations-adapter.js';
-import { ConnectorsPage } from './connectors8/ConnectorsPage.js';
+import { useBotSwitchNotice } from './connectors8/bot-switch-notice.js';
+import { AGENTS_PLACE, ConnectorsPage } from './connectors8/ConnectorsPage.js';
 import type { SettingsItemKey, SettingsLocation } from './settings/registry.js';
 import { resolveSettingsLink, type SettingsLinkTarget } from './settings/aliases.js';
 import { takeRemoteRemovedNotice } from './settings/removed-sections.js';
@@ -217,7 +223,6 @@ import type { ChatPanelRequest } from './presentation/chat-panel.js';
 import { useAppZoom } from './display-prefs.js';
 import { setKeymapPreferences, comboMatches, FIXED_KEYS, type AppCommand } from './shortcut-prefs.js';
 import { createOperationDispatcher, type OperationDispatcher } from './operations/dispatcher.js';
-import { wireInboxOperations } from './operations/inbox.js';
 import { wireBotOperations } from './operations/bots.js';
 import {
   desktopBridge,
@@ -250,6 +255,7 @@ import './operations/files.js';
 import './operations/browser.js';
 import './operations/sidechat.js';
 import './operations/schedule.js';
+import './operations/inbox.js';
 import './operations/connectors.js';
 import './operations/translation.js';
 import { applySessionOverlays, sessionEntityKey, wireSessionCanonicalPatch } from './operations/session.js';
@@ -279,6 +285,7 @@ import {
   useStoreWorkspacesWithOverlays,
 } from './operations/use-operations.js';
 import type { PendingFirstMessageValue } from './pending-first-message.js';
+import { useDeletedBotNames } from './conversations/deleted-bots.js';
 import { ErrorBoundary, ViewContent } from './conversations/ErrorBoundary.js';
 import { configureLocalImExtras } from './conversations/local-im-extras.js';
 import { hostImExtras, finishImCapture } from './conversations/host-im-extras.js';
@@ -482,10 +489,12 @@ function AppContent() {
   const sideOfSession = useSessionSides();
   const ide = useIdeLayout(ref => noteWaitingRef.current(ref), sessionId => sideOfSession(sessionId) !== null);
   useEffect(() => watchOpenGestures(window), []);
+  const openSlackSetupRef = useRef<() => void>(() => undefined);
   useEffect(() => connectSlackBridgeApp({
     events: ws,
     openBots: () => ide.showView('bots'),
     openConversation: channelId => ide.open({ kind: 'conversation', channelId }),
+    openSetup: () => openSlackSetupRef.current(),
   }), [ws, ide.showView, ide.open]);
   const [navSeq, setNavSeq] = useState(0);
   const bumpNavSeq = useCallback(() => setNavSeq(value => value + 1), []);
@@ -552,6 +561,16 @@ function AppContent() {
     if (target && target.section !== settingsSectionRef.current) moveInPage('settings', go); else go();
     return target;
   }, [ide.showPage, moveInPage]);
+  /** An Agent's page, at the part that says how to sign in to it. */
+  const openSignIn = useCallback((agentId: string) => {
+    const open = () => openSettings('agents', () => {
+      setAgentFocus(null);
+      keepState<AgentsSelection>('agents', { kind: 'agent', id: agentId });
+      keepState<AgentTab>('agents:tab', 'home');
+    });
+    // From within it, too, what isn't saved there is asked about first.
+    if (settingsSectionRef.current === 'agents') moveInPage('settings', open); else open();
+  }, [moveInPage, openSettings]);
   /** Agents, Automations or Connectors, or something in one of them. A sheet or
    *  a dialog stays over the page. */
   const openPage = useCallback((ref: Exclude<PageRef, { kind: 'settings' }>) => {
@@ -615,6 +634,7 @@ function AppContent() {
   // Timer's New scheduled task CTA (design 05): opens the new-session page with a
   // prefilled guidance prompt; CodingView consumes it once.
   const [newSessionPrefill, setNewSessionPrefill] = useState<string | null>(null);
+  const [newSessionAgent, setNewSessionAgent] = useState<string | null>(null);
   // ─── Timer / Schedules (Issue #51) ────────────────────────────────────────
   // A bound-session Run navigation request: open the control conversation and
   // scroll its transcript to the scheduled user message of this Run.
@@ -723,7 +743,6 @@ function AppContent() {
     ops.connect();
     return () => ops.dispose();
   }, [ops]);
-  useEffect(() => wireInboxOperations(ops, invalidateInbox), [ops]);
   useEffect(() => wireBotOperations(ops, invalidateAllBots), [ops]);
   // Late-bound dispatch for useAppAuth (see the declaration above).
   useEffect(() => { opsDispatchRef.current = ops.dispatch; }, [ops]);
@@ -834,6 +853,7 @@ function AppContent() {
   // Bots (0.7): each bot's home folder is a workspace of its own that no
   // workspace list shows.
   const bots = useBots();
+  useBotSwitchNotice(bots, () => openPage({ kind: 'connectors', entryId: AGENTS_PLACE, name: appT('conn8.agents') }));
   const botWaits = useMemo(() => botsWaiting(bots ?? [], displaySessions), [bots, displaySessions]);
   // 0.7.4 conversations: null until this Host answers the channel reads
   // (conversations/HostConversations.tsx); IM waits for them.
@@ -1102,12 +1122,7 @@ function AppContent() {
   // Exact message navigation (Issue #168): bounded context window load around
   // a find/search target. The executor comes from the session row (the
   // archived read-only row carries it too).
-  const loadMessageContext = useCallback((sessionId: string, focus: {
-    turnId?: string;
-    turn?: number;
-    documentId?: string;
-    textRevision?: string;
-  }) => {
+  const loadMessageContext = useCallback((sessionId: string, focus: MessageContextRequest) => {
     const executor = sessionsRef.current.find(session => session.id === sessionId)?.executor
       ?? fetchedWorkerSessionsRef.current[sessionId]?.executor
       ?? (readOnlySession?.id === sessionId ? readOnlySession.executor : 'claude');
@@ -1302,6 +1317,7 @@ function AppContent() {
     revalidateHistoryTabs,
     addTerminalTab,
     addBrowserTab,
+    showBrowserTab,
   } = useWorkbench({
     authStatus: runtimeAuthStatus,
     dispatch: ops.dispatch,
@@ -1382,7 +1398,7 @@ function AppContent() {
         // Renderer-fallback click (native path is read by main with the
         // desktop token): read exactly the notified generation, then navigate.
         if (isScheduleConfirmationAttentionMessage(message)) {
-          void markInboxRefRead(message.inbox_ref);
+          ops.dispatch('inbox.markRead', message.inbox_ref);
           desktopNavigationRef.current({
             type: 'schedule_confirmation',
             confirmationId: message.target.confirmation_id,
@@ -1393,7 +1409,7 @@ function AppContent() {
           return;
         }
         if (message.inbox_ref) {
-          void markInboxRefRead(message.inbox_ref);
+          ops.dispatch('inbox.markRead', message.inbox_ref);
         }
         desktopNavigationRef.current(
           message.schedule
@@ -1414,7 +1430,7 @@ function AppContent() {
         );
       },
     });
-  }, [appT]);
+  }, [appT, ops]);
 
   // A file selected from the transcript underbar's Diff panel opens the
   // Diffs rail on that exact turn's scope and jumps panel 2's multi-diff
@@ -2156,16 +2172,7 @@ function AppContent() {
   // a message hit focuses its transcript identity (bounded context window
   // via the Host context route when unloaded; the short document id rides
   // along, the long message identity never enters a URL).
-  const [messageFocus, setMessageFocus] = useState<{
-    sessionId: string;
-    messageId?: string;
-    interactionId?: string;
-    turn?: number;
-    nonce: number;
-    turnId?: string;
-    documentId?: string;
-    textRevision?: string;
-  } | null>(null);
+  const [messageFocus, setMessageFocus] = useState<(MessageFocus & { sessionId: string }) | null>(null);
   const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(null);
   // The Connectors section shows assistant connectors + MCP; skills, hooks
   // and rules stay one click away on the same page until their new home is decided.
@@ -2316,6 +2323,7 @@ function AppContent() {
       settingsScrollTimerRef.current = window.setTimeout(tryScroll, 0);
     });
   }, [openSettings]);
+  openSlackSetupRef.current = () => openSettingsSection('slack-bridge', 'settings-control-slackBridge.workspace');
   useEffect(() => () => {
     retireSettingsScrollRef.current();
   }, []);
@@ -2997,6 +3005,7 @@ function AppContent() {
     return doc?.kind === 'commit' && doc.workingTreeId === treeId ? doc.commitSha ?? null : null;
   };
   useConversationIds(hostConversations);
+  useDeletedBotNames(hostConversations, bots);
   useOpenThreads();
   const rightView = ide.layout.right.view;
   // What a shortcut opened over or beside a message box is gone: the caret is back in the box.
@@ -3142,6 +3151,16 @@ function AppContent() {
     if (view !== 'preview') activateRail(view);
   }, [activateRail, ide]);
 
+  /** The buttons and keys of the modes. While an agent works in a Browser that
+   *  isn't on screen, the Browser's leads to the tab an agent used last. It
+   *  looks at the moment of the click: with nobody at work any more it does
+   *  what it always does. */
+  const pressMode = useCallback((view: RightPanelView) => {
+    const agentTab = view === 'browser' && ide.layoutRef.current.right.view !== 'browser' ? latestAgentTab() : null;
+    if (agentTab) showBrowserTab(agentTab);
+    else toggleRight(view);
+  }, [ide, showBrowserTab, toggleRight]);
+
   // ⌘-toggle of Panel 2 (layout.togglePanel2) reopens the mode used last
   // (Terminal at first).
   const lastRightViewRef = useRef<RightPanelView>('terminal');
@@ -3215,7 +3234,7 @@ function AppContent() {
       return;
     }
     if (command === 'tool.browser' || command === 'tool.terminal') {
-      toggleRight(command === 'tool.browser' ? 'browser' : 'terminal');
+      pressMode(command === 'tool.browser' ? 'browser' : 'terminal');
       return;
     }
     if (command === 'tool.sideChat') {
@@ -3294,7 +3313,7 @@ function AppContent() {
   }, [
     activeSessionId, activeTabByGroup, bots, canGoBack, canGoForward, closeActivePreviewTab, closeTabWithEffects, displaySessions,
     handleRenameStart, handleToggleSideChat, ide, leavePage, navigateHistory, openExistingSession, openNewChatTab, openSettings,
-    ops, sheetActions, toggleRight, toggleRightPanel,
+    ops, sheetActions, pressMode, toggleRightPanel,
   ]);
 
   // An older desktop app also sends "keep": every tab stays open, so nothing happens.
@@ -3324,7 +3343,7 @@ function AppContent() {
   useEffect(() => {
     if (runtimeAuthStatus !== 'authenticated') return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || ofInputMethod(event)) return;
       if (comboMatches(event, FIXED_KEYS['tab.split'])) {
         event.preventDefault();
         const box = messageBoxOf(event.target);
@@ -3369,6 +3388,7 @@ function AppContent() {
       onAddProject={() => setWsDialog({ kind: 'create' })}
       onNewChat={() => handleKeymapCommand('session.new')}
       onOpenAgents={() => openSettings('agents')}
+      onOpenSignIn={openSignIn}
     />
   );
 
@@ -3764,6 +3784,15 @@ function AppContent() {
           onOpenChat={request => openPanelTab(session.id, request, pane.id)}
           onReopen={() => { ops.dispatch('task.reopenSubtask', { sessionId: session.id }); }}
           onOpenAgents={() => openSettings('agents')}
+          signedOutWays={{
+            signIn: openSignIn,
+            newSession: (from, text) => {
+              ide.open({ kind: 'new-chat' }, {}, {});
+              setNewSessionForWs(from.workspace_id);
+              setNewSessionPrefill(text);
+              setNewSessionAgent(from.agent_id ?? null);
+            },
+          }}
           onLoadOlder={() => loadOlder(session.id, session.executor)}
           onRetryHistory={() => retryHistory(session.id, session.executor)}
           onLoadMessageContext={focus => loadMessageContext(session.id, focus)}
@@ -4115,6 +4144,7 @@ function AppContent() {
             onResolve={resolveDecision}
             onOpenChannel={channelId => ide.open({ kind: 'conversation', channelId })}
             onOpenInBot={openInBot}
+            onGone={() => closeTabWithEffects(tab)}
             waits={botWaits}
             onSearchEverywhere={searchEverywhere}
             translation={systemConfig?.translation ?? null}
@@ -4168,7 +4198,8 @@ function AppContent() {
             openNewForWorkspace={newSessionForWs}
             onConsumeOpenNewForWorkspace={() => setNewSessionForWs(null)}
             openNewWithMessage={newSessionPrefill}
-            onConsumeOpenNewWithMessage={() => setNewSessionPrefill(null)}
+            openNewWithAgent={newSessionAgent}
+            onConsumeOpenNewWithMessage={() => { setNewSessionPrefill(null); setNewSessionAgent(null); }}
             onCreateSession={(input) => {
               pendingNewChatRef.current = { tabId: tab.id };
               // The first message waits here until the Host names the session
@@ -4207,6 +4238,7 @@ function AppContent() {
               setSessionCreateRunId(undefined);
             }}
             onCloseNewChat={() => closeTabWithEffects(tab)}
+            onOpenSignIn={openSignIn}
           />
         );
     }
@@ -4467,7 +4499,7 @@ function AppContent() {
   // (Plain object: this part of the shell renders after the auth early returns.)
   const browserOwners = {
     activeSessionId,
-    label: (sessionId: string) => findSession(sessionId)?.name?.trim() || null,
+    label: (sessionId: string) => findSession(sessionId)?.name?.trim() || botBySession.get(sessionId)?.name.trim() || null,
   };
 
   // ─── Panel 2: Browser, Terminal and Preview (Rev 5) ────────────────────
@@ -4597,7 +4629,8 @@ function AppContent() {
           />
         )}
         panel2View={rightView}
-        onSelectPanel2={toggleRight}
+        onSelectPanel2={pressMode}
+        agentName={browserOwners.label}
         browserAvailable={!!window.gianDesktop?.browser}
       />
       <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />

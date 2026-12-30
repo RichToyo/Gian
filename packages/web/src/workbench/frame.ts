@@ -14,8 +14,8 @@ export const FRAME_GUTTER = 4;
 /** The least a pane of Panel 1 gets, with the edge beside it. */
 export const PANEL1_MIN_WIDTH = 300 + FRAME_EDGE;
 
-/** How wide somebody can drag the sidebar. */
-export const SIDEBAR_WIDTH = { min: 180, max: 560 };
+/** How wide somebody can drag the sidebar, as in Slack. */
+export const SIDEBAR_WIDTH = { min: 180, max: 450 };
 
 /** The sidebar until somebody drags it: 18% of the window without the rail, from
  *  220 to 320, and in a small window no more than 23.95% of it, from 180. The

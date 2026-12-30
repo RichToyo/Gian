@@ -20,12 +20,12 @@ import { clearThreadDrafts, type ThreadSend } from '../src/conversations/Convers
 import type { AnswerActions } from '../src/conversations/AnswerHere.js';
 import { DecisionAnswers } from '../src/conversations/decision-answers.js';
 import type { ConversationThread } from '../src/conversations/shared-types.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import {
   FollowedThreadsStore, THREADS_UNREAD_ONLY_KEY, loadThreadsUnreadOnly, orderFollowed, saveThreadsUnreadOnly, visibleFollowed,
   type FollowedThread, type FollowedThreadsSource,
 } from '../src/conversations/followed-threads.js';
-import { fixtureFollowedThreads } from '../src/conversations/followed-threads-fixture.js';
+import { fixtureFollowedThreads } from '../harness/fixtures/followed-threads-fixture.js';
 import { httpFollowedThreads, probeFollowedThreads, type FollowedThreadsSocket } from '../src/conversations/followed-threads-http.js';
 import { mockFetch } from './setup.js';
 import { press, sendInline, typeInlineComposer } from './inline-composer-test-utils.js';

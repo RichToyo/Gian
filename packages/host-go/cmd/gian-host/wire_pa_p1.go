@@ -100,20 +100,7 @@ func (a *sessionRouteAdvisor) RouteCatalog(ctx context.Context, agent storage.Ag
 		slices.Sort(catalog.Capabilities)
 	}
 	for _, option := range options {
-		var target *[]string
-		switch option.Role {
-		case "model":
-			target = &catalog.Models
-		case "effort":
-			target = &catalog.Efforts
-		}
-		if target != nil {
-			for _, choice := range option.Choices {
-				if value, ok := choice.Value.(string); ok {
-					*target = append(*target, value)
-				}
-			}
-		}
+		catalog.AddConfigOption(option)
 	}
 	return catalog, nil
 }

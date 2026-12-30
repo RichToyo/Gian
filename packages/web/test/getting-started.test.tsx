@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -14,12 +14,17 @@ import {
   loadAgentDraftDefaults,
   loadAgents,
   loadOfficialQuota,
+  loadProxyCapabilities,
   loadProxyCatalog,
+  probeProxyRuntime,
   syncProxyCatalog,
 } from '../src/api.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { GettingStarted, agentChoices } from '../src/getting-started/GettingStarted.js';
 import { isGettingStartedHidden, setGettingStartedHidden } from '../src/getting-started/state.js';
+import { __resetSignedOutForTests } from '../src/agents/signed-out.js';
+import type { GianWs } from '../src/ws.js';
+import { SIGNED_IN, SIGNED_OUT, defaultsOf, theAgent } from './fixtures/signed-out-answers.js';
 import { createOperationHarness } from './operation-test-utils.js';
 
 vi.mock('../src/api.js', () => ({
@@ -28,12 +33,15 @@ vi.mock('../src/api.js', () => ({
   loadAgentDraftDefaults: vi.fn(),
   loadAgents: vi.fn(),
   loadOfficialQuota: vi.fn(),
+  loadProxyCapabilities: vi.fn(),
   loadProxyCatalog: vi.fn(),
+  probeProxyRuntime: vi.fn(),
   syncProxyCatalog: vi.fn(),
   refreshOfficialQuota: vi.fn(),
 }));
+vi.mock('../src/components/Terminal.js', () => ({ Terminal: () => <div data-testid="login-screen" /> }));
 
-/** The six official Integrations, in the Catalog's order. */
+/** The nine official Integrations, in the Catalog's order. */
 const PLUGINS: Array<[string, string]> = [
   ['io.gian.antigravity', 'Antigravity'],
   ['claude', 'Claude Code'],
@@ -41,6 +49,9 @@ const PLUGINS: Array<[string, string]> = [
   ['ai.deepseek.harness', 'DeepSeek Harness'],
   ['grok', 'Grok Build'],
   ['kimi', 'Kimi Code'],
+  ['io.minimax.code', 'MiniMax Code'],
+  ['works.earendil.pi', 'Pi'],
+  ['com.zhipu.zcode', 'ZCode'],
 ];
 
 function item(pluginId: string, displayName: string): ProxyCatalogItem {
@@ -94,6 +105,7 @@ function renderGuide(props: Partial<Parameters<typeof GettingStarted>[0]> = {}) 
     onAddProject: vi.fn(),
     onNewChat: vi.fn(),
     onOpenAgents: vi.fn(),
+    onOpenSignIn: vi.fn(),
   };
   const { wrapper } = createOperationHarness();
   render(
@@ -108,6 +120,7 @@ function renderGuide(props: Partial<Parameters<typeof GettingStarted>[0]> = {}) 
 describe('GettingStarted', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetSignedOutForTests();
     localStorage.clear();
     vi.mocked(loadProxyCatalog).mockResolvedValue({ catalog: { items: CATALOG }, proxies: [] } as never);
     vi.mocked(loadOfficialQuota).mockResolvedValue({ asOf: 1, accounts: [] });
@@ -180,9 +193,12 @@ describe('GettingStarted', () => {
     vi.mocked(loadAgents).mockResolvedValue([]);
     renderGuide();
 
-    const kimi = await screen.findByTestId('getting-started-agent-kimi');
-    expect(within(kimi).getByText('By Moonshot AI')).toBeInTheDocument();
-    expect(within(screen.getByTestId('getting-started-agent-claude')).getByText('By Anthropic')).toBeInTheDocument();
+    await screen.findByTestId('getting-started-agent-kimi');
+    for (const [id, line] of [
+      ['io.gian.antigravity', 'By Google'], ['claude', 'By Anthropic'], ['codex', 'By OpenAI'], ['ai.deepseek.harness', 'By DeepSeek'],
+      ['grok', 'By xAI'], ['kimi', 'By Moonshot AI'], ['io.minimax.code', 'By MiniMax'], ['com.zhipu.zcode', 'By Z.ai'],
+      ['works.earendil.pi', 'By Earendil Works. You sign in and choose models in Pi itself.'],
+    ]) expect(within(screen.getByTestId(`getting-started-agent-${id}`)).getByText(line!)).toBeInTheDocument();
   });
 
   it('sets up whichever Agent the user picks: add, then install its CLI', async () => {
@@ -229,6 +245,112 @@ describe('GettingStarted', () => {
     const claude = await screen.findByTestId('getting-started-agent-claude');
     await waitFor(() => expect(claude).toHaveAttribute('data-state', 'checking'));
     expect(within(claude).getByText('Checking sign-in…')).toBeInTheDocument();
+  });
+
+  describe('an agent without quota data (MiniMax Code)', () => {
+    const minimax = (overrides: Partial<UserAgentStatus> = {}) => ({
+      ...agent('io.minimax.code', 'MiniMax Code', true), proxy: null, home: { kind: 'managed', path: '/home/.minimax' }, ...overrides,
+    }) as UserAgentStatus;
+    const says = (code?: string) => vi.mocked(probeProxyRuntime).mockResolvedValue(
+      (code ? { readinessIssue: { code, message: 'Sign in first.', repairable: true } } : {}) as never);
+    const row = () => screen.findByTestId('getting-started-agent-io.minimax.code');
+    beforeEach(() => {
+      vi.mocked(loadAgentDraftDefaults).mockResolvedValue({ name: 'MiniMax Code', cliPath: null, home: { kind: 'default', path: '/home/.minimax' } });
+    });
+
+    it('says Sign in when its own check needs one, and Ready once that is done', async () => {
+      vi.mocked(loadAgents).mockResolvedValue([minimax()]);
+      says('RUNTIME_AUTH_REQUIRED');
+      renderGuide({ ws: { send: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as GianWs });
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'signin'));
+      expect(probeProxyRuntime).toHaveBeenCalledWith('io.minimax.code', '/rt/io.minimax.code');
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+
+      await userEvent.click(within(await row()).getByRole('button', { name: 'Sign in' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Log in to MiniMax Code' });
+      expect(dialog).toHaveTextContent('Which one is yours?');
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Leave it to MiniMax Code' }));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Log in' }));
+      const terminal = await screen.findByRole('dialog', { name: 'Log in to MiniMax Code' });
+      expect(terminal).toHaveTextContent('The login command uses this Agent HOME: /');
+      says();
+      await userEvent.click(within(terminal).getByRole('button', { name: 'Close terminal' }));
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'ready'));
+    });
+
+    it('is checking until the answer is there, and looks again on coming back from Terminal', async () => {
+      vi.mocked(loadAgents).mockResolvedValue([minimax()]);
+      let answer!: (value: never) => void;
+      vi.mocked(probeProxyRuntime).mockReturnValue(new Promise(resolve => { answer = resolve; }));
+      renderGuide();
+      await waitFor(() => expect(probeProxyRuntime).toHaveBeenCalledOnce());
+      expect(await row()).toHaveAttribute('data-state', 'checking');
+      await act(async () => answer({ readinessIssue: { code: 'RUNTIME_AUTH_REQUIRED', message: '', repairable: true } } as never));
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'signin'));
+      says();
+      fireEvent.focus(window);
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'ready'));
+    });
+
+    it('doesn’t call another trouble of its CLI a missing sign-in', async () => {
+      vi.mocked(loadAgents).mockResolvedValue([minimax()]);
+      says('RUNTIME_VERSION_UNSUPPORTED');
+      renderGuide();
+      await waitFor(() => expect(probeProxyRuntime).toHaveBeenCalledOnce());
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'ready'));
+    });
+
+    it.each([
+      ['another HOME', { home: { kind: 'custom', path: '/home/work-minimax' } }],
+      ['a secret of its own', { launch: { supported: true, customArgs: [], env: [], customEnv: {}, secretEnvKeys: ['MCODE_PROVIDER_API_KEY'] } }],
+    ])('makes no claim about one with %s, which the check does not know', async (_, overrides) => {
+      vi.mocked(loadAgents).mockResolvedValue([minimax(overrides as Partial<UserAgentStatus>)]);
+      says('RUNTIME_AUTH_REQUIRED');
+      renderGuide();
+      await waitFor(async () => expect(await row()).toHaveAttribute('data-state', 'ready'));
+      expect(probeProxyRuntime).not.toHaveBeenCalled();
+    });
+  });
+
+  it('says so for ZCode as for MiniMax Code, with its login', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([theAgent('zcode')]);
+    vi.mocked(loadAgentDraftDefaults).mockImplementation(async pluginId => defaultsOf(pluginId) as never);
+    vi.mocked(probeProxyRuntime).mockResolvedValue(SIGNED_OUT.zcode.check as never);
+    vi.mocked(loadProxyCapabilities).mockResolvedValue(SIGNED_OUT.zcode.list as never);
+    renderGuide({ ws: { send: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as GianWs });
+    const zcode = await screen.findByTestId('getting-started-agent-com.zhipu.zcode');
+    await waitFor(() => expect(zcode).toHaveAttribute('data-state', 'signin'));
+    expect(zcode.querySelector('.ui-word')).toHaveTextContent('Not signed in');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+    await userEvent.click(within(zcode).getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('dialog', { name: 'Log in to ZCode' })).toBeInTheDocument();
+  });
+
+  it('leads to the place that says how for Pi, whose sign-in is in Pi itself, and is Ready after it', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([theAgent('pi')]);
+    vi.mocked(loadProxyCapabilities).mockResolvedValue(SIGNED_OUT.pi.list as never);
+    const { onOpenSignIn, onOpenAgents } = renderGuide({ ws: {} as GianWs });
+    const pi = await screen.findByTestId('getting-started-agent-works.earendil.pi');
+    await waitFor(() => expect(pi).toHaveAttribute('data-state', 'signin'));
+    expect(pi.querySelector('.ui-word')).toHaveTextContent('Not signed in');
+    expect(pi).toHaveTextContent('You sign in and choose models in Pi itself.');
+    await userEvent.click(within(pi).getByRole('button', { name: 'Go to sign-in' }));
+    expect(onOpenSignIn).toHaveBeenCalledWith('agent-pi');
+    expect(onOpenAgents).not.toHaveBeenCalled();
+    expect(probeProxyRuntime).not.toHaveBeenCalled();
+    vi.mocked(loadProxyCapabilities).mockResolvedValue(SIGNED_IN.pi.list as never);
+    fireEvent.focus(window);
+    await waitFor(() => expect(pi).toHaveAttribute('data-state', 'ready'));
+    expect(within(pi).queryByRole('button')).toBeNull();
+  });
+
+  it('is Ready as before where Pi’s list could not be read', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([theAgent('pi')]);
+    vi.mocked(loadProxyCapabilities).mockRejectedValue(new TypeError('Failed to fetch'));
+    renderGuide({ ws: {} as GianWs });
+    const pi = await screen.findByTestId('getting-started-agent-works.earendil.pi');
+    await waitFor(() => expect(loadProxyCapabilities).toHaveBeenCalledOnce());
+    await waitFor(() => expect(pi).toHaveAttribute('data-state', 'ready'));
   });
 
   it('is a page like the others: a section for each step, the agents as rows of one', async () => {
@@ -318,10 +440,13 @@ describe('agentChoices', () => {
 
   it('sorts unsorted official Integrations alphabetically while keeping saved custom Agents after them', () => {
     const unsorted = [
+      item('com.zhipu.zcode', 'ZCode'),
+      item('works.earendil.pi', 'Pi'),
       item('kimi', 'Kimi Code'),
       item('claude', 'Claude Code'),
       item('io.gian.antigravity', 'Antigravity'),
       item('grok', 'Grok Build'),
+      item('io.minimax.code', 'MiniMax Code'),
       item('ai.deepseek.harness', 'DeepSeek Harness'),
       item('codex', 'Codex'),
     ];

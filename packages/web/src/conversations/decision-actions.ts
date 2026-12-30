@@ -17,12 +17,13 @@
  * - An occurrence no task of this channel carries does nothing: the chip
  *   never guesses a session.
  */
+import { approvalAnswer } from '@gian/chat-ui';
 import type { ApprovalDecision } from '@gian/shared';
 import type { ConversationDecision, TaskProjection } from './shared-types.js';
 import type { DecisionTarget } from './decision-answers.js';
 
 export type DecisionAction =
-  | { kind: 'resolve'; sessionId: string; approvalId: string; decision: ApprovalDecision; nativeOptionId?: string }
+  | { kind: 'resolve'; sessionId: string; approvalId: string; decision: ApprovalDecision | undefined; nativeOptionId?: string }
   | { kind: 'open'; sessionId: string };
 
 /** The chip's option ID: the choice's `optionId`, else its decision. */
@@ -37,7 +38,8 @@ export function decisionAction(tasks: readonly TaskProjection[], occurrenceId: s
     kind: 'resolve',
     sessionId: decision.sessionId,
     approvalId: decision.interactionId,
-    decision: choice.decision,
+    // The Host writes `allow_once` on every option it doesn't know: not a yes to pass on.
+    decision: choice.kind === 'native' && choice.decision === 'allow_once' ? approvalAnswer({ id: choice.optionId }) : choice.decision,
     ...(choice.kind === 'native' ? { nativeOptionId: choice.optionId } : {}),
   };
 }

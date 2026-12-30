@@ -62,23 +62,6 @@ export function createHostFolderApi(): FolderApi {
   };
 }
 
-/** Fixture folders: `{ '/Users/me/Downloads': ['a.zip', 'shots/'] }`
- *  (a trailing `/` marks a folder). */
-export function createMockFolderApi(tree: Record<string, string[]>): FolderApi {
-  return {
-    capabilities: { browseAny: true },
-    async list(path) {
-      const names = tree[trimSlash(path)];
-      if (!names) throw new Error(`No such folder: ${path}`);
-      return names.map(name => {
-        const dir = name.endsWith('/');
-        const clean = dir ? name.slice(0, -1) : name;
-        return { name: clean, dir, path: joinPath(path, clean) };
-      });
-    },
-  };
-}
-
 let hostApi = createHostFolderApi();
 let configured: FolderApi | null = null;
 export function configureFolderApi(api: FolderApi | null): void { configured = api; }

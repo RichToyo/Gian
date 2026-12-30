@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf16"
 
 	"github.com/google/uuid"
@@ -2876,47 +2875,4 @@ func (r *Runtime) displayNameForMember(memberID string) string {
 		return r.deletedLocalBotLabel(memberID)
 	}
 	return memberID
-}
-
-// MarkAllRead marks all conversations in the current company as read up to the latest seq.
-func (b *PABridge) MarkAllRead(ctx context.Context) error {
-	snap := b.rt.snapshot()
-	latest, err := snap.client.LatestSeq(ctx, snap.companyID)
-	if err != nil {
-		return mapSDKErrorToPA(err)
-	}
-	allConvs, err := snap.client.ListConversations(ctx, snap.companyID)
-	if err != nil {
-		return mapSDKErrorToPA(err)
-	}
-	convs := b.rt.filterHostJoined(allConvs)
-	changed := false
-	for _, conv := range convs {
-		if mErr := snap.client.MarkRead(ctx, contract.MarkReadCmd{
-			OpID:           uuid.NewString(),
-			Actor:          snap.owner,
-			ConversationID: conv.ID,
-			Seq:            latest,
-		}); mErr == nil {
-			b.rt.cacheReadCursor(conv.ID, contract.ReadCursor{
-				ConversationID: conv.ID,
-				MemberID:       snap.owner.ID,
-				Seq:            latest,
-			})
-			changed = true
-		}
-	}
-	if changed {
-		b.rt.emitChanged("read", "")
-	}
-	return nil
-}
-
-// Helper for time formatting consistency in tests/callers.
-func formatUnixMilli(t time.Time) int64 {
-	ms := t.UnixMilli()
-	if ms < 0 {
-		return 0
-	}
-	return ms
 }

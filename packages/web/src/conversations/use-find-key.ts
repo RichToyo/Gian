@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, type RefObject } from 'react';
 import { comboMatches } from '../shortcut-prefs.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 export const FIND_COMBO = 'mod+f';
 /** On a Mac Ctrl+F moves the caret in a field, and Ctrl+Cmd+F is full screen. */
@@ -16,7 +17,7 @@ export function useFindKey(active: boolean, root: RefObject<HTMLElement | null>,
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || !comboMatches(event, FIND_COMBO) || otherOnMac(event)) return;
+      if (event.defaultPrevented || ofInputMethod(event) || !comboMatches(event, FIND_COMBO) || otherOnMac(event)) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target && !root.current?.contains(target)) {
         if (target.closest('[data-own-find], [data-testid="panel2-preview"], [data-testid="right-panel"]')) return;

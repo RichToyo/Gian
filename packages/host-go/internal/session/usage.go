@@ -65,8 +65,10 @@ func NewUsageStore(ctx context.Context, db *sqlite.DB, writeMu *sync.Mutex) (*Us
 	// P1-18: Initialize usage_tracking_state at manager startup (matching TS registerMenubarRoutes)
 	// so the very first delta sample is never discarded!
 	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	tx, err := u.db.Writer().BeginTx(ctx, nil)
 	if err == nil {
+		defer tx.Rollback()
 		_, err = u.ensureTrackingStateTx(ctx, tx, u.nowFn().UnixMilli())
 		if err == nil {
 			err = tx.Commit()
@@ -74,7 +76,6 @@ func NewUsageStore(ctx context.Context, db *sqlite.DB, writeMu *sync.Mutex) (*Us
 			_ = tx.Rollback()
 		}
 	}
-	u.writeMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -130,36 +131,6 @@ func (u *UsageStore) ensureTrackingStateTx(ctx context.Context, tx *sql.Tx, nowM
 	var st trackingStateRow
 	var cleared sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT generation, revision, started_at, cleared_at FROM usage_tracking_state WHERE id = 1`).Scan(&st.generation, &st.revision, &st.startedAt, &cleared); err != nil {
-		return trackingStateRow{}, err
-	}
-	if cleared.Valid {
-		v := cleared.Int64
-		st.clearedAt = &v
-	}
-	return st, nil
-}
-
-func (u *UsageStore) readTrackingState(ctx context.Context, nowMs int64) (trackingStateRow, error) {
-	var st trackingStateRow
-	var cleared sql.NullInt64
-	err := u.db.Reader().QueryRowContext(ctx, `SELECT generation, revision, started_at, cleared_at FROM usage_tracking_state WHERE id = 1`).Scan(&st.generation, &st.revision, &st.startedAt, &cleared)
-	if errors.Is(err, sql.ErrNoRows) {
-		u.writeMu.Lock()
-		tx, txErr := u.db.Writer().BeginTx(ctx, nil)
-		if txErr == nil {
-			st, err = u.ensureTrackingStateTx(ctx, tx, nowMs)
-			if err == nil {
-				err = tx.Commit()
-			} else {
-				_ = tx.Rollback()
-			}
-		} else {
-			err = txErr
-		}
-		u.writeMu.Unlock()
-		return st, err
-	}
-	if err != nil {
 		return trackingStateRow{}, err
 	}
 	if cleared.Valid {
@@ -852,6 +823,7 @@ func (u *UsageStore) SaveOfficialQuotaSnapshot(ctx context.Context, agentID stri
 	}
 	nowStr := u.nowFn().UTC().Format(time.RFC3339)
 	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	_, err = u.db.Writer().ExecContext(ctx, `
 		INSERT INTO official_quota_snapshots (agent_id, status, auth_revision, error_code, windows_json, balances_json, observed_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -864,7 +836,6 @@ func (u *UsageStore) SaveOfficialQuotaSnapshot(ctx context.Context, agentID stri
 			observed_at = excluded.observed_at,
 			updated_at = excluded.updated_at
 	`, agentID, res.Status, nullStrPtr(res.AuthRevision), nullStrPtr(res.Error), string(winJSON), string(balJSON), nowStr, nowStr)
-	u.writeMu.Unlock()
 	return err
 }
 

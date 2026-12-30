@@ -127,6 +127,43 @@ describe('an added line', () => {
   });
 });
 
+describe('an agent at work', () => {
+  const part = (selector: string) => rules.find(rule => rule.selector === selector)!.body;
+  const tint = Number(part('.ui-at-work').match(/background: color-mix\(in srgb, var\(--st-ok\) (\d+)%, transparent\)/)![1]) / 100;
+  const light = Math.max(...[...part('.ui-at-work > i').matchAll(/var\(--st-ok\) (\d+)%/g)].map(([, percent]) => Number(percent))) / 100;
+
+  it('the words of its tab and its mark read through the light where that is brightest', () => {
+    expect([tint, light]).toEqual([0.07, 0.16]);
+    expect(failures(theme => {
+      const ok = color(theme, 'pane', '--st-ok'), base = surface(theme);
+      const lit = [base, over(theme.t['list.hover']!, base)].map(under => over(faint(ok, tint), under)).flatMap(under => [...under, ...over(faint(ok, light), under)]);
+      return [['the open tab', lowest(theme.t['text.primary']!, lit), 4.5], ['another tab', lowest(theme.t['text.secondary']!, lit), 4.5], ['its mark', lowest(color(theme, 'pane', '--st-ok-word'), lit), 3]];
+    })).toEqual([]);
+  });
+
+  it('the top bar is the window like the rail and has its colours, so its dot shows there', () => {
+    expect(rules.filter(({ selector }) => selector.includes('.ide-topbar')).map(({ selector }) => selector)).toEqual(['body .ide-rail, body .ide-topbar']);
+    expect(failures(({ vars, rail }) => {
+      if (!rail || vars.has('--st-rail-ok')) return [];
+      const l = Math.min(Math.max((hexToOklch(rail.text).l - 0.6) * 100, 0.4), 0.88);
+      const dot = oklchToSrgbRaw({ l, c: 0.14, h: 152 }).map(part => Math.min(Math.max(part, 0), 1)) as unknown as Rgb;
+      return [['the dot', lowest(toHex(dot), rail.under), 3]];
+    })).toEqual([]);
+  });
+
+  it('only its light moves, by nothing but a transform, and not with Reduce Motion', () => {
+    expect(css.match(/@keyframes ui-light \{((?:[^{}]*\{[^{}]*\})+)\s*\}/)![1]!.match(/[\w-]+(?=:)/g)!.filter(name => name !== 'transform')).toEqual([]);
+    expect(rules.filter(({ body }) => body.includes('ui-light')).map(({ selector }) => selector)).toEqual(['.ui-at-work > i']);
+    expect(part('.ui-at-work > i')).toContain('animation: ui-light var(--time-light) ');
+    const sizes = readFileSync('src/styles/sizes.css', 'utf8');
+    expect(sizes.slice(sizes.indexOf('prefers-reduced-motion'))).toContain('--time-light: 0s;');
+    // The close button takes the place of its mark, as of a dot.
+    expect(readFileSync('src/styles/ide-shell.css', 'utf8')).toContain('.wtab:is(:hover, :focus-visible) .wtab-mark.is-work { opacity: 0; }');
+    // Nothing of it takes a place or a click.
+    expect(part('.ui-at-work')).toMatch(/position: absolute;.*pointer-events: none;/);
+  });
+});
+
 describe('what is a theme\'s own', () => {
   it('stays: only a colour that does not read is written', () => {
     for (const theme of painted) for (const [tone, keys] of Object.entries(STATUS_TOKENS)) {

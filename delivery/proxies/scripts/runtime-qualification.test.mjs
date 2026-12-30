@@ -44,6 +44,25 @@ test('the 0.8.1 Proxy selection upgrades all six entries from signed RichToyo Ca
   }
 });
 
+test('ZCode qualifies independently with the pinned CLI and build toolchain', async () => {
+  const { zcodeRuntimeSource: source } = await import(new URL('./zcode-runtime-source.mjs', builderUrl).href);
+  const item = proxyDefinitions.find(definition => definition.id === 'zcode');
+  assert.equal(item.pluginId, 'com.zhipu.zcode');
+  assert.equal(item.shipping, true);
+  assert.equal(item.pluginVersion, '0.8.2');
+  assert.deepEqual(item.runtime.verifiedCliVersions, [source.cliVersion]);
+  assert.deepEqual(selectRuntimeProviders(['zcode']), ['zcode']);
+  const selection = JSON.parse(readFileSync(new URL('../release-selection.json', import.meta.url), 'utf8'));
+  assert.deepEqual(selectReleaseDefinitions(proxyDefinitions, { ...selection, providers: ['zcode'] }), [item]);
+  const root = new URL(standalone ? '../' : '../../../', import.meta.url);
+  const entry = JSON.parse(readFileSync(new URL('catalog/official-source/plugins/com.zhipu.zcode/entry.json', root), 'utf8'));
+  const sidecar = JSON.parse(readFileSync(new URL('catalog/official-source/plugins/com.zhipu.zcode/sidecar.json', root), 'utf8'));
+  assert.equal(entry.channels.stable.pluginVersion, item.pluginVersion);
+  assert.deepEqual(sidecar, item.manifest);
+  const workflow = readFileSync(new URL('../.github/workflows/qualify.yml', import.meta.url), 'utf8');
+  assert.equal(workflow.match(/node-version:\s*(\S+)/)?.[1], source.nodeVersion);
+});
+
 test('no selected Proxy reuses a withdrawn version', () => {
   const selection = JSON.parse(readFileSync(new URL('../release-selection.json', import.meta.url), 'utf8'));
   const docs = new URL(standalone ? '../catalog/proxy-information/' : '../../../catalog/proxy-information/', import.meta.url);

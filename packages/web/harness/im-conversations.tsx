@@ -3,7 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GianIconProvider } from '@gian/chat-ui';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { ConversationsHarness } from '../src/conversations/harness/ConversationsHarness.js';
+import { ConversationsHarness } from './ConversationsHarness.js';
 import '../src/styles/index.css';
 
 const params = new URLSearchParams(window.location.search);

@@ -33,6 +33,7 @@ import (
 //
 //	STUB-HOLD   keep the turn open until a message with STUB-RELEASE is steered in
 //	STUB-ASK    ask for an approval and end the turn when it is answered
+//	STUB-ASK-WITH {...}   the same with the question of a stubAsk
 //
 // It ends, and doesn't start, while the file "down" exists in its folder. Every message it gets is one
 // line in the file "messages".
@@ -84,6 +85,7 @@ func TestStubAgentProcess(t *testing.T) {
 		notify("turn.completed", sessionID, streamID, turnID, map[string]any{"stopReason": reason})
 	}
 
+	asked := map[string]stubAsk{}
 	in := proxy.NewNDJSONReader(os.Stdin, proxy.MaxNDJSONLineBytes)
 	for {
 		line, err := in.ReadLine()
@@ -138,6 +140,21 @@ func TestStubAgentProcess(t *testing.T) {
 			}
 			switch {
 			case strings.Contains(text, "STUB-HOLD"):
+			case strings.Contains(text, "STUB-ASK-WITH"):
+				_, spec, _ := strings.Cut(text, "STUB-ASK-WITH")
+				var ask stubAsk
+				if err := json.NewDecoder(strings.NewReader(spec)).Decode(&ask); err != nil {
+					os.Exit(3)
+				}
+				asked["inter-"+p.TurnID] = ask
+				actions := []map[string]any{}
+				for _, id := range ask.Actions {
+					actions = append(actions, map[string]any{"id": id, "label": id, "style": "secondary"})
+				}
+				notify("interaction.requested", p.SessionID, p.StreamID, p.TurnID, map[string]any{
+					"interactionId": "inter-" + p.TurnID, "title": "Question", "description": "what now",
+					"presentation": map[string]any{"kind": ask.Kind, "tone": "neutral"}, "inputs": append([]map[string]any{}, ask.Inputs...), "actions": actions,
+				})
 			case strings.Contains(text, "STUB-ASK"):
 				inputs := []any{}
 				if strings.Contains(text, "STUB-ASK-FIELDS") {
@@ -171,6 +188,16 @@ func TestStubAgentProcess(t *testing.T) {
 				got("approval", p.SessionID, []proxy.InputItem{{Text: p.ActionID}})
 			}
 			reply(req.ID, proxy.InteractionRespondResult{Accepted: true, InteractionID: p.InteractionID, ResponseID: p.ResponseID})
+			ask := asked[p.InteractionID]
+			for ask.Held && os.Remove(filepath.Join(dir, "event")) != nil {
+				time.Sleep(time.Millisecond)
+			}
+			// Right behind the reply, like every connector. A turn that ends without it cancels the answer.
+			resolved := map[string]any{"interactionId": p.InteractionID, "outcome": "submitted", "actionId": p.ActionID}
+			if slices.Contains(ask.Cancels, p.ActionID) {
+				resolved = map[string]any{"interactionId": p.InteractionID, "outcome": "cancelled"}
+			}
+			notify("interaction.resolved", p.SessionID, p.StreamID, p.TurnID, resolved)
 			end(p.SessionID, p.StreamID, p.TurnID, "Approved and done.", "completed")
 		default:
 			reply(req.ID, proxy.OKResult{OK: true})

@@ -205,6 +205,9 @@ type LocalChannelInfo struct {
 
 // BridgeStatus is the redacted JSON response for GET /api/slack-bridge/status.
 type BridgeStatus struct {
+	PrimaryAudit          PrimaryAudit                `json:"primaryManifestAudit"`
+	ManagementWarning     *ManagementWarning          `json:"managementWarning,omitempty"`
+	ManagementWarnings    []ManagementWarning         `json:"managementWarnings,omitempty"`
 	Syncing               bool                        `json:"syncing"`
 	LastSyncAt            string                      `json:"lastSyncAt,omitempty"`
 	HasUserToken          bool                        `json:"hasUserToken"`
@@ -242,16 +245,18 @@ type StatusChangeEvent struct {
 
 // ConfigUpdateRequest is the request payload for PUT /api/slack-bridge/config.
 type ConfigUpdateRequest struct {
-	UserToken        *string           `json:"userToken,omitempty"`
-	Enabled          *bool             `json:"enabled,omitempty"`
-	OwnerSlackUserID *string           `json:"ownerSlackUserId,omitempty"`
-	PrimaryBotToken  *string           `json:"primaryBotToken,omitempty"`
-	PrimaryAppToken  *string           `json:"primaryAppToken,omitempty"`
-	PrimaryUserToken *string           `json:"primaryUserToken,omitempty"`
-	ThinkingEmoji    *string           `json:"thinkingEmoji,omitempty"`
-	DoneEmoji        *string           `json:"doneEmoji,omitempty"`
-	AutoChannels     *bool             `json:"autoChannels,omitempty"`
-	ChannelMap       map[string]string `json:"channelMap,omitempty"`
+	ConfigurationToken *string           `json:"configurationToken,omitempty"`
+	RefreshToken       *string           `json:"refreshToken,omitempty"`
+	UserToken          *string           `json:"userToken,omitempty"`
+	Enabled            *bool             `json:"enabled,omitempty"`
+	OwnerSlackUserID   *string           `json:"ownerSlackUserId,omitempty"`
+	PrimaryBotToken    *string           `json:"primaryBotToken,omitempty"`
+	PrimaryAppToken    *string           `json:"primaryAppToken,omitempty"`
+	PrimaryUserToken   *string           `json:"primaryUserToken,omitempty"`
+	ThinkingEmoji      *string           `json:"thinkingEmoji,omitempty"`
+	DoneEmoji          *string           `json:"doneEmoji,omitempty"`
+	AutoChannels       *bool             `json:"autoChannels,omitempty"`
+	ChannelMap         map[string]string `json:"channelMap,omitempty"`
 }
 
 // BotUpsertRequest is the request payload for PUT /api/slack-bridge/bots/{botId}.
@@ -409,7 +414,7 @@ func ClassifyErrorCode(err error) string {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(msg, "token is required") || strings.Contains(msg, "token missing"):
+	case strings.Contains(msg, "token required"), strings.Contains(msg, "token is required") || strings.Contains(msg, "token missing"):
 		return ErrCodeMissingToken
 	case strings.Contains(msg, "http 429") || strings.Contains(msg, "ratelimited"):
 		return ErrCodeRateLimited

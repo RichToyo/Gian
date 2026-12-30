@@ -494,6 +494,34 @@ func TestBuildLaunchSpec_PreviewAndSpawnParityAndRedaction(t *testing.T) {
 	}
 }
 
+func TestZCodeNodeLaunchAndProbe(t *testing.T) {
+	dir := t.TempDir()
+	node, entry := filepath.Join(dir, "node"), filepath.Join(dir, "zcode.cjs")
+	t.Setenv("GIAN_NODE_BIN", node)
+	if err := os.WriteFile(node, []byte("#!/bin/sh\n[ \"$1\" = \""+entry+"\" ] && [ \"$2\" = --version ] || exit 1\necho 'zcode 0.18.4'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, []byte("// test entry"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := LaunchBuildInput{PluginID: "zcode", BinaryPath: entry, AgentHome: filepath.Join(dir, ".zcode")}
+	spec := BuildLaunchSpec(in)
+	if !spec.Valid || !slices.Equal(spec.Argv, []string{node, entry, "app-server", "--stdio", "--surface", "desktop"}) {
+		t.Fatalf("unexpected launch: %+v", spec)
+	}
+	if !slices.Contains(spec.ManagedEnv, EnvPreviewEntry{Key: "HOME", Value: dir, Source: "gian"}) {
+		t.Fatal("expected parent of .zcode as HOME")
+	}
+	probe := ProbeAgentLaunch(t.Context(), ProbeInput{PluginID: in.PluginID, BinaryPath: entry})
+	if !probe.OK || probe.Binary.Verification != "verified" || probe.Binary.Version != "0.18.4" {
+		t.Fatalf("bad probe: %+v", probe)
+	}
+	in.Launch.CustomArgs = []string{"--surface", "other"}
+	if _, _, err := BuildProxySpawnOverrides(in); err == nil {
+		t.Fatal("app-server arguments must remain Proxy-owned")
+	}
+}
+
 func TestProbeAgentLaunch_StructuredCodes(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

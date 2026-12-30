@@ -94,7 +94,7 @@ func (f *computerFixture) rpc(t *testing.T, token, name string) string {
 	if name == "" {
 		method = "tools/list"
 	}
-	if name == "gian_pa_call" {
+	if name == "gian_pa_call" || name == "gian_call" {
 		args = map[string]any{"method": "cua_get_screen_size", "params": map[string]any{}}
 	}
 	rec := postMCP(t, f.mux, token, "127.0.0.1:8990", "", map[string]any{
@@ -214,7 +214,10 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
 		if !strings.Contains(list, "cua_get_screen_size") || len(f.dispatcher.ComputerToolNames()) != 2 {
 			t.Fatal("bad native allowlist")
 		}
-		for _, name := range []string{"gian_pa_call", "cua_get_screen_size"} {
+		if reply := f.rpc(t, f.token, "gian_pa_call"); !strings.Contains(reply, "use the dedicated computer tool") {
+			t.Fatalf("PA fallback accepted a native tool: %s", reply)
+		}
+		for _, name := range []string{"gian_call", "cua_get_screen_size"} {
 			reply := f.rpc(t, f.token, name)
 			if !strings.Contains(reply, `"isError":true`) || !strings.Contains(reply, `"data":"YWJj"`) || !strings.Contains(reply, `"text":"get_screen_size"`) {
 				t.Fatal(reply)

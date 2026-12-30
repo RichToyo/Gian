@@ -32,6 +32,9 @@ func (m *Manager) saveAppTokens(pair appTokens, rotatedAt int64) error {
 	})
 	if err == nil {
 		m.mu.Lock()
+		if rotatedAt == 0 {
+			m.audit = PrimaryAudit{}
+		}
 		m.tokens = bundle
 		m.mu.Unlock()
 	}
@@ -126,11 +129,18 @@ func (m *Manager) handleManifestAction(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	// Preserve the existing installUrl contract while exposing the precise OAuth page.
-	writeJSONResponse(w, 200, map[string]any{
+	response := map[string]any{
 		"ok": true, "appId": report.AppID, "status": "install_required",
 		"installUrl":  "https://api.slack.com/apps/" + report.AppID + "/install-on-team",
 		"appTokenUrl": report.GeneralURL, "oauthUrl": report.OAuthURL, "nextSteps": report.NextSteps, "summary": report.Summary,
-	})
+	}
+	if action == "update" && body.BotID == "primary" {
+		response["reinstallPending"] = report.ReinstallPending
+		if !report.ReinstallPending {
+			response["status"] = "updated"
+		}
+	}
+	writeJSONResponse(w, 200, response)
 }
 
 func (m *Manager) onboardingError(w http.ResponseWriter, err error) {

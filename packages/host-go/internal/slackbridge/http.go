@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -168,7 +169,18 @@ func (m *Manager) handlePutBot(w http.ResponseWriter, req *http.Request) {
 
 func (m *Manager) handleDeleteBot(w http.ResponseWriter, req *http.Request) {
 	botID := strings.TrimSpace(req.PathValue("botId"))
-	if err := m.DeleteBot(req.Context(), botID); err != nil {
+	q, err := url.ParseQuery(req.URL.RawQuery)
+	opt := q["delete_slack_app"]
+	if err != nil || len(opt) > 1 || (len(opt) == 1 && opt[0] != "true" && opt[0] != "false") {
+		m.writeAPIError(w, &ValidationError{Message: "delete_slack_app must be true or false"})
+		return
+	}
+	if q.Get("delete_slack_app") == "true" {
+		if err := m.DeletePairedBot(req.Context(), botID, true); err != nil {
+			m.onboardingError(w, err)
+			return
+		}
+	} else if err := m.DeleteBot(req.Context(), botID); err != nil {
 		m.writeAPIError(w, err)
 		return
 	}

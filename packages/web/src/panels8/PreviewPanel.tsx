@@ -6,6 +6,7 @@ import { TabInFrontContext, useDirtyTabs } from '../workbench/dirty-tabs.js';
 import { activatePreview, closePreview, getPreview, movePreview, pinPreview, previewPageId, updatePreview, usePreview, type PreviewTab } from './preview-model.js';
 import '../styles/panels-v08.css';
 import type { MenuEntry } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 /**
  * Panel 2 › Preview (mock 8): its own row of tabs, then the page of the one in
@@ -44,7 +45,7 @@ export function PreviewPanel({ hidden = false, face, render, menu, onClose, onEm
   };
   const closeIds = (ids: string[]) => { void close(preview.tabs.filter(tab => ids.includes(tab.id))); };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || ofInputMethod(event)) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'w') {
       event.preventDefault();
       event.stopPropagation();

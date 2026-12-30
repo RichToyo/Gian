@@ -48,6 +48,8 @@ export interface IdeLayout extends Screens {
 export const IDE_LAYOUT_STORAGE_KEY = 'gian.ide.layout.v1';
 /** The sidebar's default until v0.8.4, when it became a share of the window. */
 const FIXED_SIDEBAR_WIDTH = 280;
+/** The widest it could be made until v0.8.5. */
+const WIDEST_SIDEBAR = 560;
 
 /** The window's width as the layout has it: page zoom without the desktop app is CSS zoom. */
 export const windowWidth = (): number => Math.round(window.innerWidth / pageZoom());
@@ -59,13 +61,14 @@ function clamp(value: unknown, range: { min: number; max: number; initial: numbe
 }
 
 /**
- * The stored width of the sidebar. A number without `widthChosen` is from a
+ * The stored width of the sidebar, also one from before it had today's limit:
+ * fit.ts shows it inside that, and it is kept. A number without `widthChosen` is from a
  * version with a fixed default, where 280 meant that nobody had dragged it.
  * Those versions read null as their own default.
  */
 function readSidebarWidth({ width, widthChosen }: Record<string, unknown>): number | null {
   if (typeof width !== 'number' || !Number.isFinite(width)) return null;
-  const px = Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, Math.round(width)));
+  const px = Math.min(WIDEST_SIDEBAR, Math.max(SIDEBAR_WIDTH.min, Math.round(width)));
   return px === FIXED_SIDEBAR_WIDTH && widthChosen !== true ? null : px;
 }
 

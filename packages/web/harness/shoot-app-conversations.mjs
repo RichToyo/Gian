@@ -176,18 +176,18 @@ const SCENES = [
   } },
   { name: 'activity', host: 'channels', query: '&activity=paged', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="workers-link-question"]');
+    await page.click('[data-testid="head-workers"]');
     await page.waitForSelector('[data-testid="task-activity-more-task"]');
   } },
   { name: 'activitymore', host: 'channels', query: '&activity=paged', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="workers-link-question"]');
+    await page.click('[data-testid="head-workers"]');
     await page.click('[data-testid="task-activity-more-task"]');
     await page.waitForSelector('[data-testid="task-activity-task"] li:nth-child(3)');
   } },
   { name: 'activityfail', host: 'channels', query: '&activity=fail', steps: async page => {
     await page.click('[data-testid="channel:build"]');
-    await page.click('[data-testid="workers-link-question"]');
+    await page.click('[data-testid="head-workers"]');
     await page.click('[data-testid="task-activity-more-task"]');
     await page.waitForSelector('[data-testid="status-tasks"] [role="alert"]');
   } },
@@ -268,7 +268,7 @@ const SCENES = [
   { name: 'pane', host: 'channels', noFinalShot: true, steps: async (page, snap) => {
     const openTasks = async () => {
       await page.click('[data-testid="channel:build"]');
-      await page.click('[data-testid="workers-link-question"]');
+      await page.click('[data-testid="head-workers"]');
       await page.waitForSelector('[data-testid="pane-resize-conversation-thread"]');
     };
     await openTasks();

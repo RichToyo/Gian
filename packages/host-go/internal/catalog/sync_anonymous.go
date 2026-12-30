@@ -107,11 +107,6 @@ func EncodeGitHubCatalogAssetName(relPath string) string {
 	return strings.ReplaceAll(relPath, "/", "__")
 }
 
-// DecodeGitHubCatalogAssetName reverses EncodeGitHubCatalogAssetName.
-func DecodeGitHubCatalogAssetName(assetName string) string {
-	return strings.ReplaceAll(assetName, "__", "/")
-}
-
 // SyncCatalog synchronizes the official Ed25519-signed proxy catalog from RichToyo/Gian-Proxies.
 // When the Desktop GitHub Release Metadata UDS broker is available, it uses the broker;
 // otherwise, when AllowAnonymousSync is enabled, it falls back to direct bounded HTTPS fetches

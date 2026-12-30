@@ -6,6 +6,7 @@ import { confirm, toast } from '../../feedback.js';
 import { desktopBridge, type GianDesktopUpdateState } from '../../desktop-bridge.js';
 import type { WsState } from '../../ws.js';
 import { Button, Spinner, Status, tip } from '../../ui/index.js';
+import { ofInputMethod } from '../../ui/LiveInput.js';
 
 /**
  * "Offline" at the foot of the rail (v0.8.4; it was a chip in the top bar)
@@ -35,7 +36,7 @@ export function HostStatusChip({
       if (anchorRef.current?.contains(event.target as Node)) return;
       setOpen(false);
     };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !ofInputMethod(event)) setOpen(false); };
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {

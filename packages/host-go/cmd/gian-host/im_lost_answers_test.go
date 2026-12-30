@@ -105,7 +105,7 @@ func TestUnpostedAnswerToAMessageThatWaitedIsPosted(t *testing.T) {
 	h.agentGets("turn q-hold")
 	m := h.say(conv, "q-2", "")
 	h.eventually("the message to wait", func() bool { return h.state(m) == "accepted" })
-	h.m45.imReplies.unsub()
+	h.m45.imFlow.(*imReplies).unsub()
 	h.release()
 	h.eventually("both turns to end", func() bool { return h.count(`turns WHERE status = 'completed'`) == 2 })
 	h.eventually("the queue to be empty", func() bool { return h.count(`queue_entries`) == 0 })

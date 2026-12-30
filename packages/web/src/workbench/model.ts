@@ -113,8 +113,9 @@ export interface OpenOptions {
   index?: number;
 }
 
-export const MIN_SPLIT = 0.2;
-export const MAX_SPLIT = 0.8;
+/** What a stored share may be; what fits in the window is fit.ts. */
+export const MIN_SPLIT = 0.05;
+export const MAX_SPLIT = 0.95;
 /** How many closed tabs a view can open again. */
 export const CLOSED_LIMIT = 10;
 
@@ -332,10 +333,6 @@ function removeFromPane(pane: Pane, ids: ReadonlySet<string>): Pane {
   };
 }
 
-export function closeTab(state: WorkbenchState, id: string): WorkbenchState {
-  return closeTabs(state, [id]);
-}
-
 /** What a closed tab comes back as. A document goes with its tab, its file doesn't. */
 function closedRef(ref: TabRef): TabRef | null {
   if (ref.kind !== 'doc') return ref;
@@ -379,18 +376,6 @@ function dropTabs(state: WorkbenchState, set: ReadonlySet<string>): WorkbenchSta
   });
   if (!changed) return state;
   return collapseEmptyPanes({ ...state, panes });
-}
-
-export function closeOtherTabs(state: WorkbenchState, id: string): WorkbenchState {
-  const found = findTab(state, id);
-  if (!found) return state;
-  return closeTabs(state, found.pane.tabs.filter(tab => tab.id !== id).map(tab => tab.id));
-}
-
-export function closeTabsToRight(state: WorkbenchState, id: string): WorkbenchState {
-  const found = findTab(state, id);
-  if (!found) return state;
-  return closeTabs(state, found.pane.tabs.slice(found.index + 1).map(tab => tab.id));
 }
 
 export function closeAllTabs(state: WorkbenchState, paneId: string): WorkbenchState {

@@ -3,8 +3,8 @@
 // also serves GET/PUT /api/pa/followed-threads. Unknown routes answer 404,
 // like a Host that has not registered them.
 import { conversationScene } from '@gian/shared/bot-channel-fixtures';
-import { fixtureConversations } from '../../src/conversations/fixture-conversations.js';
-import { fixtureFollowedThreads } from '../../src/conversations/followed-threads-fixture.js';
+import { fixtureConversations } from '../../harness/fixtures/fixture-conversations.js';
+import { fixtureFollowedThreads } from '../../harness/fixtures/followed-threads-fixture.js';
 import type { TaskProjection } from '../../src/conversations/shared-types.js';
 
 export interface Call { method: string; url: string; body?: unknown }
@@ -33,6 +33,9 @@ export const fixtureReactions = (): Record<string, Array<{ emoji: string; actorI
   publish: [{ emoji: '👀', actorId: 'inbox' }],
   done: [{ emoji: '🎉', actorId: 'owner' }, { emoji: '✅', actorId: 'inbox' }],
 });
+
+/** What it serves, for a test that changes it first. */
+export { fixtureConversations };
 
 export function fixtureHost(options: FixtureHostOptions = {}) {
   const fixture = fixtureConversations();

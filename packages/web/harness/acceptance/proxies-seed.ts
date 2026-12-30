@@ -1,7 +1,7 @@
 /**
  * `&proxies=<scenario>` (0.8.2 WS-4a): the on-demand Proxy states of the
  * Agents mockup (docs/releases/0.8.2/design/mockups/agents.html, `px-*`)
- * through the fixture Proxies adapter (src/agents/proxy-fixtures.ts), until
+ * through the fixture Proxies adapter (harness/fixtures/proxy-fixtures.ts), until
  * feat/0.8.2-proxy-download-mode is on the base. Use with `&agents=seed`.
  * Items follow the contract @ dc657e18: `downloading`, `verifying` and
  * `updating` come back from `installation.operation` as a reload sees them,
@@ -24,7 +24,7 @@
  */
 import type { UserAgentStatus } from '@gian/shared';
 import { configureProxiesApi } from '../../src/agents/proxy-adapter.js';
-import { createFixtureProxiesApi, PROXY_SCENARIOS, type ProxyScenario } from '../../src/agents/proxy-fixtures.js';
+import { createFixtureProxiesApi, PROXY_SCENARIOS, type ProxyScenario } from '../fixtures/proxy-fixtures.js';
 import { seededAgents } from './agents-seed.js';
 import { setUpLaunchSeed } from './launch-seed.js';
 

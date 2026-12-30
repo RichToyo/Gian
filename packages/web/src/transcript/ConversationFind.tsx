@@ -36,19 +36,14 @@ import {
   revealTranscriptMatch,
   type MappedRange,
 } from './find-in-transcript.js';
+import type { MessageContextRequest } from './message-focus.js';
 import { IconButton, Input, tipIfCut } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 const HIGHLIGHT = 'gian-find';
 const ACTIVE_HIGHLIGHT = 'gian-find-active';
 const FIND_PAGE_LIMIT = 50;
 const FIND_DEBOUNCE_MS = 200;
-
-export interface FindContextRequest {
-  turnId?: string;
-  turn?: number;
-  documentId?: string;
-  textRevision?: string;
-}
 
 interface FindResults {
   status: 'idle' | 'loading' | 'error' | 'ready';
@@ -150,7 +145,7 @@ export function ConversationFind({
    *  turns re-run the open query (debounced) so counts and Host matches do
    *  not silently drift from the transcript. */
   contentSignal?: string;
-  onLoadMessageContext?: (request: FindContextRequest) => Promise<boolean>;
+  onLoadMessageContext?: (request: MessageContextRequest) => Promise<boolean>;
   onActiveChange: (active: boolean) => void;
   /** The attribute naming a rendered message's transcript identity. The bot
    *  channel marks its rows with its own attribute (the flat view's message
@@ -239,7 +234,7 @@ export function ConversationFind({
   // Files inspector, terminal); the Composer keeps browser-like Cmd/Ctrl+F.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || ofInputMethod(event)) return;
       const isFindKey = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         && event.key.toLowerCase() === 'f';
       if (!isFindKey) return;
@@ -910,7 +905,7 @@ export function ConversationFind({
             findEngagedRef.current = false;
           }
         }}
-        onChange={event => setQuery(event.target.value)}
+        onValueChange={setQuery}
         onKeyDown={event => {
           if (event.key === 'Enter') {
             event.preventDefault();

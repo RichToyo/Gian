@@ -43,8 +43,9 @@ import type {
 } from '@gian/shared';
 import { getSkinEntry, type MenubarAppearance, type MenubarTheme, type SkinId } from '@gian/shared';
 import type { ActiveGroup, MenubarBridgeV2, MenubarSnapshotV2, UsageSummaryV2 } from '../../src/menubar/v2-types.js';
+import { nineQuota } from './nine-seed.js';
 
-export const MENUBAR_SEEDS = ['normal', 'mixed', 'quota-states', 'refresh', 'v1', 'empty', 'live', 'near-limit', 'resets'] as const;
+export const MENUBAR_SEEDS = ['normal', 'mixed', 'quota-states', 'refresh', 'v1', 'empty', 'live', 'near-limit', 'resets', 'nine'] as const;
 export type MenubarSeedName = (typeof MENUBAR_SEEDS)[number];
 
 const MIN = 60_000;
@@ -284,6 +285,15 @@ const MIXED_WEEK: AgentUsage[] = [
   { id: null, label: 'Unknown agent', pluginId: null, total: 52_000, cacheRead: null },
 ];
 
+/** The three newest beside two that report everything. */
+const NINE_AGENTS: AgentUsage[] = [
+  { id: 'nine-claude', label: 'Claude Code', pluginId: 'claude', total: 940_000, cacheRead: 710_000 },
+  { id: 'nine-codex', label: 'Codex', pluginId: 'codex', total: 720_000, cacheRead: 540_000 },
+  { id: 'nine-zcode', label: 'ZCode', pluginId: 'com.zhipu.zcode', total: 410_000, cacheRead: 260_000 },
+  { id: 'nine-mcode', label: 'MiniMax Code', pluginId: 'io.minimax.code', total: 230_000, cacheRead: null },
+  { id: 'nine-pi', label: 'Pi', pluginId: 'works.earendil.pi', total: 160_000, cacheRead: null },
+];
+
 const SEEDS: Record<MenubarSeedName, Seed> = {
   normal: {
     selection: { mode: 'calendar', period: 'day' },
@@ -354,6 +364,10 @@ const SEEDS: Record<MenubarSeedName, Seed> = {
     today: [],
     range: [],
     quota: now => [kimiCode(now), antigravity(now), codexWeekly(now), signInRequired(now), notSupported(now)],
+  },
+  // Every official Agent; four of them report no usage.
+  nine: {
+    v2: true, selection: { mode: 'rolling', period: 'week' }, today: NINE_AGENTS, range: scale(NINE_AGENTS, 4), quota: nineQuota,
   },
   'near-limit': {
     selection: { mode: 'calendar', period: 'week' },

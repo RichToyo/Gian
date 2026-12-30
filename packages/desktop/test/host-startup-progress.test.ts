@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { bundledRuntimeCount, HostStartupProgress } from '../src/host-startup-progress.js';
+import { bundledRuntimeCount, HostStartupProgress, runtimeDisplayName } from '../src/host-startup-progress.js';
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'gian-startup-progress-'));
@@ -75,6 +75,10 @@ test('a missing log and a truncated log do not break progress', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('names every official Agent’s CLI as the app does', () => {
+  assert.deepEqual(['minimax-code', 'pi', 'zcode', 'some-other'].map(runtimeDisplayName), ['MiniMax Code', 'Pi', 'ZCode', 'some-other']);
 });
 
 test('counts the Runtimes a GianDev bundle carries', () => {

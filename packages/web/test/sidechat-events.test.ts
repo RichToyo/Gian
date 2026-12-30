@@ -172,7 +172,9 @@ describe('projectSideChatSnapshot', () => {
     ['reject_once', 'Allow', 'declined'],
     ['allow', 'Allow', 'resolved'],
     ['opaque-allow_once', 'Allow', 'resolved'],
-    ['reject_future', 'Reject', 'resolved'],
+    ['reject_future', 'Reject', 'declined'],
+    ['deny', 'Deny', 'declined'],
+    ['grantForSession', 'Allow for session', 'approved-session'],
   ])('projects native kind %s honestly and keeps its terminal state on replay', (optionId, label, status) => {
     const request = notify('interaction.requested', {
       interactionId: 'i-native',
@@ -203,6 +205,28 @@ describe('projectSideChatSnapshot', () => {
     expect(replay.find(item => item.kind === 'approval')).toMatchObject({
       approvalId: 'i-native', nativeOptionId: optionId, status,
     });
+  });
+
+  it('takes the kind the agent names over the words of the id', () => {
+    // Ids that say nothing, or the opposite of what they mean.
+    const kinds = { one: 'allow_once', 'allow-forever': 'reject_always', two: 'allow_always' };
+    const asked = notify('interaction.requested', {
+      interactionId: 'i-kinds',
+      presentation: { kind: 'permission' },
+      actions: Object.keys(kinds).map(id => ({ id, label: id })),
+      context: { permissionOptionKinds: kinds },
+    }, 'pt-1', '2026-08-20T08:01:00.000Z');
+    const card = (...events: ReturnType<typeof notify>[]) =>
+      projectSideChatSnapshot(snapshot({ events }), 'claude', OPTIONS).find(item => item.kind === 'approval');
+    expect(card(asked)).toMatchObject({
+      nativeOptions: Object.entries(kinds).map(([optionId, kind]) => ({ optionId, label: optionId, kind })),
+    });
+    const after = (actionId: string) => card(asked, notify('interaction.resolved', {
+      interactionId: 'i-kinds', actionId, outcome: 'submitted',
+    }, 'pt-1', '2026-08-20T08:02:00.000Z'));
+    expect(after('one')).toMatchObject({ status: 'approved-once' });
+    expect(after('allow-forever')).toMatchObject({ status: 'declined' });
+    expect(after('two')).toMatchObject({ status: 'approved-session' });
   });
 
   it('skips trace-only and unknown notifications (step/request updated, catalog.changed)', () => {

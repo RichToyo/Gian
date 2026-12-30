@@ -99,11 +99,11 @@ export function placeExists(facts: PlaceFacts, target: Target): boolean {
   return place?.kind === 'page' ? ref(place.ref) : true;
 }
 
-/** Re-renders when a conversation joins or leaves the directory. */
+/** Re-renders when a conversation joins or leaves the directory, or is renamed (its tab says its name). */
 export function useConversationIds(runtime: HostConversationsRuntime | null): string {
   return useSyncExternalStore(
     listener => runtime?.store.subscribe(listener) ?? (() => undefined),
-    () => runtime?.store.getSnapshot().directory.map(entry => entry.channelId).join('\n') ?? '',
+    () => runtime?.store.getSnapshot().directory.map(entry => `${entry.channelId} ${entry.title}`).join('\n') ?? '',
   );
 }
 

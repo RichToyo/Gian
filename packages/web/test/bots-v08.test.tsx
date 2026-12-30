@@ -52,9 +52,8 @@ const { LocaleProvider } = await import('../src/i18n/index.js');
 const { BotsSidebar, botStatus, botsNeedsYouCount, sessionLogo, ago } = await import('../src/botsv8/BotsSidebar.js');
 const { BotPage } = await import('../src/botsv8/BotPage.js');
 const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
-const { turnSource } = await import('../src/botsv8/bot-adapter.js');
 const { setBotWorker, botWorker, __resetBotWorkersForTest } = await import('../src/botsv8/bot-worker.js');
-const { openBotSettings, botSide, setBotSide, __resetBotSidesForTests } = await import('../src/botsv8/bot-side.js');
+const { botSide, setBotSide, __resetBotSidesForTests } = await import('../src/botsv8/bot-side.js');
 
 function inApp(node: ReactNode) {
   return <LocaleProvider locale="en"><MenuProvider>{node}</MenuProvider></LocaleProvider>;
@@ -281,20 +280,13 @@ describe('bot page (0.8 M5, mock 4)', () => {
     await user.click(screen.getByTestId('bot-side-tab-settings'));
     expect(screen.queryByTestId('bot-side')).toBeNull();
     expect(screen.getByTestId('bot-side-tab-settings')).toHaveAttribute('aria-pressed', 'false');
-    // An external entry point (openBotSettings) opens it too.
-    act(() => openBotSettings('b1'));
+    // An external entry point opens it too.
+    act(() => setBotSide('b1', 'settings'));
     expect(screen.getByTestId('gear-sheet')).toBeInTheDocument();
     // "Show bot sidebar" from the title menu reopens the last bot view.
     await user.click(screen.getByTestId('bot-side-close'));
     await user.click(screen.getByTestId('bot-title-menu'));
     await user.click(within(screen.getByTestId('context-menu')).getByText('Show bot sidebar'));
     expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Tasks');
-  });
-
-  it('reads turn sources from bot events (stub until the Host sends them)', () => {
-    expect(turnSource({ source: 'user', payload: {} })).toEqual({ kind: 'dm' });
-    expect(turnSource({ source: 'user', payload: { channelName: 'release' } })).toEqual({ kind: 'channel', name: 'release' });
-    expect(turnSource({ source: 'timer', payload: {} })).toEqual({ kind: 'automation', name: null });
-    expect(turnSource({ source: 'bot', payload: {} })).toEqual({ kind: 'workbench' });
   });
 });

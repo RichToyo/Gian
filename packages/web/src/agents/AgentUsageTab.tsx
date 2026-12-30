@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import type { OfficialQuotaSnapshot, UserAgentStatus } from '@gian/shared';
 import { useT } from '../i18n/index.js';
+import { officialAgent } from './official-agents.js';
 import { buildQuotaRow, quotaRefreshKey } from '../menubar/quota-row.js';
 import { EmptyLine, EmptyState, IconButton, Meter, Row, Section, Spinner, Status, tip, type Tone } from '../ui/index.js';
 
@@ -22,6 +23,10 @@ export function AgentUsageTab({ agent, quota, read, refreshing, onRefresh }: {
 }) {
   const t = useT();
   const account = quota?.accounts.find(candidate => candidate.agentIds.includes(agent.id)) ?? null;
+  const official = officialAgent(agent.pluginId);
+  if (official?.noQuota && !account?.windows.length && !account?.balances.length) {
+    return <EmptyState kind="empty" title={t('agents.usage.unreported')} description={t('agents.usage.unreportedHelp').replace('{name}', official.name)} />;
+  }
   if (!account && !read) return <EmptyLine busy middle>{t('agents.usage.loading')}</EmptyLine>;
   if (!account) return <EmptyState kind="empty" title={t('agents.usage.none')} description={t('agents.usage.noneHelp')} />;
   const row = buildQuotaRow(account, quota?.asOf ?? Date.now());

@@ -9,7 +9,7 @@
  */
 import type { Session } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
-import { isQuietSession } from '../presentation/messages-inbox.js';
+import { isQuietSession } from '@gian/shared';
 import type { ConversationDirectoryEntry } from './shared-types.js';
 
 type WaitingBot = Pick<BotView, 'openAsks' | 'activity' | 'pausedAt'>;

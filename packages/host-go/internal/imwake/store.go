@@ -177,6 +177,7 @@ type Progress struct {
 	Waiting bool // it is in the queue
 	Held    bool // the assistant was paused, and the engine keeps it for later
 	Primary bool // it started the turn; false when it was added to a running one
+	Began   bool // the same, asked of all its deliveries: a queued message has one more after a restart
 
 	TurnID, SessionID, Status, Err string
 	Interrupted                    bool // the turn ended because Gian did
@@ -216,6 +217,7 @@ func (s *Store) Progress(ctx context.Context, w Wake) (Progress, error) {
 		}
 		p.Sent = true
 		if turnID != "" {
+			p.Began = first.Bool || p.Began && p.TurnID == turnID
 			p.TurnID, p.Primary = turnID, first.Bool
 		}
 	}

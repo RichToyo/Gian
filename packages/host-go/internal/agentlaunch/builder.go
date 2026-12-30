@@ -3,6 +3,7 @@ package agentlaunch
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -167,6 +168,8 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 			cmd = "codex"
 		case "io.gian.antigravity":
 			cmd = "agy"
+		case "io.minimax.code":
+			cmd = "mcode"
 		default:
 			cmd = canon
 		}
@@ -186,6 +189,20 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 		managedArgs, effectiveArgs = BuildCodexAppServerArgs(customArgs)
 	case "io.gian.antigravity":
 		managedArgs, effectiveArgs = BuildAntigravityACPArgs(customArgs)
+	case "com.zhipu.zcode":
+		if in.BinaryPath == "" {
+			cmd = "zcode"
+		} else if strings.HasSuffix(cmd, ".cjs") {
+			effectiveArgs = append(effectiveArgs, cmd)
+			cmd = proxy.ResolveNodeBinary(os.Getenv)
+		}
+		effectiveArgs = append(effectiveArgs, "app-server", "--stdio", "--surface", "desktop")
+		for _, token := range effectiveArgs {
+			managedArgs = append(managedArgs, ManagedArgToken{Token: token})
+		}
+	case "io.minimax.code":
+		managedArgs = []ManagedArgToken{{Token: "acp"}}
+		effectiveArgs = append([]string{"acp"}, customArgs...)
 	default:
 		managedArgs = []ManagedArgToken{}
 		effectiveArgs = slices.Clone(customArgs)

@@ -30,8 +30,9 @@ try {
   const appPath = join(root, 'unpacked', 'GianDev.app');
   const bundledNode = join(appPath, 'Contents', 'Resources', 'runtime', 'node');
   const inventory = JSON.parse(await readFile(join(appPath, 'Contents', 'Resources', 'giandev', 'bundle-receipt.json'), 'utf8'));
-  assert.equal(inventory.proxies.length, proxyDefinitions.length, 'Dev ZIP omitted source Proxies');
-  assert.equal(inventory.runtimes.length, proxyDefinitions.filter(item => item.manifest.runtime.kind === 'external').length,
+  const bundled = proxyDefinitions.filter(item => !item.goOnly);
+  assert.equal(inventory.proxies.length, bundled.length, 'Dev ZIP omitted source Proxies');
+  assert.equal(inventory.runtimes.length, bundled.filter(item => item.manifest.runtime.kind === 'external').length,
     'Dev ZIP omitted complete Runtime assets');
   if (process.env.GIAN_BUILD_SHA) assert.equal(inventory.sourceSha, process.env.GIAN_BUILD_SHA);
   assert.equal(JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(appPath, 'Contents/Info.plist')],

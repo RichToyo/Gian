@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 )
 
 type RemoteAskOption struct {
@@ -164,8 +163,4 @@ func (b *AsksBridge) CancelAsk(ctx context.Context, askID string) error {
 		return nil
 	}
 	return err
-}
-
-func ParseRemoteAskExpiry(ask RemoteAsk) (time.Time, error) {
-	return time.Parse(time.RFC3339Nano, ask.ExpiresAt)
 }

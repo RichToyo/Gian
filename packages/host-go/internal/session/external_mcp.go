@@ -2,9 +2,6 @@ package session
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -15,34 +12,9 @@ import (
 // ExternalMCPServices returns the enabled registry entries that agents can take
 // as additive HostServices.
 // The mandatory Gian service is supplied separately and can never be replaced here.
-func ExternalMCPServices(ctx context.Context, m *Manager, sess storage.Session) ([]proxy.HostServiceDescriptor, error) {
+func ExternalMCPServices(ctx context.Context, m *Manager, _ storage.Session) ([]proxy.HostServiceDescriptor, error) {
 	if m == nil || m.db == nil {
 		return nil, nil
-	}
-	optOuts := map[string]bool{}
-	if isPASessionType(sess.SessionType) {
-		var botID, raw string
-		err := m.db.Reader().QueryRowContext(ctx, `SELECT b.id,b.mcp_opt_outs_json FROM pa_bots b
-			WHERE b.deleted_at IS NULL AND (b.session_id=? OR EXISTS(SELECT 1 FROM pa_assignments a WHERE a.bot_id=b.id AND a.session_id=?)) LIMIT 1`, sess.ID, sess.ID).Scan(&botID, &raw)
-		if err == nil {
-			var ids []string
-			if json.Unmarshal([]byte(raw), &ids) == nil {
-				for _, id := range ids {
-					optOuts[id] = true
-				}
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) && sess.SessionType != "subtask" {
-			return nil, fmt.Errorf("session: resolve PA MCP opt-outs: %w", err)
-		} else if actor := sess.CreatedByActorID; actor != nil {
-			_ = m.db.Reader().QueryRowContext(ctx, `SELECT b.mcp_opt_outs_json FROM pa_bots b WHERE b.session_id=? AND b.deleted_at IS NULL`, *actor).Scan(&raw)
-			var ids []string
-			if json.Unmarshal([]byte(raw), &ids) == nil {
-				for _, id := range ids {
-					optOuts[id] = true
-				}
-			}
-		}
-		_ = botID
 	}
 	rows, err := m.db.Reader().QueryContext(ctx, `SELECT id,transport,url FROM mcp_servers WHERE enabled=1 ORDER BY id`)
 	if err != nil {
@@ -55,7 +27,7 @@ func ExternalMCPServices(ctx context.Context, m *Manager, sess storage.Session) 
 		if err := rows.Scan(&id, &transport, &url); err != nil {
 			return nil, err
 		}
-		if id == "gian" || id == "gian-builtin" || optOuts[id] {
+		if id == "gian" || id == "gian-builtin" {
 			continue
 		}
 		// The proxies take streamable HTTP only and refuse the whole session over

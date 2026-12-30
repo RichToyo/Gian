@@ -162,7 +162,7 @@ describe('deleted Agent conversation recovery', () => {
 
     const dialog = await screen.findByRole('alertdialog', { name: 'Choose another Agent' });
     expect(within(dialog).getByTestId('deleted-agent-empty')).toHaveTextContent(
-      'No codex Agent is available',
+      'No Codex Agent is available',
     );
     await userEvent.click(within(dialog).getByRole('button', { name: 'Open Agent Integrations' }));
     expect(handlers.onOpenAgents).toHaveBeenCalledTimes(1);

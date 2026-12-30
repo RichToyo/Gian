@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
@@ -39,6 +38,13 @@ type ProviderSpec struct {
 }
 
 var canonicalProviders = map[string]ProviderSpec{
+	"works.earendil.pi": {
+		PluginID:           "works.earendil.pi",
+		DefaultDotdir:      ".pi/agent",
+		HomeEnvVar:         "PI_CODING_AGENT_DIR",
+		ConditionalHomeVar: true,
+		TerminalHomeEnvVar: "PI_CODING_AGENT_DIR",
+	},
 	"claude": {
 		PluginID:           "claude",
 		LegacyExecutorID:   "claude",
@@ -71,6 +77,13 @@ var canonicalProviders = map[string]ProviderSpec{
 		},
 		LoginArgs: []string{"login"},
 	},
+	"io.minimax.code": {
+		PluginID:           "io.minimax.code",
+		DefaultDotdir:      ".minimax",
+		HomeEnvVar:         "MINIMAX_DATA_DIR",
+		TerminalHomeEnvVar: "MINIMAX_DATA_DIR",
+		LoginArgs:          []string{"login"},
+	},
 	"grok": {
 		PluginID:           "grok",
 		LegacyExecutorID:   "grok",
@@ -88,6 +101,7 @@ var canonicalProviders = map[string]ProviderSpec{
 		DefaultDotdir:      ".dsh",
 		HomeEnvVar:         "DSH_HOME",
 		TerminalHomeEnvVar: "DSH_HOME",
+		LoginArgs:          []string{"--profile", "web"},
 	},
 	"com.zhipu.zcode": {
 		PluginID:         "com.zhipu.zcode",
@@ -100,6 +114,7 @@ var canonicalProviders = map[string]ProviderSpec{
 	"io.gian.antigravity": {
 		PluginID:      "io.gian.antigravity",
 		DefaultDotdir: ".gemini",
+		LoginArgs:     []string{"acp", "--login"},
 		AutoUpdateEnv: map[string]string{
 			"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
 		},
@@ -112,9 +127,12 @@ var canonicalProviders = map[string]ProviderSpec{
 }
 
 var providerAliases = map[string]string{
+	"pi":               "works.earendil.pi",
 	"dsh":              "ai.deepseek.harness",
 	"deepseek-harness": "ai.deepseek.harness",
 	"zcode":            "com.zhipu.zcode",
+	"mcode":            "io.minimax.code",
+	"minimax":          "io.minimax.code",
 	"antigravity":      "io.gian.antigravity",
 	"agy":              "io.gian.antigravity",
 }
@@ -367,30 +385,6 @@ func ProviderRuntimeEnvironment(pluginID string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-// AgentTerminalEnvironment computes direct CLI terminal env overrides per Section 1.7.
-func AgentTerminalEnvironment(pluginID, homePath, userHome string) map[string]string {
-	out := ProviderRuntimeEnvironment(pluginID)
-	for k, v := range ProviderHomeEnvironment(pluginID, homePath, userHome) {
-		out[k] = v
-	}
-	spec, ok := LookupProviderSpec(pluginID)
-	if ok && homePath != "" && spec.TerminalHomeEnvVar != "" {
-		if !spec.ConditionalHomeVar || !sameCanonicalPath(homePath, DefaultProviderHomePath(spec.PluginID, userHome)) {
-			out[spec.TerminalHomeEnvVar] = homePath
-		}
-	}
-	return out
-}
-
-// AgentLoginArgs returns the CLI login arguments for pluginID, or nil if unsupported.
-func AgentLoginArgs(pluginID string) []string {
-	spec, ok := LookupProviderSpec(pluginID)
-	if !ok || len(spec.LoginArgs) == 0 {
-		return nil
-	}
-	return slices.Clone(spec.LoginArgs)
 }
 
 func sameCanonicalPath(a, b string) bool {

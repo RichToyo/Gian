@@ -9,7 +9,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { PreviewRouteContext, type PreviewRoute } from '../src/panels8/preview-routing.js';
 import { Transcript } from '../src/transcript/Transcript.js';

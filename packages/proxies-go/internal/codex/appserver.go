@@ -920,16 +920,6 @@ func buildServerReplyPayload(id json.RawMessage, result any, rpcErr *AppServerEr
 	return append(raw, '\n'), nil
 }
 
-// ReplyServerRequest sends a JSON-RPC response back to a server-initiated request
-// on the current generation. Prefer ReplyServerRequestForGenerationContext when
-// the originating generation and caller context are known (R10-P1-1, R11-P1-3).
-func (c *AppServerClient) ReplyServerRequest(id json.RawMessage, result any, rpcErr *AppServerError) error {
-	c.mu.Lock()
-	gen := c.generation
-	c.mu.Unlock()
-	return c.ReplyServerRequestForGenerationContext(context.Background(), gen, id, result, rpcErr)
-}
-
 // ReplyServerRequestForGeneration atomically verifies that gen still matches the
 // active runtime generation before writing a reply (R10-P1-1, R11-P1-3).
 func (c *AppServerClient) ReplyServerRequestForGeneration(gen int64, id json.RawMessage, result any, rpcErr *AppServerError) error {

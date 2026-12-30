@@ -129,6 +129,9 @@ func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 			EventSubscriptions: ManifestEventSubscriptions{
 				BotEvents: []string{
 					"app_mention",
+					"channel_rename", "group_rename",
+					"channel_archive", "group_archive",
+					"channel_unarchive", "group_unarchive",
 					"member_left_channel",
 					"member_joined_channel",
 					"message.channels",
@@ -202,6 +205,9 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 					"users:read",
 				},
 				User: []string{
+					"channels:write",
+					"groups:write",
+					"groups:read",
 					"files:write",
 					"chat:write",
 					"reactions:write",
@@ -212,6 +218,9 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 			EventSubscriptions: ManifestEventSubscriptions{
 				BotEvents: []string{
 					"app_mention",
+					"channel_rename", "group_rename",
+					"channel_archive", "group_archive",
+					"channel_unarchive", "group_unarchive",
 					"member_left_channel",
 					"member_joined_channel",
 					"message.channels",

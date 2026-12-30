@@ -150,7 +150,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, err := m.RecoverSession(ctx, in.SessionID); err != nil {
+		if _, err := m.recoverSession(ctx, in.SessionID, true); err != nil {
 			return nil, mapWSError(err)
 		}
 		return nil, nil

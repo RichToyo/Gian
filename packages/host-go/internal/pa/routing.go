@@ -2,7 +2,6 @@ package pa
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -59,24 +58,6 @@ func HasStreamableHTTPMCPCapability(caps []string) bool {
 	return false
 }
 
-// BotOptsOutOfBrowser reports whether a pa_bots.mcp_opt_outs_json payload
-// disables Browser Use for that bot (and its delegated Workers).
-func BotOptsOutOfBrowser(optOutsJSON string) (bool, error) {
-	if strings.TrimSpace(optOutsJSON) == "" {
-		return false, nil
-	}
-	var configured []string
-	if err := json.Unmarshal([]byte(optOutsJSON), &configured); err != nil {
-		return true, err
-	}
-	for _, id := range configured {
-		if id == "browser-use" || id == "browser.*" || id == "browser" {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // RouteAdvisor supplies live runtime facts that are not persisted with Agent rows.
 // A nil advisor is valid: routing then uses the SQLite catalog and reports unknown quota.
 type RouteAdvisor interface {
@@ -104,6 +85,7 @@ type RouteQuota struct {
 }
 
 type RouteCatalog struct {
+	DefaultModel string   `json:"defaultModel,omitempty"`
 	Capabilities []string `json:"capabilities"`
 	Models       []string `json:"models"`
 	Efforts      []string `json:"efforts"`
@@ -227,7 +209,26 @@ func (e *Engine) routeContext(ctx context.Context, req RouteRequest, agents []st
 	return load, accountLoad, quotas, nil
 }
 
-func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Agent, candidate RouteCandidate, req RouteRequest) bool {
+// AddConfigOption reads only the routing roles advertised by the connector.
+func (cat *RouteCatalog) AddConfigOption(option proxy.ConfigOption) {
+	var target *[]string
+	switch option.Role {
+	case "model":
+		target = &cat.Models
+		cat.DefaultModel, _ = option.DefaultValue.(string)
+	case "effort":
+		target = &cat.Efforts
+	default:
+		return
+	}
+	for _, choice := range option.Choices {
+		if value, ok := choice.Value.(string); ok && strings.TrimSpace(value) != "" {
+			*target = append(*target, value)
+		}
+	}
+}
+
+func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Agent, candidate *RouteCandidate, req RouteRequest) bool {
 	toolHints, agentCaps := SplitHostToolCapabilities(req.RequiredCapabilities)
 	if advisor == nil {
 		if len(toolHints) > 0 {
@@ -252,6 +253,15 @@ func liveCatalogAccepts(ctx context.Context, advisor RouteAdvisor, ag storage.Ag
 			}
 		}
 		return false
+	}
+	if len(cat.Models) > 0 && strings.TrimSpace(req.Model) == "" {
+		meta := parseAgentCatalogMeta(ag)
+		if meta.Model == "" && len(meta.Models) == 0 {
+			candidate.Model = cat.DefaultModel
+			if candidate.Model == "" || !matches(cat.Models, candidate.Model) {
+				candidate.Model = cat.Models[0]
+			}
+		}
 	}
 	cliEffort := req.Effort != "" && proxy.CanonicalProviderID(ag.Executor) == "codex"
 	if !matches(cat.Models, candidate.Model) || (!cliEffort && !matches(cat.Efforts, candidate.Effort)) {
@@ -279,11 +289,11 @@ func (e *Engine) enrichRouteCandidates(ctx context.Context, req RouteRequest, ag
 				break
 			}
 		}
-		q := quotas[c.AgentID].forModel(c.Model)
-		if q.State == "exhausted" || (q.RemainingRatio != nil && *q.RemainingRatio <= 0) {
+		if !liveCatalogAccepts(ctx, e.routeAdvisor, ag, &c, req) {
 			continue
 		}
-		if !liveCatalogAccepts(ctx, e.routeAdvisor, ag, c, req) {
+		q := quotas[c.AgentID].forModel(c.Model)
+		if q.State == "exhausted" || (q.RemainingRatio != nil && *q.RemainingRatio <= 0) {
 			continue
 		}
 		c.Quota = q
@@ -326,5 +336,3 @@ func (e *Engine) SetRouteAdvisor(advisor RouteAdvisor) {
 	defer e.writeMu.Unlock()
 	e.routeAdvisor = advisor
 }
-
-func normalizeRouteAgentID(id string) string { return strings.TrimSpace(id) }

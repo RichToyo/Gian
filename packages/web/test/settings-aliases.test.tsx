@@ -148,7 +148,7 @@ describe('Settings alias table', () => {
     expect(resolveSettingsLink('slack-bridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
     expect(resolveSettingsLink('slackBridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
     const slack = SETTINGS_SEARCH_REGISTRY.filter(entry => /slack-?bridge/i.test(`${entry.id} ${entry.navKey}`));
-    expect(slack.map(entry => entry.id)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.ownerToken', 'slackBridge.appManagement']);
+    expect(slack.map(entry => entry.id)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.workspace', 'slackBridge.ownerToken', 'slackBridge.appManagement', 'slackBridge.member', 'slackBridge.autoChannels']);
     for (const entry of slack) expect(entry.capability, entry.id).toBe('slackBridge');
   });
 

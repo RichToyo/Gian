@@ -5,6 +5,21 @@
   "note": "Each entry is one path and SHA-256. A matching digest at another path is not accepted. SVG is scanned as text and is not listed. An extension is not an allowlist.",
   "entries": [
     {
+      "path": "packages/proxies/pi-proxy/assets/logo.png",
+      "sha256": "105e73ec1a061748265e20558548699ca0efff63544f33a0f89d5e667ada5197",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "catalog/official-source/plugins/works.earendil.pi/assets/logo-light.png",
+      "sha256": "105e73ec1a061748265e20558548699ca0efff63544f33a0f89d5e667ada5197",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "catalog/official-source/plugins/works.earendil.pi/assets/logo-dark.png",
+      "sha256": "105e73ec1a061748265e20558548699ca0efff63544f33a0f89d5e667ada5197",
+      "reviewedOn": "2026-12-29"
+    },
+    {
       "path": "packages/desktop/renderer/fonts/LatoLatin-Black.woff2",
       "sha256": "e2c997abb38ede2240d957b57a3216882e8416b1f757f26b92128a8875e00e73",
       "reviewedOn": "2026-12-27"
@@ -28,6 +43,26 @@
       "path": "packages/desktop/resources/gian-menubarTemplate@2x.png",
       "sha256": "2d73addfafa2fe5dc233b0cad823431ea6609588639db8fe7b57b4c6f2c95b7c",
       "reviewedOn": "2026-10-27"
+    },
+    {
+      "path": "packages/proxies/minimax-proxy/assets/logo-dark.png",
+      "sha256": "3f4d46e6d2320bf6830f0c052fe3fce8602e743457920d5b700fd413a8274a73",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "packages/proxies/minimax-proxy/assets/logo-light.png",
+      "sha256": "0568ee0a55d63b8e54b213745e382b22b84e0e581190e61c8d87b40a6aef272b",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "catalog/official-source/plugins/io.minimax.code/assets/logo-light.png",
+      "sha256": "0568ee0a55d63b8e54b213745e382b22b84e0e581190e61c8d87b40a6aef272b",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "catalog/official-source/plugins/io.minimax.code/assets/logo-dark.png",
+      "sha256": "3f4d46e6d2320bf6830f0c052fe3fce8602e743457920d5b700fd413a8274a73",
+      "reviewedOn": "2026-12-29"
     },
     {
       "path": "packages/proxies/antigravity-proxy/assets/logo.png",
@@ -79,6 +114,16 @@
     {
       "path": "catalog/official-source/plugins/codex/assets/logo-light.png",
       "sha256": "434e4bf19f8dcb0358f4ec8ccc3fcd9f25b1967dfc7cd3eb885f6e51722dc5a0"
+    },
+    {
+      "path": "catalog/official-source/plugins/com.zhipu.zcode/assets/logo-dark.png",
+      "sha256": "5725ded891aa51f9f44d25b8fdab9cdbe4a04f4358821764bbb034600c2477a3",
+      "reviewedOn": "2026-12-29"
+    },
+    {
+      "path": "catalog/official-source/plugins/com.zhipu.zcode/assets/logo-light.png",
+      "sha256": "5725ded891aa51f9f44d25b8fdab9cdbe4a04f4358821764bbb034600c2477a3",
+      "reviewedOn": "2026-12-29"
     },
     {
       "path": "catalog/official-source/plugins/grok/assets/logo-dark.png",
@@ -207,6 +252,26 @@
       "path": "packages/host-go/internal/session/assets/logos/kimi-light.png",
       "sha256": "11d9667286a0d9b4702caa7c929ce66f3e191fd1d4cf62309bce20c013925270",
       "reviewedOn": "2026-12-15"
+    },
+    {
+      "path": "packages/host-go/internal/session/assets/logos/minimax-dark.png",
+      "sha256": "3f4d46e6d2320bf6830f0c052fe3fce8602e743457920d5b700fd413a8274a73",
+      "reviewedOn": "2026-12-28"
+    },
+    {
+      "path": "packages/host-go/internal/session/assets/logos/minimax-light.png",
+      "sha256": "0568ee0a55d63b8e54b213745e382b22b84e0e581190e61c8d87b40a6aef272b",
+      "reviewedOn": "2026-12-28"
+    },
+    {
+      "path": "packages/host-go/internal/session/assets/logos/pi-dark.png",
+      "sha256": "105e73ec1a061748265e20558548699ca0efff63544f33a0f89d5e667ada5197",
+      "reviewedOn": "2026-12-28"
+    },
+    {
+      "path": "packages/host-go/internal/session/assets/logos/pi-light.png",
+      "sha256": "105e73ec1a061748265e20558548699ca0efff63544f33a0f89d5e667ada5197",
+      "reviewedOn": "2026-12-28"
     },
     {
       "path": "packages/host-go/internal/session/assets/logos/zcode-dark.png",

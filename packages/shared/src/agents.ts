@@ -75,7 +75,7 @@ export interface AgentRuntimeProfile {
 /** Static catalog metadata for one Proxy kind. Served without spawning or
  *  probing anything (draft Agents have no id yet but may need this). */
 export interface ProxyCatalogEntry {
-  id: ProductExecutor;
+  id: ProductExecutor | ProxyPluginId;
   /** Display name, e.g. "Claude Code". */
   name: string;
   logo: {

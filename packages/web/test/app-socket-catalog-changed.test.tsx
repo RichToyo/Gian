@@ -14,7 +14,6 @@ import type { OperationStore } from '../src/operations/store.js';
 vi.mock('../src/api.js', () => ({
   loadSessions: vi.fn(async () => []),
   loadWorkspaces: vi.fn(async () => []),
-  loadInboxPage: vi.fn(async () => ({ items: [], next_cursor: null, pending_count: 0, inbox_revision: 0 })),
   loadProxyCapabilities: vi.fn(async (executor: string, agentId?: string | null) => ({
     catalogRevision: `rev-${executor}-${agentId ?? 'default'}`,
     configOptions: [],

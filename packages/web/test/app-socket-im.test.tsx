@@ -6,13 +6,19 @@
  * - directory/status frames (and every connect / reconnect) bump the IM
  *   directory version the remote bot directory readers watch; chat traffic
  *   does not;
+ * - where an answer stands (`pa.request.updated`, v0.8.6) reaches its
+ *   conversation, and what was missed while the line was cut is read again;
  * - leftover Company IM enrollment frames from the Host (`im:status`
  *   enrolled, `auth_failed`) are absorbed without throwing.
  */
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { createElement, useState, type ReactNode } from 'react';
 import type { ServerToClientMessage } from '@gian/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { __resetBotsStoreForTests, useBots } from '../src/bots/bots-store.js';
+import { readQuickReplies, resetQuickRepliesForTests } from '../src/bots/quick-replies.js';
+import { GearFirstReply } from '../src/botsv8/GearFirstReply.js';
+import { AnswerRoom, resetAnswerRequestsForTests, useAnswers } from '../src/conversations/answer-requests.js';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import type { GianWs, WsListener, WsStateListener } from '../src/ws.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
@@ -20,6 +26,8 @@ import { createOperationStore } from '../src/operations/store.js';
 import { useImDirectoryVersion } from '../src/conversations/im-directory.js';
 import { clearScopeMemory, readDraft } from '../src/conversations/scope-memory.js';
 import { subscribeImLiveRefresh, type ImLiveRefreshEvent } from '../src/conversations/im-live-refresh.js';
+import { MenuProvider } from '../src/ui/index.js';
+import recorded from './fixtures/answer-requests.json' with { type: 'json' };
 import { mockFetch } from './setup.js';
 
 vi.mock('../src/api.js', async importOriginal => {
@@ -249,6 +257,90 @@ describe('useAppSocket IM wiring (v0.8.4)', () => {
     act(() => { ws.emit(stateSync()); });
     expect(result.current).toBe(initial + 2);
     unmount();
+    unmountSocket();
+  });
+
+  it('brings where an answer stands to its conversation, and reads again what a cut line missed (v0.8.6)', async () => {
+    resetAnswerRequestsForTests();
+    resetQuickRepliesForTests();
+    const asked: string[] = [];
+    let rows: unknown[] = [];
+    mockFetch(async input => {
+      asked.push(String(input));
+      return Response.json(String(input) === '/api/pa/settings' ? recorded.settings.off : { requests: rows });
+    });
+    const { ws, unmountSocket } = setupSocket();
+    const events: ImLiveRefreshEvent[] = [];
+    const unsubscribe = subscribeImLiveRefresh(event => events.push(event));
+    const { result, unmount } = renderHook(() => useAnswers('question').map(row => row.state), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AnswerRoom, { channelId: 'build', children }),
+    });
+    const lists = () => asked.filter(url => url === '/api/im/conversations/build/requests?limit=100').length;
+    act(() => { ws.emit(stateSync()); });
+    await waitFor(() => expect(lists()).toBeGreaterThan(0));
+    // At the start the conversation is being read anyway.
+    expect(events).toEqual([]);
+    for (const frame of recorded.answered.frames.slice(0, 3)) act(() => { ws.emit(frame as unknown as ServerToClientMessage); });
+    expect(result.current).toEqual(['running']);
+    // The frames of its end never came.
+    rows = [recorded.answered.frames.at(-1)];
+    const before = lists();
+    act(() => { ws.emit(stateSync()); });
+    await waitFor(() => expect(result.current).toEqual(['answered']));
+    expect(lists()).toBe(before + 1);
+    expect(events).toEqual([{ type: 'im:changed' }]);
+    unsubscribe();
+    unmount();
+    unmountSocket();
+  });
+
+  it('reads the setting for all bots again when it changed, and not with every bot (v0.8.6)', async () => {
+    resetQuickRepliesForTests();
+    let mode = 'off', reads = 0;
+    mockFetch(async input => {
+      if (String(input) !== '/api/pa/settings') return Response.json({});
+      reads += 1;
+      return Response.json({ ...recorded.settings.off, pa_front_mode: mode });
+    });
+    const { ws, unmountSocket } = setupSocket();
+    const changed = (bot_id: string) => act(() => { ws.emit({ type: 'pa:changed', bot_id } as ServerToClientMessage); });
+    // Nobody looked at it yet.
+    changed('');
+    expect(reads).toBe(0);
+    await act(async () => { await readQuickReplies(); });
+    changed('b1');
+    expect(reads).toBe(1);
+    mode = 'ack';
+    changed('');
+    await waitFor(async () => expect((await readQuickReplies())?.mode).toBe('ack'));
+    expect(reads).toBe(2);
+    unmountSocket();
+  });
+
+  it('brings a changed setting for all bots into the open gear of one that follows it (v0.8.6)', async () => {
+    resetQuickRepliesForTests();
+    __resetBotsStoreForTests();
+    let mode = 'off';
+    mockFetch(async input => {
+      const url = String(input), bot = { id: 'b1', name: 'Scout', agentId: 'claude', paused: false, front: { ...recorded.front.follows, mode } };
+      if (url === '/api/pa/settings') return Response.json({ ...recorded.settings.off, pa_front_mode: mode });
+      if (url === '/api/pa/bots') return Response.json({ bots: [bot], agents: [{ id: 'claude', name: 'Claude Code', enabled: true }], enabled: true });
+      return Response.json(url === '/api/pa/bots/b1' ? { bot, events: [] } : {});
+    });
+    const { ws, unmountSocket } = setupSocket();
+    const Gear = () => {
+      const bot = useBots()?.[0];
+      return bot ? createElement(GearFirstReply, { bot }) : null;
+    };
+    const page = render(createElement(MenuProvider, null, createElement(Gear)));
+    expect(await screen.findByTestId('gear-first-reply-select')).toHaveTextContent('Default (off)');
+    expect(screen.queryByTestId('gear-first-reply-model')).toBeNull();
+    mode = 'ack';
+    act(() => { ws.emit({ type: 'pa:changed', bot_id: '' } as ServerToClientMessage); });
+    await screen.findByTestId('gear-first-reply-model');
+    expect(screen.getByTestId('gear-first-reply-select')).toHaveTextContent('Default (on)');
+    expect(screen.getByTestId('gear-first-reply-note')).toHaveTextContent(/^Not tried yet/);
+    page.unmount();
     unmountSocket();
   });
 });

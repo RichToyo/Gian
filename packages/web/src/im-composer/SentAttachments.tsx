@@ -13,7 +13,7 @@ import type { MessageContextItem } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { ClipboardPaste } from 'lucide-react';
 import { FileChip, ImageTile, PasteChip } from './ImChips.js';
-import { isStoredPasteName } from './model.js';
+import { isStoredPasteName } from '../components/composer/long-paste.js';
 import { sentParts } from './sent.js';
 import { toast } from '../feedback.js';
 import { usePreviewRoute } from '../panels8/preview-routing.js';

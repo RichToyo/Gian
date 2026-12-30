@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   discoverProxyRuntime,
   installManagedRuntime,
-  loadManagedRuntimeStatus,
   loadAgentImpact,
   pickAgentHome,
   pickAgentRuntime,
@@ -106,17 +105,6 @@ describe('Proxy Runtime API (discover/probe)', () => {
   it('falls back to a status-coded error when the body carries no message', async () => {
     mockFetch(async () => json({}, 502));
     await expect(discoverProxyRuntime('io.acme.external')).rejects.toThrow('(502)');
-  });
-
-  it('reads the active managed generation from an encoded Proxy endpoint', async () => {
-    let seenUrl = '';
-    mockFetch(async input => {
-      seenUrl = String(input);
-      return json({ pluginId: 'io.acme/runtime', active: null, staged: [] });
-    });
-    const status = await loadManagedRuntimeStatus('io.acme/runtime');
-    expect(seenUrl).toBe('/api/proxies/io.acme%2Fruntime/runtime');
-    expect(status.active).toBeNull();
   });
 
   it('streams bounded Host install progress before returning the managed generation', async () => {

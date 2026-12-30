@@ -2,9 +2,9 @@
  * Which panel a bot page's unified sidebar shows (0.8 UI v2): one of the
  * bot's views (`task`, `sessions`, `plugin`, `memory`) or its settings
  * (`settings`), or nothing (closed). One slot per bot, shared by every entry
- * point (the header tabs, the title menu's "Bot settings...", external
- * callers through `openBotSettings`), and kept while the bot's tab is
- * switched away and back.
+ * point (the header tabs, the title menu's "Bot settings...", callers from
+ * outside through `setBotSide`), and kept while the bot's tab is switched
+ * away and back.
  *
  * A bot nobody has touched shows `task` (the sidebar starts open).
  */
@@ -80,11 +80,6 @@ export const botCardTaken = (botId: string): void => { if (cardsAsked.delete(bot
 export function useBotCardAsked(botId: string): boolean {
   useSyncExternalStore(subscribe, () => version, () => version);
   return cardsAsked.has(botId);
-}
-
-/** Opens the bot's settings in its unified sidebar (any entry point). */
-export function openBotSettings(botId: string): void {
-  setBotSide(botId, 'settings');
 }
 
 export function useBotSide(botId: string): BotSideTab | null {

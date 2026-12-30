@@ -28,7 +28,8 @@ import { ProxyDetail, type ProxyUser } from '../agents/ProxyDetail.js';
 import type { ProxyBannerAction } from '../agents/ProxyBanner.js';
 import { fill } from '../agents/ProxyProgress.js';
 import { RunBotsSwitch, useAgentsPageChrome } from '../agents/agents-page-context.js';
-import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
+import { canLogInHere } from '../agents/login-support.js';
+import { useSignedOut } from '../agents/signed-out.js';
 import {
   agentStatus,
   formatSize,
@@ -159,6 +160,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
     }
   }, [focusAgent, agents]);
 
+  const signedOut = useSignedOut(agents);
+
   // ── Derived rows ─────────────────────────────────────────────────────────
   const items = proxies.items;
   // Installed leftovers that no catalog lists (no latest version, no source)
@@ -182,7 +185,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
   const statusFor = (agent: UserAgentStatus): AgentStatus => {
     // V6 on the row too while this Agent's runtime is being re-checked.
     const checking = pendingRuns.some(run => run.name === 'agent.recheckRuntime' && run.entityKey === agentIdEntityKey(agent.id));
-    const status = agentStatus(agent, proxyFor(agent).view, { checking });
+    const status = agentStatus(agent, proxyFor(agent).view, { checking, signedOut: signedOut.of(agent.id) === true });
     if (missingWithoutItem(agent) && status.kind !== 'off') {
       return { ...status, kind: 'proxy-missing', look: 'setup', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', proxyBlocks: true };
     }
@@ -481,7 +484,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
   }
 
   // ── Detail ───────────────────────────────────────────────────────────────
-  const canLogIn = (agent: UserAgentStatus) => Boolean(ws && agent.home?.path && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? ''));
+  const canLogIn = (agent: UserAgentStatus) => Boolean(ws) && canLogInHere(agent);
   const openLogin = (agent: UserAgentStatus) => setLoginTerminal({
     agentId: agent.id,
     termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -553,6 +556,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
         item={item}
         proxyMissingWithoutItem={missingWithoutItem(agent)}
         hostLaunch={hostLaunch}
+        signedOut={signedOut.of(agent.id) === true}
         tab={tab}
         onTab={changeTab}
         back={frame.back}
@@ -682,12 +686,16 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
             agentId={agent.id}
             agentName={agent.name}
             homePath={agent.home.path}
+            pluginId={agent.pluginId}
+            cliPath={agent.cli.path}
             termId={loginTerminal.termId}
             preferences={terminalPreferences}
             onClose={() => {
               setLoginTerminal(null);
-              // A finished login shows up in the account snapshot.
+              // A finished login shows up in the account snapshot, or the
+              // Agent says so itself.
               void refreshQuota();
+              signedOut.again(agent);
             }}
           />
         ) : null;

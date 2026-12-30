@@ -15,7 +15,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationThreadPane } from '../src/conversations/ConversationThreadPane.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { ConversationThread } from '../src/conversations/shared-types.js';
 

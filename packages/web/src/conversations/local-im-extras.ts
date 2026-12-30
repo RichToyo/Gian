@@ -3,7 +3,8 @@
  * seam beside the conversation adapter. Every method is gated by
  * `supports(capability)`, so the UI hides or disables what the configured
  * adapter cannot serve and never pretends a write reached the Host. The
- * harness and tests install the in-memory fixture (local-im-extras-mock.ts).
+ * harness and tests install the in-memory fixture
+ * (harness/fixtures/local-im-extras-mock.ts).
  *
  * Capability → the backend row it waits on (work/reports/ui-080-coverage.md):
  * - `mentions`: owner @mentions across local IM for Home (M1.H1).

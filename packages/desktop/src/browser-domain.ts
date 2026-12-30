@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_BROWSER_PROFILE_ID,
+  type GianBrowserAgentActivity,
   type GianBrowserLifecycle,
   type GianBrowserPageReference,
 } from '@gian/shared';
+
+export const BROWSER_ACTIVITY_TTL_MS = 12_000;
+
+export interface BrowserAgentAction {
+  actorId: string;
+  sessionId: string | null;
+  method: string;
+}
 
 export interface BrowserTabMetadata {
   id: string;
@@ -14,6 +23,7 @@ export interface BrowserTabMetadata {
   requestedVisible: boolean;
   presented: boolean;
   control: 'idle' | 'controlled';
+  agentActivity: GianBrowserAgentActivity | null;
 }
 
 export interface BrowserControlLease {
@@ -32,12 +42,14 @@ export class BrowserControlConflictError extends Error {
 
 interface BrowserTabRecord extends Omit<BrowserTabMetadata, 'control'> {
   lease: BrowserControlLease | null;
+  activityTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface BrowserDomainOptions {
   idFactory?: () => string;
   now?: () => number;
   profileId?: string;
+  onActivityChanged?: (tabId: string, active: boolean) => void;
 }
 
 function requireId(value: string, label: string): string {
@@ -56,6 +68,7 @@ function metadata(record: BrowserTabRecord): BrowserTabMetadata {
     requestedVisible: record.requestedVisible,
     presented: record.presented,
     control: record.lease ? 'controlled' : 'idle',
+    agentActivity: record.agentActivity && { ...record.agentActivity },
   };
 }
 
@@ -68,7 +81,7 @@ export class BrowserDomain {
   private readonly now: () => number;
   private readonly profileId: string;
 
-  constructor(options: BrowserDomainOptions = {}) {
+  constructor(private readonly options: BrowserDomainOptions = {}) {
     this.idFactory = options.idFactory ?? randomUUID;
     this.now = options.now ?? Date.now;
     this.profileId = requireId(options.profileId ?? DEFAULT_BROWSER_PROFILE_ID, 'Browser profile id');
@@ -97,6 +110,8 @@ export class BrowserDomain {
       requestedVisible: false,
       presented: false,
       lease: null,
+      agentActivity: null,
+      activityTimer: null,
     };
     this.tabs.set(id, record);
     return metadata(record);
@@ -182,16 +197,53 @@ export class BrowserDomain {
     return { ...record.lease };
   }
 
-  releaseControl(lease: Pick<BrowserControlLease, 'id' | 'tabId'>): boolean {
+  recordAgentAction(lease: BrowserControlLease, action: BrowserAgentAction): void {
+    const record = this.requireTab(lease.tabId);
+    if (record.lease?.id !== lease.id) throw new BrowserControlConflictError(lease.tabId);
+    const updatedAt = this.now();
+    record.agentActivity = {
+      active: true,
+      actorId: action.actorId,
+      sessionId: action.sessionId,
+      lastAction: action.method,
+      updatedAt,
+      expiresAt: updatedAt + BROWSER_ACTIVITY_TTL_MS,
+    };
+    if (record.activityTimer) clearTimeout(record.activityTimer);
+    record.activityTimer = setTimeout(() => this.clearActivity(record), BROWSER_ACTIVITY_TTL_MS);
+    record.activityTimer.unref();
+    this.options.onActivityChanged?.(record.id, true);
+  }
+
+  endSession(sessionId: string): void {
+    for (const record of this.tabs.values()) {
+      if (record.agentActivity?.sessionId === sessionId) this.clearActivity(record);
+    }
+  }
+
+  private clearActivity(record: BrowserTabRecord): void {
+    if (record.activityTimer) clearTimeout(record.activityTimer);
+    record.activityTimer = null;
+    if (!record.agentActivity) return;
+    record.agentActivity = null;
+    this.options.onActivityChanged?.(record.id, false);
+  }
+
+  // A command releases its exclusive lock between actions. Explicit control
+  // teardown also ends the visual keep-alive.
+  releaseControl(lease: Pick<BrowserControlLease, 'id' | 'tabId'>, mode: 'command' | 'teardown' = 'teardown'): boolean {
     const record = this.tabs.get(lease.tabId);
     if (!record?.lease || record.lease.id !== lease.id) return false;
     record.lease = null;
+    if (mode === 'teardown') this.clearActivity(record);
     return true;
   }
 
   closeTab(tabId: string): BrowserTabMetadata | null {
     const record = this.tabs.get(tabId);
     if (!record) return null;
+    if (record.activityTimer) clearTimeout(record.activityTimer);
+    record.agentActivity = null;
     this.tabs.delete(tabId);
     return metadata(record);
   }

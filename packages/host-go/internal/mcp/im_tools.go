@@ -136,3 +136,28 @@ func normalizeReactionEmoji(raw string) string {
 	}
 	return trimmed
 }
+
+// ownerConversation is only for tools requiring owner authority. Keep the
+// verified channel origin for reply routing, membership checks and auditing.
+func (d *Dispatcher) ownerConversation(ctx context.Context, a Actor, origin pa.TurnOrigin) bool {
+	var trigger string
+	err := d.db.Reader().QueryRowContext(ctx, `
+		SELECT COALESCE(t.trigger_msg_id, '') FROM turns t JOIN pa_bots b ON b.session_id = t.session_id
+		WHERE t.id = ? AND t.session_id = ? AND b.id = ? AND b.deleted_at IS NULL AND t.status = 'running'
+		AND ((? = 'dm' AND t.trigger_kind = 'dm' AND json_extract(t.config_json, '$.owner_dm_turn_id') = t.id)
+		  OR (? = 'channel' AND t.trigger_kind = 'channel'))
+	`, origin.TurnID, a.SessionID, a.BotID, origin.Scope, origin.Scope).Scan(&trigger)
+	if err != nil {
+		return false
+	}
+	if origin.Scope == pa.SearchScopeDM {
+		return true
+	}
+	if trigger == "" || origin.ChannelID == "" {
+		return false
+	}
+	verifier, ok := d.im.(interface {
+		IsOwnerSoloChannel(context.Context, string, string, string) bool
+	})
+	return ok && verifier.IsOwnerSoloChannel(ctx, a.BotID, origin.ChannelID, trigger)
+}

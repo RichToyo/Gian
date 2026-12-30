@@ -75,8 +75,6 @@ export const PLAIN_THEMES = [
   { id: 'terracotta', light: 'terracotta', dark: 'mulberry' },
 ] as const satisfies readonly PlainTheme[];
 
-export type PlainThemeId = (typeof PLAIN_THEMES)[number]['id'];
-
 export const SKIN_CATALOG: readonly SkinCatalogEntry[] = [
   {
     id: 'default-light',

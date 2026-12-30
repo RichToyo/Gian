@@ -260,6 +260,36 @@ func TestResolvedNotificationBeforeResponseAck(t *testing.T) {
 	}
 }
 
+// Some agents report a "no" to a question as cancelled. When that overtakes the reply it is still the
+// owner's answer; a question that was closed for another reason is not.
+func TestCancelledNotificationBeforeResponseAck(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ name, decision, by, want string }{
+		{"a no", "decline", "im", "resolved"},
+		{"keep planning", "keep_planning", "web", "resolved"},
+		{"a yes", "allow_once", "im", "cancelled"},
+		{"the turn ended", "decline", "auto", "cancelled"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := newWorkerRequestEnv(t, false)
+			env.requested()
+			// RespondInteraction reserves the question with the answer before making the RPC.
+			env.exec(`UPDATE proxy_interactions SET status = 'resolving', decision = '` + c.decision + `', resolved_by = 'im', revision = revision + 1 WHERE id = 'inter-1'`)
+			if err := env.mgr.handleInteractionResolved(ctx, env.worker, nil, proxy.InteractionResolvedData{InteractionID: "inter-1", Outcome: "cancelled"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			env.exec(`UPDATE proxy_interactions SET resolved_by = '` + c.by + `' WHERE id = 'inter-1'`)
+			if _, err := env.mgr.finalizeInteractionAtomic(ctx, env.worker.ID, "inter-1", "resolved", nil, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			got, err := env.mgr.GetInteraction(ctx, "inter-1")
+			if err != nil || got.Status != c.want || got.Decision == nil || *got.Decision != c.decision {
+				t.Fatalf("after notification and ACK: %+v, want it %s: %v", got, c.want, err)
+			}
+		})
+	}
+}
+
 func TestReachedAssistantKeepsTheRequestFromTheOwner(t *testing.T) {
 	env := newWorkerRequestEnv(t, true)
 	env.answer(env.asked(), true)

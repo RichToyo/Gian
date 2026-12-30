@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
+import { agentName } from '../agents/official-agents.js';
 import { useT } from '../i18n/index.js';
 import type { ChatPanelTarget } from '../presentation/chat-panel.js';
 import { SessionStatusBody } from './SessionStatus.js';
@@ -15,6 +16,7 @@ import { transcriptItemIdentity } from '../transcript/identity.js';
 import type { TranscriptItem } from '../types.js';
 import { workStatus } from '../presentation/work-status.js';
 import { EmptyLine, IconButton, Status, tipIfCut } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 interface Props {
   target: ChatPanelTarget;
@@ -63,7 +65,7 @@ export function ChatContextPanel({
   useEffect(() => {
     if (!closeOnEscape) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !ofInputMethod(event)) onClose();
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
@@ -186,10 +188,6 @@ function AgentDetail({ agent }: { agent: AgentRunDisplayItem }) {
     return () => window.clearInterval(timer);
   }, [agent.status]);
 
-  const providerName =
-    agent.provider === 'claude' ? 'Claude'
-    : agent.provider === 'codex' ? 'Codex'
-    : 'Kimi';
   const prompt = agentPrompt(agent.input);
   const elapsedTo = agent.completedAt
     ?? (agent.status === 'running' ? Date.now() : agent.updatedAt);
@@ -201,7 +199,7 @@ function AgentDetail({ agent }: { agent: AgentRunDisplayItem }) {
           <div className="chat-agent-kicker">
             <span className="chat-agent-provider" data-provider={agent.provider}>
               <span aria-hidden />
-              {providerName}
+              {agentName(agent.provider)}
             </span>
             <Status state={workStatus(agent.status)} />
           </div>

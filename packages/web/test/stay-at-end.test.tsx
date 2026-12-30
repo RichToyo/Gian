@@ -13,7 +13,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationThreadPane } from '../src/conversations/ConversationThreadPane.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory, readScroll, scopeKey } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory, ConversationThread } from '../src/conversations/shared-types.js';
 import { useStayAtEnd } from '../src/utils/stay-at-end.js';

@@ -180,10 +180,11 @@ function projectInteractionRequested(data: Record<string, unknown>): ProjectedEv
       ...(typeof input.multiline === 'boolean' ? { multiline: input.multiline } : {}),
       ...(Array.isArray(input.choices) ? { choices: input.choices } : {}),
     }));
+  const kinds = asRecord(asRecord(data.context).permissionOptionKinds);
   const nativeOptions = actions.map(action => ({
     optionId: action.id,
     label: action.label,
-    kind: action.id || 'other',
+    kind: typeof kinds[action.id] === 'string' ? String(kinds[action.id]) : action.id || 'other',
   }));
   // cc-proxy sends context.subject = { toolName, inputPreview }; flatten it
   // to "toolName\ninputPreview" so the approval card's cmd fallback

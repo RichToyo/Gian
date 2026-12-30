@@ -24,6 +24,9 @@ const maxAttachmentDownloadBytes = 50 << 20 // 50 MiB
 
 // SlackChannel describes a Slack channel returned by conversations.list / conversations.create.
 type SlackChannel struct {
+	Topic struct {
+		Value *string `json:"value"`
+	} `json:"topic"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	IsPrivate bool   `json:"is_private"`
@@ -244,12 +247,16 @@ func (c *SlackClient) doSlackAPI(req *http.Request, method string, respOut any) 
 			return &SlackRequestError{Method: method, Status: resp.StatusCode, Sent: true,
 				message: fmt.Sprintf("slack api %s payload decode error: %v", method, err)}
 		}
+		if auth, ok := respOut.(*SlackAuthTest); ok {
+			auth.scopes = resp.Header.Get("X-OAuth-Scopes")
+		}
 	}
 	return nil
 }
 
 // SlackAuthTest describes the response from Slack's auth.test Web API.
 type SlackAuthTest struct {
+	scopes string // The granted scopes header is for local verification only.
 	URL    string `json:"url"`
 	Team   string `json:"team"`
 	User   string `json:"user"`
@@ -341,6 +348,9 @@ func (c *SlackClient) listChannels(ctx context.Context, method string) ([]SlackC
 			"exclude_archived": {"true"},
 			"limit":            {"200"},
 		}
+		if method == "users.conversations" {
+			q.Set("exclude_archived", "false")
+		}
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
@@ -352,6 +362,9 @@ func (c *SlackClient) listChannels(ctx context.Context, method string) ([]SlackC
 		}
 		if err := c.callGet(ctx, method, c.botToken, q, &out); err != nil {
 			return nil, err
+		}
+		if out.Channels == nil && out.ResponseMetadata.NextCursor == "" {
+			return nil, errors.New("incomplete Slack channel listing")
 		}
 		all = append(all, out.Channels...)
 		cursor = strings.TrimSpace(out.ResponseMetadata.NextCursor)

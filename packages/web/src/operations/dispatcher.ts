@@ -81,6 +81,8 @@ export interface OperationDispatcherDeps {
 export interface OperationDispatcher {
   dispatch<Input>(name: OperationName, input: Input): OperationRun;
   readonly store: OperationStore;
+  /** The run that sent this request to the Host, while it is in flight. */
+  runOfRequest(requestId: string | undefined): string | undefined;
   /** Reattach transport listeners after a lifecycle cleanup. Idempotent so
    *  React StrictMode can setup -> cleanup -> setup the same dispatcher. */
   connect(): void;
@@ -302,6 +304,8 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
 
       return run;
     },
+
+    runOfRequest: requestId => (requestId === undefined ? undefined : wsRuns.get(requestId)),
 
     dispose() {
       for (const dispose of disposers) dispose();

@@ -12,7 +12,7 @@
  * key the same way, and so is a decision answer: one key per answer, reused
  * on its retries.
  */
-import { answerPaDecision, markPaChannelRead, retryPaChannelMessage, sendPaChannelMessage, setPaFollowedThread } from '../api.js';
+import { answerPaDecision, imRequest, ImRequestError, markPaChannelRead, retryPaChannelMessage, sendPaChannelMessage, setPaFollowedThread } from '../api.js';
 import { define } from './bots.js';
 // The 0.7.7 channel writes register with the conversation writes.
 import './groups.js';
@@ -28,6 +28,19 @@ export const runRetryChannelMessage = define(
   (input: { channelId: string; entryId: string; clientKey: string }) =>
     `conversation-retry:${input.channelId}:${input.entryId}:${input.clientKey}`,
   input => retryPaChannelMessage(input.channelId, input.entryId, { clientKey: input.clientKey }),
+);
+
+/** Tries again to get an answer (v0.8.6), for the run the message showed: a
+ *  second press joins the first. null: that run is over, or its message gone;
+ *  the Host started nothing, and that is no failure. */
+export const runRetryAnswer = define(
+  'conversation.retryAnswer',
+  (input: { requestId: string; epoch: number }) => `conversation-retry-answer:${input.requestId}:${input.epoch}`,
+  ({ requestId, epoch }) => imRequest<{ epoch: number; state: string }>(`requests/${encodeURIComponent(requestId)}/retry`, 'POST', { epoch })
+    .catch((error: unknown) => {
+      if (error instanceof ImRequestError && (error.status === 404 || error.status === 409)) return null;
+      throw error;
+    }),
 );
 
 export const runMarkChannelRead = define(

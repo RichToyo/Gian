@@ -262,21 +262,6 @@ func (s *syncStateStore) ListBotRemoteMappings(ctx context.Context, deviceID str
 	return out, rows.Err()
 }
 
-func (s *syncStateStore) GetCachedRemoteMembers(ctx context.Context, scope string) ([]RemoteMemberInfo, error) {
-	if s == nil || s.db == nil || strings.TrimSpace(scope) == "" {
-		return nil, nil
-	}
-	raw, ok, err := s.get(ctx, "remote_members:"+strings.TrimSpace(scope))
-	if err != nil || !ok {
-		return nil, err
-	}
-	var list []RemoteMemberInfo
-	if err := json.Unmarshal([]byte(raw), &list); err != nil {
-		return nil, nil
-	}
-	return list, nil
-}
-
 func (s *syncStateStore) SaveCachedRemoteMembers(ctx context.Context, scope string, members []RemoteMemberInfo) error {
 	if s == nil || s.db == nil || strings.TrimSpace(scope) == "" {
 		return nil
@@ -342,23 +327,6 @@ func (s *syncStateStore) UnmarkHostJoined(ctx context.Context, conversationID st
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM host_joined_conversations WHERE conversation_id = ?`, cid)
 	return err
-}
-
-// IsHostJoined reports whether conversationID has been explicitly joined on this host.
-func (s *syncStateStore) IsHostJoined(ctx context.Context, conversationID string) (bool, error) {
-	cid := strings.TrimSpace(conversationID)
-	if s == nil || s.db == nil || cid == "" {
-		return false, nil
-	}
-	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM host_joined_conversations WHERE conversation_id = ?`, cid).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // ListHostJoined returns the set of all conversation IDs explicitly joined on this host.

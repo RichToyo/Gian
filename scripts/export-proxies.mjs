@@ -28,6 +28,7 @@ export function proxiesExportPath(path) {
     return `support/runtime-extractor/src/${path.split('/').at(-1)}`;
   }
   if (path === 'packages/host/src/runtime/dev-runtime-coordinates.json') return 'support/runtime-extractor/dev-runtime-coordinates.json';
+  if (/^runtimes\/minimax-code\/package(?:-lock)?\.json$/.test(path)) return path;
   if (common.has(path) || path.startsWith('patches/') || path.startsWith('runtimes/deepseek-harness/')) return path;
   // The legacy contract tests still exercise the original official-source fixtures.
   if (path === 'catalog/slim.mjs') return path;
@@ -135,6 +136,9 @@ export function exportProxies({ source = root, output, revision = 'HEAD' }) {
     put(`${directory}/tsconfig.json`, config);
     const manifest = json(`${directory}/manifest.json`);
     if (metadata.gianProxy?.shipping && manifest) {
+      if (metadata.gianProxy.goOnly && !files.has(`packages/proxies-go/cmd/${manifest.entry}/main.go`)) {
+        throw new Error(`Missing Go-only Proxy source: ${manifest.id}`);
+      }
       const entryPath = `catalog/official-source/plugins/${manifest.id}/entry.json`;
       const entry = json(entryPath);
       if (!entry) throw new Error(`Missing Catalog source: ${manifest.id}`);

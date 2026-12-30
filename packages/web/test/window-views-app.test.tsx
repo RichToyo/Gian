@@ -137,6 +137,30 @@ describe('the keys and the menu bar', () => {
     expect(openTabs()).toEqual(['conversation:build']);
   });
 
+  it('"Close to the right", "Close others" and "Close all" close those tabs and no other', async () => {
+    const { user } = await boot();
+    await rail(user, 'files');
+    await screen.findByText('a.ts');
+    const openThree = async () => {
+      for (const name of ['a.ts', 'b.ts', 'c.ts']) await user.dblClick(within(screen.getByTestId('ide-sidebar')).getByText(name));
+      await waitFor(() => expect(openTabs()).toHaveLength(3));
+      return openTabs() as [string, string, string];
+    };
+    const pick = async (id: string, name: string) => {
+      fireEvent.contextMenu(screen.getByTestId(`tab-${id}`));
+      await user.click(await screen.findByRole('menuitem', { name }));
+    };
+    let [first, second] = await openThree();
+    await pick(second, 'Close to the right');
+    expect(openTabs()).toEqual([first, second]);
+    [, second] = await openThree();
+    await pick(second, 'Close others');
+    expect(openTabs()).toEqual([second]);
+    [first] = await openThree();
+    await pick(first, 'Close all');
+    expect(openTabs()).toEqual([]);
+  });
+
   it('⌘T: a session in Bots, the search in Files; what is picked opens like any click', async () => {
     const { user } = await boot();
     await threeViews(user);

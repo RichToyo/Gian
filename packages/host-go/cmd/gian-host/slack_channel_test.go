@@ -14,6 +14,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest/requesttest"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/slackbridge"
 	c "github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/gorilla/websocket"
@@ -22,10 +23,15 @@ import (
 func TestSlackChannelSocketToLocalIM(t *testing.T) {
 	ctx := context.Background()
 	wakes := make(chan string, 8)
-	rt, err := imv2.NewRuntime(ctx, imv2.Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(_ context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
+	opts := imv2.Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(_ context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
 		wakes <- r.LocalBotID
 		return im.BotWakeResult{}, nil
-	}})
+	}}
+	if requesttest.On() {
+		db := requesttest.Open(t, "ONE", "TWO")
+		opts.WakeFunc, opts.Requests = requesttest.Agent(t, db, opts.WakeFunc), &imv2.RequestOptions{DB: db}
+	}
+	rt, err := imv2.NewRuntime(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +70,10 @@ func TestSlackChannelSocketToLocalIM(t *testing.T) {
 			rosters.Add(1)
 			if r.URL.Query().Get("cursor") == "" {
 				fmt.Fprint(w, `{"ok":true,"members":["U_ONE","U_HUMAN","USLACKBOT"],"response_metadata":{"next_cursor":"next"}}`)
+			} else if remote.Load() && r.URL.Query().Get("channel") == "G_PRIVATE" {
+				// Both local bots are members for the dual mention. The next
+				// complete roster drops TWO along with the remote bot.
+				fmt.Fprint(w, `{"ok":true,"members":["U_TWO","U_REMOTE"]}`)
 			} else if remote.Load() || r.URL.Query().Get("channel") == "C_SILENT" {
 				fmt.Fprint(w, `{"ok":true,"members":["U_REMOTE"]}`)
 			} else {
@@ -241,16 +251,18 @@ func TestSlackChannelSocketToLocalIM(t *testing.T) {
 			t.Fatalf("wrong bot: %s", id)
 		}
 	}
+	lastSync := mgr.Status(ctx).LastSyncAt
 	remote.Store(false)
 	mgr.HandleSlackEvent(ctx, slackbridge.SlackEvent{Type: "member_left_channel", Channel: "G_PRIVATE", User: "U_REMOTE"})
 	wait(func() bool {
 		members, err := lc.ListMembers(ctx, cid)
 		for _, m := range members {
-			if m.Actor.ID == "slack_U_REMOTE" {
+			if m.Actor.ID == "slack_U_REMOTE" || m.Actor.ID == "bot_TWO" {
 				return false
 			}
 		}
-		return err == nil
+		status := mgr.Status(ctx)
+		return err == nil && !status.Syncing && status.LastSyncAt != lastSync
 	})
 	before = rosters.Load()
 	human := slackbridge.SlackEvent{Type: "message", Channel: "G_PRIVATE", User: "U_HUMAN", Text: "hello", TS: "102.001"}

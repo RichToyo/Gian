@@ -17,7 +17,6 @@ import {
   OTHER_SCREENSHOT_SHORTCUT,
   ScreenshotController,
   displayContainingPoint,
-  mapDipRectToImagePixels,
   matchDisplaySources,
   screenshotShortcutForPlatform,
   thumbnailSizeForDisplays,
@@ -316,43 +315,6 @@ describe('screenshot geometry and validation', () => {
       validSources[0]!,
       { display_id: '99', thumbnail: fakeImage(1280, 800) },
     ]));
-  });
-
-  it('maps overlay DIP coordinates with independent actual image scales and clamps edges', () => {
-    assert.deepEqual(
-      mapDipRectToImagePixels(
-        { x: 100.2, y: 50.2, width: 200.2, height: 100.2 },
-        DISPLAYS[1]!.bounds,
-        { width: 3024, height: 1473 },
-      ),
-      { x: 200, y: 75, width: 401, height: 151 },
-    );
-    assert.deepEqual(
-      mapDipRectToImagePixels(
-        { x: 30, y: 20, width: -50, height: -40 },
-        DISPLAYS[0]!.bounds,
-        { width: 1280, height: 800 },
-      ),
-      { x: 0, y: 0, width: 30, height: 20 },
-    );
-    // DIP coordinates map onto the actual image even if the OS returns
-    // fewer pixels than requested.
-    assert.deepEqual(
-      mapDipRectToImagePixels(
-        { x: 128, y: 72, width: 256, height: 144 },
-        { x: 0, y: 0, width: 2560, height: 1440 },
-        { width: 2560, height: 1440 },
-      ),
-      { x: 128, y: 72, width: 256, height: 144 },
-    );
-    assert.deepEqual(
-      mapDipRectToImagePixels(
-        { x: 128, y: 72, width: 256, height: 144 },
-        { x: 0, y: 0, width: 2560, height: 1440 },
-        { width: 1280, height: 720 },
-      ),
-      { x: 64, y: 36, width: 128, height: 72 },
-    );
   });
 
   it('accepts only an owned PNG byte array within the raw capture budget', () => {

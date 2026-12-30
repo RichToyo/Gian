@@ -1,3 +1,4 @@
+import { knownAccount } from '../agents/official-agents.js';
 import { formatTime, type OfficialQuotaAccount, type OfficialQuotaBalance, type OfficialQuotaWindow } from '@gian/shared';
 
 /* Pure mapping from the official-quota DTO to display models. No window or
@@ -169,7 +170,8 @@ export function quotaRefreshKey(account: OfficialQuotaAccount): string {
   return account.agentIds[0] ?? account.accountKey;
 }
 
-export function buildQuotaRow(account: OfficialQuotaAccount, now = Date.now()): QuotaRowModel {
+export function buildQuotaRow(given: OfficialQuotaAccount, now = Date.now()): QuotaRowModel {
+  const account = knownAccount(given);
   const isCli = account.source === 'cli';
   const accountTypeLabel = isCli ? 'CLI account' : 'Official account';
   const errorLabel = formatQuotaErrorCode(account.error);

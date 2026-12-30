@@ -126,13 +126,13 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "-h", "--help", "help":
-			_, _ = fmt.Fprintln(os.Stdout, "Usage: gian-host [import-legacy [flags]]")
+			_, _ = fmt.Fprintln(os.Stdout, "Usage: gian-host [--pa-request-path=false] | gian-host import-legacy [flags]")
 			_, _ = fmt.Fprintln(os.Stdout, "Configuration is loaded from GIAN_* environment variables (e.g. GIAN_DATA_DIR, GIAN_HOST, GIAN_PORT).")
 			return
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.5"
+				ver = "0.8.6"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -158,6 +158,11 @@ func main() {
 		}
 		return
 	}
+
+	flags := flag.NewFlagSet("gian-host", flag.ExitOnError)
+	requestPath := flags.Bool("pa-request-path", true, "use the PA request store unless disabled by environment or database")
+	flags.Parse(os.Args[1:])
+	cfg.PARequestPathDisabled = cfg.PARequestPathDisabled || !*requestPath
 
 	err = run(ctx, runtimeOptions{
 		Config: cfg,
@@ -359,6 +364,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		_ = store.Close()
 		return err
 	}
+	m2.Terminal.SetAgentLoginResolver(m2.Sessions.ResolveAgentLogin)
 	searchSvc := search.NewService(store)
 	go func() {
 		if err := searchSvc.EnsureBackfillIfNeeded(ctx); err != nil && ctx.Err() == nil {
@@ -396,18 +402,21 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 	}
 
 	apiSrv := httpapi.NewHandler(httpapi.ServerDeps{
-		Config:                effectiveCfg,
-		Store:                 store,
-		Bus:                   evBus,
-		WSHub:                 wsHub,
-		Auth:                  authMgr,
-		Search:                searchSvc,
-		Logger:                logger,
-		ExpectedOrigin:        expectedOrigin,
-		RemoteBroker:          remoteBroker,
-		IMScopeChecker:        imScopeChecker,
-		OutOfBandMux:          m45.OutOfBandMux(),
-		RegisterSessionRoutes: m2.Sessions.RegisterRoutes,
+		Config:         effectiveCfg,
+		Store:          store,
+		Bus:            evBus,
+		WSHub:          wsHub,
+		Auth:           authMgr,
+		Search:         searchSvc,
+		Logger:         logger,
+		ExpectedOrigin: expectedOrigin,
+		RemoteBroker:   remoteBroker,
+		IMScopeChecker: imScopeChecker,
+		OutOfBandMux:   m45.OutOfBandMux(),
+		RegisterSessionRoutes: func(mux *http.ServeMux) {
+			m2.Sessions.RegisterRoutes(mux)
+			m2.Terminal.RegisterLoginRoute(mux)
+		},
 		RegisterIMRoutes:      m45.RegisterIMRoutes,
 		RegisterExtraRoutes:   m45.RegisterExtraRoutes,
 		SlackBridgeCapability: m45.SlackBridgeCapability(),

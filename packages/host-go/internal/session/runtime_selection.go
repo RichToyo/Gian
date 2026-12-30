@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -22,9 +23,15 @@ const runtimeSelectionConfigPrefix = "runtime_selection:"
 // agents.runtime_json (accepting {"kind":"custom","path":"..."} or {"path":"..."}
 // or {"cliPath":"..."}).
 func ExtractAgentCustomRuntimePath(runtimeJSON string) string {
+	path, _ := agentRuntimeBinding(runtimeJSON)
+	return path
+}
+
+// Login must distinguish a managed binding from an invalid custom override.
+func agentRuntimeBinding(runtimeJSON string) (path string, valid bool) {
 	trimmed := strings.TrimSpace(runtimeJSON)
 	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
-		return ""
+		return "", true
 	}
 	var parsed struct {
 		Kind    string `json:"kind"`
@@ -32,18 +39,19 @@ func ExtractAgentCustomRuntimePath(runtimeJSON string) string {
 		CLIPath string `json:"cliPath"`
 	}
 	if json.Unmarshal([]byte(trimmed), &parsed) != nil {
-		return ""
+		return "", false
 	}
 	if parsed.Kind == "managed" {
-		return ""
+		return "", parsed.Path == "" && parsed.CLIPath == ""
 	}
+	custom := parsed.Kind == "" || parsed.Kind == "custom"
 	if p := strings.TrimSpace(parsed.Path); p != "" && filepath.IsAbs(p) {
-		return p
+		return p, custom
 	}
 	if p := strings.TrimSpace(parsed.CLIPath); p != "" && filepath.IsAbs(p) {
-		return p
+		return p, custom
 	}
-	return ""
+	return "", parsed.Kind == "" && parsed.Path == "" && parsed.CLIPath == ""
 }
 
 // LoadPersistedRuntimeSelection reads a user-selected runtime binary path for
@@ -114,22 +122,55 @@ func (m *Manager) resolvePluginRuntimeBin(ctx context.Context, pluginID string) 
 	return m.pluginRuntimeBin(ctx, pluginID, false)
 }
 
+// Keep the inventory, launch and readiness paths on the same Pi binary.
+func PreferredPiRuntime(ctx context.Context, db *sqlite.DB, dev map[string]string) (string, string) {
+	const id = "works.earendil.pi"
+	for _, path := range []string{LoadPersistedRuntimeSelection(ctx, db, id), dev[id]} {
+		if proxy.HealthyPiBinary(path, os.Getenv) {
+			return path, "override"
+		}
+	}
+	if path := proxy.ResolveLocalRuntimeBinary(id, os.Getenv); path != "" {
+		return path, "path"
+	}
+	return "", ""
+}
+
 func (m *Manager) pluginRuntimeBin(ctx context.Context, pluginID string, deep bool) (path string, source string) {
 	canon := proxy.CanonicalProviderID(pluginID)
+	if canon == "works.earendil.pi" {
+		if path, source := PreferredPiRuntime(ctx, m.db, m.devRuntimeBins); path != "" {
+			return path, source
+		}
+	}
 	if m.catalogMgr != nil {
 		resolve := m.catalogMgr.ActiveRuntimeForPlugin
 		if deep {
 			resolve = m.catalogMgr.VerifyActiveRuntimeForPlugin
 		}
 		if gen, err := resolve(canon); err == nil && gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
+			if canon == "com.zhipu.zcode" && proxy.ResolveNodeBinary(os.Getenv) == "" {
+				return "", ""
+			}
 			return gen.Runtime.EntryPath, "managed"
+		} else if deep && !errors.Is(err, catalog.ErrNoActiveRuntime) {
+			// A broken managed generation must not silently select a different CLI.
+			return "", ""
 		}
 	}
-	if selected := LoadPersistedRuntimeSelection(ctx, m.db, canon); selected != "" && proxy.IsExecutableFile(selected) {
-		return selected, "override"
+	if canon == "works.earendil.pi" {
+		return "", ""
+	}
+	if selected := LoadPersistedRuntimeSelection(ctx, m.db, canon); selected != "" {
+		if proxy.IsLocalRuntimeEntry(canon, selected) {
+			return selected, "override"
+		}
+		if deep {
+			return "", ""
+		}
 	}
 	if m.devRuntimeBins != nil {
-		if devRT, ok := m.devRuntimeBins[canon]; ok && devRT != "" && proxy.IsExecutableFile(devRT) {
+		if devRT, ok := m.devRuntimeBins[canon]; ok && devRT != "" && proxy.IsLocalRuntimeEntry(canon, devRT) {
 			return devRT, "override"
 		}
 	}
@@ -140,8 +181,16 @@ func (m *Manager) pluginRuntimeBin(ctx context.Context, pluginID string, deep bo
 }
 
 func (m *Manager) resolveAgentRuntimeBin(ctx context.Context, ag storage.Agent) (path string, source string) {
-	if custom := ExtractAgentCustomRuntimePath(ag.RuntimeJSON); custom != "" && proxy.IsExecutableFile(custom) {
-		return custom, "override"
+	if custom := ExtractAgentCustomRuntimePath(ag.RuntimeJSON); custom != "" {
+		if proxy.IsLocalRuntimeEntry(ag.PluginID, custom) {
+			if proxy.CanonicalProviderID(ag.PluginID) == "works.earendil.pi" && !proxy.HealthyPiBinary(custom, os.Getenv) {
+				return m.resolvePluginRuntimeBin(ctx, ag.PluginID)
+			}
+			return custom, "override"
+		}
+		if proxy.CanonicalProviderID(ag.PluginID) == "com.zhipu.zcode" {
+			return "", ""
+		}
 	}
 	return m.resolvePluginRuntimeBin(ctx, ag.PluginID)
 }
@@ -268,6 +317,17 @@ func (m *Manager) agentToWire(ctx context.Context, ag storage.Agent) storage.Use
 	return wire
 }
 
+// AgentSupportsHostMCP reads only this agent's handshake, without spawning a
+// proxy, calling catalog.list, or borrowing another account's capabilities.
+func (m *Manager) AgentSupportsHostMCP(id, pluginID string) (supported, known bool) {
+	client, ok := m.lookupAgentBoundClient(storage.Agent{ID: id, PluginID: pluginID, Enabled: true})
+	if !ok {
+		return false, false
+	}
+	info, ok := client.ServerInfo()
+	return ok && info.Capabilities[proxy.CapIntegrationMCPStreamHTTP] > 0, ok
+}
+
 // ListHydratedAgents returns every saved agent hydrated with live CLI, plugin,
 // home, defaults, and runtimeProfile status (shared by GET /api/agents and GET /api/pa/bots).
 func (m *Manager) ListHydratedAgents(ctx context.Context) ([]storage.UserAgentStatusWire, error) {
@@ -325,8 +385,12 @@ func (m *Manager) handleSelectProxyRuntime(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "runtime path must be an absolute path"})
 			return
 		}
-		if !proxy.IsExecutableFile(selected) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "runtime path is not an executable file"})
+		if !proxy.IsLocalRuntimeEntry(pluginID, selected) {
+			message := "runtime path is not an executable file"
+			if pluginID == "com.zhipu.zcode" {
+				message = "select the complete pinned ZCode CLI Runtime entry"
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": message})
 			return
 		}
 	}

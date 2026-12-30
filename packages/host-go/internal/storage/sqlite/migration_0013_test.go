@@ -10,11 +10,10 @@ import (
 	"testing/fstest"
 )
 
-// 0012 is shipped by an independent part: a database can get it before, between
-// or after the two connector migrations, which are applied by name.
+// Exercise all installation orders for the independent request and connector migrations.
 func TestConnectorMigrationOrder(t *testing.T) {
 	const (
-		requests = "migrations/0012_pa_requests.sql"
+		requests = "migrations/0017_pa_requests.sql"
 		status   = "migrations/0013_connector_status.sql"
 		refusals = "migrations/0014_connector_refusals.sql"
 	)
@@ -34,14 +33,10 @@ func TestConnectorMigrationOrder(t *testing.T) {
 		}
 		files[path] = &fstest.MapFile{Data: data}
 	}
-	if files[requests] == nil {
-		// Exercise the filename gap until the independent migration is shipped.
-		files[requests] = &fstest.MapFile{Data: []byte("CREATE TABLE pa_requests (id TEXT PRIMARY KEY)")}
-	}
 	for name, order := range map[string][]string{
-		"0012 first":      {requests, status, refusals},
-		"0012 in between": {status, requests, refusals},
-		"0012 last":       {status, refusals, requests},
+		"0017 first":      {requests, status, refusals},
+		"0017 in between": {status, requests, refusals},
+		"0017 last":       {status, refusals, requests},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "upgrade.db"))
@@ -92,7 +87,7 @@ func TestConnectorMigrationOrder(t *testing.T) {
 			apply()
 			var ok bool
 			err = db.QueryRow(`SELECT
-				(SELECT count(*) FROM host_schema_migrations WHERE substr(filename,1,4) IN ('0011','0012','0013','0014')) = 4
+				(SELECT count(*) FROM host_schema_migrations WHERE substr(filename,1,4) IN ('0011','0013','0014','0017')) = 4
 				AND EXISTS (SELECT 1 FROM pa_connectors WHERE name='Monitor' AND description='Existing' AND icon='clock' AND last_seen='now')
 				AND EXISTS (SELECT 1 FROM mcp_servers WHERE name='Server' AND description='Local' AND icon='terminal')
 				AND EXISTS (SELECT 1 FROM pa_connector_recent WHERE kind='heartbeat')

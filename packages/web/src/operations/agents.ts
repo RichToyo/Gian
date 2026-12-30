@@ -27,6 +27,7 @@ import {
   pickAgentCliPath,
   pickAgentHome,
   pickAgentRuntime,
+  startAgentLogin,
   updateAgent,
   type CreateAgentInput,
   type IntegrationUninstallReceipt,
@@ -35,8 +36,10 @@ import {
   type UpdateAgentInput,
 } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
+import type { LoginChoice } from '../agents/official-agents.js';
 import { proxiesApi } from '../agents/proxy-adapter.js';
 import { registry } from './registry.js';
+import { termEntityKey } from './terminal.js';
 import type { OperationDefinition } from './types.js';
 
 /** Entity key for one Proxy kind's install/configuration operations. */
@@ -219,6 +222,18 @@ const agentRefreshQuota: OperationDefinition<AgentIdInput, import('@gian/shared'
   timeoutMs: REST_TIMEOUT_MS,
 };
 
+/** An Agent's own login for the kind of account somebody chose, in the
+ *  terminal `termId`; without a choice it is `term.spawn`. */
+const agentStartLogin: OperationDefinition<AgentIdInput & { termId: string; choice: LoginChoice }, true> = {
+  policy: 'pending',
+  entityKey: input => termEntityKey(input.termId),
+  execute: async input => {
+    await startAgentLogin(input.agentId, input.termId, input.choice);
+    return true;
+  },
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
 const agentSwitchProxy: OperationDefinition<SwitchAgentProxyOperationInput, UserAgentStatus> = {
   policy: 'pending',
   entityKey: input => agentIdEntityKey(input.agentId),
@@ -308,3 +323,4 @@ registry.register('agent.patch', agentPatch);
 registry.register('agent.setPath', agentSetPath);
 registry.register('agent.switchProxy', agentSwitchProxy);
 registry.register('agent.refreshQuota', agentRefreshQuota);
+registry.register('agent.startLogin', agentStartLogin);

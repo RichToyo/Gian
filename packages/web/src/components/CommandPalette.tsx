@@ -49,7 +49,7 @@ import {
   type SettingSearchEntry,
 } from '../search/registry.js';
 import { forgetSearch, lastSearches, rememberSearch, type LastSearch } from '../search/last-searches.js';
-import { Alert, Button, cx, EmptyLine, IconButton, KeyHelp, Select } from '../ui/index.js';
+import { Alert, Button, cx, EmptyLine, IconButton, KeyHelp, LiveInput, ofInputMethod, Select } from '../ui/index.js';
 import { focusables } from '../ui/dialog-stack.js';
 import { pageZoom } from '../ui/place.js';
 
@@ -529,8 +529,6 @@ export function CommandPalette({
 
   /** In the field: the arrows and Enter are the list's. */
   function onFieldKey(event: ReactKeyboardEvent) {
-    // Enter and the arrows of an input method are its own.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') choose(Math.min(idx + 1, flatRows.length - 1));
     else if (event.key === 'ArrowUp') choose(Math.max(idx - 1, 0));
     else if (event.key === 'Enter') {
@@ -543,7 +541,7 @@ export function CommandPalette({
   function onPanelKey(event: ReactKeyboardEvent) {
     // A list that opened from here is in the page, not in the panel.
     const at = event.target as Node;
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !panelRef.current?.contains(at)) return;
+    if (event.defaultPrevented || ofInputMethod(event) || !panelRef.current?.contains(at)) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
     if (event.key !== 'Tab') return;
     const stops = focusables(panelRef.current);
@@ -651,7 +649,7 @@ export function CommandPalette({
       <div className="pal-modal" ref={panelRef} role="dialog" aria-modal="true" aria-label={t('palette.dialog')} style={field} onKeyDown={onPanelKey}>
         <div className="pal-search-row">
           <Search aria-hidden />
-          <input
+          <LiveInput
             ref={inputRef}
             className="pal-input"
             type="text"
@@ -662,7 +660,7 @@ export function CommandPalette({
             aria-label={t('palette.dialog')}
             placeholder={t('palette.placeholder')}
             value={query}
-            onChange={event => setQuery(event.target.value)}
+            onValueChange={setQuery}
             onKeyDown={onFieldKey}
             autoComplete="off"
             spellCheck={false}

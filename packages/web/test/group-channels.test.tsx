@@ -13,7 +13,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms, type FixtureConversations, type Scene } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms, type FixtureConversations, type Scene } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory, sentMentions } from '../src/conversations/scope-memory.js';
 import { Slot, useGroupSlots } from '../src/conversations/group-slots.js';
 import type { ConversationOwnerSend } from '../src/conversations/shared-types.js';

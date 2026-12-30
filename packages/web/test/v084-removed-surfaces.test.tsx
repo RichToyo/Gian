@@ -35,7 +35,7 @@ import {
 import { BotDeleteHost, deleteBotWithConfirm } from '../src/botsv8/BotDelete.js';
 import { mockFetch } from './setup.js';
 
-const deleteBot = vi.hoisted(() => vi.fn(async (_id: string) => undefined));
+const deleteBot = vi.hoisted(() => vi.fn(async (_id: string, _withSlackApp: boolean) => ({ deleted: true })));
 vi.mock('../src/bots/bots-client.js', async () => {
   const actual = await vi.importActual<typeof import('../src/bots/bots-client.js')>('../src/bots/bots-client.js');
   return { ...actual, deleteBot };
@@ -166,7 +166,7 @@ describe('v0.8.4: Slack Bridge settings is still reachable', () => {
 
   it('keeps its search entries behind features.slackBridge', () => {
     const ids = availableSettingEntries({ slackBridge: true }).map(entry => entry.id).filter(id => id.startsWith('slackBridge'));
-    expect(ids).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.ownerToken', 'slackBridge.appManagement']);
+    expect(ids).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.workspace', 'slackBridge.ownerToken', 'slackBridge.appManagement', 'slackBridge.member', 'slackBridge.autoChannels']);
     expect(availableSettingEntries({ slackBridge: false }).some(entry => entry.id.startsWith('slackBridge'))).toBe(false);
   });
 });
@@ -221,7 +221,7 @@ describe('v0.8.4: Delete bot confirmation', () => {
     act(() => { done = deleteBotWithConfirm({ id: 'helper', name: 'Helper' }); });
     await user.click(await screen.findByTestId('bot-delete-confirm'));
     await expect(done).resolves.toBe(true);
-    expect(deleteBot).toHaveBeenCalledWith('helper');
+    expect(deleteBot).toHaveBeenCalledWith('helper', false);
     await waitFor(() => expect(screen.queryByTestId('bot-delete-dialog')).toBeNull());
   });
 });

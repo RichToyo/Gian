@@ -15,10 +15,11 @@
  * approvals never trips the duplicate pending guard; re-clicking the SAME
  * approval while in flight is blocked.
  */
-import type { ApprovalDecision, NativeApprovalOption } from '@gian/shared';
+import type { ApprovalDecision } from '@gian/shared';
 
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
+import { EN } from '../i18n/en.js';
 
 /** WS round-trips are normally well under this; expiry marks the outcome
  *  unknown (never failed) per proposal §4.3. */
@@ -27,7 +28,9 @@ const WS_TIMEOUT_MS = 10_000;
 export interface ApprovalResolveInput {
   sessionId: string;
   approvalId: string;
-  decision: ApprovalDecision;
+  /** Undefined: only the button's id is known, not whether it means yes or no.
+   *  The Host then reads the id itself and hands the agent that very button. */
+  decision: ApprovalDecision | undefined;
   /** Structured answers for AskUserQuestion-flavored approvals. */
   answers?: Record<string, string | boolean | string[]>;
   /** Exact executor option for ACP-native approvals. */
@@ -39,39 +42,28 @@ export interface ApprovalResolveInput {
   expectedInbox?: { id: string; generation: number };
 }
 
-/** Map a Gian decision intent to the exact native option for ACP-native
- *  approvals: ONLY allow_once → allow_once and decline → reject_once (plan
- *  decisions and everything else never map). Opaque ids are never guessed,
- *  nothing widens to allow_always, and multiple same-kind options are never
- *  picked arbitrarily — null means the caller shows the canonical card. */
-export function nativeOptionForDecision(
-  options: NativeApprovalOption[] | undefined,
-  decision: ApprovalDecision,
-): NativeApprovalOption | null {
-  if (!options || options.length === 0) return null;
-  const wanted = decision === 'allow_once'
-    ? 'allow_once'
-    : decision === 'decline'
-      ? 'reject_once'
-      : null;
-  if (!wanted) return null;
-  const matches = options.filter(option => option.kind === wanted);
-  return matches.length === 1 ? matches[0]! : null;
-}
-
 const approvalResolve: OperationDefinition<ApprovalResolveInput> = {
   policy: 'pending',
   entityKey: input => `approval:${input.approvalId}`,
+  // `decision` is optional on the Host, the shared type has it as required.
   buildMessage: input => ({
-    type: 'approval:resolve' as const,
+    type: 'approval:resolve',
     session_id: input.sessionId,
     approval_id: input.approvalId,
-    decision: input.decision,
+    ...(input.decision ? { decision: input.decision } : {}),
     ...(input.answers ? { answers: input.answers } : {}),
     ...(input.nativeOptionId ? { native_option_id: input.nativeOptionId } : {}),
     ...(input.expectedInbox ? { expected_inbox: input.expectedInbox } : {}),
-  }),
+  }) as import('@gian/shared').ApprovalResolveMessage,
   timeoutMs: WS_TIMEOUT_MS,
 };
 
 registry.register('approval.resolve', approvalResolve);
+
+/** What a person reads when the Host doesn't take an answer; its own words are
+ *  about decisions and options. The card stays, and its buttons work again. */
+export function refusedAnswer(code: string): { title: string; message: string } {
+  return code === 'INTERACTION_ALREADY_RESOLVED'
+    ? { title: EN['transcript.approval.already']!, message: EN['transcript.approval.alreadyWhy']! }
+    : { title: EN['transcript.approval.notSent']!, message: EN['transcript.approval.notSentWhy']! };
+}

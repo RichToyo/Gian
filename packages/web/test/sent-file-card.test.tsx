@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dismissToast, getSnapshot } from '../src/feedback.js';
 import { MessageSelectionContext, RootRow, type MessageSelection } from '../src/conversations/ConversationMessages.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { sharedFiles } from '../src/conversations/HistoryRows.js';
 import type { HistoryItem } from '../src/conversations/history-client.js';
 import type { ConversationRoot } from '../src/conversations/shared-types.js';

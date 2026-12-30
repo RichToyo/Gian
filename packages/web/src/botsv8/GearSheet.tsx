@@ -8,7 +8,10 @@ import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { useBotLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
 import { BotMcpSummary } from '../connectors8/ConnectorsPage.js';
+import { GearFirstReply } from './GearFirstReply.js';
 import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSelect, ExternalChannelsToggle } from './GearRuntime.js';
+import { followSlack } from '../settings/slack-bridge/slack-watch.js';
+import { GearSlack } from './GearSlack.js';
 import { Button, Input, PageBody, Row, Section } from '../ui/index.js';
 
 /**
@@ -69,6 +72,8 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
       putBot(updated);
       invalidateBot(updated.id);
       setNameDraft(updated.name);
+      // Its app in Slack gets the name, too, where the Host can do that.
+      void followSlack(updated.id);
     } catch (error) {
       setNameDraft(bot.name);
       toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -125,9 +130,11 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
                  aside={<Button size="sm" data-testid="gear-edit-instructions" onClick={onEditInstructions}>{t('bots8.gear.edit')}</Button>}>
           <p className="gear8-quote" data-testid="gear-instructions">{bot.instructions || t('bots8.gear.noInstructions')}</p>
         </Section>
+        <GearSlack key={bot.id} bot={bot} />
         <Section title={t('bots8.gear.howItRuns')} data-testid="gear-runs">
           <AgentSwitch bot={bot} />
           <BotRuntimeSettings sessionId={bot.sessionId ?? null} first={{ model: bot.modelId, thinking: bot.effort }} />
+          <GearFirstReply bot={bot} />
           <BotWorkspaceSelect bot={bot} workspaceName={workspaceName} workspaces={workspaces} />
           <BotDmVisibilityControl botId={bot.id} />
           {typeof bot.allowExternalChannels === 'boolean' && <ExternalChannelsToggle botId={bot.id} initial={bot.allowExternalChannels} />}

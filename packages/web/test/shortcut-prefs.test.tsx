@@ -14,6 +14,7 @@ import {
   acceleratorFromEvent,
   comboDisplayParts,
   comboFromEvent,
+  isKeymapCustomized,
   keymapConflict,
   setKeymapPreferences,
 } from '../src/shortcut-prefs.js';
@@ -65,6 +66,15 @@ describe('keymap combo grammar', () => {
   it('detects conflicts between product commands', () => {
     const map = { ...DEFAULT_KEYMAP_BINDINGS, 'session.archive': 'mod+k' };
     expect(keymapConflict('mod+k', 'session.archive', map)).toBe('app.quickSwitcher');
+    // A command never clashes with its own key.
+    expect(keymapConflict('mod+k', 'app.quickSwitcher', { ...map, 'session.archive': 'mod+e' })).toBeNull();
+  });
+
+  it('calls a key changed only while it is another than the built-in one', () => {
+    expect(isKeymapCustomized('session.archive', undefined)).toBe(false);
+    const preferences = { bindings: { 'session.archive': 'mod+k' } } as Parameters<typeof isKeymapCustomized>[1];
+    expect(isKeymapCustomized('session.archive', preferences)).toBe(true);
+    expect(isKeymapCustomized('app.quickSwitcher', preferences)).toBe(false);
   });
 });
 

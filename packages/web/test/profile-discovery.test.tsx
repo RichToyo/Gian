@@ -59,12 +59,12 @@ describe('remote discovery dialogs', () => {
   it('searches public channels and exposes create, join, and open actions', async () => {
     const onJoin = vi.fn();
     const onCreate = vi.fn();
-    const fetchMock = vi.fn().mockResolvedValue(json({ channels: [
+    const fetchMock = vi.fn(async (url: string) => json(!url.includes('/channels/search') ? { conversations: [], total: 0 } : { channels: [
       { conversation: { id: 'conv_public', name: 'engineering', topic: 'Build and release' }, joined: false, member_count: 12 },
       { conversation: { id: 'conv_joined', name: 'general' }, joined: true, member_count: 30 },
     ] }));
     vi.stubGlobal('fetch', fetchMock);
-    render(wrap(<ChannelBrowserDialog busy={false} onJoin={onJoin} onCreate={onCreate} onClose={() => undefined} />));
+    render(wrap(<ChannelBrowserDialog busy={false} onJoin={onJoin} onRestore={vi.fn()} onCreate={onCreate} onClose={() => undefined} />));
     expect(await screen.findByRole('button', { name: /engineering/ })).toHaveTextContent('Join');
     expect(screen.getByRole('button', { name: /general/ })).toHaveTextContent('Open');
     fireEvent.click(screen.getByRole('button', { name: /engineering/ }));

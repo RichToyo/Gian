@@ -7,9 +7,9 @@ import { isValidKeymapBinding, KEYMAP_COMMANDS, type KeymapPreferences, type Sys
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { storeDraft } from '../src/components/composer/draft-store.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationsSidebar, HostDraftsTab, HostLaterTab } from '../src/conversations/HostConversations.js';
-import { createMockLocalImExtras, fixtureLater } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras, fixtureLater } from '../harness/fixtures/local-im-extras-mock.js';
 import { LocalImExtrasContext, type LocalImExtras } from '../src/conversations/local-im-extras.js';
 import { clearScopeMemory, countDrafts, listDrafts, scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import { LocaleProvider } from '../src/i18n/index.js';

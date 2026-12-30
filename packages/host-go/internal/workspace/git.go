@@ -1090,17 +1090,6 @@ func (g *GitRunner) tryResolveCommitSHA(ctx context.Context, repoPath, rev strin
 	return &s
 }
 
-// RefsFingerprint computes a stable snapshot hash of current refs for history pagination.
-func (g *GitRunner) RefsFingerprint(ctx context.Context, repoPath string) (string, error) {
-	out, _, err := g.Run(ctx, repoPath, g.readTimeout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
-	if err != nil {
-		return "", err
-	}
-	headOut, _, _ := g.Run(ctx, repoPath, g.readTimeout, "rev-parse", "--verify", "-q", "HEAD")
-	h := sha256.Sum256(append(out, headOut...))
-	return base64.RawURLEncoding.EncodeToString(h[:12]), nil
-}
-
 // History returns the exact packages/web/src/api.ts GitHistoryPage contract (items, nextCursor,
 // snapshot, currentRef, headSha, selectedRef, availableRefs, availableAuthors, R2-12).
 func (g *GitRunner) History(ctx context.Context, repoPath string, opts LogOptions, cursorToken string) (HistoryPage, error) {
@@ -1584,13 +1573,6 @@ func (g *GitRunner) CommitInfo(ctx context.Context, repoPath, sha string) (Commi
 		Base:  base,
 		Files: files,
 	}, nil
-}
-
-// CommitDiff returns the diff for a single commit (optionally filtered to one literal path),
-// plus resolved SHA and base tree/parent SHA.
-func (g *GitRunner) CommitDiff(ctx context.Context, repoPath, sha, relPath string) (string, error) {
-	_, _, diffText, err := g.CommitDiffDetail(ctx, repoPath, sha, relPath)
-	return diffText, err
 }
 
 // CommitDiffDetail returns resolved commit SHA, base SHA, and unified diff text.

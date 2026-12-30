@@ -27,10 +27,10 @@
  * nothing else took it) closes the right pane.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ArrowUpRight, Bookmark, EllipsisVertical, Forward, Hash, Info, Languages, LogOut, MailCheck, MessagesSquare, Search, Shield } from 'lucide-react';
+import { ArrowUpRight, Bookmark, EllipsisVertical, Forward, Hammer, Hash, Info, Languages, LogOut, MailCheck, MessagesSquare, Search, Shield } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, MessageWorkersContext, type MessageWorkers, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, ThreadFollowButton, ThreadParent, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
@@ -57,6 +57,7 @@ import { ImOutboxRows } from '../im-composer/ImOutbox.js';
 import { ImPaneToast } from '../im-composer/ImPaneToast.js';
 import { lastEditable, ownRunEnd, rowKey } from '../im-composer/keys.js';
 import { paneToast } from '../feedback.js';
+import { AnswerRoom } from './answer-requests.js';
 import { buildPayload, ownerSendFields } from '../im-composer/model.js';
 import { rememberSent } from '../im-composer/sent.js';
 import { taskFromProjection, type TaskView } from './tasks-model.js';
@@ -64,6 +65,7 @@ import type { ConversationStore } from './conversation-store.js';
 import type { ConversationActor, ConversationMessage, ConversationRoot, ConversationThread } from './shared-types.js';
 import { BotProfilePopover, type BotProfileData } from './BotProfile.js';
 import { HostBadge } from './ConversationSidebar.js';
+import { countWorkers, MessageWorkersContext, WorkersButton } from './workers.js';
 import { askedIn, askedInMessages, NeedsPill, needsWords, NewPill, nextQuestion, openQuestions, questionIds, QuestionsContext, useQuestionsWatch } from './questions.js';
 import { useNewMessages } from './new-messages.js';
 import { useLocalImExtras, type ForwardCard, type ForwardedMessage, type LocalEdit, type LocalPhase } from './local-im-extras.js';
@@ -118,6 +120,18 @@ const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 /** Whether the pane shows this, or was opened from it. */
 const within = (pane: RightPane | undefined, kind: OpenPane['kind']): boolean => Boolean(pane && (pane.kind === kind || within(pane.from, kind)));
 
+/** The list of tasks, of all or of one message, over what is shown now: Back
+ *  leads there. When it was opened from that same list, it is that list again,
+ *  so going round never makes the way back longer. */
+function tasksOver(pane: RightPane, rootId?: string): OpenPane {
+  let before: OpenPane | undefined;
+  for (let at = pane ?? undefined; at; at = at.from) {
+    if (at.kind === 'tasks' && at.rootId === rootId) return at;
+    if (at.kind !== 'tasks' && at.kind !== 'worker') before ??= at;
+  }
+  return { kind: 'tasks', ...(rootId && { rootId }), ...(before && { from: before }) };
+}
+
 /** The IM surface (0.8 PRD §4.1–4.3). A DM is a chat; its bot's tabs are on
  *  the bot's page (v0.8.5), which only this Gian's bots have. */
 export interface ImSurface {
@@ -135,6 +149,8 @@ export interface ImSurface {
   onForwarded?(target: ForwardTarget): void;
   /** Leaves a channel (the title menu's Leave). Absent: no Leave item. */
   leave?(channelId: string): Promise<unknown>;
+  /** The channel was archived, left or deleted here: its tab has nothing to show. */
+  gone?(): void;
   /** Marks the conversation read to its end (the title menu, while it isn't). */
   markRead?(channelId: string): void;
   /** Looks for these words in every conversation (Cmd+K). */
@@ -328,6 +344,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   } : null), [selecting, edits]);
   // Translation in IM (M1.7–M1.9): read inline, translate before sending, re-edit from the original.
   const tr = useImTranslation({ extras, channelId, preferences: translation, enabled: Boolean(im) });
+  /** The list of the Workers this message started, if it did. */
+  const openWorkersOf = useRef<(rootId: string) => (() => void) | null>(() => null);
   const messageActions = useMemo<MessageActions | null>(() => (im ? {
     edits,
     deleted,
@@ -377,6 +395,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         } });
       if (canForward) items.push({ id: 'forward', label: t('im.acts.forwardMenu'), icon: Forward,
         onSelect: () => setForwarding({ messages: [asForwarded(message, text)], single: true }) });
+      if (openWorkersOf.current(message.id)) items.push({ id: 'workers', label: t('im.workers.view'), icon: Hammer, onSelect: () => openWorkersOf.current(message.id)?.() });
       return items;
     },
     saved: message => canSave && Boolean(later.savedFor(channelId, message.id)),
@@ -910,29 +929,22 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     return () => { live = false; };
   }, [store, channelId, question, known]);
 
-  // The Workers a message started: a bar under it, like that of its thread.
-  const showTasks = useCallback((rootId: string) => onPane({ kind: 'tasks', rootId }), [onPane]);
-  const workersOf = useMemo(() => {
-    const of = new Map<string, MessageWorkers>();
-    for (const task of tasks) {
-      const { origin } = task;
-      if (!origin || origin.channelId !== channelId || task.workers.length === 0) continue;
-      const now = of.get(origin.rootId) ?? { total: 0, running: 0, needs: 0, lastAt: null };
-      const lastAt = Math.max(now.lastAt ?? 0, ...task.activity.map(row => row.at));
-      of.set(origin.rootId, {
-        total: now.total + task.workers.length,
-        running: now.running + task.workers.filter(worker => worker.state === 'working').length,
-        needs: now.needs + (task.decision && !questionIds(task).some(id => decided.get(id)?.status === 'answered') ? 1 : 0),
-        lastAt: lastAt || null,
-      });
-    }
-    return { of, open: showTasks };
-  }, [tasks, channelId, showTasks, decided]);
+  // The Workers: how many each message started, for the timeline, and how many
+  // there are here, for the button in the head (workers.tsx).
+  const workers = useMemo(() => countWorkers(tasks, channelId,
+    task => task.decision !== null && !questionIds(task).some(id => decided.get(id)?.status === 'answered')), [tasks, channelId, decided]);
+
+  openWorkersOf.current = rootId => (workers.of.has(rootId) ? () => onPane(tasksOver(pane, rootId)) : null);
 
   // The head's one Members control (v0.8.4 WS-B2), in channels only: a DM's
   // title already says who is in it.
   const botCount = panelMembers.filter(member => member.kind === 'bot').length;
   const openedKind = strayMembers ? null : pane?.kind ?? null;
+  // All of them, from wherever one is: Back leads there again.
+  const allWorkers = pane?.kind === 'tasks' && !pane.rootId;
+  const workersPill = workers.all.total > 0 ? (
+    <WorkersButton of={workers.all} pressed={allWorkers} testId="head-workers" onClick={() => onPane(allWorkers ? null : tasksOver(pane))} />
+  ) : null;
   const membersPill = entry && kind === 'group' ? (
     <MembersPill members={panelMembers} pressed={openedKind === 'members'} buttonRef={membersRef}
                  summary={botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })}
@@ -995,10 +1007,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       case 'thread': {
         if (!thread) return null;
         const control = follow?.(thread) ?? null;
+        const started = workers.of.get(thread.root.id);
         return {
           testId: 'thread-pane', titleTestId: 'thread-title', closeTestId: 'thread-close', className: 'cv-thread-drawer', label: threadTitle,
           sub: <ThreadParent kind={kind} parent={title} title={threadTitle} onGo={() => showInTimeline(thread.root.id)} />,
-          actions: control && <ThreadFollowButton follow={control} />,
+          actions: <>
+            {started && <WorkersButton of={started} testId="thread-workers" onClick={() => onPane(tasksOver(open, thread.root.id))} />}
+            {control && <ThreadFollowButton follow={control} />}
+          </>,
           body: (
             <ConversationThreadPane
               key={`${channelId}:${thread.root.id}`}
@@ -1074,7 +1090,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             <ConversationInfo channelId={channelId} kind={kind} entry={entry} bots={bots} onOpenMessage={openSearchResult}
                               {...(localBot ? { onOpenInBot: () => im!.openInBot!(localBot.id) } : {})}
                               {...(kind === 'group' ? { onManageMembers: () => onPane({ kind: 'members', from: { kind: 'info' } }) } : {})}
-                              onChanged={() => { void store.loadDirectory(); void store.loadHistory(channelId); }} />
+                              {...(im?.gone ? { onGone: im.gone } : {})}
+                              onChanged={gone => { if (!gone) void store.loadHistory(channelId).catch(() => undefined); return store.loadDirectory(); }} />
           </div>
         ),
       };
@@ -1107,6 +1124,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <ReactionsContext.Provider value={reactions}>
     <AuthorProfileContext.Provider value={im && (kind === 'group' || (dmBot && !securityDm)) ? openProfile : null}>
     <ReceiptMembersContext.Provider value={receiptMembers}>
+    <AnswerRoom channelId={channelId}>
     <ReceiptPhasesContext.Provider value={phases}>
     <MessageActionsContext.Provider value={messageActions}>
     <MessageSelectionContext.Provider value={selection}>
@@ -1117,7 +1135,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
     <QuestionsContext.Provider value={questionsWatch}>
-    <MessageWorkersContext.Provider value={workersOf}>
+    <MessageWorkersContext.Provider value={workers.of}>
       <div className="cv-view right-pane-page" ref={viewRef} data-kind={kind} data-pane={parts ? form : undefined} data-testid={`conversation-${channelId}`}>
         <ContentHead title={title} menu={im ? headMenu : null} titleTestId="head-title-menu" inert={tabsInert} actionsLabel={t('im.head.actions')} testId="conversation-head"
           mark={kind === 'group' ? <Hash />
@@ -1132,6 +1150,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                 <span aria-hidden>{t('status.needs')}</span><Count n={needs} kind="needs" />
               </button>
             )}
+            {workersPill}
             {membersPill}
             {localBot && (
               <Button size="head" className="content-head-open" icon={<ArrowUpRight />} aria-label={t('im.openInBot')} {...tipIfCut(t('im.openInBot'))}
@@ -1139,7 +1158,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             )}
             {im && <IconButton ref={searchRef} icon={<Search />} label={t('im.head.search')} aria-pressed={openedKind === 'search'} data-testid="head-search"
                                onClick={() => onPane(openedKind === 'search' ? null : { kind: 'search' })} />}
-            {im && <IconButton icon={<EllipsisVertical />} label={t('im.head.more')} data-testid="head-more" {...moreMenu.button} />}
+            {im && <IconButton className="cv-head-more" icon={<EllipsisVertical />} label={t('im.head.more')} data-testid="head-more" {...moreMenu.button} />}
             {im && moreMenu.menu}
           </>}>
           {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
@@ -1235,6 +1254,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </MessageSelectionContext.Provider>
     </MessageActionsContext.Provider>
     </ReceiptPhasesContext.Provider>
+    </AnswerRoom>
     </ReceiptMembersContext.Provider>
     </AuthorProfileContext.Provider>
     </ReactionsContext.Provider>

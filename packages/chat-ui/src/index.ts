@@ -6,7 +6,7 @@
  * callbacks. The package never touches a store, router, Host API, file
  * index, absolute-path opener, or Provider runtime — the owning app injects
  * behavior through props and the contexts in `contexts.ts`, and copy through
- * `ChatUiI18nProvider` (English fallback built in).
+ * `ChatUiI18nContext` (English fallback built in).
  *
  * Styles ship separately: import `@gian/chat-ui/styles.css` once in the app
  * (Gian Web: from `src/styles/index.css`). Theme tokens (`--bg`, `--accent`,
@@ -25,8 +25,6 @@ export { MarkdownText, FileLink } from './markdown.js';
 export { classifyLink, type LinkKind, type LinkTarget } from './links/classify.js';
 export {
   transcriptPolicy,
-  strictHttpsPolicy,
-  plainTextPolicy,
   type LinkPolicy,
   type LinkDisplay,
 } from './links/policy.js';
@@ -44,7 +42,6 @@ export {
   type LinkPreview,
   type LinkPreviewFetcher,
 } from './links/preview-context.js';
-export { LinkifiedText, splitLinkTokens, type LinkTextToken } from './links/linkify-text.js';
 export { LinkKindIcon } from './links/link-icons.js';
 export {
   recordLinkFavicon,
@@ -57,6 +54,7 @@ export * from './authors.js';
 export { type RenderRowActs, type RowTarget } from './row-acts.js';
 export * from './transcript-rows.js';
 export { buttonClass } from './button-class.js';
+export { approvalAnswer, namedAnswer, type ApprovalAnswer, type ApprovalButton } from './approval-answer.js';
 export * from './items.js';
 export * from './translation.js';
 export * from './send-timeout.js';

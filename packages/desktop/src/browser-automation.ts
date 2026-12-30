@@ -8,8 +8,10 @@ import type {
   GianToolMethodData,
   GianToolMethodParams,
 } from '@gian/shared';
+import { scrollBackgroundPage, withBackgroundViewport } from './browser-surface.js';
 import type { BrowserController } from './browser-controller.js';
-import type { BrowserControlLease } from './browser-domain.js';
+import { clearBrowserCursor, showBrowserCursor, withBrowserCursor } from './browser-cursor.js';
+import type { BrowserAgentAction, BrowserControlLease } from './browser-domain.js';
 import {
   AgentBrowserDriver,
   AgentBrowserDriverError,
@@ -139,14 +141,61 @@ function cdpError(error: unknown): BrowserAutomationError {
   return new BrowserAutomationError('INTERNAL_ERROR', 'Browser automation command failed');
 }
 
-async function withCdp<T>(contents: WebContents, run: (debuggerApi: Debugger) => Promise<T>): Promise<T> {
+// The host broker has a 35 second deadline. Include discovery, queueing and
+// all batch steps in one budget, even for APIs that cannot be cancelled.
+function commandTimeout(method: GianToolMethod, params: Record<string, unknown>): number {
+  switch (method) {
+    case 'browser.scroll': return 4_000;
+    case 'browser.screenshot': return 5_000;
+    case 'browser.wait': return Math.min(Number(params.timeout_ms ?? 10_000), 30_000) + 1_000;
+    case 'browser.open':
+    case 'browser.batch': return 32_000;
+    default: return 10_000;
+  }
+}
+
+class BrowserDeadline {
+  private readonly controller = new AbortController();
+  readonly signal = this.controller.signal;
+  private readonly expired: Promise<never>;
+  private readonly timer: NodeJS.Timeout;
+
+  constructor(method: GianToolMethod, timeout: number) {
+    this.expired = new Promise((_, reject) => {
+      this.signal.addEventListener('abort', () => reject(this.signal.reason), { once: true });
+    });
+    this.timer = setTimeout(() => {
+      this.controller.abort(new BrowserAutomationError('TIMEOUT', `Timed out running ${method}`));
+    }, timeout);
+  }
+
+  run<T>(operation: Promise<T>): Promise<T> {
+    return Promise.race([operation, this.expired]);
+  }
+
+  dispose(): void {
+    clearTimeout(this.timer);
+  }
+}
+
+type Cdp = Pick<Debugger, 'sendCommand'>;
+
+async function withCdp<T>(
+  contents: WebContents, deadline: BrowserDeadline, run: (debuggerApi: Cdp) => Promise<T>,
+): Promise<T> {
+  deadline.signal.throwIfAborted();
   const debuggerApi = contents.debugger;
   if (debuggerApi.isAttached()) {
     throw new BrowserAutomationError('CONFLICT', 'Browser inspection is already using this page');
   }
   try {
     debuggerApi.attach('1.3');
-    return await run(debuggerApi);
+    return await deadline.run(run({
+      sendCommand: async (...args) => {
+        deadline.signal.throwIfAborted();
+        return debuggerApi.sendCommand(...args);
+      },
+    }));
   } catch (error) {
     if (error instanceof BrowserAutomationError) throw error;
     throw cdpError(error);
@@ -155,7 +204,7 @@ async function withCdp<T>(contents: WebContents, run: (debuggerApi: Debugger) =>
   }
 }
 
-async function resolveObjectId(debuggerApi: Debugger, backendNodeId: number): Promise<string> {
+async function resolveObjectId(debuggerApi: Cdp, backendNodeId: number): Promise<string> {
   const resolved = await debuggerApi.sendCommand('DOM.resolveNode', { backendNodeId }) as {
     object?: { objectId?: string };
   };
@@ -218,7 +267,7 @@ export class BrowserAutomationService {
   private readonly snapshots = new Map<string, BrowserSnapshotRecord>();
   private readonly snapshotTrees = new Map<string, string>();
   private readonly operationTails = new Map<string, Promise<void>>();
-  private legacyOperationTail: Promise<void> = Promise.resolve();
+  private readonly pending = new Set<{ sessionId: string | null; ended: boolean }>();
 
   constructor(
     private readonly controller: BrowserController,
@@ -229,26 +278,73 @@ export class BrowserAutomationService {
     return this.agentBrowser?.status() ?? { driver: 'legacy-cdp', note: 'agent-browser is not configured' };
   }
 
+  endSession(sessionId: string): void {
+    for (const request of this.pending) {
+      if (request.sessionId === sessionId) request.ended = true;
+    }
+    this.controller.endSession(sessionId);
+  }
+
   async call<M extends GianToolMethod>(
     method: M,
     params: GianToolMethodParams[M],
     actor: { callerId: string; sessionId: string | null },
   ): Promise<GianToolMethodData[M]> {
-    if (method === 'browser.tabs') {
-      const status = await this.status();
-      return {
-        ...this.controller.listTabs(),
-        driver: status.driver,
-        ...(status.note ? { driver_note: status.note } : {}),
-      } as GianToolMethodData[M];
+    if (!isBrowserToolMethod(method)) {
+      throw new BrowserAutomationError('INVALID_ARGUMENT', `Unsupported Browser method: ${method}`);
     }
-    if (this.agentBrowser && actor.sessionId && await this.agentBrowser.available()) {
-      const key = (params as Record<string, unknown>)['tab_id'] as string ?? `open:${actor.sessionId}`;
-      return this.serialize(key, () => this.dispatch(method, params, actor, true));
+    const input = params as Record<string, unknown>;
+    const deadline = new BrowserDeadline(method, commandTimeout(method, input));
+    const request = { sessionId: actor.sessionId, ended: false };
+    this.pending.add(request);
+    const checkSession = () => {
+      deadline.signal.throwIfAborted();
+      if (request.ended) throw new BrowserAutomationError('SESSION_CLOSED', 'Browser session ended');
+    };
+    try {
+      if (method === 'browser.tabs') {
+        const status = await deadline.run(this.status());
+        return {
+          ...this.controller.listTabs(),
+          driver: status.driver,
+          ...(status.note ? { driver_note: status.note } : {}),
+        } as GianToolMethodData[M];
+      }
+      const useAgentBrowser = !!(this.agentBrowser && actor.sessionId && await deadline.run(this.agentBrowser.available()));
+      checkSession();
+      let tabId = typeof input.tab_id === 'string' ? input.tab_id : '';
+      if (method === 'browser.open' && !tabId) {
+        tabId = this.controller.createTab({
+          sourceSessionId: actor.sessionId,
+          activate: input.activate !== false,
+        }, 'automation').id;
+      }
+      // Both drivers control the same WebContents. Serialize only that tab.
+      return await deadline.run(this.serialize(tabId, async () => {
+        checkSession();
+        pageSnapshot(this.controller, tabId);
+        // Composer captures share this service but represent the user.
+        const action = actor.callerId === 'browser-panel' ? undefined : {
+          actorId: actor.callerId, sessionId: actor.sessionId, method,
+        };
+        let lease: BrowserControlLease;
+        try {
+          lease = this.controller.acquireControl(tabId, `tool:${actor.callerId}`, action);
+        } catch {
+          throw new BrowserAutomationError('CONFLICT', `Browser tab is controlled by another actor: ${tabId}`);
+        }
+        try {
+          return await deadline.run(this.dispatch(method, params, {
+            tabId, agentSession: useAgentBrowser ? actor.sessionId : null, lease, action, checkSession, deadline,
+          }));
+        } finally {
+          this.controller.releaseControl(lease, 'command');
+        }
+      }));
+    } finally {
+      deadline.dispose();
+      this.pending.delete(request);
     }
-    const run = this.legacyOperationTail.then(() => this.dispatch(method, params, actor, false));
-    this.legacyOperationTail = run.then(() => undefined, () => undefined);
-    return run;
   }
 
   private serialize<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -265,112 +361,108 @@ export class BrowserAutomationService {
   private async dispatch<M extends GianToolMethod>(
     method: M,
     params: GianToolMethodParams[M],
-    actor: { callerId: string; sessionId: string | null },
-    useAgentBrowser: boolean,
+    context: {
+      tabId: string;
+      agentSession: string | null;
+      lease: BrowserControlLease;
+      action: BrowserAgentAction | undefined;
+      checkSession: () => void;
+      deadline: BrowserDeadline;
+    },
   ): Promise<GianToolMethodData[M]> {
-    if (!isBrowserToolMethod(method)) {
-      throw new BrowserAutomationError('INVALID_ARGUMENT', `Unsupported Browser method: ${method}`);
-    }
-    if (method === 'browser.tabs') return this.controller.listTabs() as GianToolMethodData[M];
-
-    const input = params as Record<string, unknown>;
-    let tabId = typeof input['tab_id'] === 'string' ? input['tab_id'] : '';
-    if (method === 'browser.open' && !tabId) {
-      tabId = this.controller.createTab({
-        sourceSessionId: actor.sessionId,
-        activate: input['activate'] !== false,
-      }).id;
-    }
-    pageSnapshot(this.controller, tabId);
-    let lease: BrowserControlLease;
-    try {
-      lease = this.controller.acquireControl(tabId, `tool:${actor.callerId}`);
-    } catch {
-      throw new BrowserAutomationError('CONFLICT', `Browser tab is controlled by another actor: ${tabId}`);
-    }
-    try {
-      let result: unknown;
-      if (useAgentBrowser && this.agentBrowser && actor.sessionId) {
-        if (method === 'browser.close') {
-          this.snapshots.delete(tabId);
-          this.controller.closeTab(tabId);
-          result = { tab_id: tabId, closed: true, driver: 'agent-browser' };
-        } else {
-          try {
-            const agentResult = await this.agentBrowser.call(
-              tabId,
-              method as Extract<GianToolMethod, `browser.${string}`>,
-              params as Record<string, unknown>,
-              { sessionId: actor.sessionId },
-            );
-            if (method === 'browser.open' || method === 'browser.go_back' || method === 'browser.reload') {
-              this.snapshots.delete(tabId);
-              result = { tab: pageSnapshot(this.controller, tabId), ...agentResult };
-            } else if (method === 'browser.snapshot') {
-              const { reference } = this.controller.automationPage(tabId);
-              const state = this.controller.getState(tabId);
-              result = {
-                page_generation: reference.pageGeneration,
-                url: state.url,
-                title: state.title,
-                ...agentResult,
-              };
-            } else {
-              result = agentResult;
-            }
-          } catch (error) {
-            if (error instanceof AgentBrowserDriverError) {
-              throw new BrowserAutomationError(error.code, error.message);
-            }
-            throw error;
+    const { tabId, agentSession, lease, action, checkSession, deadline } = context;
+    let result: unknown;
+    if (this.agentBrowser && agentSession) {
+      if (method === 'browser.close') {
+        this.snapshots.delete(tabId);
+        this.controller.closeTab(tabId);
+        result = { tab_id: tabId, closed: true, driver: 'agent-browser' };
+      } else {
+        try {
+          const agentResult = await this.agentBrowser.call(
+            tabId,
+            method as Extract<GianToolMethod, `browser.${string}`>,
+            params as Record<string, unknown>,
+            { sessionId: agentSession, signal: deadline.signal },
+            (step, run) => {
+              checkSession();
+              if (method === 'browser.batch' && action) {
+                this.controller.recordAgentAction(lease, { ...action, method: step });
+              }
+              const { contents } = this.controller.automationPage(tabId);
+              return withBrowserCursor(contents, step, async () => {
+                checkSession();
+                return run();
+              });
+            },
+          );
+          if (method === 'browser.open' || method === 'browser.go_back' || method === 'browser.reload') {
+            this.snapshots.delete(tabId);
+            result = { tab: pageSnapshot(this.controller, tabId), ...agentResult };
+          } else if (method === 'browser.snapshot') {
+            const { reference } = this.controller.automationPage(tabId);
+            const state = this.controller.getState(tabId);
+            result = {
+              page_generation: reference.pageGeneration,
+              url: state.url,
+              title: state.title,
+              ...agentResult,
+            };
+          } else {
+            result = agentResult;
           }
+        } catch (error) {
+          if (error instanceof AgentBrowserDriverError) {
+            throw new BrowserAutomationError(error.code, error.message);
+          }
+          throw error;
         }
-        return result as GianToolMethodData[M];
-      }
-      switch (method) {
-        case 'browser.open': result = { ...await this.open(tabId, params as GianToolMethodParams['browser.open']), driver: 'legacy-cdp' }; break;
-        case 'browser.snapshot': result = await this.snapshot(tabId, params as GianToolMethodParams['browser.snapshot']); break;
-        case 'browser.scroll': result = await this.scroll(tabId, params as GianToolMethodParams['browser.scroll']); break;
-        case 'browser.diagnostics':
-          result = { tab_id: tabId, diagnostics: {}, driver: 'legacy-cdp', note: 'Diagnostics require agent-browser' };
-          break;
-        case 'browser.batch':
-          throw new BrowserAutomationError('PRECONDITION_FAILED', 'browser.batch requires agent-browser');
-        case 'browser.click': result = await this.click(tabId, params as GianToolMethodParams['browser.click']); break;
-        case 'browser.fill': result = await this.fill(tabId, params as GianToolMethodParams['browser.fill']); break;
-        case 'browser.press': result = await this.press(tabId, params as GianToolMethodParams['browser.press']); break;
-        case 'browser.wait': result = await this.wait(tabId, params as GianToolMethodParams['browser.wait']); break;
-        case 'browser.evaluate': result = await this.evaluate(tabId, params as GianToolMethodParams['browser.evaluate']); break;
-        case 'browser.screenshot': result = await this.screenshot(tabId, params as GianToolMethodParams['browser.screenshot']); break;
-        case 'browser.go_back': result = { tab: this.afterNavigation(tabId, () => this.controller.goBack(tabId)) }; break;
-        case 'browser.reload': {
-          const reload = params as GianToolMethodParams['browser.reload'];
-          result = { tab: this.afterNavigation(tabId, () => this.controller.reload(tabId, reload.ignore_cache === true)) };
-          break;
-        }
-        case 'browser.close':
-          this.snapshots.delete(tabId);
-          this.controller.closeTab(tabId);
-          result = { tab_id: tabId, closed: true };
-          break;
-        default: throw new BrowserAutomationError('INVALID_ARGUMENT', `Unsupported Browser method: ${method}`);
       }
       return result as GianToolMethodData[M];
-    } finally {
-      this.controller.releaseControl(lease);
     }
+    switch (method) {
+      case 'browser.open': result = { ...await this.open(deadline, tabId, params as GianToolMethodParams['browser.open']), driver: 'legacy-cdp' }; break;
+      case 'browser.snapshot': result = await this.snapshot(deadline, tabId, params as GianToolMethodParams['browser.snapshot']); break;
+      case 'browser.scroll': result = await this.scroll(deadline, tabId, params as GianToolMethodParams['browser.scroll']); break;
+      case 'browser.diagnostics':
+        result = { tab_id: tabId, diagnostics: {}, driver: 'legacy-cdp', note: 'Diagnostics require agent-browser' };
+        break;
+      case 'browser.batch':
+        throw new BrowserAutomationError('PRECONDITION_FAILED', 'browser.batch requires agent-browser');
+      case 'browser.click': result = await this.click(deadline, tabId, params as GianToolMethodParams['browser.click']); break;
+      case 'browser.fill': result = await this.fill(deadline, tabId, params as GianToolMethodParams['browser.fill']); break;
+      case 'browser.press': result = await this.press(deadline, tabId, params as GianToolMethodParams['browser.press']); break;
+      case 'browser.wait': result = await this.wait(deadline, tabId, params as GianToolMethodParams['browser.wait']); break;
+      case 'browser.evaluate': result = await this.evaluate(deadline, tabId, params as GianToolMethodParams['browser.evaluate']); break;
+      case 'browser.screenshot': result = await this.screenshot(deadline, tabId, params as GianToolMethodParams['browser.screenshot']); break;
+      case 'browser.go_back': result = { tab: this.afterNavigation(tabId, () => this.controller.goBack(tabId)) }; break;
+      case 'browser.reload': {
+        const reload = params as GianToolMethodParams['browser.reload'];
+        result = { tab: this.afterNavigation(tabId, () => this.controller.reload(tabId, reload.ignore_cache === true)) };
+        break;
+      }
+      case 'browser.close':
+        this.snapshots.delete(tabId);
+        this.controller.closeTab(tabId);
+        result = { tab_id: tabId, closed: true };
+        break;
+      default: throw new BrowserAutomationError('INVALID_ARGUMENT', `Unsupported Browser method: ${method}`);
+    }
+    return result as GianToolMethodData[M];
   }
 
   private async open(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.open'],
   ): Promise<GianToolMethodData['browser.open']> {
-    const state = await this.controller.navigate(tabId, params.url);
+    const state = await this.controller.navigate(tabId, params.url, deadline.signal);
     if (state.error) throw new BrowserAutomationError('INVALID_ARGUMENT', state.error);
     return { tab: pageSnapshot(this.controller, tabId) };
   }
 
   private async snapshot(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.snapshot'],
   ): Promise<GianToolMethodData['browser.snapshot']> {
@@ -378,8 +470,9 @@ export class BrowserAutomationService {
     if (!contents.getURL() || contents.getURL() === 'about:blank') {
       throw new BrowserAutomationError('PRECONDITION_FAILED', 'Open a page before taking a Browser snapshot');
     }
+    await clearBrowserCursor(contents);
     const maxNodes = params.max_nodes ?? 500;
-    const response = await withCdp(contents, async debuggerApi => {
+    const response = await withCdp(contents, deadline, async debuggerApi => {
       await debuggerApi.sendCommand('Accessibility.enable');
       return debuggerApi.sendCommand('Accessibility.getFullAXTree') as Promise<{ nodes?: AxNode[] }>;
     });
@@ -475,11 +568,12 @@ export class BrowserAutomationService {
   }
 
   private async click(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.click'],
   ): Promise<GianToolMethodData['browser.click']> {
     const target = this.reference(tabId, params.snapshot_id, params.ref);
-    await withCdp(target.contents, async debuggerApi => {
+    await withCdp(target.contents, deadline, async debuggerApi => {
       const objectId = await resolveObjectId(debuggerApi, target.backendNodeId);
       await debuggerApi.sendCommand('Runtime.callFunctionOn', {
         objectId,
@@ -494,6 +588,7 @@ export class BrowserAutomationService {
       }
       const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
       const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
+      await showBrowserCursor(target.contents, 'browser.click', { x, y });
       await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
       await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
       await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
@@ -502,17 +597,19 @@ export class BrowserAutomationService {
   }
 
   private async fill(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.fill'],
   ): Promise<GianToolMethodData['browser.fill']> {
     const target = this.reference(tabId, params.snapshot_id, params.ref);
-    await withCdp(target.contents, async debuggerApi => {
+    await withCdp(target.contents, deadline, async debuggerApi => {
       const objectId = await resolveObjectId(debuggerApi, target.backendNodeId);
       const response = await debuggerApi.sendCommand('Runtime.callFunctionOn', {
         objectId,
         functionDeclaration: `function(text){
           this.scrollIntoView({block:'center',inline:'center'});
           this.focus();
+          const { left, top, width, height } = this.getBoundingClientRect();
           if (this.isContentEditable) this.textContent = text;
           else if (this instanceof HTMLInputElement) {
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -525,30 +622,30 @@ export class BrowserAutomationService {
           } else return false;
           this.dispatchEvent(new InputEvent('input', {bubbles:true,inputType:'insertText',data:text}));
           this.dispatchEvent(new Event('change', {bubbles:true}));
-          return true;
+          return { x: left + width / 2, y: top + height / 2, width, height };
         }`,
         arguments: [{ value: params.text }],
         returnByValue: true,
-      }) as { result?: { value?: unknown } };
-      if (response.result?.value !== true) {
+      }) as { result?: { value?: false | { x: number; y: number; width: number; height: number } } };
+      if (!response.result?.value) {
         throw new BrowserAutomationError('INVALID_ARGUMENT', 'Browser element is not editable');
       }
+      await showBrowserCursor(target.contents, 'browser.fill', response.result.value);
     });
     return { tab_id: tabId, filled: true, url: this.controller.getState(tabId).url, status: 'filled', driver: 'legacy-cdp' };
   }
 
   private async press(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.press'],
   ): Promise<GianToolMethodData['browser.press']> {
-    const contents = params.ref && params.snapshot_id
-      ? this.reference(tabId, params.snapshot_id, params.ref).contents
-      : this.controller.automationPage(tabId).contents;
     const target = params.ref && params.snapshot_id
       ? this.reference(tabId, params.snapshot_id, params.ref)
       : null;
+    const contents = target?.contents ?? this.controller.automationPage(tabId).contents;
     const key = keyDefinition(params.key);
-    await withCdp(contents, async debuggerApi => {
+    await withCdp(contents, deadline, async debuggerApi => {
       if (target) {
         const objectId = await resolveObjectId(debuggerApi, target.backendNodeId);
         await debuggerApi.sendCommand('Runtime.callFunctionOn', {
@@ -556,6 +653,7 @@ export class BrowserAutomationService {
           functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center"}); this.focus(); }',
         });
       }
+      await showBrowserCursor(contents, 'browser.press');
       const event = {
         key: key.key,
         code: key.code,
@@ -571,17 +669,25 @@ export class BrowserAutomationService {
   }
 
   private async scroll(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.scroll'],
   ): Promise<GianToolMethodData['browser.scroll']> {
-    const contents = params.ref
-      ? this.reference(tabId, this.snapshots.get(tabId)?.id ?? '', params.ref).contents
-      : this.controller.automationPage(tabId).contents;
+    const target = params.ref ? this.reference(tabId, this.snapshots.get(tabId)?.id ?? '', params.ref) : null;
+    const { contents, backgroundViewport } = this.controller.automationPage(tabId);
     const deltaX = params.delta_x ?? 0;
     const deltaY = params.delta_y ?? 0;
-    await withCdp(contents, async debuggerApi => {
+    const point = { x: 0, y: 0 };
+    await showBrowserCursor(contents, 'browser.scroll', point);
+    await withCdp(contents, deadline, async debuggerApi => {
+      if (backgroundViewport) {
+        return withBackgroundViewport(debuggerApi, backgroundViewport, async () => {
+          const objectId = target ? await resolveObjectId(debuggerApi, target.backendNodeId) : undefined;
+          await scrollBackgroundPage(debuggerApi, deltaX, deltaY, objectId);
+        });
+      }
       await debuggerApi.sendCommand('Input.dispatchMouseEvent', {
-        type: 'mouseWheel', x: 0, y: 0, deltaX, deltaY,
+        type: 'mouseWheel', ...point, deltaX, deltaY,
       });
     });
     return {
@@ -591,14 +697,16 @@ export class BrowserAutomationService {
   }
 
   private async wait(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.wait'],
   ): Promise<GianToolMethodData['browser.wait']> {
     const condition = params.condition ?? 'load';
     const timeout = params.timeout_ms ?? 10_000;
     const contents = this.controller.automationPage(tabId).contents;
-    const deadline = Date.now() + timeout;
-    while (Date.now() <= deadline) {
+    const endTime = Date.now() + timeout;
+    while (Date.now() <= endTime) {
+      deadline.signal.throwIfAborted();
       if (contents.isDestroyed()) throw new BrowserAutomationError('PRECONDITION_FAILED', 'Browser page closed while waiting');
       if (condition === 'load') {
         if (!contents.isLoading()) return { tab_id: tabId, condition, satisfied: true };
@@ -616,11 +724,13 @@ export class BrowserAutomationService {
   }
 
   private async evaluate(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.evaluate'],
   ): Promise<GianToolMethodData['browser.evaluate']> {
     const contents = this.controller.automationPage(tabId).contents;
-    const value = await withCdp(contents, async debuggerApi => {
+    await clearBrowserCursor(contents);
+    const value = await withCdp(contents, deadline, async debuggerApi => {
       const response = await debuggerApi.sendCommand('Runtime.evaluate', {
         expression: params.expression,
         awaitPromise: true,
@@ -655,12 +765,21 @@ export class BrowserAutomationService {
   }
 
   private async screenshot(
+    deadline: BrowserDeadline,
     tabId: string,
     params: GianToolMethodParams['browser.screenshot'],
   ): Promise<GianToolMethodData['browser.screenshot']> {
-    const contents = this.controller.automationPage(tabId).contents;
-    let image = await contents.capturePage();
-    if (image.isEmpty()) throw new BrowserAutomationError('INTERNAL_ERROR', 'Browser screenshot is empty');
+    const { contents, backgroundViewport } = this.controller.automationPage(tabId);
+    await clearBrowserCursor(contents);
+    deadline.signal.throwIfAborted();
+    let image = backgroundViewport
+      ? await withCdp(contents, deadline, cdp => withBackgroundViewport(cdp, backgroundViewport, async () => {
+        const { data } = await cdp.sendCommand('Page.captureScreenshot', { format: 'png' });
+        const { nativeImage } = await import('electron');
+        return nativeImage.createFromBuffer(Buffer.from(data, 'base64'));
+      }))
+      : await contents.capturePage().catch(() => null);
+    if (!image || image.isEmpty()) throw new BrowserAutomationError('PRECONDITION_FAILED', 'Browser page has no frame available');
     const requestedWidth = params.max_width ?? 1_600;
     if (image.getSize().width > requestedWidth) image = image.resize({ width: requestedWidth, quality: 'good' });
     let png = image.toPNG();

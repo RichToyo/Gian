@@ -13,7 +13,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { DecisionAnswers } from '../src/conversations/decision-answers.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
 import { httpConversations } from '../src/conversations/conversations-http.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';

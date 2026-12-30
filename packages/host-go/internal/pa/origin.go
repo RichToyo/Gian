@@ -13,6 +13,34 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
+// The delegation's trusted external-group flag is separate from the owner
+// channel scope. Keep the strict origin JSON compatible with older Hosts.
+const externalGroupPrefix = "pa.assignment_external_group."
+
+func saveDelegationOriginTx(ctx context.Context, tx *sql.Tx, id string, origin TurnOrigin, externalGroup bool) error {
+	if err := saveOriginTx(ctx, tx, paAssignOriginPrefix+id, origin); err != nil || !externalGroup {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO config(key,value,updated_at) VALUES(?,'true',datetime('now'))`, externalGroupPrefix+id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("failed to preserve external group origin")
+	}
+	return nil
+}
+
+// ExternalGroupWorker includes follow-ups on an externally delegated Worker.
+// Owner channels without the trusted flag retain ordinary tool access.
+func ExternalGroupWorker(ctx context.Context, db *sqlite.DB, sessionID string) (bool, error) {
+	var external bool
+	err := db.Reader().QueryRowContext(ctx, `SELECT EXISTS(
+        SELECT 1 FROM pa_assignments a JOIN config c ON c.key = ? || a.id
+        WHERE a.session_id=?)`, externalGroupPrefix, sessionID).Scan(&external)
+	return external, err
+}
+
 // BindReservedTurnOrigin runs before commit, never on a second database connection.
 func BindReservedTurnOrigin(ctx context.Context, tx *sql.Tx, sessionID, turnID string, trusted any) error {
 	var botID string

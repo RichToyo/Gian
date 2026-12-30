@@ -9,7 +9,7 @@ import { BotDmVisibilityControl } from '../src/botsv8/GearRuntime.js';
 import { PreviewRouteContext } from '../src/panels8/preview-routing.js';
 import { SentAttachments } from '../src/im-composer/SentAttachments.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import { Slot, useGroupSlots } from '../src/conversations/group-slots.js';
 import type { BotView } from '../src/bots/bots-client.js';

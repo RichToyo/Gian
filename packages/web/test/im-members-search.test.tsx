@@ -14,12 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import { MenuProvider } from '../src/ui/index.js';
 import { JUMP_FLASH_MS } from '../src/conversations/jump-flash.js';
 import type { BotView } from '../src/bots/bots-client.js';
+import { compose, finish } from './input-method.js';
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -113,7 +114,7 @@ describe('the conversation head', () => {
   it('puts the pill on the right with Search and the menu; Messages and Threads are tabs', async () => {
     await setup();
     const actions = within(head()).getByRole('group', { name: 'Conversation actions' });
-    expect([...actions.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['needs-jump', 'members-toggle', 'head-search', 'head-more']);
+    expect([...actions.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['needs-jump', 'head-workers', 'members-toggle', 'head-search', 'head-more']);
     expect(within(screen.getByTestId('conversation-tabs')).getAllByRole('button').map(button => button.textContent)).toEqual(['Messages', 'Threads']);
   });
 });
@@ -327,6 +328,15 @@ describe('the Members panel', () => {
     await user.click(screen.getByTestId('members-toggle'));
     expect(screen.getByTestId('members-search')).toHaveFocus();
     await user.keyboard('rev');
+    expect(within(screen.getByTestId('conversation-members-pane')).queryByTestId('member-inbox')).toBeNull();
+    // A word of an input method filters when it is done; its Escape is not the panel's.
+    const words = screen.getByTestId<HTMLInputElement>('members-search');
+    await user.clear(words);
+    compose(words, ['x', 'xy']);
+    expect(within(screen.getByTestId('conversation-members-pane')).getByTestId('member-inbox')).toBeInTheDocument();
+    fireEvent.keyDown(words, { key: 'Escape', keyCode: 229 });
+    fireEvent.keyDown(screen.getByTestId('conversation-members-pane'), { key: 'Escape', keyCode: 229 });
+    finish(words, 'xy', null);
     expect(within(screen.getByTestId('conversation-members-pane')).queryByTestId('member-inbox')).toBeNull();
     await user.keyboard('{Escape}');
     expect(screen.getByTestId('members-toggle')).toHaveFocus();

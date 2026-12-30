@@ -10,7 +10,7 @@ import {
   LinkBehaviorContext,
   LinkPolicyContext,
 } from '../src/links/LinkBehaviorContext.js';
-import { plainTextPolicy, strictHttpsPolicy } from '../src/links/policy.js';
+import type { LinkPolicy } from '../src/links/policy.js';
 import type { LinkBehavior } from '../src/links/LinkBehaviorContext.js';
 
 function withBehavior(behavior: LinkBehavior | null, ui: React.ReactElement) {
@@ -139,9 +139,10 @@ describe('LinkAnchor unsafe targets', () => {
 });
 
 describe('LinkAnchor policies', () => {
-  it('strictHttpsPolicy renders https as a link but http as plain text', () => {
+  it('renders as plain text what the policy of the surface leaves out, and the rest as links', () => {
+    const onlyHttps: LinkPolicy = { display: target => (target.href.startsWith('https:') ? 'anchor' : 'text') };
     const { container } = render(
-      <LinkPolicyContext.Provider value={strictHttpsPolicy}>
+      <LinkPolicyContext.Provider value={onlyHttps}>
         <LinkAnchor href="https://example.com">safe</LinkAnchor>
         <LinkAnchor href="http://example.com">unsafe-http</LinkAnchor>
         <LinkAnchor href="./rel.md">relative</LinkAnchor>
@@ -152,15 +153,5 @@ describe('LinkAnchor policies', () => {
     expect(links[0]!.getAttribute('href')).toBe('https://example.com');
     expect(container.textContent).toContain('unsafe-http');
     expect(container.textContent).toContain('relative');
-  });
-
-  it('plainTextPolicy renders every link as plain text', () => {
-    const { container } = render(
-      <LinkPolicyContext.Provider value={plainTextPolicy}>
-        <LinkAnchor href="https://example.com">site</LinkAnchor>
-      </LinkPolicyContext.Provider>,
-    );
-    expect(container.querySelector('a')).toBeNull();
-    expect(container.textContent).toBe('site');
   });
 });

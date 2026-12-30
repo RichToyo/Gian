@@ -20,23 +20,25 @@ func (m *Manager) syncLocalChannel(ctx context.Context, ev c.Event) {
 	if !enabled || ctx.Err() != nil {
 		return
 	}
-	if ev.Type == c.MemberUpdated {
-		var member c.Member
-		if json.Unmarshal(ev.Payload, &member) != nil || member.Actor.Kind != c.Bot {
+	if ev.Type == c.ConversationCreated {
+		if _, mapped, err := m.store.SlackChannelForGian(ev.ConversationID); err != nil || mapped {
 			return
 		}
-		app := m.botAppByMemberOrBotID(member.Actor.ID)
-		if app == nil {
-			return
-		}
+	} else {
 		id, mapped, err := m.store.SlackChannelForGian(ev.ConversationID)
 		if err != nil || !mapped || !isChannel(id) {
 			return
 		}
-		conv, err := m.host.LocalClient().GetConversation(ctx, ev.ConversationID)
-		if err == nil && conv.Kind == c.Channel && !conv.Archived {
-			m.ensureChannelMember(ctx, id, app.config())
+		if ev.Type == c.ConversationUpdated {
+			err = m.pushChannel(ctx, ev.ConversationID, id)
+		} else {
+			var member c.Member
+			if json.Unmarshal(ev.Payload, &member) != nil || member.Actor.ID == "" || member.Actor.ID == m.host.LocalOwner().ID {
+				return
+			}
+			err = m.pushMember(ctx, ev.ConversationID, id, member, ev.Type == c.MemberUpdated)
 		}
+		m.managementResult(string(ev.Type), ev.ConversationID, err)
 		return
 	}
 	conv, err := m.host.LocalClient().GetConversation(ctx, ev.ConversationID)
@@ -53,7 +55,8 @@ func (m *Manager) syncLocalChannel(ctx context.Context, ev c.Event) {
 	}
 }
 
-// Prefer a connected initial member, then a connected local app, in bot ID order.
+// A bot that creates a private channel becomes a member. Never nominate
+// an unrelated bot, even if it is the only connected app.
 func (m *Manager) channelCreator(members []c.Member) (*SlackClient, BotAppConfig) {
 	initial := map[string]bool{}
 	for _, member := range members {
@@ -64,13 +67,10 @@ func (m *Manager) channelCreator(members []c.Member) (*SlackClient, BotAppConfig
 	apps := m.botAppConfigs()
 	sort.Slice(apps, func(i, j int) bool {
 		a, b := apps[i], apps[j]
-		if initial[a.GianMemberID] != initial[b.GianMemberID] {
-			return initial[a.GianMemberID]
-		}
 		return a.BotID < b.BotID
 	})
 	for _, cfg := range apps {
-		if _, local := m.host.LookupLocalBot(cfg.BotID); !local {
+		if _, local := m.host.LookupLocalBot(cfg.BotID); !local || !initial[cfg.GianMemberID] {
 			continue
 		}
 		ba := m.botAppByMemberOrBotID(cfg.GianMemberID)
@@ -86,7 +86,7 @@ func (m *Manager) channelCreator(members []c.Member) (*SlackClient, BotAppConfig
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.primaryStatus.state == ConnStateConnected {
+	if m.primary.HasBotToken() {
 		return m.primary, BotAppConfig{SlackBotUserID: m.primaryBotUserID}
 	}
 	return nil, BotAppConfig{}
@@ -103,29 +103,34 @@ func (m *Manager) createPrivateChannel(ctx context.Context, conv c.Conversation,
 		client = legacy
 	}
 	if !client.HasBotToken() {
+		m.managementResult("conversations.create", conv.ID, errors.New("primary bot token is required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	id, err := m.createAndBind(ctx, conv, client, creator)
-	if err != nil {
-		m.logger.Warn("Slack channel creation failed", "conversation", conv.ID, "code", ClassifyErrorCode(err), "error", SanitizeError(err))
+	if err != nil || id != "" {
+		m.managementResult("conversations.create", conv.ID, err)
+	}
+	if err != nil || id == "" {
 		return
 	}
-	if id == "" {
-		return
-	}
-	users := []string{m.ownerSlackUserID()}
-	for _, member := range members {
-		if member.Actor.Kind == c.Bot {
-			if app := m.botAppByMemberOrBotID(member.Actor.ID); app != nil {
-				users = append(users, app.config().SlackBotUserID)
-			}
+	if conv.Topic != "" {
+		if err := m.pushChannel(ctx, conv.ID, id); err != nil {
+			m.managementResult("conversations.setTopic", conv.ID, err)
 		}
 	}
-	for _, user := range users {
-		if user != creator.SlackBotUserID {
-			m.inviteUser(ctx, client, id, user)
+	if owner := m.ownerSlackUserID(); owner != "" && owner != creator.SlackBotUserID {
+		m.inviteUser(ctx, client, id, owner)
+	}
+	for _, member := range members {
+		app := m.botAppByMemberOrBotID(member.Actor.ID)
+		if app == nil {
+			continue
+		}
+		cfg := app.config()
+		if cfg.GianMemberID == creator.GianMemberID || m.inviteUser(ctx, client, id, cfg.SlackBotUserID) {
+			m.managementResult("membership", conv.ID, m.rememberMember(conv.ID, id, cfg.GianMemberID, true))
 		}
 	}
 }
@@ -158,7 +163,8 @@ func (m *Manager) createAndBind(ctx context.Context, conv c.Conversation, client
 		ch, err = client.CreateConversation(ctx, name, true)
 	}
 	if errors.As(err, &apiErr) && apiErr.Code == "name_taken" {
-		ch, err = client.CreateConversation(ctx, slackChannelNameWithSuffix(name, suffix), true)
+		name = slackChannelNameWithSuffix(name, suffix)
+		ch, err = client.CreateConversation(ctx, name, true)
 	}
 	if err != nil {
 		return "", err
@@ -167,6 +173,9 @@ func (m *Manager) createAndBind(ctx context.Context, conv c.Conversation, client
 		return "", errors.New("Slack returned an invalid private channel ID")
 	}
 	if err := m.store.SetChannelMap(conv.ID, ch.ID); err != nil {
+		return "", err
+	}
+	if err := m.saveChannelState(conv.ID, ch.ID, channelState{Name: conv.Name, SlackName: firstText(ch.Name, name)}); err != nil {
 		return "", err
 	}
 	// A concurrent users.conversations snapshot may not yet include this app.

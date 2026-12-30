@@ -82,7 +82,7 @@ import {
   type BrowserCopyResult,
 } from '../controllers/browser-quick-actions.js';
 import { useBrowserTabLifecycle } from '../controllers/browser-tab-registry.js';
-import { Alert, Button, EmptyLine, EmptyState, IconButton, Input, named, Switch, tip, tipIfCut, useMenuButton, type MenuEntry } from '../ui/index.js';
+import { Alert, Button, EmptyLine, EmptyState, IconButton, Input, LiveInput, named, Switch, tip, tipIfCut, useMenuButton, type MenuEntry } from '../ui/index.js';
 import { ToolRow } from './DocParts.js';
 
 const EMPTY_STATE: GianBrowserState = {
@@ -450,19 +450,31 @@ export function BrowserPanel({
     const viewport = viewportRef.current;
     if (!browser || !viewport) return;
 
-    let last: { bounds: GianBrowserBounds; visible: boolean } | undefined;
+    let last: { bounds: GianBrowserBounds; density: number; visible: boolean } | undefined;
     let generation = 0;
     let occluded = false;
     let frame = 0;
     setFrozenFrame(null);
+    /** The page lies in whole units of the window: at an interface zoom other
+     *  than 100% up to a device pixel inside its place. The divider reaches as
+     *  far as the page does, and the picture that stands in for it has the same
+     *  size (browser.css). */
+    const panel = viewport.closest<HTMLElement>('.rpanel') ?? viewport;
+    const place = (bounds: GianBrowserBounds, shown: boolean) => void browser.setLayout(tabId, bounds, shown).then(page => {
+      if (!page || !visible) return;
+      panel.style.setProperty('--page-left', `${page.x - bounds.x}px`);
+      panel.style.setProperty('--page-top', `${page.y - bounds.y}px`);
+      panel.style.setProperty('--page-right', `${bounds.x + bounds.width - page.x - page.width}px`);
+      panel.style.setProperty('--page-bottom', `${bounds.y + bounds.height - page.y - page.height}px`);
+    });
     const sync = () => {
       const rect = viewport.getBoundingClientRect();
-      const bounds = {
-        x: Math.max(0, Math.round(rect.left)),
-        y: Math.max(0, Math.round(rect.top)),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height)),
-      };
+      // As it was measured: the desktop app knows the interface zoom and rounds
+      // (desktop/src/app-pixels.ts).
+      const bounds = { x: Math.max(0, rect.left), y: Math.max(0, rect.top), width: Math.max(0, rect.width), height: Math.max(0, rect.height) };
+      // A new zoom, or a display of another density, is a new place in the
+      // window even when the app's own numbers stay.
+      const density = window.devicePixelRatio;
       const covered = overlays?.intersects(rect) ?? false;
       if (covered !== occluded) {
         occluded = covered;
@@ -482,9 +494,10 @@ export function BrowserPanel({
         !last || last.visible !== nativeVisible
         || last.bounds.x !== bounds.x || last.bounds.y !== bounds.y
         || last.bounds.width !== bounds.width || last.bounds.height !== bounds.height
+        || last.density !== density
       ) {
-        last = { bounds, visible: nativeVisible };
-        void browser.setLayout(tabId, bounds, nativeVisible);
+        last = { bounds, density, visible: nativeVisible };
+        place(bounds, nativeVisible);
       }
     };
     const overlays = visible ? observeBrowserOverlays(viewport, sync) : null;
@@ -706,7 +719,7 @@ export function BrowserPanel({
               data-security={state.url ? security : 'blank'}
               onSubmit={submitAddress}>
           <AddressSecurity security={state.url ? security : 'blank'} />
-          <input
+          <LiveInput
             ref={addressInputRef}
             aria-label={t('browser.address')}
             aria-invalid={inputError || undefined}
@@ -726,7 +739,7 @@ export function BrowserPanel({
             }}
             onFocus={event => { setEditing(true); event.currentTarget.select(); }}
             onBlur={() => { setEditing(false); setAddress(state.url); setInputError(false); }}
-            onChange={event => { setAddress(event.target.value); setInputError(false); }}
+            onValueChange={words => { setAddress(words); setInputError(false); }}
             onKeyDown={handleAddressKeyDown}
           />
           {showDisplay && <AddressDisplay url={state.url} />}
@@ -759,9 +772,9 @@ export function BrowserPanel({
             className="browser-find"
             aria-label={t('browser.find.input')}
             value={findText}
-            onChange={event => {
-              setFindText(event.target.value);
-              searchPage(event.target.value, true, false);
+            onValueChange={words => {
+              setFindText(words);
+              searchPage(words, true, false);
             }}
             onKeyDown={handleFindKeyDown}
           />

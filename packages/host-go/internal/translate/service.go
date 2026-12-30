@@ -20,6 +20,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
 )
 
@@ -643,17 +644,17 @@ func (s *Service) SetEnabled(ctx context.Context, scopeKind, scopeID string, ena
 		s.cancelAllForScope(scopeKind, scopeID)
 	}
 
-	s.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&s.writeMu)
+	defer releaseWrite()
 	cur, err := s.loadScopeState(ctx, scopeKind, scopeID)
 	if err != nil {
-		s.writeMu.Unlock()
 		return persistedScopeState{}, err
 	}
 	cur.Enabled = enabled
 	cur.Revision++
 	raw, _ := json.Marshal(cur)
 	err = s.db.Settings().SetRaw(ctx, scopeStateConfigKey(scopeKind, scopeID), string(raw))
-	s.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return persistedScopeState{}, err
 	}
@@ -1255,7 +1256,8 @@ func (s *Service) getRecordByCacheKey(ctx context.Context, scopeKind, scopeID, c
 // inside a SINGLE atomic SQLite transaction so a document-write failure never leaves behind
 // a cached documentless translation row (R2-06).
 func (s *Service) insertOrGetRecord(ctx context.Context, scopeKind, scopeID, cacheKey string, rec TranslationRecord) (TranslationRecord, error) {
-	s.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&s.writeMu)
+	defer releaseWrite()
 	var sourceID any
 	if rec.SourceID != "" {
 		sourceID = rec.SourceID
@@ -1263,7 +1265,6 @@ func (s *Service) insertOrGetRecord(ctx context.Context, scopeKind, scopeID, cac
 
 	tx, err := s.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		s.writeMu.Unlock()
 		return TranslationRecord{}, err
 	}
 	committed := false
@@ -1301,7 +1302,7 @@ func (s *Service) insertOrGetRecord(ctx context.Context, scopeKind, scopeID, cac
 			committed = true
 		}
 	}
-	s.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return TranslationRecord{}, err
 	}

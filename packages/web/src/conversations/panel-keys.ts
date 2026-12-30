@@ -12,6 +12,7 @@
  * keeps Tab from walking out of the card.
  */
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -43,7 +44,7 @@ export function usePanelKeys(ref: RefObject<HTMLElement | null>, onClose: () => 
     const card = cardOf(inner);
     const before = beforeRef.current ?? null;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || ofInputMethod(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -81,7 +82,7 @@ export function usePanelKeys(ref: RefObject<HTMLElement | null>, onClose: () => 
  * item goes back to it. Returns true when it moved focus.
  */
 export function moveInList(event: ReactKeyboardEvent, list: HTMLElement | null, search?: HTMLElement | null): boolean {
-  if (!list || event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return false;
+  if (!list || event.altKey || event.metaKey || event.ctrlKey || ofInputMethod(event)) return false;
   const items = [...list.querySelectorAll<HTMLElement>('[data-nav-item]')].filter(item => !(item as HTMLButtonElement).disabled);
   if (items.length === 0) return false;
   const at = items.indexOf(document.activeElement as HTMLElement);

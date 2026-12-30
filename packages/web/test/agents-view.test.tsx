@@ -32,14 +32,12 @@ vi.mock('../src/api.js', async () => {
     ...actual,
     loadAgents: vi.fn(),
     recheckAgentRuntime: vi.fn(),
-    loadProxies: vi.fn(),
     loadProxyCatalog: vi.fn(),
     // 0.8.2 WS-4a: the page reads `GET /api/proxies` as the download-mode list.
     loadProxyList: vi.fn(),
     loadProxyItem: vi.fn(),
     runProxyInstall: vi.fn(),
     loadAgentDraftDefaults: vi.fn(),
-    loadManagedRuntimeStatus: vi.fn(),
     loadProxyCapabilities: vi.fn(),
     loadResolvedProxyCatalog: vi.fn(),
     createAgent: vi.fn(),
@@ -255,7 +253,6 @@ function mockProxyList() {
 function mockApi(agents: UserAgentStatus[], catalog: ProxyCatalogList | Error = catalogList()) {
   mockProxyList();
   vi.mocked(api.loadAgents).mockResolvedValue(agents);
-  vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
   if (catalog instanceof Error) {
     vi.mocked(api.loadProxyCatalog).mockRejectedValue(catalog);
   } else {
@@ -265,11 +262,6 @@ function mockApi(agents: UserAgentStatus[], catalog: ProxyCatalogList | Error = 
     });
   }
   vi.mocked(api.loadAgentDraftDefaults).mockResolvedValue({ name: 'Claude Code', cliPath: null });
-  vi.mocked(api.loadManagedRuntimeStatus).mockImplementation(async pluginId => ({
-    pluginId,
-    active: null,
-    staged: [],
-  }));
   vi.mocked(api.loadProxyCapabilities).mockResolvedValue(capabilities());
   vi.mocked(api.loadResolvedProxyCatalog).mockResolvedValue(capabilities() as never);
   vi.mocked(api.createAgent).mockImplementation(async input => agent({
@@ -985,6 +977,23 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       .toContain('zcode-agent: /Users/test/.zcode');
   });
 
+  it('offers login for MiniMax Code, which has no legacy kind, and none for Pi', async () => {
+    mockApi([
+      agent({ id: 'minimax-agent', name: 'MiniMax Code', pluginId: 'io.minimax.code', proxy: null, home: { kind: 'managed', path: '/Users/test/.minimax' }, cli: { state: 'ready', path: '/bin/mcode', version: '0.9.3', source: 'managed' } }),
+      agent({ id: 'pi-agent', name: 'Pi', pluginId: 'works.earendil.pi', proxy: 'pi' as never, home: { kind: 'managed', path: '/Users/test/.pi/agent' }, cli: { state: 'ready', path: '/bin/pi', version: '1.12.0', source: 'path' } }),
+    ]);
+    renderAgents(fakeWs());
+    fireEvent.click(await screen.findByTestId('agent-row-minimax-agent'));
+    await openTab('home');
+    fireEvent.click(within(await screen.findByTestId('agents-detail-panel')).getByTestId('agent-login'));
+    expect(screen.getByTestId('agent-login-terminal').textContent).toContain('minimax-agent: /Users/test/.minimax');
+
+    fireEvent.click(screen.getByTestId('agent-row-pi-agent'));
+    await openTab('home');
+    expect(await screen.findByTestId('agent-login-itself')).toBeTruthy();
+    expect(screen.queryByTestId('agent-login')).toBeNull();
+  });
+
   it('creates an Agent with a user-selected existing HOME', async () => {
     mockApi([]);
     renderAgents();
@@ -1636,7 +1645,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     // Mount is read-only; no automatic preference repair.
     expect(api.updateAgent).not.toHaveBeenCalled();
 
-    const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
     choose(provider, 'vendor-b');
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledTimes(1));
     expect(api.updateAgent).toHaveBeenCalledWith('a-dsh', {
@@ -1644,7 +1652,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     });
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
     expect(api.loadAgents).toHaveBeenCalledTimes(1);
-    expect(api.loadManagedRuntimeStatus).toHaveBeenCalledTimes(runtimeReads);
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(provider).toHaveValue('vendor-b'));
     expect(within(panel).getByRole('combobox', { name: 'Model' })).toHaveValue('deepseek-chat');
@@ -1801,7 +1808,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
   it('a successful sync recovers the full projection after an initial load failure', async () => {
     mockProxyList();
     vi.mocked(api.loadAgents).mockResolvedValue([agent({ name: 'Writer' })]);
-    vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
     vi.mocked(api.loadProxyCatalog).mockRejectedValueOnce(new Error('boom'));
     vi.mocked(api.syncProxyCatalog).mockResolvedValue(catalogList());
     renderAgents();
@@ -2173,14 +2179,12 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       'default', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk',
     ]);
     expect(optionsOf(mode).map(option => option.value)).not.toContain('plan');
-    const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
     choose(mode, scenario.selected);
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith(scenario.id, {
       defaults: { mode: scenario.selected },
     }));
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
-    expect(api.loadManagedRuntimeStatus).toHaveBeenCalledTimes(runtimeReads);
   });
 
   it('keeps dropdowns disabled while discovery is pending, then enables genuine choices without resetting preferences', async () => {
@@ -2334,7 +2338,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(defaultDropdowns().model).toBeEnabled());
-    const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
     choose(defaultDropdowns().model, 'kept-model');
     expect(await within(screen.getByTestId('agents-detail-panel')).findByText('disk unavailable')).toBeTruthy();
     await waitFor(() => expect(defaultDropdowns().model).toHaveValue('stored-model'));
@@ -2342,7 +2345,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
     expect(api.loadAgents).toHaveBeenCalledTimes(1);
-    expect(api.loadManagedRuntimeStatus).toHaveBeenCalledTimes(runtimeReads);
   });
 
   it('discards a late capability success and a late error when the Agent changes', async () => {

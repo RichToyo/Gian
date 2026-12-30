@@ -112,6 +112,7 @@ type codexBufferedEvent struct {
 }
 
 type codexSession struct {
+	toolProfile       proxysdk.ToolProfile
 	id                string
 	streamID          string
 	threadID          string
@@ -426,7 +427,7 @@ func (p *Proxy) handleInitialize(raw json.RawMessage) (proxysdk.InitializeResult
 		Protocol:     proxysdk.ProtocolNegotiated{Name: proxysdk.ProtocolName, Version: ver},
 		Plugin:       proxysdk.PluginIdentity{ID: PluginID, Name: PluginName, Version: PluginVersion},
 		Process:      proxysdk.ProcessDescriptor{Scope: proxysdk.ProcessScopeShared},
-		Capabilities: caps,
+		Capabilities: proxysdk.WithToolProfile(caps, proxysdk.BestEffort, "localRead"),
 	}, nil
 }
 
@@ -679,7 +680,10 @@ func confirmTranslationBootstrap(bs threadBootstrap) bool {
 
 func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (proxysdk.SessionResult, error) {
 	var params proxysdk.SessionCreateParams
-	if err := json.Unmarshal(raw, &params); err != nil || params.SessionID == "" || params.Workspace.CWD == "" {
+	if err := proxysdk.DecodeSessionCreate(raw, &params); err != nil {
+		return proxysdk.SessionResult{}, err
+	}
+	if params.SessionID == "" || params.Workspace.CWD == "" {
 		return proxysdk.SessionResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "Invalid session.create params."}
 	}
 	if params.Config == nil {
@@ -718,6 +722,10 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 
 	// P0-3: Translation mode forbids both native history resume and hostServices.
 	textOnly, _ := validatedCfg["gian.translation"].(bool)
+	hostOnly := params.ToolProfile == proxysdk.HostOnly
+	if hostOnly && (textOnly || len(p.client.opts.ExtraArgs) != 0) {
+		return proxysdk.SessionResult{}, proxysdk.ErrConfigValueInvalid("host_only cannot use translation or a custom app-server command line.")
+	}
 	hasNative := params.NativeSession != nil && params.NativeSession.ID != ""
 	if textOnly && (hasNative || len(params.HostServices) > 0) {
 		return proxysdk.SessionResult{}, proxysdk.ErrConfigValueInvalid("Translation cannot resume history or attach Host services.")
@@ -768,7 +776,7 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 				startParams["model"] = strings.TrimSpace(m)
 			}
 		}
-		if textOnly {
+		if textOnly || hostOnly {
 			transCfg, err := p.buildTranslationConfig(ctx)
 			if err != nil {
 				return proxysdk.SessionResult{}, err
@@ -782,6 +790,18 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 			startParams["dynamicTools"] = []any{}
 			startParams["selectedCapabilityRoots"] = []any{}
 			startParams["allowProviderModelFallback"] = false
+			if hostOnly {
+				startParams["baseInstructions"] = "Use only the tools provided by the Host."
+				startParams["developerInstructions"] = ""
+				cfgOverride["notify"] = []string{}
+				servers := cfgOverride["mcp_servers"].(map[string]any)
+				for name, server := range mcpServers {
+					if _, collision := servers[name]; collision {
+						return proxysdk.SessionResult{}, proxysdk.ErrConfigValueInvalid("Host MCP name conflicts with inherited Codex configuration.")
+					}
+					servers[name] = server
+				}
+			}
 		}
 		if len(cfgOverride) > 0 {
 			startParams["config"] = cfgOverride
@@ -792,7 +812,7 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 		}
 		sessGen = gen
 		bs = parseThreadBootstrap(resRaw, "")
-		if textOnly && !confirmTranslationBootstrap(bs) {
+		if (textOnly || hostOnly) && !confirmTranslationBootstrap(bs) {
 			if bs.threadID != "" {
 				_, _ = p.client.Call(ctx, "thread/unsubscribe", map[string]any{"threadId": bs.threadID}, 5*time.Second)
 			}
@@ -831,7 +851,8 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 		configuredApproval:    bs.approvalPolicy,
 		configuredReviewer:    bs.reviewer,
 		configuredPermissions: bs.permissionProf,
-		textOnly:              textOnly,
+		textOnly:              textOnly || hostOnly,
+		toolProfile:           params.ToolProfile,
 		excludeInitialHistory: excludeInitialHistory,
 		replayTracker:         newIncrementalReplayTracker(),
 		runtimeGen:            sessGen,
@@ -848,7 +869,7 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, raw json.RawMessage) (p
 	delete(p.closedAttaches, sess.id)
 	p.mu.Unlock()
 
-	if !textOnly {
+	if !sess.textOnly {
 		if err := p.attachSessionNativeHistory(sess, hasNative && !excludeInitialHistory); err != nil {
 			p.mu.Lock()
 			droppedReqs, watcher := p.finalizeClosedSessionLocked(sess)
@@ -2367,6 +2388,10 @@ func (p *Proxy) reattachDetachedThread(ctx context.Context, sessionID, streamID 
 	if !p.detachedThreads[sess.threadID] {
 		p.mu.Unlock()
 		return 0, nil
+	}
+	if sess.toolProfile == proxysdk.HostOnly {
+		p.mu.Unlock()
+		return 0, proxysdk.ErrSessionStale("Recreate detached host_only sessions.")
 	}
 	threadID := sess.threadID
 	textOnly := sess.textOnly
@@ -4101,6 +4126,11 @@ func (p *Proxy) onAppServerRequest(req ServerRequest) {
 	if body.ThreadID != "" {
 		p.mu.Lock()
 		sess := p.byThread[body.ThreadID]
+		if sess != nil && sess.toolProfile == proxysdk.HostOnly {
+			p.mu.Unlock()
+			p.replyDroppedServerRequest(req)
+			return
+		}
 		if sess != nil && sess.turnStarting {
 			if sess.activeTurn != nil && sess.activeTurn.runtimeGen != 0 && req.Gen != sess.activeTurn.runtimeGen {
 				p.mu.Unlock()
@@ -4190,7 +4220,7 @@ func (p *Proxy) processServerRequest(req ServerRequest) {
 	}
 	// R12-P1-2 & R12-P1-4: Require open session, mutable active turn, non-nil
 	// interactions map, AND exact matching at.runtimeGen == req.Gen!
-	if !isTurnMutableLocked(sess, at) || at.interactions == nil || at.runtimeGen == 0 || req.Gen != at.runtimeGen {
+	if !isTurnMutableLocked(sess, at) || sess.toolProfile == proxysdk.HostOnly || at.interactions == nil || at.runtimeGen == 0 || req.Gen != at.runtimeGen {
 		p.mu.Unlock()
 		p.replyServerRequestAuto(req.Gen, req.ID, cancelledServerRequestReply(req.Method), nil)
 		return
@@ -4833,6 +4863,7 @@ func (p *Proxy) snapshotLocked(s *codexSession) proxysdk.Session {
 		cfg = proxysdk.ConfigMap{}
 	}
 	return proxysdk.Session{
+		ToolProfile:      s.toolProfile,
 		ID:               s.id,
 		NativeSession:    &proxysdk.NativeSessionID{ID: s.threadID},
 		StreamID:         s.streamID,

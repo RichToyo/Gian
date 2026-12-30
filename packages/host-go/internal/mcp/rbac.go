@@ -164,7 +164,7 @@ func PABotToolGrants(channelEpochReady bool) []string {
 }
 
 // PAWorkerToolGrants returns the canonical grant list for delegated PA Workers:
-// pa.progress plus browser.* (cua_* is attached alongside dynamic grants at
+// pa.progress plus browser.* (cua_* and stdio_* are attached at
 // credential resolution time). No other PA, session, interaction, IM, or
 // schedule methods are ever granted to Workers.
 func PAWorkerToolGrants() []string {

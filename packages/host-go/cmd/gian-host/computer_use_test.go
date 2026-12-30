@@ -34,7 +34,7 @@ func computerRequest(t *testing.T, h http.Handler, method, path string, code int
 }
 
 func TestComputerInstallUnavailable(t *testing.T) {
-	h, _, _, rt := bootPhase2Runtime(t, false)
+	h, _, _, rt := bootPhase2Runtime(t, false, shippedIM)
 	for _, broker := range []*desktop.ComputerBrokerClient{nil, desktop.NewComputerBrokerClient(filepath.Join(t.TempDir(), "absent"))} {
 		rt.Computer = broker
 		status := computerRequest(t, h, "GET", "/api/computer-use", 200)
@@ -47,7 +47,7 @@ func TestComputerInstallUnavailable(t *testing.T) {
 }
 
 func TestComputerInstallLifecycle(t *testing.T) {
-	h, _, _, rt := bootPhase2Runtime(t, false)
+	h, _, _, rt := bootPhase2Runtime(t, false, shippedIM)
 	ctx := context.Background()
 	driver := filepath.Join(t.TempDir(), "driver")
 	const script = `#!/usr/bin/env node

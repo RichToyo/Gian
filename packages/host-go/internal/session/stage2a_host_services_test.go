@@ -86,6 +86,10 @@ func TestHostP01_SessionCreateAndForkPopulateHostServices(t *testing.T) {
 	testLeaseLifecycle(t, "codex")
 }
 
+func TestZCodeCodingAndBotHostServices(t *testing.T) {
+	testLeaseLifecycle(t, "com.zhipu.zcode")
+}
+
 func TestClaudeSessionMCPAndApproval(t *testing.T) {
 	testLeaseLifecycle(t, "claude")
 }
@@ -270,7 +274,20 @@ func testLeaseLifecycle(t *testing.T, executor string) {
 		return
 	}
 	actor := "bot:test"
-	bot := CreateSessionInput{WorkspaceID: &wsID, Executor: "codex", SessionType: "manager", CreatedByActorID: &actor}
+	bot := CreateSessionInput{WorkspaceID: &wsID, Executor: executor, SessionType: "manager", CreatedByActorID: &actor}
+	if executor == "com.zhipu.zcode" {
+		bot.SessionType = "pa_bot"
+		createdBot, err := mgr.CreateSession(ctx, bot)
+		if err != nil {
+			t.Fatalf("create ZCode bot: %v", err)
+		}
+		issuer.mu.Lock()
+		active := issuer.activated[createdBot.ID]
+		issuer.mu.Unlock()
+		if !active {
+			t.Fatal("missing activated Host MCP lease for ZCode bot")
+		}
+	}
 	issuer.mu.Lock()
 	issuer.activateErr = context.DeadlineExceeded
 	issuer.mu.Unlock()

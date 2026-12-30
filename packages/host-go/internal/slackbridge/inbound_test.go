@@ -308,6 +308,10 @@ func TestPrimaryGapBeyondRecentWindow(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	m := fakeManager(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/conversations.info" {
+			fmt.Fprint(w, `{"ok":true,"channel":{"id":"C_PRIMARY","name":"primary"}}`)
+			return
+		}
 		if r.URL.Path != "/api/conversations.history" || r.URL.Query().Get("channel") != "C_PRIMARY" {
 			t.Errorf("unexpected request: %s", r.URL)
 			return

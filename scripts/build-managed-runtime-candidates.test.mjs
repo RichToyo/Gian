@@ -17,9 +17,15 @@ import { assertZcodeSourceBinding, validateZcodeRuntimeSource, zcodeRuntimeSourc
 import { verifyZcodeRuntimeProtocol } from './verify-zcode-runtime-protocol.mjs';
 import { applyZcodeIntegrationEdits, integrateZcodeEntrypoint } from './zcode-runtime-integration.mjs';
 
-test('managed Runtime candidates pin exact official Claude, Codex, Kimi, and Grok assets', () => {
+test('managed Runtime candidates pin exact official Pi, Claude, Codex, Kimi, and Grok assets', () => {
   assert.equal(validateRuntimeCandidateDefinitions(), true);
-  assert.deepEqual(Object.keys(upstreamRuntimeCandidates), ['claude', 'codex', 'kimi', 'grok']);
+  assert.deepEqual(Object.keys(upstreamRuntimeCandidates), ['pi', 'claude', 'codex', 'kimi', 'grok']);
+  assert.equal(upstreamRuntimeCandidates.pi.url, 'https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-darwin-arm64.tar.gz');
+  assert.equal(upstreamRuntimeCandidates.pi.entryRelativePath, 'pi/pi');
+  assert.equal(upstreamRuntimeCandidates.pi.format, 'tar.gz');
+  assert.equal(upstreamRuntimeCandidates.pi.publish, true);
+  assert.match(upstreamRuntimeCandidates.pi.repacked.sha256, /^[a-f0-9]{64}$/);
+  assert.notEqual(upstreamRuntimeCandidates.pi.repacked.sha256, upstreamRuntimeCandidates.pi.sha256);
   assert.equal(upstreamRuntimeCandidates.claude.format, 'raw');
   assert.equal(upstreamRuntimeCandidates.claude.publish, true);
   assert.match(upstreamRuntimeCandidates.claude.url, /^https:\/\/downloads\.claude\.ai\//);
@@ -44,7 +50,13 @@ test('Dev pins raw upstream bytes or the published strict USTAR product, never t
   for (const [id, candidate] of Object.entries(upstreamRuntimeCandidates)) {
     const directory = id === 'claude' ? 'cc-proxy' : `${id}-proxy`;
     const manifest = JSON.parse(readFileSync(new URL(`packages/proxies/${directory}/manifest.json`, root), 'utf8'));
-    const coordinate = coordinates.find(item => item.pluginId === id);
+    const coordinate = coordinates.find(item => item.pluginId === manifest.id);
+    if (id === 'pi') {
+      assert.equal(manifest.id, 'works.earendil.pi');
+      assert.deepEqual(manifest.runtime.verifiedVersions, [candidate.version]);
+      assert.equal(coordinate, undefined, 'No Dev distribution before publication');
+      continue;
+    }
     assert.ok(coordinate, id);
     assert.equal(manifest.id, id);
     assert.deepEqual(manifest.runtime.verifiedVersions, [candidate.version], id);
@@ -87,6 +99,18 @@ test('DeepSeek Harness Runtime has a complete exact npm lock', async () => {
     assert.match(candidate.resolved, /^https:\/\/registry\.npmjs\.org\//, path);
     assert.match(candidate.integrity, /^sha512-/, path);
   }
+});
+
+test('MiniMax ships the official direct CLI with its locked native SQLite dependency', async () => {
+  const lock = JSON.parse(await readFile(new URL('../runtimes/minimax-code/package-lock.json', import.meta.url)));
+  assert.deepEqual(lock.packages[''].dependencies, { '@minimax-ai/code': '0.9.3' });
+  assert.equal(lock.packages['node_modules/@minimax-ai/code'].version, '0.9.3');
+  assert.equal(lock.packages['node_modules/better-sqlite3'].version, '12.11.1');
+  assert.ok(Object.values(lock.packages).slice(1).every(pkg => pkg.integrity?.startsWith('sha512-')));
+  const metadata = proxyReleaseMetadata('minimax');
+  assert.equal(metadata.pluginId, 'io.minimax.code');
+  assert.equal(metadata.processScope, 'session');
+  assert.deepEqual(metadata.runtime.verifiedVersions, ['0.9.3']);
 });
 
 test('ZCode source lock binds CLI, immutable Git revision, toolchain and dependencies', () => {
@@ -145,7 +169,7 @@ test('ZCode qualification rejects an upstream catalog method removal despite a v
   const entry = join(root, 'zcode.cjs');
   const fixture = (reply, history = { result: { sessions: [] } }) => `
     const readline = require('node:readline');
-    if (process.argv.includes('--version')) { console.log('0.16.9'); process.exit(0); }
+    if (process.argv.includes('--version')) { console.log('${zcodeRuntimeSource.cliVersion}'); process.exit(0); }
     const input = readline.createInterface({ input: process.stdin });
     input.on('line', line => {
       const request = JSON.parse(line);
@@ -228,5 +252,5 @@ test('explicit Runtime selection excludes unrelated builds and rejects ambiguous
   for (const selection of [[], ['kimi', 'kimi'], ['unknown'], [undefined]]) {
     assert.throws(() => selectRuntimeProviders(selection), /provider selection/);
   }
-  assert.deepEqual(selectRuntimeProviders(), ['claude', 'codex', 'kimi', 'grok', 'dsh', 'antigravity']);
+  assert.deepEqual(selectRuntimeProviders(), ['pi', 'claude', 'codex', 'kimi', 'grok', 'dsh', 'zcode', 'antigravity', 'minimax']);
 });

@@ -168,12 +168,13 @@ func gateway(t *testing.T, idle time.Duration) *gatewayFixture {
 	t.Cleanup(f.connSvc.CloseStdio)
 	f.dispatcher, err = mcp.NewDispatcher(mcp.DispatcherOptions{
 		DB: f.db, Bus: f.evBus, PA: f.paEng, Connector: f.connSvc, Schedule: f.schedEng,
+		Browser: stubBrowser{}, Computer: permissionComputer(writeFakeCUADriver(t, f.dataDir)),
 		Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.dispatcher.Close() })
+	t.Cleanup(func() { f.dispatcher.StopComputerUse(); f.dispatcher.Close() })
 	f.server, err = mcp.NewServer(mcp.ServerOptions{Dispatcher: f.dispatcher, Connector: f.connSvc})
 	if err != nil {
 		t.Fatal(err)
@@ -196,20 +197,25 @@ func gateway(t *testing.T, idle time.Duration) *gatewayFixture {
 	f.other, _ = makeBot("Excluded", "local")
 	t.Setenv("GIAN_INTERNAL_TOKEN", "must-not-inherit")
 	t.Setenv("GH_TOKEN", "must-not-inherit")
+	if err = os.Mkdir(filepath.Join(f.dataDir, "working-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.addStdio(t, "local", "Local")
+	return f
+}
+
+func (f *gatewayFixture) addStdio(t *testing.T, id, name string) {
+	t.Helper()
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Mkdir(filepath.Join(f.dataDir, "working-dir"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	f.api(t, "POST", registry, map[string]any{
-		"id": "local", "name": "Local", "transport": "stdio", "command": bin,
+		"id": id, "name": name, "transport": "stdio", "command": bin,
 		"cwd": f.dataDir, "args": []string{"-test.run=^TestStdioGatewayChild$", "--", "$HOME;literal"},
 		"env":             map[string]string{"GO_WANT_HELPER_PROCESS": "1", "COLOR": "blue"},
 		"secret_env_keys": []string{"ACCESS_TOKEN"}, "secret_env": map[string]string{"ACCESS_TOKEN": firstSecret},
 	}, 201)
-	return f
 }
 
 func checkPublic(t *testing.T, body string) {
@@ -357,11 +363,11 @@ func TestStdioGatewayRegistryAndScope(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if strings.Contains(f.rpc(t, token, "tools/list", nil), name) {
-			t.Fatal("excluded tool listed")
+		if !strings.Contains(f.rpc(t, token, "tools/list", nil), name) {
+			t.Fatal("legacy bot opt-out hid an allowed tool")
 		}
-		if _, ok := f.call(t, token, name, "blocked"); ok {
-			t.Fatal("excluded call allowed")
+		if _, ok := f.call(t, token, name, "allowed"); !ok {
+			t.Fatal("legacy bot opt-out blocked an allowed call")
 		}
 	}
 	if _, err := f.paEng.SetMCPOptOuts(t.Context(), f.botID, []string{}); err != nil {

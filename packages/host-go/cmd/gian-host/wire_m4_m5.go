@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,10 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/RichToyo/Gian-IM/pkg/contract"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
@@ -46,21 +41,21 @@ import (
 // 70-tool dispatcher, Connector UDS gian-tool-v1.sock, Schedule Engine) and M5-A
 // (Unified Local + Company IM Engine) subsystems cleanly wired into cmd/gian-host.
 type m4m5Runtime struct {
-	PA         *pa.Engine
-	Schedule   *schedule.Engine
-	Connector  *connector.Service
-	UDS        *connector.UDSServer
-	Creds      *mcp.CredentialStore
-	Dispatcher *mcp.Dispatcher
-	Computer   *desktop.ComputerBrokerClient
-	MCPServer  *mcp.Server
+	PA          *pa.Engine
+	Schedule    *schedule.Engine
+	Connector   *connector.Service
+	UDS         *connector.UDSServer
+	Creds       *mcp.CredentialStore
+	Dispatcher  *mcp.Dispatcher
+	Computer    *desktop.ComputerBrokerClient
+	MCPServer   *mcp.Server
 	IMStore     *im.Store
 	IM          *im.Service
 	IMV2        *imv2.Runtime
 	IMV2Bridge  *imv2.PABridge
 	SlackBridge *slackbridge.Manager
 	imWakes     *imWakeTracker
-	imReplies   *imReplies
+	imFlow      imFlow // nil with the older messenger
 	stopOnce    sync.Once
 	computerMu  sync.Mutex
 
@@ -98,6 +93,7 @@ func newM4M5Runtime(
 	var paSessions pa.SessionDriver
 	var approvals pa.ApprovalResponder
 	var agentLister func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
+	var agentMCP func(id, pluginID string) (supported, known bool)
 	var hydrateAgent func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	var catalogOptsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
 	if sessMgr != nil {
@@ -107,6 +103,7 @@ func newM4M5Runtime(
 			fallback: pa.NewSQLiteSessionDriver(store),
 		}
 		agentLister = sessMgr.ListHydratedAgents
+		agentMCP = sessMgr.AgentSupportsHostMCP
 		hydrateAgent = sessMgr.HydrateAgent
 		catalogOptsProvider = sessMgr.CatalogConfigOptionsForAgent
 	}
@@ -117,7 +114,12 @@ func newM4M5Runtime(
 		Sessions:               paSessions,
 		Approvals:              approvals,
 		AgentLister:            agentLister,
+		AgentMCP:               agentMCP,
 		CatalogOptionsProvider: catalogOptsProvider,
+		FrontCapabilities: func(ctx context.Context, agentID string) map[string]int {
+			// No executor fallback: another agent may run a different proxy build.
+			return sessMgr.ProxyCapabilitiesForAgent(ctx, agentID, "")
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init pa engine: %w", err)
@@ -213,8 +215,9 @@ func newM4M5Runtime(
 	if err != nil {
 		return nil, fmt.Errorf("init mcp dispatcher: %w", err)
 	}
-	paEngine.SetOnAssignmentEnded(func(_ context.Context, _, sessionID, _ string) {
+	paEngine.SetOnAssignmentEnded(func(ctx context.Context, _, sessionID, _ string) {
 		dispatcher.StopComputerUseForSession(sessionID)
+		browserBroker.EndSession(ctx, sessionID)
 	})
 	connSvc.SetRPCHandler(dispatcher)
 
@@ -240,6 +243,7 @@ func newM4M5Runtime(
 		if endpoint := mcpSrv.EndpointURL(); endpoint != "" {
 			sessMgr.SetHostServices(&mcpHostServiceIssuer{
 				creds:        credStore,
+				browser:      browserBroker,
 				db:           store,
 				endpoint:     endpoint,
 				channelReady: true,
@@ -262,11 +266,11 @@ func newM4M5Runtime(
 		Vault:       im.NewMacOSKeychainVault(""),
 		TrustedRoot: cfg.DataDir,
 	})
-	wakeAdapter := &imBotWakeAdapter{pa: paEngine, store: store, tracker: wakeTracker, logger: logger}
 
 	var imSvc *im.Service
 	var imv2Rt *imv2.Runtime
 	var imv2Bridge *imv2.PABridge
+	var flow imFlow
 	if cfg.IMV2Enabled {
 		account, _ := imStore.GetAccount(ctx)
 		standaloneHostID := im.DeriveDataDirProfileID(cfg.DataDir)
@@ -278,7 +282,7 @@ func newM4M5Runtime(
 		if evBus != nil {
 			v2Bus = evBus
 		}
-		imv2Rt, err = imv2.NewRuntime(ctx, imv2.Options{
+		imv2Opts := imv2.Options{
 			DataDir:          cfg.DataDir,
 			V1DBPath:         cfg.DBPath(),
 			LocalHostID:      standaloneHostID,
@@ -289,23 +293,22 @@ func newM4M5Runtime(
 			KeyStore:         keyStore,
 			WSHub:            v2WS,
 			Bus:              v2Bus,
-			WakeFunc:         wakeAdapter.WakeBot,
 			Wakes:            wakeTracker.wakes,
-			WakeMaxAge:       session.QueueAutoStartMaxAge,
-			OnExplicitPost: func(botID, convID, rootID string) {
-				wakeTracker.MarkExplicitPostedForRoot(botID, convID, rootID)
-			},
 			OnOwnerReaction: func(rCtx context.Context, messageID, emoji string, added bool) {
 				if err := store.RecordMessageReactionFeedback(context.WithoutCancel(rCtx), messageID, emoji, added, "owner"); err != nil && logger != nil {
 					logger.Debug("imv2: failed to record reaction feedback", "message_id", messageID, "error", err)
 				}
 			},
 			Logger: logger,
-		})
+		}
+		flow = newIMFlow(ctx, store, paEngine, sessMgr, wakeTracker, logger, cfg.PARequestPathDisabled)
+		flow.options(&imv2Opts)
+		imv2Rt, err = imv2.NewRuntime(ctx, imv2Opts)
 		if err != nil {
 			_ = udsSrv.Close(ctx)
 			return nil, fmt.Errorf("init im v2 runtime: %w", err)
 		}
+		flow.use(imv2Rt)
 		imv2Bridge = imv2Rt.NewPABridge()
 		logger.Info("IM V2 runtime enabled", "mode", imv2Rt.Mode(), "local_host_id", imv2Rt.LocalHostID(), "company_id", imv2Rt.CompanyID())
 	} else {
@@ -320,7 +323,7 @@ func newM4M5Runtime(
 				}
 				return 0
 			},
-			BotWake:         wakeAdapter,
+			BotWake:         &imBotWakeAdapter{pa: paEngine, store: store, tracker: wakeTracker, logger: logger},
 			Logger:          logger,
 			LocalMachineID:  cfg.InstanceID,
 			WakeMaxLookback: cfg.IMWakeMaxLookback,
@@ -343,20 +346,15 @@ func newM4M5Runtime(
 			}
 		})
 		sessMgr.SetOnTurnReserved(func(rCtx context.Context, sessionID, turnID, queueID, deliveryID string) {
+			if flow != nil {
+				flow.turnReserved(rCtx, sessionID, turnID, queueID, deliveryID)
+				return
+			}
 			orig, ok := wakeTracker.BindQueuedTurn(rCtx, store, queueID, deliveryID, turnID)
 			if !ok || orig == nil || strings.TrimSpace(queueID) == "" {
 				return
 			}
 			phase := im.PhaseWorking
-			if imv2Rt != nil {
-				for _, mid := range orig.MessageIDs {
-					imv2Rt.UpdateReceipt(orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID)
-				}
-				return
-			}
-			if imSvc == nil {
-				return
-			}
 			for _, mid := range orig.MessageIDs {
 				if _, err := imSvc.UpdateReceipt(rCtx, orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID); err != nil && logger != nil {
 					logger.Warn("queued IM receipt update failed", "error", err)
@@ -448,7 +446,12 @@ func newM4M5Runtime(
 			return nil, fmt.Errorf("init local slack bridge: %w", err)
 		}
 		imv2Rt.SetSlackSoloResolver(slackMgr.SoloTarget)
+		imv2Rt.SetSlackManagement(slackMgr)
 		dispatcher.SetSlackBridge(slackMgr)
+		if f, ok := flow.(*imRequestFlow); ok && f.front != nil {
+			f.front.slack = slackMgr.Store()
+			f.front.verifySlack = slackMgr.VerifySoloOwnerPrivateChannel
+		}
 	}
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
@@ -466,6 +469,7 @@ func newM4M5Runtime(
 		IMV2Bridge:  imv2Bridge,
 		SlackBridge: slackMgr,
 		imWakes:     wakeTracker,
+		imFlow:      flow,
 		bgCancel:    bgCancel,
 		logger:      logger,
 		expectedOr:  expectedOrigin,
@@ -528,6 +532,9 @@ func newM4M5Runtime(
 								AvatarURL:   localBotAvatarURLFromLook(bot.Look),
 							}
 							imv2Rt.RegisterLocalBot(localBot)
+							if slackMgr != nil {
+								slackMgr.NoteBotProfile(bot.ID, bot.Name, nil)
+							}
 							rt.bgWG.Add(1)
 							go func(lb imv2.LocalBot) {
 								defer rt.bgWG.Done()
@@ -638,6 +645,7 @@ func newM4M5Runtime(
 					if sid := strings.TrimSpace(ev.SessionID); sid != "" {
 						if s, sErr := store.Sessions().Get(bgCtx, sid); sErr == nil && s.Archived {
 							dispatcher.StopComputerUseForSession(sid)
+							browserBroker.EndSession(bgCtx, sid)
 						}
 					}
 				}
@@ -687,8 +695,8 @@ func newM4M5Runtime(
 					turn, _ := payload["turn"].(int)
 					if imSvc != nil {
 						wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
-					} else if imv2Rt != nil {
-						onIMV2Activity(bgCtx, store, imv2Rt, wakeTracker, ev.SessionID, turn, kind)
+					} else if flow != nil {
+						flow.activity(bgCtx, ev.SessionID, turn, kind)
 					}
 				case ev, ok := <-queueCh:
 					if !ok {
@@ -848,8 +856,7 @@ func newM4M5Runtime(
 		v2Asks.start(bgCtx, &rt.bgWG)
 	}
 	if imv2Rt != nil {
-		rt.imReplies = newIMReplies(store, paEngine, imv2Rt, wakeTracker, wakeTracker.wakes, logger)
-		rt.imReplies.start(ctx, evBus)
+		flow.start(ctx, evBus)
 		imv2Rt.Start(bgCtx)
 	} else {
 		imSvc.Start(bgCtx)
@@ -906,6 +913,9 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 	if r.IMV2 != nil && r.IMV2Bridge != nil {
 		paMux := http.NewServeMux()
 		r.PA.RegisterRoutes(paMux)
+		if r.SlackBridge != nil {
+			registerSlackBotRoutes(mux, paMux, r.SlackBridge)
+		}
 		mux.Handle("/api/pa/", paMux)
 		mux.Handle("/api/bots/", paMux)
 		mux.Handle("/api/bots", paMux)
@@ -929,6 +939,9 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 		})
 	} else {
 		r.PA.RegisterRoutes(mux)
+	}
+	if f, ok := r.imFlow.(*imRequestFlow); ok {
+		f.routes(mux, r.expectedOr)
 	}
 	r.MCPServer.RegisterAPIRoutes(mux)
 	r.Connector.RegisterRoutes(mux)
@@ -965,7 +978,7 @@ func (r *m4m5Runtime) Close(ctx context.Context) error {
 	}
 	err := r.Stop(ctx)
 	if r.IMV2 != nil {
-		err = errors.Join(err, r.imReplies.close(ctx), r.IMV2.Close(ctx))
+		err = errors.Join(err, r.imFlow.close(ctx), r.IMV2.Close(ctx))
 	}
 	return err
 }
@@ -979,9 +992,11 @@ func (r *m4m5Runtime) Stop(ctx context.Context) (err error) {
 }
 
 func (r *m4m5Runtime) stop(ctx context.Context) error {
-	r.imReplies.stopping()
 	if r.Connector != nil {
 		r.Connector.CloseStdio()
+	}
+	if r.imFlow != nil {
+		r.imFlow.stopping()
 	}
 	if r.Dispatcher != nil {
 		r.Dispatcher.StopComputerUse()
@@ -1048,6 +1063,7 @@ func (r *m4m5Runtime) stop(ctx context.Context) error {
 }
 
 type mcpHostServiceIssuer struct {
+	browser      *desktop.BrowserBrokerClient
 	creds        *mcp.CredentialStore
 	db           *sqlite.DB
 	endpoint     string
@@ -1138,6 +1154,7 @@ func (i *mcpHostServiceIssuer) RevokeSession(ctx context.Context, sessionID stri
 		return nil
 	}
 	_, err := i.creds.RevokeSessionCredentials(ctx, sessionID)
+	i.browser.EndSession(ctx, sessionID)
 	return err
 }
 
@@ -1342,142 +1359,6 @@ func (a *paInteractionRouterAdapter) RouteWorkerInteraction(ctx context.Context,
 		Subject:       ev.Subject,
 		NativeOptions: opts,
 	})
-}
-
-// imBotWakeAdapter bridges Local/Company IM bot wakes -> pa.Engine.
-type imBotWakeAdapter struct {
-	pa      *pa.Engine
-	store   *sqlite.DB
-	tracker *imWakeTracker
-	logger  *slog.Logger
-}
-
-func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (im.BotWakeResult, error) {
-	if a == nil || a.pa == nil {
-		return im.BotWakeResult{}, fmt.Errorf("pa engine unavailable")
-	}
-	botID := strings.TrimSpace(req.LocalBotID)
-	if botID == "" {
-		botID = strings.TrimSpace(req.BotMember.LocalBotID)
-	}
-	if botID == "" {
-		return im.BotWakeResult{}, fmt.Errorf("im bot wake missing local_bot_id")
-	}
-	_ = a.pa.SetChannelEpochReady(ctx, botID, true)
-
-	text := strings.TrimSpace(req.PromptEnvelope)
-	if text == "" {
-		msgs := req.Messages
-		if len(msgs) == 0 {
-			msgs = []im.Message{req.Message}
-		}
-		text = im.FormatWakeEnvelope(req.Conversation, msgs, req.CoalescedCount, req.TruncatedCount, req.DeliveredAt)
-	}
-	var rootID string
-	if req.Message.RootID != nil && strings.TrimSpace(*req.Message.RootID) != "" {
-		rootID = strings.TrimSpace(*req.Message.RootID)
-	}
-	botMemberID := strings.TrimSpace(req.BotMember.ID)
-	if botMemberID == "" {
-		botMemberID = "bot_" + botID
-	}
-	msgIDs := make([]string, 0, len(req.Messages)+1)
-	for _, m := range req.Messages {
-		if m.ID != "" {
-			msgIDs = append(msgIDs, m.ID)
-		}
-	}
-	if req.Message.ID != "" {
-		msgIDs = append(msgIDs, req.Message.ID)
-	}
-	var fields pa.BotMessageRequest
-	if a.store != nil && req.Message.ID != "" && !req.IsRemote {
-		var payload string
-		err := a.store.Reader().QueryRowContext(ctx, "SELECT COALESCE((SELECT payload FROM im_local_composers WHERE message_id=?),'')", req.Message.ID).Scan(&payload)
-		if err != nil {
-			return im.BotWakeResult{}, err
-		}
-		if payload != "" {
-			if err := json.Unmarshal([]byte(payload), &fields); err != nil {
-				return im.BotWakeResult{}, err
-			}
-		}
-	}
-	deliveryID := cmp.Or(req.DeliveryID, uuid.NewString())
-	ownerSender := isSelfMemberID(req.Message.SenderMemberID, req.SelfMemberID)
-	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerSender)
-
-	items := fields.Items
-	if len(req.Items) > 0 {
-		if req.Conversation.ID == req.Message.ConversationID {
-			ctx = session.WithIMAttachments(ctx, deliveryID, req.Conversation.ID, req.Items)
-		}
-		items = append(items, req.Items...)
-	}
-	triggerMsgID := strings.TrimSpace(req.Message.ID)
-	if triggerMsgID == "" && len(msgIDs) > 0 {
-		triggerMsgID = msgIDs[0]
-	}
-	msgReq := pa.BotMessageRequest{
-		IMWake:           true,
-		Text:             text,
-		Busy:             busyPolicy,
-		Items:            items,
-		ContextItems:     fields.ContextItems,
-		ComposerDocument: fields.ComposerDocument,
-		DeliveryID:       deliveryID,
-		OwnerIM:          ownerSender,
-		TriggerMsgID:     triggerMsgID,
-		MaySteer: func(ctx context.Context, turnID string) bool {
-			return a.tracker.inThread(ctx, a.store, botID, turnID, imWritebackTarget{convID: req.Conversation.ID, rootID: rootID})
-		},
-	}
-	if req.Conversation.Kind == im.ConversationKindDM {
-		msgReq.TurnSource = "dm"
-		msgReq.TriggerKind = "dm"
-	} else {
-		msgReq.TurnSource = "channel"
-		msgReq.TriggerKind = "channel"
-		msgReq.ChannelID = req.Conversation.ID
-		if req.Conversation.Name != nil && strings.TrimSpace(*req.Conversation.Name) != "" {
-			msgReq.ChannelName = strings.TrimSpace(*req.Conversation.Name)
-		}
-		msgReq.Epoch = "1"
-		if rootID != "" {
-			msgReq.TurnSource = "thread"
-			msgReq.RootID = rootID
-		}
-	}
-
-	ctx = pa.WithBotWakeDisplay(ctx, botID, imDisplayText(req))
-	deliv, err := a.pa.SendBotMessage(ctx, botID, msgReq)
-	if err != nil {
-		a.tracker.CancelWake(wakeTok)
-		if a.logger != nil {
-			a.logger.Warn("im bot wake dispatch failed", "bot_id", botID, "intent_id", req.IntentID, "error", err)
-		}
-		return im.BotWakeResult{}, err
-	}
-	a.tracker.BindDelivery(wakeTok, deliv)
-
-	return wakeReceipt(deliv), nil
-}
-
-func wakeReceipt(deliv pa.DeliveryResult) im.BotWakeResult {
-	phase := im.PhaseWorking
-	var dispatch *im.DispatchState
-	if deliv.State == "queued" || deliv.State == "pending" {
-		phase = im.PhasePickedUp
-	}
-	if deliv.State == "queued" {
-		q := im.DispatchQueued
-		dispatch = &q
-	}
-	return im.BotWakeResult{
-		Phase:        &phase,
-		Dispatch:     dispatch,
-		StatusDetail: deliv.DeliveryID,
-	}
 }
 
 // imPAChannelDriver bridges pa.ChannelDriver / mcp.ChannelRuntime to *im.Service so
@@ -1988,192 +1869,5 @@ func (r *imv2AskRuntime) trigger(ctx context.Context, wg *sync.WaitGroup) {
 	select {
 	case r.poll <- struct{}{}:
 	default:
-	}
-}
-
-func onIMV2Activity(ctx context.Context, db *sqlite.DB, rt *imv2.Runtime, tracker *imWakeTracker, sid string, turn int, kind string) {
-	if rt == nil || tracker == nil || db == nil {
-		return
-	}
-	var phase im.ReceiptPhase
-	switch kind {
-	case "activity.reasoning":
-		phase = im.PhaseThinking
-	case "agent":
-		phase = im.PhaseDelegating
-	case "interaction.question", "interaction.approval":
-		phase = im.PhaseNeedsYou
-	case "interaction.resolved", "message", "activity.tool", "activity.command", "activity.file-read", "activity.file-change", "activity.web-search", "activity.file-search":
-		phase = im.PhaseWorking
-	default:
-		return
-	}
-	tracker.mu.Lock()
-	needed := false
-	for _, o := range tracker.entries {
-		if o.TurnID != "" && o.LastPhase != phase {
-			needed = true
-			break
-		}
-	}
-	tracker.mu.Unlock()
-	if !needed {
-		return
-	}
-	var tid string
-	if err := db.Reader().QueryRowContext(ctx, "SELECT id FROM turns WHERE session_id=? AND turn_number=?", sid, turn).Scan(&tid); err != nil {
-		return
-	}
-	var origins []imWakeOrigin
-	tracker.mu.Lock()
-	for _, o := range tracker.entries {
-		if o.TurnID == tid && o.LastPhase != phase {
-			o.LastPhase = phase
-			origins = append(origins, *o)
-		}
-	}
-	tracker.mu.Unlock()
-	for _, o := range origins {
-		for _, mid := range o.MessageIDs {
-			rt.UpdateReceiptUnlessFinal(o.ConversationID, im.Receipt{
-				MessageID:   mid,
-				BotMemberID: o.BotMemberID,
-				Phase:       &phase,
-			}, o.DeliveryID)
-		}
-	}
-}
-
-func completeIMV2WakeOnTurnFinished(
-	ctx context.Context,
-	store *sqlite.DB,
-	paEngine *pa.Engine,
-	imv2Rt *imv2.Runtime,
-	tracker *imWakeTracker,
-	wakes *imwake.Store,
-	turn finishedTurn,
-	logger *slog.Logger,
-) {
-	if imv2Rt == nil || tracker == nil || ctx.Err() != nil {
-		return
-	}
-	bot, turnID, turnStatus, errMsg := turn.bot, turn.id, turn.status, turn.err
-	origins := tracker.ConsumeAllForTurn(ctx, store, bot.ID, turnID)
-	if len(origins) == 0 {
-		return
-	}
-
-	targets := map[imWritebackTarget]bool{}
-	hasPrimary, needReplyText := false, false
-	for _, orig := range origins {
-		if orig != nil && orig.ConversationID != "" {
-			targets[imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}] = true
-			hasPrimary = hasPrimary || orig.Primary || startedTurn(ctx, wakes, orig, turnID)
-			orig.ExplicitPosted = orig.ExplicitPosted || answeredItself(ctx, imv2Rt, turn, orig)
-			needReplyText = needReplyText || !orig.ExplicitPosted
-		}
-	}
-	var replyText string
-	if turn.late && turnStatus != "completed" {
-		needReplyText = false // what there is of it isn't an answer
-	}
-	if needReplyText && paEngine != nil && bot.SessionID != "" {
-		replyText = strings.TrimSpace(paEngine.ExtractAssistantTurnReply(ctx, bot.SessionID, turnID))
-	}
-	// A text that may be about something else isn't posted. Without any text there was nothing to say.
-	unanswered := replyText != "" && (len(targets) != 1 || !hasPrimary)
-	if unanswered {
-		replyText = ""
-	}
-
-	sentTargets := map[imWritebackTarget]bool{}
-	failedTargets := map[imWritebackTarget]string{}
-	unsettled := map[imWritebackTarget]bool{}
-	finalizedReceipts := map[imReceiptKey]bool{}
-
-	for _, orig := range origins {
-		if orig == nil || orig.ConversationID == "" {
-			continue
-		}
-		botMemberID := orig.BotMemberID
-		if botMemberID == "" || (imv2Rt.Mode() == imv2.ModeRemote && botMemberID == "bot_"+bot.ID) {
-			if ensured := imv2Rt.EnsureLocalBotPublished(ctx, bot.ID); ensured != "" {
-				botMemberID = ensured
-			} else if lb, ok := imv2Rt.LookupLocalBot(bot.ID); ok && lb.MemberID != "" {
-				botMemberID = lb.MemberID
-			} else {
-				botMemberID = "bot_" + bot.ID
-			}
-		}
-		target := imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}
-		if !orig.ExplicitPosted && !sentTargets[target] && failedTargets[target] == "" && replyText != "" {
-			actor := contract.Actor{
-				Kind:   contract.Bot,
-				ID:     botMemberID,
-				HostID: imv2Rt.LocalHostID(),
-			}
-			sentMsg, settled, sendErr := postIMReply(ctx, imv2Rt, contract.SendMessageCmd{
-				ClientMsgID:    imReplyID(turnID, orig.RootID),
-				Actor:          actor,
-				ConversationID: orig.ConversationID,
-				Body:           replyText,
-				RootID:         orig.RootID,
-			})
-			if ctx.Err() != nil && !settled {
-				return // Gian is closing; the next start posts it
-			}
-			unsettled[target] = !settled
-			if sendErr != nil {
-				failedTargets[target] = sendErr.Error()
-				if logger != nil {
-					logger.Warn("imv2 bot reply writeback failed",
-						"bot_id", bot.ID,
-						"conversation_id", orig.ConversationID,
-						"error", sendErr)
-				}
-			} else {
-				sentTargets[target] = true
-				if store != nil && turnID != "" {
-					_ = store.RecordTurnFirstReply(context.WithoutCancel(ctx), turnID, time.Now().UTC())
-					if sentMsg.ID != "" {
-						_ = store.LinkMessageToTurn(context.WithoutCancel(ctx), sentMsg.ID, orig.ConversationID, turnID, bot.SessionID, bot.ID)
-					}
-				}
-			}
-		}
-
-		finalPhase := im.PhaseDone
-		detail := ""
-		if failedTargets[target] != "" || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "stopped" {
-			finalPhase = im.PhaseFailed
-			detail = strings.TrimSpace(errMsg)
-			if detail == "" {
-				detail = strings.TrimSpace(failedTargets[target])
-			}
-			if detail == "" {
-				detail = turnStatus
-			}
-		} else if unanswered && !orig.ExplicitPosted && !reacted(ctx, imv2Rt, orig, botMemberID) {
-			finalPhase, detail = im.PhaseFailed, errUnanswered
-		}
-		if !unsettled[target] {
-			state := imwake.Done
-			if finalPhase == im.PhaseFailed {
-				state = imwake.Failed
-			}
-			_ = wakes.Finish(ctx, orig.DeliveryID, state)
-		}
-		for _, mid := range orig.MessageIDs {
-			rk := imReceiptKey{convID: orig.ConversationID, messageID: mid, botMemberID: botMemberID}
-			if finalizedReceipts[rk] {
-				continue
-			}
-			finalizedReceipts[rk] = true
-			imv2Rt.UpdateReceipt(orig.ConversationID, im.Receipt{
-				MessageID:   mid,
-				BotMemberID: botMemberID,
-				Phase:       &finalPhase,
-			}, detail)
-		}
 	}
 }

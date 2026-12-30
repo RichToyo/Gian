@@ -317,7 +317,7 @@ func TestPrivateChannelNamesAndFailures(t *testing.T) {
 			})
 			m.cfg.OwnerSlackUserID = ""
 			m.botAppsByBotID["one"].status.state = ConnStateStopped
-			conv := localRoom(t, m, tc.name)
+			conv := localRoom(t, m, tc.name, "two")
 			replayLocal(t, m)
 			if len(names) != 2 {
 				t.Fatalf("create attempts %d", len(names))
@@ -360,6 +360,7 @@ func TestPrivateChannelNamesAndFailures(t *testing.T) {
 		})
 		m.cfg.OwnerSlackUserID = ""
 		m.botAppsByBotID["one"].status.state = ConnStateStopped
+		m.primary = m.botAppsByBotID["two"].client
 		conv := localRoom(t, m, "Άλφα Ομάδα")
 		replayLocal(t, m)
 		if len(tried) != 2 || tried[0] != "άλφα-ομάδα" || !regexp.MustCompile(`^gian-[a-f0-9]{8}$`).MatchString(tried[1]) {

@@ -14,7 +14,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { TabInFrontContext } from '../src/workbench/dirty-tabs.js';
 import { ConversationStore, type PageQuery } from '../src/conversations/conversation-store.js';
 import { ConversationView, type FocusRequest, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory, ConversationReply, ConversationRoot, ConversationThread } from '../src/conversations/shared-types.js';
 import { fakeResizeObserver, sized } from './scroller-layout.js';

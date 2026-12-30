@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
-import { LocaleProvider, useLocale, useT } from '../src/i18n/index.js';
+import { LocaleProvider, useT } from '../src/i18n/index.js';
 import * as api from '../src/api.js';
 import { SettingsView } from '../src/settings/SettingsView.js';
 import { configureFrameEnvironment } from '../src/theme.js';
@@ -67,11 +67,10 @@ afterEach(() => {
 });
 
 describe('Settings › Appearance', () => {
-  it('keeps English copy and context when config and the locale prop are legacy zh-CN', () => {
+  it('keeps English copy when config and the locale prop are legacy zh-CN', () => {
     function Probe() {
-      const locale = useLocale();
       const t = useT();
-      return <span data-testid="product-locale">{locale}:{t('settings.appearance.zoom')}</span>;
+      return <span data-testid="product-locale">{t('settings.appearance.zoom')}</span>;
     }
     renderWithOperations(
       <LocaleProvider locale="zh-CN">
@@ -79,7 +78,7 @@ describe('Settings › Appearance', () => {
       </LocaleProvider>,
     );
     renderSettingsPage('appearance', baseConfig({ locale: 'zh-CN' }));
-    expect(screen.getByTestId('product-locale').textContent).toBe('en:Zoom');
+    expect(screen.getByTestId('product-locale').textContent).toBe('Zoom');
     expect(screen.getByRole('radiogroup', { name: 'Appearance mode' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Zoom' })).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Language' })).toBeNull();

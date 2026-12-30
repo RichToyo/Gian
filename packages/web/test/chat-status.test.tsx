@@ -16,7 +16,7 @@ import type { PaAssignment } from '../src/assistants/pa-client.js';
 import type { AgentSpawnItem, DiffItem, MsgItem, TranscriptItem } from '../src/types.js';
 import { mockFetch } from './setup.js';
 
-const session = { id: 'chat-1', name: 'Release prep', status: 'running' } as Session;
+const session = { id: 'chat-1', name: 'Release prep', status: 'running', executor: 'codex' } as Session;
 
 function user(turn = 1): MsgItem {
   return { kind: 'user', id: `u-${turn}`, text: 'go', exec: 'codex', ts: 100, turn };

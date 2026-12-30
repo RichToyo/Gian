@@ -25,7 +25,7 @@ export interface AgentBrowserDriverOptions {
   artifactDirectory: string;
   resourcesDirectory?: string;
   env?: NodeJS.ProcessEnv;
-  execute?: (binary: string, args: string[], timeoutMs: number) => Promise<AgentBrowserExecution>;
+  execute?: (binary: string, args: string[], timeoutMs: number, signal?: AbortSignal) => Promise<AgentBrowserExecution>;
 }
 
 interface CliResult {
@@ -63,19 +63,27 @@ export class AgentBrowserDriver {
     tabId: string,
     method: Extract<GianToolMethod, `browser.${string}`>,
     params: Record<string, unknown>,
-    actor: { sessionId: string },
+    actor: { sessionId: string; signal?: AbortSignal },
+    aroundOperation?: (method: string, run: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
     const binary = (await this.resolve()).binary;
     if (!binary) throw new AgentBrowserDriverError('EXECUTOR_NOT_READY', 'agent-browser is not installed');
+    // Each batch step has its own input window. A snapshot between two
+    // actions must run with the cursor and all input listeners removed.
+    const execute = (name: string, input: Record<string, unknown>) => {
+      const run = () => this.operation(binary, tabId, name, input, actor);
+      return aroundOperation ? aroundOperation(name, run) : run();
+    };
     if (method === 'browser.batch') {
       const input = params as unknown as GianToolMethodParams['browser.batch'];
       const results: Array<Record<string, unknown>> = [];
       for (const operation of input.operations) {
+        actor.signal?.throwIfAborted();
         try {
-          const data = await this.operation(binary, tabId, operation.method, {
+          const data = await execute(operation.method, {
             ...operation.params,
             tab_id: tabId,
-          }, actor);
+          });
           results.push({ method: operation.method, ok: true, data });
         } catch (error) {
           const normalized = normalizeError(error);
@@ -85,7 +93,7 @@ export class AgentBrowserDriver {
       }
       return { tab_id: tabId, results, driver: 'agent-browser' };
     }
-    return this.operation(binary, tabId, method, params, actor);
+    return execute(method, params);
   }
 
   private async operation(
@@ -93,9 +101,14 @@ export class AgentBrowserDriver {
     tabId: string,
     method: string,
     params: Record<string, unknown>,
-    actor: { sessionId: string },
+    actor: { sessionId: string; signal?: AbortSignal },
   ): Promise<Record<string, unknown>> {
-    const run = async (args: string[]) => this.execute(binary, tabId, actor.sessionId, args);
+    const run = async (args: string[]) => {
+      actor.signal?.throwIfAborted();
+      const data = await this.execute(binary, tabId, actor.sessionId, args, actor.signal);
+      actor.signal?.throwIfAborted();
+      return data;
+    };
     switch (method) {
       case 'browser.open': {
         const input = params as unknown as GianToolMethodParams['browser.open'];
@@ -241,11 +254,11 @@ export class AgentBrowserDriver {
     }
   }
 
-  private async execute(binary: string, tabId: string, sessionId: string, args: string[]): Promise<unknown> {
+  private async execute(binary: string, tabId: string, sessionId: string, args: string[], signal?: AbortSignal): Promise<unknown> {
     const result = await (this.options.execute ?? executeFile)(
       binary,
       ['--cdp', this.options.cdpEndpoint(tabId), '--session', sessionId, '--pin-tab', '--json', ...args],
-      35_000,
+      35_000, signal,
     );
     if (Buffer.byteLength(result.stdout) > MAX_OUTPUT_BYTES) {
       throw new AgentBrowserDriverError('INTERNAL_ERROR', 'agent-browser output exceeds the response limit');
@@ -294,9 +307,9 @@ async function resolveAgentBrowserBinary(options: AgentBrowserDriverOptions): Pr
   return { binary: null, note: `agent-browser ${AGENT_BROWSER_VERSION} not found; using legacy-cdp` };
 }
 
-function executeFile(binary: string, args: string[], timeoutMs: number): Promise<AgentBrowserExecution> {
+function executeFile(binary: string, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<AgentBrowserExecution> {
   return new Promise((resolve, reject) => {
-    execFile(binary, args, { timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(binary, args, { timeout: timeoutMs, signal, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true }, (error, stdout, stderr) => {
       if (error && !('code' in error)) {
         reject(error);
         return;

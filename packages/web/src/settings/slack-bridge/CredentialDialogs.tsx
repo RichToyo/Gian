@@ -1,98 +1,80 @@
 /**
- * 0.8.3 credential dialogs for Settings › Slack Bridge: the optional owner
- * `xoxp-` token (`PUT /config` `{ userToken }`), the app management token
- * pair (both fields; the page knows which route the Host takes them on) and the
- * confirm that clears either.
+ * The other fields of Settings › Slack Bridge › Workspace setup: the app
+ * configuration pair (both fields; the page knows which route the Host takes
+ * them on), your member ID, and the question before one thing is removed.
  *
  * Secrets: the fields are the write-only `TokenField` (uncontrolled, never
  * in React state, cleared on close). The page only ever sees the Host's
- * presence flags (`hasUserToken`, `hasConfigurationToken`,
- * `hasRefreshToken`), never a value or a masked value.
+ * presence flags, never a value or a masked value.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { SlackBridgeAppTokens, SlackBridgeStatus } from '../../api.js';
-import {
-  saveSlackBridgeOwnerToken,
-  type SlackBridgeDispatch,
-} from '../../operations/slack-bridge.js';
-import { Button, Dialog } from '../../ui/index.js';
+import { SlackBridgeRequestError, type SlackBridgeAppTokens, type SlackBridgeStatus } from '../../api.js';
+import { saveSlackBridgeConfig, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
+import { Button, Dialog, Field, Input } from '../../ui/index.js';
 import { errorText, type Translate } from './copy.js';
+import type { RequestContext } from './error-copy.js';
 import { SecretNote, TokenField } from './parts.js';
-import { tokenValid } from './status-model.js';
+import { MEMBER_ID, tokenValid } from './status-model.js';
 
-/** Set or replace the owner token. */
-export function OwnerTokenDialog({ t, replacing, secretBackend, dispatch, onClose, onSaved }: {
+/** The member of the workspace the bots write to. Not a secret. */
+export function MemberDialog({ t, saved, dispatch, onClose, onSaved }: {
   t: Translate;
-  /** A token is already stored (the title says Replace). */
-  replacing: boolean;
-  secretBackend: string;
+  saved: string;
   dispatch: SlackBridgeDispatch | null;
   onClose: () => void;
   onSaved: (status: SlackBridgeStatus) => void;
 }) {
-  const ref = useRef<HTMLInputElement>(null);
-  const [valid, setValid] = useState(false);
-  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [value, setValue] = useState(saved);
+  const [left, setLeft] = useState(false);
+  const [refused, setRefused] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  // The value never outlives the dialog.
-  useEffect(() => () => { if (ref.current) ref.current.value = ''; }, []);
-
-  const read = () => { setValid(tokenValid('user', ref.current?.value ?? '')); setFailure(null); };
-  const blur = () => {
-    const value = ref.current?.value ?? '';
-    setFieldError(value.trim() === '' || tokenValid('user', value) ? null : t('slackBridge.field.prefixUser'));
-  };
+  const id = value.trim();
+  const valid = MEMBER_ID.test(id);
   const save = () => {
-    if (!valid || busy) return;
+    if (!valid || busy || id === saved) return;
     setBusy(true);
     setFailure(null);
-    saveSlackBridgeOwnerToken(dispatch, ref.current?.value.trim() ?? '').then(
-      status => onSaved(status),
-      (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'ownerToken')); },
-    );
+    saveSlackBridgeConfig(dispatch, { ownerSlackUserId: id }).then(onSaved, (error: unknown) => {
+      setBusy(false);
+      const words = error instanceof SlackBridgeRequestError && error.status === 400 ? error.error : '';
+      if (/member|owner/i.test(words)) setRefused(true); else setFailure(errorText(t, error));
+    });
   };
-
   return (
     <Dialog
-      title={t(replacing ? 'slackBridge.ownerToken.replaceTitle' : 'slackBridge.ownerToken.setTitle')}
+      title={t('slackBridge.workspace.memberTitle')}
+      description={t('slackBridge.workspace.member.why')}
       onClose={onClose}
       busy={busy}
       onSubmit={save}
-      description={t('slackBridge.ownerToken.explain')}
       error={failure}
-      errorTestId="sb-owner-token-error"
-      data-testid="sb-owner-token-dialog"
+      errorTestId="sb-member-error"
+      data-testid="sb-member-dialog"
       footer={(
         <>
-          <Button onClick={onClose} data-testid="sb-owner-token-cancel">{t('slackBridge.common.cancel')}</Button>
-          <Button variant="primary" type="submit" busy={busy} disabled={!valid} data-testid="sb-owner-token-save">
-            {busy ? t('slackBridge.replace.saving') : t('slackBridge.ownerToken.save')}
+          <Button onClick={onClose} data-testid="sb-member-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!valid || id === saved} data-testid="sb-member-save">
+            {t(busy ? 'slackBridge.replace.saving' : 'slackBridge.workspace.tokens.save')}
           </Button>
         </>
       )}
     >
-      <TokenField
-        ref={ref}
-        label={t('slackBridge.ownerToken.field')}
-        hint={t('slackBridge.ownerToken.fieldHint')}
-        error={fieldError}
-        placeholder="xoxp-"
-        testId="sb-owner-token-input"
-        onInput={read}
-        onBlur={blur}
-        autoFocus
-      />
-      <SecretNote t={t} backend={secretBackend} />
+      <Field label={t('slackBridge.workspace.member')} help={t('slackBridge.workspace.member.where')}
+             error={refused || (left && id !== '' && !valid) ? t('slackBridge.owner.invalid') : null}>
+        <Input code autoComplete="off" spellCheck={false} value={value} placeholder={t('slackBridge.owner.placeholder')} data-testid="sb-owner-input"
+               onChange={event => { setValue(event.target.value); setRefused(false); setFailure(null); }} onBlur={() => setLeft(true)} />
+      </Field>
     </Dialog>
   );
 }
 
 /** Set or replace the app management pair: both fields are required. */
-export function AppTokensDialog({ t, replacing, secretBackend, save: request, onClose, onSaved }: {
+export function AppTokensDialog({ t, replacing, known, secretBackend, save: request, onClose, onSaved }: {
   t: Translate;
   replacing: boolean;
+  /** Until when the saved pair is good, where the Host says so. */
+  known?: string | undefined;
   secretBackend: string;
   save: (tokens: SlackBridgeAppTokens) => Promise<void>;
   onClose: () => void;
@@ -175,16 +157,21 @@ export function AppTokensDialog({ t, replacing, secretBackend, save: request, on
         onInput={read}
         onBlur={() => blur('refresh')}
       />
+      {known && <p className="slb-quiet" data-testid="sb-app-tokens-known">{known}</p>}
       <SecretNote t={t} backend={secretBackend} />
     </Dialog>
   );
 }
 
-/** Asks, then clears the owner token or the pair. */
-export function ClearCredentialDialog({ t, kind, clear: request, onClose, onCleared }: {
+/** Asks, then takes one thing of the workspace setup away. */
+export function ClearDialog({ t, thing, title, body, confirm, clear: request, context, onClose, onCleared }: {
   t: Translate;
-  kind: 'owner' | 'pair';
+  thing: string;
+  title: string;
+  body: string;
+  confirm: string;
   clear: () => Promise<void>;
+  context?: RequestContext;
   onClose: () => void;
   onCleared: () => void;
 }) {
@@ -194,29 +181,25 @@ export function ClearCredentialDialog({ t, kind, clear: request, onClose, onClea
     if (busy) return;
     setBusy(true);
     setFailure(null);
-    request().then(
-      onCleared,
-      (error: unknown) => { setBusy(false); setFailure(errorText(t, error, kind === 'owner' ? 'ownerToken' : 'appTokens')); },
-    );
+    request().then(onCleared, (error: unknown) => { setBusy(false); setFailure(errorText(t, error, context)); });
   };
-  const prefix = kind === 'owner' ? 'slackBridge.ownerToken' : 'slackBridge.apps';
   return (
     <Dialog
       role="alertdialog"
       size="sm"
-      title={t(`${prefix}.clearTitle`)}
-      description={t(`${prefix}.clearBody`)}
+      title={title}
+      description={body}
       onClose={onClose}
       busy={busy}
       hideClose
       error={failure}
-      errorTestId={`sb-clear-${kind}-error`}
-      data-testid={`sb-clear-${kind}-dialog`}
+      errorTestId={`sb-clear-${thing}-error`}
+      data-testid={`sb-clear-${thing}-dialog`}
       footer={(
         <>
-          <Button onClick={onClose} data-testid={`sb-clear-${kind}-cancel`}>{t('slackBridge.common.cancel')}</Button>
-          <Button variant="danger" busy={busy} onClick={clear} data-testid={`sb-clear-${kind}-confirm`}>
-            {busy ? t('slackBridge.replace.saving') : t(`${prefix}.clearConfirm`)}
+          <Button onClick={onClose} data-testid={`sb-clear-${thing}-cancel`}>{t('slackBridge.common.cancel')}</Button>
+          <Button variant="danger" busy={busy} onClick={clear} data-testid={`sb-clear-${thing}-confirm`}>
+            {busy ? t('slackBridge.replace.saving') : confirm}
           </Button>
         </>
       )}

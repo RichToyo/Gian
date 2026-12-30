@@ -64,6 +64,8 @@
  * v0.8.4 WS-B2: with `&mentions=1` the @mentions also reach #Build's thread,
  * Followed threads and Saved; `&b2=1` adds a Slack member (Dana, with an
  * avatar URL) to #Build.
+ * v0.8.6: `&answers=<state>` puts a message in that state into Inbox's DM, and
+ * `&firstreply=<case>` plays the quick first replies (acceptance/answers-seed.ts).
  * v0.8.4: `&history=full|empty|fail|slow|building|old` answers the Search
  * panel's five tabs and Cmd+K's messages (acceptance/history-demo.ts).
  * v0.8.4 chat size: `&richthread=1` (with `&grouped=1`) gives #Build's thread a
@@ -74,9 +76,12 @@
  * v0.8.4 UI polish: `&nativebrowser=1` opens the Browser beside IM with a
  * stand-in for its native view and a screenshot error to raise;
  * `&members=<n>` / `&longtitle=1` fill #Build's head
- * (acceptance/native-browser-seed.ts).
+ * (acceptance/native-browser-seed.ts); `&browseragents=` puts agents to work in it
+ * (acceptance/browser-agents-seed.ts).
  * v0.8.5: `&talk=all|long` gives the session "Refactor the cart store" one of
  * everything a session shows, twenty times with `long` (acceptance/session-seed.ts).
+ * v0.8.6: `&workers=none|running|needs|done` says how the Workers of #Build and
+ * of Inbox's DM are doing (acceptance/workers-seed.ts).
  * v0.8.5: `&agentgone=1` gives the session "Refactor the cart store" an agent
  * that has been deleted, so it asks for another one.
  */
@@ -92,24 +97,31 @@ import { upsertPendingApproval } from '../src/controllers/pending-approvals.js';
 import { storeBotLook } from '../src/identity/looks.js';
 import { updateV08Prefs } from '../src/settings/prefs-adapter.js';
 import { configureLocalImExtras } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras, fixtureLater, fixtureMentions, fixturePhases } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras, fixtureLater, fixtureMentions, fixturePhases } from './fixtures/local-im-extras-mock.js';
 import { IM_TRANSLATE_TIMEOUT } from '../src/conversations/ImTranslation.js';
 import { scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import { NO_PARTS } from '../src/im-composer/model.js';
-import { configureAutomationsApi, createMockAutomationsApi } from '../src/automations8/automations-adapter.js';
+import { configureAutomationsApi } from '../src/automations8/automations-adapter.js';
+import { createMockAutomationsApi } from './fixtures/automations-mock.js';
 import { seedConnectors } from './acceptance/connectors-seed.js';
+import { workersSeed } from './acceptance/workers-seed.js';
 import type { Schedule } from '@gian/shared';
 import { OWNER_HOME, fakeLocalFiles, fakeText } from './local-files.js';
 import { agentsSeedResponse } from './acceptance/agents-seed.js';
+import { nineRefusal, nineTerminal, setUpNineSeed } from './acceptance/nine-seed.js';
 import { applyBotsSeed, botsSeedResponse, botsSeedScenario } from './acceptance/bots-seed.js';
+import { agentsOf } from './acceptance/connector-agents-seed.js';
 import { setUpMembersSeed } from './acceptance/members-seed.js';
+import { setUpChannelSlackSeed } from './acceptance/channel-slack-seed.js';
 import { createSlackBridgeFakeHost } from './acceptance/slack-bridge-seed.js';
 import { setUpHistorySeed } from './acceptance/history-demo.js';
 import { headSeed, setUpNativeBrowserSeed } from './acceptance/native-browser-seed.js';
+import { setUpBrowserAgentsSeed } from './acceptance/browser-agents-seed.js';
 import { setUpProxiesSeed } from './acceptance/proxies-seed.js';
 import { bubbleEvents, TALK_NEW, sideTalk, talkEvents } from './acceptance/session-seed.js';
 import { seedSkins } from './acceptance/skins-seed.js';
 import { patchSettings } from './acceptance/settings-host.js';
+import { setUpAnswersSeed } from './acceptance/answers-seed.js';
 import { toast } from '../src/feedback.js';
 import '../src/styles/index.css';
 
@@ -290,7 +302,7 @@ const slackHistory = (page: { items: Array<Record<string, unknown>>; readThrough
     post('slack-reply', top + 2, { kind: 'bot', id: SLACK_BOT_ID, name: 'Deploy Bot', remote: slackRemote }, 'Posted the release notes to #launch on Slack.'),
   ] };
 };
-const tamper = (url: string, body: unknown): unknown => headSeed(params, url, tamperBody(url, body));
+const tamper = (url: string, body: unknown): unknown => headSeed(params, url, workersSeed(params.get('workers'), url, tamperBody(url, body)));
 const tamperBody = (url: string, body: unknown): unknown => {
   if (slackBot && url === '/api/pa/channels') {
     const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
@@ -315,6 +327,7 @@ const tamperBody = (url: string, body: unknown): unknown => {
     body = { ...page, items: page.items.map(entry => (entry.channelId === 'build' ? { ...entry, members: [...entry.members, slackDana] } : entry)) };
   }
   if (membersSeed && url === '/api/pa/channels') body = membersSeed.directory(body);
+  if (channelSlack && url === '/api/pa/followed-threads') body = channelSlack.threads(body);
   if (many && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
     manyFrom = page.items[0]!;
@@ -322,12 +335,13 @@ const tamperBody = (url: string, body: unknown): unknown => {
   }
   if (imRich && url === '/api/pa/channels') {
     const page = body as { items: Array<Record<string, unknown>> };
-    return { ...page, items: [...page.items,
+    body = { ...page, items: [...page.items,
       { channelId: 'release', epoch: 'release-epoch', revision: 1, title: 'release', kind: 'group', busy: true, unread: 3, needsYou: 0,
         members: [{ kind: 'owner', id: 'owner', name: 'You' }, { kind: 'bot', id: 'inbox', name: 'Inbox' }, { kind: 'bot', id: 'review', name: 'Review' }] },
       remoteDm('review-remote-dm', 'review-remote', 'Review', 'Mac mini', true, { busy: true, unread: 1 }),
       remoteDm('ops-dm', 'ops', 'Ops', 'Studio', false),
     ] };
+    return channelSlack ? channelSlack.directory(body) : body;
   }
   if (grouped && url.endsWith('/build/history')) body = groupHistory(body as Parameters<typeof groupHistory>[0]);
   if (grouped && url.endsWith('/build/threads/question')) body = groupThread(body as Parameters<typeof groupThread>[0]);
@@ -463,6 +477,11 @@ const runs = [run('r1', 10, 'succeeded', '212 passed'), run('r2', 34, 'succeeded
   run('r3', 106, 'failed', '1 failed: checkout.spec.ts (WebKit)'), run('r4', 130, 'failed', null, { error_code: null, error_message: 'host_restarted_during_execution' })];
 let socket: HarnessSocket | null = null;
 const connectors = automations || params.has('connectors') || ['full', 'sessions'].includes(params.get('bots6') ?? '') ? seedConnectors(params.get('connectors'), frame => socket?.tell(frame)) : null;
+if (connectors?.agents) {
+  // The bots run on two of its agents; `agents-old`: somebody had switched servers off for them.
+  const was: Record<string, string[]> = params.get('connectors') === 'agents-old' ? { inbox: ['browser-use'], review: ['browser-use', 'notes', 'tracker'] } : {};
+  for (const bot of bots) Object.assign(bot, { agentId: bot.id === 'review' ? 'ag-codex' : 'ag-claude', mcpOptOuts: was[bot.id] ?? [] });
+}
 if (params.get('filter')) localStorage.setItem('gian.conversations.filter', params.get('filter')!);
 else localStorage.removeItem('gian.conversations.filter');
 const workspace = { id: 'acme', name: 'acme-web', path: '/Users/owner/Code/acme-web', sort_order: 0, hidden: 0, pinned: 0,
@@ -529,15 +548,20 @@ if (botsSeed) applyBotsSeed(botsSeed, bots as unknown as Parameters<typeof apply
 if (params.get('botpane')) localStorage.setItem('gian.pane.width.panel-side-bot', params.get('botpane')!);
 if (params.get('sidebarw')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { width: Number(params.get('sidebarw')) } }));
 setUpNativeBrowserSeed(params);
+setUpBrowserAgentsSeed(params);
 if (params.get('guide') === '1') localStorage.removeItem('gian.gettingStarted.hidden');
 else localStorage.setItem('gian.gettingStarted.hidden', '1');
 const agentsSeed = params.get('agents');
 // `&slack=<scenario>` (WS-3d): the Slack Bridge fixture adapter; its request log (with each caller's stack) is `window.__slackBridgeNetLog`.
-const slackHost = params.get('slack') ? createSlackBridgeFakeHost({ scenario: params.get('slack'), hang: params.get('slackhang'), bind: params.get('slackbind'), onboarding: params.get('slackonboarding') }) : null;
+const slackHost = params.get('slack') ? createSlackBridgeFakeHost({ scenario: params.get('slack'), hang: params.get('slackhang'), bind: params.get('slackbind'), onboarding: params.get('slackonboarding'), manage: params.get('slackmanage'), warning: params.get('slackwarning'), left: params.get('slackleft') }) : null;
+// v0.8.6: `&slackchannel=<what Slack refuses>`, #Build and Inbox in Slack: see acceptance/channel-slack-seed.ts.
+const channelSlack = setUpChannelSlackSeed(params.get('slackchannel'), slackHost, { bots, tell: frame => socket?.tell(frame) });
 if (slackHost) (window as unknown as { __slackBridgeNetLog?: unknown }).__slackBridgeNetLog = slackHost.requests;
 // `&proxies=<scenario>` / `&agentstate=v3|v6` (0.8.2 WS-4a): see acceptance/proxies-seed.ts.
 const proxiesSeed = setUpProxiesSeed(params, agentsSeed);
 const signedOut = params.get('auth') === 'signedout';
+// `&nine=in|out` (0.8.6): the nine official Agents, as the Host sends them.
+const nineSeed = setUpNineSeed(params.get('nine'), sync.sessions);
 // `&looks=1` (S09): an uploaded image for Inbox, a Letter look for Review, and
 // the owner's profile (name + Letter colour) — one look on every surface.
 if (params.get('looks') === '1') {
@@ -658,6 +682,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const content = fakeText(localFiles, new URL(url, location.origin).searchParams.get('path') ?? '');
     return content === null ? json({ error: 'not found' }, 404) : json({ content, size: content.length });
   }
+  const nine = nineSeed?.respond(url, init, bots);
+  if (nine) return nine;
   const proxied = proxiesSeed?.respond(url, init);
   if (proxied) return proxied;
   // v0.8.4 WS-B1: `&groups=1` plays a Host with group channels (the @ picker
@@ -667,6 +693,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (params.get('groups') === '1' && url === '/api/pa/group-settings') return json({ botExchangeCap: 3 });
   const history = historySeed?.(url, init);
   if (history) return history.then(({ status, body, text }) => (text === undefined ? json(body, status) : new Response(text, { status })));
+  const inSlack = channelSlack?.respond(url, init);
+  if (inSlack) return json(inSlack.body, inSlack.status);
   const joining = membersSeed?.respond(url, init);
   if (joining) return json(joining.body, joining.status);
   if (b2 && url === '/api/pa/remote-bots') return json({ items: [] });
@@ -686,7 +714,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ items: [{ memberId: SLACK_BOT_ID, environmentId: 'slack', environmentName: 'Slack', remoteBotId: SLACK_BOT_ID, name: 'Deploy Bot',
       icon: 'bot', color: 'plum', connected: true, allowExternalChannels: true, status: 'online', avatarUrl: SLACK_AVATAR, canDm: true }] });
   }
-  if (url === '/api/pa/bots') return json({ bots, agents: botCfg ? [
+  if (connectors?.agents && /^\/api\/agents(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') return json({ agents: agentsOf(connectors) });
+  if (url === '/api/pa/bots') return json({ bots, agents: connectors?.agents ? connectors.agents.map(agent => ({ ...agent, canRunBots: 'yes' })) : botCfg ? [
     { id: 'claude', name: 'Claude Code', canRunBots: 'yes' }, { id: 'codex', name: 'Codex', canRunBots: 'yes' },
     { id: 'gemini', name: 'Gemini CLI', canRunBots: 'yes' }, { id: 'plain', name: 'Plain shell agent', canRunBots: 'no' },
   ] : [], enabled: true });
@@ -727,6 +756,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ? '# Inbox\n- Owns acme-web releases and the e2e suite.\n- Never change e2e timeouts; fix waits instead.\n- Safari runs need --project=webkit.\n\n## People\n- You prefer short status updates in #release.'
       : `# ${path}\n- Notes for ${path}.` });
   }
+  if (url === '/api/mcp/agent-permissions' && params.get('connectors') === 'agents-loading') return new Promise(() => undefined);
+  if (url === '/api/mcp/agent-permissions' && params.get('connectors') === 'agents-failed') return json({ error: 'failed to load MCP permissions' }, 500);
   const connected = connectors?.respond(url, init);
   if (connected) {
     // `&slow=1`: long enough to see that something is on its way.
@@ -898,10 +929,15 @@ class HarnessSocket extends EventTarget {
     const frame = JSON.parse(data) as { type?: string; request_id?: string };
     if (frame.type === 'auth') { this.deliver({ type: 'auth_ok', user: 'owner' }); this.deliver(sync); }
     if (frame.type === 'sidechat:resume' && talkAll === 'side') this.deliver({ type: 'operation:result', request_id: frame.request_id, ok: true });
+    const screen = nineSeed && nineTerminal(frame);
+    if (screen) this.deliver(screen);
+    if (nineSeed) for (const answer of nineRefusal(frame)) this.deliver(answer);
   }
   close() { this.readyState = 3; }
 }
 (window as unknown as { WebSocket: unknown }).WebSocket = HarnessSocket;
+
+setUpAnswersSeed(params, frame => socket?.tell(frame), sync.sessions);
 
 if (params.get('toast') === '1') {
   setTimeout(() => {

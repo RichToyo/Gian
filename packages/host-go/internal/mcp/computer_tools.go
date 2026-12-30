@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
 const cuaGrant = "cua_*"
+
+var errAgentCUAOptOut = errors.New("Computer Use denied: agent_cua_opt_out")
 
 const ComputerUseEnabledConfigKey = "computer_use_enabled"
 
@@ -94,8 +96,12 @@ func (d *Dispatcher) cuaAccessCheck(ctx context.Context, a Actor, checkPermissio
 	if !a.HasGrant(cuaGrant) {
 		return computerLease{}, "missing_grant", errors.New("caller is not granted cua_* tools")
 	}
-	if a.Role == RolePABot && a.SearchScope != pa.SearchScopeDM && a.SearchScope != pa.SearchScopeChannel {
-		return computerLease{}, "external_group_denied", errors.New("cua_* tools are rejected for external_group turns")
+	excluded, reason := d.agentOptOuts(ctx, a)
+	if reason != "" {
+		return computerLease{}, reason, errors.New("Computer Use denied: " + reason)
+	}
+	if excluded[sqlite.MCPComputer] {
+		return computerLease{}, "agent_cua_opt_out", errAgentCUAOptOut
 	}
 	if on, err := ComputerUseEnabled(ctx, d); err != nil || !on {
 		return computerLease{}, "computer_use_disabled", errors.New("Computer Use is disabled in Gian settings")
@@ -135,9 +141,4 @@ func (d *Dispatcher) cuaAccessCheck(ctx context.Context, a Actor, checkPermissio
 		}
 	}
 	return state, "", nil
-}
-
-func (d *Dispatcher) cuaLease(ctx context.Context, a Actor) (computerLease, bool) {
-	state, _, err := d.cuaAccessCheck(ctx, a, false)
-	return state, err == nil
 }

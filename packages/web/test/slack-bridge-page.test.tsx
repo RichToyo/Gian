@@ -2,7 +2,7 @@
  * Settings › Slack Bridge page (v0.8.2 WS-3d, slack-bridge.md; acceptance in
  * plan.md WS-3d) against the fixture Host (harness/acceptance/
  * slack-bridge-seed.ts): capability gating per `reason` (and a 404) with no
- * Slack Bridge call; Connect, Replace and Shared app saves that leave no
+ * Slack Bridge call; Connect, Replace and Workspace setup saves that leave no
  * token in the DOM, storage, console, toasts or operation history; empty
  * token fields left out; 422 keeps the dialog with per-step results; a sent
  * `channelMap` without DMs; Stop relaying; live events; the switch and the
@@ -13,7 +13,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createSlackBridgeFakeHost, type SlackFakeHostOptions } from '../harness/acceptance/slack-bridge-seed.js';
 import { MenuProvider } from '../src/ui/index.js';
-import { getSnapshot as feedbackSnapshot, resolveConfirm } from '../src/feedback.js';
+import { getSnapshot as feedbackSnapshot } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SlackBridgePage } from '../src/settings/pages/SlackBridgePage.js';
 import { connectSlackBridgeApp, showBridgeSetting } from '../src/settings/slack-bridge/app-bridge.js';
@@ -165,20 +165,19 @@ describe('the connected page', () => {
     expect(screen.getByTestId('sb-bridge-state')).toHaveTextContent('Running');
     expect(screen.getByTestId('sb-bridge-title')).toHaveTextContent('The bridge is running');
     expect(screen.getByTestId('sb-bridge-summary')).toHaveTextContent('2 of 4 bots connected · Tokens are encrypted with the macOS Keychain');
-    // 0.8.3: the owner token is its own row.
-    expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Not set');
     await page('bots');
     const ops = screen.getByTestId('sb-bot-bot-01');
     expect(ops).toHaveAccessibleName(/^Gian Ops, Connected, Direct message ready · since 09:12$/);
     expect(within(ops).getByText('@gian-ops · Direct message ready · since 09:12')).toBeInTheDocument();
     expect(within(screen.getByTestId('sb-bot-bot-03')).getByTestId('sb-bot-connect-bot-03')).toHaveTextContent('Connect…');
+    // v0.8.6: the app of the whole workspace stands above them, once.
+    expect(screen.getByTestId('sb-setup-bot')).toHaveTextContent('Bot tokenxoxb-••••');
+    expect(screen.getByTestId('sb-setup-app')).toHaveTextContent('App-level tokenxapp-••••');
+    expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Not set');
     await page('channels');
     const relayed = screen.getByTestId('sb-relayed');
     expect(within(relayed).getByText('design-review')).toBeInTheDocument();
     expect(within(relayed).queryByText('Gian Ops')).toBeNull();
-    // The legacy shared app lists bot and app-level tokens only.
-    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('Bot token xoxb-•••• · App-level token xapp-••••');
-    expect(screen.getByTestId('sb-shared-row')).not.toHaveTextContent('user token');
   });
 
   it('shows the error note with Replace tokens…, and the direct message note with Try again', async () => {
@@ -194,7 +193,7 @@ describe('the connected page', () => {
     const { user, sent } = setup({ scenario: 'dm-error' });
     await page('bots');
     const note = screen.getByTestId('sb-bot-dm-bot-01');
-    expect(note).toHaveTextContent('Slack can’t find your member ID. Check it under You on Slack.');
+    expect(note).toHaveTextContent('Slack can’t find your member ID. Check it under Workspace setup.');
     expect(note).toHaveTextContent('conversations.open: user_not_found');
     await user.click(screen.getByTestId('sb-bot-dm-retry-bot-01'));
     await waitFor(() => expect(screen.queryByTestId('sb-bot-dm-bot-01')).toBeNull());
@@ -294,32 +293,46 @@ describe('tokens are write-only', () => {
     expectNowhere(APP_TOKEN, storeSpies);
   });
 
-  it('Shared app: Check with Slack sends the typed token, Save sends only the changed fields ("" removes), never a user token', async () => {
+  it('Gian’s app: Check with Slack sends the typed tokens, Save sends only those, at once', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'connected' });
-    await page('channels');
-    await user.click(screen.getByTestId('sb-shared-more'));
+    await page('bots');
+    await user.click(screen.getByTestId('sb-setup-more'));
     await user.click(await screen.findByRole('menuitem', { name: 'Replace tokens…' }));
-    const dialog = await screen.findByTestId('sb-shared-dialog');
-    // 0.8.3: the owner token is not part of the shared app any more.
-    expect(screen.queryByTestId('sb-shared-row-user')).toBeNull();
-    await user.click(screen.getByTestId('sb-shared-replace-app'));
-    await user.type(screen.getByTestId('sb-shared-app-token'), APP_TOKEN);
-    await user.click(screen.getByTestId('sb-shared-check'));
-    const result = await screen.findByTestId('sb-shared-result');
-    expect(result).toHaveTextContent('Connection works');
-    expect(sent('POST', '/api/slack-bridge/primary/test').map(request => request.body)).toEqual([{ appToken: APP_TOKEN }]);
-    await user.click(screen.getByTestId('sb-shared-remove-bot'));
-    const asked = feedbackSnapshot().confirms.at(-1)!;
-    expect(asked).toMatchObject({ title: 'Remove the bot token?', danger: true });
-    expect(within(dialog).queryByText('Removed when you save.')).toBeNull();
-    await act(async () => resolveConfirm(asked.id, true));
-    expect(screen.getByTestId('sb-shared-row-bot')).toHaveTextContent('Removed when you save.');
-    await user.click(screen.getByTestId('sb-shared-save'));
-    await waitFor(() => expect(screen.queryByTestId('sb-shared-dialog')).toBeNull());
-    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ primaryBotToken: '', primaryAppToken: APP_TOKEN }]);
-    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('No bot token · App-level token xapp-••••');
-    expect(lastToast()).toBe('Shared app tokens saved.');
+    const dialog = await screen.findByTestId('sb-setup-tokens-dialog');
+    expect(within(dialog).getByRole('heading')).toHaveTextContent('Replace tokens of Gian’s Slack app');
+    expect(screen.getByTestId('sb-setup-tokens-save')).toBeDisabled();
+    await user.type(screen.getByTestId('sb-setup-app-input'), APP_TOKEN);
+    await user.type(screen.getByTestId('sb-setup-user-input'), USER_TOKEN);
+    for (const kind of ['bot', 'app', 'user']) {
+      expect(screen.getByTestId(`sb-setup-${kind}-input`)).toHaveAttribute('type', 'password');
+      expect(screen.getByTestId(`sb-setup-${kind}-input`)).toHaveAttribute('autocomplete', 'off');
+    }
+    expect(dialog.innerHTML).not.toContain(USER_TOKEN);
+    await user.click(screen.getByTestId('sb-setup-tokens-check'));
+    expect(await screen.findByTestId('sb-setup-tokens-result')).toHaveTextContent('Connection works');
+    expect(sent('POST', '/api/slack-bridge/primary/test').map(request => request.body)).toEqual([{ appToken: APP_TOKEN, userToken: USER_TOKEN }]);
+    await user.click(screen.getByTestId('sb-setup-tokens-save'));
+    await waitFor(() => expect(screen.queryByTestId('sb-setup-tokens-dialog')).toBeNull());
+    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ primaryAppToken: APP_TOKEN, userToken: USER_TOKEN }]);
+    expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Saved');
+    expect(lastToast()).toBe('Saved for Gian’s Slack app.');
     expectNowhere(APP_TOKEN, storeSpies);
+    expectNowhere(USER_TOKEN, storeSpies);
+  });
+
+  it.each([
+    ['bot', 'Remove the bot token?', { primaryBotToken: '' }],
+    ['app', 'Remove the app-level token?', { primaryAppToken: '' }],
+  ])('removes the %s token alone, after asking', async (kind, title, body) => {
+    const { user, sent } = setup({ scenario: 'connected' });
+    await page('bots');
+    await user.click(screen.getByTestId(`sb-setup-${kind}-more`));
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove…' }));
+    expect(await screen.findByTestId(`sb-clear-${kind}-dialog`)).toHaveTextContent(title);
+    expect(sent('PUT', '/api/slack-bridge/config')).toHaveLength(0);
+    await user.click(screen.getByTestId(`sb-clear-${kind}-confirm`));
+    await waitFor(() => expect(screen.getByTestId(`sb-setup-${kind}-state`)).toHaveTextContent('Not set'));
+    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([body]);
   });
 });
 
@@ -328,7 +341,7 @@ describe('its parts', () => {
     const { user } = setup({ scenario: 'connected' });
     await page('channels');
     expect(screen.getByTestId('sb-part-channels')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByTestId('sb-owner-input')).toBeNull();
+    expect(screen.queryByTestId('sb-setup')).toBeNull();
     await user.click(screen.getByTestId('sb-bridge-switch'));
     await waitFor(() => expect(screen.getByTestId('sb-bridge-state')).toHaveTextContent('Off'));
     cleanup();
@@ -338,8 +351,11 @@ describe('its parts', () => {
   });
 
   it.each([
-    ['settings-control-slackBridge.ownerToken', 'sb-part-overview'],
+    ['settings-control-slackBridge.workspace', 'sb-part-bots'],
+    ['settings-control-slackBridge.ownerToken', 'sb-part-bots'],
     ['settings-control-slackBridge.appManagement', 'sb-part-bots'],
+    ['settings-control-slackBridge.member', 'sb-part-bots'],
+    ['settings-control-slackBridge.autoChannels', 'sb-part-bots'],
     ['settings-control-slackBridge.channels', 'sb-part-channels'],
   ])('a search for %s opens the part it stands in, also while the page is open', async (anchor, tab) => {
     setup({ scenario: 'connected' });
@@ -361,24 +377,24 @@ describe('its parts', () => {
   it('keeps what is typed while another part is open, and says there why Save waits', async () => {
     const { user, sent } = setup({ scenario: 'connected' });
     await page();
-    const owner = screen.getByTestId('sb-owner-input');
-    await user.clear(owner);
-    await user.type(owner, 'nonsense');
+    const code = screen.getByTestId('sb-reaction-thinking-input');
+    await user.clear(code);
+    await user.type(code, 'not valid!');
     expect(screen.queryByTestId('sb-savebar-where')).toBeNull();
     await page('channels');
-    expect(screen.getByTestId('sb-savebar-summary')).toHaveTextContent('member ID');
+    expect(screen.getByTestId('sb-savebar-summary')).toHaveTextContent('1 reaction');
     expect(screen.getByTestId('sb-save')).toBeDisabled();
     expect(screen.getByTestId('sb-part-overview-needs')).toHaveTextContent('1');
     const where = screen.getByTestId('sb-savebar-where');
-    expect(where).toHaveTextContent('Overview: Member IDs start with U or W.');
+    expect(where).toHaveTextContent('Overview: Use a Slack emoji shortcode, such as :eyes:.');
     await user.click(where);
-    expect(screen.getByTestId('sb-owner-input')).toHaveValue('nonsense');
-    await user.clear(screen.getByTestId('sb-owner-input'));
-    await user.type(screen.getByTestId('sb-owner-input'), 'U0EXAMPLE09');
+    expect(screen.getByTestId('sb-reaction-thinking-input')).toHaveValue('not valid!');
+    await user.clear(screen.getByTestId('sb-reaction-thinking-input'));
+    await user.type(screen.getByTestId('sb-reaction-thinking-input'), 'hourglass');
     await page('bots');
     await user.click(screen.getByTestId('sb-save'));
     await waitFor(() => expect(screen.queryByTestId('sb-savebar')).toBeNull());
-    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ ownerSlackUserId: 'U0EXAMPLE09' }]);
+    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ thinkingEmoji: 'hourglass' }]);
   });
 });
 
@@ -417,47 +433,90 @@ describe('the save bar', () => {
     expect(sent('PUT', '/api/slack-bridge/config')[0]?.body).toEqual({ thinkingEmoji: 'hourglass_flowing_sand', doneEmoji: 'off' });
   });
 
-  it('shows a member ID the Host rejects under the field, and other failures in the bar with Try again', async () => {
-    let fail: 'member' | 'server' = 'member';
+  it('shows a failed save in the bar, with Try again', async () => {
     const { user } = setup({
       scenario: 'connected',
-      override: (method, path) => {
-        if (method !== 'PUT' || path !== '/api/slack-bridge/config') return null;
-        return fail === 'member'
-          ? json({ code: 'INVALID_ARGUMENT', error: 'ownerSlackUserId must be a Slack member ID' }, 400)
-          : json({ code: 'INTERNAL_ERROR', error: 'disk full' }, 500);
-      },
+      override: (method, path) => (method === 'PUT' && path === '/api/slack-bridge/config' ? json({ code: 'INTERNAL_ERROR', error: 'disk full' }, 500) : null),
     });
     await page();
-    const owner = screen.getByTestId('sb-owner-input');
-    await user.clear(owner);
-    await user.type(owner, 'U0EXAMPLE02');
-    await user.click(screen.getByTestId('sb-save'));
-    await waitFor(() => expect(owner).toHaveAttribute('aria-invalid', 'true'));
-    expect(screen.getByText('Member IDs start with U or W.')).toBeInTheDocument();
-    fail = 'server';
+    const code = screen.getByTestId('sb-reaction-thinking-input');
+    await user.clear(code);
+    await user.type(code, 'hourglass');
     await user.click(screen.getByTestId('sb-save'));
     const bar = screen.getByTestId('sb-savebar');
     await waitFor(() => expect(bar).toHaveAttribute('data-state', 'failed'));
     // 0.8.3: a 500 reads as its friendly sentence, never the Host's raw text.
     expect(within(bar).getByRole('alert')).toHaveTextContent('Couldn’t save. Gian couldn’t save this on this Mac. Try again.');
     expect(screen.getByTestId('sb-save')).toHaveTextContent('Try again');
-    expect(owner).toHaveValue('U0EXAMPLE02');
+    expect(code).toHaveValue(':hourglass:');
   });
 
   it('holds Settings while edits are unsaved, so leaving asks first (session-navigation-entry.test.tsx)', async () => {
     const { user } = setup({ scenario: 'connected' });
     await page();
     expect(tabStays('settings')).toBe(false);
-    await user.type(screen.getByTestId('sb-owner-input'), '9');
+    await user.type(screen.getByTestId('sb-reaction-thinking-input'), '9');
     expect(tabStays('settings')).toBe(true);
     await user.click(screen.getByTestId('sb-save-discard'));
-    expect(screen.getByTestId('sb-owner-input')).toHaveValue('U0EXAMPLE01');
+    expect(screen.getByTestId('sb-reaction-thinking-input')).toHaveValue(':eyes:');
     expect(tabStays('settings')).toBe(false);
   });
 });
 
 describe('applies at once', () => {
+  it('your member ID: a wrong one can’t be saved, one the Host refuses is marked, the right one is kept', async () => {
+    let refuse = true;
+    const { user, sent } = setup({
+      scenario: 'connected',
+      override: (method, path) => (refuse && method === 'PUT' && path === '/api/slack-bridge/config' ? json({ code: 'INVALID_ARGUMENT', error: 'ownerSlackUserId must be a Slack member ID' }, 400) : null),
+    });
+    await page('bots');
+    await user.click(screen.getByTestId('sb-setup-member-more'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Change…' }));
+    const field = await screen.findByTestId('sb-owner-input');
+    expect(field).toHaveValue('U0EXAMPLE01');
+    await user.clear(field);
+    await user.type(field, 'nonsense');
+    expect(screen.getByTestId('sb-member-save')).toBeDisabled();
+    await user.tab();
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    await user.clear(field);
+    await user.type(field, ' U0EXAMPLE09 ');
+    await user.click(screen.getByTestId('sb-member-save'));
+    await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'));
+    expect(screen.getByText('Member IDs start with U or W.')).toBeInTheDocument();
+    refuse = false;
+    await user.click(screen.getByTestId('sb-member-save'));
+    await waitFor(() => expect(screen.queryByTestId('sb-member-dialog')).toBeNull());
+    expect(sent('PUT', '/api/slack-bridge/config').at(-1)!.body).toEqual({ ownerSlackUserId: 'U0EXAMPLE09' });
+    expect(screen.getByTestId('sb-setup-member')).toHaveTextContent('U0EXAMPLE09');
+    expect(lastToast()).toBe('Your member ID was saved.');
+  });
+
+  it('Create Slack channels automatically: on at once, back with a toast when it fails, off without the bot token', async () => {
+    let fail = false;
+    const { user, sent } = setup({
+      scenario: 'connected',
+      override: (method, path) => (fail && method === 'PUT' && path === '/api/slack-bridge/config' ? json({ code: 'INTERNAL_ERROR', error: 'boom' }, 500) : null),
+    });
+    await page('bots');
+    const toggle = screen.getByTestId('sb-auto-switch');
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ autoChannels: true }]);
+    expect(screen.queryByTestId('sb-savebar')).toBeNull();
+    fail = true;
+    await user.click(toggle);
+    await waitFor(() => expect(lastToast()).toBe('Couldn’t turn off automatic channels. Gian couldn’t save this on this Mac. Try again.'));
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    cleanup();
+    __resetKeptStateForTests();
+    setup({ scenario: 'setup' });
+    await page('bots');
+    expect(screen.getByTestId('sb-auto-switch')).toBeDisabled();
+    expect(screen.getByTestId('sb-auto-row')).toHaveTextContent('Save the bot token first.');
+  });
+
   it('Stop relaying asks first (local history is kept), then sends DELETE /channels/{gianConvId} and the row leaves', async () => {
     const { user, sent } = setup({ scenario: 'connected' });
     await page('channels');
@@ -545,6 +604,8 @@ describe('live status', () => {
     expect(row).toHaveAttribute('data-state', 'error');
     expect(within(row).getByText('Failed')).toBeInTheDocument();
     expect(screen.getByTestId('sb-announce')).toHaveTextContent('Research, Failed');
+    // For a screen reader only.
+    expect(screen.getByTestId('sb-announce')).toHaveClass('visually-hidden');
     expect(screen.getByTestId('sb-bridge-state')).toHaveTextContent('Needs attention');
     expect(screen.getByTestId('sb-part-bots-needs')).toHaveTextContent('1');
   });

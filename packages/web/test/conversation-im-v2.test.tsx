@@ -26,7 +26,7 @@ import { ConversationView, type ImSurface, type RightPane } from '../src/convers
 import type { BotLook } from '../src/conversations/ConversationMessages.js';
 import { notifyImLiveRefresh } from '../src/conversations/im-live-refresh.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras, type MockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras, type MockLocalImExtras } from '../harness/fixtures/local-im-extras-mock.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type {
   ConversationDirectory,

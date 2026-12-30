@@ -1,5 +1,6 @@
 /**
- * UI Operation Layer: 0.8 Connectors & per-bot MCP opt-out writes.
+ * UI Operation Layer: 0.8 Connectors, the switch of a server for an agent, and
+ * the older ones for a bot.
  * Each write is a registered `pending` operation on the app's dispatcher
  * (`operations/bots.ts` `define`); `connectors8/connectors-adapter.ts` awaits
  * their plain results instead of calling `fetch` directly.
@@ -7,7 +8,9 @@
 import {
   type ConnectorHealthApiResponse,
   type ConnectorTestApiResponse,
+  type McpAgentPermission,
   checkConnectorHealth,
+  saveMcpAgentPermission,
   savePaBotMcpOptOuts,
   testConnector,
 } from '../api.js';
@@ -29,4 +32,10 @@ export const runSetConnectorOptOut = define<{ botId: string; optOuts: string[] }
   'connector.setOptOut',
   input => `connector-opt-out:${input.botId}:${input.optOuts.join(',')}`,
   input => savePaBotMcpOptOuts(input.botId, input.optOuts),
+);
+
+export const runSetAgentPermission = define<McpAgentPermission, McpAgentPermission>(
+  'connector.setAgentPermission',
+  input => `connector-agent:${input.sourceId}:${input.agentId}:${input.enabled}`,
+  input => saveMcpAgentPermission(input),
 );

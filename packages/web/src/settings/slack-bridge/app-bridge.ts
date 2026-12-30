@@ -29,6 +29,8 @@ export interface SlackBridgeAppBridge {
   openBots?: (() => void) | null;
   /** Opens a conversation of this Mac in its tab. */
   openConversation?: ((channelId: string) => void) | null;
+  /** Opens Settings at the Workspace setup card (v0.8.6). */
+  openSetup?: (() => void) | null;
 }
 
 let current: SlackBridgeAppBridge = {};
@@ -55,6 +57,9 @@ export function useSlackBridgeApp(): SlackBridgeAppBridge {
   return useSyncExternalStore(subscribe, () => current, () => current);
 }
 
+/** The same for who isn't a component: a toast's button. */
+export const slackBridgeApp = (): SlackBridgeAppBridge => current;
+
 /** Opens Bots: the app's handler, else the rail's Bots button. */
 export function openBots(bridge: SlackBridgeAppBridge): void {
   if (bridge.openBots) { bridge.openBots(); return; }
@@ -67,8 +72,11 @@ export type BridgePart = 'overview' | 'bots' | 'channels';
 export const BRIDGE_PART = 'slack-bridge:part';
 
 const PART_OF: Record<string, BridgePart> = {
-  'settings-control-slackBridge.ownerToken': 'overview',
+  'settings-control-slackBridge.workspace': 'bots',
+  'settings-control-slackBridge.ownerToken': 'bots',
   'settings-control-slackBridge.appManagement': 'bots',
+  'settings-control-slackBridge.member': 'bots',
+  'settings-control-slackBridge.autoChannels': 'bots',
   'settings-control-slackBridge.channels': 'channels',
 };
 

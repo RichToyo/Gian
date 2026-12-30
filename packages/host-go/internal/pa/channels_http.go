@@ -1,6 +1,7 @@
 package pa
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 	"github.com/google/uuid"
 )
 
@@ -318,12 +320,10 @@ func (e *Engine) handlePutGroupSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "botExchangeCap must be positive"})
 		return
 	}
-	e.writeMu.Lock()
-	_, err := e.db.Writer().ExecContext(r.Context(), `
+	_, err := writeguard.Exec(r.Context(), &e.writeMu, e.db.Writer(), `
 		INSERT INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
 	`, paGroupExchangeCapKey, strconv.Itoa(body.BotExchangeCap))
-	e.writeMu.Unlock()
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1747,6 +1747,28 @@ func (e *Engine) ExtractAssistantTurnReply(ctx context.Context, sessionID, turnI
 	return e.extractAssistantTurnReply(ctx, sessionID, turnID)
 }
 
+// AssistantTurnReply is ExtractAssistantTurnReply for a caller that has to know whether the text is
+// complete. A turn that is gone is an error, too: nobody can tell what it said.
+func (e *Engine) AssistantTurnReply(ctx context.Context, turnID string) (string, error) {
+	if err := e.db.Reader().QueryRowContext(ctx, `SELECT id FROM turns WHERE id = ?`, turnID).Scan(&turnID); err != nil {
+		return "", fmt.Errorf("read turn: %w", err)
+	}
+	rows, err := e.db.Reader().QueryContext(ctx, `
+		SELECT id,COALESCE(turn_id,''),COALESCE(call_id,''),type,data,created_at FROM events
+		WHERE turn_id = ? AND session_id = (SELECT session_id FROM turns WHERE id = ?)
+		ORDER BY COALESCE(sequence, rowid) ASC, rowid ASC
+	`, turnID, turnID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	text := e.assembleTurnReply(ctx, rows)
+	if err := cmp.Or(rows.Err(), ctx.Err()); err != nil {
+		return "", err
+	}
+	return text, nil
+}
+
 // extractAssistantTurnReply assembles the final assistant text emitted for (sessionID, turnID).
 func (e *Engine) extractAssistantTurnReply(ctx context.Context, sessionID, turnID string) string {
 	if sessionID == "" {
@@ -1774,7 +1796,10 @@ func (e *Engine) extractAssistantTurnReply(ctx context.Context, sessionID, turnI
 		return ""
 	}
 	defer rows.Close()
+	return e.assembleTurnReply(ctx, rows)
+}
 
+func (e *Engine) assembleTurnReply(ctx context.Context, rows *sql.Rows) string {
 	var order []string
 	parts := map[string]string{}
 	for _, rec := range e.transcriptRows(ctx, rows) {

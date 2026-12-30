@@ -267,7 +267,17 @@ func PrepareLaunch(
 			}
 			pruneLaneLogs(filepath.Join(laneDir, "log"))
 
-			merged := readUserAgySettings(filepath.Join(appData, "settings.json"))
+			merged := map[string]any{}
+			if profile.HostOnly {
+				if !IsIsolatedWorkerBinary(binaryPath, qual) {
+					return nil, fmt.Errorf("host_only requires a qualified isolated worker")
+				}
+				if _, err := os.Lstat(filepath.Join(appData, "skills")); !os.IsNotExist(err) {
+					return nil, fmt.Errorf("host_only requires an empty Antigravity skills directory tree")
+				}
+			} else {
+				merged = readUserAgySettings(filepath.Join(appData, "settings.json"))
+			}
 			for k, v := range profile.Settings {
 				merged[k] = v
 			}

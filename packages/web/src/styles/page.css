@@ -12,6 +12,9 @@
   color: var(--text); font: var(--fw-regular) var(--fs-text)/var(--lh-text) var(--font-sans);
 }
 .ui-page.is-side { max-width: none; padding: 0 var(--page-side-near) var(--page-side-near); }
+/* A table may be as wide as the pane; words and rows stay as they are elsewhere. */
+.ui-page.is-wide { max-width: none; }
+.ui-page.is-wide :is(.ui-alert, .ui-section, .ui-section-foot) { max-width: var(--page-w); }
 
 /* Under a header it scrolls, and the header stays. */
 .ui-page-body { flex: 1; min-height: 0; overflow-y: auto; }

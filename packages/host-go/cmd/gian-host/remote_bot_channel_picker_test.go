@@ -506,10 +506,11 @@ func waitForCompanyIMConnected(t *testing.T, svc *im.Service, srv *mockCompanyIM
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		st, err := svc.Status(context.Background())
+		// The socket first: the service also counts as connected after the first download, before it opens the socket.
 		srv.mu.Lock()
 		wsCount := len(srv.wsConns)
 		srv.mu.Unlock()
+		st, err := svc.Status(context.Background())
 		if err == nil && st.State == im.AccountStateEnrolled && st.ConnectionState == im.ConnConnected && wsCount > 0 {
 			return
 		}

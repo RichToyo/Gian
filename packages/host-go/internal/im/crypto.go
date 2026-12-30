@@ -507,15 +507,6 @@ type FileKeyStore struct {
 	trustedRoot string
 }
 
-// NewFileKeyStore creates a hardened FileKeyStore using MacOSKeychainVault.
-func NewFileKeyStore(path string) *FileKeyStore {
-	return NewFileKeyStoreWithOptions(FileKeyStoreOptions{
-		Path:      path,
-		ProfileID: "default",
-		Vault:     NewMacOSKeychainVault(""),
-	})
-}
-
 // NewFileKeyStoreWithOptions creates a FileKeyStore with explicit profile binding, KeyVault, and TrustedRoot.
 func NewFileKeyStoreWithOptions(opts FileKeyStoreOptions) *FileKeyStore {
 	profile := strings.TrimSpace(opts.ProfileID)
@@ -529,12 +520,6 @@ func NewFileKeyStoreWithOptions(opts FileKeyStoreOptions) *FileKeyStore {
 		trustedRoot: strings.TrimSpace(opts.TrustedRoot),
 	}
 }
-
-// Path returns the backing key file path.
-func (s *FileKeyStore) Path() string { return s.path }
-
-// ProfileID returns the bound KeyVault profile identifier.
-func (s *FileKeyStore) ProfileID() string { return s.profileID }
 
 // CheckReady verifies that the backing KeyVault is configured and able to seal
 // material for this profile, and that the confined key directory is accessible

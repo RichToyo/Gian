@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProductExecutor, ProxyCatalogEntry, UserAgentStatus } from '@gian/shared';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
-import { createFixtureProxiesApi, fixtureCatalog, type FixtureProxiesOptions } from '../src/agents/proxy-fixtures.js';
+import { createFixtureProxiesApi, fixtureCatalog, type FixtureProxiesOptions } from '../harness/fixtures/proxy-fixtures.js';
 import { homepageLabel, proxyHomepage } from '../src/agents/proxy-model.js';
 import { invalidateAgentCache, loadProxyList, type ProxyItem, type ProxyPluginEntry } from '../src/api.js';
 import { builtInAgentLogo, canonicalAgentPluginId } from '../src/components/agent-logos.js';

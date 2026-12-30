@@ -2090,11 +2090,6 @@ func writeCanonicalVal(h interface{ Write([]byte) (int, error) }, v any) {
 	}
 }
 
-func sha256HexBytes(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
 type progressHeartbeat struct {
 	emit     func(stage, detail string)
 	interval time.Duration

@@ -12,7 +12,7 @@ import { BotMessageStatus } from '../src/bots/BotConversation.js';
 import { followMacClock } from '../src/clock.js';
 import { answeredHere } from '../src/conversations/answered-text.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { searchTime } from '../src/conversations/HistoryRows.js';
 import type { ConversationHistory } from '../src/conversations/shared-types.js';
 import { EN } from '../src/i18n/en.js';

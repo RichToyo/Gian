@@ -69,8 +69,6 @@ const WS_TYPE_EXEMPTIONS = new Set([
  */
 export const REST_MUTATION_TO_OPERATION = {
   markInboxRead: ['inbox.markRead'],
-  markInboxUnread: ['inbox.markUnread'],
-  skipInboxVersion: ['inbox.skipVersion'],
   mergeSession: ['session.merge'],
   dropSession: ['session.drop'],
   uploadAttachment: ['message.uploadAttachment'],
@@ -104,6 +102,7 @@ export const REST_MUTATION_TO_OPERATION = {
   updateAgent: ['agent.patch', 'agent.setPath', 'agent.switchProxy'],
   deleteAgent: ['agent.delete'],
   recheckAgentRuntime: ['agent.recheckRuntime'],
+  startAgentLogin: ['agent.startLogin'],
   pickAgentCliPath: ['agent.pickCliPath'],
   pickAgentRuntime: ['agent.pickRuntime'],
   pickAgentHome: ['agent.pickHome'],
@@ -129,9 +128,10 @@ export const REST_MUTATION_TO_OPERATION = {
   updateSchedule: ['schedule.update'],
   scheduleAction: ['schedule.pause', 'schedule.resume', 'schedule.runNow', 'schedule.archive'],
   resolveScheduleConfirmation: ['schedule.resolveConfirmation'],
-  // Connectors & per-bot MCP opt-outs (0.8 M7).
+  // Connectors, a server's switch for an agent (v0.8.6), and the older one for a bot (0.8 M7).
   checkConnectorHealth: ['connector.checkHealth'],
   testConnector: ['connector.test'],
+  saveMcpAgentPermission: ['connector.setAgentPermission'],
   savePaBotMcpOptOuts: ['connector.setOptOut'],
   // Bots (0.7): every write under /api/pa (operations/bots.ts).
   createPaBot: ['bot.create'],
@@ -139,6 +139,8 @@ export const REST_MUTATION_TO_OPERATION = {
   sendPaBotMessage: ['bot.sendMessage'],
   answerPaBotAsk: ['bot.answerAsk'],
   updatePaBot: ['bot.updateInstructions', 'bot.updateLook', 'bot.switchAgent'],
+  setPaBotFirstReply: ['bot.firstReply'],
+  savePaQuickReplies: ['bot.firstReplies'],
   pausePaBot: ['bot.pause'],
   deletePaBot: ['bot.delete'],
   createPaBotConnector: ['bot.createConnector'],
@@ -149,7 +151,7 @@ export const REST_MUTATION_TO_OPERATION = {
   cancelPaJobRequest: ['bot.cancelJob'],
   setPaBotReaction: ['bot.channel.react'],
   // Slack Bridge (v0.8.2 WS-3d): every /api/slack-bridge write (operations/slack-bridge.ts).
-  updateSlackBridgeConfig: ['slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens', 'slackBridge.saveOwnerToken'],
+  updateSlackBridgeConfig: ['slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens'],
   upsertSlackBridgeBot: ['slackBridge.bindBot'],
   deleteSlackBridgeBot: ['slackBridge.unbindBot'],
   testSlackBridgeBot: ['slackBridge.testBot'],

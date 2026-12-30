@@ -244,10 +244,11 @@ export interface ApprovalActionContext {
 
 /** The decision channel every interaction card reports through. The host app
  *  owns the mutation; the card only returns the Host-given opaque action id
- *  and the collected values. */
+ *  and the collected values. No decision: the id says it all, and nobody here
+ *  knows whether it means yes or no (approval-answer.ts). */
 export type OnApprove = (
   approvalId: string,
-  decision: import('@gian/shared').ApprovalDecision,
+  decision: import('@gian/shared').ApprovalDecision | undefined,
   answers?: Record<string, string | boolean | string[]>,
   context?: ApprovalActionContext,
 ) => void;

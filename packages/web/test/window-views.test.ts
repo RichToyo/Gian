@@ -1,6 +1,6 @@
 // Three views with their own tabs, and the pages over them (v0.8.4).
 import { describe, expect, it } from 'vitest';
-import { closeTab, initialWorkbench, type PageRef, type TabRef } from '../src/workbench/model.js';
+import { closeTabs, initialWorkbench, type PageRef, type TabRef } from '../src/workbench/model.js';
 import {
   changeView,
   changeViews,
@@ -141,7 +141,7 @@ describe('Settings, Agents, Automations and Connectors', () => {
 
 it('a closed tab comes back in the view on screen, also from a page over it', () => {
   let state = all(channel('build'), channel('release'), chat('a'));
-  state = changeViews(state, tabs => closeTab(closeTab(tabs, 'conversation:build'), 'chat:a'));
+  state = changeViews(state, tabs => closeTabs(closeTabs(tabs, ['conversation:build']), ['chat:a']));
   state = showPage(showView(state, 'im'), 'settings');
   state = reopenIn(state, () => true);
   expect([state.view, state.over, rows(state)]).toEqual(['im', [], { im: ['conversation:build*', 'conversation:release'], bots: [], files: [] }]);
@@ -247,7 +247,7 @@ describe('stored', () => {
   });
 
   it('a view emptied by hand stays empty', () => {
-    const state = changeView(all(channel('build'), chat('a')), 'bots', tabs => closeTab(tabs, 'chat:a'));
+    const state = changeView(all(channel('build'), chat('a')), 'bots', tabs => closeTabs(tabs, ['chat:a']));
     expect([row(again(state), 'bots'), again(state).view]).toEqual([[], 'bots']);
   });
 });

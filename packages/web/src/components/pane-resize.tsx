@@ -2,22 +2,21 @@
  * Drag-resizable right panes (0.7.4 owner review): the one right pane of a
  * page (RightPane.tsx), which says how narrow and how wide it may be.
  *
- * - The handle sits on the pane's left edge: drag it, or focus it and use
- *   ←/→ (Shift for bigger steps), Home (narrowest) and End (widest).
+ * - The handle sits on the pane's left edge. Its drag, keys, stops and
+ *   double-click are those of every divider (workbench/use-sash.ts).
  * - The owner's width persists on this device per pane kind
  *   (`gian.pane.width.<id>`); a smaller window shows it narrower without
- *   forgetting it. Double-click resets to the default.
+ *   forgetting it. Back at the default it follows the page again.
  *
  * While dragging, only a CSS custom property on the container changes (no
  * render per pixel); the width is committed on release.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useT } from '../i18n/index.js';
-import { tip } from '../ui/index.js';
+import { MAGNET } from '../workbench/detents.js';
+import { useSash } from '../workbench/use-sash.js';
 import '../styles/pane-resize.css';
 
-const STEP = 16;
-const BIG_STEP = 64;
 const KEY_PREFIX = 'gian.pane.width.';
 
 export const paneWidthKey = (id: string) => `${KEY_PREFIX}${id}`;
@@ -52,6 +51,8 @@ export interface PaneWidthOptions {
   defaultWidth?: number | (() => number);
   /** The widest for the current layout. */
   max: () => number;
+  /** Where a drag holds, the most important first. */
+  stops?: () => readonly number[];
   /** The container whose CSS property carries the width while dragging. */
   target?: RefObject<HTMLElement | null>;
   cssVar?: string;
@@ -67,8 +68,11 @@ export interface PaneWidth {
   width: number;
   min: number;
   max: number;
-  /** Shows `px` while dragging, without committing it. */
-  preview(px: number): void;
+  /** The default now. */
+  initial: number;
+  stops(): readonly number[];
+  /** Shows `px` while dragging, without committing it; null: the width it has. */
+  preview(px: number | null): void;
   /** Commits and remembers `px` (clamped). */
   commit(px: number): void;
   /** Back to the default; forgets the owner's width. */
@@ -77,9 +81,11 @@ export interface PaneWidth {
   bounds(): { min: number; max: number };
 }
 
-export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar, enabled = true }: PaneWidthOptions): PaneWidth {
+export function usePaneWidth({ id, min, defaultWidth = min, max, stops, target, cssVar, enabled = true }: PaneWidthOptions): PaneWidth {
   const maxRef = useRef(max);
   maxRef.current = max;
+  const stopsRef = useRef(stops);
+  stopsRef.current = stops;
   const fallbackRef = useRef(defaultWidth);
   fallbackRef.current = defaultWidth;
   const fallbackNow = useCallback(() => {
@@ -116,24 +122,29 @@ export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar,
   }, [refit, target, enabled]);
 
   const width = enabled ? clamp(current.preferred ?? fallback, min, current.max) : fallback;
-  const preview = useCallback((px: number) => {
+  const widthRef = useRef(width);
+  widthRef.current = width;
+  const preview = useCallback((px: number | null) => {
     const element = target?.current;
-    if (element && cssVar) element.style.setProperty(cssVar, `${px}px`);
+    if (element && cssVar) element.style.setProperty(cssVar, `${px ?? widthRef.current}px`);
   }, [target, cssVar]);
   const commit = useCallback((px: number) => {
     const { min: low, max: high } = bounds();
     const next = clamp(px, low, high);
-    writeStored(id, next);
-    setState(previous => ({ ...previous, id, preferred: next, max: high }));
+    // On the default it follows the page. At the narrowest it was made narrow.
+    const wide = fallbackNow();
+    const preferred = next === wide && next > low ? null : next;
+    writeStored(id, preferred);
+    setState(previous => ({ ...previous, id, preferred, fallback: wide, max: high }));
     preview(next);
-  }, [bounds, id, preview]);
+  }, [bounds, fallbackNow, id, preview]);
   const reset = useCallback(() => {
     writeStored(id, null);
     const wide = fallbackNow();
     setState(previous => ({ ...previous, id, preferred: null, fallback: wide }));
     preview(clamp(wide, min, bounds().max));
   }, [bounds, id, min, fallbackNow, preview]);
-  return { id, ...(cssVar ? { cssVar } : {}), width, min, max: Math.max(min, current.max), preview, commit, reset, bounds };
+  return { id, ...(cssVar ? { cssVar } : {}), width, min, max: Math.max(min, current.max), initial: fallback, stops: () => stopsRef.current?.() ?? [], preview, commit, reset, bounds };
 }
 
 /**
@@ -143,72 +154,29 @@ export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar,
  */
 export function PaneResizeHandle({ control, scope }: { control: PaneWidth; scope: string }) {
   const t = useT();
-  const [dragging, setDragging] = useState(false);
-  const live = useRef(control.width);
-  const { width, min, max, preview, commit, reset, bounds, cssVar } = control;
-
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = width;
-    const limits = bounds();
-    live.current = startWidth;
-    setDragging(true);
-    const move = (moveEvent: PointerEvent | MouseEvent) => {
-      // The handle is on the left edge: moving left widens the pane.
-      live.current = clamp(startWidth + (startX - moveEvent.clientX), limits.min, limits.max);
-      preview(live.current);
-    };
-    const end = (cancelled: boolean) => () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      document.documentElement.removeAttribute('data-pane-resizing');
-      setDragging(false);
-      if (cancelled) preview(startWidth);
-      else if (live.current !== startWidth) commit(live.current);
-    };
-    const up = end(false);
-    const cancel = end(true);
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
-    document.documentElement.setAttribute('data-pane-resizing', '');
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? BIG_STEP : STEP;
-    const limits = bounds();
-    const next = event.key === 'ArrowLeft' ? width + step
-      : event.key === 'ArrowRight' ? width - step
-        : event.key === 'Home' ? limits.min
-          : event.key === 'End' ? limits.max
-            : null;
-    if (next === null) return;
-    event.preventDefault();
-    commit(next);
-  };
-
+  const { width, min, max, initial, stops, preview, commit, reset, bounds, cssVar } = control;
+  const sash = useSash({
+    label: t('pane.resize.label'),
+    width,
+    min,
+    max,
+    measure: () => ({ width, ...bounds() }),
+    initial,
+    detents: stops,
+    magnet: MAGNET,
+    grows: 'left',
+    onWidth: commit,
+    onReset: reset,
+    draw: preview,
+  });
   return (
     <div
-      className="pane-resize"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={t('pane.resize.label')}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={width}
-      {...tip(t('pane.resize.hint'))}
-      tabIndex={0}
-      data-dragging={dragging ? 'true' : undefined}
+      {...sash}
+      className={`pane-resize${sash.className}`}
       data-testid={`pane-resize-${scope}`}
       // On the pane's left edge: as far from the container's right edge as
       // the pane is wide (the live property while dragging).
       style={{ right: cssVar ? `var(${cssVar}, ${width}px)` : `${width}px` }}
-      onPointerDown={onPointerDown}
-      onDoubleClick={reset}
-      onKeyDown={onKeyDown}
     />
   );
 }

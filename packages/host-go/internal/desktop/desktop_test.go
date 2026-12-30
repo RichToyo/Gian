@@ -405,6 +405,29 @@ func TestRemoteBrokerRealP256StrictValidationAnd16KiBCap(t *testing.T) {
 	}
 }
 
+func TestBrowserSessionEndIsPrivateAndScoped(t *testing.T) {
+	received := make(chan desktop.BrowserActor, 1)
+	sock := startMockUDS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var actor desktop.BrowserActor
+		if r.Method != http.MethodPost || r.URL.Path != desktop.BrowserBrokerPath+"/session-ended" ||
+			json.NewDecoder(r.Body).Decode(&actor) != nil {
+			t.Error("invalid session end notification")
+		}
+		received <- actor
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	client := desktop.NewBrowserBrokerClient(sock)
+	client.EndSession(context.Background(), "s1")
+	select {
+	case actor := <-received:
+		if actor.SessionID != "s1" || desktop.ValidateBrowserActor(actor) != nil {
+			t.Fatalf("unexpected actor: %+v", actor)
+		}
+	default:
+		t.Fatal("missing session end notification")
+	}
+}
+
 func TestBrowserBrokerActorValidationAndRejectNullData(t *testing.T) {
 	dispatched := 0
 	sock := startMockUDS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

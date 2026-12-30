@@ -33,7 +33,9 @@ import {
   loadProxyRealAcceptanceCatalog,
   validateProxyRealAcceptanceCatalog,
 } from './proxy-real-acceptance-catalog.mjs';
-import { proxyDefinitions, shippingProxyIds } from './build-proxy-artifacts.mjs';
+import {
+  buildGoProxyBinary, hostPlatformId, isJavaScriptProxyEntry, proxyDefinitions, shippingProxyIds,
+} from './build-proxy-artifacts.mjs';
 import {
   finalizeProviderScenarioResults,
   providerCapabilityNames,
@@ -195,11 +197,12 @@ class ValidatedProxyClient extends EventEmitter {
   async start() {
     if (this.child) return;
     const binaryArgument = definitionByProvider.get(this.provider)?.qualification.binaryArgument;
+    const useNode = isJavaScriptProxyEntry(this.proxyPath);
     const args = [
-      this.proxyPath,
+      ...(useNode ? [this.proxyPath] : []),
       ...(binaryArgument ? [binaryArgument, this.binaryPath] : []),
     ];
-    const child = spawn(process.execPath, args, {
+    const child = spawn(useNode ? process.execPath : this.proxyPath, args, {
       cwd: rootDir,
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -389,6 +392,11 @@ class ValidatedProxyClient extends EventEmitter {
 async function resolveBinary(provider, providerConfig) {
   const setup = definitionByProvider.get(provider)?.qualification.setup;
   const configured = configuredProviderBinary(provider, providerConfig);
+  if (provider === 'zcode') {
+    // Only a pinned Node entry is eligible. A desktop shim on PATH has a different contract.
+    await access(configured, fsConstants.R_OK);
+    return configured;
+  }
   if (configured && isAbsolute(configured)) return resolveProviderBinary(provider, configured);
   if (setup === 'dsh-profile' && configured) {
     return resolveProviderBinary(provider, resolve(rootDir, configured));
@@ -407,6 +415,9 @@ export function configuredProviderBinary(provider, providerConfig, environment =
   const configured = environmentPath || (
     typeof providerConfig.binary === 'string' ? providerConfig.binary.trim() : ''
   );
+  if (provider === 'zcode' && (!isAbsolute(configured) || !configured.endsWith('/zcode/agent/zcode.cjs'))) {
+    throw new Error('Set ZCODE_BIN to the absolute pinned ZCode Runtime entry.');
+  }
   return configured ? configured.replace(/^~(?=\/)/, homedir()) : undefined;
 }
 
@@ -437,7 +448,9 @@ export function reasoningExpectedFor(runtimeCatalog, turnConfig) {
 async function inspectCliCandidate(provider, binaryPath, allowUnverifiedCli) {
   const definition = definitionByProvider.get(provider);
   const bytes = await readFile(binaryPath);
-  const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], {
+  const useNode = provider === 'zcode';
+  const args = useNode ? [binaryPath, '--version'] : ['--version'];
+  const { stdout, stderr } = await execFileAsync(useNode ? process.execPath : binaryPath, args, {
     cwd: rootDir,
     encoding: 'utf8',
     timeout: 15_000,
@@ -464,6 +477,12 @@ async function inspectCliCandidate(provider, binaryPath, allowUnverifiedCli) {
 
 async function prepareProxyCandidate(provider, providerConfig, artifactDir, tempRoot) {
   if (!artifactDir) {
+    const definition = definitionByProvider.get(provider);
+    if (definition.goOnly || provider === 'zcode') {
+      const proxyPath = join(tempRoot, definition.goBinaryName);
+      await buildGoProxyBinary(definition, proxyPath, hostPlatformId());
+      return { source: 'workspace-go', proxyPath, proxyVersion: definition.pluginVersion, sha256: null };
+    }
     return {
       source: 'workspace-dist',
       proxyPath: proxyPaths[provider],

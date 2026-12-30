@@ -721,24 +721,6 @@ func (l *legacyReader) checkSourceUnchanged() error {
 	return nil
 }
 
-func copyFileReadOnly(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
-}
-
 func buildSnapshotDSN(snapPath string, hasWAL bool) string {
 	params := url.Values{}
 	params.Set("_busy_timeout", "5000")

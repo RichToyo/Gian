@@ -17,6 +17,7 @@ import (
 // TokenBundle holds all Slack API tokens in memory only.
 // It is NEVER persisted to SQLite, logged, or returned over HTTP APIs.
 type TokenBundle struct {
+	PrimaryReinstall   *primaryReinstall    `json:"primary_reinstall,omitempty"`
 	ConfigurationToken string               `json:"configuration_token,omitempty"`
 	RefreshToken       string               `json:"refresh_token,omitempty"`
 	ConfigExpiresAt    int64                `json:"config_expires_at,omitempty"`
@@ -139,6 +140,10 @@ func (s *SecretStore) Update(fn func(*TokenBundle) error) (TokenBundle, error) {
 
 func cloneTokenBundle(b TokenBundle) TokenBundle {
 	out := b
+	if b.PrimaryReinstall != nil {
+		pending := *b.PrimaryReinstall
+		out.PrimaryReinstall = &pending
+	}
 	out.Bots = make(map[string]BotTokens, len(b.Bots))
 	for k, v := range b.Bots {
 		out.Bots[k] = v

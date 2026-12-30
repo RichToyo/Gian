@@ -8,10 +8,8 @@ import { applyEnvelope } from '../src/transcript/apply.js';
 import {
   applySessionUpdate,
   isTurnRunning,
-  orderByIds,
   planCreatedSessionFirstMessage,
   sortSessionsForRail,
-  sortWorkspacesForRail,
 } from '../src/session-routing.js';
 
 function session(overrides: Partial<Session> = {}): Session {
@@ -309,16 +307,21 @@ describe('approval_resolved reducer behavior for native option outcomes', () => 
     expect((items[0] as ApprovalItem).status).toBe('resolved');
   });
 
-  it('unknown reject-prefixed kinds remain neutral live and on history replay', () => {
+  it.each([
+    // The button was sent as a no, so its line says no.
+    ['reject_future', 'declined'],
+    // Nobody here can say what this allows: neutral, never allowed.
+    ['allow_future', 'resolved'],
+  ])('an unknown %s kind is %s live and on history replay', (kind, status) => {
     const card: ApprovalItem = {
       ...pendingNative(),
-      nativeOptions: [{ optionId: 'opaque-action', label: 'Choose', kind: 'reject_future' }],
+      nativeOptions: [{ optionId: 'opaque-action', label: 'Choose', kind }],
     };
     const resolved = nativeResolve('opaque-action', { decision: 'resolved' });
     let items = applyEnvelope([card], resolved, 'claude');
-    expect((items[0] as ApprovalItem).status).toBe('resolved');
+    expect((items[0] as ApprovalItem).status).toBe(status);
     items = applyEnvelope(items, resolved, 'claude');
-    expect((items[0] as ApprovalItem).status).toBe('resolved');
+    expect((items[0] as ApprovalItem).status).toBe(status);
     expect((items[0] as ApprovalItem).nativeOptionId).toBe('opaque-action');
   });
 
@@ -422,16 +425,6 @@ describe('sortSessionsForRail: pinned first, then recent activity', () => {
   });
 });
 
-describe('sortWorkspacesForRail: pinned groups first, stable otherwise', () => {
-  it('pinned workspaces lead, arrival order preserved within each group', () => {
-    const a = { id: 'a', pinned: 0 as const };
-    const b = { id: 'b', pinned: 1 as const };
-    const c = { id: 'c', pinned: 0 as const };
-    const d = { id: 'd', pinned: 1 as const };
-    expect(sortWorkspacesForRail([a, b, c, d]).map(w => w.id)).toEqual(['b', 'd', 'a', 'c']);
-  });
-});
-
 describe('sortSessionsForRail: manual drag order (migration 067)', () => {
   function row(id: string, workspace_order: number | null, updated_at: string, pinned_at: string | null = null) {
     return { id, pinned_at, updated_at, workspace_order };
@@ -457,21 +450,5 @@ describe('sortSessionsForRail: manual drag order (migration 067)', () => {
     const a = { id: 'a', pinned_at: null, updated_at: '2026-08-01T10:00:00Z' };
     const b = { id: 'b', pinned_at: null, updated_at: '2026-08-01T12:00:00Z' };
     expect(sortSessionsForRail([a, b]).map(r => r.id)).toEqual(['b', 'a']);
-  });
-});
-
-describe('orderByIds: whole-list drag overlay merge', () => {
-  const rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
-
-  it('reorders listed ids into the overlay order', () => {
-    expect(orderByIds(rows, ['c', 'a', 'b']).map(r => r.id)).toEqual(['c', 'a', 'b']);
-  });
-
-  it('unlisted rows keep their relative order at the end', () => {
-    expect(orderByIds(rows, ['b']).map(r => r.id)).toEqual(['b', 'a', 'c']);
-  });
-
-  it('unknown overlay ids are skipped', () => {
-    expect(orderByIds(rows, ['zzz', 'b', 'a', 'c']).map(r => r.id)).toEqual(['b', 'a', 'c']);
   });
 });

@@ -1,18 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { desktopBridge } from '../desktop-bridge.js';
 import { changeComputerUseInstall, installRuns, loadComputerUse, setComputerUseEnabled, type ComputerUseConnector } from './computer-use-api.js';
 import { formatProgress } from '../agents/proxy-model.js';
 import { confirm } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, Meter, Row, Section, Status, Switch } from '../ui/index.js';
+import { agentPermissionsInFront } from './agent-permissions.js';
 import { ToolNames, say } from './connector-parts.js';
 
 /** What the installer says when the download is not what its makers published: cut off, damaged or changed. */
 const DAMAGED = /mismatch|digest or size|Truncated|code signature|archive entry/;
-
-export function ComputerUseCard() {
-  return <ComputerUsePanel model={useComputerUse()} />;
-}
 
 export function useComputerUse() {
   const [state, setState] = useState<ComputerUseConnector | null>(null);
@@ -33,7 +30,8 @@ export function useComputerUse() {
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    const onFocus = () => { void refresh(); };
+    // The pages with connectors listen once for being in front again.
+    const onFocus = () => { void refresh(); agentPermissionsInFront(); };
     window.addEventListener('focus', onFocus);
     return () => {
       controller.abort();
@@ -109,7 +107,7 @@ function MissingDriver({ model: { state, busy, install } }: { model: ReturnType<
   );
 }
 
-export function ComputerUsePanel({ model }: { model: ReturnType<typeof useComputerUse> }) {
+export function ComputerUsePanel({ model, agents }: { model: ReturnType<typeof useComputerUse>; /** Which agents may use it. */ agents?: ReactNode }) {
   const t = useT();
   const { state, busy, error, update, install, runPermissionAction } = model;
   const status = state?.status;
@@ -145,6 +143,7 @@ export function ComputerUsePanel({ model }: { model: ReturnType<typeof useComput
                )} />
         )}
       </Section>
+      {agents}
       {status?.installed && mac && (
         <Section title={t('conn8.cu.permissions')} data-testid="computer-use-permissions"
                  about={say(t, 'conn8.cu.permissions.for', { app: status.permission_bundle === 'com.trycua.driver' ? 'CuaDriver.app (com.trycua.driver)' : status.permission_bundle ?? t('conn8.cu.permissions.unknownApp') })}>

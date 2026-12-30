@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLaunchConfig, AgentLaunchPreview, ProviderLaunchCatalog, UserAgentStatus } from '@gian/shared';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
-import { createFixtureProxiesApi } from '../src/agents/proxy-fixtures.js';
+import { createFixtureProxiesApi } from '../harness/fixtures/proxy-fixtures.js';
 import { invalidateAgentCache } from '../src/api.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { AgentsView } from '../src/views/AgentsView.js';

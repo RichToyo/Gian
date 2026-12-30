@@ -306,3 +306,30 @@ func TestHandleResolveProxyCatalog_AgentScopeIsolation(t *testing.T) {
 		t.Fatalf("expected foreign agent session identifiers to be omitted, got %+v", calls[0])
 	}
 }
+
+func TestStaleThinkingCatalogReattachesOnce(t *testing.T) {
+	for _, scope := range []string{"shared", "session"} {
+		t.Run(scope, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "calls")
+			m, _, mux, ws := newCatalogResolveTestManager(t, scope, log)
+			spawn := m.proxySpawner
+			m.proxySpawner = func(ctx context.Context, s storage.Session, cwd string) (proxy.SpawnSpec, error) {
+				spec, err := spawn(ctx, s, cwd)
+				if _, statErr := os.Stat(log); os.IsNotExist(statErr) {
+					spec.EnvOptions.ExtraOverrides["GIAN_TEST_STALE_CATALOG"] = "1"
+				}
+				spec.EnvOptions.ExtraOverrides["GIAN_TEST_PROXY_DISABLE_CAPS"] = "session.replay,session.fork,session.fork.atTurn"
+				return spec, err
+			}
+			sess, err := m.CreateSession(t.Context(), CreateSessionInput{WorkspaceID: &ws, Executor: "antigravity"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := postCatalogResolve(t, mux, "/api/proxy/antigravity/catalog/resolve", map[string]any{"sessionId": sess.ID, "turnConfig": map[string]any{"thinking": "high"}})
+			calls := readRecordedCatalogResolves(t, log)
+			if rec.Code != 200 || len(calls) != 2 || (calls[0].StreamID == calls[1].StreamID && calls[0].PID == calls[1].PID) || calls[1].SessionID != sess.ID || calls[1].TurnConfig["thinking"] != "high" {
+				t.Fatalf("status %d: %s calls=%+v", rec.Code, rec.Body.String(), calls)
+			}
+		})
+	}
+}

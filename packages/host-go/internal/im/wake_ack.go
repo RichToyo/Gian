@@ -35,7 +35,7 @@ var ErrOversizedAckFile = errors.New("im wake ack: ledger file exceeds 1 MiB lim
 // WakeDispatchAck is a crash-durable sidecar record written atomically on disk
 // immediately after BotWakeDriver returns and BEFORE SQLite finalization completes (R7 P1-2).
 // If SQLite's writer is contended, shutdown times out, or the process crashes before
-// FinalizeWakeIntent commits, ReconcileDurableWakeAcks replays this record on restart
+// FinalizeWakeIntentStrictDetailed commits, ReconcileDurableWakeAcks replays this record on restart
 // BEFORE RecoverStrandedWakeIntents runs so an already-dispatched intent is finalized
 // rather than re-dispatched at attempt 2.
 type WakeDispatchAck struct {
@@ -1146,14 +1146,6 @@ func (a *wakeAckStore) DeleteMatchingCtx(ctx context.Context, intentID string, e
 	return err2
 }
 
-// DeleteAckMatching removes ONLY <intentID>.json and ONLY when its current on-disk content
-// matches the exact recorded/observed provenance (expectedAttempt, expectedLease, and non-nil
-// expectedDigest) under cross-process flock, surfacing ErrUnsafeAckPath on FIFO/symlink and
-// ErrWakeDispatchConflict on damaged provenance (R12-P2-1, R13-P1-4).
-func (a *wakeAckStore) DeleteAckMatching(intentID string, expectedAttempt int, expectedLease string, expectedDigest *[32]byte) error {
-	return a.DeleteAckMatchingCtx(context.Background(), intentID, expectedAttempt, expectedLease, expectedDigest)
-}
-
 func (a *wakeAckStore) DeleteAckMatchingCtx(ctx context.Context, intentID string, expectedAttempt int, expectedLease string, expectedDigest *[32]byte) error {
 	if !a.enabled() || !ValidateEntityID(intentID) {
 		return nil
@@ -1241,45 +1233,6 @@ func hasIntentEvidenceInLockedRoot(root *os.Root, intentID string) (bool, error)
 	return false, nil
 }
 
-// HasArtifactCtx reports fail-closed whether ANY ledger artifact (filename-matched,
-// renamed body-matched like other.json, .dispatching, .tmp, unreadable, or unidentifiable
-// damaged/unsafe entry) exists for intentID using the exact same unified inspection logic
-// as InspectCtx (R14-P1-2, R15-P1-4).
-func (a *wakeAckStore) HasArtifactCtx(ctx context.Context, intentID string) (bool, error) {
-	if !a.enabled() {
-		return false, nil
-	}
-	if !ValidateEntityID(intentID) {
-		return true, fmt.Errorf("im wake ack: invalid intent_id %q", intentID)
-	}
-	unlock, lerr := a.lockIntentCtx(ctx, intentID)
-	if lerr != nil {
-		return true, lerr
-	}
-	defer unlock()
-
-	root, err := a.openConfinedAckRoot(false)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return true, err
-	}
-	defer root.Close()
-
-	unflock, ferr := flockLedgerCtx(ctx, root)
-	if ferr != nil {
-		return true, ferr
-	}
-	defer unflock()
-
-	has, ierr := hasIntentEvidenceInLockedRoot(root, intentID)
-	if ierr != nil {
-		return true, ierr
-	}
-	return has, nil
-}
-
 // WithNoArtifactGuardCtx atomically holds both per-intent lock and OS directory flock across
 // unified full-ledger artifact inspection (filename + body + .tmp + ambiguous) AND fn(),
 // passing a recheck closure so SQLite release transactions can also re-verify zero artifacts
@@ -1334,14 +1287,6 @@ func (a *wakeAckStore) WithNoArtifactGuardCtx(ctx context.Context, intentID stri
 	return detectedDuringTx, nil
 }
 
-// DeleteStartMatching removes ONLY <intentID>.dispatching when it strictly parses and
-// matches the exact (expectedAttempt, expectedLease) provenance under cross-process flock,
-// surfacing ErrUnsafeAckPath on FIFO/symlink entries and ErrWakeDispatchConflict on damaged/
-// duplicate-key/non-canonical markers (R10-P1-1, R11-P1-1, R12-P2-1, R13-P1-4).
-func (a *wakeAckStore) DeleteStartMatching(intentID string, expectedAttempt int, expectedLease string) error {
-	return a.DeleteStartMatchingCtx(context.Background(), intentID, expectedAttempt, expectedLease)
-}
-
 func (a *wakeAckStore) DeleteStartMatchingCtx(ctx context.Context, intentID string, expectedAttempt int, expectedLease string) error {
 	if !a.enabled() || !ValidateEntityID(intentID) || expectedAttempt <= 0 || strings.TrimSpace(expectedLease) == "" {
 		return nil
@@ -1381,74 +1326,6 @@ func (a *wakeAckStore) DeleteStartMatchingCtx(ctx context.Context, intentID stri
 	if marker.Attempt != expectedAttempt || marker.LeaseOwner != expectedLease {
 		return nil
 	}
-	removed, err := removeConfinedRegularFile(root, intentID+".dispatching")
-	if err != nil {
-		return err
-	}
-	if removed {
-		return syncConfinedRootDir(root)
-	}
-	return nil
-}
-
-// DeleteAckOnly removes ONLY the <intentID>.json ack file without touching any
-// <intentID>.dispatching pre-dispatch marker (R9-P1-3).
-func (a *wakeAckStore) DeleteAckOnly(intentID string) error {
-	if !a.enabled() || !ValidateEntityID(intentID) {
-		return nil
-	}
-	unlock := a.lockIntent(intentID)
-	defer unlock()
-
-	root, err := a.openConfinedAckRoot(false)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer root.Close()
-
-	unflock, ferr := flockLedger(root)
-	if ferr != nil {
-		return ferr
-	}
-	defer unflock()
-
-	removed, err := removeConfinedRegularFile(root, intentID+".json")
-	if err != nil {
-		return err
-	}
-	if removed {
-		return syncConfinedRootDir(root)
-	}
-	return nil
-}
-
-// DeleteStartOnly removes only the pre-dispatch .dispatching marker (e.g., when a
-// company wake is cancelled/purged without writing a final ack).
-func (a *wakeAckStore) DeleteStartOnly(intentID string) error {
-	if !a.enabled() || !ValidateEntityID(intentID) {
-		return nil
-	}
-	unlock := a.lockIntent(intentID)
-	defer unlock()
-
-	root, err := a.openConfinedAckRoot(false)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer root.Close()
-
-	unflock, ferr := flockLedger(root)
-	if ferr != nil {
-		return ferr
-	}
-	defer unflock()
-
 	removed, err := removeConfinedRegularFile(root, intentID+".dispatching")
 	if err != nil {
 		return err

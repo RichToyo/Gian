@@ -27,7 +27,7 @@ const TOKEN_BY_STEP: Record<SlackCheckStep, string> = {
   dmOpen: 'slackBridge.error.botToken',
 };
 
-/** The lead on a bot row or the shared app row (live connection errors). */
+/** The lead on the row of a bot or of the workspace's app (live connection errors). */
 export function rowErrorLeadKey(code: string | null | undefined): string {
   const value = (code ?? '').trim();
   if (TOKEN_CODES.has(value)) return 'slackBridge.error.appToken';
@@ -43,6 +43,9 @@ export function stepErrorLeadKey(step: SlackCheckStep, code: string | null | und
   if (TOKEN_CODES.has(value)) return TOKEN_BY_STEP[step];
   return SHARED[value] ?? 'slackBridge.error.step';
 }
+
+/** Slack doesn't take this token (any more). */
+export const isTokenRejected = (code: string | null | undefined): boolean => TOKEN_CODES.has((code ?? '').trim());
 
 /** Leads about a token offer Replace tokens… ("If you regenerated…"). */
 export function isTokenErrorCode(code: string | null | undefined): boolean {
@@ -69,7 +72,7 @@ export function failedFieldForStep(step: SlackCheckStep, code: string | null | u
 // it names the field.
 
 /** Where a request was made, for the few sentences that differ. */
-export type RequestContext = 'default' | 'apps' | 'appTokens' | 'sync' | 'channel' | 'ownerToken';
+export type RequestContext = 'default' | 'apps' | 'appTokens' | 'sync' | 'channel';
 
 /** Slack detail codes (`errorCode`, `syncErrorCode`) → their lead. */
 const DETAIL: Record<string, string> = {

@@ -1,3 +1,6 @@
+import type { BrowserWindow } from 'electron';
+import { resolveDesktopWindowChrome } from './config.js';
+
 /** What the title bar needs from a BrowserWindow. */
 export interface TitlebarWindow {
   webContents: {
@@ -15,4 +18,14 @@ export function installDesktopTitlebar(
   onError: (error: unknown) => void,
 ): void {
   webContents.on('dom-ready', () => { void webContents.insertCSS(titlebarCss).catch(onError); });
+}
+
+/** Keeps the window controls in the middle of the top bar at the zoom the
+ *  window's page has now. */
+export function centreWindowControls(
+  window: Pick<BrowserWindow, 'setWindowButtonPosition'> & { webContents: Pick<BrowserWindow['webContents'], 'getZoomFactor'> },
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const { trafficLightPosition } = resolveDesktopWindowChrome(platform, window.webContents.getZoomFactor());
+  if (trafficLightPosition) window.setWindowButtonPosition(trafficLightPosition);
 }

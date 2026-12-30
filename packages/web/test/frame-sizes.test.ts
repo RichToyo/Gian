@@ -142,7 +142,17 @@ describe('the line on Panel 2’s edge', () => {
       expect([state, [...new Set(parts.map(part => part.color))]]).toEqual([state, [state.includes('is-focus') ? 'var(--focus-ring)' : 'var(--accent)']]);
     }
     // One box in every state: on the way from one to another no shadow gets further than in one of the two.
-    expect(new Set(['', ...STATES].map(state => painted('browser', state)[0]!).map(({ from, to }) => `${from} ${to}`))).toEqual(new Set(['-2 0']));
+    expect(new Set(['', ...STATES].map(state => painted('browser', state)[0]!).map(({ from, to }) => `${from} ${to}`))).toEqual(new Set([`-2 ${PAGE}`]));
+  });
+
+  it('with the browser its end is the box’s own edge, without a shadow, and goes where the page begins', () => {
+    for (const state of STATES) {
+      const own = style('browser', state, '::after');
+      const [x, , , spread] = items(own['box-shadow']!, / /);
+      // A shadow of 1.1 pixels has a pale edge, a box is drawn to a whole one.
+      expect([state, sum(x!) + sum(spread!)]).toEqual([state, 0]);
+      expect(own.right).toContain(' - var(--page-left, 0px))');
+    }
   });
 
   it('with the browser a stop shows on Panel 1’s side: nearly twice as thick', () => {
@@ -159,26 +169,24 @@ describe('the top bar rests', () => {
     lead: px('--tb-lead', width, own), end: px('--tb-end', width, own), left: px('--tb-left', width, own), field: px('--tb-field', width, own),
   });
 
-  it('the line beside a sidebar nobody has dragged stands in the middle between History and Search, wherever it stands beside the page', () => {
-    // The line is the first px of the content (.ide-sidebar::after). History's button has 4.75px
-    // free beside the clock it draws, so the eye sees 6.75 and 6: harness/check-top-bar.mjs.
+  it('Search starts exactly where the content does beside a sidebar nobody has dragged, wherever that stands beside the page', () => {
+    // The line is the first px of the content (.ide-sidebar::after), so it is under the first px of Search.
     for (const lights of ['0px', '82px']) {
       for (let width = SIDEBAR_BESIDE; width <= 3000; width += 1) {
-        const search = places(width, { '--tb-lights': lights }).left, history = search - 9, line = RAIL_WIDTH + defaultSidebarWidth(width);
-        expect([line - history, search - (line + px('--frame-line', width))], `${width}px`).toEqual([2, 6]);
+        expect(places(width, { '--tb-lights': lights }).left, `${width}px`).toBe(RAIL_WIDTH + defaultSidebarWidth(width));
       }
     }
   });
 
   it('Search ends as far from the right edge as it starts from the left one', () => {
     for (let width = 860; width <= 3000; width += 7) expect(places(width).field, `${width}px`).toBe(width - 2 * places(width).left);
-    expect([1100, 1440, 1728, 1920].map(width => [places(width).left, places(width).field])).toEqual([[287, 526], [315, 810], [367, 994], [387, 1146]]);
+    expect([1100, 1440, 1728, 1920].map(width => [places(width).left, places(width).field])).toEqual([[280, 540], [308, 824], [360, 1008], [380, 1160]]);
   });
 
   it('it keeps 288px while there is room, then gets shorter where it is, and nothing overlaps down to 390px', () => {
-    expect(places(960)).toMatchObject({ left: 283, field: 394 });
-    expect(places(760)).toMatchObject({ left: 247, field: 288 });
-    expect(places(600)).toMatchObject({ left: 247, field: 215 });
+    expect(places(960)).toMatchObject({ left: 276, field: 408 });
+    expect(places(760)).toMatchObject({ left: 240, field: 288 });
+    expect(places(600)).toMatchObject({ left: 240, field: 222 });
     for (const lights of ['0px', '82px']) {
       for (let width = 390; width <= 1600; width += 1) {
         const { lead, end, left, field } = places(width, { '--tb-lights': lights });

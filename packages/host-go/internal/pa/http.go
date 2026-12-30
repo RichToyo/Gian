@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 const maxHTTPBodyBytes = 1 << 20
@@ -26,6 +28,7 @@ const maxHTTPBodyBytes = 1 << 20
 // /api/pa/bots/* and /api/bots/* (01-ui-desktop-contract.md A12, PR #21, P1-21).
 func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 	// PA Global Settings
+	mux.HandleFunc("GET /api/pa/telemetry", e.handleToolTelemetry)
 	mux.HandleFunc("GET /api/pa/settings", e.handleGetSettings)
 	mux.HandleFunc("PUT /api/pa/settings", e.handlePutSettings)
 
@@ -87,6 +90,24 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 	e.registerConversationDirectoryRoutes(mux)
 }
 
+func (e *Engine) handleToolTelemetry(w http.ResponseWriter, r *http.Request) {
+	days := 7
+	if values, ok := r.URL.Query()["days"]; ok {
+		n, err := strconv.Atoi(values[0])
+		if len(values) != 1 || err != nil || n < 1 || n > 90 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "days must be an integer from 1 to 90"})
+			return
+		}
+		days = n
+	}
+	summary, err := e.db.PAToolTelemetry(r.Context(), e.clock(), days)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
 func (e *Engine) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	s, err := e.GetSettings(r.Context())
 	if err != nil {
@@ -97,12 +118,32 @@ func (e *Engine) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var body PASettings
+	var body struct {
+		WorkerStallMinutes *int            `json:"workerStallMinutes"`
+		PAFrontMode        frontMode       `json:"pa_front_mode"`
+		QuickReplies       json.RawMessage `json:"quickReplies"`
+	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	updated, err := e.UpdateSettings(r.Context(), body)
+	if body.QuickReplies != nil {
+		var enabled *bool
+		if json.Unmarshal(body.QuickReplies, &enabled) != nil || enabled == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quickReplies must be a boolean"})
+			return
+		}
+		mode := frontMode("off")
+		if *enabled {
+			mode = "ack"
+		}
+		if body.PAFrontMode != "" && body.PAFrontMode != mode {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "conflicting quick reply settings"})
+			return
+		}
+		body.PAFrontMode = mode
+	}
+	updated, err := e.updateSettings(r.Context(), body.WorkerStallMinutes, body.PAFrontMode)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -134,13 +175,19 @@ func (e *Engine) handleListBots(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	eligible := make([]storage.UserAgentStatusWire, 0, len(wireAgents))
+	for _, ag := range wireAgents {
+		if e.botAgentEligible(ag.ID, ag.PluginID) {
+			eligible = append(eligible, ag)
+		}
+	}
 	enabled := true
 	if cfg, err := e.db.Settings().Load(r.Context()); err == nil {
 		enabled = cfg.AssistantsEnabled
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bots":    bots,
-		"agents":  wireAgents,
+		"agents":  eligible,
 		"enabled": enabled,
 	})
 }
@@ -1147,7 +1194,8 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 				Revision:   nextRev,
 				DeliveryID: postErr.Delivery.DeliveryID,
 			})
-			e.writeMu.Lock()
+			releaseWrite := writeguard.Lock(&e.writeMu)
+			defer releaseWrite()
 			ambRes, ambErr := e.db.Writer().ExecContext(finCtx, `
 				UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?
 			`, string(ambBytes), retryReceiptKey, inProgRaw)
@@ -1167,7 +1215,7 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			e.writeMu.Unlock()
+			releaseWrite()
 			respBody := map[string]any{
 				"error":                   "retry post-delivery persistence failed: " + postErr.Err.Error(),
 				"deliveryId":              postErr.Delivery.DeliveryID,
@@ -1237,11 +1285,9 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 	// P1-5 & P1-6 (R5): Finalize receipt via checked CAS UPDATE requiring RowsAffected == 1 (reject RAISE(IGNORE))!
 	finCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	e.writeMu.Lock()
-	finRes, setErr := e.db.Writer().ExecContext(finCtx, `
+	finRes, setErr := writeguard.Exec(finCtx, &e.writeMu, e.db.Writer(), `
 		UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?
 	`, string(doneBytes), retryReceiptKey, inProgRaw)
-	e.writeMu.Unlock()
 	if setErr != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "retry receipt persistence failed: " + setErr.Error()})
 		return
@@ -1373,21 +1419,23 @@ func (e *Engine) handleBotReadCursor(w http.ResponseWriter, r *http.Request) {
 
 	// P1-8 (R5): Perform monotonic cursor read-modify-write atomically inside BEGIN IMMEDIATE
 	// AND verify RowsAffected == 1 so SQLite RAISE(IGNORE) NEVER returns an unpersisted readThrough!
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	conn, cErr := e.beginImmediateConn(r.Context())
 	if cErr != nil {
-		e.writeMu.Unlock()
+		releaseWrite()
 		writeError(w, cErr)
 		return
 	}
 	committed := false
-	cleanup := func() {
+	cleanup := sync.OnceFunc(func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		}
 		_ = conn.Close()
-		e.writeMu.Unlock()
-	}
+		releaseWrite()
+	})
+	defer cleanup()
 
 	var prev persistedReadCursor
 	var rawPrev string

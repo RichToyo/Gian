@@ -1,0 +1,49 @@
+{
+  "choices": {
+    "io.minimax.code": [
+      "global",
+      "cn"
+    ],
+    "com.zhipu.zcode": [
+      "zai",
+      "bigmodel"
+    ]
+  },
+  "answers": {
+    "started": {
+      "status": 200,
+      "type": "application/json",
+      "body": "{\"alive\":true,\"term_id\":\"login-1\"}\n"
+    },
+    "refused": {
+      "status": 400,
+      "type": "application/json",
+      "body": "{\"error\":\"AGENT_LOGIN_VARIANT_INVALID\",\"message\":\"Unsupported login variant for this agent.\"}\n"
+    },
+    "notFound": {
+      "status": 404,
+      "type": "application/json",
+      "body": "{\"error\":\"AGENT_NOT_FOUND\",\"message\":\"Unknown agent.\"}\n"
+    },
+    "disabled": {
+      "status": 409,
+      "type": "application/json",
+      "body": "{\"error\":\"AGENT_NOT_READY\",\"message\":\"The agent is disabled or its proxy is not installed.\"}\n"
+    },
+    "notReady": {
+      "status": 409,
+      "type": "application/json",
+      "body": "{\"error\":\"RUNTIME_NOT_INSTALLED\",\"message\":\"The agent CLI is missing or could not be verified.\"}\n"
+    },
+    "query": {
+      "status": 400,
+      "type": "application/json",
+      "body": "{\"error\":\"TERMINAL_TARGET_INVALID\",\"message\":\"Expected a login terminal request without overrides.\"}\n"
+    }
+  },
+  "older": {
+    "status": 404,
+    "type": "text/plain; charset=utf-8",
+    "body": "404 page not found\n"
+  }
+}

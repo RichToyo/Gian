@@ -56,6 +56,7 @@ type QueueEntry struct {
 type NativeInteractionOption struct {
 	OptionID string `json:"optionId"`
 	Label    string `json:"label"`
+	Style    string `json:"style,omitempty"`
 	Kind     string `json:"kind"` // allow_once|allow_always|reject_once|reject_always|other
 }
 

@@ -8,10 +8,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
 import type { ForwardCard, ForwardedMessage } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras } from '../harness/fixtures/local-im-extras-mock.js';
 import { hostImExtras } from '../src/conversations/host-im-extras.js';
 import { forwardNote, forwardSourceTitle } from '../src/conversations/ForwardedCard.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';

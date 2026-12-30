@@ -276,7 +276,7 @@ func (c *cuaClient) initialize() ([]cuaTool, error) {
 	}
 	if c.rpc("initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.5"},
+		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.6"},
 	}, &init) != nil || init.ProtocolVersion == "" || c.rpc("notifications/initialized", struct{}{}, nil) != nil {
 		return nil, errCUA
 	}

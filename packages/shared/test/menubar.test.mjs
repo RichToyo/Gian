@@ -76,6 +76,8 @@ describe('menubar request contract', () => {
     assert.equal(sessionNeedsAttention({ status: 'running', unread: 0 }, true), true);
     assert.equal(sessionNeedsAttention({ status: 'done', unread: 1 }, false), true);
     assert.equal(sessionNeedsAttention({ status: 'error', unread: 0 }, false), false);
+    assert.equal(sessionNeedsAttention({ status: 'error', unread: 1 }), true);
+    for (const [status, unread] of [['done', 0], ['running', 1], ['new', 1]]) assert.equal(sessionNeedsAttention({ status, unread }), false);
   });
   it('rejects secret-bearing responses and does not fabricate missing quota windows', () => {
     assert.equal(isOfficialQuotaData({ windows: [], balances: [] }), true);

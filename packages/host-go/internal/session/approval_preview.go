@@ -2,7 +2,9 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 )
@@ -75,11 +77,13 @@ func approvalPreview(d proxy.InteractionRequestedData) (category, subject, tool 
 		}
 	} else if raw == nil {
 		// Legacy, display-input and ACP proxies use different command fields.
-		if value, ok := ctx["command"].(string); ok {
+		display, _ := ctx["input"].(map[string]any)
+		if value := displayCommand(ctx); value != "" {
 			subject, command = value, true
-		} else if display, _ := ctx["input"].(map[string]any); display["kind"] == "command" {
-			subject = displayCommand(display)
-			command = subject != ""
+		} else if value := displayCommand(display); value != "" {
+			subject, command = value, true
+		} else if path := displayFile(ctx, display); path != "" {
+			subject = path
 		} else if call, _ := ctx["toolCall"].(map[string]any); call["kind"] == "execute" {
 			if id, _ := call["toolCallId"].(string); strings.TrimSpace(id) != "" {
 				args, _ := call["rawInput"].(map[string]any)
@@ -91,15 +95,34 @@ func approvalPreview(d proxy.InteractionRequestedData) (category, subject, tool 
 	if category == "other" && (command || ctx["category"] == "command" || d.Presentation.Kind == "command") {
 		category = "command"
 	}
-	return category, proxy.RedactApprovalText(subject), tool
+	if category == "command" {
+		// Diagnostic redaction strips ASCII controls. Make these visible
+		// before redaction, and only truncate after credentials are removed.
+		subject = strings.NewReplacer("\x00", "<U+0000>", "\x1b", "<U+001B>").Replace(subject)
+		subject = commandPreview(proxy.RedactApprovalText(subject))
+	} else {
+		subject = proxy.RedactApprovalText(subject)
+	}
+	return category, subject, tool
+}
+
+func displayFile(fields ...map[string]any) string {
+	for _, input := range fields {
+		for _, key := range []string{"filePath", "file_path", "path"} {
+			if file, ok := input[key].(string); ok && len(file) <= 4096 && !strings.ContainsFunc(file, unsafeDisplayRune) && strings.TrimSpace(file) != "" {
+				return file
+			}
+		}
+	}
+	return ""
 }
 
 func displayCommand(input map[string]any) string {
 	var command string
-	for _, key := range []string{"CommandLine", "command_line", "command", "cmd"} {
+	for _, key := range []string{"CommandLine", "commandLine", "command_line", "command", "cmd"} {
 		if value, supplied := input[key]; supplied {
 			s, ok := value.(string)
-			if !ok || strings.TrimSpace(s) == "" || len(s) > 4096 || strings.ContainsFunc(s, unsafeDisplayRune) ||
+			if !ok || strings.TrimSpace(s) == "" ||
 				(command != "" && command != s) {
 				return ""
 			}
@@ -110,5 +133,27 @@ func displayCommand(input map[string]any) string {
 }
 
 func unsafeDisplayRune(r rune) bool {
-	return r == 0 || r == 0x1b || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+	return unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && r != '\n' && r != '\t') || r == 0x2028 || r == 0x2029
+}
+
+// Bound the redacted display, keeping each rune and escape intact. Count
+// omitted bytes in the redacted command, before control characters expand.
+func commandPreview(command string) string {
+	const limit = 4096
+	var b strings.Builder
+	cut, kept := 0, 0
+	for i, r := range command {
+		if b.Len() <= limit-40 {
+			cut, kept = i, b.Len()
+		}
+		if unsafeDisplayRune(r) {
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		} else {
+			b.WriteRune(r)
+		}
+		if b.Len() > limit {
+			return b.String()[:kept] + fmt.Sprintf(" ... [%d bytes omitted]", len(command)-cut)
+		}
+	}
+	return b.String()
 }

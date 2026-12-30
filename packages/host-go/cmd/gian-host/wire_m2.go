@@ -135,6 +135,7 @@ func (m *m2Runtime) Close(ctx context.Context) error {
 }
 
 var devProxyBinaryNames = map[string]string{
+	"pi-proxy":          "works.earendil.pi",
 	"antigravity-proxy": "io.gian.antigravity",
 	"cc-proxy":          "claude",
 	"claude-proxy":      "claude",
@@ -142,6 +143,8 @@ var devProxyBinaryNames = map[string]string{
 	"dsh-proxy":         "ai.deepseek.harness",
 	"grok-proxy":        "grok",
 	"kimi-proxy":        "kimi",
+	"zcode-proxy":       "com.zhipu.zcode",
+	"minimax-proxy":     "io.minimax.code",
 }
 
 func validateDevProxyEntry(rawPath string) (string, error) {
@@ -330,10 +333,6 @@ func makeProductionProxySpawner(cfg config.Config, store *sqlite.DB, catMgr *cat
 	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, mergeLocalProxyEntries(bundledEntries, userLocalEntries), devEntries, devRuntimes)
 }
 
-func makeProductionProxySpawnerWithDev(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
-	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, nil, devEntries, devRuntimes)
-}
-
 func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, bundledEntries map[string]string, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
 	return makeProductionProxySpawnerWithSecrets(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes, nil)
 }
@@ -414,23 +413,33 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 		// 2. Resolve runtime binary (passed as GIAN_RUNTIME_BIN, NEVER as proxy command!).
 		// Per-agent custom runtime binding takes priority over plugin-level managed runtime;
 		// when no custom runtime is pinned, fail closed on any corrupted catalog pointer!
-		if customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON); customPath != "" && proxy.IsExecutableFile(customPath) {
+		isPi := pluginID == "works.earendil.pi"
+		customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON)
+		if customPath != "" && proxy.IsLocalRuntimeEntry(pluginID, customPath) && (!isPi || proxy.HealthyPiBinary(customPath, os.Getenv)) {
 			runtimeBin = customPath
-		} else {
+		} else if customPath != "" && pluginID == "com.zhipu.zcode" {
+			return proxy.SpawnSpec{}, fmt.Errorf("%w: select the complete pinned ZCode CLI Runtime entry", session.ErrProxyNotReady)
+		} else if isPi {
+			runtimeBin, _ = session.PreferredPiRuntime(ctx, store, devRuntimes)
+		}
+		if runtimeBin == "" {
 			gen, rtErr := catMgr.VerifyActiveRuntimeForPlugin(pluginID)
 			if rtErr != nil {
 				if !errors.Is(rtErr, catalog.ErrNoActiveRuntime) {
 					return proxy.SpawnSpec{}, fmt.Errorf("verified managed runtime integrity check failed for %q: %w", pluginID, rtErr)
 				}
+				if isPi {
+					return proxy.SpawnSpec{}, fmt.Errorf("no compatible Pi CLI or managed runtime available")
+				}
 				// (b) Persisted per-plugin runtime selection in SQLite config table
 				if runtimeBin == "" && store != nil {
-					if selected := session.LoadPersistedRuntimeSelection(ctx, store, pluginID); selected != "" && proxy.IsExecutableFile(selected) {
+					if selected := session.LoadPersistedRuntimeSelection(ctx, store, pluginID); selected != "" && proxy.IsLocalRuntimeEntry(pluginID, selected) {
 						runtimeBin = selected
 					}
 				}
 				// (c) Explicit GIAN_DEV_RUNTIME_BINS override (dev mode)
 				if runtimeBin == "" && !cfg.ManagedPlugins {
-					if devRT, ok := devRuntimes[pluginID]; ok && devRT != "" {
+					if devRT, ok := devRuntimes[pluginID]; ok && devRT != "" && (pluginID != "com.zhipu.zcode" || proxy.IsLocalRuntimeEntry(pluginID, devRT)) {
 						runtimeBin = devRT
 					}
 				}
@@ -445,6 +454,9 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 			}
 		}
 
+		if pluginID == "com.zhipu.zcode" && (runtimeBin == "" || nodeBin == "") {
+			return proxy.SpawnSpec{}, fmt.Errorf("%w: ZCode requires Node and the pinned CLI Runtime", session.ErrProxyNotReady)
+		}
 		extraOverrides := map[string]string{}
 		if dshDir := strings.TrimSpace(cfg.DSHBridgePackageDir); dshDir != "" {
 			extraOverrides[config.EnvDSHBridgePackageDir] = dshDir

@@ -24,7 +24,6 @@ import type {
   RuntimeProbeResponse,
   ManagedRuntimeInstallProgress,
   ManagedRuntimeInstallStreamFrame,
-  ManagedRuntimeStatus,
   ManagedRuntimeGeneration,
 } from '@gian/shared';
 import {
@@ -32,6 +31,8 @@ import {
   parseSessionList,
   isInboxItemPublic,
 } from '@gian/shared';
+import { LOGIN_CHOICE_UNKNOWN } from './agents/login-choice.js';
+import type { LoginChoice } from './agents/official-agents.js';
 import { agoOf } from './utils/host-time.js';
 
 export type { ProxyStatusEvent, SlackBridgeStatusEvent, SlackConnectionState } from '@gian/shared';
@@ -717,12 +718,6 @@ export async function refreshOfficialQuota(agentId: string): Promise<import('@gi
   return lastQuota = await agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
 }
 
-export async function loadProxies(): Promise<ProxyCatalogEntry[]> {
-  const response = await fetch('/api/proxies');
-  const body = await agentResponse<{ proxies: ProxyCatalogEntry[] }>(response);
-  return body.proxies;
-}
-
 /** Full `/api/proxies` body: the legacy static kind list plus the
  *  Host-authoritative Proxy Catalog projection (`catalog.items` drives the
  *  Agents page marketplace surface; `catalog.source` carries the
@@ -843,12 +838,6 @@ export async function probeProxyRuntime(
     },
   );
   return agentResponse<RuntimeProbeResponse>(response);
-}
-
-/** Read the exact globally active managed Runtime generation for one Proxy. */
-export async function loadManagedRuntimeStatus(pluginId: string): Promise<ManagedRuntimeStatus> {
-  const response = await fetch(`/api/proxies/${encodeURIComponent(pluginId)}/runtime`);
-  return agentResponse<ManagedRuntimeStatus>(response);
 }
 
 export async function installManagedRuntime(
@@ -1093,6 +1082,28 @@ export async function recheckAgentRuntime(agentId: string): Promise<UserAgentSta
     };
   }
   return agent;
+}
+
+/**
+ * Starts an Agent's own login for one of its kinds of account, in the terminal
+ * `termId`. By HTTP and not with `term:spawn`: a Host from before this route
+ * reads over a `variant` there without a word, and somebody would sign in to
+ * another account than the one they chose. Here it has no such route, and
+ * nothing is started.
+ */
+export async function startAgentLogin(agentId: string, termId: string, variant: LoginChoice): Promise<void> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/login-terminal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ term_id: termId, variant }),
+  });
+  const body = await response.json().catch(() => null) as { term_id?: string; error?: string; message?: string } | null;
+  if (response.ok && body?.term_id === termId) return;
+  // No such route: plain words, or the app's own page.
+  if (response.ok || response.status === 405 || (response.status === 404 && body?.error !== 'AGENT_NOT_FOUND')) {
+    throw new AgentApiError('This Host has no login for a chosen account.', LOGIN_CHOICE_UNKNOWN);
+  }
+  throw new AgentApiError(body?.message ?? body?.error ?? `Agent request failed (${response.status})`, body?.error);
 }
 
 export async function deleteAgent(agentId: string): Promise<void> {
@@ -1922,14 +1933,6 @@ export interface LocalBranch {
   session: { id: string; name: string | null } | null;
 }
 
-export interface RemoteBranch {
-  fullName: string;       // e.g. "origin/main"
-  remote: string;         // e.g. "origin"
-  branch: string;         // e.g. "main"
-  lastCommit: { hash: string; subject: string; age: string };
-  hasLocalTracking: boolean;
-}
-
 export async function loadBranches(workspaceId: string): Promise<LocalBranch[]> {
   const res = await fetch(`/api/workspaces/${workspaceId}/branches`);
   if (!res.ok) return [];
@@ -2326,46 +2329,6 @@ async function inboxResponse<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-function isInboxPage(body: unknown): body is import('@gian/shared').InboxPage {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  const page = body as Record<string, unknown>;
-  return Array.isArray(page.items)
-    && page.items.every(isInboxItemPublic)
-    && typeof page.pending_count === 'number'
-    && typeof page.inbox_revision === 'number'
-    && (page.next_cursor === null || typeof page.next_cursor === 'string');
-}
-
-function parseInboxPage(body: unknown): import('@gian/shared').InboxPage {
-  if (!isInboxPage(body)) {
-    throw new InboxApiError({
-      code: 'invalid_response',
-      message: 'Inbox list response had an invalid shape.',
-      status: 200,
-    });
-  }
-  return body;
-}
-
-export interface InboxListQuery {
-  status?: 'pending' | 'closed' | 'all';
-  limit?: number;
-  cursor?: string | null;
-}
-
-export async function loadInboxPage(
-  query: InboxListQuery = {},
-  signal?: AbortSignal,
-): Promise<import('@gian/shared').InboxPage> {
-  const params = new URLSearchParams();
-  if (query.status) params.set('status', query.status);
-  if (query.limit !== undefined) params.set('limit', String(query.limit));
-  if (query.cursor) params.set('cursor', query.cursor);
-  const suffix = params.size ? `?${params.toString()}` : '';
-  const response = await fetch(`/api/inbox${suffix}`, { signal });
-  return parseInboxPage(await inboxResponse<unknown>(response));
-}
-
 /** One item's current canonical state — the decision-time freshness re-read. */
 export async function loadInboxItem(
   id: string,
@@ -2380,8 +2343,7 @@ export async function loadInboxItem(
 }
 
 /** Mark exactly the observed generation read. A stale generation is a 409
- *  `stale` — the caller refreshes canonical state instead of retrying the
- *  old mutation against the latest item. */
+ *  `stale`: it is never tried again against the latest item. */
 export async function markInboxRead(
   id: string,
   generation: number,
@@ -2394,40 +2356,6 @@ export async function markInboxRead(
   const body = await inboxResponse<unknown>(response);
   if (!isInboxItemPublic(body)) {
     throw new InboxApiError({ code: 'invalid_response', message: 'Inbox read response had an invalid shape.', status: 200 });
-  }
-  return body;
-}
-
-export async function markInboxUnread(
-  id: string,
-  generation: number,
-): Promise<import('@gian/shared').InboxItemPublic> {
-  const response = await fetch(`/api/inbox/${encodeURIComponent(id)}/unread`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ generation }),
-  });
-  const body = await inboxResponse<unknown>(response);
-  if (!isInboxItemPublic(body)) {
-    throw new InboxApiError({ code: 'invalid_response', message: 'Inbox unread response had an invalid shape.', status: 200 });
-  }
-  return body;
-}
-
-/** Version+channel scoped skip for a product/Integration update item. */
-export async function skipInboxVersion(
-  id: string,
-  generation: number,
-  version: string,
-): Promise<import('@gian/shared').InboxItemPublic> {
-  const response = await fetch(`/api/inbox/${encodeURIComponent(id)}/skip-version`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ generation, version }),
-  });
-  const body = await inboxResponse<unknown>(response);
-  if (!isInboxItemPublic(body)) {
-    throw new InboxApiError({ code: 'invalid_response', message: 'Inbox skip-version response had an invalid shape.', status: 200 });
   }
   return body;
 }
@@ -2651,17 +2579,33 @@ export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAns
 export function updatePaBot(
   botId: string,
   change: { name: string } | { instructions: string } | { icon: string; color: string } | { workspaceId: string | null } | { agentId: string }
+    /** 0.8.6: what Slack shows under its name. The Host only passes it on. */
+    | { description: string }
     | { look: { kind: 'letter'; color: string } | { kind: 'image'; color: string; dataUrl: string } },
 ): Promise<{ bot: BotView }> {
   return paWrite(paBotPath(botId), 'PATCH', change);
+}
+
+/** One bot's quick first reply (v0.8.6): its own choice, or `mode: null` for the setting for all. */
+export function setPaBotFirstReply(botId: string, front: { mode?: 'off' | 'ack' | null; model?: string; effort?: string }): Promise<{ bot: BotView }> {
+  return paWrite(paBotPath(botId), 'PATCH', { front });
+}
+
+/** Whether bots send a quick first reply, for all without a choice of their own (v0.8.6). */
+export function savePaQuickReplies(mode: 'off' | 'ack'): Promise<unknown> {
+  return paWrite('/api/pa/settings', 'PUT', { pa_front_mode: mode });
 }
 
 export function pausePaBot(botId: string, paused: boolean): Promise<{ bot: BotView }> {
   return paWrite(`${paBotPath(botId)}/pause`, 'POST', { paused });
 }
 
-export function deletePaBot(botId: string): Promise<{ deleted?: boolean }> {
-  return paWrite(paBotPath(botId), 'DELETE', {});
+/** `slackWarning`: it is deleted here, and Slack refused its part. */
+export interface PaBotDeleted { deleted?: boolean; slackAppDeleted?: boolean; slackWarning?: string }
+
+/** `withSlackApp` (0.8.6): its own app in Slack goes, too. */
+export function deletePaBot(botId: string, withSlackApp = false): Promise<PaBotDeleted> {
+  return paWrite(`${paBotPath(botId)}${withSlackApp ? '?delete_slack_app=true' : ''}`, 'DELETE', {});
 }
 
 /** A reaction in a bot's DM (`@gian/shared/bot-channel`, BotChannelApiV1). */
@@ -2767,6 +2711,14 @@ export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Pro
   await paWrite(`${paBotPath(botId)}/mcp-opt-outs`, 'PUT', { optOuts });
 }
 
+export interface McpAgentPermission { sourceId: string; agentId: string; enabled: boolean }
+
+/** One server for one agent (v0.8.6). The Host answers with what it saved. */
+export async function saveMcpAgentPermission({ sourceId, agentId, enabled }: McpAgentPermission): Promise<McpAgentPermission> {
+  const saved = await paWrite<{ enabled: boolean }>('/api/mcp/agent-permissions', 'PUT', { source_id: sourceId, agent_id: agentId, enabled });
+  return { sourceId, agentId, enabled: saved.enabled };
+}
+
 export class ImRequestError extends Error {
   constructor(readonly status: number, message?: string, /** What the Host said to a conflict (409). */ readonly answer?: unknown) {
     super(message || 'IM request failed (' + status + ')');
@@ -2803,11 +2755,6 @@ export async function hostFetch(path: RequestInfo | URL, init?: RequestInit): Pr
 // sending, so an empty field keeps the saved token. The app-socket event and
 // connection states live in the shared wire contract.
 
-/** The contract's stable codes; any other string is read as unknown. */
-export type SlackBridgeErrorCode =
-  | 'invalid_auth' | 'missing_scope' | 'user_not_found' | 'channel_not_found' | 'rate_limited'
-  | 'network' | 'http_error' | 'missing_token' | 'auth_failed' | 'slack_error' | 'unknown';
-
 export type SlackBridgeSecretBackend = 'keychain' | 'host_file_aead' | 'vault' | (string & {});
 
 export interface SlackBridgeBot {
@@ -2833,7 +2780,7 @@ export interface SlackBridgeBot {
   connectedAt?: string;
 }
 
-/** The legacy shared ("primary") app. 0.8.3: the owner token is reported by
+/** The app of the whole workspace ("primary"). 0.8.3: the owner token is reported by
  *  `SlackBridgeStatus.hasUserToken`, never by `userTokenSet`/`userTokenMasked`
  *  (older Hosts may still send them; the web ignores them). */
 export interface SlackBridgePrimaryApp {
@@ -2879,6 +2826,28 @@ export interface SlackBridgeUndelivered {
   count: number;
 }
 
+/** `diff` missing: it has not been compared yet. */
+export interface SlackPrimaryAudit {
+  /** From the app-level token, or from the last check. */
+  appId?: string;
+  /** `configurationToken`, `refreshToken`, `primaryAppToken`, `primaryBotToken`, `primaryUserToken`. */
+  missingCredentials: string[];
+  upgradeNeeded: boolean;
+  diff?: SlackAppDiff;
+  errorCode?: string;
+  /** An update waits for the app to be installed again: the Host remembers it
+   *  until the tokens have what it added. Missing also when it is over. */
+  reinstallPending?: boolean;
+}
+
+/** `target`: a conversation or a bot of Gian, or a Slack channel. */
+export interface SlackManagementWarning {
+  operation: string;
+  target: string;
+  code: string;
+  at: string;
+}
+
 export interface SlackBridgeStatus {
   enabled: boolean;
   running: boolean;
@@ -2904,6 +2873,13 @@ export interface SlackBridgeStatus {
   hasConfigurationToken?: boolean;
   /** 0.8.3: the app management refresh token is stored. */
   hasRefreshToken?: boolean;
+  /** 0.8.6: how Gian's own app in Slack is against what Gian needs. A Host
+   *  that keeps Slack and Gian the same always sends it, an older one never. */
+  primaryManifestAudit?: SlackPrimaryAudit;
+  /** 0.8.6: the last change that didn't reach Slack; gone when it does. */
+  managementWarning?: SlackManagementWarning;
+  /** All of them, the newest first; an earlier Host only has the last one. */
+  managementWarnings?: SlackManagementWarning[];
   primaryApp: SlackBridgePrimaryApp;
   bots: SlackBridgeBot[];
   localChannelMappings: SlackBridgeChannelMapping[];
@@ -3030,12 +3006,16 @@ export class SlackBridgeRequestError extends Error {
 export interface SlackBridgeAppResult {
   ok: boolean;
   appId: string;
-  /** `install_required` after create/update, `deleted` after delete. */
+  /** `install_required` after create/update, `updated` when nothing is left to
+   *  do in Slack, `deleted` after delete. */
   status: 'install_required' | 'deleted' | (string & {});
   installUrl?: string;
   appTokenUrl?: string;
   /** Where the app is installed and its bot token is; newer Hosts only. */
   oauthUrl?: string;
+  /** For the app of the whole workspace: this Host remembers by itself whether
+   *  it has to be installed again. An earlier one doesn't say. */
+  reinstallPending?: boolean;
 }
 
 /** `PUT /apps/tokens`: both fields, always (two empty strings clear). */
@@ -3153,8 +3133,10 @@ export async function upsertSlackBridgeBot(botId: string, upsert: SlackBridgeBot
   }));
 }
 
-export async function deleteSlackBridgeBot(botId: string): Promise<{ ok: boolean; botId?: string }> {
-  return slackBridgeJson<{ ok: boolean; botId?: string }>(() => fetch(slackBridgePath(`bots/${encodeURIComponent(botId)}`), {
+/** Forgets a bot's tokens here. `withApp` (0.8.6) deletes its app in Slack
+ *  first; an older Host would only forget the tokens, so it is never asked. */
+export async function deleteSlackBridgeBot(botId: string, withApp = false): Promise<{ ok: boolean; botId?: string }> {
+  return slackBridgeJson<{ ok: boolean; botId?: string }>(() => fetch(slackBridgePath(`bots/${encodeURIComponent(botId)}${withApp ? '?delete_slack_app=true' : ''}`), {
     method: 'DELETE', cache: 'no-store', credentials: 'same-origin',
   }));
 }
@@ -3238,6 +3220,8 @@ export interface SlackConfigTokenStatus {
 /** What an app in Slack lacks against what Gian needs of it. */
 export interface SlackAppDiff {
   missing_scopes: string[];
+  /** What a person has to allow; newer Hosts only. */
+  missing_user_scopes?: string[];
   missing_events: string[];
   socket_mode_enabled: boolean;
   messages_tab_enabled: boolean;
@@ -3281,10 +3265,20 @@ export async function rotateSlackConfigToken(): Promise<SlackConfigTokenStatus> 
   return slackBridgeJson<SlackConfigTokenStatus>(() => fetch(slackBridgePath('config-token/rotate'), { method: 'POST', cache: 'no-store', credentials: 'same-origin' }));
 }
 
-/** Compares the app in Slack with what Gian needs. It changes nothing. */
-export async function auditSlackBridgeApp(botId: string, appId: string): Promise<{ diff: SlackAppDiff }> {
+/** What a check found, and the app's pages in Slack. */
+export interface SlackAppCheck {
+  diff: SlackAppDiff;
+  oauth_url?: string;
+  general_url?: string;
+  /** Its settings may be right, and it still has to be installed again. */
+  reinstall_pending?: boolean;
+}
+
+/** Compares the app in Slack with what Gian needs. It changes nothing.
+ *  `botId` is `primary` for the app of the whole workspace (0.8.6). */
+export async function auditSlackBridgeApp(botId: string, appId: string): Promise<SlackAppCheck> {
   const body = JSON.stringify({ botId, appId });
-  return slackBridgeJson<{ diff: SlackAppDiff }>(() => fetch(slackBridgePath('apps/audit'), {
+  return slackBridgeJson<SlackAppCheck>(() => fetch(slackBridgePath('apps/audit'), {
     method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
   }));
 }

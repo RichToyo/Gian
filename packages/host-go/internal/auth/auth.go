@@ -77,11 +77,6 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 }
 
-// Required reports whether GIAN_AUTH_REQUIRED is enabled.
-func (m *Manager) Required() bool {
-	return m != nil && m.required
-}
-
 // InitialPasswordPath returns the 0600 credential file path under DataDir when used.
 func (m *Manager) InitialPasswordPath() string {
 	if m == nil || m.dataDir == "" {

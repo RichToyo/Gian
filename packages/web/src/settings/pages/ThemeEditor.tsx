@@ -12,6 +12,7 @@ import { readSlackTheme, type SlackTheme } from '../../theme-engine/slack-themes
 import { randomSeed, surpriseRoll } from '../../theme-engine/surprise.js';
 import { Button, Dialog, Field, FieldError, Input, Row, Switch } from '../../ui/index.js';
 import type { T } from '../theme-names.js';
+import { ofInputMethod } from '../../ui/LiveInput.js';
 
 /** What paints a preview of `theme` in `mode`: its inline custom properties
  *  and the scrim on its sidebar (`pick` is the user's, if any). */
@@ -120,7 +121,7 @@ export function ThemeEditor({ edit, suggested, mode, forcedSolid, controls, onCh
           value={edit.name ?? ''}
           data-testid="theme-editor-name"
           onChange={event => onChange({ name: event.target.value })}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSave(); }}
+          onKeyDown={event => { if (event.key === 'Enter' && !ofInputMethod(event)) onSave(); }}
         />
       </Field>
       <div className="apr-ct-top">

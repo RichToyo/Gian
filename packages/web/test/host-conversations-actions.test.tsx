@@ -11,13 +11,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { decisionAction, decisionPane } from '../src/conversations/decision-actions.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { FollowedThreadsStore } from '../src/conversations/followed-threads.js';
-import { fixtureFollowedThreads } from '../src/conversations/followed-threads-fixture.js';
+import { fixtureFollowedThreads } from '../harness/fixtures/followed-threads-fixture.js';
 import { MenuProvider } from '../src/ui/index.js';
 import { createRuntime, HostConversationsSidebar, HostConversationTab, type HostSidebarActions } from '../src/conversations/HostConversations.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras, fixtureMentions } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras, fixtureMentions } from '../harness/fixtures/local-im-extras-mock.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { TaskProjection } from '../src/conversations/shared-types.js';
 import type { BotView } from '../src/bots/bots-client.js';
@@ -42,10 +42,20 @@ function task(choices: Choice[], inputs: NonNullable<TaskProjection['decision']>
 describe('decision actions', () => {
   it('answers a native choice with its exact option, and a plain decision without one', () => {
     expect(decisionAction([task([native, deny])], 'occurrence', 'once')).toEqual({
-      kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision: 'allow_once', nativeOptionId: 'once',
+      kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision: undefined, nativeOptionId: 'once',
     });
     expect(decisionAction([task([native, deny])], 'occurrence', 'decline')).toEqual({
       kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision: 'decline',
+    });
+  });
+
+  // The Host writes `allow_once` on every option it doesn't know.
+  it.each([
+    ['rejected', 'allow_once', 'decline'], ['approved', 'allow_once', 'allow_once'], ['opt-2', 'allow_once', undefined],
+    ['opt-2', 'decline', 'decline'], ['acceptForSession', 'allow_session', 'allow_session'],
+  ] as const)('sends option %s, which the Host calls %s, as %s', (optionId, called, decision) => {
+    expect(decisionAction([task([{ kind: 'native', optionId, label: 'x', decision: called }])], 'occurrence', optionId)).toEqual({
+      kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision, nativeOptionId: optionId,
     });
   });
 
@@ -111,7 +121,7 @@ describe('decisions in a mounted conversation', () => {
     const card = within(pane).getByTestId('decision-occurrence');
     await user.click(within(card).getByRole('button', { name: 'Allow once' }));
     expect(onResolve).toHaveBeenCalledTimes(1);
-    expect(onResolve).toHaveBeenCalledWith({ kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision: 'allow_once', nativeOptionId: 'once' });
+    expect(onResolve).toHaveBeenCalledWith({ kind: 'resolve', sessionId: 'worker', approvalId: 'interaction', decision: undefined, nativeOptionId: 'once' });
     expect(onOpenWorker).not.toHaveBeenCalled();
     expect(within(card).queryAllByRole('button')).toEqual([]);
   });

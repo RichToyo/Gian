@@ -18,12 +18,14 @@
 }
 
 /* ---------- top bar ---------- */
-/* Three columns whose places depend on the window's width alone. The line beside
-   a sidebar nobody has dragged (--frame-side) stands in the middle between
-   History and Search, as the eye sees them: 6.75px after the clock History
-   draws, whose button ends 2px before the line, and 6px before Search. Search
-   ends as far from the window's right edge as it starts from the left one. Panel 2's buttons end 8px before that edge. Dragged,
-   closed or over the page, the sidebar moves nothing up here.
+/* Three columns whose places depend on the window's width alone. As in Slack,
+   Search starts exactly where the content does beside a sidebar of the default
+   width (--frame-side): its left edge and the line under it are one. History
+   ends 9px before that, over the sidebar. Search ends as far from the window's
+   right edge as it starts from the left one. Panel 2's buttons end 8px before
+   that edge. Dragged, closed or over the page, the sidebar moves nothing up
+   here; back at its default the line is under Search's edge again. (--tb-side is
+   the one length a top bar that went along with the sidebar would set.)
 
    As the window narrows, Search gives way:
    1. it keeps 288px, longer than its part of the window, then gets shorter:
@@ -40,7 +42,8 @@
   --tb-lead: calc(var(--tb-lights, 0px) + 8px + 3 * var(--bar-button) + 2 * var(--tb-gap) + 9px);
   /* What Search leaves free at the right: the buttons, and room to drag. */
   --tb-end: 138px;
-  --tb-left: max(var(--tb-lead), min(var(--frame-rail) + var(--frame-side) + var(--frame-line) + 6px, var(--frame-w) - var(--tb-end) - 215px));
+  --tb-side: var(--frame-side);
+  --tb-left: max(var(--tb-lead), min(var(--frame-rail) + var(--tb-side), var(--frame-w) - var(--tb-end) - 215px));
   --tb-field: min(max(288px, var(--frame-w) - 2 * var(--tb-left)), var(--frame-w) - var(--tb-left) - var(--tb-end));
   height: var(--frame-top);
   display: grid;
@@ -192,10 +195,11 @@ body[data-window-gradient="on"] .win.side-over .ide-sidebar {
    line comes a moment after the pointer. */
 .side-sash, .rp-sash, .sash { width: var(--frame-handle); cursor: col-resize; z-index: 6; }
 .side-sash, .rp-sash { position: absolute; top: 0; bottom: 0; }
-.side-sash { right: calc(var(--frame-handle) / -2); }
+/* Over every number in the list, which is in the same box. */
+.side-sash { right: calc(var(--frame-handle) / -2); z-index: 48; }
 .rp-sash { left: calc((var(--frame-gutter) + var(--frame-handle)) / -2); }
 .sash { position: relative; flex: none; margin: 0 calc(var(--frame-handle) / -2); }
-.side-sash::after, .rp-sash::after, .sash::after, .pane-resize::after {
+.side-sash::after, .rp-sash::after, .sash::after, .pane-resize + .right-pane::after {
   content: "";
   position: absolute;
   inset: 0 calc(var(--frame-handle) / 2 - 1px) 0 calc(var(--frame-handle) / 2);
@@ -204,23 +208,31 @@ body[data-window-gradient="on"] .win.side-over .ide-sidebar {
   clip-path: inset(0 -8px);
   transition: background-color var(--time-line) ease var(--time-line), box-shadow var(--time-line) ease var(--time-line);
 }
+/* A right pane is in one box with the messages beside it, each with numbers of
+   their own (a thread's box has 21). So the pane draws the line: over all of
+   them, under the drop hint (50), and no click goes to it. The handle itself
+   stays under the marks and buttons that lie at the edge. */
+.pane-resize + .right-pane::after { inset: 0 auto 0 calc(-1 * var(--frame-line)); z-index: 48; width: 1px; pointer-events: none; }
 .side-sash:hover::after, .side-sash.drag::after,
 .rp-sash:hover::after, .rp-sash.drag::after,
 .sash:hover::after, .sash.drag::after,
-.pane-resize:hover::after, .pane-resize[data-dragging]::after { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pane-resize:hover + .right-pane::after, .pane-resize.drag + .right-pane::after { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 /* A stop has the edge: from the catch on its line gets thicker, with a glow to
    both sides, and thin again as it lets go (use-sash.ts moves it). */
-body.pane-resizing :is(.side-sash, .rp-sash)::after { transition: box-shadow var(--time-snap) ease-out; }
-.side-sash.held::after, .rp-sash.held::after { box-shadow: 0 0 0 2px var(--accent), 0 0 0 7px color-mix(in oklab, var(--accent) 26%, transparent); }
+body.pane-resizing :is(.side-sash, .rp-sash, .sash)::after, body.pane-resizing .pane-resize + .right-pane::after { transition: box-shadow var(--time-snap) ease-out; }
+:is(.side-sash, .rp-sash, .sash).held::after, .pane-resize.held + .right-pane::after { box-shadow: 0 0 0 2px var(--accent), 0 0 0 7px color-mix(in oklab, var(--accent) 26%, transparent); }
 /* The separator with keyboard focus. */
-.side-sash:focus-visible::after, .rp-sash:focus-visible::after, .pane-resize:focus-visible::after { background: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); transition: none; }
+.side-sash:focus-visible::after, .rp-sash:focus-visible::after, .sash:focus-visible::after, .pane-resize:focus-visible + .right-pane::after { background: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); transition: none; }
 /* The hidden sidebar's edge, beside the rail. */
 .side-edge { left: calc(var(--frame-rail) - var(--frame-handle) / 2); right: auto; bottom: var(--frame-edge); z-index: 32; }
-.side-sash, .rp-sash { outline: none; touch-action: none; }
+.side-sash, .rp-sash, .sash { outline: none; touch-action: none; }
 body.pane-resizing, body.pane-resizing * { cursor: col-resize !important; user-select: none !important; }
 /* The pointer passes over the panes while a separator rests or stops at a limit:
    nothing in them reacts to it. */
 body.pane-resizing :is(.pane-card, .ide-sidebar > :not(.side-sash)) { pointer-events: none; }
+/* Not the separator itself, which may be in one of them: it is released where it
+   was pressed, or a double-click on it goes to the pane. */
+body.pane-resizing :is(.side-sash, .rp-sash, .sash, .pane-resize).drag { pointer-events: auto; }
 
 /* The list of a view has all of the sidebar. */
 .ide-sidebar > :is(.sidebar, .sv) { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -320,10 +332,16 @@ body.pane-resizing :is(.pane-card, .ide-sidebar > :not(.side-sash)) { pointer-ev
 
 /* Not kept yet (Preview): the next file takes its place. */
 :is(.wtab, .tab-ghost).passing .tt { font-style: italic; }
+/* An agent's light lies behind the words, on the ground of the tab. */
+.wtab:has(> .ui-at-work) { isolation: isolate; }
+.wtab > .ui-at-work { z-index: -1; }
 /* A mark after the name: another session's page, or one an agent is using. */
 .wtab-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-3); }
 .wtab-mark svg { width: 14px; height: 14px; }
 .wtab-mark[data-testid="browser-tab-controlled"] { color: var(--accent-text); }
+.wtab-mark.is-work { color: var(--st-ok-word); }
+/* The close button takes its place, as it does a dot's. */
+.wtab:is(:hover, :focus-visible) .wtab-mark.is-work { opacity: 0; }
 body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
 /* Dragging: the tab lifts under the pointer; the others step aside. */
 .tab-ghost {

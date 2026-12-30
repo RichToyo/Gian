@@ -10,7 +10,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
-func TestExternalMCPTransportOptOutsAndMandatoryService(t *testing.T) {
+func TestExternalMCPTransportIgnoresLegacyOptOutsAndKeepsMandatoryService(t *testing.T) {
 	ctx := context.Background()
 	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(t.TempDir(), "gian.db")})
 	if err != nil {
@@ -55,12 +55,7 @@ func TestExternalMCPTransportOptOutsAndMandatoryService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(filtered) != 2 || filtered[0].ID != "gian" {
-		t.Fatalf("mandatory Gian service missing or wrong count: %+v", filtered)
-	}
-	for _, service := range filtered[1:] {
-		if service.ID == "http-tools" || service.ID == "gian" {
-			t.Fatalf("opt-out or override leaked: %+v", filtered)
-		}
+	if len(filtered) != 3 || filtered[0].ID != "gian" || filtered[1].ID != "http-tools" || filtered[2].ID != "more-http-tools" {
+		t.Fatalf("legacy opt-out changed the available services: %+v", filtered)
 	}
 }

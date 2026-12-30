@@ -26,7 +26,7 @@ describe('the times of the app', () => {
       '--time-control': '80ms', '--time-layer': '80ms', '--time-switch': '40ms', '--time-knob': '200ms',
       '--time-rail': '125ms', '--time-field': '160ms', '--time-line': '150ms', '--time-snap': '80ms',
       '--time-bar': '100ms', '--time-bar-wait': '160ms',
-      '--time-flash': '1600ms', '--time-spin': '800ms', '--time-work': '1600ms', '--time-dots': '1200ms',
+      '--time-flash': '1600ms', '--time-spin': '800ms', '--time-work': '1600ms', '--time-light': '3600ms', '--time-dots': '1200ms',
     });
   });
 

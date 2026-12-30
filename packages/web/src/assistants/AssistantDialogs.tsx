@@ -5,6 +5,7 @@ import { createBot, updateBot, updateBotInstructions, type BotView } from '../bo
 import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { botLookOf, type IdentityLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
+import { followSlackAway } from '../settings/slack-bridge/SlackTroubleNote.js';
 import { Button, Dialog, Field, Input, Select, TextArea } from '../ui/index.js';
 
 const why = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -200,8 +201,11 @@ export function RenameBotDialog({
     setBusy(true);
     setError('');
     try {
-      onSaved(await updateBot(bot.id, { name: trimmed }));
+      const saved = await updateBot(bot.id, { name: trimmed });
+      onSaved(saved);
       onClose();
+      // Its app in Slack gets the name, too, where the Host can do that.
+      void followSlackAway(t, 'bot', saved.id, saved.name);
     } catch (err) {
       setError(why(err));
     } finally {

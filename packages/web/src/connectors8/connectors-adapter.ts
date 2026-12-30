@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Session } from '@gian/shared';
+import { agentName, officialAgent } from '../agents/official-agents.js';
 import { hostFetch, type ConnectorHealthApiResponse, type ConnectorTestApiResponse } from '../api.js';
 import type { BotConnector, BotView } from '../bots/bots-client.js';
 import { refreshBots } from '../bots/bots-store.js';
@@ -90,7 +91,7 @@ export const BROWSER_USE_ID = 'browser-use';
 export const COMPUTER_USE_ID = 'computer-use';
 const BUILTIN_NAMES = ['Gian Built-in MCP', 'Browser Use', 'Computer Use'];
 
-const store = <T,>(first: T) => {
+export const store = <T,>(first: T) => {
   let value = first;
   const listeners = new Set<() => void>();
   return {
@@ -99,7 +100,7 @@ const store = <T,>(first: T) => {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
 };
-const useStore = <T,>(from: ReturnType<typeof store<T>>): T => useSyncExternalStore(from.subscribe, from.get, from.get);
+export const useStore = <T,>(from: ReturnType<typeof store<T>>): T => useSyncExternalStore(from.subscribe, from.get, from.get);
 
 const words = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
@@ -196,6 +197,8 @@ export async function refreshRegistry(): Promise<void> {
     throw failure;
   }
 }
+
+export const registeredServers = (): readonly RegistryRecord[] => registry.get().records;
 
 /** Read each time a page with it opens: a bot or another window may have changed it. */
 export function useMcpRegistry(): Registry {
@@ -364,7 +367,7 @@ export function useProbe(id: string): Pick<Probe, 'running' | 'tested' | 'failed
   return (record && probeOf(record)) || none;
 }
 
-// ── Servers a bot has switched off ──
+// ── Servers a bot has switched off: only on a Host without a switch for each agent (agent-permissions.ts) ──
 
 const optOuts = store<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
 const saving = new Map<string, Promise<void>>();
@@ -501,10 +504,13 @@ export function useConnectors(links: readonly InboundLink[], computer?: Computer
 export function coverage(entries: readonly ConnectorEntry[], bots: readonly BotView[], sessions: readonly Session[]) {
   const activeBots = bots.filter(bot => !bot.pausedAt && !bot.deletedAt);
   const botSessions = new Set(bots.map(bot => bot.sessionId).filter(Boolean));
-  const coding = sessions.filter(session => session.archived === 0 && session.type !== 'manager' && !botSessions.has(session.id));
+  const open = sessions.filter(session => session.archived === 0 && session.type !== 'manager' && !botSessions.has(session.id));
+  const cant = (session: Session) => officialAgent(session.proxy_plugin_id ?? session.executor)?.noHostTools === true;
+  const coding = open.filter(session => !cant(session));
+  const without = [...new Set(open.filter(cant).map(session => agentName(session.proxy_plugin_id ?? session.executor)))];
   const mcps = entries.filter(entry => entry.caps.mcp && entry.enabled && entry.mounted);
   const optedOut = activeBots.filter(bot => mcps.some(entry => !entry.alwaysOn && !isMcpOn(entry.id, bot.id)));
-  return { bots: activeBots.length, sessions: coding.length, mcps: mcps.length, optedOut: optedOut.length, activeBots, coding };
+  return { bots: activeBots.length, sessions: coding.length, mcps: mcps.length, optedOut: optedOut.length, activeBots, coding, without };
 }
 
 export const useMcpOptOuts = (): unknown => useStore(optOuts);

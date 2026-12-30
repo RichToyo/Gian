@@ -48,6 +48,10 @@ func imLimit(params map[string]any) int {
 	return im.DefaultPageLimit
 }
 
+func (d *imPAChannelDriver) IsOwnerSoloChannel(ctx context.Context, botID, channelID, triggerID string) bool {
+	return d != nil && d.imSvc != nil && d.imSvc.IsOwnerSoloChannel(ctx, botID, channelID, triggerID)
+}
+
 func (d *imPAChannelDriver) ownerDM(ctx context.Context, botID string) (string, error) {
 	conv, err := d.imSvc.OpenDM(ctx, "bot_"+botID)
 	if err != nil {

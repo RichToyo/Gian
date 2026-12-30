@@ -2,14 +2,11 @@ import { useSyncExternalStore } from 'react';
 import type {
   KeymapCommand,
   KeymapPreferences,
-  ShortcutAction,
 } from '@gian/shared';
 import {
   DEFAULT_KEYMAP_BINDINGS,
-  DEFAULT_SHORTCUTS,
   KEYMAP_COMMANDS,
   resolveKeymap,
-  resolveShortcuts,
 } from '@gian/shared';
 
 /** Resolved keyboard shortcuts (defaults + the user's settings.save
@@ -63,7 +60,6 @@ export const keyText = (id: KeyId): string => {
   return combo === 'escape' ? 'Esc' : comboDisplayParts(combo ?? '').join('');
 };
 
-let current: Record<ShortcutAction, string> = resolveShortcuts(undefined);
 const listeners = new Set<() => void>();
 let currentKeymap: Keymap = keymapOf(undefined);
 
@@ -221,27 +217,6 @@ export function acceleratorDisplayParts(accelerator: string): string[] {
       default: return part.toUpperCase();
     }
   });
-}
-
-/** First conflicting action for a combo, excluding `self`. */
-export function shortcutConflict(
-  combo: string,
-  self: ShortcutAction,
-  map: Record<ShortcutAction, string> = current,
-): ShortcutAction | null {
-  for (const action of Object.keys(map) as ShortcutAction[]) {
-    if (action !== self && map[action] === combo) return action;
-  }
-  return null;
-}
-
-/** True when a map entry differs from the built-in default (drives the
- *  per-row reset affordance). */
-export function isShortcutCustomized(
-  action: ShortcutAction,
-  map: Record<ShortcutAction, string> = current,
-): boolean {
-  return map[action] !== DEFAULT_SHORTCUTS[action];
 }
 
 export function keymapConflict(

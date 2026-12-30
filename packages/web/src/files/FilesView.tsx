@@ -253,7 +253,6 @@ function SearchField({ field, value, listId, activeId, onMove, onEnter }: {
                  data-testid="files-search" aria-autocomplete="list" aria-expanded={!!listId} aria-controls={listId} aria-activedescendant={activeId}
                  onValueChange={query => filesTree.setQuery(query)}
                  onKeyDown={event => {
-                   if (event.nativeEvent.isComposing) return;
                    if (event.key === 'Escape') {
                      if (value) filesTree.setQuery(''); else onMove(1);
                    } else if (event.key === 'ArrowDown') onMove(1);

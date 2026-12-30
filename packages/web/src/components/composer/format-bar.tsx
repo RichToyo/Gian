@@ -20,6 +20,7 @@ import {
 import { useT } from '../../i18n/index.js';
 import { IconButton, Input } from '../../ui/index.js';
 import { type KeyId, comboMatches, FIXED_KEYS } from '../../shortcut-prefs.js';
+import { ofInputMethod } from '../../ui/LiveInput.js';
 
 export type RichFormat = 'bold' | 'italic' | 'strikethrough' | 'link' | 'ol' | 'ul' | 'quote' | 'code' | 'codeblock' | 'clear';
 
@@ -160,7 +161,7 @@ function FormatButtons({ prefix, formats, refresh, linkAt, editLink }: {
         placeholder={t('composer.format.linkPlaceholder')}
         aria-label={t('composer.format.link')}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+          if (ofInputMethod(event) || (event.key !== 'Enter' && event.key !== 'Escape')) return;
           event.preventDefault();
           event.stopPropagation();
           const typed = event.currentTarget.value.trim();
@@ -287,7 +288,7 @@ export function FormatPlugin(): null {
   useEffect(() => editor.registerCommand(
     KEY_MODIFIER_COMMAND,
     (event: KeyboardEvent) => {
-      if (event.isComposing) return false;
+      if (ofInputMethod(event)) return false;
       if (isApplePlatform() && !event.metaKey) return false;
       const format: TextFormatType | null = comboMatches(event, FIXED_KEYS['format.inlineCode']) ? 'code'
         : comboMatches(event, FIXED_KEYS['format.strikethrough']) ? 'strikethrough' : null;

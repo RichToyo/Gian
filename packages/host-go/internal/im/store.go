@@ -141,14 +141,6 @@ func (s *Store) RecordWakeDispatchStartCtx(ctx context.Context, intentID, enroll
 	return s.wakeAcks.RecordStartCtx(ctx, intentID, enrollmentID, attempt, leaseOwner)
 }
 
-// DeleteWakeDispatchStart removes only the pre-dispatch .dispatching marker.
-func (s *Store) DeleteWakeDispatchStart(intentID string) error {
-	if s.wakeAcks == nil {
-		return nil
-	}
-	return s.wakeAcks.DeleteStartOnly(intentID)
-}
-
 // RecordWakeDispatchAck atomically persists a crash-safe sidecar ack for an already-dispatched
 // wake intent before SQLite finalization completes (R7 P1-2, R8 P1-3, R8 P1-6).
 func (s *Store) RecordWakeDispatchAck(ack WakeDispatchAck) error {
@@ -172,23 +164,6 @@ func (s *Store) RecordWakeDispatchAckWithDigestCtx(ctx context.Context, ack Wake
 		return [32]byte{}, false, nil
 	}
 	return s.wakeAcks.RecordWithDigestCtx(ctx, ack)
-}
-
-// DeleteWakeDispatchAck removes a sidecar wake ack (both .json and .dispatching) once committed to SQLite.
-func (s *Store) DeleteWakeDispatchAck(intentID string) error {
-	if s.wakeAcks == nil {
-		return nil
-	}
-	return s.wakeAcks.Delete(intentID)
-}
-
-// DeleteWakeDispatchAckOnly removes ONLY the <intentID>.json ack file without touching any
-// newer <intentID>.dispatching pre-dispatch marker (R9-P1-3).
-func (s *Store) DeleteWakeDispatchAckOnly(intentID string) error {
-	if s.wakeAcks == nil {
-		return nil
-	}
-	return s.wakeAcks.DeleteAckOnly(intentID)
 }
 
 // DeleteWakeDispatchAckWithDigest removes <intentID>.json ONLY when its exact on-disk
@@ -231,15 +206,6 @@ func (s *Store) DeleteWakeDispatchStartMatchingCtx(ctx context.Context, intentID
 		return nil
 	}
 	return s.wakeAcks.DeleteStartMatchingCtx(ctx, intentID, attempt, leaseOwner)
-}
-
-// HasWakeLedgerArtifactCtx checks fail-closed whether any sidecar ledger artifact exists
-// for intentID before releasing a deferred undispatched claim back to pending (R14-P1-2).
-func (s *Store) HasWakeLedgerArtifactCtx(ctx context.Context, intentID string) (bool, error) {
-	if s.wakeAcks == nil {
-		return false, nil
-	}
-	return s.wakeAcks.HasArtifactCtx(ctx, intentID)
 }
 
 func (s *Store) acquireWriteLock(ctx context.Context) error {
@@ -3387,27 +3353,6 @@ func (s *Store) GetLocalComposers(ctx context.Context, messageIDs []string) (map
 	return out, nil
 }
 
-func (s *Store) FindMessageByClientMsgID(ctx context.Context, conversationID, senderMemberID, clientMsgID string) (*Message, error) {
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
-		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
-		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
-		FROM im_messages m
-		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
-		WHERE m.conversation_id = ? AND m.sender_member_id = ? AND m.client_msg_id = ?
-		LIMIT 1
-	`, conversationID, senderMemberID, clientMsgID)
-	msg, err := scanMessage(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &msg, nil
-}
-
 func (s *Store) GetLastTopLevelMessage(ctx context.Context, conversationID string) (*Message, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
@@ -3540,13 +3485,6 @@ func (s *Store) UpdateMessageBody(ctx context.Context, conversationID, messageID
 	return *msg, nil
 }
 
-func (s *Store) UpdateMessageSyncState(ctx context.Context, messageID string, syncState SyncState) error {
-	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE im_messages SET sync_state = ? WHERE id = ?`, string(syncState), messageID)
-		return err
-	})
-}
-
 // ErrOutboxIntegrity is returned when an outbox or reconciliation SQLite write affects an
 // unexpected number of rows (e.g., blocked by RAISE(IGNORE) or missing target row; R16-P2-3).
 var ErrOutboxIntegrity = errors.New("im store: outbox persistence affected unexpected row count")
@@ -3598,10 +3536,6 @@ func reconcileMessageRemoteTx(ctx context.Context, tx *sql.Tx, localID string, r
 		}
 	}
 	return nil
-}
-
-func (s *Store) ReconcileMessageRemote(ctx context.Context, expectedEnrollmentID, localID string, remote WireMessage, serverSeq uint64) (Message, error) {
-	return s.ReconcileMessageRemoteAndDeleteOutbox(ctx, expectedEnrollmentID, localID, remote, serverSeq, "")
 }
 
 // ReconcileMessageRemoteAndDeleteOutbox atomically reconciles a local optimistic message
@@ -4716,19 +4650,6 @@ func (s *Store) UpsertReceipt(ctx context.Context, r Receipt, statusDetail strin
 	return r, err
 }
 
-func (s *Store) UpsertReceiptWithMeta(ctx context.Context, r Receipt, statusDetail string, meta ReceiptMeta) (Receipt, error) {
-	if r.UpdatedAt == "" {
-		r.UpdatedAt = FormatTimestamp(time.Now())
-	}
-	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		if err := upsertReceiptTx(ctx, tx, r, statusDetail); err != nil {
-			return err
-		}
-		return upsertReceiptMetaTx(ctx, tx, meta)
-	})
-	return r, err
-}
-
 func (s *Store) GetReceiptMeta(ctx context.Context, messageID, botMemberID string) (ReceiptMeta, error) {
 	var rm ReceiptMeta
 	var isRem int
@@ -5185,13 +5106,6 @@ func (s *Store) CompleteClaimedWakeIntentForLease(ctx context.Context, id string
 	})
 }
 
-// MarkWakeIntentAmbiguous transitions a claimed intent into 'ambiguous' so recovery
-// fails closed (never replaying attempt 2 blindly) when its sidecar ack is corrupted,
-// truncated, unreadable, incomplete, or temp-only (R8 P1-3, P1-4).
-func (s *Store) MarkWakeIntentAmbiguous(ctx context.Context, id string) error {
-	return s.MarkWakeIntentAmbiguousExcludingLease(ctx, id, "")
-}
-
 // MarkWakeIntentAmbiguousExcludingLease transitions a claimed or contradictory pending intent
 // into 'ambiguous' UNLESS it is actively claimed by excludeLeaseOwner (protecting a running
 // service's own live WakeBot claim from being downgraded by concurrent/startup recovery;
@@ -5232,7 +5146,7 @@ func (s *Store) ReconcileDurableWakeAcks(ctx context.Context) (int, error) {
 //     affected intent and reconciling unrelated valid acks (R9-P2-1).
 //   - Per-file damaged/incomplete/renamed/temp/dispatching artifacts protect ALL filename- and
 //     body-referenced intent IDs (R9-P1-5) without downgrading currentLeaseOwner's live .dispatching.
-//   - Valid acks distinguish persisted, superseded (DeleteAckOnly — never deletes a newer
+//   - Valid acks distinguish persisted, superseded (never deletes a newer
 //     .dispatching marker; R9-P1-3), unresolved identity mismatch (marked ambiguous & preserved
 //     on disk; R9-P1-4), and transient SQLite DB errors (NOT marked ambiguous, NOT deleted,
 //     surfaced so retry succeeds once SQLite recovers; R9-P1-7).
@@ -5334,21 +5248,6 @@ func (s *Store) ReconcileDurableWakeAcksForLease(ctx context.Context, currentLea
 		return reconciled, unidentifiableErr
 	}
 	return reconciled, nil
-}
-
-// MarkWakeIntentDispatched records durably that BotWakeDriver was invoked for this intent,
-// distinguishing post-dispatch completion failures (which must not double-wake; R2-14)
-// from pre-dispatch crashes (which must be recovered on restart; P1-6).
-func (s *Store) MarkWakeIntentDispatched(ctx context.Context, id string, now time.Time) error {
-	nowStr := FormatTimestamp(now)
-	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO im_wake_intent_state (intent_id, attempts, dispatched_at)
-			VALUES (?, 1, ?)
-			ON CONFLICT(intent_id) DO UPDATE SET dispatched_at = excluded.dispatched_at
-		`, id, nowStr)
-		return err
-	})
 }
 
 // RecoverStrandedWakeIntents first reconciles any crash-durable post-dispatch acks on disk
@@ -5505,15 +5404,6 @@ type WakeFinalizeResult struct {
 	Superseded     bool
 	Ambiguous      bool
 	Mismatch       bool
-}
-
-// FinalizeWakeIntent atomically commits dispatched_at, receipt + receipt_meta, and terminal
-// wake intent status + completed_at in ONE SQLite transaction (R6 P1-2).
-// Kept for compatibility; callers needing attempt/lease CAS MUST use FinalizeWakeIntentForAttempt
-// or FinalizeWakeIntentStrict.
-func (s *Store) FinalizeWakeIntent(ctx context.Context, id, status string, dispatched bool, dispatchedAt time.Time, r Receipt, statusDetail string, meta ReceiptMeta) (Receipt, bool, error) {
-	res, err := s.finalizeWakeIntentInternal(ctx, id, 0, "", "", "", "", false, false, status, dispatched, dispatchedAt, r, statusDetail, meta)
-	return res.Receipt, res.Persisted, err
 }
 
 // FinalizeWakeIntentForAttempt atomically finalizes a claimed wake intent using strict
@@ -5806,43 +5696,6 @@ func (s *Store) ListPendingWakeBots(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, id)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) ListPendingWakeIntents(ctx context.Context, botMemberID string) ([]WakeIntent, error) {
-	query := `
-		SELECT id, enrollment_id, conversation_id, message_id, bot_member_id,
-		       local_bot_id, is_remote, hop_count, status, expires_at, created_at, updated_at
-		FROM im_wake_intents
-		WHERE status = 'pending'
-	`
-	var args []any
-	if botMemberID != "" {
-		query += ` AND bot_member_id = ?`
-		args = append(args, botMemberID)
-	}
-	query += ` ORDER BY created_at ASC, rowid ASC`
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []WakeIntent{}
-	for rows.Next() {
-		var wi WakeIntent
-		var isRem int
-		if err := rows.Scan(
-			&wi.ID, &wi.EnrollmentID, &wi.ConversationID, &wi.MessageID,
-			&wi.BotMemberID, &wi.LocalBotID, &isRem, &wi.HopCount,
-			&wi.Status, &wi.ExpiresAt, &wi.CreatedAt, &wi.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		wi.IsRemote = isRem != 0
-		out = append(out, wi)
 	}
 	return out, rows.Err()
 }

@@ -18,8 +18,8 @@ import type { ConversationMessage } from '../../conversations/shared-types.js';
 import { useT } from '../../i18n/index.js';
 import { useImDirectoryVersion } from '../../conversations/im-directory.js';
 import {
-  MEMBERS_FORBIDDEN, readDirectoryPeople, readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
-  runAddPerson, runCreateGroup, runDismissGroupHint, runLinkRemoteBot, runRemovePerson, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
+  isSlackMember, MEMBERS_FORBIDDEN, readDirectoryPeople, readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
+  runAddPerson, runCreateGroup, runDismissGroupHint, runJoinChannel, runLinkRemoteBot, runRemovePerson, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
   type DirectoryPerson, type PairedDevice,
 } from '../../operations/groups.js';
 import type { RemoteBotSummary } from '@gian/shared';
@@ -27,7 +27,10 @@ import { Alert, SideAdd } from '../../ui/index.js';
 import { NewAssistantDialog } from '../../assistants/AssistantDialogs.js';
 import { putBot, refreshBots } from '../bots-store.js';
 import { ChannelBrowserDialog } from './ChannelBrowserDialog.js';
-import { imRequest } from '../../conversations/host-im-extras.js';
+import { channelErrorText, restoreChannel } from '../../conversations/channel-actions.js';
+import { fmt } from '../../settings/slack-bridge/copy.js';
+import { SlackTroubleNote, tellSlackRefused, useSlackTroubles } from '../../settings/slack-bridge/SlackTroubleNote.js';
+import { followSlack } from '../../settings/slack-bridge/slack-watch.js';
 import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, type DeviceRow, type MemberRow } from './GroupControls.js';
 import { MembersPanel, type PanelMember } from '../../conversations/MembersPanel.js';
 import type { PanelCandidate } from '../../conversations/MemberPicker.js';
@@ -240,16 +243,17 @@ function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; 
 }
 const NO_REMOTE: readonly RemoteBotSummary[] = [];
 
-/** The people of the Host's directory; null until it has answered, nobody when it can't. */
-function useDirectoryPeople(): readonly DirectoryPerson[] | null {
+/** The people of the Host's directory, with those of Slack for a channel that
+ *  is there; null until it has answered, nobody when it can't. */
+function useDirectoryPeople(slack: boolean): readonly DirectoryPerson[] | null {
   const [people, setPeople] = useState<readonly DirectoryPerson[] | null>(null);
   const directoryVersion = useImDirectoryVersion();
   useEffect(() => {
     const controller = new AbortController();
-    void readDirectoryPeople(controller.signal).then(next => { if (!controller.signal.aborted) setPeople(next); },
+    void readDirectoryPeople(controller.signal, slack).then(next => { if (!controller.signal.aborted) setPeople(next); },
       () => { if (!controller.signal.aborted) setPeople(last => last ?? []); });
     return () => controller.abort();
-  }, [directoryVersion]);
+  }, [directoryVersion, slack]);
   return people;
 }
 
@@ -265,6 +269,7 @@ function CreateSlot({ asRow }: { asRow?: boolean }) {
 function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => void }) {
   const env = useEnv();
   const [busy, setBusy] = useState(false);
+  const t = useT();
   const [mode, setMode] = useState<'create' | 'browse'>('browse');
   const [error, setError] = useState<string | null>(null);
   const { remote, error: remoteError } = useRemoteBots(open);
@@ -309,19 +314,29 @@ function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => vo
     setBusy(true);
     setError(null);
     try {
-      await imRequest('conversations/' + encodeURIComponent(channelId) + '/join', 'POST', {});
-      await env.store.loadDirectory();
+      const { conversation, slackWarning } = await runJoinChannel({ channelId });
+      if (slackWarning) tellSlackRefused(t, fmt(t, 'im.channel.joinedNotSlack', { name: conversation?.name ?? channelId }), slackWarning, t('im.channel.joinedNotSlack.todo'));
+      await env.store.loadDirectory().catch(() => null);
       onClose();
       env.openChannel(channelId);
     } catch (err) {
-      setError(message(err));
+      setError(channelErrorText(t, err));
     } finally {
       setBusy(false);
     }
   };
+  const restore = async (channelId: string, name: string) => {
+    setBusy(true);
+    setError(null);
+    const back = await restoreChannel(t, channelId, name, () => env.store.loadDirectory());
+    setBusy(false);
+    if (!back) return;
+    onClose();
+    env.openChannel(channelId);
+  };
   if (mode === 'browse') {
     return <ChannelBrowserDialog busy={busy} joinError={error} onClose={onClose} onCreate={() => setMode('create')}
-      onJoin={channelId => { void join(channelId); }} />;
+      onJoin={channelId => { void join(channelId); }} onRestore={(channelId, name) => { void restore(channelId, name); }} />;
   }
   return (
     <ChannelCreateDialog
@@ -343,8 +358,10 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const entry = useEntry(channelId);
   const members = useMembers(channelId);
   const { remote, error: remoteError, loading } = useRemoteBots(true);
-  const people = useDirectoryPeople();
   const slack = useChannelSlack(channelId);
+  const inSlack = typeof slack === 'object' && slack !== null ? slack : null;
+  const people = useDirectoryPeople(!!inSlack?.person);
+  const troubles = useSlackTroubles('channel', channelId, entry?.title);
   const [paired, setPaired] = useState<readonly PairedDevice[]>([]);
   const [visible, setVisible] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
@@ -355,21 +372,24 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const [made, setMade] = useState<string | null>(null);
   const memberIds = useMemo(() => new Set(members.map(member => member.id)), [members]);
   const choices = useMemo(() => candidates(env.bots, remote, memberIds), [env.bots, remote, memberIds]);
-  // In a channel that is in Slack too, people join there: adding one here would
-  // change nothing for them. So nobody is offered while that isn't known either.
-  const takesPeople = slack === null;
+  // In a channel that is in Slack too, people join there, unless this Host can
+  // invite them: adding one here would change nothing for them. So nobody is
+  // offered while that isn't known either.
+  const takesPeople = slack === null || !!inSlack?.person;
   const offered = useMemo<PanelCandidate[]>(() => {
     const inside = new Set((entry?.members ?? []).map(member => member.id));
     return [
       ...choices.map((bot): PanelCandidate => ({
         key: bot.key, name: bot.name, kind: 'bot', color: bot.color ?? null, look: bot.look ?? null, avatarUrl: bot.avatarUrl ?? null,
         remote: bot.remote && { environmentName: bot.remote.environmentName, connected: bot.remote.connected },
-        slack: typeof slack === 'function' ? slack(bot) : null,
+        slack: inSlack?.bot(bot) ?? null,
       })),
-      ...(takesPeople ? people ?? [] : []).filter(person => !inside.has(person.id)).map((person): PanelCandidate => ({
-        key: person.id, name: person.name, kind: 'human', remote: person.environmentName ? { environmentName: person.environmentName, connected: true } : null,
+      ...(takesPeople ? people ?? [] : []).filter(person => !inside.has(person.id) && !choices.some(bot => bot.memberId === person.id)).map((person): PanelCandidate => ({
+        key: person.id, name: person.name, kind: person.bot ? 'bot' : 'human', remote: person.environmentName ? { environmentName: person.environmentName, connected: true } : null,
+        slack: inSlack?.person?.(person.id) ?? null,
       })),
     ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `inSlack` comes from `slack`
   }, [choices, entry, people, slack, takesPeople]);
   const memberRows = useMemo(() => {
     const remoteAvatars = new Map<string, string>();
@@ -440,12 +460,12 @@ function MembershipSlot({ channelId }: { channelId: string }) {
     const failed: Array<{ key: string; reason: string }> = [];
     for (const key of keys) {
       const bot = choices.find(item => item.key === key);
-      const why = await attempt(async () => (bot
-        ? runSetGroupMembership({ channelId, epoch: epoch!, botId: await memberIdOf(bot), action: 'add', clientKey: nextClientKey() })
-        : runAddPerson({ channelId, memberId: key })));
+      const why = await attempt(async () => (bot && !isSlackMember(bot.memberId ?? '') ? runSetGroupMembership({ channelId, epoch: epoch!, botId: await memberIdOf(bot), action: 'add', clientKey: nextClientKey() })
+        : runAddPerson({ channelId, memberId: bot?.memberId ?? key })));
       if (why === MEMBERS_FORBIDDEN) break;
       if (why === null) added.push(key); else failed.push({ key, reason: why });
     }
+    if (added.length > 0) void followSlack();
     return { added, failed };
   });
   const devices: DeviceRow[] = paired.map(device => ({ id: device.id, name: device.name, visible: visible.get(device.id) ?? null }));
@@ -456,11 +476,16 @@ function MembershipSlot({ channelId }: { channelId: string }) {
         adding={locked ? null : {
           candidates: offered, add, made, newBot: () => setNewBot(true),
           loading: loading || people === null || slack === undefined,
-          notes: [...(slack ? [t(slack === 'unreadable' ? 'im.members.slack.unreadable' : 'im.members.slack.people')] : []), ...(remoteError ? [t('im.members.elsewhereFailed')] : [])],
+          notes: [...(slack ? [t(slack === 'unreadable' ? 'im.members.slack.unreadable' : slack.person ? 'im.members.slack.private' : 'im.members.slack.people')] : []), ...(remoteError ? [t('im.members.elsewhereFailed')] : [])],
         }}
-        {...(locked ? {} : { onRemove: (id: string) => run(() => (rows.find(row => row.id === id)?.kind === 'human'
-          ? runRemovePerson({ channelId, memberId: id })
-          : runSetGroupMembership({ channelId, epoch, botId: id, action: 'remove', clientKey: nextClientKey() }))) })}
+        note={troubles && <SlackTroubleNote narrow troubles={troubles} testId="members-slack-trouble" />}
+        {...(locked ? {} : { onRemove: async (id: string) => {
+          const gone = await run(() => (rows.find(row => row.id === id)?.kind === 'human' || isSlackMember(id)
+            ? runRemovePerson({ channelId, memberId: id })
+            : runSetGroupMembership({ channelId, epoch, botId: id, action: 'remove', clientKey: nextClientKey() })));
+          if (gone) void followSlack();
+          return gone;
+        } })}
         onVisibility={(deviceId, next) => { void run(async () => {
           const result = await runSetGroupVisibility({ channelId, epoch, deviceId, visible: next, clientKey: nextClientKey() });
           setVisible(current => new Map(current).set(deviceId, result.visible));

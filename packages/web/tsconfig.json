@@ -11,7 +11,7 @@
     "allowImportingTsExtensions": false,
     "noEmit": true
   },
-  "include": ["src/**/*", "vite.config.ts"],
+  "include": ["src/**/*", "harness/fixtures/**/*", "harness/ConversationsHarness.tsx", "vite.config.ts"],
   "references": [
     { "path": "../shared" },
     { "path": "../chat-ui" },

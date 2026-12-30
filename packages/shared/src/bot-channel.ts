@@ -35,7 +35,6 @@ const summary = z.strictObject({
 const transcriptSource = z.strictObject({
   turnId: id, turn: count, messageId: z.string().min(1).max(1024).nullable(),
 });
-export type TranscriptSource = z.infer<typeof transcriptSource>;
 export const composerFields = {
   context_items: z.array(z.custom<MessageContextItem>(isMessageContextItem)).max(MAX_MESSAGE_CONTEXT_ITEMS).optional(),
   composer_document: z.unknown().transform((value, ctx) => {
@@ -208,7 +207,6 @@ export const retryResultSchema = z.strictObject({ version: v, entry: z.union([me
  *  channel: its row, and the thread root when the row is in a thread. */
 export const locateQuerySchema = z.strictObject({ turnId: id, messageId: z.string().min(1).max(1024) });
 export const locateResultSchema = z.strictObject({ version: v, entryId: id, rootId: id.nullable() });
-export interface BotChannelCapabilities { channelVersion?: 1 }
 
 /** Method bodies exclude the authenticated actor. Paths are relative to /api/pa/bots/:id. */
 export interface BotChannelApiV1 {

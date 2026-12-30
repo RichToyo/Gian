@@ -204,8 +204,11 @@ export function createOpenExternalLinkHandler<Sender>(deps: OpenExternalLinkDeps
   };
 }
 
+/** `zoom` is the interface zoom's factor: the bar grows with it, the window
+ *  controls are the system's and don't. */
 export function resolveDesktopWindowChrome(
   platform: NodeJS.Platform,
+  zoom = 1,
 ): DesktopWindowChrome {
   if (platform !== 'darwin') return {};
   return {
@@ -213,7 +216,7 @@ export function resolveDesktopWindowChrome(
     titleBarOverlay: true,
     /* The traffic lights sit in the middle of the web shell's top bar, which
        is 40px high: each button's frame is 14px, so 13px above it. */
-    trafficLightPosition: { x: 16, y: 13 },
+    trafficLightPosition: { x: 16, y: Math.round(20 * zoom) - 7 },
   };
 }
 

@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { httpConversations, probeConversations } from '../src/conversations/conversations-http.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { connectHostConversations } from '../src/conversations/host-conversations.js';
 import type { ConversationHistory, ConversationThread } from '../src/conversations/shared-types.js';
 import { fixtureHost } from './fixtures/conversation-host.js';

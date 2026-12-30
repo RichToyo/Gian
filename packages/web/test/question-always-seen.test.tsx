@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { createRuntime, HostConversationTab } from '../src/conversations/HostConversations.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { LocalImExtrasContext, unsupportedLocalImExtras, type LocalPhase } from '../src/conversations/local-im-extras.js';
 import { writePane } from '../src/conversations/scope-memory.js';
 import type { ConversationHistory, ConversationMessage, ConversationThread, TaskProjection } from '../src/conversations/shared-types.js';
@@ -320,7 +320,7 @@ describe('two questions, and one of the two reads fails', () => {
     here.directory.items[0]!.needsYou = 2;
     const { store, user } = await mount(adapter);
     await act(async () => { await store.loadTasks('build'); });
-    expect(screen.getByTestId('workers-link-question')).toHaveTextContent('2 need you');
+    expect(screen.getByTestId('thread-link-question')).toHaveTextContent('2 need you');
     await user.click(await screen.findByTestId('needs-pill'));
     const card = await within(await screen.findByTestId('thread-pane')).findByTestId('decision-occurrence');
     fails = true;
@@ -330,7 +330,7 @@ describe('two questions, and one of the two reads fails', () => {
     await act(async () => { await store.loadDirectory(); });
     expect(screen.getByTestId('needs-pill')).toHaveTextContent('1 needs you');
     expect(screen.getByTestId('needs-jump')).toHaveTextContent('1');
-    expect(screen.getByTestId('workers-link-question')).toHaveTextContent('1 needs you');
+    expect(screen.getByTestId('thread-link-question')).toHaveTextContent('1 needs you');
   });
 });
 
@@ -363,16 +363,19 @@ describe('the pill and the last message', () => {
 });
 
 describe('the question itself', () => {
-  it('while it waits, the bar of the Workers under its message says so; answered, it says how they are', async () => {
+  it('while it waits, the bar of its thread and the Workers in both heads say so; answered, none of them does', async () => {
     const adapter = fixtureConversations();
     const { user } = await mount(adapter);
-    const bar = await screen.findByTestId('workers-link-question');
-    expect(bar).toHaveTextContent('1 needs you');
+    await waitFor(() => expect(screen.getByTestId('thread-link-question')).toHaveTextContent('1 needs you'));
+    const mark = (at: string) => screen.getByTestId(at).querySelector('.ui-dot[data-state="needs"]');
+    expect(mark('head-workers')).not.toBeNull();
     await user.click(await screen.findByTestId('needs-pill'));
     const card = await within(await screen.findByTestId('thread-pane')).findByTestId('decision-occurrence');
+    expect(mark('thread-workers')).not.toBeNull();
     await user.click(within(card).getAllByRole('button')[0]!);
     await screen.findByTestId('decision-answered-occurrence');
-    expect(screen.getByTestId('workers-link-question')).not.toHaveTextContent('needs you');
+    expect([mark('head-workers'), mark('thread-workers')]).toEqual([null, null]);
+    expect(screen.getByTestId('thread-link-question')).not.toHaveTextContent('needs you');
   });
 
   it('answered: the buttons go, one line says what was chosen, and nothing says that something waits', async () => {

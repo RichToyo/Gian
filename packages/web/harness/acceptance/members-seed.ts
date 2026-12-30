@@ -2,7 +2,8 @@
  * `&members=<scenario>` (v0.8.4): who can join #Build, for the Members panel's
  * "Add member". `open`: two more bots here, two of paired Gians and two people.
  * `fail`: one of them is refused. `none`: everyone is in. `locked`: the Host
- * refuses every change. `slack`: #Build is in Slack too. `slackdown`: nobody
+ * refuses every change. `managed` (v0.8.6): the Host knows who is in Slack, for
+ * `&slackchannel=`. `slack`: #Build is in Slack too. `slackdown`: nobody
  * can say whether it is. Writes change the directory, as on the Host.
  */
 type Member = { kind: string; id: string; name: string; remote?: object };
@@ -16,6 +17,7 @@ export function setUpMembersSeed(scenario: string | null) {
   const none = scenario === 'none';
   const here = none ? [] : [{ id: 'writer', name: 'Writer', color: 'amber' }, { id: 'ops-here', name: 'Ops', color: 'slate' }];
   const remote = none ? [] : [remoteBot('mem-scout', 'Scout', 'Studio', true, 'green'), remoteBot('mem-nightly', 'Nightly', 'Mac mini', false, 'rose')];
+  const inSlack = scenario !== 'managed' ? [] : [person('slack_U0EXAMPLE11', 'Robin Vale'), person('slack_U0EXAMPLE12', 'Kim Osei'), { ...person('slack_U0EXAMPLE13', 'Standup Helper'), kind: 'bot' }];
   const people = [person('mem-owner', 'You', true), ...(none ? [] : [person('p-lee', 'Lee Park'), person('p-maya', 'Maya Ortiz')])];
   const names = new Map<string, Member>([
     ...here.map((bot): [string, Member] => [bot.id, { kind: 'bot', id: bot.id, name: bot.name }]),
@@ -23,6 +25,8 @@ export function setUpMembersSeed(scenario: string | null) {
     ...remote.map((bot): [string, Member] => [bot.memberId, { kind: 'bot', id: bot.memberId, name: bot.name,
       remote: { environmentId: bot.environmentId, environmentName: bot.environmentName, remoteBotId: bot.remoteBotId, connected: bot.connected } }]),
     ...people.map((one): [string, Member] => [one.id, { kind: 'human', id: one.id, name: one.display_name }]),
+    ...inSlack.map((one): [string, Member] => [one.id, { kind: one.kind, id: one.id, name: one.display_name,
+      remote: { environmentId: 'slack', environmentName: 'Slack', remoteBotId: one.id, connected: true } }]),
   ]);
   const joined = new Map<string, Member>(none ? [['scribe', names.get('scribe')!]] : []);
   const left = new Set<string>();
@@ -45,6 +49,7 @@ export function setUpMembersSeed(scenario: string | null) {
       const ok = (body: unknown) => ({ body, status: 200 });
       if (url === '/api/pa/remote-bots') return ok({ items: remote });
       if (url === '/api/im/members') return ok({ members: people });
+      if (url === '/api/im/members?include_slack=true') return ok({ members: [...people, ...inSlack] });
       if (url === '/api/remote/settings') return ok({ devices: [] });
       if (scenario.startsWith('slack') && url === '/api/capabilities') return ok({ version: '0.8.4', features: { slackBridge: true } });
       if (scenario === 'slackdown' && url === '/api/slack-bridge/status') return { body: { error: 'internal' }, status: 500 };

@@ -63,7 +63,7 @@ beforeEach(() => {
     findInPage: vi.fn(),
     stopFindInPage: vi.fn().mockResolvedValue(true),
     openDevTools: vi.fn().mockResolvedValue(true),
-    setLayout: vi.fn().mockResolvedValue(true),
+    setLayout: vi.fn().mockImplementation(async (_tabId, bounds) => bounds),
     captureFrame: vi.fn().mockResolvedValue('data:image/png;base64,Zm9vZQ=='),
     capturePageSnapshot: vi.fn().mockResolvedValue(null),
     capturePageScreenshot: vi.fn().mockResolvedValue(null),
@@ -288,6 +288,105 @@ describe('BrowserPanel', () => {
       true,
     ));
     rendered.unmount();
+  });
+
+  describe('by an interface zoom', () => {
+    /** Panel 2 at 110% on a Retina display, and what the desktop app answers: a place in whole units of the window. */
+    const measured = new DOMRect(896.0795288085938, 118.00000762939453, 408, 659.818115234375);
+    const placed = { x: 986 / 1.1, y: 130 / 1.1, width: 448 / 1.1, height: 725 / 1.1 };
+    let density: number;
+    beforeEach(() => {
+      density = 2.2;
+      vi.spyOn(window, 'devicePixelRatio', 'get').mockImplementation(() => density);
+      const original = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+        return this.classList.contains('browser-viewport') ? measured : original.call(this);
+      });
+      vi.mocked(browser.setLayout).mockResolvedValue(placed);
+    });
+    const frame = () => new Promise(resolve => { requestAnimationFrame(resolve); });
+    const inPanel = (visible = true) => render(
+      <LocaleProvider locale="en"><section className="rpanel"><BrowserPanel tabId={TAB_ID} visible={visible} /></section></LocaleProvider>,
+      { wrapper: createOperationHarness().wrapper },
+    );
+
+    it('tells the desktop app what it measured: nothing is rounded or converted here', async () => {
+      inPanel();
+      await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(
+        TAB_ID, { x: measured.x, y: measured.y, width: measured.width, height: measured.height }, true,
+      ));
+    });
+
+    it('tells it again when the zoom changes and its own numbers do not, once', async () => {
+      inPanel();
+      await waitFor(() => expect(browser.setLayout).toHaveBeenCalledTimes(1));
+      await act(async () => { await frame(); await frame(); });
+      expect(browser.setLayout).toHaveBeenCalledTimes(1);
+      density = 2.4;
+      await waitFor(() => expect(browser.setLayout).toHaveBeenCalledTimes(2));
+      await act(async () => { await frame(); await frame(); });
+      expect(browser.setLayout).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(browser.setLayout).mock.calls[1]).toEqual(vi.mocked(browser.setLayout).mock.calls[0]);
+    });
+
+    it('tells it again when the zoom changes under a menu', async () => {
+      inPanel();
+      const overlay = document.createElement('div');
+      overlay.setAttribute('role', 'menu');
+      overlay.getBoundingClientRect = () => new DOMRect(1000, 150, 250, 200);
+      try {
+        await act(async () => { document.body.append(overlay); });
+        await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, expect.anything(), false));
+        const before = vi.mocked(browser.setLayout).mock.calls.length;
+        density = 1.8;
+        await waitFor(() => expect(browser.setLayout).toHaveBeenCalledTimes(before + 1));
+        expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, expect.anything(), false);
+      } finally {
+        overlay.remove();
+      }
+    });
+
+    it('leaves for the divider and the picture what the page leaves free', async () => {
+      const { container } = inPanel();
+      const panel = container.querySelector<HTMLElement>('.rpanel')!;
+      await waitFor(() => expect(panel.style.getPropertyValue('--page-left')).not.toBe(''));
+      const free = ['left', 'top', 'right', 'bottom'].map(side => Number.parseFloat(panel.style.getPropertyValue(`--page-${side}`)));
+      // Half a unit of the window at most, in the app's pixels.
+      expect(free).toEqual([placed.x - measured.x, placed.y - measured.y, measured.right - placed.x - placed.width, measured.bottom - placed.y - placed.height].map(px => expect.closeTo(px, 6)));
+      expect(Math.max(...free)).toBeLessThan(0.6);
+    });
+
+    it('keeps the last place when there is none, and a tab in the background has no say', async () => {
+      const { container } = inPanel();
+      const panel = container.querySelector<HTMLElement>('.rpanel')!;
+      await waitFor(() => expect(panel.style.getPropertyValue('--page-left')).not.toBe(''));
+      const left = panel.style.getPropertyValue('--page-left');
+      vi.mocked(browser.setLayout).mockResolvedValue(null);
+      density = 2.6;
+      await waitFor(() => expect(browser.setLayout).toHaveBeenCalledTimes(2));
+      expect(panel.style.getPropertyValue('--page-left')).toBe(left);
+      vi.mocked(browser.setLayout).mockResolvedValue(placed);
+      const other = inPanel(false).container.querySelector<HTMLElement>('.rpanel')!;
+      await act(async () => { await frame(); await frame(); });
+      expect(other.style.getPropertyValue('--page-left')).toBe('');
+    });
+
+    it('stays on screen beside a tooltip that touches it by a rounding error', async () => {
+      inPanel();
+      const tip = document.createElement('div');
+      tip.setAttribute('role', 'tooltip');
+      // As measured at 150%: its right edge should be the page's left one.
+      tip.getBoundingClientRect = () => new DOMRect(measured.x - 234, 300, 234.0000152587891, 29);
+      try {
+        await act(async () => { document.body.append(tip); });
+        await act(async () => { await frame(); await frame(); });
+        expect(browser.captureFrame).not.toHaveBeenCalled();
+        tip.getBoundingClientRect = () => new DOMRect(measured.x - 233, 300, 234, 29);
+        await waitFor(() => expect(browser.captureFrame).toHaveBeenCalledTimes(1));
+      } finally {
+        tip.remove();
+      }
+    });
   });
 
   it('floats the menu over a freeze frame instead of resizing the page', async () => {

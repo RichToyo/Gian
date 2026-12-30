@@ -148,10 +148,8 @@ func ResolveFullAccessForExecutor(executor string) *FullAccessConfig {
 			ModeValue: "full-access",
 		}
 	default:
-		return &FullAccessConfig{
-			Turn:      map[string]any{"approval_mode": "full-access"},
-			ModeValue: "full-access",
-		}
+		// MCP support does not imply a particular native approval mode.
+		return nil
 	}
 }
 
@@ -184,7 +182,7 @@ func DefaultFullAccessApprovalMode(executor string) string {
 	if cfg != nil && cfg.ModeValue != "" {
 		return cfg.ModeValue
 	}
-	return "full-access"
+	return ""
 }
 
 // IsAutoApprovalMode reports whether mode is an auto/full-access approval mode

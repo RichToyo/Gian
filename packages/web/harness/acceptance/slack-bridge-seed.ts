@@ -35,6 +35,21 @@
  * (`/config-token*`, `/apps/audit`, `/onboarding/*`); `=offline` is the same
  * one whose live connections don't open, `=lacks` one whose bots' apps lack
  * something. Without it these routes aren't there, as on an older Host.
+ *
+ * 0.8.6: `&slackmanage=<how Gian's own app is>` is a Host that keeps channels,
+ * people and bots the same in Slack (`primaryManifestAudit`,
+ * `managementWarning`, `/apps/audit|update` for `primary`,
+ * `?delete_slack_app=true`): `first` nothing saved, `half`, `unchecked`,
+ * `lacks` it needs the update, `complete`, `bad-app`, `bad-user`, `bad-pair`
+ * a token Slack refuses, `expired` the pair ran out, `offline` a check that
+ * can't reach Slack, `pending` a Host that remembers an update: the app has yet
+ * to be installed again, and its tokens are old (`reinstallPending`). It has the
+ * onboarding routes, too. `&slackwarning=<operation>|<target>|<code>` is
+ * its last change that didn't reach Slack; several, the newest first and with
+ * commas between them, are a Host that keeps them all (`managementWarnings`);
+ * `&slackleft=1` a bot that is deleted
+ * in Gian while Slack refused to delete its app. The shapes are the ones a real Host
+ * answered (test/fixtures/slack-manage-host.json).
  */
 import type {
   SlackAppDiff,
@@ -46,6 +61,7 @@ import type {
   SlackBridgeStatus,
   SlackBridgeVerification,
   SlackConfigTokenStatus,
+  SlackPrimaryAudit,
 } from '../../src/api.js';
 
 export type SlackScenario =
@@ -61,6 +77,12 @@ export interface SlackFakeHostOptions {
   bind?: string | null;
   /** A Host with onboarding; `offline` and `lacks` as above. */
   onboarding?: string | null;
+  /** A Host that changes Slack, and how Gian's own app is there. */
+  manage?: string | null;
+  /** `operation|target|code` of the last change that didn't reach Slack, or several with commas. */
+  warning?: string | null;
+  /** A bot that is deleted in Gian and whose app Slack kept. */
+  left?: string | null;
   /** The clock for `connectedAt` (09:12 local on this day). */
   now?: Date;
 }
@@ -81,6 +103,8 @@ export interface SlackFakeAnswer {
 }
 
 export const TEAM = 'Acme Workspace';
+/** Gian's own app in Slack. */
+export const GIAN_APP = 'A0EXAMPLE09';
 export const OWNER = 'U0EXAMPLE01';
 
 const LOCAL_CHANNELS: SlackBridgeLocalChannel[] = [
@@ -252,6 +276,29 @@ export function seedStatus(scenario: string, now: Date = new Date()): SlackBridg
 
 const ok = { ok: true };
 
+const COMPLETE: SlackAppDiff = {
+  missing_user_scopes: [], missing_scopes: [], missing_events: [],
+  socket_mode_enabled: true, messages_tab_enabled: true, messages_tab_read_only_enabled: false, needs_update: false,
+};
+/** An app from the first version of the bridge. */
+const LACKS: SlackAppDiff = {
+  missing_user_scopes: ['channels:write', 'groups:write', 'groups:read'], missing_scopes: ['channels:manage', 'groups:write'],
+  missing_events: ['group_rename', 'group_archive', 'group_unarchive', 'member_left_channel'],
+  socket_mode_enabled: true, messages_tab_enabled: true, messages_tab_read_only_enabled: true, needs_update: true,
+};
+
+/** What a scenario's status is when Gian's own app is like `how`. */
+function managed(status: SlackBridgeStatus, how: string): SlackBridgeStatus {
+  const pair = { hasConfigurationToken: true, hasRefreshToken: true };
+  if (how === 'first') return { ...status, ownerSlackUserId: '', hasUserToken: false, hasConfigurationToken: false, hasRefreshToken: false, primaryApp: primaryOff() };
+  if (how === 'half') return { ...status, ...pair, hasUserToken: false, primaryApp: { ...primaryOff(), botTokenSet: true, botTokenMasked: mask('bot', null) } };
+  const primaryApp = status.primaryApp.configured ? status.primaryApp : primaryOn(status.enabled ? 'connected' : 'stopped', status.bots.find(bot => bot.connectedAt)?.connectedAt ?? '');
+  return {
+    ...status, ...pair, hasUserToken: true,
+    primaryApp: how === 'bad-app' ? { ...primaryApp, connectionState: 'error', connectedAt: undefined, lastError: 'slack api apps.connections.open failed: invalid_auth', errorCode: 'invalid_auth' } : primaryApp,
+  };
+}
+
 function verification(bot: SlackBridgeBot, ownerSet: boolean, fail: boolean): SlackBridgeVerification {
   return {
     ok: !fail,
@@ -294,6 +341,10 @@ export interface SlackFakeHost {
   requests: SlackFakeRequest[];
   /** An answer for a Slack Bridge or capabilities URL; null for anything else. */
   handle(url: string, init?: RequestInit, stack?: string): Promise<SlackFakeAnswer> | null;
+  /** The status as the Host sends it. */
+  told(): SlackBridgeStatus;
+  /** A change that Slack refused, or one that went through. */
+  warn(warning: { operation: string; target: string; code: string } | null): void;
 }
 
 export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): SlackFakeHost {
@@ -303,11 +354,35 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
   // 0.8.3: a queued pass shows `syncing` for one read, then completes.
   let syncReadsLeft = 0;
   let nextApp = 11;
-  const onboarding = options.onboarding || null;
-  let renewedAt = 0;
+  const manage = options.manage || null;
+  const onboarding = options.onboarding || (manage ? '1' : null);
+  const start = (options.now ?? new Date()).getTime() / 1000;
+  let renewedAt = manage === 'expired' ? Math.floor(start) - 13 * 3600 : 0;
+  // What a check would find, and what the last one found.
+  let app = manage === 'lacks' ? LACKS : COMPLETE;
+  let seen: Pick<SlackPrimaryAudit, 'diff' | 'errorCode'> = manage === 'bad-pair' ? { errorCode: 'invalid_auth' }
+    : manage === 'offline' ? { errorCode: 'network' } : ['complete', 'lacks', 'bad-app', 'bad-user', 'expired'].includes(manage ?? '') ? { diff: app } : {};
+  let pending = manage === 'pending';
+  const audit = (status: SlackBridgeStatus): SlackPrimaryAudit => {
+    const missing = [
+      !status.hasConfigurationToken && 'configurationToken', !status.hasRefreshToken && 'refreshToken',
+      !status.primaryApp.appTokenSet && 'primaryAppToken', !status.primaryApp.botTokenSet && 'primaryBotToken', !status.hasUserToken && 'primaryUserToken',
+    ].filter((name): name is string => !!name);
+    return { ...(status.primaryApp.appTokenSet || seen.diff ? { appId: GIAN_APP } : {}), ...seen, missingCredentials: missing, upgradeNeeded: missing.length > 0 || pending || !!seen.diff?.needs_update, ...(pending ? { reinstallPending: true } : {}) };
+  };
+  const warnings = (options.warning ?? (options.left ? 'bot.delete|bot-05|rate_limited' : '')).split(',').flatMap((one, index) => {
+    const [operation, target, code] = one.split('|');
+    return operation && target && code ? [{ operation, target, code, at: new Date((start - 60 * (index + 1)) * 1000).toISOString() }] : [];
+  });
+  const all = warnings.length > 1 ? { managementWarnings: warnings } : {};
+  let warning = warnings[0] ?? null;
+  const told = (body: unknown): unknown => (manage && body && typeof body === 'object' && 'primaryApp' in body
+    ? { primaryManifestAudit: audit(body as SlackBridgeStatus), ...(warning ? { managementWarning: warning } : {}), ...all, ...body } : body);
   const host: SlackFakeHost = {
-    status: seedStatus(scenario, options.now),
+    status: manage ? managed(seedStatus(scenario, options.now), manage) : seedStatus(scenario, options.now),
     requests: [],
+    told: () => told(host.status) as SlackBridgeStatus,
+    warn(next) { warning = next && { ...next, at: new Date().toISOString() }; },
     handle(url, init, stack) {
       const parsed = new URL(url, 'http://harness.invalid');
       const path = parsed.pathname;
@@ -316,13 +391,46 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
       let body: unknown = null;
       if (typeof init?.body === 'string') { try { body = JSON.parse(init.body); } catch { body = init.body; } }
       host.requests.push({ method, path, ...(parsed.search ? { query: parsed.search } : {}), body, ...(stack ? { stack } : {}) });
-      return (onboarding ? help(method, path, parsed.searchParams, (body ?? {}) as Record<string, unknown>) : null) ?? route(method, path, (body ?? {}) as Record<string, unknown>);
+      const sent = (body ?? {}) as Record<string, unknown>;
+      return ((manage ? own(method, path, parsed.searchParams, sent) : null) ?? (onboarding ? help(method, path, parsed.searchParams, sent) : null) ?? route(method, path, sent))
+        .then(result => ({ ...result, body: told(result.body) }));
     },
   };
 
+  if (options.left) {
+    const { handle: _none, ...gone } = boundBot({ botId: 'bot-05', displayName: 'Field Notes', handle: '', gianConvId: 'dm-field-notes' }, 'connected', new Date(start * 1000).toISOString());
+    host.status = { ...host.status, bots: [...host.status.bots, { ...gone, slackAppId: 'A0EXAMPLE05' }] };
+  }
   const findBot = (botId: string) => host.status.bots.find(bot => bot.botId === botId);
   const putBot = (bot: SlackBridgeBot) => { host.status = { ...host.status, bots: host.status.bots.map(item => (item.botId === bot.botId ? bot : item)) }; };
   const nowIso = () => new Date().toISOString();
+
+  /** What a Host that changes Slack does more; null for the others. */
+  function own(method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): Promise<SlackFakeAnswer> | null {
+    const at = path.slice('/api/slack-bridge/'.length);
+    const links = { general_url: appLinks(GIAN_APP).appTokenUrl, oauth_url: `https://api.slack.com/apps/${GIAN_APP}/oauth` };
+    const slackFailure = (errorCode: string) => answer({ code: 'SLACK_API_ERROR', error: 'Slack onboarding failed', errorCode }, 502);
+    // New tokens end an update that waited for them.
+    if (method === 'PUT' && at === 'config' && (typeof body.primaryBotToken === 'string' || typeof body.userToken === 'string')) pending = false;
+    // A new pair or a new app-level token: nobody has looked with it yet.
+    if (method === 'PUT' && ((at === 'config' && typeof body.primaryAppToken === 'string') || at === 'config-token')) { seen = {}; return null; }
+    if (method === 'POST' && (at === 'apps/audit' || at === 'apps/update') && body.botId === 'primary') {
+      if (hang === 'apps') return never();
+      if (!host.status.hasConfigurationToken) return invalid('configuration token required');
+      if (body.appId !== GIAN_APP) return invalid('primary app ID mismatch');
+      const refused = manage === 'bad-pair' ? 'invalid_auth' : manage === 'offline' ? 'network' : null;
+      if (refused) { seen = { errorCode: refused }; return slackFailure(refused); }
+      if (at === 'apps/audit') { seen = pending ? {} : { diff: app }; return answer({ ok: true, app_id: GIAN_APP, ...links, next_steps: 'The primary manifest is up to date.', diff: app, ...(pending ? { reinstall_pending: true } : {}) }); }
+      app = COMPLETE;
+      seen = { diff: app };
+      return answer({ ok: true, appId: GIAN_APP, status: 'install_required', ...appLinks(GIAN_APP), oauthUrl: links.oauth_url, nextSteps: 'Reinstall the primary app on OAuth and save the bot and user tokens in Slack Bridge settings.', summary: '' });
+    }
+    if (method === 'DELETE' && at.startsWith('bots/') && query.get('delete_slack_app') === 'true') {
+      if (options.bind === 'fail') return slackFailure('missing_scope');
+      if (warning?.operation === 'bot.delete') warning = null;
+    }
+    return null;
+  }
 
   /** The routes of a Host that helps to connect a bot; null for the others. */
   function help(method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): Promise<SlackFakeAnswer> | null {
@@ -518,11 +626,16 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
     }
     if (method === 'POST' && head === 'primary' && id === 'test') {
       const userToken = typeof body.userToken === 'string' || host.status.hasUserToken === true;
+      const refused = { ok: false, error: 'slack api auth.test failed: invalid_auth', errorCode: 'invalid_auth' };
+      const badUser = manage === 'bad-user' && typeof body.userToken !== 'string';
+      const badApp = manage === 'bad-app' && typeof body.appToken !== 'string';
+      const old = { ok: false, error: 'Reinstall the Slack app and verify the required OAuth scopes.', errorCode: 'missing_scope' };
+      if (pending) return answer({ ok: false, team: TEAM, teamId: 'T0EXAMPLE01', botUser: 'gian-bridge', authTest: old, socketMode: ok, userAuth: old, userDisplay: 'morgan', userId: OWNER } satisfies SlackBridgePrimaryTestResult);
       const result: SlackBridgePrimaryTestResult = {
-        ok: true, team: TEAM, teamId: 'T0EXAMPLE01', botUser: 'gian-bridge',
-        authTest: ok, socketMode: ok,
-        userAuth: userToken ? ok : { ok: false, skipped: true },
-        ...(userToken ? { userDisplay: 'morgan', userId: OWNER } : {}),
+        ok: !badUser && !badApp, team: TEAM, teamId: 'T0EXAMPLE01', botUser: 'gian-bridge',
+        authTest: ok, socketMode: badApp ? refused : ok,
+        userAuth: badUser ? refused : userToken ? ok : { ok: false, skipped: true },
+        ...(userToken && !badUser ? { userDisplay: 'morgan', userId: OWNER } : {}),
       };
       return answer(result);
     }

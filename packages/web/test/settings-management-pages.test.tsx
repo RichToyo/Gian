@@ -66,6 +66,19 @@ describe('Settings Archive management', () => {
     expect(screen.queryByTestId('archive-more')).toBeNull();
   });
 
+  it('names an Agent as a person knows it, in the row and in the filter, when the Host sends only its id', async () => {
+    vi.mocked(api.loadArchivedSessions).mockResolvedValue([
+      chat('one', 'Design review', '2026-12-26 09:00:00', { executor: 'works.earendil.pi', agent_name: null }),
+      chat('two', 'Release notes', '2026-12-25 09:00:00', { executor: 'io.minimax.code', agent_name: null }),
+    ]);
+    renderSettingsPage('archive', config(), { workspaces: workspaces });
+    expect((await screen.findByText('Design review')).closest('.ui-row')).toHaveTextContent(/Pi · Alpha · /);
+    expect(document.body).not.toHaveTextContent('works.earendil.pi');
+    expect(optionsOf(screen.getByLabelText('Filter archived chats by Agent')).map(option => option.label)).toEqual(['All agents', 'MiniMax Code', 'Pi']);
+    choose(screen.getByLabelText('Filter archived chats by Agent'), 'MiniMax Code');
+    expect(listed()).toEqual(['Release notes']);
+  });
+
   it('the two filters and the search make it less; nothing found and nothing there have words of their own', async () => {
     vi.mocked(api.loadArchivedSessions).mockResolvedValue([
       chat('one', 'Design review', '2026-12-26 09:00:00', { agent_name: 'Claude Code' }),

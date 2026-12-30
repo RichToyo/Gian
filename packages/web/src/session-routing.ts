@@ -2,7 +2,6 @@ import type {
   Session,
   SessionStatus,
 } from '@gian/shared';
-import { sessionNeedsAttention as sharedSessionNeedsAttention } from '@gian/shared';
 
 export interface CreatedSessionFirstMessagePlan {
   structuredText: string | null;
@@ -36,12 +35,6 @@ export function isTurnRunning(status: SessionStatus, pending: boolean): boolean 
  *  tool — the CALLER side of created_by_session_id (which sits on the child). */
 export function delegatedCallerIds(sessions: Session[]): Set<string> {
   return new Set(sessions.map(s => s.created_by_session_id).filter((id): id is string => id != null));
-}
-
-/** A session needs the user's attention when it is waiting for input, or when
- * its completed/failed turn has not been read yet. */
-export function sessionNeedsAttention(session: Pick<Session, 'status' | 'unread'>): boolean {
-  return sharedSessionNeedsAttention(session);
 }
 
 export interface SessionCanonFact {
@@ -166,25 +159,3 @@ export function sortSessionsForRail<
     return parseUtcMs(b.updated_at) - parseUtcMs(a.updated_at);
   });
 }
-
-/**
- * Apply a whole-list order overlay (the drag-reorder operations' id arrays)
- * over an already-sorted list: listed ids take the overlay's order, unlisted
- * rows keep their relative order at the end (a row created mid-flight lands
- * at the bottom until the run confirms and the canonical order columns take
- * over). Stable for unlisted rows.
- */
-export function orderByIds<T extends { id: string }>(
-  list: readonly T[],
-  ids: readonly string[],
-): T[] {
-  const rank = new Map(ids.map((id, index) => [id, index]));
-  return [...list].sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
-}
-
-/** Sidebar rail ordering for workspace groups: pinned first, stable within
- *  each pinned/unpinned group (host `sort_order` is the incoming order). */
-export function sortWorkspacesForRail<T extends { pinned: 0 | 1 }>(workspaces: T[]): T[] {
-  return workspaces.slice().sort((a, b) => b.pinned - a.pinned);
-}
-

@@ -10,6 +10,7 @@ import { ContextCards } from './composer/context-cards.js';
 import { InlineReferenceDocument } from './composer/InlineReferenceDocument.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { Button, IconButton, TextArea, tip, tipIfCut } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 /** Host-served URL for a queued attachment: the upload already lives in the
  *  per-session attachment store, so the queue drawer renders the same
@@ -133,7 +134,7 @@ export function QueueList({
                   value={editText}
                   onChange={e => setEditText(e.target.value)}
                   onKeyDown={e => {
-                    if (e.nativeEvent.isComposing) return;
+                    if (ofInputMethod(e)) return;
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(); }
                     if (e.key === 'Escape') { e.preventDefault(); setEditingId(null); }
                   }}

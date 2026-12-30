@@ -10,7 +10,7 @@ import type { TabFace } from '../src/components/shell/TabRow.js';
 import { BotMemoryTab } from '../src/bots/BotMemoryTab.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { HoldTab, isTabDirty, tabStays } from '../src/workbench/dirty-tabs.js';
-import { activateTab, closeTab, initialWorkbench, moveTabToNewPane, openTab, type Tab, type TabRef, type WorkbenchState } from '../src/workbench/model.js';
+import { activateTab, closeTabs, initialWorkbench, moveTabToNewPane, openTab, type Tab, type TabRef, type WorkbenchState } from '../src/workbench/model.js';
 import { OPENS, openHow, watchOpenGestures, type OpenHow } from '../src/workbench/open-gesture.js';
 import { forgetScroll } from '../src/workbench/scroll-memory.js';
 import { frontTab, openTabs } from './front-tab.js';
@@ -40,7 +40,7 @@ function Window({ initial, page = tab => <p>{tab.id}</p>, face, onNewTab = () =>
       renderEmpty={() => null}
       tabMenu={tab => [{ id: 'menu', label: `Menu of ${tab.id}`, onSelect: () => {} }]}
       stripMenu={() => []}
-      onClose={tab => setState(before => closeTab(before, tab.id))}
+      onClose={tab => setState(before => closeTabs(before, [tab.id]))}
       onNewTab={onNewTab}
       onScreen={onScreen}
     />
@@ -64,8 +64,8 @@ describe('the row of tabs', () => {
     expect(openTabs()).toEqual(['chat:a', 'chat:b']);
     act(() => update(before => moveTabToNewPane(before, 'chat:b', 'right')));
     expect(screen.getAllByTestId('window-tabs')).toHaveLength(2);
-    act(() => update(before => closeTab(before, 'chat:b')));
-    act(() => update(before => closeTab(before, 'chat:a')));
+    act(() => update(before => closeTabs(before, ['chat:b'])));
+    act(() => update(before => closeTabs(before, ['chat:a'])));
     expect([screen.getByTestId('window-tabs'), openTabs()]).toEqual([row, []]);
   });
 

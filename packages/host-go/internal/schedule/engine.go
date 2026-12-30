@@ -20,6 +20,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 const (
@@ -324,15 +325,13 @@ func (e *Engine) Create(ctx context.Context, req CreateScheduleRequest) (Schedul
 	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: creator})
 	nowStr := formatFixedUTC(now)
 
-	e.writeMu.Lock()
-	_, err = e.db.Writer().ExecContext(ctx, `
+	_, err = writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 		INSERT INTO schedules (
 			id, control_session_id, target_kind, target_id, name, prompt, trigger_json,
 			timezone, misfire_policy, status, revision, next_run_at, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
 	`, id, nullStr(ctrlSess), targetKind, targetID, name, prompt,
 		string(trigJSON), tzName, misfire, StatusActive, nextRunStr, nowStr, nowStr)
-	e.writeMu.Unlock()
 	if err != nil {
 		return Schedule{}, err
 	}
@@ -392,12 +391,13 @@ func (e *Engine) ScheduleOneShotDeadline(ctx context.Context, botID, controlSess
 	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: botID})
 	nowStr := formatFixedUTC(now)
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		e.writeMu.Unlock()
 		return "", "", err
 	}
+	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO schedules (
 			id, control_session_id, target_kind, target_id, name, prompt, trigger_json,
@@ -416,7 +416,7 @@ func (e *Engine) ScheduleOneShotDeadline(ctx context.Context, botID, controlSess
 	} else {
 		_ = tx.Rollback()
 	}
-	e.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return "", "", err
 	}
@@ -578,15 +578,13 @@ func (e *Engine) Update(ctx context.Context, id string, req UpdateScheduleReques
 	})
 	nowStr := formatFixedUTC(e.nowUTC())
 
-	e.writeMu.Lock()
-	res, err := e.db.Writer().ExecContext(ctx, `
+	res, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 		UPDATE schedules
 		SET name = ?, prompt = ?, trigger_json = ?, timezone = ?, misfire_policy = ?,
 			next_run_at = ?, revision = revision + 1, updated_at = ?
 		WHERE id = ? AND revision = ?
 	`, curr.Name, curr.Prompt, string(trigJSON), curr.Timezone, curr.MisfirePolicy,
 		nextRunStr, nowStr, id, curr.Revision)
-	e.writeMu.Unlock()
 	if err != nil {
 		return Schedule{}, err
 	}
@@ -640,14 +638,12 @@ func (e *Engine) transitionStatus(ctx context.Context, id, targetStatus string, 
 	}
 
 	nowStr := formatFixedUTC(e.nowUTC())
-	e.writeMu.Lock()
-	res, err := e.db.Writer().ExecContext(ctx, `
+	res, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 		UPDATE schedules
 		SET status = ?, next_run_at = ?, revision = revision + 1, updated_at = ?,
 		    trigger_json = json_set(trigger_json, '$.status_reason', CASE WHEN ? = 'paused' THEN 'manual' END)
 		WHERE id = ? AND revision = ?
 	`, targetStatus, nextRunStr, nowStr, targetStatus, id, curr.Revision)
-	e.writeMu.Unlock()
 	if err != nil {
 		return Schedule{}, err
 	}
@@ -669,9 +665,7 @@ func (e *Engine) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	e.writeMu.Lock()
-	res, err := e.db.Writer().ExecContext(ctx, `DELETE FROM schedules WHERE id = ?`, id)
-	e.writeMu.Unlock()
+	res, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `DELETE FROM schedules WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -777,12 +771,13 @@ func (e *Engine) Propose(ctx context.Context, req ProposeScheduleRequest) (Sched
 	targetKind, targetID := resolveTarget(req.Target, req.ControlSessionID)
 	proposalDigest := computeProposalDigest(req.ControlSessionID, targetKind, targetID, strings.TrimSpace(req.Name), req.Prompt, normTrig, tzName, misfire)
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	tx, txErr := e.db.Writer().BeginTx(ctx, nil)
 	if txErr != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, txErr
 	}
+	defer tx.Rollback()
 	insRes, err := tx.ExecContext(ctx, `
 		INSERT INTO schedule_confirmations (
 			id, control_session_id, payload_json, status, expires_at, created_at
@@ -867,7 +862,7 @@ func (e *Engine) Propose(ctx context.Context, req ProposeScheduleRequest) (Sched
 	} else {
 		_ = tx.Rollback()
 	}
-	e.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return ScheduleConfirmation{}, err
 	}
@@ -979,10 +974,10 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 		return ScheduleConfirmation{}, nil, fmt.Errorf("%w: decision must be approve or reject", ErrInvalidArgument)
 	}
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -990,7 +985,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	// Acquire the SQLite write lock BEFORE sampling now (P0-7): a no-op write on this row
 	// forces RESERVED lock acquisition if another writer holds the DB.
 	if _, err := tx.ExecContext(ctx, `UPDATE schedule_confirmations SET status = status WHERE id = ?`, id); err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	now := e.nowUTC()
@@ -999,7 +993,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	// Validate expected_inbox kind, target confirmation_id, status, and generation (P0-5, P0-7).
 	if expectedInbox != nil {
 		if strings.TrimSpace(expectedInbox.ID) == "" || expectedInbox.Generation < 1 {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: expected_inbox requires id and generation >= 1", ErrInvalidArgument)
 		}
 		var inboxKind, inboxStatus, inboxTargetJSON string
@@ -1008,23 +1001,18 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			`SELECT source_kind, generation, status, target_json FROM inbox_items WHERE id = ?`, expectedInbox.ID,
 		).Scan(&inboxKind, &inboxGen, &inboxStatus, &inboxTargetJSON)
 		if errors.Is(err, sql.ErrNoRows) {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: expected_inbox %q not found", ErrNotFound, expectedInbox.ID)
 		}
 		if err != nil {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, err
 		}
 		if inboxKind != "schedule.confirmation" && inboxKind != "schedule_confirmation" {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: expected_inbox %q has wrong source_kind %q (expected schedule.confirmation)", ErrConflict, expectedInbox.ID, inboxKind)
 		}
 		if !inboxTargetMatchesConfirmation(inboxTargetJSON, id) {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: expected_inbox %q does not target confirmation %q", ErrConflict, expectedInbox.ID, id)
 		}
 		if inboxGen != expectedInbox.Generation || inboxStatus != "pending" {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: expected_inbox %q is stale (gen=%d status=%s)", ErrConflict, expectedInbox.ID, inboxGen, inboxStatus)
 		}
 	}
@@ -1032,19 +1020,15 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	// Load confirmation row inside the write transaction.
 	conf, err := scanConfirmation(tx.QueryRowContext(ctx, confirmationSelectSQL+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, ErrNotFound
 	}
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	if conf.Status == ConfirmationExpired {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, ErrConfirmationExpired
 	}
 	if conf.Status != ConfirmationPending {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, fmt.Errorf("%w: confirmation %q is already %s", ErrConflict, id, conf.Status)
 	}
 	if exp, err := time.Parse(time.RFC3339Nano, conf.ExpiresAt); err != nil || !now.Before(exp) {
@@ -1057,7 +1041,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			`, nowStr, nowStr, nowStr, expectedInbox.ID, expectedInbox.Generation)
 		}
 		_ = tx.Commit()
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, ErrConfirmationExpired
 	}
 
@@ -1087,22 +1070,18 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			WHERE id = ? AND status = ? AND expires_at = ? AND expires_at > ?
 		`, ConfirmationRejected, nowStr, id, ConfirmationPending, conf.ExpiresAt, nowStr)
 		if err != nil {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, ErrConfirmationExpired
 		}
 		if err := closeInboxTx("rejected"); err != nil {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, err
 		}
 		if err := tx.Commit(); err != nil {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, err
 		}
-		e.writeMu.Unlock()
+		releaseWrite()
 
 		updated, err := e.GetConfirmation(ctx, id)
 		if err != nil {
@@ -1118,7 +1097,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	// unexpired confirmation, and close inbox ATOMICALLY (P0-5, P0-7, R15-P1-5).
 	topPayloadMap, strictErr := parseStrictConfirmationPayloadObject(conf.Payload)
 	if strictErr != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, fmt.Errorf("%w: malformed or contradictory confirmation payload: %v", ErrInvalidArgument, strictErr)
 	}
 	// R15-P1-5: Reject any tampered/contradictory `origin_ledger_required` field in payload_json;
@@ -1128,14 +1106,12 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 		if strings.ReplaceAll(strings.ToLower(k), "_", "") == "originledgerrequired" {
 			hasTamperedOriginFlag = true
 			if b, ok := v.(bool); !ok || !b {
-				e.writeMu.Unlock()
 				return ScheduleConfirmation{}, nil, fmt.Errorf("%w: invalid or downgraded confirmation origin_ledger_required metadata", ErrConfirmationExpired)
 			}
 		}
 	}
 	var payloadObj ScheduleConfirmationPayload
 	if err := json.Unmarshal(conf.Payload, &payloadObj); err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, fmt.Errorf("%w: corrupted confirmation payload: %v", ErrInvalidArgument, err)
 	}
 	ctrlSessID := conf.ControlSessionID
@@ -1144,12 +1120,10 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	}
 	normTrig, err := ValidateTrigger(payloadObj.Trigger, payloadObj.Timezone, now)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	_, tzName, err := LoadTimezone(payloadObj.Timezone)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	misfire := normalizeMisfirePolicy(payloadObj.MisfirePolicy, "")
@@ -1158,12 +1132,10 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	}
 	nextRunStr, err := activeNextRun(normTrig, tzName, now)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 
 	if strings.TrimSpace(payloadObj.Prompt) == "" {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, fmt.Errorf("%w: confirmation prompt cannot be empty", ErrInvalidArgument)
 	}
 	targetKind, targetID := resolveTarget(payloadObj.Target, ctrlSessID)
@@ -1177,13 +1149,11 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	var rawLedgerBind string
 	lbErr := tx.QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, "schedule.conf_ledger."+id).Scan(&rawLedgerBind)
 	if lbErr != nil && !errors.Is(lbErr, sql.ErrNoRows) {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, lbErr
 	}
 	requiresLedgerBinding := strings.HasPrefix(id, mcpConfirmationIDPrefix) || !errors.Is(lbErr, sql.ErrNoRows) || hasTamperedOriginFlag
 	if requiresLedgerBinding {
 		if errors.Is(lbErr, sql.ErrNoRows) {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: missing required confirmation ledger binding", ErrConfirmationExpired)
 		}
 		expectedDigest := computeProposalDigest(ctrlSessID, targetKind, targetID, strings.TrimSpace(payloadObj.Name), payloadObj.Prompt, normTrig, tzName, misfire)
@@ -1193,7 +1163,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			bindMap["instance_id"] == "" || bindMap["lease_token"] == "" ||
 			bindMap["confirmation_id"] != id || bindMap["proposal_digest"] != expectedDigest ||
 			bindMap["input_hash"] == "" {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: corrupted, substituted, or mismatched confirmation ledger binding", ErrConfirmationExpired)
 		}
 		// R16-P1-4: Verify the reverse 1:1 binding `schedule.ledger_conf.<sha256(caller\0idem)>`
@@ -1203,7 +1172,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 		var rawRevBind string
 		revErr := tx.QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, revKey).Scan(&rawRevBind)
 		if revErr != nil {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: missing reverse schedule ledger binding", ErrConfirmationExpired)
 		}
 		revMap, rbErr := parseStrictStringJSONObject(rawRevBind)
@@ -1215,7 +1183,6 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			revMap["confirmation_id"] != id ||
 			revMap["proposal_digest"] != expectedDigest ||
 			revMap["input_hash"] != bindMap["input_hash"] {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: reverse schedule ledger binding mismatch or substitution detected", ErrConfirmationExpired)
 		}
 		var reqMethod, reqInputHash, reqStatus, reqErrJSON string
@@ -1224,19 +1191,16 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 			WHERE caller_id = ? AND idempotency_key = ?
 		`, bindMap["caller_id"], bindMap["idempotency_key"]).Scan(&reqMethod, &reqInputHash, &reqStatus, &reqErrJSON)
 		if rErr != nil || reqMethod != "schedule.create" || reqStatus != "in_progress" || reqInputHash != bindMap["input_hash"] {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: originating schedule.create ledger reservation is no longer active or input_hash mismatched", ErrConfirmationExpired)
 		}
 		meta, mErr := parseStrictStringJSONObject(reqErrJSON)
 		if mErr != nil ||
 			meta["instance_id"] != bindMap["instance_id"] ||
 			meta["lease_token"] != bindMap["lease_token"] {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: originating schedule.create ledger ownership changed or malformed", ErrConfirmationExpired)
 		}
 		leaseExp, pErr := time.Parse("2006-01-02T15:04:05.000000000Z", meta["lease_expires_at"])
 		if pErr != nil || !leaseExp.After(now) {
-			e.writeMu.Unlock()
 			return ScheduleConfirmation{}, nil, fmt.Errorf("%w: originating schedule.create ledger lease expired", ErrConfirmationExpired)
 		}
 	}
@@ -1250,11 +1214,9 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 		strings.TrimSpace(payloadObj.Name), payloadObj.Prompt,
 		string(trigJSON), tzName, misfire, StatusActive, nextRunStr, nowStr, nowStr)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	if n, raErr := sInsRes.RowsAffected(); raErr != nil || n != 1 {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, fmt.Errorf("insert schedule affected %d rows", n)
 	}
 
@@ -1264,24 +1226,20 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 		WHERE id = ? AND status = ? AND expires_at = ? AND expires_at > ?
 	`, ConfirmationApproved, schedID, nowStr, id, ConfirmationPending, conf.ExpiresAt, nowStr)
 	if err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		// Rolling back tx automatically rolls back the inserted schedule as well!
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, ErrConfirmationExpired
 	}
 	if err := closeInboxTx("resolved"); err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		e.writeMu.Unlock()
 		return ScheduleConfirmation{}, nil, err
 	}
-	e.writeMu.Unlock()
+	releaseWrite()
 
 	updated, err := e.GetConfirmation(ctx, id)
 	if err != nil {
@@ -1337,90 +1295,6 @@ func inboxTargetMatchesConfirmation(targetJSON, confirmationID string) bool {
 		return snakeID == confirmationID
 	}
 	return camelID == confirmationID
-}
-
-// CancelConfirmation atomically invalidates a pending schedule confirmation card when its
-// originating caller wait or ledger reservation is lost/cancelled, preventing late owner
-// approvals from creating orphan schedules (R13-P1-9).
-func (e *Engine) CancelConfirmation(ctx context.Context, id, reason string) error {
-	_, _, err := e.CancelOrGetConfirmation(ctx, id, reason)
-	return err
-}
-
-// CancelOrGetConfirmation atomically arbitrates caller cancellation/timeout against concurrent
-// peer approval at the SQLite BEGIN IMMEDIATE transaction boundary (R16-P1-3):
-//   - If cancellation wins (`RowsAffected()==1`), marks the confirmation `rejected` (`cancelled`),
-//     closes matching pending inbox items, commits, and returns `(cancelledConf, true, nil)`.
-//   - If a concurrent approval/rejection/expiry already committed before this BEGIN IMMEDIATE tx
-//     acquired the writer lock (`RowsAffected()==0`), reads and returns the authoritative committed
-//     confirmation `(authoritativeConf, false, nil)` so the caller reconciles instead of split-braining!
-func (e *Engine) CancelOrGetConfirmation(ctx context.Context, id, reason string) (ScheduleConfirmation, bool, error) {
-	e.writeMu.Lock()
-	tx, err := e.db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		e.writeMu.Unlock()
-		return ScheduleConfirmation{}, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	now := e.nowUTC()
-	nowStr := formatFixedUTC(now)
-
-	res, err := tx.ExecContext(ctx, `
-		UPDATE schedule_confirmations
-		SET status = ?, decision = 'cancelled', resolved_at = ?
-		WHERE id = ? AND status = ?
-	`, ConfirmationRejected, nowStr, id, ConfirmationPending)
-	if err != nil {
-		e.writeMu.Unlock()
-		return ScheduleConfirmation{}, false, err
-	}
-	n, raErr := res.RowsAffected()
-	if raErr != nil {
-		e.writeMu.Unlock()
-		return ScheduleConfirmation{}, false, raErr
-	}
-	if n == 1 {
-		rows, qErr := tx.QueryContext(ctx, `
-			SELECT id, target_json FROM inbox_items WHERE source_kind IN ('schedule.confirmation', 'schedule_confirmation') AND status = 'pending'
-		`)
-		if qErr == nil {
-			var closeIDs []string
-			for rows.Next() {
-				var iid, tjson string
-				if rows.Scan(&iid, &tjson) == nil && inboxTargetMatchesConfirmation(tjson, id) {
-					closeIDs = append(closeIDs, iid)
-				}
-			}
-			_ = rows.Close()
-			for _, iid := range closeIDs {
-				_, _ = tx.ExecContext(ctx, `
-					UPDATE inbox_items
-					SET status = 'rejected', unread = 0, read_at = COALESCE(read_at, ?), read_generation = generation, closed_at = COALESCE(closed_at, ?), revision = revision + 1, updated_at = ?
-					WHERE id = ? AND status = 'pending'
-				`, nowStr, nowStr, nowStr, iid)
-			}
-		}
-	}
-	current, gErr := scanConfirmation(tx.QueryRowContext(ctx, confirmationSelectSQL+` WHERE id = ?`, id))
-	if gErr != nil {
-		e.writeMu.Unlock()
-		if errors.Is(gErr, sql.ErrNoRows) {
-			return ScheduleConfirmation{}, false, ErrNotFound
-		}
-		return ScheduleConfirmation{}, false, gErr
-	}
-	if err := tx.Commit(); err != nil {
-		e.writeMu.Unlock()
-		return ScheduleConfirmation{}, false, err
-	}
-	e.writeMu.Unlock()
-	if n == 1 {
-		e.notifyConfirmationWaiters(current)
-		e.publishConfirmation(current)
-	}
-	_ = reason
-	return current, n == 1, nil
 }
 
 // WaitConfirmation blocks until the confirmation card is resolved, expires, or ctx is cancelled.
@@ -1706,11 +1580,9 @@ func (e *Engine) ExpireConfirmations(ctx context.Context) (int, error) {
 	expiredCount := 0
 	nowStr := formatFixedUTC(now)
 	for _, c := range toExpire {
-		e.writeMu.Lock()
-		res, err := e.db.Writer().ExecContext(ctx, `
+		res, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 			UPDATE schedule_confirmations SET status = ?, resolved_at = ? WHERE id = ? AND status = ?
 		`, ConfirmationExpired, nowStr, c.ID, ConfirmationPending)
-		e.writeMu.Unlock()
 		if err != nil {
 			return expiredCount, err
 		}
@@ -2031,12 +1903,13 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, slot 
 	nowStr := formatFixedUTC(now)
 	schedStr := formatFixedUTC(slot.at)
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		e.writeMu.Unlock()
 		return false, err
 	}
+	defer tx.Rollback()
 	// Atomic CAS checking observed revision, status='active', and next_run_at (P1-15).
 	res, err := tx.ExecContext(ctx, `
 		UPDATE schedules SET status = ?, next_run_at = ?, revision = revision + 1, updated_at = ?
@@ -2044,24 +1917,20 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, slot 
 	`, slot.nextStatus, slot.nextRun, nowStr, sched.ID, sched.Revision, StatusActive, sched.NextRunAt)
 	if err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return false, nil
 	}
 	existing, err := slotRecorded(ctx, tx, sched.ID, schedStr)
 	if err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return false, err
 	}
 	if existing {
 		// Slot already recorded; STILL commit the next_run_at advancement so scheduler never stalls (P1-10)!
 		err = tx.Commit()
-		e.writeMu.Unlock()
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -2069,11 +1938,10 @@ func (e *Engine) recordSkippedMisfire(ctx context.Context, sched Schedule, slot 
 		VALUES (?, ?, 'skipped', ?, ?, ?, 'misfire_skipped', ?)
 	`, runID, sched.ID, schedStr, nowStr, nowStr, nowStr); err != nil {
 		_ = tx.Rollback()
-		e.writeMu.Unlock()
 		return false, err
 	}
 	err = tx.Commit()
-	e.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return false, err
 	}
@@ -2383,7 +2251,8 @@ func (e *Engine) runRestIdempotent(ctx context.Context, key, method string, payl
 	h := sha256.Sum256(append([]byte(method+"\x00"), rawIn...))
 	inHash := hex.EncodeToString(h[:])
 
-	e.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&e.writeMu)
+	defer releaseWrite()
 	var storedMethod, storedHash, status string
 	var resJSON sql.NullString
 	err := e.db.Reader().QueryRowContext(ctx, `
@@ -2391,7 +2260,7 @@ func (e *Engine) runRestIdempotent(ctx context.Context, key, method string, payl
 		WHERE caller_id = ? AND idempotency_key = ?
 	`, httpScheduleCallerID, key).Scan(&storedMethod, &storedHash, &status, &resJSON)
 	if err == nil {
-		e.writeMu.Unlock()
+		releaseWrite()
 		if storedMethod != method || storedHash != inHash {
 			return 409, map[string]string{"error": "idempotency_conflict"}
 		}
@@ -2414,7 +2283,7 @@ func (e *Engine) runRestIdempotent(ctx context.Context, key, method string, payl
 		INSERT INTO tool_requests (caller_id, idempotency_key, method, input_hash, status, error_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?)
 	`, httpScheduleCallerID, key, method, inHash, ownerMeta, nowStr, nowStr)
-	e.writeMu.Unlock()
+	releaseWrite()
 	if err != nil {
 		return 409, map[string]string{"error": "idempotency_reservation_failed"}
 	}
@@ -2429,12 +2298,14 @@ func (e *Engine) runRestIdempotent(ctx context.Context, key, method string, payl
 	// P1-12: Finalize ledger with non-cancellable bounded context and require RowsAffected == 1!
 	finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	e.writeMu.Lock()
-	res, uErr := e.db.Writer().ExecContext(finCtx, `
+	res, uErr := func() (sql.Result, error) {
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		return e.db.Writer().ExecContext(finCtx, `
 		UPDATE tool_requests SET status = ?, result_json = ?, updated_at = ?
 		WHERE caller_id = ? AND idempotency_key = ? AND status = 'in_progress'
 	`, doneStatus, string(stored), formatFixedUTC(e.nowUTC()), httpScheduleCallerID, key)
-	e.writeMu.Unlock()
+	}()
 	if uErr != nil {
 		return 500, map[string]string{"error": "idempotency_finalization_failed"}
 	}

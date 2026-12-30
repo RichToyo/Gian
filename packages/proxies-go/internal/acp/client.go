@@ -621,29 +621,6 @@ func (c *Client) NotifyOnGeneration(gen int64, method string, params any) error 
 	return c.enqueueJSON(context.Background(), pp, msg)
 }
 
-// DispatchLong registers and queues a long-running ACP JSON-RPC request (such as
-// `session/prompt`) before returning its outcome channel. This guarantees that
-// any subsequent `Notify("session/cancel", ...)` is strictly ordered AFTER the
-// prompt frame on stdin.
-func (c *Client) DispatchLong(ctx context.Context, method string, params any) (<-chan CallOutcome, error) {
-	if _, err := c.EnsureStarted(ctx); err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	pp := c.pipe
-	gen := c.generation
-	c.mu.Unlock()
-	if pp == nil {
-		return nil, proxysdk.ErrRuntimeUnavailable("ACP runtime is not running.", true)
-	}
-	p, idKey, err := c.dispatchOnProc(ctx, pp, gen, method, params)
-	if err != nil {
-		return nil, err
-	}
-	_ = idKey
-	return p.ch, nil
-}
-
 // CallLong sends a long-running ACP JSON-RPC request (such as `session/prompt`)
 // without imposing RequestTimeout; cancellation still flows from ctx.
 func (c *Client) CallLong(ctx context.Context, method string, params any) (json.RawMessage, error) {

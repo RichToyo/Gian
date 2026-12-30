@@ -63,8 +63,6 @@ export type OperationName =
   | 'queue.sendNow'
   | 'approval.resolve'
   | 'inbox.markRead'
-  | 'inbox.markUnread'
-  | 'inbox.skipVersion'
   // Bots (0.7): REST writes under /api/pa (operations/bots.ts)
   | 'bot.create'
   | 'bot.ensureConversation'
@@ -72,9 +70,12 @@ export type OperationName =
   | 'bot.answerAsk'
   | 'bot.updateName'
   | 'bot.updateInstructions'
+  | 'bot.updateDescription'
   | 'bot.updateLook'
   | 'bot.switchAgent'
   | 'bot.updateWorkspace'
+  | 'bot.firstReply'
+  | 'bot.firstReplies'
   | 'bot.pause'
   | 'bot.delete'
   | 'bot.createConnector'
@@ -86,6 +87,7 @@ export type OperationName =
   | 'bot.channel.react'
   | 'conversation.send'
   | 'conversation.retry'
+  | 'conversation.retryAnswer'
   | 'conversation.read'
   | 'conversation.follow'
   | 'conversation.answer'
@@ -105,6 +107,13 @@ export type OperationName =
   | 'group.botExternalChannels'
   | 'group.botDmPolicy'
   | 'group.react'
+  // 0.8.6: a channel itself, in Gian and with it in Slack
+  | 'group.update'
+  | 'group.archive'
+  | 'group.delete'
+  | 'group.leave'
+  | 'group.join'
+  | 'group.inviteAgain'
   // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
   // Workspace
@@ -141,6 +150,7 @@ export type OperationName =
   | 'agent.setPath'
   | 'agent.switchProxy'
   | 'agent.refreshQuota'
+  | 'agent.startLogin'
   // Proxy Catalog (WP4) + Runtime control plane (WP6)
   | 'catalog.sync'
   | 'catalog.installProxy'
@@ -178,6 +188,7 @@ export type OperationName =
   | 'connector.checkHealth'
   | 'connector.test'
   | 'connector.setOptOut'
+  | 'connector.setAgentPermission'
   // Slack Bridge (v0.8.2 WS-3d): operations/slack-bridge.ts
   | 'slackBridge.setEnabled'
   | 'slackBridge.saveConfig'
@@ -189,7 +200,6 @@ export type OperationName =
   | 'slackBridge.unmapChannel'
   // Slack Bridge (v0.8.3 WS-4): channel discovery, owner token, app management
   | 'slackBridge.sync'
-  | 'slackBridge.saveOwnerToken'
   | 'slackBridge.saveAppTokens'
   | 'slackBridge.createApp'
   | 'slackBridge.updateApp'
@@ -252,8 +262,6 @@ export const OPERATION_POLICIES = {
   'queue.sendNow': 'pending',
   'approval.resolve': 'pending',
   'inbox.markRead': 'pending',
-  'inbox.markUnread': 'pending',
-  'inbox.skipVersion': 'pending',
   // Bot writes: the button or form waits for the Host; a double submit of
   // the same write joins the run in flight.
   'bot.create': 'pending',
@@ -262,14 +270,18 @@ export const OPERATION_POLICIES = {
   'bot.answerAsk': 'pending',
   'bot.updateName': 'pending',
   'bot.updateInstructions': 'pending',
+  'bot.updateDescription': 'pending',
   'bot.updateLook': 'pending',
   'bot.switchAgent': 'pending',
   'bot.updateWorkspace': 'pending',
+  'bot.firstReply': 'pending',
+  'bot.firstReplies': 'pending',
   'bot.pause': 'pending',
   'bot.delete': 'pending',
   'bot.channel.react': 'pending',
   'conversation.send': 'pending',
   'conversation.retry': 'pending',
+  'conversation.retryAnswer': 'pending',
   'conversation.read': 'pending',
   'conversation.follow': 'pending',
   'conversation.answer': 'pending',
@@ -288,6 +300,12 @@ export const OPERATION_POLICIES = {
   'group.botExternalChannels': 'pending',
   'group.botDmPolicy': 'pending',
   'group.react': 'pending',
+  'group.update': 'pending',
+  'group.archive': 'pending',
+  'group.delete': 'pending',
+  'group.leave': 'pending',
+  'group.join': 'pending',
+  'group.inviteAgain': 'pending',
   'bot.createConnector': 'pending',
   'bot.updateConnector': 'pending',
   'bot.rotateConnector': 'pending',
@@ -323,6 +341,7 @@ export const OPERATION_POLICIES = {
   'agent.setPath': 'pending',
   'agent.switchProxy': 'pending',
   'agent.refreshQuota': 'pending',
+  'agent.startLogin': 'pending',
   'agent.pickCliPath': 'pending',
   'agent.pickHome': 'pending',
   'agent.pickRuntime': 'pending',
@@ -360,6 +379,7 @@ export const OPERATION_POLICIES = {
   'connector.checkHealth': 'pending',
   'connector.test': 'pending',
   'connector.setOptOut': 'pending',
+  'connector.setAgentPermission': 'pending',
   // Slack Bridge (v0.8.2 WS-3d): the switch is optimistic, every other
   // write waits for the Host (slack-bridge.md §10).
   'slackBridge.setEnabled': 'optimistic',
@@ -371,7 +391,6 @@ export const OPERATION_POLICIES = {
   'slackBridge.testShared': 'pending',
   'slackBridge.unmapChannel': 'pending',
   'slackBridge.sync': 'pending',
-  'slackBridge.saveOwnerToken': 'pending',
   'slackBridge.saveAppTokens': 'pending',
   'slackBridge.createApp': 'pending',
   'slackBridge.updateApp': 'pending',

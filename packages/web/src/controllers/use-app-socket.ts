@@ -1,5 +1,7 @@
 import { notifyConnectorsChanged } from '../bots/connectors-changed.js';
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
+import { quickRepliesAsked, quickRepliesChanged } from '../bots/quick-replies.js';
+import { answerRequestFrame, answerRequestsReconnected } from '../conversations/answer-requests.js';
 import { invalidateImDirectory } from '../conversations/im-directory.js';
 import { notifyImLiveRefresh } from '../conversations/im-live-refresh.js';
 import type { ImDraft } from '../conversations/im-types.js';
@@ -20,7 +22,6 @@ import type {
 } from '@gian/shared';
 import { loadSessions, loadWorkspaces } from '../api.js';
 import { hydrateScheduleConfirmations, upsertScheduleConfirmation } from './schedule-confirmations.js';
-import { applyInboxItemChanged, applyInboxSyncSnapshot, invalidateInbox } from './inbox.js';
 import { syncPendingApprovals, upsertPendingApproval } from './pending-approvals.js';
 import { notifyScheduleChanged, notifyScheduleResync } from '../presentation/schedule-sync.js';
 import {
@@ -29,8 +30,11 @@ import {
   SLASH_CACHE_INVALIDATED_EVENT,
 } from '../components/composer/capabilities.js';
 import { invalidateAllChangesDiffs } from './use-changes-diff.js';
+import { officialAgent } from '../agents/official-agents.js';
+import { agentAskedFor, checkCliWith, isSpokenFor, refusedSignedOut } from '../agents/signed-out.js';
 import { toast } from '../feedback.js';
 import { EN } from '../i18n/en.js';
+import { refusedAnswer } from '../operations/approval.js';
 import { newerConfig } from '../theme.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { beginTranslationEcho, dispatchAttachmentUpload, dispatchMessageSend, removeTranslationEcho } from '../operations/message.js';
@@ -331,6 +335,7 @@ async function deliverCreatedSessionFirstMessage(
 export function useAppSocket(input: UseAppSocketInput): void {
   const latest = useRef(input);
   latest.current = input;
+  const syncedRef = useRef(false);
 
   useEffect(() => {
     const state = latest.current;
@@ -489,6 +494,11 @@ export function useAppSocket(input: UseAppSocketInput): void {
         notifyConnectorsChanged(typeof botId === 'string' ? botId : null);
         return;
       }
+      // Where the answer to one of the owner's messages stands (v0.8.6).
+      if ((rawMessage as { type?: unknown }).type === 'pa.request.updated') {
+        answerRequestFrame(rawMessage);
+        return;
+      }
       switch (message.type) {
         case 'auth_ok':
           current.setAuthed(true);
@@ -507,7 +517,11 @@ export function useAppSocket(input: UseAppSocketInput): void {
         case 'state_sync':
           // A (re)connect: bot hints and IM directory updates sent while away were missed.
           invalidateAllBots();
+          answerRequestsReconnected();
           invalidateImDirectory();
+          // And the messages of an open conversation (v0.8.6). Not at the start: it is being read just then.
+          if (syncedRef.current) notifyImLiveRefresh({ type: 'im:changed' });
+          syncedRef.current = true;
           current.setWorkspaces(message.workspaces);
           // Message handling can continue in the same task before React runs
           // an effect. Keep lifecycle guards on the authoritative sync state,
@@ -579,11 +593,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
           });
           current.setSystemConfig(message.config);
           current.setRunner(message.runner);
-          // Inbox snapshot rides state_sync (Issue #53): it is the reconnect
-          // authority for the pending badge/list. Hosts predating the field
-          // fall back to a REST pull of the same canonical state.
-          if (message.inbox) applyInboxSyncSnapshot(message.inbox);
-          else invalidateInbox();
           // state_sync is the reconnect authority — schedule views re-pull
           // their REST state even if schedule:changed frames were missed.
           notifyScheduleResync();
@@ -875,12 +884,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
           notifyScheduleChanged(message);
           return;
         case 'inbox:changed':
-          // One-row upsert; the badge is a PENDING count, never unread.
-          applyInboxItemChanged(message.item, message.inbox_revision);
-          return;
         case 'inbox:invalidated':
-          // Bulk change — the frame carries no rows; re-pull canonically.
-          invalidateInbox();
+          // No view lists the items since the Inbox panel went (0.7.0).
           return;
         case 'schedule:confirmation':
           // Host-enforced create confirmation (contract L) — upsert into the
@@ -895,8 +900,14 @@ export function useAppSocket(input: UseAppSocketInput): void {
           return;
         case 'pa:changed':
           // A bot's conversation state, events, Workers, work items,
-          // questions or follow-ups changed: its views re-read it.
-          invalidateBot(message.bot_id);
+          // questions or follow-ups changed: its views re-read it. Without a
+          // bot it is about all of them: a setting for every bot.
+          if (message.bot_id) {
+            invalidateBot(message.bot_id);
+          } else {
+            if (quickRepliesAsked()) void quickRepliesChanged();
+            invalidateAllBots();
+          }
           return;
         case 'im:status':
         case 'im:member':
@@ -1010,13 +1021,28 @@ export function useAppSocket(input: UseAppSocketInput): void {
               current.setPendingBySession(previous => ({ ...previous, [sessionId]: false }));
             }
           }
+          // Nobody is signed in to the Agent: the conversation says so, or the
+          // page of the new session. Without one in front, this does.
+          const agentId = message.request_type === 'message:send'
+            ? current.sessionsRef.current.find(one => one.id === message.session_id && officialAgent(one.executor)?.signedOut)?.agent_id
+            : message.request_type === 'session:create' ? agentAskedFor(current.ops.runOfRequest(message.request_id)) : undefined;
+          if (agentId) {
+            const run = current.ops.runOfRequest(message.request_id);
+            void refusedSignedOut(agentId, checkCliWith(current.ops.dispatch, current.operationStore)).then(agent => {
+              if (!agent) toast({ kind: 'error', title: message.code, message: message.message });
+              else if (!isSpokenFor(run)) {
+                toast({ kind: 'error', title: EN['signedOut.title']!.replace('{name}', agent.name), message: EN['signedOut.body']! });
+              }
+            });
+            return;
+          }
           // Side Chat create owns its correlated failure presentation in the
           // dock/selection controller. Toasting the legacy error envelope as
           // well as the operation result produced two identical errors.
           if (!(message.request_id && message.request_type === 'sidechat:create')) {
             // A failed Stop names the action; the Host message says what to do.
             const title = message.request_type === 'session:stop' ? EN['composer.stop.failed'] ?? message.code : message.code;
-            toast({ kind: 'error', title, message: message.message });
+            toast({ kind: 'error', ...(message.request_type === 'approval:resolve' ? refusedAnswer(message.code) : { title, message: message.message }) });
           }
         }
       }

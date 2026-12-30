@@ -252,6 +252,9 @@ func NewProxy(opts ProxyOptions) (*DshProxy, error) {
 
 	if p.bridge != nil {
 		p.unsubNotif = p.bridge.OnNotification(func(notification BridgeNotification) {
+			if notification.Method == "interaction.requested" && p.handleHostOnlyInteraction(notification.Params) {
+				return
+			}
 			if notification.Method == "catalog.changed" {
 				p.mu.Lock()
 				initd := p.initialized
@@ -863,7 +866,7 @@ func (p *DshProxy) initialize(ctx context.Context, params map[string]any) (any, 
 			Version: p.pluginVersion,
 		},
 		Process:      proxysdk.ProcessDescriptor{Scope: proxysdk.ProcessScopeShared},
-		Capabilities: caps,
+		Capabilities: proxysdk.WithToolProfile(caps, proxysdk.BestEffort),
 	}, nil
 }
 
@@ -1921,6 +1924,10 @@ func isTranslationMode(config proxysdk.ConfigMap, extensions json.RawMessage) bo
 }
 
 func (p *DshProxy) sessionCreate(ctx context.Context, params map[string]any, extensions json.RawMessage) (any, error) {
+	profile, err := proxysdk.ParseToolProfile(params)
+	if err != nil {
+		return nil, err
+	}
 	sessionID, err := requireStringField(params, "sessionId")
 	if err != nil {
 		return nil, err
@@ -1988,6 +1995,12 @@ func (p *DshProxy) sessionCreate(ctx context.Context, params map[string]any, ext
 		"config":       cfg,
 		"hostServices": hostServices,
 	}
+	if profile == proxysdk.HostOnly {
+		if _, ok := cfg["agent_preset"]; ok {
+			return nil, proxysdk.ErrConfigValueInvalid("host_only cannot use custom agent presets.")
+		}
+		fpPayload["toolProfile"] = profile
+	}
 	createFp := sha256Canonical(fpPayload)
 	alreadyAttached := p.service.HasOpenSession(sessionID)
 	attached, err := p.service.Attach(AttachParams{
@@ -1996,6 +2009,8 @@ func (p *DshProxy) sessionCreate(ctx context.Context, params map[string]any, ext
 		Roots:             roots,
 		SessionConfig:     cfg,
 		NativeSessionID:   nativeID,
+		ToolProfile:       profile,
+		HostServices:      hostServices,
 		CreateFingerprint: createFp,
 	})
 	if err != nil {
@@ -2034,6 +2049,9 @@ func (p *DshProxy) sessionCreate(ctx context.Context, params map[string]any, ext
 		bridgeParams["hostServices"] = hostServices
 	}
 
+	if profile == proxysdk.HostOnly {
+		bridgeParams["toolProfile"] = profile
+	}
 	remote, berr := p.bridge.Request(ctx, "session.create", bridgeParams, 0)
 	if berr != nil {
 		p.service.DiscardAttachment(attached)
@@ -2142,6 +2160,9 @@ func (p *DshProxy) turnStart(ctx context.Context, params map[string]any) (any, e
 	caps := cloneCaps(p.capabilities)
 	p.mu.Unlock()
 
+	if sess.ToolProfile == proxysdk.HostOnly {
+		delete(cfg, "permission_preset")
+	}
 	resolvedCat, err := p.bridge.Request(ctx, "catalog.resolve", map[string]any{
 		"catalogRevision": catRev,
 		"sessionConfig":   sessCfg,
@@ -2159,6 +2180,16 @@ func (p *DshProxy) turnStart(ctx context.Context, params map[string]any) (any, e
 	effectiveCfg, retiredModel, fallbackModel, err := retiredTurnConfig(cfg, resolvedOpts)
 	if err != nil {
 		return nil, err
+	}
+	if sess.ToolProfile == proxysdk.HostOnly {
+		i := findOptionIndex(resolvedOpts, "permission_preset")
+		if i < 0 || !choicesContain(resolvedOpts[i].Choices, "read-only") {
+			return nil, proxysdk.ErrCapabilityNotSupported("DSH does not offer a read-only permission preset.")
+		}
+		if effectiveCfg == nil {
+			effectiveCfg = proxysdk.ConfigMap{}
+		}
+		effectiveCfg["permission_preset"] = "read-only"
 	}
 	if err := validateConfigSnapshot(effectiveCfg, "turn", resolvedOpts); err != nil {
 		return nil, err
@@ -2332,6 +2363,48 @@ func (p *DshProxy) turnSteer(ctx context.Context, params map[string]any) (any, e
 	return proxysdk.AcceptedTurnResult{Accepted: true, TurnID: turnID}, nil
 }
 
+// The bridge reader must remain free to receive the response to our decision.
+func (p *DshProxy) handleHostOnlyInteraction(params map[string]any) bool {
+	id, _ := params["sessionId"].(string)
+	p.service.mu.Lock()
+	s := p.service.sessionsByBridgeID[id]
+	if s == nil || s.ToolProfile != proxysdk.HostOnly {
+		p.service.mu.Unlock()
+		return false
+	}
+	native, ok := asInt(params["turn"])
+	turn := p.service.turnForNativeLocked(s, native)
+	active := ok && !s.Closed && !s.Closing && turn != nil && !turn.Terminal && s.ActiveTurn == turn.GianTurnID
+	p.service.mu.Unlock()
+	action := "reject"
+	if active && params["kind"] == "approval" && params["toolCall"] == nil {
+		for _, svc := range s.HostServices {
+			// Cordis constructs this exact title from request.toolName. Do not
+			// infer identity from a reason, input, partial match or conflicting toolCall.
+			title, _ := params["title"].(string)
+			name, formatted := strings.CutPrefix(title, "Approve ")
+			if formatted && len(svc.ID) <= 32 && proxysdk.HostMCPName(name, svc.ID) {
+				actions, _ := params["actions"].([]any)
+				for _, raw := range actions {
+					opt, _ := raw.(map[string]any)
+					if opt["id"] == "allow-once" {
+						action = "allow-once"
+					}
+				}
+			}
+		}
+	}
+	interaction, _ := params["interactionId"].(string)
+	if interaction != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = p.bridge.Request(ctx, "interaction.respond", map[string]any{"sessionId": id, "interactionId": interaction, "actionId": action, "values": map[string]any{}}, 0)
+		}()
+	}
+	return true
+}
+
 func (p *DshProxy) interactionRespond(ctx context.Context, params map[string]any) (any, error) {
 	sessionID, err := requireStringField(params, "sessionId")
 	if err != nil {
@@ -2366,6 +2439,9 @@ func (p *DshProxy) interactionRespond(ctx context.Context, params map[string]any
 	}
 
 	fp := sha256Canonical(map[string]any{"actionId": actionID, "values": values})
+	if sess.ToolProfile == proxysdk.HostOnly {
+		return nil, proxysdk.ErrCapabilityNotSupported("host_only decisions cannot be overridden.")
+	}
 	respKey := sessionID + "\x00" + responseID
 	p.mu.Lock()
 	if prev, exists := p.interactionResponses[respKey]; exists {
@@ -2429,6 +2505,9 @@ func (p *DshProxy) sessionFork(ctx context.Context, params map[string]any, exten
 	source, err := p.requireOrdinaryStream(sourceSessionID, sourceStreamID)
 	if err != nil {
 		return nil, err
+	}
+	if source.ToolProfile == proxysdk.HostOnly {
+		return nil, proxysdk.ErrCapabilityNotSupported("Cannot branch host_only sessions.")
 	}
 	hostServices, err := validateHostServices(params["hostServices"])
 	if err != nil {
@@ -2624,6 +2703,9 @@ func (p *DshProxy) createSidechat(ctx context.Context, params map[string]any) (a
 	if err != nil {
 		return nil, err
 	}
+	if parent.ToolProfile == proxysdk.HostOnly {
+		return nil, proxysdk.ErrCapabilityNotSupported("Cannot branch host_only sessions.")
+	}
 	fp := fmt.Sprintf(`{"parentSessionId":%q,"parentStreamId":%q}`, parentSessionID, parentStreamID)
 
 	p.mu.Lock()
@@ -2790,6 +2872,9 @@ func (p *DshProxy) resumeSidechat(ctx context.Context, params map[string]any) (a
 	parent, err := p.requireOrdinarySession(parentSessionID)
 	if err != nil {
 		return nil, err
+	}
+	if parent.ToolProfile == proxysdk.HostOnly {
+		return nil, proxysdk.ErrCapabilityNotSupported("Cannot branch host_only sessions.")
 	}
 	fp := fmt.Sprintf(`{"parentSessionId":%q,"resumeRefId":%q}`, parentSessionID, resumeRefID)
 
@@ -3670,6 +3755,7 @@ func (p *DshProxy) snapshot(sessionID string) (proxysdk.Session, error) {
 		nativeRef = &proxysdk.NativeSessionID{ID: sess.NativeSessionID}
 	}
 	return proxysdk.Session{
+		ToolProfile:      sess.ToolProfile,
 		ID:               sess.ID,
 		NativeSession:    nativeRef,
 		StreamID:         sess.StreamID,

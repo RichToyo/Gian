@@ -24,9 +24,17 @@ func (r *recordingBrowserRuntime) CallBrowser(_ context.Context, method string, 
 }
 
 func TestBrowserToolsRoundTripAndPABotGrants(t *testing.T) {
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: filepath.Join(t.TempDir(), "gian.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Writer().Exec("INSERT INTO sessions(id,executor,name,status) VALUES('session-1','claude','Coding','idle')"); err != nil {
+		t.Fatal(err)
+	}
 	for _, method := range []string{"browser.scroll", "browser.batch", "browser.diagnostics"} {
 		runtime := &recordingBrowserRuntime{}
-		dispatcher := &Dispatcher{browser: runtime}
+		dispatcher := &Dispatcher{db: db, browser: runtime}
 		result := dispatcher.execBrowser(context.Background(), Actor{
 			Kind: ActorInternalSession, SessionID: "session-1", Role: RoleStandard,
 		}, "request-1", method, map[string]any{"tab_id": "tab-1"})
@@ -52,7 +60,7 @@ func TestBrowserToolsRoundTripAndPABotGrants(t *testing.T) {
 	}
 }
 
-func TestBrowserToolsRejectExternalGroupAndOptedOutBots(t *testing.T) {
+func TestBrowserToolsRejectExternalGroupAndIgnoreLegacyBotPreferences(t *testing.T) {
 	runtime := &recordingBrowserRuntime{}
 	dispatcher := &Dispatcher{browser: runtime}
 	external := dispatcher.execBrowser(context.Background(), Actor{
@@ -86,8 +94,8 @@ func TestBrowserToolsRejectExternalGroupAndOptedOutBots(t *testing.T) {
 		Kind: ActorInternalSession, SessionID: "bot-session", BotID: "bot-1", Role: RolePABot,
 		SearchScope: pa.SearchScopeDM,
 	}, "request-2", "browser.tabs", map[string]any{})
-	if optedOut.OK || optedOut.Error.Code != ErrCodePermissionDenied || runtime.method != "" {
-		t.Fatalf("mcp_opt_outs was not enforced: %#v", optedOut)
+	if !optedOut.OK || runtime.method != "browser.tabs" {
+		t.Fatalf("legacy bot opt-outs blocked browser access: %#v", optedOut)
 	}
 
 	channelAllowed := dispatcher.execBrowser(ctx, Actor{

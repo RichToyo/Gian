@@ -37,13 +37,15 @@ export interface MessageRowProps extends Omit<HTMLAttributes<HTMLElement>, 'clas
    *  but for a screen reader, and its time has a place of its own. */
   bare?: boolean;
   timeTestId?: string;
+  /** In the margin of a message that goes on, while its time isn't there. */
+  sign?: ReactNode;
   /** The bar over the row's top edge, under the pointer. */
   acts?: ReactNode;
   children?: ReactNode;
 }
 
 export function MessageRow({
-  className, lead, face, name, spoken, marks, at, notes, via, continued = false, bare = false, timeTestId, acts, children, ...rest
+  className, lead, face, name, spoken, marks, at, notes, via, continued = false, bare = false, timeTestId, sign, acts, children, ...rest
 }: MessageRowProps) {
   useClock();
   const time = at !== null && Number.isFinite(new Date(at).getTime())
@@ -54,6 +56,7 @@ export function MessageRow({
       {!bare && (
         <div className="cv-gut">
           {continued ? <span className="cv-gut-time" data-testid={timeTestId}>{time}</span> : face}
+          {continued && sign && <span className="cv-gut-sign">{sign}</span>}
         </div>
       )}
       <div className="cv-main">
@@ -126,10 +129,10 @@ export function dayBoxes(rows: readonly { day: number | null; node: ReactNode }[
   return boxes.map(box => <div key={box.key} className="cv-daybox">{box.nodes}</div>);
 }
 
-/** The bar under a message: its thread, the Workers it started, or the steps
- *  an agent took. All of it is one button; under the pointer it says what it
- *  does, in the place of `last`, so nothing moves. */
-export function RowBar({ onOpen, testId, lead, unread, active, expanded, state, faces, count, spoken, last, go }: {
+/** The bar under a message: its thread, or the steps an agent took. All of it
+ *  is one button that does one thing; under the pointer it says what, in the
+ *  place of `last`, so nothing moves. */
+export function RowBar({ onOpen, testId, lead, unread, active, expanded, state, faces, count, spoken, last, also, go }: {
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
   testId: string;
   /** Before the faces: a dot for what is new. */
@@ -145,6 +148,8 @@ export function RowBar({ onOpen, testId, lead, unread, active, expanded, state, 
   /** Only for a screen reader. */
   spoken?: string | undefined;
   last?: ReactNode;
+  /** More about it, which stays under the pointer: the Workers in the thread. */
+  also?: ReactNode;
   go: string;
 }) {
   return (
@@ -158,6 +163,7 @@ export function RowBar({ onOpen, testId, lead, unread, active, expanded, state, 
           {last && <span className="cv-tl-sub">{last}</span>}
           <span className="cv-tl-go" aria-hidden>{go}</span>
         </span>
+        {also && <span className="cv-tl-also">{also}</span>}
         <ChevronRight className="cv-tl-chev" aria-hidden />
       </button>
     </div>

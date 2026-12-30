@@ -24,13 +24,7 @@ func strPtr(s string) *string { return &s }
 
 func expectedLogicalTables(t *testing.T) int {
 	t.Helper()
-	const count = 63 + 2 // Through 0011, plus pa_connector_recent and pa_connector_refusals.
-	if _, err := os.Stat("migrations/0012_pa_requests.sql"); err == nil {
-		return count + 2 // pa_requests and pa_front can arrive independently.
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	return count
+	return 63 + 2 + 1 + 2 // Through 0011, both connector tables, pa_tool_calls, pa_requests and pa_front.
 }
 
 func openTestDB(t *testing.T) (*sqlite.DB, *bytes.Buffer) {

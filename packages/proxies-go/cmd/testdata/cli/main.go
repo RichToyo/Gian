@@ -44,7 +44,7 @@ func main() {
 		return
 	}
 	if slices.Contains(os.Args[3:], "--version") {
-		fmt.Println(map[string]string{"agy": "1.5.29", "codex": "codex-cli 0.178.0", "claude": "2.1.100 (Claude Code)", "grok": "grok 1.0.116", "kimi": "kimi, version 2.10.1", "zcode": "zcode 0.1.0"}[kind])
+		fmt.Println(map[string]string{"agy": "1.5.29", "codex": "codex-cli 0.178.0", "claude": "2.1.100 (Claude Code)", "grok": "grok 1.0.116", "kimi": "kimi, version 2.10.1", "pi": "1.12.0", "mcode": "0.9.3", "zcode": "zcode 0.18.4"}[kind])
 		return
 	}
 	// Reap the grandchild ourselves even under a non-reaping container init.
@@ -77,6 +77,8 @@ func main() {
 		p, _ := frame["params"].(obj)
 		sid, _ := p["sessionId"].(string)
 		switch kind {
+		case "pi":
+			pi(frame, dir, pid)
 		case "claude":
 			claude(frame)
 		case "dsh":
@@ -85,12 +87,17 @@ func main() {
 			zcode(method, id, p, native)
 		case "codex":
 			codex(method, id, p, native)
-		case "agy", "grok", "kimi":
+		case "agy", "grok", "kimi", "mcode":
 			switch method {
 			case "initialize":
 				info := obj{"name": "kimi-acp", "version": "2.10.1"}
 				if kind == "agy" {
 					info = obj{"name": "Antigravity ACP Server", "version": "1.5.29"}
+				} else if kind == "mcode" {
+					if os.Args[3] != "acp" || p["clientCapabilities"].(obj)["auth"].(obj)["terminal"] != true {
+						panic("invalid MiniMax ACP handshake")
+					}
+					info = obj{"name": "minimax-code", "version": "0.9.3"}
 				} else if kind == "grok" {
 					info = obj{"name": "grok", "version": "1.0.116"}
 				}
@@ -122,6 +129,30 @@ func main() {
 			}
 		}
 	}
+}
+
+func pi(frame obj, dir string, pid int) {
+	if !slices.Equal(os.Args[3:], []string{"--mode", "rpc"}) || frame["jsonrpc"] != nil {
+		panic("expected raw Pi RPC")
+	}
+	id := frame["id"].(string)
+	kind := frame["type"].(string)
+	data := obj{}
+	switch kind {
+	case "get_state":
+		data = obj{"sessionFile": filepath.Join(dir, fmt.Sprintf("%d.jsonl", pid)), "sessionId": fmt.Sprint(pid)}
+	case "new_session", "get_available_models", "get_commands", "get_available_thinking_levels", "clear_queue":
+	case "prompt":
+		send(obj{"type": "agent_start"})
+		send(obj{"type": "message_update", "assistantMessageEvent": obj{"type": "text_delta", "delta": "streaming"}})
+		data = obj{"disposition": "started"}
+	case "abort":
+		send(obj{"type": "agent_end"})
+		send(obj{"type": "agent_settled", "aborted": true})
+	default:
+		panic("unexpected Pi command " + kind)
+	}
+	send(obj{"type": "response", "id": id, "command": kind, "success": true, "data": data})
 }
 
 func claude(f obj) {

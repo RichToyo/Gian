@@ -6,6 +6,7 @@ import { confirm } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationRun } from '../operations/use-operations.js';
 import type { OperationName } from '../operations/types.js';
+import { agentLook } from '../transcript/authors.js';
 import { hostTime } from '../utils/host-time.js';
 import { Alert, Button, EmptyLine, IconButton, Row, Section } from '../ui/index.js';
 
@@ -129,7 +130,7 @@ function ArchivedRow({
       className="is-line"
       data-testid={`archived-session-${s.id}`}
       label={s.name ?? t('coding.session.untitled')}
-      help={[s.agent_name || s.executor, s.branch, hostTime(s.updated_at) ? formatDayTime(hostTime(s.updated_at)) : null].filter(Boolean).join(' · ')}
+      help={[agentLook(s).name, s.branch, hostTime(s.updated_at) ? formatDayTime(hostTime(s.updated_at)) : null].filter(Boolean).join(' · ')}
       control={(
         <>
           <IconButton size="sm" icon={<Trash2 />} label={t('common.delete')} data-testid={`archived-delete-${s.id}`} disabled={busy} onClick={() => void handleDelete()} />

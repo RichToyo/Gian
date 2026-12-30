@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveDesktopWindowChrome } from '../src/config.js';
-import { installDesktopTitlebar } from '../src/titlebar.js';
+import { centreWindowControls, installDesktopTitlebar } from '../src/titlebar.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -68,6 +68,18 @@ describe('the title bar', () => {
     window.state.fail = false;
     window.load();
     assert.deepEqual(await window.styles(), ['BASE']);
+  });
+
+  it('keeps the window controls in the middle of the bar at every interface zoom', () => {
+    // The bar is 40 of the app's pixels high, the buttons are 14 units at any zoom.
+    const at: { x: number; y: number }[] = [];
+    const window = (percent: number) => ({ webContents: { getZoomFactor: () => percent / 100 }, setWindowButtonPosition: (place: { x: number; y: number } | null) => { at.push(place!); } });
+    for (const percent of [80, 90, 100, 110, 120, 130, 140, 150]) {
+      centreWindowControls(window(percent), 'darwin');
+      assert.deepEqual(at.pop(), { x: 16, y: 40 * percent / 100 / 2 - 14 / 2 }, `${percent}%`);
+    }
+    centreWindowControls(window(150), 'win32');
+    assert.deepEqual(at, []);
   });
 
   it('has the window controls in the middle of the web shell\'s top bar, and their room in its layout', () => {

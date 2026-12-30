@@ -15,7 +15,10 @@ import {
   Composer,
   discardComposerDraft,
 } from '../components/Composer.js';
+import { AuthorRow } from '@gian/chat-ui';
 import { loadAgents } from '../api.js';
+import { BeganSignedOutNotice, SignedOutNotice } from '../agents/SignedOutNotice.js';
+import { useBeganSignedOut, useSignedOut, type SignedOutWays } from '../agents/signed-out.js';
 import { DeletedAgentDialog } from '../components/DeletedAgentDialog.js';
 import { TaskCard } from '../bots/TaskCard.js';
 import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
@@ -62,9 +65,11 @@ import { ChatPanelOpenContext } from '../presentation/chat-panel.js';
 import {
   useOperationDispatchOptional,
   useOperationRun,
+  useOperationStoreOptional,
 } from '../operations/use-operations.js';
 import { Transcript } from '../transcript/Transcript.js';
 import { agentLook, useAuthors } from '../transcript/authors.js';
+import { failureAtEnd } from '../transcript/end-failure.js';
 import { ConversationFind } from '../transcript/ConversationFind.js';
 import { TranscriptMinimap } from '../transcript/TranscriptMinimap.js';
 import type { ApprovalActionContext, QueueEntry, TranscriptItem } from '../types.js';
@@ -72,13 +77,15 @@ import { isTurnRunning } from '../session-routing.js';
 import { useStayAtEnd } from '../utils/stay-at-end.js';
 import { turnOfFirstEvent, type TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
 import { useFirstUnread } from '../transcript/first-unread.js';
+import type { MessageContextRequest, MessageFocus } from '../transcript/message-focus.js';
 import type { TranscriptTextSelection } from '../transcript/selection-context.js';
 import {
   addTranscriptSelectionToDraft,
   startTranscriptSelectionSideChat,
 } from '../controllers/transcript-selection-actions.js';
 
-export interface SessionMainProps {
+/** What a session view shows and where it stands: the same for every surface. */
+export interface SessionViewProps {
   session: Session;
   workspace: Workspace | null;
   items: TranscriptItem[];
@@ -90,6 +97,30 @@ export interface SessionMainProps {
   onRetryHistory?: () => void;
   pending: boolean;
   queue: QueueEntry[];
+  onReopen?: () => void;
+  onOpenAgents?: () => void;
+  /** Session Fork standard controls (proposal §10.6): `forkAtTurnControl`
+   *  gates the per-turn transcript affordance (`session.fork.atTurn`) —
+   *  always rendered when provided, greyed never hidden (§15). The head-fork
+   *  entry lives in the session's menu, not here. */
+  forkAtTurnControl?: ActionControlState | null;
+  sideChatControl?: ActionControlState | null;
+  /** Timer "open the Run's Turn" request (Issue #51): when set, the
+   *  Transcript scrolls to the scheduled user message of this run and then
+   *  reports consumption. */
+  scheduleFocus?: { runId: string } | null;
+  onConsumeScheduleFocus?: () => void;
+  /** Exact message navigation (Issue #168): reveal one transcript identity,
+   *  loading its bounded context window first when it is not mounted. */
+  messageFocus?: MessageFocus | null;
+  onConsumeMessageFocus?: () => void;
+  /** Bounded context-window load around a search/find target. */
+  onLoadMessageContext?: (focus: MessageContextRequest) => Promise<boolean>;
+  /** Explicit "back to latest" while a detached context window is shown. */
+  onReturnToLatest?: () => void;
+}
+
+export interface SessionMainProps extends SessionViewProps {
   onSend: (
     text: string,
     options?: {
@@ -108,7 +139,7 @@ export interface SessionMainProps {
   onStop: () => void;
   onApprove: (
     approvalId: string,
-    decision: ApprovalDecision,
+    decision: ApprovalDecision | undefined,
     answers?: Record<string, string | boolean | string[]>,
     context?: ApprovalActionContext,
   ) => void;
@@ -130,46 +161,13 @@ export interface SessionMainProps {
       composerDocument?: ComposerDocument;
     },
   ) => void;
+  signedOutWays?: SignedOutWays;
   onSetMode: (mode: ApprovalMode) => void;
   onSetModel: (model: string) => void;
   onSetEffort: (effort: ThinkingEffort | null) => void;
   onSetServiceTier: (tier: 'fast' | null) => void;
   onSetNativeConfig: (configId: string, value: NativeConfigValue) => void;
   onSetTurnConfig?: (optionId: string, value: ConfigValue) => void;
-  onReopen?: () => void;
-  onOpenAgents?: () => void;
-  /** Session Fork standard controls (proposal §10.6): `forkAtTurnControl`
-   *  gates the per-turn transcript affordance (`session.fork.atTurn`) —
-   *  always rendered when provided, greyed never hidden (§15). The head-fork
-   *  entry lives in the session's menu, not here. */
-  forkAtTurnControl?: ActionControlState | null;
-  sideChatControl?: ActionControlState | null;
-  /** Timer "open the Run's Turn" request (Issue #51): when set, the
-   *  Transcript scrolls to the scheduled user message of this run and then
-   *  reports consumption. */
-  scheduleFocus?: { runId: string } | null;
-  onConsumeScheduleFocus?: () => void;
-  /** Exact message navigation (Issue #168): reveal one transcript identity,
-   *  loading its bounded context window first when it is not mounted. */
-  messageFocus?: {
-    messageId?: string;
-    interactionId?: string;
-    turn?: number;
-    nonce: number;
-    turnId?: string;
-    documentId?: string;
-    textRevision?: string;
-  } | null;
-  onConsumeMessageFocus?: () => void;
-  /** Bounded context-window load around a search/find target. */
-  onLoadMessageContext?: (focus: {
-    turnId?: string;
-    turn?: number;
-    documentId?: string;
-    textRevision?: string;
-  }) => Promise<boolean>;
-  /** Explicit "back to latest" while a detached context window is shown. */
-  onReturnToLatest?: () => void;
 }
 
 export function SessionMain({
@@ -192,6 +190,7 @@ export function SessionMain({
   onQueueClear,
   onQueueSendNow,
   onSteer,
+  signedOutWays,
   onSetMode,
   onSetModel,
   onSetEffort,
@@ -420,7 +419,22 @@ export function SessionMain({
       taskStarts: [],
     };
   }, [askIds, items, isBot, workerLookup, hasBoss]);
-  const shownItems = presented.items;
+
+  // Something failed, and the Agent itself says that nobody is signed in to
+  // it: that is said in place of what the failure says.
+  const operationStore = useOperationStoreOptional();
+  const failure = useMemo(() => (running ? null : failureAtEnd(presented.items)), [presented.items, running]);
+  const ownAgent = knownAgents?.find(agent => agent.id === localAgentId);
+  const signedOut = useSignedOut(failure && ownAgent ? [ownAgent] : [], failure?.id);
+  const isSignedOut = failure !== null && ownAgent !== undefined && signedOut.of(ownAgent.id) === true;
+  // The login came later, and this session still has no model.
+  const beganSignedOut = useBeganSignedOut(session, ownAgent, failure !== null && !isSignedOut && !isBot && !transcriptReadOnly
+    && signedOutWays !== undefined && signedOut.of(localAgentId ?? '') === false);
+  const shownItems = useMemo(() => (isSignedOut || beganSignedOut ? presented.items.flatMap(item => {
+    if (item.kind === 'error' && failure!.cards.has(item.id)) return [];
+    // A Retry in here would fail again.
+    return beganSignedOut && item.kind === 'user' && item.failed ? [{ ...item, sendRetry: undefined }] : [item];
+  }) : presented.items), [beganSignedOut, failure, isSignedOut, presented.items]);
 
   // The owner's messages on their way to the bot, then received ("Seen").
   const [localSends, setLocalSends] = useState<PendingBotMessage[]>([]);
@@ -477,6 +491,20 @@ export function SessionMain({
       <BotQuestion botId={bot.id} ask={ask} continued={continued} locked={transcriptReadOnly} workerName={sessionId => workerLookup(sessionId)?.name} onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined} />
     ) },
   }) : undefined), [askIds, asks, bot, botDetail, directory, localSends, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, transcriptReadOnly, workerLookup]);
+  const details = isSignedOut || beganSignedOut
+    ? [...new Set([...failure!.words, ...failure!.sends.flatMap(run => operationStore?.getRun(run)?.error ?? [])])] : [];
+  const afterFailure = isSignedOut ? (
+    <SignedOutNotice inChat name={ownAgent!.name} details={details} onGo={signedOutWays && (() => signedOutWays.signIn(ownAgent!.id))} />
+  ) : beganSignedOut && (
+    <BeganSignedOutNotice details={details} onGo={() => signedOutWays!.newSession(session, failure!.text)} />
+  );
+  const failureExtras = afterFailure ? [{
+    id: isSignedOut ? 'signed-out' : 'began-signed-out',
+    afterTs: failure!.at,
+    author: 'agent' as const,
+    node: ({ continued }: { continued?: boolean }) => <AuthorRow author="agent" at={failure!.at} continued={continued}>{afterFailure}</AuthorRow>,
+  }] : [];
+  const extras = [...botExtras ?? workerExtras ?? [], ...failureExtras];
   useEffect(() => {
     if (agentDeleted && !running) setAgentRepairDismissed(false);
   }, [agentDeleted, running]);
@@ -603,7 +631,7 @@ export function SessionMain({
           onLoadMessageContext={onLoadMessageContext}
           returnToLatestGeneration={history?.returnToLatestGeneration ?? 0}
           userMessageStatus={userMessageStatus}
-          {...(botExtras ?? workerExtras ? { extras: botExtras ?? workerExtras } : {})}
+          {...(extras.length > 0 ? { extras } : {})}
           approvalsLockedReason={transcriptReadOnly
             ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
             : null}

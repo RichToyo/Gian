@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 	var wakeMu sync.Mutex
 	var wakes []im.BotWakeRequest
 
-	rt, err := imv2.NewRuntime(ctx, imv2.Options{
+	rt, err := imv2.NewRuntime(ctx, imv2.EitherWay(t, imv2.Options{
 		DataDir:     dir,
 		LocalHostID: "mac-local-1",
 		WSHub:       wsCap,
@@ -84,7 +85,7 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 			wakeMu.Unlock()
 			return im.BotWakeResult{}, nil
 		},
-	})
+	}, "helper"))
 	if err != nil {
 		t.Fatalf("NewRuntime local: %v", err)
 	}
@@ -361,7 +362,13 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 		t.Fatalf("unexpected drafts: %+v", drBody.Drafts)
 	}
 
-	// 12. Delete message (tombstone).
+	// 12. Delete message (tombstone). The assistant has it by then: one that is deleted earlier may not
+	// reach it any more.
+	waitUntil(t, 2*time.Second, "the wake for the message that is deleted", func() bool {
+		wakeMu.Lock()
+		defer wakeMu.Unlock()
+		return slices.ContainsFunc(wakes, func(w im.BotWakeRequest) bool { return w.Message.ID == r2Body.Message.ID })
+	})
 	delRec := doIMJSON(t, mux, "DELETE", "/api/im/conversations/"+convID+"/messages/"+r2Body.Message.ID, nil)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete message: %d %s", delRec.Code, delRec.Body.String())

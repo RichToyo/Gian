@@ -46,6 +46,7 @@ import { ConversationMentions, MentionPlain } from './MentionText.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
 import { OPENS } from '../workbench/open-gesture.js';
 import { Alert, Button, Checkbox, ContentHead, EmptyLine, IconButton, Status } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -120,7 +121,7 @@ export function FollowedThreadsView({ threads, loaded, error, unreadOnly, onUnre
     <section className="cv-threads" aria-labelledby="cv-threads-title" data-testid="threads-view" tabIndex={0}
              onKeyDown={event => {
                if (!canMark || event.defaultPrevented || event.key !== 'Escape' || !event.shiftKey || event.repeat
-                 || event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing
+                 || event.altKey || event.metaKey || event.ctrlKey || ofInputMethod(event)
                  || event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="textbox"]')) return;
                event.preventDefault();
                event.stopPropagation();

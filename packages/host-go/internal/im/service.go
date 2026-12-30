@@ -686,7 +686,7 @@ func (s *Service) stopAndDrainRemoteWorkersCtx(ctx context.Context, resetEnrollm
 	s.remoteEpochCancel = nil
 	s.remoteEpochCtx = nil
 	// Immediately pause/reset outbox while holding s.mu (strict lock order: s.mu -> outbox.mu)
-	// so concurrent Reconnect/Trigger cannot interleave before ResetAndDrain/PauseAndDrain runs.
+	// so concurrent Reconnect/Trigger cannot interleave before ResetAndDrainCtx/PauseAndDrainCtx runs.
 	if s.outbox != nil {
 		if resetEnrollment {
 			s.outbox.SetActiveEnrollment("", true)
@@ -759,9 +759,6 @@ func (s *Service) Revision() uint64 { return s.revision.Load() }
 func (s *Service) ReserveOwnerRevision() uint64 { return s.revision.Add(1) }
 
 func (s *Service) NotifyOwnerChange(scope, id string) { s.broadcastChanged(scope, id) }
-
-// WakeMaxLookback returns the configured hard lookback cutoff window for bot wakes.
-func (s *Service) WakeMaxLookback() time.Duration { return s.wakeMaxLookback }
 
 func (s *Service) now() time.Time {
 	if s.clock != nil {
@@ -2342,10 +2339,6 @@ func (s *Service) hasInflightFinalizer(messageID, botMemberID string) bool {
 	return n > 0
 }
 
-func (s *Service) companyEnrollmentWriteGuard(expectedEnr string) companyWriteGuard {
-	return s.companyEnrollmentGenWriteGuard(expectedEnr, 0)
-}
-
 func (s *Service) companyEnrollmentGenWriteGuard(expectedEnr string, expectedGen uint64) companyWriteGuard {
 	return func() error {
 		s.mu.RLock()
@@ -3141,10 +3134,6 @@ func (s *Service) activeEnrollmentForReads() string {
 
 func (s *Service) ListMembers(ctx context.Context) (MembersResponse, error) {
 	return s.ListMembersForMachine(ctx, s.LocalMachineID())
-}
-
-func (s *Service) SearchMentions(ctx context.Context, query, conversationID string) ([]MentionCandidate, error) {
-	return s.SearchMentionsForMachine(ctx, query, conversationID, s.LocalMachineID())
 }
 
 func (s *Service) ListConversations(ctx context.Context, page Page) (ConversationsResponse, error) {

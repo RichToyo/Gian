@@ -18,7 +18,8 @@ import { resetV08Prefs, updateV08Prefs, AVATAR_UPLOAD } from '../src/settings/pr
 import {
   __resetBotLooksForTest, botLookOf, defaultBotLook, forgetBotLook, remoteLook, seedColor, storeBotLook,
 } from '../src/identity/looks.js';
-import { configureIdentityApi, createMockIdentityApi, identityApi, localIdentityApi } from '../src/identity/identity-api.js';
+import { configureIdentityApi, identityApi, localIdentityApi } from '../src/identity/identity-api.js';
+import { createMockIdentityApi } from '../harness/fixtures/identity-mock.js';
 import { saveBotAvatar } from '../src/identity/save-look.js';
 import { CROP_BOX, centredCrop, clampCrop, cropSource, zoomCrop } from '../src/identity/AvatarCropDialog.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';

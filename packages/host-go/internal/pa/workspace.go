@@ -14,6 +14,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 // workspaceMover is an optional extension on SessionDriver implemented by both
@@ -100,13 +101,11 @@ func (e *Engine) bindLegacyBotHomeWorkspace(ctx context.Context, bot *Bot) {
 	if err != nil {
 		return
 	}
-	e.writeMu.Lock()
-	res, updErr := e.db.Writer().ExecContext(ctx, `
+	res, updErr := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 		UPDATE sessions
 		SET workspace_id = ?, revision = revision + 1, updated_at = datetime('now')
 		WHERE id = ? AND (workspace_id IS NULL OR workspace_id = '')
 	`, homeWS.ID, bot.SessionID)
-	e.writeMu.Unlock()
 	if updErr == nil {
 		wsID := homeWS.ID
 		bot.HomeWorkspaceID = &wsID
@@ -139,13 +138,11 @@ func (e *Engine) ensureBotWorkspaceBound(ctx context.Context, bot *Bot, botSess 
 		bot.HomeWorkspaceID = &wsID
 	}
 	if botSess.ID != "" {
-		e.writeMu.Lock()
-		res, err := e.db.Writer().ExecContext(ctx, `
+		res, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 			UPDATE sessions
 			SET workspace_id = ?, revision = revision + 1, updated_at = datetime('now')
 			WHERE id = ? AND (workspace_id IS NULL OR workspace_id = '')
 		`, targetWS, botSess.ID)
-		e.writeMu.Unlock()
 		if err != nil {
 			return "", err
 		}
@@ -193,13 +190,11 @@ func (e *Engine) moveBotSessionWorkspace(ctx context.Context, sessionID, workspa
 		}
 		return nil
 	}
-	e.writeMu.Lock()
-	_, err := e.db.Writer().ExecContext(ctx, `
+	_, err := writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
 		UPDATE sessions
 		SET workspace_id = ?, native_session_id = NULL, revision = revision + 1, updated_at = datetime('now')
 		WHERE id = ?
 	`, workspaceID, sessionID)
-	e.writeMu.Unlock()
 	if err != nil {
 		return err
 	}

@@ -1,8 +1,9 @@
 import type { ConversationMessage } from './shared-types.js';
 import type { BotLook } from './ConversationMessages.js';
-import { phaseKey, type PhaseMap } from './receipts-model.js';
+import type { AnswersByMessage } from './answer-requests.js';
+import { answerPending, phaseKey, type PhaseMap } from './receipts-model.js';
 
-export type ScopePendingState = 'working' | 'queued' | 'paused';
+export type ScopePendingState = 'working' | 'queued' | 'paused' | 'quota';
 
 export interface ScopePendingBot {
   id: string;
@@ -22,6 +23,7 @@ const RANK: Record<ScopePendingState, number> = {
   working: 3,
   queued: 2,
   paused: 1,
+  quota: 1,
 };
 
 function normalizePendingState(state: NonNullable<ConversationMessage['deliveries']>[number]['state']): ScopePendingState | null {
@@ -38,20 +40,25 @@ function normalizePendingState(state: NonNullable<ConversationMessage['deliverie
  *
  * Returns `null` once every delivery in the scope has settled (`done`,
  * `failed`, `cancelled`, `offline`), so page reloads and scope switches
- * restore accurately with no stale/ghost processing state.
+ * restore accurately with no stale/ghost processing state. Where the Host
+ * keeps a row for the message (`answers`), that says what it waits for.
  */
 export function deriveScopePendingStatus(
   messages: readonly ConversationMessage[],
   bots: ReadonlyMap<string, BotLook>,
   phases: PhaseMap = new Map(),
+  answers: AnswersByMessage = new Map(),
+  now = Date.now(),
 ): ScopePendingStatus | null {
   const byBot = new Map<string, ScopePendingBot>();
   let count = 0;
 
   for (const message of messages) {
+    const rows = answers.get(message.id) ?? [];
     for (const delivery of message.deliveries ?? []) {
       const held = delivery.state === 'accepted' && phases.get(phaseKey(message.id, delivery.botId)) === 'held';
-      const state = held ? 'queued' : normalizePendingState(delivery.state);
+      const own = answerPending(message, delivery.botId, phases, rows, now);
+      const state = own !== undefined ? own : held ? 'queued' : normalizePendingState(delivery.state);
       if (!state) continue;
       count += 1;
       const existing = byBot.get(delivery.botId);
@@ -77,7 +84,7 @@ export function deriveScopePendingStatus(
     ? 'working'
     : activeBots.some(bot => bot.state === 'queued')
       ? 'queued'
-      : 'paused';
+      : activeBots.some(bot => bot.state === 'paused') ? 'paused' : 'quota';
   const matching = activeBots.filter(bot => bot.state === topState);
   return { state: topState, bots: matching, count };
 }

@@ -28,6 +28,7 @@ export interface BrowserUseBrokerCall {
 }
 
 export interface BrowserUseBrokerHandler {
+  endSession?(sessionId: string): void;
   call<M extends GianToolMethod>(
     method: M,
     params: GianToolMethodParams[M],
@@ -90,6 +91,16 @@ export class BrowserUseBroker {
     response.setHeader('cache-control', 'no-store');
     response.setHeader('x-content-type-options', 'nosniff');
     try {
+      if (request.method === 'POST' && request.url === BROWSER_USE_BROKER_PATH + '/session-ended') {
+        const actor = parseActor(await readJsonBody(request));
+        if (!actor) {
+          sendJson(response, 400, { ok: false, error: brokerError('INVALID_ARGUMENT', 'Invalid Browser actor') });
+          return;
+        }
+        this.options.handler()?.endSession?.(actor.sessionId);
+        response.writeHead(204).end();
+        return;
+      }
       if (request.method !== 'POST' || request.url !== BROWSER_USE_BROKER_PATH) {
         sendJson(response, 404, { ok: false, error: brokerError('NOT_FOUND', 'Browser broker route not found') });
         return;
@@ -131,7 +142,16 @@ function parseCall(value: unknown): BrowserUseBrokerCall | null {
   if (typeof input['method'] !== 'string') return null;
   const method = input['method'] as GianToolMethod;
   if (!isBrowserToolMethod(method)) return null;
-  const actor = input['actor'];
+  const actor = parseActor(input['actor']);
+  if (!actor) return null;
+  try {
+    return { method, params: validateGianToolParams(method, input['params']), actor };
+  } catch {
+    return null;
+  }
+}
+
+function parseActor(actor: unknown): { callerId: string; sessionId: string } | null {
   if (!actor || typeof actor !== 'object' || Array.isArray(actor)) return null;
   const identity = actor as Record<string, unknown>;
   if (Object.keys(identity).some(key => !['caller_id', 'session_id'].includes(key))) return null;
@@ -140,19 +160,7 @@ function parseCall(value: unknown): BrowserUseBrokerCall | null {
     || !identity['session_id'].trim()
     || identity['session_id'].length > 512
     || identity['caller_id'] !== `internal-session:${identity['session_id']}`) return null;
-  try {
-    const params = validateGianToolParams(method, input['params']);
-    return {
-      method,
-      params,
-      actor: {
-        callerId: identity['caller_id'],
-        sessionId: identity['session_id'],
-      },
-    };
-  } catch {
-    return null;
-  }
+  return { callerId: identity['caller_id'], sessionId: identity['session_id'] };
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {

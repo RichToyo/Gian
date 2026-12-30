@@ -274,12 +274,6 @@ func (l *Ledger) panicMemKey(callerID, idempotencyKey string) string {
 	return scope + "|" + callerID + "\x00" + idempotencyKey
 }
 
-// RecordUncertainPanicTerminal records an explicit in-process uncertain terminal outcome when
-// both durable ledger completion and durable config fallback persistence failed (R8-P1-3).
-func (l *Ledger) RecordUncertainPanicTerminal(callerID, idempotencyKey string, res ToolResult) {
-	l.RecordUncertainPanicTerminalWithToken(callerID, idempotencyKey, l.getActiveToken(callerID, idempotencyKey), res)
-}
-
 // RecordUncertainPanicTerminalWithToken records an owner-bound in-process uncertain terminal
 // outcome scoped to exact (l.instanceID, leaseToken) so it can NEVER poison a replacement owner (R14-P1-4).
 func (l *Ledger) RecordUncertainPanicTerminalWithToken(callerID, idempotencyKey, leaseToken string, res ToolResult) {
@@ -898,16 +892,6 @@ func (l *Ledger) LookupOrReserveWithToken(ctx context.Context, callerID, idempot
 	return nil, true, leaseToken, nil
 }
 
-// RenewLease refreshes the in_progress lease timestamp for an active write request, verifying
-// reservation ownership via the active lease token tracked by this Ledger (R13-P1-6).
-func (l *Ledger) RenewLease(ctx context.Context, callerID, idempotencyKey string) error {
-	if l == nil || callerID == "" || idempotencyKey == "" {
-		return fmt.Errorf("%s: ledger lease renewal missing identity", ErrCodeUnknownOutcome)
-	}
-	tok := l.getActiveToken(callerID, idempotencyKey)
-	return l.RenewLeaseWithToken(ctx, callerID, idempotencyKey, tok)
-}
-
 // RenewLeaseWithToken refreshes the in_progress lease timestamp ONLY if the row is still
 // `in_progress`, owned by exact (l.instanceID, leaseToken), AND unexpired (`expires_at > now`)
 // (R13-P1-6, R14-P0-1, R14-P1-5). NEVER holds `l.mu` across SQLite I/O!
@@ -1023,30 +1007,6 @@ func (l *Ledger) ClearActiveToken(callerID, idempotencyKey string) {
 	l.clearActiveToken(callerID, idempotencyKey, "")
 }
 
-// CheckReservationOwnedTx inspects a `tool_requests` row inside a caller transaction to determine
-// whether it is still `in_progress`, owned by exact (l.instanceID, leaseToken), AND unexpired
-// (`expires_at > now`) (R13-P1-7, R14-P0-1, R14-P1-5). NEVER holds `l.mu` across SQLite I/O!
-func (l *Ledger) CheckReservationOwnedTx(ctx context.Context, tx *sql.Tx, callerID, idempotencyKey, leaseToken string) (owned bool, curStatus string, err error) {
-	if leaseToken == "" {
-		leaseToken = l.getActiveToken(callerID, idempotencyKey)
-	}
-	var curErrJSON sql.NullString
-	qErr := tx.QueryRowContext(ctx, `
-		SELECT status, error_json FROM tool_requests
-		WHERE caller_id = ? AND idempotency_key = ?
-	`, callerID, idempotencyKey).Scan(&curStatus, &curErrJSON)
-	if errors.Is(qErr, sql.ErrNoRows) {
-		return false, "", nil
-	}
-	if qErr != nil {
-		return false, "", qErr
-	}
-	if curStatus != "in_progress" {
-		return false, curStatus, nil
-	}
-	return curErrJSON.Valid && l.verifyLedgerOwnerFresh(curErrJSON.String, leaseToken, l.clock().UTC()), curStatus, nil
-}
-
 // FailLeaseLostTx transitions an `in_progress` reservation still stamped with THIS owner's exact
 // (l.instanceID, leaseToken) — even if its lease already expired — to terminal `failed` inside a
 // caller-managed transaction (e.g. atomic `executed:lease_lost` finalization). It NEVER allows
@@ -1149,13 +1109,6 @@ func (l *Ledger) completeWithTokenTx(ctx context.Context, tx *sql.Tx, callerID, 
 func ledgerPanicConfigKey(callerID, idempotencyKey string) string {
 	sum := sha256.Sum256([]byte(callerID + "\x00" + idempotencyKey))
 	return "mcp.ledger_panic." + hex.EncodeToString(sum[:])
-}
-
-// CompletePanicFallback finalizes a reserved idempotency key after a recovered panic using
-// this Ledger's active lease token (R7-P1-7, R14-P1-4).
-func (l *Ledger) CompletePanicFallback(ctx context.Context, callerID, idempotencyKey string, res ToolResult) error {
-	tok := l.getActiveToken(callerID, idempotencyKey)
-	return l.CompletePanicFallbackWithToken(ctx, callerID, idempotencyKey, tok, res)
 }
 
 // CompletePanicFallbackWithToken finalizes a reserved idempotency key after a recovered panic

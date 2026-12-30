@@ -163,9 +163,9 @@ describe('the rail in the window', () => {
   });
 
   it('takes its width from the room the sidebar and Panel 2 can grow into, not from Panel 1', () => {
-    const { sidebarMax, panel2Max } = fitWidths({ window: 1300, sidebar: 280, panel2: 380, panes: 1, sidePane: false }, ROOMY, true);
-    expect(1300 - RAIL_WIDTH - 380 - FRAME_GUTTER - sidebarMax).toBe(PANEL1_MIN_WIDTH);
-    expect(1300 - RAIL_WIDTH - 280 - FRAME_GUTTER - panel2Max).toBe(PANEL1_MIN_WIDTH);
+    const { sidebarMax, panel2Max } = fitWidths({ window: 1040, sidebar: 280, panel2: 380, panes: 1, sidePane: false }, ROOMY, true);
+    expect(1040 - RAIL_WIDTH - 380 - FRAME_GUTTER - sidebarMax).toBe(PANEL1_MIN_WIDTH);
+    expect(1040 - RAIL_WIDTH - 280 - FRAME_GUTTER - panel2Max).toBe(PANEL1_MIN_WIDTH);
     // The stylesheet's own width is the same number (test/frame-sizes.test.ts).
     expect(readFileSync('src/styles/side-rail.css', 'utf8')).toContain('width: var(--frame-rail);');
   });

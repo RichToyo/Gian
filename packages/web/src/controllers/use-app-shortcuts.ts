@@ -7,6 +7,7 @@ import { peekSteerCached, queueSendNowEnabled } from '../components/composer/cap
 import { comboMatches, FIXED_KEYS, useKeymap, type AppCommand } from '../shortcut-prefs.js';
 import type { ViewId } from '../workbench/views.js';
 import { loadImSidebarView, saveImSidebarView } from '../conversations/section-collapse.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 interface UseAppShortcutsInput {
   authenticated: boolean;
@@ -61,9 +62,6 @@ function worksInBox(command: AppCommand, combo: string): boolean {
   return !OF_THE_WORDS.has(key) || (parts.includes('alt') && key.length === 1);
 }
 
-/** A word of an input method is being written: its keys are not shortcuts. */
-const composing = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
-
 export function useAppShortcuts({
   authenticated,
   activeSessionId,
@@ -84,7 +82,7 @@ export function useAppShortcuts({
   useEffect(() => {
     if (disabled) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (composing(event)) return;
+      if (ofInputMethod(event)) return;
       if (comboMatches(event, keymap['app.quickSwitcher'])) {
         event.preventDefault();
         setPaletteOpen(open => !open);
@@ -99,7 +97,7 @@ export function useAppShortcuts({
     if (!authenticated || disabled) return;
 
     function onKey(event: KeyboardEvent) {
-      if (event.defaultPrevented || composing(event)) return;
+      if (event.defaultPrevented || ofInputMethod(event)) return;
       const target = event.target as HTMLElement | null;
       const box = messageBoxOf(target);
       const tag = target?.tagName ?? '';

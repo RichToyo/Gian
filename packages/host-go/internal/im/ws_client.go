@@ -138,11 +138,6 @@ func (w *WSClient) State() ConnectionState {
 	return w.state
 }
 
-// LastSeq returns the highest durably synced remote seq observed by this client.
-func (w *WSClient) LastSeq() uint64 {
-	return w.lastSeq.Load()
-}
-
 // Start launches the background /v1/ws connect/reconnect loop.
 func (w *WSClient) Start(parentCtx context.Context) {
 	w.mu.Lock()
@@ -368,6 +363,12 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 	w.setState(ConnSyncing, nil)
 
 	var writeMu sync.Mutex
+	writeFrame := func(frame []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, frame)
+	}
 	pingStop := make(chan struct{})
 	pingDone := make(chan struct{})
 	pingPeriod := w.pingInterval
@@ -433,10 +434,7 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 						Type: "ping",
 						TS:   now.UTC().UnixMilli(),
 					})
-					writeMu.Lock()
-					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					werr := conn.WriteMessage(websocket.TextMessage, frame)
-					writeMu.Unlock()
+					werr := writeFrame(frame)
 					if werr != nil {
 						_ = conn.Close()
 						return
@@ -514,10 +512,7 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 			var ping WSPingPongFrame
 			if json.Unmarshal(raw, &ping) == nil {
 				pongBytes, _ := json.Marshal(WSPingPongFrame{Type: "pong", TS: ping.TS})
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteMessage(websocket.TextMessage, pongBytes)
-				writeMu.Unlock()
+				_ = writeFrame(pongBytes)
 			}
 
 		case "error":

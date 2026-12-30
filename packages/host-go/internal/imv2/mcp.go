@@ -358,7 +358,7 @@ func (d *ChannelDriver) sendAsBot(ctx context.Context, botID, convID, text, root
 	}
 	cleanRoot := strings.TrimSpace(rootID)
 	actor := d.botActor(ctx, botID)
-	msg, err := d.rt.Client().SendMessage(sdk.WithAsBot(ctx, actor.ID), contract.SendMessageCmd{
+	msg, err := d.rt.path.say(sdk.WithAsBot(ctx, actor.ID), botID, contract.SendMessageCmd{
 		ClientMsgID:    uuid.NewString(),
 		Actor:          actor,
 		ConversationID: convID,
@@ -370,9 +370,6 @@ func (d *ChannelDriver) sendAsBot(ctx context.Context, botID, convID, text, root
 	})
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
-	}
-	if d.rt.onExplicitPost != nil {
-		d.rt.onExplicitPost(botID, convID, cleanRoot)
 	}
 	delivery := im.DeliverySent
 	if msg.Pending {
@@ -859,4 +856,60 @@ func paramLimit(params map[string]any) int {
 		return clampReadLimit(v)
 	}
 	return im.DefaultPageLimit
+}
+
+// IsOwnerSoloChannel checks the authoritative IM plane on every invocation,
+// including replays. Cached rosters can lag invitations or privacy changes.
+func (d *ChannelDriver) IsOwnerSoloChannel(ctx context.Context, botID, channelID, triggerID string) bool {
+	if d == nil || d.rt == nil || channelID == "" || triggerID == "" {
+		return false
+	}
+	bot, ok := d.rt.lookupLocalBot(botID)
+	if !ok || bot.ID != botID {
+		return false
+	}
+	local, err := d.rt.resolveRoute(ctx, channelID)
+	if err != nil {
+		return false
+	}
+	snap := d.rt.snapshot()
+	owner, member := snap.owner.ID, bot.MemberID
+	var client sdk.Client
+	if local {
+		client = d.rt.LocalClient()
+		owner, member = d.rt.LocalOwner().ID, "bot_"+bot.ID
+	} else if snap.remote != nil {
+		client = snap.remote
+	}
+	if client == nil || owner == "" || member == "" || owner == member {
+		return false
+	}
+	ctx = sdk.WithAsBot(ctx, member)
+	msg, err := client.GetMessage(ctx, channelID, triggerID)
+	if err != nil || msg.ID != triggerID || msg.ConversationID != channelID || msg.Sender.Kind != contract.Human || msg.Sender.ID != owner || msg.DeletedAt != nil {
+		return false
+	}
+	// A local mirror may only contain a subset of a remote channel.
+	if strings.HasPrefix(msg.ClientMsgID, "slk-") || msg.Sender.HostID == "slack" {
+		return false
+	}
+	var members []contract.Member
+	if local {
+		members, err = d.rt.LocalChannelMembers(ctx, channelID)
+	} else {
+		members, err = client.ListMembers(ctx, channelID)
+	}
+	if err != nil || len(members) != 2 {
+		return false
+	}
+	var hasBot, hasOwner bool
+	for _, m := range members {
+		hasOwner = hasOwner || (m.Actor.Kind == contract.Human && m.Actor.ID == owner)
+		hasBot = hasBot || (m.Actor.Kind == contract.Bot && m.Actor.ID == member)
+	}
+	if !hasOwner || !hasBot {
+		return false
+	}
+	conv, err := client.GetConversation(ctx, channelID)
+	return err == nil && conv.ID == channelID && conv.Kind == contract.Channel && !conv.Discoverable && !conv.Archived
 }

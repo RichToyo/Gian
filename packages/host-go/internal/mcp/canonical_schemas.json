@@ -1341,7 +1341,7 @@
     "name": "browser.tabs",
     "kind": "read",
     "signature": "browser.tabs {}",
-    "description": "List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state.",
+    "description": "List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state. Call browser.tabs first and pass the matching tab's id as tab_id to reuse an open page in Gian Browser instead of creating a duplicate.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -1358,7 +1358,7 @@
     "name": "browser.open",
     "kind": "write",
     "signature": "browser.open (write) {url*, tab_id, activate:boolean}",
-    "description": "Open a URL in Gian Browser. Omit tab_id to create a visible panel2 tab; provide tab_id to navigate an existing tab.",
+    "description": "Open a URL in Gian Browser. Omit tab_id to create a background tab. Call browser.tabs first and pass the matching tab's id as tab_id to reuse an open page in Gian Browser instead of creating a duplicate.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1375,7 +1375,7 @@
         },
         "activate": {
           "type": "boolean",
-          "description": "Present a newly created tab in panel2. Defaults to true."
+          "description": "Accepted for compatibility. Automation never opens a closed Browser panel."
         },
         "idempotency_key": {
           "type": "string",
@@ -1785,7 +1785,7 @@
     "name": "slack.app.create",
     "kind": "write",
     "signature": "slack.app.create (write) {bot_id*}",
-    "description": "Owner DM only. Create a canonical Slack app for a local bot and return the two installation links.",
+    "description": "Requires an owner DM or a private channel with just the owner and this bot. Create a canonical Slack app for a local bot and return the two installation links.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1818,7 +1818,7 @@
     "name": "slack.app.audit",
     "kind": "read",
     "signature": "slack.app.audit {bot_id*, app_id*}",
-    "description": "Owner DM only. Compare an existing Slack app with the required bridge scopes, events and settings.",
+    "description": "Requires an owner DM or a private channel with just the owner and this bot. Compare an existing Slack app with the required bridge scopes, events and settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1850,7 +1850,7 @@
     "name": "slack.app.update",
     "kind": "write",
     "signature": "slack.app.update (write) {bot_id*, app_id*}",
-    "description": "Owner DM only. Validate and repair a Slack app while preserving unrelated settings.",
+    "description": "Requires an owner DM or a private channel with just the owner and this bot. Validate and repair a Slack app while preserving unrelated settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1889,7 +1889,7 @@
     "name": "slack.bot.configure",
     "kind": "write",
     "signature": "slack.bot.configure (write) {bot_id*, app_id*, general_tab_id, oauth_tab_id, enable_bridge:boolean, channel_ids:string[]}",
-    "description": "Owner DM only. Verify and hot-start a Slack bot from the saved binding or a private handoff using both Slack tab IDs. Never send tokens.",
+    "description": "Requires an owner DM or a private channel with just the owner and this bot. Verify and hot-start a Slack bot from the saved binding or a private handoff using both Slack tab IDs. Never send tokens.",
     "inputSchema": {
       "type": "object",
       "properties": {

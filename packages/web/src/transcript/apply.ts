@@ -25,6 +25,7 @@ import type {
   TranscriptItem,
   WebSearchItem,
 } from '../types.js';
+import { approvalAnswer, namedAnswer } from '@gian/chat-ui';
 import {
   isToolProjectionItem,
   transcriptIdentity,
@@ -499,32 +500,29 @@ export function applyEnvelope(
     const nativeOptionId = typeof data.nativeOptionId === 'string'
       ? data.nativeOptionId
       : undefined;
-    const nativeKind = nativeOptionId
-      ? existing.nativeOptions?.find(option => option.optionId === nativeOptionId)?.kind
-      : undefined;
+    const button = nativeOptionId === undefined ? undefined : {
+      id: nativeOptionId,
+      kind: existing.nativeOptions?.find(option => option.optionId === nativeOptionId)?.kind,
+      style: existing.actions?.find(action => action.id === nativeOptionId)?.style,
+    };
+    const named = button && namedAnswer(button);
     let decision: string;
-    if (nativeKind === 'reject_once' || nativeKind === 'reject_always') {
-      decision = 'decline';
-    } else if (nativeKind === 'allow_session' || nativeKind === 'allow_always') {
-      decision = 'allow_session';
-    } else if (nativeKind === 'allow_once') {
-      decision = 'allow_once';
-    } else if (nativeOptionId) {
-      // The resolve names a native option whose kind we cannot verify: legacy
-      // events predate the requested event's permissionOptionKinds, and the
-      // option list may be gone on replay. The legacy Host projection stamped
-      // a default `allow_once` decision for exactly this shape, so an
-      // allow-flavored data.decision is NOT trustworthy here — never guess an
-      // outcome from opaque option text. Only Gian's own plan-action enum
-      // (the card advertises those actions itself) and the safe decline
-      // direction survive; anything else settles neutral.
+    if (named) {
+      decision = named;
+    } else if (button) {
+      // The resolve names a button nobody gave a kind. The Host books such a
+      // one as `allow_once`, so an allow-flavored data.decision is NOT
+      // trustworthy here — never claim an allow from a word in an id. Only
+      // Gian's own plan-action enum (the card advertises those actions itself)
+      // and the safe decline direction survive, by the rule the button was
+      // sent with; anything else settles neutral.
       if (nativeOptionId === 'accept_with_ask' || nativeOptionId === 'accept_with_auto') {
         decision = nativeOptionId;
       } else if (nativeOptionId === 'keep_planning') {
         decision = 'keep_planning';
       } else {
         const raw = String(data.decision ?? '');
-        decision = raw === 'decline' || raw === 'declined' ? 'decline' : '';
+        decision = raw === 'decline' || raw === 'declined' || approvalAnswer(button) === 'decline' ? 'decline' : '';
       }
     } else {
       decision = String(data.decision ?? '');
@@ -716,8 +714,12 @@ export function applyEnvelope(
     // this stored text directly). The Manager system prefix is intentionally
     // NOT stripped here (legacy manager sessions predate the web removal;
     // stripping is a render-time concern).
+    const deliveryId = [data.delivery_id, data.deliveryId].find(id => typeof id === 'string' && id) as string | undefined;
+    // The messages around a search hit come without the ID of their event.
+    const eventId = env.id || deliveryId;
     const item: MsgItem = {
-      kind: 'user', id: env.call_id, text: stripGianRolePrefix(text), exec: executor,
+      kind: 'user', id: userItemId(base, env, eventId), text: stripGianRolePrefix(text), exec: executor,
+      ...(eventId ? { eventId } : {}),
       ...(data.translation && typeof data.translation === 'object'
         && typeof (data.translation as Record<string, unknown>).text === 'string'
         ? { translation: data.translation as import('@gian/shared').TranslationRecord } : {}),
@@ -730,11 +732,7 @@ export function applyEnvelope(
       // delivery identity, kept for the bot stream's per-turn labels. They
       // never take part in echo reconciliation.
       ...(typeof data.origin === 'object' && data.origin !== null && !Array.isArray(data.origin) ? { origin: data.origin as Record<string, unknown> } : {}),
-      ...(typeof data.delivery_id === 'string' && data.delivery_id
-        ? { deliveryId: data.delivery_id }
-        : typeof data.deliveryId === 'string' && data.deliveryId
-          ? { deliveryId: data.deliveryId }
-          : {}),
+      ...(deliveryId ? { deliveryId } : {}),
     };
     // The host prepends a sentinel-wrapped meta block to the user text: the
     // Manager system prompt / a `create_subtask` note (<<gian:manager-system>>),
@@ -842,6 +840,17 @@ export function applyEnvelope(
   }
 
   return items;
+}
+
+/**
+ * What a message of the person goes by. The words that steer a turn come with
+ * the turn's call id, like the question that started it. The question keeps
+ * that id: search, find and saved translations know it by it. Other words of
+ * the same turn go by their own event.
+ */
+function userItemId(items: readonly TranscriptItem[], env: EventEnvelope, eventId: string | undefined): string {
+  const first = items.find(item => item.kind === 'user' && item.turn === env.turn && item.id === env.call_id);
+  return first?.kind === 'user' && first.eventId && eventId && first.eventId !== eventId ? eventId : env.call_id;
 }
 
 /** The files of a message as the Go Host sends them: input items that name a file in a session's store. */

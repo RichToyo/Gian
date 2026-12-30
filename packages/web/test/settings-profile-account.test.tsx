@@ -14,7 +14,6 @@ vi.mock('../src/api.js', async () => {
     ...actual,
     saveSettings: vi.fn(async patch => ({ ...config(), ...patch })),
     loadAgents: vi.fn().mockResolvedValue([]),
-    loadProxies: vi.fn().mockResolvedValue([]),
   };
 });
 

@@ -38,6 +38,7 @@ type CommandHandler func(ctx context.Context, client *Client, raw json.RawMessag
 
 // CommandError carries a domain error code and client-safe message for WS frames.
 type CommandError struct {
+	Status  int // Optional HTTP equivalent for operation:result.
 	Code    string
 	Message string
 }
@@ -578,13 +579,6 @@ func (c *Client) Mode() ClientMode {
 	c.modeMu.RLock()
 	defer c.modeMu.RUnlock()
 	return c.mode
-}
-
-// User returns the authenticated username.
-func (c *Client) User() string {
-	c.modeMu.RLock()
-	defer c.modeMu.RUnlock()
-	return c.user
 }
 
 // Send delivers a unicast outbound message to this client, strictly enforcing
@@ -1170,8 +1164,10 @@ func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
 	if err != nil {
 		code := "internal_error"
 		msg := "internal error"
+		var status int
 		var cmdErr *CommandError
 		if errors.As(err, &cmdErr) && cmdErr.Code != "" {
+			status = cmdErr.Status
 			code = cmdErr.Code
 			msg = cmdErr.Message
 		} else {
@@ -1186,7 +1182,7 @@ func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
 					RequestID:   envelope.RequestID,
 					RequestType: envelope.Type,
 					OK:          false,
-					Error:       &OperationError{Code: code, Message: msg},
+					Error:       &OperationError{Status: status, Code: code, Message: msg},
 				},
 			})
 		}

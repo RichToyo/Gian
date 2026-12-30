@@ -4,7 +4,7 @@ import type { OfficialQuotaSnapshot, SystemConfig, UserAgentStatus } from '@gian
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { AgentsPageChromeProvider } from '../src/agents/agents-page-context.js';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
-import { createFixtureProxiesApi, fixtureCatalog, type FixtureProxiesOptions } from '../src/agents/proxy-fixtures.js';
+import { createFixtureProxiesApi, fixtureCatalog, type FixtureProxiesOptions } from '../harness/fixtures/proxy-fixtures.js';
 import { invalidateAgentCache } from '../src/api.js';
 import * as bots from '../src/bots/bots-store.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';

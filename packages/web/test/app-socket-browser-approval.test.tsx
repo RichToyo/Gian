@@ -7,11 +7,11 @@ import type { GianWs, WsListener, WsStateListener } from '../src/ws.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
 import type { TranscriptItem } from '../src/types.js';
+import { __resetFeedback, getSnapshot as feedbackSnapshot } from '../src/feedback.js';
 
 vi.mock('../src/api.js', () => ({
   loadSessions: vi.fn(async () => []),
   loadWorkspaces: vi.fn(async () => []),
-  loadInboxPage: vi.fn(async () => ({ items: [], next_cursor: null, pending_count: 0, inbox_revision: 0 })),
 }));
 
 class FakeWs {
@@ -123,5 +123,28 @@ describe('Browser capture approval socket projection', () => {
     expect(hook.result.current['session-1']?.[0]).toMatchObject({
       approvalId: 'browser-approval-2', status: 'pending', turn: 3,
     });
+  });
+});
+
+describe('An answer the Host refuses', () => {
+  it.each([
+    ['INVALID_ARGUMENT', 'session: invalid argument: contradictory decision "allow_once" with reject option "deny"', 'Your answer didn’t go through'],
+    ['INTERACTION_ALREADY_RESOLVED', 'session: interaction already resolved', 'Already answered'],
+  ])('is told in words a person understands: %s', (code, message, title) => {
+    __resetFeedback();
+    const { ws } = setup();
+    act(() => ws.emit({ type: 'error', session_id: 'session-1', request_id: 'r-1', request_type: 'approval:resolve', code, message }));
+    const [toast] = feedbackSnapshot().toasts;
+    expect(toast).toMatchObject({ kind: 'error', title });
+    expect(JSON.stringify(toast)).not.toMatch(/INVALID|RESOLVED|argument|decision/);
+    __resetFeedback();
+  });
+
+  it('leaves every other error in the Host’s own words', () => {
+    __resetFeedback();
+    const { ws } = setup();
+    act(() => ws.emit({ type: 'error', session_id: 'session-1', request_id: 'r-2', request_type: 'session:rename', code: 'CONFLICT', message: 'Somebody else renamed it.' }));
+    expect(feedbackSnapshot().toasts[0]).toMatchObject({ title: 'CONFLICT', message: 'Somebody else renamed it.' });
+    __resetFeedback();
   });
 });

@@ -184,7 +184,7 @@ func TestManifestAuditAndNonDestructiveRepair(t *testing.T) {
 		t.Fatal("missing audit")
 	}
 	diff := report.Diff
-	if !diff.NeedsUpdate || diff.SocketMode || !diff.ReadOnly || !diff.Messages || len(diff.MissingScopes) != 15 || len(diff.MissingEvents) != 7 || updated.Load() != 0 {
+	if !diff.NeedsUpdate || diff.SocketMode || !diff.ReadOnly || !diff.Messages || len(diff.MissingScopes) != 15 || len(diff.MissingEvents) != 13 || updated.Load() != 0 {
 		t.Fatal("incorrect diff or audit mutated app")
 	}
 	res = doSlackAPIReq(t, mux, "POST", "/api/slack-bridge/apps/update", body)

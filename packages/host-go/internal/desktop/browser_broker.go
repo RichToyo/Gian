@@ -93,6 +93,18 @@ func ValidateBrowserActor(actor BrowserActor) error {
 	return nil
 }
 
+// EndSession clears transient Browser activity without closing user tabs.
+// This private notification is best effort. Desktop also expires activity locally.
+func (c *BrowserBrokerClient) EndSession(ctx context.Context, sessionID string) {
+	actor := BrowserActor{CallerID: "internal-session:" + sessionID, SessionID: sessionID}
+	if !c.Available() || ValidateBrowserActor(actor) != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, _ = postUnixJSON(ctx, c.client, "browser", BrowserBrokerPath+"/session-ended", actor, browserBrokerMaxRequestBytes, browserBrokerMaxRespBytes)
+}
+
 // Call validates method and strict actor invariants before dispatching over UDS,
 // and strictly validates the response envelope ({ok:true, data:{...}} — rejecting data:null).
 func (c *BrowserBrokerClient) Call(ctx context.Context, method string, params any, actor BrowserActor) (json.RawMessage, error) {

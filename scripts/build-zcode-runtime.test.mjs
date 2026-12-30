@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { stageZcodeCredentialKeyring, ZCODE_KEYRING_PACKAGES } from './build-zcode-runtime.mjs';
+import { checkZcodeBuilder, stageZcodeCredentialKeyring, ZCODE_KEYRING_PACKAGES } from './build-zcode-runtime.mjs';
+
+test('ZCode accepts compatible Node 24 builders and rejects ABI or platform drift', () => {
+  for (const node of ['24.14.0', '24.22.2']) {
+    checkZcodeBuilder('darwin-arm64', { node, modules: '137' });
+  }
+  assert.throws(() => checkZcodeBuilder('darwin-arm64', { node: '25.0.0', modules: '137' }), /Node 24/);
+  assert.throws(() => checkZcodeBuilder('darwin-arm64', { node: '24.22.2', modules: '138' }), /ABI/);
+  assert.throws(() => checkZcodeBuilder('linux-arm64', { node: '24.22.2', modules: '137' }), /darwin-arm64/);
+});
 
 function put(path, value) {
   mkdirSync(dirname(path), { recursive: true });

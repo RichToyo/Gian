@@ -274,10 +274,6 @@ export function isSideChatPublicSnapshot(value: unknown): value is SideChatInfo 
     && isString(value.updated_at);
 }
 
-export function isSideChatInfo(value: unknown): value is SideChatInfo {
-  return isSideChatPublicSnapshot(value);
-}
-
 function isWorkspace(value: unknown): value is Workspace {
   if (!isRecord(value)) return false;
   return isString(value.id)

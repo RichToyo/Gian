@@ -7,6 +7,7 @@ import { cx } from './cx.js';
 import { useFieldLink } from './Field.js';
 import { letterKeys, type Letters } from './letters.js';
 import { Menu, type MenuEntry } from './Menu.js';
+import { ofInputMethod } from './LiveInput.js';
 
 export interface SelectOption {
   value: string;
@@ -74,7 +75,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
 
   const onKey = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     onKeyDown?.(event);
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || ofInputMethod(event)) return;
     const spelling = letters.current!.spelling();
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (event.key === ' ' && !spelling)) setAnchor(event.currentTarget);
     else if (event.key === 'Enter') {

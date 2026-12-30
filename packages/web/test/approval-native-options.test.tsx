@@ -1,10 +1,7 @@
 /**
- * Native approval options for Inbox decisions (issue #1): the canonical
- * pending-approvals store keys on (session, approval id) — interaction ids
- * are unique only per session — and distinguishes "known record, no native
- * options" from "not synced". The intent→option mapping is an explicit
- * switch: allow_once→allow_once, decline→reject_once only; opaque ids and
- * multiple same-kind options are never guessed.
+ * The canonical pending-approvals store (issue #1): it keys on (session,
+ * approval id) — interaction ids are unique only per session — and
+ * distinguishes "known record, no native options" from "not synced".
  */
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
@@ -13,11 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import {
   __resetPendingApprovals,
-  peekPendingApproval,
   syncPendingApprovals,
   upsertPendingApproval,
+  usePendingApprovalFor,
 } from '../src/controllers/pending-approvals.js';
-import { nativeOptionForDecision } from '../src/operations/approval.js';
 import type { GianWs, WsListener, WsStateListener } from '../src/ws.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
@@ -56,34 +52,9 @@ function makeApproval(overrides: Partial<Approval> = {}): Approval {
   };
 }
 
-describe('nativeOptionForDecision', () => {
-  it('approve maps to the allow_once option, never allow_always, never opaque', () => {
-    const option = nativeOptionForDecision(OPTIONS, 'allow_once')!;
-    expect(option.optionId).toBe('opt-allow');
-    expect(option.kind).toBe('allow_once');
-  });
-
-  it('decline maps to reject_once; every other decision maps to nothing', () => {
-    expect(nativeOptionForDecision(OPTIONS, 'decline')!.optionId).toBe('opt-reject');
-    expect(nativeOptionForDecision(OPTIONS, 'keep_planning')).toBeNull();
-    expect(nativeOptionForDecision(OPTIONS, 'accept_with_ask')).toBeNull();
-    expect(nativeOptionForDecision(OPTIONS, 'accept_with_auto')).toBeNull();
-    expect(nativeOptionForDecision(OPTIONS, 'allow_session')).toBeNull();
-  });
-
-  it('no option list, empty list, opaque kinds, or duplicate kinds yield null (never a guess)', () => {
-    expect(nativeOptionForDecision(undefined, 'allow_once')).toBeNull();
-    expect(nativeOptionForDecision([], 'allow_once')).toBeNull();
-    expect(nativeOptionForDecision(
-      [{ optionId: 'opaque-1', label: 'Proceed', kind: 'proceed' }],
-      'allow_once',
-    )).toBeNull();
-    expect(nativeOptionForDecision([
-      { optionId: 'a1', label: 'Once A', kind: 'allow_once' },
-      { optionId: 'a2', label: 'Once B', kind: 'allow_once' },
-    ], 'allow_once')).toBeNull();
-  });
-});
+/** What a card of this approval reads. */
+const waiting = (sessionId: string, approvalId: string) =>
+  renderHook(() => usePendingApprovalFor(sessionId, approvalId)).result.current;
 
 describe('pending approvals store', () => {
   beforeEach(() => __resetPendingApprovals());
@@ -95,14 +66,14 @@ describe('pending approvals store', () => {
       makeApproval({ id: 'ap-1', session_id: 's-2', native_options: undefined }),
       makeApproval({ id: 'ap-9', session_id: 's-3', status: 'approved' }),
     ]);
-    expect(peekPendingApproval('s-1', 'ap-1')?.native_options).toEqual(OPTIONS);
-    expect(peekPendingApproval('s-2', 'ap-1')?.native_options).toBeUndefined();
-    expect(peekPendingApproval('s-3', 'ap-9')).toBeUndefined();
+    expect(waiting('s-1', 'ap-1')?.native_options).toEqual(OPTIONS);
+    expect(waiting('s-2', 'ap-1')?.native_options).toBeUndefined();
+    expect(waiting('s-3', 'ap-9')).toBeUndefined();
   });
 
   it('a record without native options is NOT "not synced"', () => {
     upsertPendingApproval(makeApproval({ native_options: undefined }));
-    const record = peekPendingApproval('s-1', 'ap-1');
+    const record = waiting('s-1', 'ap-1');
     expect(record).toBeDefined();
     expect(record?.native_options).toBeUndefined();
     expect(record?.status).toBe('pending');
@@ -111,14 +82,14 @@ describe('pending approvals store', () => {
   it('leaving pending removes the record', () => {
     upsertPendingApproval(makeApproval());
     upsertPendingApproval(makeApproval({ status: 'rejected' }));
-    expect(peekPendingApproval('s-1', 'ap-1')).toBeUndefined();
+    expect(waiting('s-1', 'ap-1')).toBeUndefined();
   });
 
   it('the composite key never collides across session/id boundaries', () => {
     // 'a'+'bc' vs 'ab'+'c' — plain concatenation would alias the two.
     upsertPendingApproval(makeApproval({ id: 'bc', session_id: 'a' }));
-    expect(peekPendingApproval('a', 'bc')).toBeDefined();
-    expect(peekPendingApproval('ab', 'c')).toBeUndefined();
+    expect(waiting('a', 'bc')).toBeDefined();
+    expect(waiting('ab', 'c')).toBeUndefined();
   });
 
   it('suppresses quiet worker approvals from owner-facing pending state', () => {
@@ -126,11 +97,11 @@ describe('pending approvals store', () => {
       makeApproval({ id: 'owner-approval', session_id: 'owner-session' }),
       makeApproval({ id: 'worker-approval', session_id: 'quiet-worker' }),
     ], new Set(['quiet-worker']));
-    expect(peekPendingApproval('owner-session', 'owner-approval')).toBeDefined();
-    expect(peekPendingApproval('quiet-worker', 'worker-approval')).toBeUndefined();
+    expect(waiting('owner-session', 'owner-approval')).toBeDefined();
+    expect(waiting('quiet-worker', 'worker-approval')).toBeUndefined();
 
     upsertPendingApproval(makeApproval({ id: 'live-worker-approval', session_id: 'quiet-worker' }), true);
-    expect(peekPendingApproval('quiet-worker', 'live-worker-approval')).toBeUndefined();
+    expect(waiting('quiet-worker', 'live-worker-approval')).toBeUndefined();
   });
 });
 
@@ -209,16 +180,16 @@ describe('pending approvals WS wiring', () => {
       approvals: [makeApproval()],
       config: {},
     } as unknown as ServerToClientMessage));
-    expect(peekPendingApproval('s-1', 'ap-1')?.native_options).toEqual(OPTIONS);
+    expect(waiting('s-1', 'ap-1')?.native_options).toEqual(OPTIONS);
     act(() => ws.emit({
       type: 'approval:created',
       approval: makeApproval({ id: 'ap-3', session_id: 's-2' }),
     }));
-    expect(peekPendingApproval('s-2', 'ap-3')?.native_options).toEqual(OPTIONS);
+    expect(waiting('s-2', 'ap-3')?.native_options).toEqual(OPTIONS);
     act(() => ws.emit({
       type: 'approval:updated',
       approval: makeApproval({ status: 'approved', resolved_by: 'web', resolved_at: '2026-10-12T02:00:00.000Z' }),
     }));
-    expect(peekPendingApproval('s-1', 'ap-1')).toBeUndefined();
+    expect(waiting('s-1', 'ap-1')).toBeUndefined();
   });
 });

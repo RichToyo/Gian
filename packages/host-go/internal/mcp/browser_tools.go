@@ -2,72 +2,44 @@ package mcp
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
+func (d *Dispatcher) checkBrowserAccess(ctx context.Context, actor Actor, reqID, method string) *ToolResult {
+	excluded, reason := d.agentOptOuts(ctx, actor)
+	if reason == "" && excluded[sqlite.MCPBrowser] {
+		reason = "agent_browser_opt_out"
+	}
+	if reason == "" && actor.Role == RolePABot && d.pa != nil {
+		origin, err := d.pa.ActiveTurnOriginChecked(ctx, actor.BotID)
+		if err != nil || !validPAScope(origin.Scope) {
+			reason = "external_group_denied"
+		}
+	}
+	if reason == "" {
+		return nil
+	}
+	d.logToolAccessAudit(ctx, actor, method, "denied", reason)
+	denied := errResult(reqID, ErrCodePermissionDenied, "Browser Use denied: "+reason)
+	return &denied
+}
+
 func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method string, params map[string]any) ToolResult {
+	if denied := d.checkBrowserAccess(ctx, actor, reqID, method); denied != nil {
+		return *denied
+	}
 	deny := func(code, msg, reason string) ToolResult {
 		d.logToolAccessAudit(ctx, actor, method, "denied", reason)
 		return errResult(reqID, code, msg)
 	}
 	if !d.browserUseEnabled(ctx) {
 		return deny(ErrCodeExecutorNotReady, "Browser Use is disabled", "browser_use_disabled")
-	}
-	if actor.Kind != ActorInternalSession || actor.SessionID == "" {
-		return deny(ErrCodePermissionDenied, "browser.* tools require an internal session caller", "non_internal_session")
-	}
-	if actor.Role == RolePABot {
-		if actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel {
-			return deny(ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns", "external_group_denied")
-		}
-		var optOutsJSON string
-		if err := d.db.Reader().QueryRowContext(ctx, `SELECT mcp_opt_outs_json FROM pa_bots WHERE id = ? AND session_id = ? AND deleted_at IS NULL`, actor.BotID, actor.SessionID).Scan(&optOutsJSON); err != nil {
-			return deny(ErrCodePermissionDenied, "browser.* bot permissions could not be verified", "bot_opt_out_check_failed")
-		}
-		optedOut, err := pa.BotOptsOutOfBrowser(optOutsJSON)
-		if err != nil {
-			return deny(ErrCodePermissionDenied, "browser.* bot permissions could not be verified", "bot_opt_out_check_failed")
-		}
-		if optedOut {
-			return deny(ErrCodePermissionDenied, "Browser Use is disabled for this bot", "bot_browser_opt_out")
-		}
-		if d.pa != nil {
-			origin, err := d.pa.ActiveTurnOriginChecked(ctx, actor.BotID)
-			if err != nil || (origin.Scope != pa.SearchScopeDM && origin.Scope != pa.SearchScopeChannel) {
-				return deny(ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns", "external_group_denied")
-			}
-		}
-	}
-	if actor.Role == RolePAWorker && d.db != nil {
-		// Per-bot browser opt-out applies to Workers delegated by that bot.
-		var optOutsJSON sql.NullString
-		err := d.db.Reader().QueryRowContext(ctx, `
-			SELECT b.mcp_opt_outs_json
-			FROM pa_assignments a
-			JOIN pa_bots b ON b.id = a.bot_id
-			WHERE a.session_id = ?
-			ORDER BY a.created_at DESC, a.rowid DESC
-			LIMIT 1
-		`, actor.SessionID).Scan(&optOutsJSON)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return deny(ErrCodePermissionDenied, "browser.* delegating bot permissions could not be verified", "bot_opt_out_check_failed")
-		}
-		if err == nil {
-			optedOut, oErr := pa.BotOptsOutOfBrowser(optOutsJSON.String)
-			if oErr != nil {
-				return deny(ErrCodePermissionDenied, "browser.* delegating bot permissions could not be verified", "bot_opt_out_check_failed")
-			}
-			if optedOut {
-				return deny(ErrCodePermissionDenied, "Browser Use is disabled for the delegating bot", "bot_browser_opt_out")
-			}
-		}
 	}
 	if d.browser == nil {
 		return deny(ErrCodeExecutorNotReady, "desktop browser broker is not available", "browser_unavailable")

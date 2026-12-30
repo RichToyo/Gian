@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ type workspaceState struct {
 	directory   map[string]slackPerson
 	expires     time.Time
 	channels    map[string][]string
+	public      map[string]bool
 	creators    map[string]string
 	rosters     map[string]channelRoster
 	generation  map[string]uint64
@@ -34,9 +36,9 @@ type workspaceState struct {
 }
 type slackPerson struct {
 	MemberProfile
-	verified      bool
-	deleted       bool
-	userID, botID string
+	verified             bool
+	deleted              bool
+	userID, botID, appID string
 }
 type slackUser struct {
 	ID       string `json:"id"`
@@ -45,6 +47,7 @@ type slackUser struct {
 	IsBot    bool   `json:"is_bot"`
 	Deleted  bool   `json:"deleted"`
 	Profile  struct {
+		AppID         string `json:"api_app_id"`
 		BotID         string `json:"bot_id"`
 		Display       string `json:"display_name"`
 		Real          string `json:"real_name"`
@@ -118,6 +121,7 @@ func (m *Manager) runWorkspaceSync(ctx context.Context) {
 		m.workspace.Unlock()
 		pass, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		err := m.reconcile(pass)
+		m.auditPrimary(pass)
 		cancel()
 		m.workspace.Lock()
 		m.workspace.syncing = false
@@ -155,7 +159,7 @@ func (m *Manager) refreshDirectory(ctx context.Context, client *SlackClient) err
 			if u.ID == "" {
 				continue
 			}
-			p := slackPerson{userID: u.ID, botID: u.Profile.BotID, verified: true, deleted: u.Deleted}
+			p := slackPerson{userID: u.ID, botID: u.Profile.BotID, appID: u.Profile.AppID, verified: true, deleted: u.Deleted}
 			p.ID = "slack_" + u.ID
 			p.Kind = c.Human
 			if u.IsBot || p.botID != "" {
@@ -178,6 +182,23 @@ func (m *Manager) refreshDirectory(ctx context.Context, client *SlackClient) err
 	m.workspace.directory = people
 	m.workspace.expires = time.Now().Add(10 * time.Minute)
 	m.workspace.Unlock()
+	// Socket-only bindings use the primary app's workspace directory.
+	m.botAppsMu.Lock()
+	for _, ba := range m.botAppsByBotID {
+		if ba.client.HasBotToken() {
+			continue
+		}
+		ba.mu.Lock()
+		for _, person := range people {
+			if person.appID != "" && person.appID == ba.cfg.SlackAppID && !person.deleted && person.Kind == c.Bot {
+				ba.cfg.SlackBotUserID, ba.cfg.SlackBotID = person.userID, person.botID
+				break
+			}
+		}
+		ba.mu.Unlock()
+	}
+	m.rebuildBotAppIndexesLocked()
+	m.botAppsMu.Unlock()
 	if m.host != nil {
 		members, _ := m.mentionDirectory()
 		m.host.SetSlackDirectory(members)
@@ -439,15 +460,33 @@ func (m *Manager) syncTimelines(ctx context.Context) error {
 	apps := m.botAppConfigs()
 	owner := m.ownerSlackUserID()
 	for _, app := range apps {
+		if app.SlackBotToken == "" && app.SlackAppToken != "" {
+			if primary := m.primaryClient(); primary.HasBotToken() {
+				if err := m.refreshDirectory(ctx, primary); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if app.SlackBotUserID == "" || (owner != "" && app.SlackDMChannelID == "" && app.SlackAppToken != "") {
 			m.initBotApps(ctx)
-			apps = m.botAppConfigs()
 			break
 		}
 	}
+	apps = m.botAppConfigs()
 	sort.Slice(apps, func(i, j int) bool { return apps[i].BotID < apps[j].BotID })
+	// Snapshot existing bindings before listing. A room created during a
+	// paginated pass cannot be treated as a departure.
+	previous, err := m.store.ListChannelMaps()
+	if err != nil {
+		return err
+	}
+	m.workspace.RLock()
+	before := maps.Clone(m.workspace.generation)
+	m.workspace.RUnlock()
+	listed := map[string]bool{}
 	channels := map[string][]string{}
-	names := map[string]string{}
+	details := map[string]SlackChannel{}
 	var failures []error
 	var directoryErr error
 	for _, app := range apps {
@@ -461,16 +500,21 @@ func (m *Manager) syncTimelines(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
+		listed[app.GianMemberID] = true
 		for _, ch := range list {
-			if ch.Archived || ch.IsMPIM || !isChannel(ch.ID) {
+			if ch.IsMPIM || !isChannel(ch.ID) {
 				continue
 			}
 			channels[ch.ID] = append(channels[ch.ID], app.GianMemberID)
-			names[ch.ID] = firstText(ch.Name, ch.ID)
+			details[ch.ID] = ch
 		}
 	}
 	m.workspace.Lock()
-	m.workspace.channels = channels
+	m.workspace.channels = maps.Clone(channels)
+	m.workspace.public = map[string]bool{}
+	for id, ch := range details {
+		m.workspace.public[id] = !ch.IsPrivate
+	}
 	for id := range channels {
 		delete(m.workspace.creators, id)
 	}
@@ -493,21 +537,70 @@ func (m *Manager) syncTimelines(ctx context.Context) error {
 			failures = append(failures, err)
 		}
 	}
-	for id, bots := range channels {
+	for id := range channels {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		convID, err := m.bindChannel(ctx, id, names[id], bots)
+		ch := details[id]
+		convID, mapped, err := m.store.GianConvForSlack(id)
+		if err == nil && !mapped && !ch.Archived {
+			// A users.conversations listing can predate a leave. Only the
+			// complete roster below may set current membership.
+			convID, err = m.bindChannel(ctx, id, firstText(ch.Name, id), nil)
+		}
+		if err == nil && convID != "" && m.host.IsLocalConversation(convID) {
+			err = m.scanChannel(ctx, convID, ch)
+		} else if err == nil {
+			continue
+		}
+		if ch.Archived {
+			if err != nil {
+				failures = append(failures, err)
+			}
+			continue
+		}
 		if err == nil && convID != "" {
 			client, _ := m.channelClient(id)
 			err = m.backfill(ctx, client, id)
 			// History needs its original senders, including bots that have since left.
+			m.workspace.Lock()
+			m.workspace.invalidateRoster(id)
+			m.workspace.Unlock()
 			if directoryErr == nil {
 				err = errors.Join(err, m.syncRemoteBots(ctx, client, id, convID))
 			}
 		}
 		if err != nil {
 			failures = append(failures, err)
+		}
+	}
+	// When the last bot leaves, conversations.members may no longer be
+	// readable. Only a complete successful listing by that bot is evidence.
+	for _, mapping := range previous {
+		id, cid := mapping.SlackChannelID, mapping.GianConvID
+		if !isChannel(id) || len(channels[id]) != 0 || !m.host.IsLocalConversation(cid) {
+			continue
+		}
+		s, private, err := m.channelState(cid, id)
+		if err != nil || !private || s.Archived {
+			continue
+		}
+		m.workspace.RLock()
+		current := before[id] == m.workspace.generation[id]
+		m.workspace.RUnlock()
+		if !current {
+			continue
+		}
+		for _, app := range apps {
+			if !listed[app.GianMemberID] || app.SlackBotUserID == "" {
+				continue
+			}
+			known, _, err := m.store.GetSyncState(membershipKey(cid, id, app.GianMemberID))
+			if err == nil && known == "in" {
+				if err = m.pullMember(ctx, SlackEvent{Type: "member_left_channel", Channel: id, User: app.SlackBotUserID}); err != nil {
+					failures = append(failures, err)
+				}
+			}
 		}
 	}
 	// Explicit mappings may be visible only to the primary app.
@@ -523,8 +616,23 @@ func (m *Manager) syncTimelines(ctx context.Context) error {
 				continue
 			}
 			conv, err := m.host.LocalClient().GetConversation(ctx, mapping.GianConvID)
-			if err == nil && !conv.Archived && ((dm && conv.Kind == c.DM) || (!dm && conv.Kind == c.Channel)) {
+			if err == nil && dm && conv.Kind == c.DM && !conv.Archived {
 				err = m.backfill(ctx, primary, id)
+			} else if err == nil && !dm && conv.Kind == c.Channel {
+				ch, infoErr := primary.channelInfo(ctx, id)
+				err = infoErr
+				if err == nil {
+					err = m.scanChannel(ctx, conv.ID, ch)
+				}
+				if err == nil && !ch.Archived {
+					err = m.backfill(ctx, primary, id)
+					if ch.IsPrivate && !ch.IsMPIM {
+						m.workspace.Lock()
+						m.workspace.invalidateRoster(id)
+						m.workspace.Unlock()
+						err = errors.Join(err, m.refreshDirectory(ctx, primary), m.syncRemoteBots(ctx, primary, id, conv.ID))
+					}
+				}
 			}
 			if err != nil {
 				failures = append(failures, err)
@@ -546,21 +654,36 @@ func (m *Manager) syncRemoteBots(ctx context.Context, client *SlackClient, id, c
 		return err
 	}
 	m.mu.RLock()
-	local := map[string]bool{m.primaryBotUserID: true, m.primaryBotID: true}
+	local := map[string]bool{m.primaryBotUserID: true, m.primaryBotID: true, m.cfg.OwnerSlackUserID: true}
 	m.mu.RUnlock()
+	bindings := map[string]BotAppConfig{}
 	for _, app := range m.botAppConfigs() {
+		if app.SlackBotUserID != "" {
+			bindings[app.GianMemberID] = app
+		}
 		local[app.SlackBotUserID] = true
 		local[app.SlackBotID] = true
 	}
 	delete(local, "")
+	_, private, err := m.channelState(cid, id)
+	if err != nil {
+		return err
+	}
 	w := &m.workspace
 	w.RLock()
+	private = private && !w.public[id]
 	if generation != w.generation[id] {
 		w.RUnlock()
 		return nil
 	}
 	wanted := make(map[string]bool)
 	var actors []c.Actor
+	for mid, app := range bindings {
+		if users[app.SlackBotUserID] {
+			wanted[mid] = true
+			actors = append(actors, c.Actor{Kind: c.Bot, ID: mid, HostID: m.host.LocalOwner().HostID})
+		}
+	}
 	for uid := range users {
 		p := w.directory[uid]
 		if local[uid] || local[p.botID] || p.deleted {
@@ -571,9 +694,9 @@ func (m *Manager) syncRemoteBots(ctx context.Context, client *SlackClient, id, c
 			wanted["slack_"+uid] = true
 			continue
 		}
-		if p.Kind == c.Bot {
+		if private || p.Kind == c.Bot {
 			wanted[p.ID] = true
-			actors = append(actors, c.Actor{Kind: c.Bot, ID: p.ID, HostID: "slack"})
+			actors = append(actors, c.Actor{Kind: p.Kind, ID: p.ID, HostID: "slack"})
 		}
 	}
 	w.RUnlock()
@@ -587,9 +710,32 @@ func (m *Manager) syncRemoteBots(ctx context.Context, client *SlackClient, id, c
 		return err
 	}
 	for _, member := range members {
-		if member.HostID == "slack" && member.Actor.Kind == c.Bot && strings.HasPrefix(member.Actor.ID, "slack_") && !wanted[member.Actor.ID] {
+		mid := member.Actor.ID
+		app, bound := bindings[mid]
+		remote := member.HostID == "slack" && strings.HasPrefix(mid, "slack_")
+		if (private && bound || remote && (private || member.Actor.Kind == c.Bot)) && !wanted[mid] {
+			if err := m.rememberMember(cid, id, mid, false); err != nil {
+				return err
+			}
+			if bound {
+				m.workspace.Lock()
+				m.updateRosterBot(id, app.SlackBotUserID, mid, false)
+				m.workspace.Unlock()
+			}
 			if err := lc.RemoveMember(ctx, c.RemoveMemberCmd{OpID: newOpID("slack-leave"), Actor: m.host.LocalOwner(), ConversationID: cid, MemberID: member.Actor.ID}); err != nil {
 				return err
+			}
+		}
+	}
+	if private {
+		for mid, app := range bindings {
+			if wanted[mid] {
+				if err := m.rememberMember(cid, id, mid, true); err != nil {
+					return err
+				}
+				m.workspace.Lock()
+				m.updateRosterBot(id, app.SlackBotUserID, mid, true)
+				m.workspace.Unlock()
 			}
 		}
 	}
@@ -661,6 +807,13 @@ func (m *Manager) addMissingMembers(ctx context.Context, cid string, members []c
 	for _, actor := range actors {
 		if seen[actor.ID] {
 			continue
+		}
+		if id, ok, err := m.store.SlackChannelForGian(cid); err != nil {
+			return err
+		} else if ok && isChannel(id) {
+			if err = m.rememberMember(cid, id, actor.ID, true); err != nil {
+				return err
+			}
 		}
 		err := lc.UpsertMember(ctx, c.UpsertMemberCmd{OpID: newOpID("slack-member"), Actor: m.host.LocalOwner(), ConversationID: cid, Member: c.Member{Actor: actor, HostID: actor.HostID, Role: c.Participant}})
 		if err != nil {

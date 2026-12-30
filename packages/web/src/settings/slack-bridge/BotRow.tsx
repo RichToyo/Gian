@@ -12,7 +12,7 @@ import { SlackBridgeRequestError, type SlackAppDiff, type SlackBridgeBot, type S
 import { IdentityFace } from '../../identity/IdentityFace.js';
 import { useBotLook } from '../../identity/looks.js';
 import { bindSlackBridgeBot, checkSlackBridgeBotApp, testSlackBridgeBotConnection, type SlackBridgeDispatch } from '../../operations/slack-bridge.js';
-import { Button, IconButton, Row, useMenuButton } from '../../ui/index.js';
+import { Button, IconButton, Row, Status, tip, useMenuButton } from '../../ui/index.js';
 import { errorText, fmt, type Translate } from './copy.js';
 import { isTokenErrorCode, rowErrorLeadKey, stepErrorLeadKey } from './error-copy.js';
 import { botChecks, BotState, CheckList, failureCauses, Note } from './parts.js';
@@ -20,6 +20,8 @@ import { botDetail, botDetailKind, botName, botStateLine, chipFor, isConfigured,
 import { pickSteps } from './ConnectDialog.js';
 import { AppCreatedPanel, type CreatedApp } from './AppDialogs.js';
 import { AppCheckNote } from './onboarding.js';
+import { SlackTroubleNote } from './SlackTroubleNote.js';
+import type { SlackTrouble } from './slack-words.js';
 
 type TestOutcome =
   | { kind: 'result'; result: SlackBridgeVerification }
@@ -44,7 +46,7 @@ export interface BotRowActions {
   dmRetried: (result: SlackBridgeBotUpsertResult) => void;
   /** 0.8.3 app management (only offered with the app management pair). */
   createApp?: (bot: SlackBridgeBot) => void;
-  updateApp?: (bot: SlackBridgeBot, appId: string) => void;
+  updateApp?: (bot: SlackBridgeBot, appId: string, diff?: SlackAppDiff) => void;
   deleteApp?: (bot: SlackBridgeBot, appId: string) => void;
   /** After create/update: Connect… opens on Paste tokens with the app ID. */
   connectCreated?: (bot: SlackBridgeBot, app: CreatedApp) => void;
@@ -53,9 +55,13 @@ export interface BotRowActions {
   setUp?: (bot: SlackBridgeBot) => void;
   finishAgain?: (bot: SlackBridgeBot, unfinished: Unfinished) => void;
   dismissUnfinished?: (bot: SlackBridgeBot) => void;
+  /** v0.8.6: the app of a bot that is deleted in Gian. */
+  deleteLeftApp?: (bot: SlackBridgeBot) => void;
+  /** v0.8.6: brings the Workspace setup card into view. */
+  setup?: () => void;
 }
 
-export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canManageApps = false, created = null, creating = false, onboarding = false, unfinished = null }: {
+export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canManageApps = false, created = null, creating = false, onboarding = false, unfinished = null, troubles = null, leftOver = false }: {
   t: Translate;
   bot: SlackBridgeBot;
   ownerSlackUserId: string;
@@ -71,6 +77,10 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
   /** This Host helps to connect a bot. */
   onboarding?: boolean;
   unfinished?: Unfinished | null;
+  /** v0.8.6: a change of it that Slack refused. */
+  troubles?: [SlackTrouble, ...SlackTrouble[]] | null;
+  /** v0.8.6: it is deleted in Gian, and its app in Slack is still there. */
+  leftOver?: boolean;
 }) {
   const name = botName(bot);
   const look = useBotLook({ id: bot.botId });
@@ -127,6 +137,8 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
   };
 
   const more = useMenuButton(() => {
+    // What is left of a deleted bot: its app, and its tokens here.
+    if (leftOver) return [{ id: 'disconnect', label: t('slackBridge.menu.disconnect'), icon: Unplug, danger: true, onSelect: () => actions.disconnect(bot) }];
     const appId = bot.slackAppId ?? created?.appId;
     const manage = canManageApps && !!appId;
     return [
@@ -177,7 +189,7 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         <span>{appCheck.text}</span>
       </Note>
     ) : (
-      <AppCheckNote t={t} bot={bot} diff={appCheck.diff} onDismiss={clear} onUpdate={() => { clear(); actions.updateApp?.(bot, appCheck.appId); }} />
+      <AppCheckNote t={t} bot={bot} diff={appCheck.diff} onDismiss={clear} onUpdate={() => { clear(); actions.updateApp?.(bot, appCheck.appId, appCheck.diff); }} />
     );
   } else if (unfinished) {
     note = (
@@ -223,6 +235,30 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
     );
   }
 
+  if (leftOver) {
+    const app = bot.slackAppId ?? '';
+    return (
+      <Row
+        role="group"
+        aria-label={fmt(t, 'slackBridge.left.label', { name })}
+        data-testid={`sb-bot-${bot.botId}`}
+        data-state="left"
+        leading={<span aria-hidden><IdentityFace name={name} look={look} size={20} shape="tile" /></span>}
+        label={name}
+        help={[fmt(t, 'slackBridge.left.help', { app }), troubles?.[0].why].filter(Boolean).join(' ')}
+        control={(
+          <>
+            <Status state="needs">{t('slackBridge.left.state')}</Status>
+            <Button size="sm" variant="danger-soft" onClick={() => actions.deleteLeftApp?.(bot)} disabled={!canManageApps}
+                    {...tip(canManageApps ? undefined : t('slackBridge.error.request.needPair'))} data-testid={`sb-left-delete-${bot.botId}`}>{t('slackBridge.left.delete')}</Button>
+            <IconButton size="sm" label={fmt(t, 'slackBridge.action.more', { name })} icon={<MoreHorizontal />} {...more.button} data-testid={`sb-bot-more-${bot.botId}`} />
+            {more.menu}
+          </>
+        )}
+      />
+    );
+  }
+
   return (
     <Row
       role="group"
@@ -263,9 +299,10 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canMa
         </>
       )}
     >
-      {(note || created) && (
+      {(note || created || troubles) && (
         <div className="slb-under">
           <div aria-live="polite">{note}</div>
+          {troubles && <SlackTroubleNote troubles={troubles} testId={`sb-bot-trouble-${bot.botId}`} {...(actions.setup ? { onSetup: actions.setup } : {})} />}
           {created && (
             <AppCreatedPanel
               t={t}

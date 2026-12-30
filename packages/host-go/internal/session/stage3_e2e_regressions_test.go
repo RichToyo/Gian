@@ -449,6 +449,12 @@ func TestStage3_RecoverSessionToleratesReplayCapabilityNotSupported(t *testing.T
 }
 
 func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testing.T) {
+	for _, executor := range []string{"codex", "io.minimax.code"} {
+		t.Run(executor, func(t *testing.T) { testDeferredPersistence(t, executor) })
+	}
+}
+
+func testDeferredPersistence(t *testing.T, executor string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -476,16 +482,21 @@ func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testin
 
 	var rejectID string
 	var nativePrefix string
+	issuer := newStubHostServiceIssuer("http://127.0.0.1:8990/internal/mcp")
 	mgr, err := NewManager(ctx, ManagerOptions{
-		DB:         db,
-		Bus:        bus.New(),
-		Supervisor: proxy.NewSupervisor(),
-		DataDir:    dir,
+		HostServices: issuer,
+		DB:           db,
+		Bus:          bus.New(),
+		Supervisor:   proxy.NewSupervisor(),
+		DataDir:      dir,
 		ProxySpawner: func(_ context.Context, sess storage.Session, _ string) (proxy.SpawnSpec, error) {
 			extra := map[string]string{
 				"GIAN_TEST_SESSION_PROXY":      "1",
-				"GIAN_TEST_PROXY_PLUGIN_ID":    "codex",
+				"GIAN_TEST_PROXY_PLUGIN_ID":    executor,
 				"GIAN_TEST_REPLAY_UNSUPPORTED": "1",
+			}
+			if executor == "io.minimax.code" {
+				extra["GIAN_TEST_PROXY_SCOPE"] = "session"
 			}
 			if rejectID != "" {
 				extra["GIAN_TEST_REJECT_NATIVE_SESSION"] = rejectID
@@ -497,7 +508,7 @@ func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testin
 				Command: exe,
 				Args:    []string{"-test.run=^TestSessionProxyHelperProcess$"},
 				EnvOptions: proxy.ProxyEnvOptions{
-					PluginID:       "codex",
+					PluginID:       executor,
 					PluginDataDir:  dir,
 					UserHome:       dir,
 					ExtraOverrides: extra,
@@ -512,11 +523,13 @@ func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testin
 
 	wsID := wsRec.ID
 	name := "Bot A"
+	actor := "bot:recovery"
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{
-		WorkspaceID: &wsID,
-		Executor:    "codex",
-		Name:        &name,
-		SessionType: "manager",
+		WorkspaceID:      &wsID,
+		Executor:         executor,
+		CreatedByActorID: &actor,
+		Name:             &name,
+		SessionType:      "manager",
 	})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -526,7 +539,10 @@ func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testin
 	}
 	staleNative := *sess.NativeSessionID
 
-	// Simulate host restart where the 0-turn Codex thread has no rollout on disk.
+	if !issuer.activated[sess.ID] {
+		t.Fatal("missing PA bot MCP lease")
+	}
+	// Simulate a restart before the first prompt made the native ID durable.
 	if old := mgr.takeLiveSession(sess.ID); old != nil {
 		mgr.releaseLiveSessionClient(ctx, old)
 	}

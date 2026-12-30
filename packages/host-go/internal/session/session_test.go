@@ -200,6 +200,12 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 					_ = f.Close()
 				}
 			}
+			if os.Getenv("GIAN_TEST_STALE_CATALOG") == "1" && generations[p.SessionID] == 1 {
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "CLI exited", "data": map[string]any{"domainCode": "SESSION_STALE"}}})
+				writeMu.Unlock()
+				continue
+			}
 			rev := p.CatalogRevision
 			if rev == "" {
 				rev = "cat-1"
@@ -274,10 +280,14 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				if early == "before" {
 					update()
 				}
+				nativeRef := &proxy.NativeSessionRef{ID: nativePrefix + p.SessionID}
+				if os.Getenv("GIAN_TEST_LAZY_NATIVE") == "1" {
+					nativeRef = p.NativeSession
+				}
 				reply(reqID, proxy.SessionResult{
 					Session: proxy.WireSession{
 						ID:            p.SessionID,
-						NativeSession: &proxy.NativeSessionRef{ID: nativePrefix + p.SessionID},
+						NativeSession: nativeRef,
 						StreamID:      streamID,
 						State:         "idle",
 						SessionConfig: proxy.ConfigMap{},
@@ -311,6 +321,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			var p proxy.SessionCloseParams
 			_ = json.Unmarshal(req.Params, &p)
 			trace("close", p.SessionID, p.StreamID, "-")
+			if cur := activeBySession[p.SessionID]; cur != nil && cur.streamID == p.StreamID {
+				delete(activeBySession, p.SessionID)
+			}
 			if delayStr := os.Getenv("GIAN_TEST_SESS_CLOSE_DELAY_MS"); delayStr != "" {
 				if ms, pErr := strconv.Atoi(delayStr); pErr == nil && ms > 0 {
 					time.Sleep(time.Duration(ms) * time.Millisecond)
@@ -548,6 +561,12 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			var p proxy.TurnStartParams
 			_ = json.Unmarshal(req.Params, &p)
 			trace("start", p.SessionID, p.StreamID, p.TurnID)
+			if code := os.Getenv("GIAN_TEST_STALE_START"); code != "" && (len(p.Input) == 0 || p.Input[0].Text != "hold:before-crash") && (generations[p.SessionID] == 1 || os.Getenv("GIAN_TEST_ALWAYS_STALE") == "1") {
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "Agent is not attached", "data": map[string]any{"domainCode": code, "retryable": false}}})
+				writeMu.Unlock()
+				continue
+			}
 			if streamLog != "" && activeBySession[p.SessionID] != nil {
 				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
 					"code": -32000, "message": "SESSION_BUSY", "data": map[string]any{"domainCode": "SESSION_BUSY"}}})
@@ -3891,10 +3910,10 @@ func TestR5_P1_03_P1_04_P1_07_P1_08_PostAckTriggerQueueLinkRedactionAndDuplicate
 	}
 
 	// ---- P1-08: Duplicate terminal transition on an already-terminal turn MUST return nil (idempotent)! ----
-	if err := mgr.finishTurnTransactionInternal(ctx, sess.ID, "turn-r5-p103", "done", "completed", "", false); err != nil {
+	if err := mgr.finishTurnTransactionInternal(ctx, sess.ID, "turn-r5-p103", "done", "completed", "", "", false); err != nil {
 		t.Fatalf("P1-08: first terminal transition failed: %v", err)
 	}
-	if err := mgr.finishTurnTransactionInternal(ctx, sess.ID, "turn-r5-p103", "done", "completed", "", false); err != nil {
+	if err := mgr.finishTurnTransactionInternal(ctx, sess.ID, "turn-r5-p103", "done", "completed", "", "", false); err != nil {
 		t.Fatalf("P1-08: second (duplicate) terminal transition MUST return nil, got %v", err)
 	}
 
@@ -4454,6 +4473,8 @@ rl.on('line', (line) => {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	// It stays open next to the restarted one below. Creating a session starts the queue already.
+	StopQueueRunner(mgr)
 	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
 
 	wsRow, _ := db.Workspaces().Create(ctx, storage.Workspace{Name: "r6-p105", Path: t.TempDir()})
@@ -4461,7 +4482,6 @@ rl.on('line', (line) => {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	StopQueueRunner(mgr) // it stays open next to the restarted one below
 	qEntry, _, _, err := mgr.AddQueue(ctx, sess.ID, "use skill", []proxy.InputItem{{Type: "skill", Name: "my-skill"}}, nil, nil, "")
 	if err != nil {
 		t.Fatalf("AddQueue: %v", err)
@@ -4665,7 +4685,7 @@ func TestR7_P1_01_GitMergeDropVsConcurrentTerminalTransitionRaceFree(t *testing.
 		wg.Add(3)
 		go func(turnID string) {
 			defer wg.Done()
-			_ = mgr.finishTurnTransactionInternal(ctx, sess.ID, turnID, "completed", "completed", "", false)
+			_ = mgr.finishTurnTransactionInternal(ctx, sess.ID, turnID, "completed", "completed", "", "", false)
 		}(tid)
 		go func() {
 			defer wg.Done()
@@ -4815,6 +4835,8 @@ func TestR7_P1_04_OversizedFramePreDispatchPreservesUnsentQueuePrompt(t *testing
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	// It stays open next to the restarted one below. Creating a session starts the queue already.
+	StopQueueRunner(mgr)
 	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
 
 	wsRow, _ := db.Workspaces().Create(ctx, storage.Workspace{Name: "r7-p104", Path: t.TempDir()})
@@ -4837,7 +4859,14 @@ func TestR7_P1_04_OversizedFramePreDispatchPreservesUnsentQueuePrompt(t *testing
 	if delState != "pre_dispatch_failed" || claims != 0 {
 		t.Fatalf("P1-04 (R7): expected state=pre_dispatch_failed and claims=0, got state=%q claims=%d", delState, claims)
 	}
-	// Startup recovery MUST preserve the unsent oversized queued prompt (postboot queued == 1)!
+	// A crash between the refusal and the release leaves the claim behind.
+	if _, err := db.Writer().ExecContext(ctx, `
+		INSERT INTO queue_entry_claims (queue_id, session_id, delivery_id)
+		SELECT queue_id, session_id, id FROM tool_deliveries WHERE queue_id = ? AND state = 'pre_dispatch_failed'
+	`, qEntry.ID); err != nil {
+		t.Fatalf("leave the claim behind: %v", err)
+	}
+	// Startup recovery MUST preserve the unsent oversized queued prompt (postboot queued == 1), free to be sent!
 	restarted, err := NewManager(ctx, ManagerOptions{DB: db, DataDir: dataDir})
 	if err != nil {
 		t.Fatalf("restart NewManager: %v", err)
@@ -4847,6 +4876,10 @@ func TestR7_P1_04_OversizedFramePreDispatchPreservesUnsentQueuePrompt(t *testing
 	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entries WHERE id = ?`, qEntry.ID).Scan(&postbootQueued)
 	if postbootQueued != 1 {
 		t.Fatalf("P1-04 (R7): unsent oversized prompt was deleted by startup recovery! postboot queued=%d", postbootQueued)
+	}
+	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entry_claims WHERE queue_id = ?`, qEntry.ID).Scan(&claims)
+	if claims != 0 {
+		t.Fatalf("P1-04 (R7): startup recovery kept %d claims, so the prompt can never be sent", claims)
 	}
 }
 
@@ -5180,6 +5213,8 @@ func TestR8_P1_04_BlockedPipePreWriteExpiredPromptPreservedAcrossRestart(t *test
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	// It stays open next to the restarted one below. Creating a session starts the queue already.
+	StopQueueRunner(mgr)
 	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
 
 	wsRow, _ := db.Workspaces().Create(ctx, storage.Workspace{Name: "r8-p104", Path: t.TempDir()})

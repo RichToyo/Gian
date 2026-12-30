@@ -1,6 +1,7 @@
 import type { ChatFontFamily, SystemConfig } from '@gian/shared';
 import { DEFAULT_CHAT_FONT_SIZE, MAX_CHAT_FONT_SIZE, MIN_CHAT_FONT_SIZE, PREVIOUS_DEFAULT_CHAT_FONT_SIZE } from '@gian/shared';
 import { BotExchangeCapSetting } from '../../bots/groups/GroupSettings.js';
+import { QuickReplySetting } from '../../bots/QuickReplySetting.js';
 import { setMinimapEnabled, useMinimapEnabled } from '../../display-prefs.js';
 import { useT } from '../../i18n/index.js';
 import { Section } from '../../ui/index.js';
@@ -71,6 +72,8 @@ function ChatBody({ config, patch }: { config: SystemConfig; patch: SettingsPage
         />
         {/* 0.7.7 channels: only while the Host serves them. */}
         {config.assistants_enabled !== false && <BotExchangeCapSetting />}
+        {/* v0.8.6: only while the Host has it. */}
+        {config.assistants_enabled !== false && <QuickReplySetting />}
       </Section>
     </>
   );

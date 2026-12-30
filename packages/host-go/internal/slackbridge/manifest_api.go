@@ -12,22 +12,24 @@ import (
 
 // ManifestDiff is an allowlist: never include arbitrary exported content or credentials.
 type ManifestDiff struct {
-	MissingScopes []string `json:"missing_scopes"`
-	MissingEvents []string `json:"missing_events"`
-	SocketMode    bool     `json:"socket_mode_enabled"`
-	Messages      bool     `json:"messages_tab_enabled"`
-	ReadOnly      bool     `json:"messages_tab_read_only_enabled"`
-	NeedsUpdate   bool     `json:"needs_update"`
+	MissingUserScopes []string `json:"missing_user_scopes"`
+	MissingScopes     []string `json:"missing_scopes"`
+	MissingEvents     []string `json:"missing_events"`
+	SocketMode        bool     `json:"socket_mode_enabled"`
+	Messages          bool     `json:"messages_tab_enabled"`
+	ReadOnly          bool     `json:"messages_tab_read_only_enabled"`
+	NeedsUpdate       bool     `json:"needs_update"`
 }
 
 type AppReport struct {
-	OK         bool          `json:"ok"`
-	AppID      string        `json:"app_id,omitempty"`
-	GeneralURL string        `json:"general_url,omitempty"`
-	OAuthURL   string        `json:"oauth_url,omitempty"`
-	NextSteps  string        `json:"next_steps,omitempty"`
-	Summary    string        `json:"summary,omitempty"`
-	Diff       *ManifestDiff `json:"diff,omitempty"`
+	ReinstallPending bool          `json:"reinstall_pending,omitempty"`
+	OK               bool          `json:"ok"`
+	AppID            string        `json:"app_id,omitempty"`
+	GeneralURL       string        `json:"general_url,omitempty"`
+	OAuthURL         string        `json:"oauth_url,omitempty"`
+	NextSteps        string        `json:"next_steps,omitempty"`
+	Summary          string        `json:"summary,omitempty"`
+	Diff             *ManifestDiff `json:"diff,omitempty"`
 }
 
 func appLinks(id string) AppReport {
@@ -49,11 +51,12 @@ func missing(required, actual []string) []string {
 func auditManifest(want, got SlackAppManifest) ManifestDiff {
 	home := got.Features.AppHome
 	d := ManifestDiff{
-		MissingScopes: missing(want.OAuthConfig.Scopes.Bot, got.OAuthConfig.Scopes.Bot),
-		MissingEvents: missing(want.Settings.EventSubscriptions.BotEvents, got.Settings.EventSubscriptions.BotEvents),
-		SocketMode:    got.Settings.SocketModeEnabled, Messages: home.MessagesTabEnabled, ReadOnly: home.MessagesTabReadOnlyEnabled,
+		MissingUserScopes: missing(want.OAuthConfig.Scopes.User, got.OAuthConfig.Scopes.User),
+		MissingScopes:     missing(want.OAuthConfig.Scopes.Bot, got.OAuthConfig.Scopes.Bot),
+		MissingEvents:     missing(want.Settings.EventSubscriptions.BotEvents, got.Settings.EventSubscriptions.BotEvents),
+		SocketMode:        got.Settings.SocketModeEnabled, Messages: home.MessagesTabEnabled, ReadOnly: home.MessagesTabReadOnlyEnabled,
 	}
-	d.NeedsUpdate = len(d.MissingScopes)+len(d.MissingEvents) > 0 || !d.SocketMode || !d.Messages || d.ReadOnly || got.Features.BotUser.DisplayName == ""
+	d.NeedsUpdate = len(d.MissingScopes)+len(d.MissingUserScopes)+len(d.MissingEvents) > 0 || !d.SocketMode || !d.Messages || d.ReadOnly || got.Features.BotUser.DisplayName == ""
 	return d
 }
 
@@ -85,7 +88,11 @@ func repairManifest(raw json.RawMessage, want, got SlackAppManifest, diff Manife
 	settings := object(app, "settings")
 	settings["socket_mode_enabled"] = true
 	object(settings, "event_subscriptions")["bot_events"] = append(got.Settings.EventSubscriptions.BotEvents, diff.MissingEvents...)
-	object(object(app, "oauth_config"), "scopes")["bot"] = append(got.OAuthConfig.Scopes.Bot, diff.MissingScopes...)
+	scopes := object(object(app, "oauth_config"), "scopes")
+	if len(diff.MissingUserScopes) > 0 {
+		scopes["user"] = append(got.OAuthConfig.Scopes.User, diff.MissingUserScopes...)
+	}
+	scopes["bot"] = append(got.OAuthConfig.Scopes.Bot, diff.MissingScopes...)
 	out, err := json.Marshal(app)
 	return string(out), err
 }
@@ -98,12 +105,38 @@ func (m *Manager) OnboardApp(ctx context.Context, action, botID, appID string) (
 		(action == "create" && appID != "") || ((action == "audit" || action == "update" || appID != "") && !appIDPattern.MatchString(appID)) {
 		return zero, &ValidationError{Message: "invalid Slack app request"}
 	}
-	canonical, err := m.GenerateManifest(botID)
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	return m.onboardLocked(ctx, action, botID, appID)
+}
+
+func (m *Manager) onboardLocked(ctx context.Context, action, botID, appID string) (report AppReport, err error) {
+	var zero AppReport
+	var canonical ManifestResponse
+	var diff ManifestDiff
+	var pending bool
+	const reinstallSteps = "Reinstall the primary app on OAuth and save the bot and user tokens in Slack Bridge settings."
+	primary := botID == "primary" && (action == "audit" || action == "update")
+	if primary {
+		m.mu.RLock()
+		id := appIDFromToken(m.tokens.PrimaryAppToken)
+		pending = m.tokens.PrimaryReinstall.forApp(appID)
+		m.mu.RUnlock()
+		if id != "" && id != appID {
+			return zero, &ValidationError{Message: "primary app ID mismatch"}
+		}
+		canonical, err = GeneratePrimaryManifest()
+		defer func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.audit = PrimaryAudit{AppID: appID, Diff: report.Diff, ErrorCode: ClassifyErrorCode(err)}
+		}()
+	} else {
+		canonical, err = m.GenerateManifest(botID)
+	}
 	if err != nil {
 		return zero, &ValidationError{Message: "valid local bot required"}
 	}
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
 	form := url.Values{}
 	if appID != "" {
 		form.Set("app_id", appID)
@@ -120,9 +153,16 @@ func (m *Manager) OnboardApp(ctx context.Context, action, botID, appID string) (
 		if json.Unmarshal(export.Manifest, &got) != nil || got.DisplayInformation.Name == "" {
 			return zero, errors.New("invalid Slack manifest export")
 		}
-		diff := auditManifest(canonical.Manifest, got)
+		diff = auditManifest(canonical.Manifest, got)
 		if action == "audit" {
 			result := appLinks(appID)
+			if primary {
+				result.NextSteps = "The primary manifest is up to date."
+				if pending {
+					result.ReinstallPending = true
+					result.NextSteps = reinstallSteps
+				}
+			}
 			result.Diff = &diff
 			if diff.NeedsUpdate {
 				result.NextSteps = "Review missing permissions and run slack.app.update before installation."
@@ -142,7 +182,8 @@ func (m *Manager) OnboardApp(ctx context.Context, action, botID, appID string) (
 		return AppReport{OK: true}, nil
 	}
 	var result struct {
-		AppID string `json:"app_id"`
+		AppID              string `json:"app_id"`
+		PermissionsUpdated bool   `json:"permissions_updated"`
 	}
 	if err := m.callManifestLocked(ctx, action, form, &result); err != nil {
 		return zero, err
@@ -153,7 +194,19 @@ func (m *Manager) OnboardApp(ctx context.Context, action, botID, appID string) (
 	if !appIDPattern.MatchString(appID) || (result.AppID != "" && result.AppID != appID) {
 		return zero, errors.New("invalid Slack app response")
 	}
-	report := appLinks(appID)
+	report = appLinks(appID)
+	if primary {
+		report.ReinstallPending, err = m.recordReinstall(appID, diff, result.PermissionsUpdated)
+		if err != nil {
+			return zero, err
+		}
+		repaired := auditManifest(canonical.Manifest, canonical.Manifest)
+		report.Diff = &repaired
+		report.NextSteps = "The primary manifest is up to date."
+		if report.ReinstallPending {
+			report.NextSteps = reinstallSteps
+		}
+	}
 	report.Summary = fmt.Sprintf("Socket Mode and writable App Home Messages enabled; includes %d required bot scopes and %d bot events.",
 		len(canonical.Manifest.OAuthConfig.Scopes.Bot), len(canonical.Manifest.Settings.EventSubscriptions.BotEvents))
 	return report, nil

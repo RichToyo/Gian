@@ -101,6 +101,8 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/mcp/tools", s.handleListBuiltinTools)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleListServers)
 	guard := http.NewCrossOriginProtection()
+	mux.HandleFunc("GET /api/mcp/agent-permissions", s.handleAgentPermissions)
+	mux.Handle("PUT /api/mcp/agent-permissions", guard.Handler(http.HandlerFunc(s.handleSetAgentPermission)))
 	mux.Handle("POST /api/mcp/servers", guard.Handler(http.HandlerFunc(s.handleCreateServer)))
 	mux.HandleFunc("GET /api/mcp/servers/{id}", s.handleGetServer)
 	mux.Handle("PATCH /api/mcp/servers/{id}", guard.Handler(http.HandlerFunc(s.handleUpdateServer)))
@@ -215,11 +217,14 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 	// Global stdio controllers also advertise gian_call. Give the session
 	// dispatcher an unambiguous name even when a client flattens namespaces.
 	bot := actor.Kind == ActorInternalSession && actor.Role == RolePABot
+	if rpcReq.Method == "tools/list" || rpcReq.Method == "initialize" {
+		actor.Grants = s.dispatcher.visibleGrants(r.Context(), actor)
+	}
 	switch rpcReq.Method {
 	case "initialize":
 		instructions := "Gian Tool MCP Server. Use canonical Gian tools or gian_call to interact with Gian Host."
 		if bot {
-			instructions = "Use gian_pa_call on this session for Gian tools. Do not use external controllers."
+			instructions = paprompt.TypedTools
 		}
 		if actor.HasGrant("schedule.create") {
 			instructions += " When creating a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone; the schedule is created immediately."
@@ -237,7 +242,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.5",
+				"version": "0.8.6",
 			},
 			"instructions": instructions,
 		})
@@ -248,6 +253,13 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		native, _, _ := s.dispatcher.cuaRequest(r.Context(), actor, "", nil)
 		tools := make([]any, 0, len(actor.Grants)+2+len(native))
+		if bot {
+			for _, t := range paTools {
+				if def, ok := t.definition(actor); ok {
+					tools = append(tools, def)
+				}
+			}
+		}
 		for _, g := range actor.Grants {
 			if def, ok := LookupTool(g); ok {
 				tools = append(tools, def)
@@ -265,7 +277,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, name := range dispatchers {
 			dispatch := buildCallTool(name, actor.Grants)
-			if len(native) > 0 {
+			if name != botCall && len(native) > 0 {
 				props := dispatch.InputSchema["properties"].(map[string]any)
 				method := props["method"].(map[string]any)
 				values := method["enum"].([]any)
@@ -287,22 +299,58 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
 		}
-		if err := json.Unmarshal(rpcReq.Params, &callParams); err != nil || strings.TrimSpace(callParams.Name) == "" {
+		decodeErr := json.Unmarshal(rpcReq.Params, &callParams)
+		var targetMethod string
+		var toolRes ToolResult
+		typed, isTyped := lookupPATool(callParams.Name)
+		if bot || isTyped || callParams.Name == botCall {
+			// Preserve the JSON-RPC ID type. The empty string is a valid ID, and
+			// missing/null IDs (notifications) were already handled above.
+			callID := reqIDStr
+			if trimmedID[0] == '"' {
+				callID = "string:" + callID
+			}
+			invocation := s.dispatcher.beginPAInvocation(r.Context(), actor, callParams.Name, callID)
+			r = r.WithContext(context.WithValue(r.Context(), paInvocationKey{}, invocation))
+			defer func() { invocation.finish(r.Context(), s.dispatcher, targetMethod, toolRes) }()
+		}
+		if decodeErr != nil || strings.TrimSpace(callParams.Name) == "" {
+			toolRes = errResult(reqIDStr, ErrCodeInvalidArgument, "invalid tools/call params")
 			writeJSONRPCError(w, trimmedID, -32602, "invalid tools/call params")
 			return
 		}
 
+		if denied := s.deniedAgentCall(r.Context(), actor, reqIDStr, callParams.Name, callParams.Arguments); denied != nil {
+			writeJSONRPCResult(w, trimmedID, projectMCPCallResult(callParams.Name, *denied))
+			return
+		}
 		name, args := callParams.Name, callParams.Arguments
+		if !bot && (isTyped || name == botCall) {
+			toolRes = errResult(reqIDStr, ErrCodePermissionDenied, "PA bot session required")
+			writeJSONRPCError(w, trimmedID, -32602, fmt.Sprintf("unknown MCP tool %q", name))
+			return
+		}
+		if isTyped {
+			targetMethod, toolRes = s.dispatcher.callTypedPA(r.Context(), actor, reqIDStr, typed, args)
+			writeJSONRPCResult(w, trimmedID, projectMCPCallResult(targetMethod, toolRes))
+			return
+		}
 		if strings.HasPrefix(name, "stdio_") {
-			s.callStdio(w, r, actor, trimmedID, name, rpcReq.Params)
+			toolRes = s.callStdio(w, r, actor, trimmedID, name, rpcReq.Params)
 			return
 		}
 		if name == "gian_call" || (bot && name == botCall) {
 			name, _ = args["method"].(string)
+			if callParams.Name == botCall && strings.HasPrefix(name, "cua_") {
+				toolRes = errResult(reqIDStr, ErrCodePermissionDenied, "use the dedicated computer tool")
+				writeJSONRPCError(w, trimmedID, -32602, toolRes.Error.Message)
+				return
+			}
 			if strings.HasPrefix(name, "cua_") {
 				var ok bool
 				if args, ok = args["params"].(map[string]any); !ok || len(callParams.Arguments) != 2 {
 					s.dispatcher.logToolAccessAudit(r.Context(), actor, name, "denied", "invalid_argument")
+					toolRes = errResult(reqIDStr, ErrCodeInvalidArgument, "expected method and native params")
 					writeJSONRPCError(w, trimmedID, -32602, "expected method and native params")
 					return
 				}
@@ -312,7 +360,14 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			cuaStart := s.dispatcher.nowUTC()
 			_, preTurnID, preBotID := s.dispatcher.resolveTraceIDs(r.Context(), actor)
 			_, raw, err := s.dispatcher.cuaRequest(r.Context(), actor, name, args)
+			toolRes = nativeToolResult(raw, err)
 			if err != nil {
+				if errors.Is(err, errAgentCUAOptOut) {
+					denied := errResult(reqIDStr, ErrCodePermissionDenied, err.Error())
+					s.dispatcher.recordMCPTrace(r.Context(), actor, name, args, denied, cuaStart, preTurnID, preBotID)
+					writeJSONRPCResult(w, trimmedID, projectMCPCallResult(name, denied))
+					return
+				}
 				s.dispatcher.recordMCPTrace(r.Context(), actor, name, args, errResult(reqIDStr, ErrCodeInvalidArgument, err.Error()), cuaStart, preTurnID, preBotID)
 				writeJSONRPCError(w, trimmedID, -32602, err.Error())
 				return
@@ -322,8 +377,6 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var targetMethod string
-		var toolRes ToolResult
 		if callParams.Name == "gian_call" || (bot && callParams.Name == botCall) {
 			if m, ok := callParams.Arguments["method"].(string); ok {
 				targetMethod = m
@@ -335,6 +388,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			if _, ok := LookupTool(callParams.Name); !ok {
+				toolRes = errResult(reqIDStr, ErrCodeInvalidArgument, "unknown MCP tool")
 				start := s.dispatcher.nowUTC()
 				_, preTurnID, preBotID := s.dispatcher.resolveTraceIDs(r.Context(), actor)
 				s.dispatcher.recordMCPTrace(r.Context(), actor, callParams.Name, callParams.Arguments, errResult(reqIDStr, ErrCodeInvalidArgument, fmt.Sprintf("unknown MCP tool %q", callParams.Name)), start, preTurnID, preBotID)
@@ -355,6 +409,9 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 // Keep PA shorthand local to this envelope. Only the canonical call can
 // authorize and enumerate memory; never use the filter for filesystem access.
 func (d *Dispatcher) dispatchPACall(ctx context.Context, actor Actor, reqID, method string, args map[string]any) ToolResult {
+	if def, ok := LookupTool(method); ok && !regularPAMethod(def) {
+		return errResult(reqID, ErrCodePermissionDenied, "use the dedicated method tool")
+	}
 	params, _ := args["params"].(map[string]any)
 	if params == nil {
 		return d.DispatchGianCall(ctx, actor, reqID, args)
@@ -377,7 +434,8 @@ func (d *Dispatcher) dispatchPACall(ctx context.Context, actor Actor, reqID, met
 		if _, present := params["line"]; !present {
 			params["line"] = 1
 		}
-		if n, ok := params["max_chars"].(float64); ok && n > pa.MaxMemoryReadChars && n == math.Trunc(n) {
+		invocation, _ := ctx.Value(paInvocationKey{}).(*paInvocation)
+		if n, ok := params["max_chars"].(float64); ok && n > pa.MaxMemoryReadChars && n == math.Trunc(n) && (invocation == nil || invocation.sample.Tool == botCall) {
 			params["max_chars"] = pa.MaxMemoryReadChars
 		}
 	case "pa.routes":

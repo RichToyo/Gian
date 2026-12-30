@@ -1005,3 +1005,54 @@ func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testi
 		t.Fatalf("expected status=available after DELETE, got %+v", itAfterDel)
 	}
 }
+
+func TestNewAgentTaglinesLeaveTheVendorBylineToTheClient(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cat := catalog.NewManager(catalog.ManagerOptions{
+		DataDir:  dir,
+		Verifier: catalog.NewVerifier(catalog.WithTrustedKeys(map[string]ed25519.PublicKey{catalog.OfficialKeyID: pub})),
+	})
+	idx := catalog.CatalogIndexV1{SchemaVersion: 1, SourceID: catalog.OfficialSourceID, Sequence: 1, IssuedAt: "2026-12-18T10:00:00Z"}
+	for _, id := range []string{"com.zhipu.zcode", "io.minimax.code", "works.earendil.pi"} {
+		idx.Plugins = append(idx.Plugins, catalog.CompiledCatalogEntryV1{
+			PluginID: id, DisplayName: id, Tagline: "Old description",
+			Stable: catalog.CatalogChannelEntry{PluginVersion: "1.0.0", ProtocolRange: ">=2.2 <3.0", ProcessScope: "session", Runtime: &catalog.RuntimeRequirement{Kind: "none"}},
+		})
+	}
+	applySignedCatalogIndex(t, cat, priv, idx)
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: filepath.Join(dir, "test.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mgr, err := NewManager(t.Context(), ManagerOptions{DB: db, Catalog: cat, DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close(context.Background())
+	_, items, proxies, plugins := mgr.buildProxyCatalogResponse(t.Context())
+	if len(items) != 3 || len(proxies) != 3 || len(plugins) != 3 {
+		t.Fatal("missing catalog entry")
+	}
+	for i, p := range plugins {
+		if items[i]["tagline"] != "" || proxies[i]["tagline"] != "" || p.Tagline != "" {
+			t.Errorf("list returned a tagline for %s", p.PluginID)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/api/proxies/"+p.PluginID, nil)
+		r.SetPathValue("pluginId", p.PluginID)
+		rec := httptest.NewRecorder()
+		mgr.handleGetProxy(rec, r)
+		if rec.Code != 200 || bytes.Contains(rec.Body.Bytes(), []byte("Old description")) {
+			t.Errorf("unexpected detail for %s: %s", p.PluginID, rec.Body.String())
+		}
+	}
+	for _, p := range cat.CurrentIndex().Plugins {
+		if p.Tagline != "Old description" {
+			t.Fatal("signed catalog was modified")
+		}
+	}
+}

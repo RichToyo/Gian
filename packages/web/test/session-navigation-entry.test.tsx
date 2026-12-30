@@ -2,9 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { frontTab, openTabs } from './front-tab.js';
 import type {
-  Approval,
   GianScreenshotCapture,
-  InboxItemPublic,
   Schedule,
   ScheduleRun,
   Session,
@@ -17,13 +15,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { WorkingTree } from '../src/api.js';
 import { App } from '../src/App.js';
 import { clearComposerCapabilityCaches } from '../src/components/composer/capabilities.js';
-import { __resetInboxForTests } from '../src/controllers/inbox.js';
 import { __resetPendingApprovals } from '../src/controllers/pending-approvals.js';
 import type { GianDesktopNavigationTarget, GianScreenshotApi } from '../src/desktop-bridge.js';
 import { __resetFeedback } from '../src/feedback.js';
 import { __resetPreviewForTests } from '../src/panels8/preview-model.js';
 import { __resetSessionSidesForTests } from '../src/panels8/SessionSide.js';
-import { makeInboxItem } from './inbox-fixtures.js';
 import {
   FORK_NAVIGATION_STORAGE_KEY,
   reloadNavigationIntentClock,
@@ -173,10 +169,6 @@ const world: {
 };
 
 const requests: Array<{ method: string; url: string }> = [];
-/** Canonical Inbox rows for the boot router: list, detail and read/unread all
- *  serve the SAME row per id so a mark-read can never morph the item's
- *  kind/target/display. Populated by deliverInboxSync, reset per case. */
-const inboxRows = new Map<string, InboxItemPublic>();
 const eventsHold: { current: Promise<void> } = { current: Promise.resolve() };
 let releaseEvents = (): void => {};
 const gitHold: { current: Promise<void> } = { current: Promise.resolve() };
@@ -452,35 +444,6 @@ async function boot(navigation: ReturnType<typeof installNavigation>): Promise<v
       if (world.failArchived) return json({ error: 'unavailable' }, 500);
       return json(world.archived);
     }
-    const inboxMutation = /^\/api\/inbox\/([^/]+)\/(read|unread)$/.exec(url);
-    if (inboxMutation && method === 'POST') {
-      const row = inboxRows.get(inboxMutation[1]!);
-      const body = init?.body ? JSON.parse(String(init.body)) as { generation?: number } : {};
-      if (!row || row.generation !== body.generation) {
-        return json({ error: 'stale', message: 'generation moved' }, 409);
-      }
-      // Canonical read/unread mutate ONLY the read state (+ a revision bump);
-      // the row's kind/target/display/actions/generation never move.
-      const updated: InboxItemPublic = {
-        ...row,
-        revision: row.revision + 1,
-        unread: inboxMutation[2] === 'unread',
-        read_at: inboxMutation[2] === 'read' ? '2026-10-12T06:00:00.000Z' : null,
-      };
-      inboxRows.set(row.id, updated);
-      return json(updated);
-    }
-    const inboxDetail = /^\/api\/inbox\/([^/]+)$/.exec(url);
-    if (inboxDetail && method === 'GET') {
-      const row = inboxRows.get(inboxDetail[1]!);
-      return row ? json(row) : json({ error: 'not_found' }, 404);
-    }
-    if (url === '/api/inbox' || url.startsWith('/api/inbox?')) {
-      const closedOnly = url.includes('status=closed');
-      const rows = [...inboxRows.values()]
-        .filter(row => closedOnly ? row.status !== 'pending' : row.status === 'pending');
-      return json({ items: rows, next_cursor: null, pending_count: rows.length, inbox_revision: 10 });
-    }
     if (url.includes('/events')) {
       await eventsHold.current;
       return json({ events: [], nextCursor: null, hasMore: false });
@@ -575,7 +538,6 @@ describe('P1a session navigation entries', () => {
     // Sessions are listed in Bots & Sessions (M8: no 0.7 Messages list).
     startOnBots();
     requests.length = 0;
-    inboxRows.clear();
     world.sessions = [];
     world.activeOverride = null;
     world.archived = [];
@@ -2075,6 +2037,7 @@ describe('P1a session navigation entries', () => {
 
   it('a Session title ▾ offers Schedule… (Q9): gated on today\'s Host, a fixed-target sheet with a create-capable adapter', async () => {
     const adapter = await import('../src/automations8/automations-adapter.js');
+    const { createMockAutomationsApi } = await import('../harness/fixtures/automations-mock.js');
     world.sessions = [session({ id: 'sched', name: 'Refactor cart', type: 'subtask', task_id: 'task-1' })];
     const store = { schedules: [] as Schedule[] };
     try {
@@ -2094,13 +2057,13 @@ describe('P1a session navigation entries', () => {
         return screen.findByRole('menuitem', { name: /Schedule…/ });
       };
       // When create is gated: the item is there, disabled, with the reason.
-      adapter.configureAutomationsApi(adapter.createMockAutomationsApi(store, { capabilities: { create: false, delete: false } }));
+      adapter.configureAutomationsApi(createMockAutomationsApi(store, { capabilities: { create: false, delete: false } }));
       const gated = await openMenu();
       expect(gated).toBeDisabled();
       expect(gated).toHaveAttribute('data-tip', expect.stringContaining('needs a newer Gian Host'));
       fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
 
-      adapter.configureAutomationsApi(adapter.createMockAutomationsApi(store));
+      adapter.configureAutomationsApi(createMockAutomationsApi(store));
       await user.click(await openMenu());
       const sheet = await screen.findByTestId('auto8-new');
       expect(sheet).toHaveTextContent('Schedule Refactor cart');
@@ -2410,85 +2373,4 @@ describe('P1a session navigation entries', () => {
 
 function livePollCount(held: Array<{ cleared: boolean }>): number {
   return held.filter(entry => !entry.cleared).length;
-}
-
-/** Issue #1: an Inbox approve/reject must reach the Host with the EXACT
- *  native option id of the pending approval (opaque executor ids, never a
- *  guessed one) plus the expected_inbox occurrence fence. An approval whose
- *  canonical record is not synced must never dispatch — the click opens the
- *  canonical card instead. */
-function approvalFixture(id: string, sessionId: string): Approval {
-  return {
-    id,
-    session_id: sessionId,
-    turn_id: `turn-${id}`,
-    turn_number: 2,
-    category: 'command',
-    title: 'Run the opaque tool',
-    command: 'opaque-tool',
-    reason: null,
-    status: 'pending',
-    native_options: [
-      { optionId: `opaque-allow-${id}`, label: 'Proceed', kind: 'allow_once' },
-      { optionId: `opaque-deny-${id}`, label: 'Stop', kind: 'reject_once' },
-    ],
-    resolved_by: null,
-    resolved_at: null,
-    created_at: '2026-10-12T01:00:00.000Z',
-  };
-}
-
-function approvalInboxItem(
-  itemId: string,
-  approvalId: string,
-  sessionId: string,
-  generation: number,
-  title: string,
-): InboxItemPublic {
-  return makeInboxItem({
-    id: itemId,
-    source_kind: 'session.approval',
-    generation,
-    title,
-    target: { type: 'session', session_id: sessionId, turn: 2, interaction_id: approvalId },
-    display: { kind: 'session.approval', interaction_id: approvalId, category: 'command' },
-    actions: ['open', 'approve', 'reject'],
-  });
-}
-
-function deliverInboxSync(items: InboxItemPublic[], approvals: Approval[]): void {
-  const socket = getMockWebSockets()[0]!;
-  const sync = stateSyncFixture();
-  sync.config.locale = 'en';
-  sync.workspaces = [workspace];
-  sync.sessions = world.sessions;
-  sync.tasks = world.tasks;
-  sync.approvals = approvals;
-  sync.inbox = {
-    inbox_revision: 10,
-    pending_count: items.length,
-    items,
-    truncated: false,
-  };
-  for (const item of items) inboxRows.set(item.id, item);
-  act(() => {
-    socket.fakeOpen();
-    socket.fakeMessage({ type: 'auth_ok', user: 'fixture-user' });
-    socket.fakeMessage(sync);
-  });
-}
-
-interface ResolveFrame {
-  type: string;
-  session_id?: string;
-  approval_id?: string;
-  decision?: string;
-  native_option_id?: string;
-  expected_inbox?: { id: string; generation: number };
-}
-
-function resolveFrames(): ResolveFrame[] {
-  return getMockWebSockets()[0]!
-    .parsedSent<ResolveFrame>()
-    .filter(frame => frame.type === 'approval:resolve');
 }

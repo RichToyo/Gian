@@ -206,23 +206,28 @@ describe('connected is what the Host has seen live', () => {
 describe('the pair', () => {
   it('says until when it is good, and renews it', async () => {
     const all = await bots({ scenario: 'apps' });
-    const row = screen.getByTestId('sb-app-tokens-row');
-    await waitFor(() => expect(row).toHaveTextContent('Gian renews them by itself.'));
+    const row = screen.getByTestId('sb-setup-pair');
     expect(row).not.toHaveTextContent('Good until');
-    await all.user.click(screen.getByTestId('sb-app-tokens-renew'));
-    await waitFor(() => expect(row).toHaveTextContent(/Good until .+\. Renewed .+\./));
+    await all.user.click(screen.getByTestId('sb-setup-pair-more'));
+    await all.user.click(await screen.findByRole('menuitem', { name: 'Renew now' }));
+    await waitFor(() => expect(row).toHaveTextContent(/Good until .+\./));
     expect(lastToast()).toBe('App configuration tokens renewed.');
     expect(all.sent('POST', `${API}/config-token/rotate`)).toHaveLength(1);
+    // All that is known of it stands where it is replaced.
+    await all.user.click(screen.getByTestId('sb-setup-pair-more'));
+    await all.user.click(await screen.findByRole('menuitem', { name: 'Replace…' }));
+    expect(await screen.findByTestId('sb-app-tokens-known')).toHaveTextContent(/^Gian renews them by itself\. Good until .+\. Renewed .+\.$/);
   });
 
   it('removes it where the Host has it', async () => {
     const all = await bots({ scenario: 'apps' });
-    await all.user.click(screen.getByTestId('sb-app-tokens-clear'));
+    await all.user.click(screen.getByTestId('sb-setup-pair-more'));
+    await all.user.click(await screen.findByRole('menuitem', { name: 'Remove…' }));
     await all.user.click(await screen.findByTestId('sb-clear-pair-confirm'));
-    await waitFor(() => expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Not set'));
+    await waitFor(() => expect(screen.getByTestId('sb-setup-pair-state')).toHaveTextContent('Not set'));
     expect(all.sent('DELETE', `${API}/config-token`)).toHaveLength(1);
     expect(all.sent('PUT', `${API}/apps/tokens`)).toHaveLength(0);
-    expect(screen.queryByTestId('sb-app-tokens-renew')).toBeNull();
+    expect(screen.queryByTestId('sb-setup-pair-more')).toBeNull();
   });
 
   it('reads as one line', () => {
@@ -273,8 +278,10 @@ describe('a Host without onboarding', () => {
     await waitFor(() => expect(all.sent('GET', `${API}/config-token/status`)).toHaveLength(1));
     expect(await screen.findByTestId('sb-bot-create-app-bot-03')).toBeInTheDocument();
     expect(screen.getByTestId('sb-bot-connect-bot-03')).toHaveTextContent('Connect manually…');
-    expect(screen.queryByTestId('sb-app-tokens-renew')).toBeNull();
-    expect(screen.getByTestId('sb-app-tokens-row')).toHaveTextContent('Lets Gian create, update and delete each bot’s Slack app for you.');
+    await all.user.click(screen.getByTestId('sb-setup-pair-more'));
+    expect(await screen.findByRole('menuitem', { name: 'Replace…' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Renew now' })).toBeNull();
+    await all.user.keyboard('{Escape}');
     await all.user.click(screen.getByTestId('sb-bot-more-bot-01'));
     expect(await screen.findByRole('menuitem', { name: 'Update Slack app…' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Check Slack app' })).toBeNull();

@@ -26,7 +26,9 @@ import {
   revokePaBotConnector,
   updatePaBotConnector,
   savePaBotMemoryFile,
+  savePaQuickReplies,
   sendPaBotMessage,
+  setPaBotFirstReply,
   updatePaBot,
 } from '../api.js';
 import { createOperationDispatcher, type OperationDispatcher } from './dispatcher.js';
@@ -142,6 +144,13 @@ export const runUpdateBotInstructions = define(
   input => updatePaBot(input.botId, { instructions: input.instructions }),
 );
 
+/** What Slack shows under its name (0.8.6); its instructions stay here. */
+export const runUpdateBotDescription = define(
+  'bot.updateDescription',
+  (input: { botId: string; description: string }) => `bot:${input.botId}:description:${fingerprint(input.description)}`,
+  input => updatePaBot(input.botId, { description: input.description }),
+);
+
 export const runSwitchBotAgent = define(
   'bot.switchAgent',
   (input: { botId: string; agentId: string }) => `bot:${input.botId}:agent:${input.agentId}`,
@@ -160,6 +169,19 @@ export const runUpdateBotWorkspace = define(
   input => updatePaBot(input.botId, { workspaceId: input.workspaceId }),
 );
 
+/** One bot's own choice (v0.8.6), or `mode: null` to follow the setting for all. What is left out stays as it is; an empty model or effort takes it back. */
+export const runSetBotFirstReply = define(
+  'bot.firstReply',
+  ({ botId, ...front }: { botId: string; mode?: 'off' | 'ack' | null; model?: string; effort?: string }) => `bot:${botId}:first-reply:${fingerprint(JSON.stringify(front))}`,
+  ({ botId, ...front }) => setPaBotFirstReply(botId, front),
+);
+
+export const runSetFirstReplies = define(
+  'bot.firstReplies',
+  (input: { mode: 'off' | 'ack' }) => `bots:first-replies:${input.mode}`,
+  input => savePaQuickReplies(input.mode),
+);
+
 export const runPauseBot = define(
   'bot.pause',
   (input: { botId: string; paused: boolean }) => `bot:${input.botId}:pause:${input.paused}`,
@@ -168,8 +190,8 @@ export const runPauseBot = define(
 
 export const runDeleteBot = define(
   'bot.delete',
-  (input: { botId: string }) => `bot:${input.botId}`,
-  input => deletePaBot(input.botId),
+  (input: { botId: string; withSlackApp?: boolean }) => `bot:${input.botId}`,
+  input => deletePaBot(input.botId, input.withSlackApp),
 );
 
 // A reaction to a message of a bot's DM: a soft signal.

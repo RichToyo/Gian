@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { resolvePluginIdInput, type Session, type UserAgentStatus } from '@gian/shared';
+import { agentName } from '../agents/official-agents.js';
 import { AgentLogo } from './AgentLogo.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, Dialog, EmptyLine, PickList, PickRow } from '../ui/index.js';
@@ -35,9 +36,7 @@ export function DeletedAgentDialog({
 }) {
   const t = useT();
   const candidates = useMemo(() => sameProxyAgents(session, agents), [agents, session]);
-  const proxyName = resolvePluginIdInput(session.proxy_plugin_id ?? session.executor)
-    ?? session.proxy_plugin_id
-    ?? session.executor;
+  const proxyName = agentName(session.proxy_plugin_id ?? session.executor);
 
   return (
     <Dialog

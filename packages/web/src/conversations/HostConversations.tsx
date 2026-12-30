@@ -487,7 +487,7 @@ export function followedRow(thread: ConversationThread, entry: ConversationDirec
 let focusRequests = 0;
 const focusRequest = (entryId: string | null): FocusRequest | null => (entryId ? { entryId, nonce: (focusRequests += 1) } : null);
 
-export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenInBot, onMessageBot, onSearchEverywhere, waits, workerPane, translation = null }: {
+export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenInBot, onMessageBot, onSearchEverywhere, onGone, waits, workerPane, translation = null }: {
   runtime: HostConversationsRuntime;
   channelId: string;
   /** The tab in front of the owner: its channel gets live updates. */
@@ -501,6 +501,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   onOpenChannel?: (channelId: string) => void;
   /** The 0.8 IM surface: "Open in Bot", a local bot's page in Bots & Sessions. */
   onOpenInBot?: ImSurface['openInBot'];
+  onGone?: ImSurface['gone'];
   /** Opens a DM with a bot (a profile's Message). */
   onMessageBot?: (botId: string) => void;
   /** Looks for words in every conversation (Cmd+K). */
@@ -551,6 +552,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   const im = useMemo<ImSurface | null>(() => (onOpenInBot ? {
     profileOf: author => botProfile(runtime, bots, author, waits),
     openInBot: onOpenInBot,
+    ...(onGone ? { gone: onGone } : {}),
     waits: botId => {
       const bot = bots.find(candidate => candidate.id === botId.replace(/^bot_/, ''));
       return bot ? waits?.get(bot.id) ?? botWaiting(bot) : 0;
@@ -561,7 +563,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     ...(onMessageBot ? { message: onMessageBot } : {}),
     ...(onSearchEverywhere ? { searchEverywhere: onSearchEverywhere } : {}),
     ...(workerPane ? { worker: workerPane } : {}),
-  } : null), [runtime, bots, waits, onOpenInBot, onMessageBot, onSearchEverywhere, workerPane]);
+  } : null), [runtime, bots, waits, onOpenInBot, onMessageBot, onSearchEverywhere, onGone, workerPane]);
   // Cmd+F: the Search panel, or its box when it is open.
   useFindKey(active && im !== null, tabRef, () => {
     const box = tabRef.current?.querySelector<HTMLInputElement>('.cv-sp input[type="search"]');

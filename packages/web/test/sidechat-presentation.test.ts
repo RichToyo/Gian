@@ -1,6 +1,6 @@
 /**
  * Side Chat presentation helpers (`src/presentation/sidechat.ts`, proposal
- * §10.5): parent filtering/ordering, chip labels, the four mandated
+ * §10.5): chip labels, the four mandated
  * close-confirm clauses (§10.5.4/§15), the parent-delete cascade suffix, and
  * the Composer session adapter (identity from the Side Chat, session config
  * inherited AS-IS from the parent, §10.5.1).
@@ -14,7 +14,6 @@ import {
   sideChatComposerSession,
   sideChatLabel,
   sideChatParentCascadeSuffix,
-  sideChatsForParent,
 } from '../src/presentation/sidechat.js';
 
 const t = (key: string) => EN[key] ?? key;
@@ -44,17 +43,6 @@ function sideChat(
     updated_at: createdAt,
   } as unknown as SideChatInfo;
 }
-
-describe('sideChatsForParent', () => {
-  it('filters to the parent and sorts oldest-first (chip order)', () => {
-    const records = sideChatsForParent([
-      sideChat('sc-new', '2026-08-20T09:00:00.000Z'),
-      sideChat('sc-other', '2026-08-20T07:00:00.000Z', 's-other'),
-      sideChat('sc-old', '2026-08-20T08:00:00.000Z'),
-    ], 's-parent');
-    expect(records.map(entry => entry.id)).toEqual(['sc-old', 'sc-new']);
-  });
-});
 
 describe('sideChatLabel', () => {
   it('uses the stable Chat ordinal until an agent-derived name replaces it', () => {

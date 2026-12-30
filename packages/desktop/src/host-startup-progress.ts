@@ -18,6 +18,8 @@ const RUNTIME_NAMES: Readonly<Record<string, string>> = {
   'deepseek-harness': 'DeepSeek Harness',
   grok: 'Grok',
   kimi: 'Kimi Code',
+  'minimax-code': 'MiniMax Code',
+  pi: 'Pi',
   zcode: 'ZCode',
 };
 

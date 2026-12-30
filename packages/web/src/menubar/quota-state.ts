@@ -1,4 +1,5 @@
 import type { OfficialQuotaAccount, OfficialQuotaBalance } from '@gian/shared';
+import { knownAccount } from '../agents/official-agents.js';
 import {
   formatBalance,
   formatExactLocalTime,
@@ -189,10 +190,11 @@ export function balanceView(balance: OfficialQuotaBalance): QuotaBalanceView {
 }
 
 export function buildQuotaAccountView(
-  account: OfficialQuotaAccount,
+  given: OfficialQuotaAccount,
   agentLabels: ReadonlyMap<string, string>,
   now = Date.now(),
 ): QuotaAccountView {
+  const account = knownAccount(given);
   const badge = quotaBadge(account);
   const age = formatFreshnessAge(account.fetchedAt, now);
   const errorText = formatQuotaErrorCode(account.error);

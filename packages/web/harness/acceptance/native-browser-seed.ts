@@ -83,7 +83,7 @@ export function setUpNativeBrowserSeed(params: URLSearchParams): boolean {
       Object.assign(view.style, { display: visible && bounds.width > 0 ? 'block' : 'none',
         left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
       if (visible && bounds.width > 0) view.style.backgroundImage = `url(${drawPage(bounds.width, bounds.height)})`;
-      return true;
+      return bounds;
     },
     captureFrame: async () => {
       probe.captures += 1;

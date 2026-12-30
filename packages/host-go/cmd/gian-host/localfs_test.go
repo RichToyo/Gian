@@ -18,7 +18,7 @@ import (
 )
 
 func TestLocalFSDesktopPreviewHandoff(t *testing.T) {
-	cfg := config.Config{Host: "127.0.0.1", DataDir: t.TempDir(), DesktopToken: "local-fs-test", ReleaseVersion: "0.8.4"}
+	cfg := shippedIM(config.Config{Host: "127.0.0.1", DataDir: t.TempDir(), DesktopToken: "local-fs-test", ReleaseVersion: "0.8.4"})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ready, done := make(chan string, 1), make(chan error, 1)

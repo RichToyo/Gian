@@ -22,7 +22,7 @@ import type { GianWs, WsState } from '../ws.js';
  *
  * The Host adapter calls api.ts. Until `feat/0.8.2-proxy-download-mode` is on
  * the base, the harness and the tests swap in the fixture adapter
- * (`proxy-fixtures.ts`) with `configureProxiesApi`. Reads go through the page;
+ * (`harness/fixtures/proxy-fixtures.ts`) with `configureProxiesApi`. Reads go through the page;
  * every mutation goes through the `proxy.*` operations
  * (operations/agents.ts), which call this adapter.
  */

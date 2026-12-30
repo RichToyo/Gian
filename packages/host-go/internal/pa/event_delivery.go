@@ -802,16 +802,19 @@ func (e *Engine) sendIfResumedMeanwhile(ctx context.Context, botID string) {
 	if err != nil || bot.Paused {
 		return
 	}
-	e.writeMu.Lock()
-	tx, err := e.db.Writer().BeginTx(ctx, nil)
-	if err == nil {
-		if err = releaseHeldEventsTx(ctx, tx, botID, e.nowISO()); err == nil {
-			err = tx.Commit()
-		} else {
-			_ = tx.Rollback()
+	err = func() error {
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		tx, err := e.db.Writer().BeginTx(ctx, nil)
+		if err != nil {
+			return err
 		}
-	}
-	e.writeMu.Unlock()
+		defer tx.Rollback()
+		if err := releaseHeldEventsTx(ctx, tx, botID, e.nowISO()); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
 	if err == nil {
 		e.sendHeldEvents(ctx, botID)
 	}

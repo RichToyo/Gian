@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/RichToyo/gian-proxies-go/internal/acp"
+	"github.com/RichToyo/gian-proxies-go/internal/eventorder"
 	"github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
 )
 
@@ -77,10 +78,13 @@ func grokCancelExtPayload(kind string) map[string]any {
 	return map[string]any{"outcome": "cancelled", "cancelled": true}
 }
 
-type grokDeferredInteraction struct {
-	scope proxysdk.TurnScope
-	intID string
-	data  proxysdk.InteractionRequestedData
+// grokEarly is a part of a turn that came before turn.started was out: an
+// update of the CLI, or a question or an approval.
+type grokEarly struct {
+	update map[string]any
+	scope  proxysdk.TurnScope
+	intID  string
+	data   proxysdk.InteractionRequestedData
 }
 
 type grokActiveTurn struct {
@@ -96,7 +100,7 @@ type grokActiveTurn struct {
 	cancelled          bool
 	finished           bool
 	publishingStart    bool
-	deferredInts       []*grokDeferredInteraction
+	early              []grokEarly // in the order it came; only while publishingStart
 	publishingResp     int
 	deferredFinish     bool
 	deferredStopReason string
@@ -115,6 +119,22 @@ func hasPendingGrokInteractionLocked(turn *grokActiveTurn) bool {
 		}
 	}
 	return false
+}
+
+// dropEarlyLocked lets go of all that waited for a turn that never started.
+func (turn *grokActiveTurn) dropEarlyLocked() {
+	turn.early = nil
+	for _, pi := range turn.interactions {
+		pi.resolved = true
+		select {
+		case pi.permReplyCh <- acp.PermissionResponse{Outcome: map[string]any{"outcome": "cancelled"}}:
+		default:
+		}
+		select {
+		case pi.extReplyCh <- grokCancelExtPayload(pi.kind):
+		default:
+		}
+	}
 }
 
 type grokCompletedTurn struct {
@@ -195,7 +215,7 @@ type grokForkEntry struct {
 type Proxy struct {
 	opts              ProxyOptions
 	getenv            func(string) string
-	orderedSink       *orderedStreamSink
+	orderedSink       *eventorder.OrderedStreamSink
 	notifier          *proxysdk.Notifier
 	seqs              *proxysdk.StreamSequencer
 	sidechat          *proxysdk.OpaqueSidechatResumeStore
@@ -233,7 +253,7 @@ func NewProxy(opts ProxyOptions) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	orderedSink := newOrderedStreamSink(opts.Emit)
+	orderedSink := eventorder.NewOrderedStreamSink(opts.Emit)
 	interruptDeadline := opts.InterruptDeadline
 	if interruptDeadline <= 0 {
 		if raw := strings.TrimSpace(getenv("GIAN_GROK_INTERRUPT_DEADLINE_MS")); raw != "" {
@@ -1908,6 +1928,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 		p.mu.Lock()
 		turn.publishingStart = false
 		turn.finished = true
+		turn.dropEarlyLocked()
 		if s.activeTurn == turn {
 			s.activeTurn = nil
 			if errors.Is(err, acp.ErrGenerationRetired) {
@@ -1940,7 +1961,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 	p.notifier.TurnStarted(scope)
 	p.mu.Lock()
 	canEmitRunning := s.activeTurn == turn && !turn.finished && !turn.cancelled && !s.blocked && !turn.deferredFinish &&
-		s.state == "running" && !hasPendingGrokInteractionLocked(turn) && len(turn.deferredInts) == 0
+		s.state == "running" && !hasPendingGrokInteractionLocked(turn)
 	p.mu.Unlock()
 	if canEmitRunning {
 		p.notifier.SessionUpdated(proxysdk.SessionScope{SessionID: s.id, StreamID: s.streamID}, proxysdk.SessionUpdatedData{
@@ -1948,9 +1969,11 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 			UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		})
 	}
+	// Then all that came before it, in the order it came.
 	for {
 		p.mu.Lock()
-		if len(turn.deferredInts) == 0 {
+		if len(turn.early) == 0 {
+			turn.early = nil
 			turn.publishingStart = false
 			runStartDeferred := turn.publishingResp == 0 && turn.deferredFinish && !turn.finished && s.activeTurn == turn
 			startDefStop := turn.deferredStopReason
@@ -1961,8 +1984,14 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 			}
 			break
 		}
-		di := turn.deferredInts[0]
-		turn.deferredInts = turn.deferredInts[1:]
+		di := turn.early[0]
+		turn.early[0] = grokEarly{}
+		turn.early = turn.early[1:]
+		if di.update != nil {
+			p.mu.Unlock()
+			p.publishTurnUpdate(s, turn, di.update)
+			continue
+		}
 		pi := turn.interactions[di.intID]
 		if pi == nil || pi.resolved || turn.cancelled || turn.finished || turn.deferredFinish || s.blocked || s.activeTurn != turn {
 			var pCh chan acp.PermissionResponse
@@ -3024,7 +3053,21 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 	}
 
 	turn := s.activeTurn
-	if turn == nil || turn.finished {
+	if turn != nil && turn.publishingStart {
+		turn.early = append(turn.early, grokEarly{update: upd})
+		turn = nil
+	}
+	p.mu.Unlock()
+	if turn != nil {
+		p.publishTurnUpdate(s, turn, upd)
+	}
+}
+
+// publishTurnUpdate sends what an update of the CLI says about its turn.
+func (p *Proxy) publishTurnUpdate(s *grokSession, turn *grokActiveTurn, upd map[string]any) {
+	kind, _ := upd["sessionUpdate"].(string)
+	p.mu.Lock()
+	if s.activeTurn != turn || turn.finished {
 		p.mu.Unlock()
 		return
 	}
@@ -3047,8 +3090,8 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 		p.mu.Unlock()
 		// P1-5: Segment accumulated content before content.delta or content.completed can
 		// exceed the 16 MiB proxysdk NDJSON frame limit.
-		for _, chunk := range splitContentForFrameBudget(text, maxContentFrameJSONBytes) {
-			chunkJSON := jsonEncodedStringLen(chunk)
+		for _, chunk := range eventorder.SplitContentForFrameBudget(text, eventorder.MaxContentFrameJSONBytes) {
+			chunkJSON := eventorder.JsonEncodedStringLen(chunk)
 			var (
 				closeCID  string
 				closeText string
@@ -3067,9 +3110,9 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 				turn.contentJSONLen = make(map[string]int)
 			}
 			seg := turn.contentSeg[baseCID]
-			cid := fmt.Sprintf("grok:v2:%s|%d", encodeInjectiveIDPart(baseCID), seg+1)
+			cid := fmt.Sprintf("grok:v2:%s|%d", eventorder.EncodeInjectiveIDPart(baseCID), seg+1)
 			curJSON := turn.contentJSONLen[cid]
-			if curJSON > 0 && curJSON+chunkJSON > maxContentFrameJSONBytes {
+			if curJSON > 0 && curJSON+chunkJSON > eventorder.MaxContentFrameJSONBytes {
 				closeCID = cid
 				closeText = turn.contentText[cid]
 				delete(turn.contentOpen, cid)
@@ -3080,7 +3123,7 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 				})
 				seg++
 				turn.contentSeg[baseCID] = seg
-				cid = fmt.Sprintf("grok:v2:%s|%d", encodeInjectiveIDPart(baseCID), seg+1)
+				cid = fmt.Sprintf("grok:v2:%s|%d", eventorder.EncodeInjectiveIDPart(baseCID), seg+1)
 				curJSON = 0
 			}
 			turn.contentOpen[cid] = cKind
@@ -3109,13 +3152,13 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 		tcID := ""
 		if rawTCID != "" {
 			// R13-P1-3: Always encode tool call IDs into disjoint tagged namespaces.
-			tcID = encodeDisjointWireID("grok-tc", rawTCID)
+			tcID = eventorder.EncodeDisjointWireID("grok-tc", rawTCID)
 		}
 		title, _ := upd["title"].(string)
 		if strings.TrimSpace(title) == "" {
 			title = "Tool"
 		}
-		title = boundWireStringJSON(title, maxWireLabelBytes)
+		title = eventorder.BoundWireStringJSON(title, eventorder.MaxWireLabelBytes)
 		st := "running"
 		switch upd["status"] {
 		case "completed":
@@ -3132,7 +3175,7 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 				turn.activityOpen[tcID] = title
 			}
 		}
-		diffText := boundWireStringJSON(extractDiffFromToolUpdate(upd), maxWireDiffBytes)
+		diffText := eventorder.BoundWireStringJSON(extractDiffFromToolUpdate(upd), eventorder.MaxWireDiffBytes)
 		p.mu.Unlock()
 		if tcID != "" {
 			presData := map[string]any{"name": title}
@@ -3152,8 +3195,8 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 		}
 		if diffText != "" {
 			p.notifier.DiffUpdated(scope, proxysdk.DiffUpdatedData{
-				DiffID: encodeDisjointWireID("grok-diff", rawTCID),
-				Diff:   boundWireStringJSON(diffText, proxysdk.MaxActivityJSONBytes),
+				DiffID: eventorder.EncodeDisjointWireID("grok-diff", rawTCID),
+				Diff:   eventorder.BoundWireStringJSON(diffText, proxysdk.MaxActivityJSONBytes),
 			})
 		}
 
@@ -3173,7 +3216,7 @@ func (p *Proxy) onSessionUpdate(owner *acp.Client, n acp.SessionNotification) {
 			steps = append(steps, proxysdk.PlanStep{ID: fmt.Sprintf("step-%d", i+1), Text: text, Status: status})
 		}
 		// R13-P1-1: Budget complete JSON-serialized plan steps strictly under frame limit.
-		steps = boundPlanSteps(steps, maxPlanPayloadJSONBytes)
+		steps = eventorder.BoundPlanSteps(steps, eventorder.MaxPlanPayloadJSONBytes)
 		p.mu.Unlock()
 		p.notifier.PlanUpdated(scope, proxysdk.PlanUpdatedData{PlanID: "plan-" + turn.turnID, Title: "Plan", Steps: steps})
 
@@ -3256,7 +3299,7 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 		return acp.PermissionResponse{Outcome: map[string]any{"outcome": "cancelled"}}
 	}
 	turn := s.activeTurn
-	intID := fmt.Sprintf("grok-perm-%d", p.intSeq.Add(1))
+	intID := proxysdk.NewInteractionID("grok-perm", p.intSeq.Add(1))
 	optMap := make(map[string]string, len(req.Options))
 	usedAct := make(map[string]bool, len(req.Options))
 	actions := make([]proxysdk.InteractionAction, 0, len(req.Options))
@@ -3269,7 +3312,7 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 		}
 		// R13-P1-2 & R14-P1-3: Bound option IDs and labels with reversible wireActID -> native OptionID mapping.
 		wireActID := o.OptionID
-		if wireActID == "" || len(wireActID) > 64 || jsonEncodedStringLen(wireActID) > 64 || usedAct[wireActID] {
+		if wireActID == "" || len(wireActID) > 64 || eventorder.JsonEncodedStringLen(wireActID) > 64 || usedAct[wireActID] {
 			wireActID = fmt.Sprintf("opt-%d", i+1)
 			for usedAct[wireActID] {
 				wireActID += "_"
@@ -3277,7 +3320,7 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 		}
 		usedAct[wireActID] = true
 		optMap[wireActID] = o.OptionID
-		label := boundWireStringJSON(o.Name, maxWireLabelBytes)
+		label := eventorder.BoundWireStringJSON(o.Name, eventorder.MaxWireLabelBytes)
 		if label == "" {
 			label = wireActID
 		}
@@ -3287,14 +3330,14 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 	if strings.TrimSpace(title) == "" {
 		title = "Grok permission request"
 	}
-	reqData, fitOK := boundInteractionRequest(proxysdk.InteractionRequestedData{
+	reqData, fitOK := eventorder.BoundInteractionRequest(proxysdk.InteractionRequestedData{
 		InteractionID: intID,
 		Title:         title,
 		Presentation:  proxysdk.InteractionPresentation{Kind: "approval"},
 		Inputs:        []proxysdk.InteractionInput{},
 		Actions:       actions,
 		Context:       req.ToolCall,
-	}, maxInteractionPayloadJSONBytes)
+	}, eventorder.MaxInteractionPayloadJSONBytes)
 	if !fitOK {
 		// R14-P1-3: Fail closed cleanly without dropping any decision option.
 		p.mu.Unlock()
@@ -3318,7 +3361,7 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 	scope := proxysdk.TurnScope{SessionID: s.id, StreamID: s.streamID, TurnID: turn.turnID, SourceTurnID: turn.sourceTurnID}
 	// R12-P1-4: Defer early permission publication until TurnStarted/running finishes.
 	if turn.publishingStart {
-		turn.deferredInts = append(turn.deferredInts, &grokDeferredInteraction{
+		turn.early = append(turn.early, grokEarly{
 			scope: scope,
 			intID: intID,
 			data:  reqData,
@@ -3833,7 +3876,7 @@ func (p *Proxy) onReverseRequest(owner *acp.Client, method string, rawParams jso
 		inputs, actions, optByAct, ctxMap = parseAskUserQuestionInputs(payload)
 	}
 
-	intID := fmt.Sprintf("grok-ext-%d", p.intSeq.Add(1))
+	intID := proxysdk.NewInteractionID("grok-ext", p.intSeq.Add(1))
 	ch := make(chan map[string]any, 1)
 	pi := &grokPendingInteraction{
 		interactionID: intID,
@@ -3842,14 +3885,14 @@ func (p *Proxy) onReverseRequest(owner *acp.Client, method string, rawParams jso
 		elicitFields:  elicitFields,
 		extReplyCh:    ch,
 	}
-	reqData, fitOK := boundInteractionRequest(proxysdk.InteractionRequestedData{
+	reqData, fitOK := eventorder.BoundInteractionRequest(proxysdk.InteractionRequestedData{
 		InteractionID: intID,
 		Title:         title,
 		Presentation:  presentation,
 		Inputs:        inputs,
 		Actions:       actions,
 		Context:       ctxMap,
-	}, maxInteractionPayloadJSONBytes)
+	}, eventorder.MaxInteractionPayloadJSONBytes)
 	if !fitOK {
 		// R14-P1-3: Fail closed cleanly without advertising a partial interaction.
 		p.mu.Unlock()
@@ -3863,7 +3906,7 @@ func (p *Proxy) onReverseRequest(owner *acp.Client, method string, rawParams jso
 	// R12-P1-4: Defer early x.ai/elicit and x.ai/ask_user_question publication until
 	// TurnStarted/running completes so waiting_interaction can never be overwritten.
 	if turn.publishingStart {
-		turn.deferredInts = append(turn.deferredInts, &grokDeferredInteraction{
+		turn.early = append(turn.early, grokEarly{
 			scope: scope,
 			intID: intID,
 			data:  reqData,

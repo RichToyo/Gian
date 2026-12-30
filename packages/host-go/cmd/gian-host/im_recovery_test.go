@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -25,9 +24,10 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest/requesttest"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/schedule"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
@@ -43,6 +43,7 @@ var question = regexp.MustCompile(`q-[a-z0-9-]+`)
 // and a q-fails turn ends with an error. Every message it gets is one line in the file "messages".
 // A message that is added to a turn gets its reply only when the file "steered" exists, if it is
 // q-late (the turn was over) or q-slow (the turn has it).
+// q-lost gets an ambiguous steer receipt. The file "asleep" blocks initialization.
 func TestIMStubAgent(t *testing.T) {
 	dir := os.Getenv("GIAN_TEST_IM_STUB")
 	if dir == "" {
@@ -80,7 +81,7 @@ func TestIMStubAgent(t *testing.T) {
 		for _, item := range input {
 			// A fresh agent gets a separate history primer. Questions in
 			// that history are not new turn inputs or stub commands.
-			if strings.HasSuffix(item.Text, "[End Gian context]") {
+			if strings.HasSuffix(item.Text, "[End Gian context]") || strings.Contains(item.Text, "Your memory directory is ") {
 				continue
 			}
 			text.WriteString(item.Text + "\n")
@@ -113,14 +114,22 @@ func TestIMStubAgent(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
+			provider := os.Getenv("GIAN_TEST_IM_PROVIDER")
+			if provider == "" {
+				provider = "claude"
+			}
+			caps := map[string]int{proxy.CapTurnSteer: 1, proxy.CapIntegrationMCPStreamHTTP: 1, proxy.CapInputLocalFile: 1, proxy.CapInputLocalImage: 1}
+			if _, err := os.Stat(filepath.Join(dir, "queue-only")); err == nil {
+				delete(caps, proxy.CapTurnSteer)
+			}
+			for _, err := os.Stat(filepath.Join(dir, "asleep")); err == nil; _, err = os.Stat(filepath.Join(dir, "asleep")) {
+				time.Sleep(5 * time.Millisecond)
+			}
 			reply(req.ID, proxy.InitializeResult{
-				Protocol: proxy.InitializeProtocolRes{Name: proxy.ProtocolName, Version: "2.3"},
-				Plugin:   proxy.InitializePluginRes{ID: "claude", Name: "Stub", Version: "1.0.0"},
-				Process:  proxy.InitializeProcessRes{Scope: proxy.ProcessScopeShared},
-				Capabilities: map[string]int{
-					proxy.CapTurnSteer: 1, proxy.CapIntegrationMCPStreamHTTP: 1,
-					proxy.CapInputLocalFile: 1, proxy.CapInputLocalImage: 1,
-				},
+				Protocol:     proxy.InitializeProtocolRes{Name: proxy.ProtocolName, Version: "2.3"},
+				Plugin:       proxy.InitializePluginRes{ID: provider, Name: "Stub", Version: "1.0.0"},
+				Process:      proxy.InitializeProcessRes{Scope: proxy.ProcessScopeShared},
+				Capabilities: caps,
 			})
 		case "catalog.list":
 			reply(req.ID, proxy.CatalogResult{CatalogRevision: "r1", Input: []proxy.InputDesc{{Type: "text"}}, ConfigOptions: []proxy.ConfigOption{}, SlashCommands: []proxy.SlashCommand{}})
@@ -149,6 +158,12 @@ func TestIMStubAgent(t *testing.T) {
 				}
 				reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
 				notify("turn.started", p.SessionID, p.StreamID, p.TurnID, map[string]any{})
+				switch {
+				case strings.Contains(text, "q-storm-fast-"):
+					time.Sleep(10 * time.Millisecond)
+				case strings.Contains(text, "q-storm-slow-"):
+					time.Sleep(300 * time.Millisecond)
+				}
 				if strings.Contains(text, "q-hold") {
 					write("c0", "Let me look.")
 					wait()
@@ -191,8 +206,8 @@ func TestIMStubAgent(t *testing.T) {
 				turnNotFound(req.ID)
 				continue
 			}
-			got("steer", p.TurnID, p.Input)
-			reply(req.ID, proxy.TurnAcceptedResult{Accepted: true, TurnID: p.TurnID})
+			text := got("steer", p.TurnID, p.Input)
+			reply(req.ID, proxy.TurnAcceptedResult{Accepted: !strings.Contains(text, "q-lost"), TurnID: p.TurnID})
 		case "turn.interrupt":
 			var p proxy.TurnInterruptParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -213,12 +228,22 @@ type imHost struct {
 	m2   *m2Runtime
 	m45  *m4m5Runtime
 	bus  *bus.Bus
+	hub  *ws.Hub
 	log  *bytes.Buffer
+
+	disableRequests bool
 }
 
+// Keep legacy wake coverage in the shared suite. Request-specific tests
+// exercise the real startup default without mutating process-wide settings.
 func newIMHost(t *testing.T) *imHost {
 	t.Helper()
-	h := &imHost{T: t, root: t.TempDir()}
+	return startIMHost(t, !requesttest.On())
+}
+
+func startIMHost(t *testing.T, disableRequests bool) *imHost {
+	t.Helper()
+	h := &imHost{T: t, root: t.TempDir(), disableRequests: disableRequests}
 	for _, dir := range []string{"proxies", "agent", "data"} {
 		if err := os.MkdirAll(filepath.Join(h.root, dir), 0o755); err != nil {
 			t.Fatal(err)
@@ -266,7 +291,7 @@ func (h *imHost) start() {
 	}
 	evBus, hub := bus.New(), ws.NewHub(ws.HubOptions{Logger: logger})
 	cfg := config.Config{DataDir: filepath.Join(h.root, "data"), ReleaseVersion: "0.8.4", InstanceID: "im-host",
-		BundledProxiesDir: filepath.Join(h.root, "proxies"), IMV2Enabled: true}
+		BundledProxiesDir: filepath.Join(h.root, "proxies"), IMV2Enabled: true, PARequestPathDisabled: h.disableRequests}
 	m2, err := newM2Runtime(ctx, cfg, db, evBus, hub, nil, logger)
 	if err != nil {
 		h.Fatal(err)
@@ -275,7 +300,7 @@ func (h *imHost) start() {
 	if err != nil {
 		h.Fatal(err)
 	}
-	h.db, h.m2, h.m45, h.bus = db, m2, m45, evBus
+	h.db, h.m2, h.m45, h.bus, h.hub = db, m2, m45, evBus, hub
 	m2.Sessions.ResumeQueues()
 }
 
@@ -380,6 +405,7 @@ func (h *imHost) assistant(name string) (pa.Bot, string) {
 	if err != nil {
 		h.Fatal(err)
 	}
+	h.eventually("the messenger to know "+name, func() bool { _, ok := h.m45.IMV2.LookupLocalBot(bot.ID); return ok })
 	var conv contract.Conversation
 	h.eventually("a conversation with "+name, func() bool {
 		conv, _, err = h.m45.IMV2.OpenLocalDM(h.Context(), bot.ID)
@@ -388,23 +414,17 @@ func (h *imHost) assistant(name string) (pa.Bot, string) {
 	return bot, conv.ID
 }
 
-// channel has the owner and some assistants. A message without a mention is for the only one.
+// channel has the owner and some assistants. A message without a mention is for the only one. It is
+// made in the way of the app, after which the messenger knows at once who is in it.
 func (h *imHost) channel(name string, bots ...pa.Bot) string {
 	h.Helper()
-	rt := h.m45.IMV2
-	conv, err := rt.LocalClient().CreateConversation(h.Context(), contract.CreateConversationCmd{
-		OpID: "create-" + name, Actor: rt.LocalOwner(), CompanyID: imv2.DefaultLocalCompanyID, Kind: contract.Channel, Name: name,
-	})
+	var members []string
+	for _, b := range bots {
+		members = append(members, "bot_"+b.ID)
+	}
+	conv, _, err := h.m45.IMV2.CreateLocalChannel(h.Context(), name, "", members, true)
 	if err != nil {
 		h.Fatal(err)
-	}
-	for _, b := range bots {
-		if err := rt.LocalClient().UpsertMember(h.Context(), contract.UpsertMemberCmd{
-			OpID: "add-" + name + b.ID, Actor: rt.LocalOwner(), ConversationID: conv.ID,
-			Member: contract.Member{Actor: contract.Actor{Kind: contract.Bot, ID: "bot_" + b.ID, HostID: rt.LocalHostID()}, HostID: rt.LocalHostID(), Role: contract.Participant},
-		}); err != nil {
-			h.Fatal(err)
-		}
 	}
 	return conv.ID
 }
@@ -429,7 +449,7 @@ func (h *imHost) answers(conv, root string) []string {
 	}
 	var out []string
 	for _, m := range msgs {
-		if m.Sender.Kind == contract.Bot && m.RootID == root {
+		if m.Sender.Kind == contract.Bot && m.RootID == root && !strings.HasPrefix(m.ClientMsgID, parequest.OwnPrefix) {
 			out = append(out, strings.TrimPrefix(m.Body, "Let me look.\n\n"))
 		}
 	}
@@ -460,11 +480,6 @@ func (h *imHost) exec(query string, args ...any) {
 	if _, err := h.db.Writer().Exec(query, args...); err != nil {
 		h.Fatal(err)
 	}
-}
-
-func (h *imHost) state(m contract.Message) (state string) {
-	_ = h.db.Reader().QueryRow(`SELECT state FROM im_wakes WHERE message_id = ?`, m.ID).Scan(&state)
-	return cmp.Or(state, "none")
 }
 
 // A nightly memory review comes while the assistant works for a channel. It starts after the turn,
@@ -611,7 +626,7 @@ func TestUnpostedAnswerIsPostedByTheNextStart(t *testing.T) {
 	m := h.say(conv, "q-hold", "")
 	h.agentGets("turn q-hold")
 	h.eventually("the turn to have it", func() bool { return h.state(m) == "accepted" })
-	h.m45.imReplies.unsub()
+	h.stopReplies()
 	h.release()
 	h.eventually("the turn to end", func() bool {
 		var n int
@@ -639,7 +654,7 @@ func TestPostedAnswerIsNotPostedAgain(t *testing.T) {
 	m := h.say(conv, "q-1", "")
 	h.answered(conv, "", "answer q-1")
 	h.eventually("the message to be done", func() bool { return h.state(m) == "done" })
-	h.exec(`UPDATE im_wakes SET state = 'accepted'`)
+	h.forgetTheEnd()
 	h.crash()
 	h.start()
 	h.eventually("the message to be done", func() bool { return h.state(m) == "done" })
@@ -817,8 +832,7 @@ func TestFirstStartAfterTheUpdateAnswersNothingOld(t *testing.T) {
 	for i := range 40 {
 		h.say(conv, fmt.Sprintf("q-lost-%d", i), "")
 	}
-	h.exec(`DELETE FROM im_wakes`)
-	h.exec(`DELETE FROM im_read_positions`)
+	h.keepNoRecords()
 	h.crash()
 	h.start()
 	h.nothingMore("turn q-1")
@@ -839,13 +853,14 @@ func TestOlderVersionInBetweenRepeatsNothing(t *testing.T) {
 	h.agentGets("turn q-1", "turn q-hold")
 	queued := h.say(conv, "q-queued", "")
 	h.eventually("the message to be queued", func() bool { return h.state(queued) == "accepted" })
-	h.exec(`CREATE TABLE before_wakes AS SELECT * FROM im_wakes`)
-	h.exec(`CREATE TABLE before_positions AS SELECT * FROM im_read_positions`)
+	restore := h.saveRecords()
 	h.crash()
 
 	h.start() // the older version from here on
-	h.eventually("the waiting message to run", func() bool { return strings.Contains(h.got(), "q-queued") })
 	h.release()
+	h.eventually("the answer to the waiting message", func() bool { // one that is sent right when its turn ends would get none
+		return strings.Contains(strings.Join(h.answers(conv, ""), " "), "q-queued")
+	})
 	for i := range 3 {
 		h.say(conv, fmt.Sprintf("q-old-%d", i), "")
 		h.eventually("an answer", func() bool {
@@ -854,22 +869,7 @@ func TestOlderVersionInBetweenRepeatsNothing(t *testing.T) {
 	}
 	got, answers := h.got(), h.answers(conv, "")
 	h.quit()
-
-	// Restore both snapshots between Hosts, after all cursor writers have stopped.
-	db, err := sql.Open("sqlite3", filepath.Join(h.root, "data", "gian-v2.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ExecContext(t.Context(), `
-		BEGIN IMMEDIATE;
-		DELETE FROM im_wakes;
-		DELETE FROM im_read_positions;
-		INSERT INTO im_wakes SELECT * FROM before_wakes;
-		INSERT INTO im_read_positions SELECT * FROM before_positions;
-		COMMIT;`)
-	if closeErr := db.Close(); err != nil || closeErr != nil {
-		t.Fatalf("restore older version: %v; close: %v", err, closeErr)
-	}
+	restore()
 
 	h.start()
 	h.nothingMore(strings.Split(got, "\n")...)
@@ -888,9 +888,9 @@ func TestOldAndRepeatedMessagesAreMarkedOnly(t *testing.T) {
 	h.agentGets("turn q-hang")
 	old, crashes, recent := h.say(conv, "q-old", ""), h.say(conv, "q-crash", ""), h.say(conv, "q-recent", "")
 	h.eventually("them to be stored", func() bool { return h.state(recent) == "open" })
-	h.exec(`UPDATE im_wakes SET sent_at = ? WHERE message_id = ?`, time.Now().Add(-61*time.Minute).UTC().Format(time.RFC3339Nano), old.ID)
-	h.exec(`UPDATE im_wakes SET sent_at = ? WHERE message_id = ?`, time.Now().Add(-59*time.Minute).UTC().Format(time.RFC3339Nano), recent.ID)
-	h.exec(`UPDATE im_wakes SET attempts = 3 WHERE message_id = ?`, crashes.ID)
+	h.age(old, 61*time.Minute)
+	h.age(recent, 59*time.Minute)
+	h.triedThreeTimes(crashes)
 	h.crash()
 	h.start()
 	h.answered(conv, "", "answer q-recent")
@@ -904,8 +904,9 @@ func TestOldAndRepeatedMessagesAreMarkedOnly(t *testing.T) {
 
 // The messenger's database refuses an answer for a while.
 func TestFailedPostIsTriedAgain(t *testing.T) {
-	defer func(d []time.Duration) { imReplyRetryDelays = d }(imReplyRetryDelays)
-	imReplyRetryDelays = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
+	delays := []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
+	defer func(today, store []time.Duration) { imReplyRetryDelays, parequest.PostRetries = today, store }(imReplyRetryDelays, parequest.PostRetries)
+	imReplyRetryDelays, parequest.PostRetries = delays, delays
 	h := newIMHost(t)
 	_, conv := h.assistant("Ada")
 	broken := func(on bool) {
@@ -936,7 +937,7 @@ func TestFailedPostIsTriedAgain(t *testing.T) {
 	h.answered(conv, "", "answer q-hold")
 	h.marked(first, "done")
 
-	imReplyRetryDelays[2] = 5 * time.Second
+	delays[2] = 5 * time.Second
 	_ = os.Remove(filepath.Join(h.root, "agent", "release"))
 	second := h.say(conv, "q-hold-2", "")
 	h.agentGets("turn q-hold", "turn q-hold-2")
@@ -956,8 +957,8 @@ func TestAnswerTheAssistantPostedIsNotPostedAgain(t *testing.T) {
 	m := h.say(conv, "q-hold", "")
 	h.agentGets("turn q-hold")
 	h.eventually("the turn to have it", func() bool { return h.state(m) == "accepted" })
-	h.m45.imWakes.MarkExplicitPosted(bot.ID, conv)
-	h.m45.imReplies.unsub()
+	h.countAnAnswer(bot, conv)
+	h.stopReplies()
 	h.release()
 	h.eventually("the turn to end", func() bool {
 		var n int

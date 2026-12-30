@@ -64,6 +64,8 @@ type SlackReactionItem struct {
 
 // SlackEvent represents the union of Slack Events API fields handled by the bridge.
 type SlackEvent struct {
+	Name       string `json:"name,omitempty"`
+	Topic      string `json:"topic,omitempty"`
 	AppID      string `json:"app_id"`
 	ReplyCount int    `json:"reply_count"`
 	Username   string `json:"username"`
@@ -89,6 +91,29 @@ type SlackEvent struct {
 	Item            *SlackReactionItem   `json:"item,omitempty"`
 
 	Metadata *SlackMessageMetadata `json:"metadata,omitempty"`
+}
+
+// Slack sends a channel object for rename events and a string for other
+// events. Normalize before lane selection, durable admission and replay.
+func (ev *SlackEvent) UnmarshalJSON(data []byte) error {
+	type event SlackEvent
+	var raw struct {
+		*event
+		Channel json.RawMessage `json:"channel"`
+	}
+	raw.event = (*event)(ev)
+	if err := json.Unmarshal(data, &raw); err != nil || len(raw.Channel) == 0 {
+		return err
+	}
+	if raw.Channel[0] != '{' {
+		return json.Unmarshal(raw.Channel, &ev.Channel)
+	}
+	var ch SlackChannel
+	if err := json.Unmarshal(raw.Channel, &ch); err != nil {
+		return err
+	}
+	ev.Channel, ev.Name = ch.ID, ch.Name
+	return nil
 }
 
 // SocketModeRunner connects to Slack Socket Mode, ACKs envelopes on admission,

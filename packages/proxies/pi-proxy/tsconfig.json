@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "NodeNext",
+    "resolveJsonModule": true,
+    "types": []
+  },
+  "files": ["manifest.json"]
+}

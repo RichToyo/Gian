@@ -9,6 +9,7 @@ import {
   useOperationStoreOptional,
   waitForRunSettle,
 } from '../../operations/use-operations.js';
+import { agentLook } from '../../transcript/authors.js';
 import { hostTime } from '../../utils/host-time.js';
 import { Button, EmptyLine, IconButton, Input, Row, Section, Select } from '../../ui/index.js';
 import { useSettingsAppData } from '../host.js';
@@ -81,11 +82,11 @@ function ArchiveBody() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const agents = useMemo(() => [...new Set(sessions.map(session => session.agent_name || session.executor))].sort(), [sessions]);
+  const agents = useMemo(() => [...new Set(sessions.map(session => agentLook(session).name))].sort(), [sessions]);
   const needle = query.trim().toLocaleLowerCase();
   const filtered = sessions.filter(session => {
     if (needle && !displaySessionName(session).toLocaleLowerCase().includes(needle)) return false;
-    if (agent !== 'all' && (session.agent_name || session.executor) !== agent) return false;
+    if (agent !== 'all' && agentLook(session).name !== agent) return false;
     if (workspaceId !== 'all' && (session.workspace_id ?? 'unfiled') !== workspaceId) return false;
     return true;
   });
@@ -125,7 +126,7 @@ function ArchiveBody() {
   return (
     <div id="settings-section-archive" data-settings-section="archive" data-testid="settings-archive-page">
       <div className="set-toolbar">
-        <Input className="set-search-grow" type="search" icon={<Search aria-hidden />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('settings.archive.search')} />
+        <Input className="set-search-grow" type="search" icon={<Search aria-hidden />} value={query} onValueChange={setQuery} placeholder={t('settings.archive.search')} />
         <Select value={agent} onValueChange={setAgent} aria-label={t('settings.archive.agentFilter')} options={[
           { value: 'all', label: t('settings.archive.allAgents') },
           ...agents.map(value => ({ value, label: value })),
@@ -145,7 +146,7 @@ function ArchiveBody() {
             key={session.id}
             className="is-line"
             label={displaySessionName(session)}
-            help={[session.agent_name || session.executor, repoOf(session.workspace_id), hostTime(session.updated_at) ? formatDayTime(hostTime(session.updated_at)) : null].filter(Boolean).join(' · ')}
+            help={[agentLook(session).name, repoOf(session.workspace_id), hostTime(session.updated_at) ? formatDayTime(hostTime(session.updated_at)) : null].filter(Boolean).join(' · ')}
             control={(
               <>
                 <IconButton

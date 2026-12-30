@@ -4,12 +4,14 @@
    Its header is content-head.css, its sections and rows are page.css.
    ============================================================ */
 
-.slb-optional { color: var(--text-2); font-size: var(--fs-small); }
+/* What is known of a saved thing, behind its name: a token's end, a date. */
+.slb-value { margin-left: 8px; color: var(--text-2); font-size: var(--fs-small); font-weight: var(--fw-regular); }
 
 /* What stands under a bot's row: what is wrong with it, a test, its new app. */
 .slb-under { display: flex; flex-direction: column; gap: 8px; }
 /* A code and what it means stand under each other. */
 .slb-note > .ui-notice-text { display: flex; flex-direction: column; gap: 4px; }
+.slb-note.is-narrow > .ui-notice-actions { flex-basis: 100%; }
 
 /* ---------- What a check found, one line for each thing it tries ---------- */
 .slb-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -23,7 +25,6 @@
 /* ---------- Connecting a bot ---------- */
 .slb-fields { container: ui-page / inline-size; display: flex; flex-direction: column; gap: 16px; }
 .slb-fields[hidden] { display: none; }
-.slb-paste { margin-top: 12px; }
 .slb-quiet { margin: 0; color: var(--text-2); font-size: var(--fs-small); line-height: 1.4; }
 .slb-secret { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-2); font-size: var(--fs-small); }
 .slb-secret svg { flex: none; width: 16px; height: 16px; }
@@ -41,6 +42,12 @@
 .slb-app-steps li { counter-increment: slb-app; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .slb-app-steps li > span:first-child { flex: 1 1 260px; min-width: 0; }
 .slb-app-steps li > span:first-child::before { content: counter(slb-app) ". "; color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* What an update adds, group by group. */
+.slb-adds { display: flex; flex-direction: column; gap: 12px; }
+.slb-adds p { margin: 0 0 4px; }
+.slb-adds ul { margin: 0; padding-left: 20px; }
+.slb-adds li { line-height: 1.5; }
+.slb-adds .mono { color: var(--text-2); font-size: var(--fs-small); }
 /* Beside the steps: another way to do them. */
 .slb-or { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .slb-or > span:first-child { flex: 1 1 260px; min-width: 0; }

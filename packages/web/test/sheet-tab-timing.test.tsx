@@ -552,6 +552,24 @@ describe('Sheet tab query timing (§4.5)', () => {
     });
   });
 
+  it('a diff nobody pinned makes way for the next one, a file waiting in Files stays', async () => {
+    vi.mocked(api.loadFile).mockResolvedValue({ content: 'A', size: 1 });
+    const { result } = renderWorkbench();
+    const diff = (id: string): DiffItem => ({
+      kind: 'diff', id, turn: 1, ts: 1,
+      files: [{ path: `src/${id}.ts`, add: 1, del: 0, hunks: [{ header: '@@ -1 +1 @@', lines: [{ kind: 'add', text: 'next' }] }] }],
+    });
+    const previews = () => result.current.wbTabs.filter(t => t.preview).map(t => t.name);
+
+    act(() => { void result.current.openFileInSheet('/tmp/w1/a.ts'); });
+    await waitFor(() => expect(previews()).toEqual(['a.ts']));
+    act(() => { void result.current.openTranscriptDiffInSheet(diff('one')); });
+    await waitFor(() => expect(previews()).toEqual(['a.ts', 'one.ts']));
+    act(() => { void result.current.openTranscriptDiffInSheet(diff('two')); });
+    await waitFor(() => expect(previews()).toEqual(['a.ts', 'two.ts']));
+    expect(result.current.wbTabs.filter(t => t.textDiff)).toHaveLength(1);
+  });
+
   it('a late file load never clobbers the preview tab a newer click replaced it with', async () => {
     const first = deferred<{ content: string; size: number } | null>();
     vi.mocked(api.loadFile).mockImplementation(() => first.promise);

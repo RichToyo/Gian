@@ -22,6 +22,8 @@
     "test/e2e",
     "packages/proxies/dsh-bridge/test",
     "packages/proxies/dsh-proxy/test",
+    "packages/proxies/minimax-proxy/test",
+    "packages/proxies/pi-proxy/test",
     "packages/proxies/zcode-proxy/test",
     "packages/chat-ui/test",
     "packages/remote-protocol/test",
@@ -431,9 +433,13 @@
         "packages/desktop/test/app-updater.test.ts",
         "packages/desktop/test/attention-client.test.ts",
         "packages/desktop/test/dock-badge.test.ts",
+        "packages/desktop/test/app-pixels.test.ts",
+        "packages/desktop/test/browser-activity.test.ts",
+        "packages/desktop/test/browser-cursor.test.ts",
         "packages/desktop/test/browser-domain.test.ts",
         "packages/desktop/test/browser-download.test.ts",
         "packages/desktop/test/browser-extension.test.ts",
+        "packages/desktop/test/browser-layout.test.ts",
         "packages/desktop/test/browser-permissions.test.ts",
         "packages/desktop/test/browser-popup.test.ts",
         "packages/desktop/test/browser-project.test.ts",
@@ -1276,6 +1282,26 @@
         "any"
       ],
       "runner": "dsh-proxy-node"
+    },
+    {
+      "id": "minimax-proxy-unit",
+      "patterns": ["packages/proxies/minimax-proxy/test/*.test.mjs"],
+      "module": "minimax-proxy",
+      "scope": "unit",
+      "purposes": ["regression", "contract"],
+      "sideEffects": ["none"],
+      "platforms": ["any"],
+      "runner": "scripts-node"
+    },
+    {
+      "id": "pi-proxy-unit",
+      "patterns": ["packages/proxies/pi-proxy/test/*.test.mjs"],
+      "module": "pi-proxy",
+      "scope": "unit",
+      "purposes": ["regression", "contract"],
+      "sideEffects": ["none"],
+      "platforms": ["any"],
+      "runner": "scripts-node"
     },
     {
       "id": "zcode-proxy-unit",

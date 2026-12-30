@@ -1,4 +1,4 @@
-import { GIAN_TOOL_METHODS, type GianToolMethod } from '@gian/shared';
+import { BROWSER_TAB_REUSE_GUIDANCE, GIAN_TOOL_METHODS, type GianToolMethod } from '@gian/shared';
 
 export type GianMcpToolName = GianToolMethod | 'gian_call';
 
@@ -379,11 +379,11 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
       session_id: id('Session ID.'),
       expected_queue_revision: id('Optional Queue revision for compare-and-write.'),
     }, ['session_id']), true),
-  read('browser.tabs', 'List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state.', input({}), true),
-  write('browser.open', 'Open a URL in Gian Browser. Omit tab_id to create a visible panel2 tab; provide tab_id to navigate an existing tab.', input({
+  read('browser.tabs', `List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state. ${BROWSER_TAB_REUSE_GUIDANCE}`, input({}), true),
+  write('browser.open', `Open a URL in Gian Browser. Omit tab_id to create a background tab. ${BROWSER_TAB_REUSE_GUIDANCE}`, input({
     url: { type: 'string', minLength: 1, maxLength: 8192, description: 'HTTP(S), gian-browser, or allowed about URL.' },
     tab_id: id('Existing Browser tab ID. Omit to create a tab.'),
-    activate: { type: 'boolean', description: 'Present a newly created tab in panel2. Defaults to true.' },
+    activate: { type: 'boolean', description: 'Accepted for compatibility. Automation never opens a closed Browser panel.' },
   }, ['url']), false, true),
   read('browser.snapshot', 'Read the page accessibility tree. Interactive nodes receive @e refs that can be used only with this snapshot_id and page generation.', input({
     tab_id: id('Browser tab ID.'),

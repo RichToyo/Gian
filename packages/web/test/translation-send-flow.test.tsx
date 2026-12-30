@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { DEFAULT_TRANSLATION_PREFERENCES, type TranslationRecord } from '@gian/shared';
-import { ChatUiI18nProvider } from '@gian/chat-ui';
+import { ChatUiI18nContext } from '@gian/chat-ui';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { EN } from '../src/i18n/en.js';
 import { useTranslation } from '../src/translation/use-translation.js';
@@ -27,7 +27,7 @@ const sentRecord: TranslationRecord = {
 const PENDING_KEY = 'gian.translation.pending-send.v1.s1';
 const DRAFT_KEY = 'gian.composer.draft.v4.s1';
 const wrap = (children: React.ReactNode) => <LocaleProvider locale="en">
-  <ChatUiI18nProvider t={key => EN[key] ?? key}>{children}</ChatUiI18nProvider>
+  <ChatUiI18nContext.Provider value={key => EN[key] ?? key}>{children}</ChatUiI18nContext.Provider>
 </LocaleProvider>;
 
 function draftText(): string | null {

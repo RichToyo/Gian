@@ -1,31 +1,9 @@
-// Theme resolution (Appearance phase 2): the `system` setting resolves
-// against the live OS dark-mode preference and the user's chosen light
-// theme; concrete themes pass through untouched.
+// The dark-mode preference of the OS, live. What `system` makes of it is in
+// skin-plumbing.test.ts.
 
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { resolveTheme, useSystemDark } from '../src/theme.js';
-
-describe('resolveTheme', () => {
-  it('passes concrete themes through regardless of the OS preference', () => {
-    expect(resolveTheme('light', true)).toBe('light');
-    expect(resolveTheme('light', false)).toBe('light');
-    expect(resolveTheme('warm', true)).toBe('warm');
-    expect(resolveTheme('dark', false)).toBe('dark');
-  });
-
-  it('resolves system to dark when the OS prefers dark, ignoring the light pick', () => {
-    expect(resolveTheme('system', true)).toBe('dark');
-    expect(resolveTheme('system', true, 'light')).toBe('dark');
-    expect(resolveTheme('system', true, 'warm')).toBe('dark');
-  });
-
-  it('resolves system to the chosen light theme in OS light mode, default warm', () => {
-    expect(resolveTheme('system', false)).toBe('warm');
-    expect(resolveTheme('system', false, 'light')).toBe('light');
-    expect(resolveTheme('system', false, 'warm')).toBe('warm');
-  });
-});
+import { useSystemDark } from '../src/theme.js';
 
 describe('useSystemDark', () => {
   it('tracks prefers-color-scheme changes live', () => {

@@ -4,8 +4,8 @@
 // (harness/app-conversations.html); so does the avatar at the foot of the rail.
 // One place each, in every window size, or it fails and says what moved. Also: nothing in the bar overlaps, and the frame
 // is as wide and high as styles/sizes.css says. And with a sidebar nobody has dragged,
-// its line stands in the middle between History and Search, and Search in the middle of
-// the window; the search lies on its field.
+// Search starts exactly where the content does, 9px after History, and stands in the middle
+// of the window; the search lies on its field.
 // Usage: node harness/check-top-bar.mjs [url of a running harness server]
 import assert from 'node:assert/strict';
 import { harnessAllow, harnessUrl, launchBrowser, offlinePage, startHarnessServer } from './acceptance/lib.mjs';
@@ -51,14 +51,11 @@ const failures = [];
 const seam = async (page, width) => {
   const at = () => page.evaluate(() => {
     const box = selector => { const r = [...document.querySelectorAll(selector)].map(element => element.getBoundingClientRect()).find(rect => rect.width > 0); return r ? { from: r.left, to: r.right } : null; };
-    // History as the eye sees it: the lines it draws, not its button.
-    const inks = [...document.querySelectorAll('[data-testid="topbar-history"] svg *')].map(node => ({ to: node.getBoundingClientRect().right, half: parseFloat(getComputedStyle(node).strokeWidth) / 2 * node.ownerSVGElement.getScreenCTM().a }));
-    return { side: box('.win:not(.side-over) .ide-sidebar'), history: { to: Math.max(...inks.map(ink => ink.to + ink.half)) }, search: box('[data-testid="topbar-search"]'), panel: box('.pal-modal') };
+    return { side: box('.win:not(.side-over) .ide-sidebar'), history: box('[data-testid="topbar-history"]'), search: box('[data-testid="topbar-search"]'), panel: box('.pal-modal') };
   });
   const { side, history, search } = await at();
   if (side) {
-    const before = side.to - history.to, after = search.from - side.to - 1;
-    if (Math.abs(before - after) > 1 || after < 5) failures.push(`${width}: the line has ${before} to History and ${after} to Search`);
+    if (search.from !== side.to || search.from - history.to !== 9) failures.push(`${width}: the content starts at ${side.to}, Search at ${search.from}, History ends at ${history.to}`);
     if (width >= 860 && Math.abs(search.from - (width - search.to)) > 0.01) failures.push(`${width}: Search is ${search.from} from the left and ${width - search.to} from the right`);
   }
   await page.getByTestId('topbar-search').click();

@@ -18,7 +18,8 @@ import { createOperationStore, entityFieldKey } from '../src/operations/store.js
 import {
   OperationDispatcherProvider,
   OperationStoreProvider,
-  useSessionsWithOverlays,
+  useOperationStore,
+  useStoreSessionsWithOverlays,
 } from '../src/operations/use-operations.js';
 
 function fixture(overrides: Partial<Session> = {}): Session {
@@ -400,7 +401,7 @@ describe('session overlay rendering (canonical + overlays)', () => {
     );
     const { result } = renderHook(() => {
       const [sessions, setSessions] = useState<Session[]>([canonical.s1!]);
-      return { merged: useSessionsWithOverlays(sessions), setSessions };
+      return { merged: useStoreSessionsWithOverlays(useOperationStore(), sessions), setSessions };
     }, { wrapper });
 
     expect(result.current.merged[0]?.name).toBe('Before');
@@ -433,7 +434,7 @@ describe('session overlay rendering (canonical + overlays)', () => {
     );
     const { result } = renderHook(() => {
       const [sessions] = useState<Session[]>([fixture()]);
-      return useSessionsWithOverlays(sessions);
+      return useStoreSessionsWithOverlays(useOperationStore(), sessions);
     }, { wrapper });
 
     act(() => {

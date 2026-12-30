@@ -209,6 +209,10 @@ func (r *Runtime) RegisterRoutesWithOptions(mux *http.ServeMux, opts im.HTTPOpti
 	mux.HandleFunc("GET /api/im/home", guard(r.handleListHome))
 	mux.HandleFunc("POST /api/im/home/{itemId}/done", guard(r.handleSetHomeDone))
 	mux.HandleFunc("GET /api/im/conversations/{id}/receipts", guard(r.handleListReceipts))
+	if q := r.Requests(); q != nil {
+		mux.HandleFunc("GET /api/im/conversations/{id}/requests", guard(q.listRequests))
+		mux.HandleFunc("POST /api/im/requests/{id}/retry", guard(q.retryRequest))
+	}
 	mux.HandleFunc("POST /api/im/conversations/{id}/messages/{messageId}/receipts/{botMemberId}/retry", guard(r.handleRetryReceipt))
 	mux.HandleFunc("GET /api/im/working", guard(r.handleWorkingBar))
 
@@ -1382,9 +1386,15 @@ func (r *Runtime) handleBotDMSync(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Runtime) handleListDirectoryMembers(w http.ResponseWriter, req *http.Request) {
-	writeJSON(w, http.StatusOK, im.MembersResponse{
-		Members: r.allDirectoryMembers(req.Context()),
-	})
+	members := r.allDirectoryMembers(req.Context())
+	if req.URL.Query().Get("include_slack") == "true" {
+		r.mu.RLock()
+		for _, p := range r.slackMembers {
+			members = append(members, im.Member{ID: p.ID, Kind: p.Kind, Status: im.MemberStatusActive, DisplayName: p.DisplayName, Handle: p.Handle, Metadata: p.Metadata})
+		}
+		r.mu.RUnlock()
+	}
+	writeJSON(w, http.StatusOK, im.MembersResponse{Members: members})
 }
 
 // --- Conversation, Channel Discovery & DM Handlers ---
@@ -1638,6 +1648,14 @@ func (r *Runtime) handleUpdateConversation(w http.ResponseWriter, req *http.Requ
 
 func (r *Runtime) handleDeleteConversation(w http.ResponseWriter, req *http.Request) {
 	id := req.PathValue("id")
+	query, err := url.ParseQuery(req.URL.RawQuery)
+	opt := query["archive_slack"]
+	if err != nil || len(opt) > 1 || (len(opt) == 1 && opt[0] != "true" && opt[0] != "false") {
+		writeJSON(w, 400, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	archive := query.Get("archive_slack") == "true"
+	bridge := r.localSlackManagement(req.Context(), id)
 	snap := r.snapshot()
 	if err := snap.client.DeleteConversation(req.Context(), contract.DeleteConversationCmd{
 		OpID:           uuid.NewString(),
@@ -1649,7 +1667,20 @@ func (r *Runtime) handleDeleteConversation(w http.ResponseWriter, req *http.Requ
 	}
 	r.unmarkHostJoined(req.Context(), id)
 	r.deleteConvCache(id)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	result := map[string]any{"ok": true}
+	code := ""
+	if bridge != nil {
+		code = bridge.ChannelDeleted(req.Context(), id, archive)
+	} else if archive {
+		code = "bridge_unavailable"
+	}
+	if archive {
+		result["slackArchived"] = code == ""
+	}
+	if code != "" {
+		result["slackWarning"] = code
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (r *Runtime) handleArchiveConversation(w http.ResponseWriter, req *http.Request) {
@@ -1709,9 +1740,17 @@ func (r *Runtime) handleJoinChannel(w http.ResponseWriter, req *http.Request) {
 		r.cacheConversation(conv)
 	}
 	r.emitChanged("conversations", id)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"conversation": toIMConversation(conv, members),
-	})
+	result := map[string]any{"conversation": toIMConversation(conv, members)}
+	r.syncSlackOwner(req.Context(), id, true, result)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (r *Runtime) syncSlackOwner(ctx context.Context, id string, join bool, result map[string]any) {
+	if bridge := r.localSlackManagement(ctx, id); bridge != nil {
+		if code := bridge.OwnerMembership(ctx, id, join); code != "" {
+			result["slackWarning"] = code
+		}
+	}
 }
 
 func (r *Runtime) handleLeaveChannel(w http.ResponseWriter, req *http.Request) {
@@ -1766,7 +1805,11 @@ func (r *Runtime) handleLeaveChannel(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	r.emitChanged("conversations", id)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	result := map[string]any{"ok": true}
+	if cErr == nil && conv.Kind == contract.Channel {
+		r.syncSlackOwner(req.Context(), id, false, result)
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (r *Runtime) handleBackfillConversation(w http.ResponseWriter, req *http.Request) {
@@ -1878,7 +1921,11 @@ func (r *Runtime) handleRemoveMember(w http.ResponseWriter, req *http.Request) {
 	for _, m := range members {
 		out = append(out, r.toIMMemberRich(m, snap.localHostID))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+	result := map[string]any{"members": out}
+	if isSelfLeave {
+		r.syncSlackOwner(req.Context(), id, false, result)
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (r *Runtime) discoverChannels(ctx context.Context, query string) ([]im.ChannelSearchResult, error) {
@@ -3440,22 +3487,6 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeHostOrSDKError(w http.ResponseWriter, err error) {
-	var he *im.HostError
-	if errors.As(err, &he) {
-		status := he.Status
-		if status == 0 {
-			status = im.HostErrorHTTPStatus(he.Code)
-		}
-		writeJSON(w, status, map[string]string{
-			"code":    string(he.Code),
-			"message": sanitizeErr(he.Cause),
-		})
-		return
-	}
-	writeSDKError(w, err)
 }
 
 func writeSDKError(w http.ResponseWriter, err error) {

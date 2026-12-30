@@ -63,9 +63,9 @@ body[data-skin^="slack-"] .ide-sidebar :is([aria-current="page"], .is-selected) 
 }
 /* The green of who is there is Slack's own, on every row. */
 body[data-skin^="slack-"] .ide-sidebar .ui-presence { --st-here: var(--slk-presence); }
-/* The rail is the window itself, whatever is painted there: light or dark like
-   its own words. */
-body .ide-rail {
+/* The rail and the top bar are the window itself, whatever is painted there:
+   light or dark like their own words. */
+body .ide-rail, body .ide-topbar {
   --rail-l: clamp(0.4, (l - 0.6) * 100, 0.88);
   --st-neutral: var(--text-2); --st-accent: var(--st-rail-unread, var(--badge-bg)); --st-unread: var(--st-rail-unread, var(--badge-bg));
   --st-ok: var(--st-rail-ok, oklch(from var(--text) var(--rail-l) 0.14 152)); --st-here: var(--st-ok);
@@ -146,6 +146,20 @@ body .ide-rail .rail-go.on { --st-unread: var(--st-rail-on-unread, var(--badge-b
 /* Both ends are written: an open one is worked out anew for each dot. */
 @keyframes ui-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 :root[data-still] .ui-dot.is-moving, :root[data-still] .ui-word.is-moving::before, :root[data-still] .ui-chip.is-moving::before { animation: none; }
+
+/* An agent at work: a tint of the colour of work with a fine edge, and a light
+   that passes over it, slower than anything that turns, and then rests. Only
+   `transform` moves, so nothing is laid out or painted again. With Reduce
+   Motion the tint stays and no light passes. */
+.ui-at-work { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; background: color-mix(in srgb, var(--st-ok) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-ok) 20%, transparent); pointer-events: none; }
+.ui-at-work > i { position: absolute; inset: 0 auto 0 0; width: 90%; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--st-ok) 5%, transparent) 25%, color-mix(in srgb, var(--st-ok) 16%, transparent) 50%, color-mix(in srgb, var(--st-ok) 5%, transparent) 75%, transparent); transform: translateX(-101%); animation: ui-light var(--time-light) ease-in-out infinite; }
+@keyframes ui-light { 0% { transform: translateX(-101%); } 75%, 100% { transform: translateX(112%); } }
+
+/* ---------- The corner of an icon ---------- */
+/* What goes on behind a button. The icon has a hole there, as an avatar has. */
+.ui-marked { position: relative; display: inline-flex; }
+.ui-marked > svg { -webkit-mask: radial-gradient(circle at calc(100% - 2px) 2px, transparent 4.75px, #000 5.25px); mask: radial-gradient(circle at calc(100% - 2px) 2px, transparent 4.75px, #000 5.25px); }
+.ui-marked > .ui-dot { position: absolute; top: -1px; right: -1px; }
 
 /* ---------- How much ---------- */
 .ui-meter { display: block; flex: none; box-sizing: border-box; height: 4px; overflow: hidden; border-radius: var(--r-pill); background: var(--surface-3); }

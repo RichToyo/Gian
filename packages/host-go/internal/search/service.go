@@ -331,29 +331,6 @@ func (s *Service) DeleteDocument(ctx context.Context, documentID string) error {
 	return tx.Commit()
 }
 
-// DeleteBySession removes all indexed documents associated with a session.
-func (s *Service) DeleteBySession(ctx context.Context, sessionID string) error {
-	if s.db == nil {
-		return fmt.Errorf("search: database unavailable")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	tx, err := s.db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM search_documents WHERE session_id = ?`, sessionID); err != nil {
-		return err
-	}
-	if _, err := bumpIndexRevisionTx(ctx, tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 type cursorPayload struct {
 	V             int    `json:"v"`
 	Endpoint      string `json:"endpoint"`
@@ -1238,27 +1215,6 @@ func (s *Service) countSearchableSourceRows(ctx context.Context) int {
 			(SELECT COUNT(*) FROM im_messages)
 	`).Scan(&cnt)
 	return cnt
-}
-
-// InvalidateBackfill marks the persistent search backfill state dirty so subsequent
-// queries reindex newly imported or mutated records before serving results (R2-11).
-func (s *Service) InvalidateBackfill(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	return s.db.Settings().SetRaw(ctx, backfillCompleteConfigKey, "0")
-}
-
-// InvalidateBackfillTx marks the persistent search backfill state dirty inside an active transaction (R2-11).
-func InvalidateBackfillTx(ctx context.Context, tx *sql.Tx) error {
-	if tx == nil {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO config (key, value, updated_at) VALUES (?, '0', datetime('now'))
-		ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = datetime('now')
-	`, backfillCompleteConfigKey)
-	return err
 }
 
 // ensureBackfilledIfNeeded automatically backfills a freshly imported, re-imported, or

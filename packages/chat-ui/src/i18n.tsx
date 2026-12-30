@@ -2,12 +2,11 @@
  * i18n for `@gian/chat-ui`. The package is pure presentation: it owns its
  * message KEYS and an English fallback table so components render standalone
  * (tests, fixtures), while the host app injects its own translator through
- * `ChatUiI18nProvider` — Gian Web passes its existing locale-aware `t`, so
+ * `ChatUiI18nContext` — Gian Web passes its existing locale-aware `t`, so
  * product copy keeps one source of truth in the app's locale tables.
  */
 
 import { createContext, useContext } from 'react';
-import type { ReactNode } from 'react';
 
 export const CHAT_UI_MESSAGE_KEYS = [
   'translation.sentLabel',
@@ -308,16 +307,6 @@ export type ChatUiTranslate = (key: ChatUiMessageKey) => string;
 const defaultT: ChatUiTranslate = key => CHAT_UI_DEFAULT_EN[key] ?? key;
 
 export const ChatUiI18nContext = createContext<ChatUiTranslate>(defaultT);
-
-export function ChatUiI18nProvider({
-  t,
-  children,
-}: {
-  t: ChatUiTranslate;
-  children?: ReactNode;
-}) {
-  return <ChatUiI18nContext.Provider value={t}>{children}</ChatUiI18nContext.Provider>;
-}
 
 export function useChatUiT(): ChatUiTranslate {
   return useContext(ChatUiI18nContext);

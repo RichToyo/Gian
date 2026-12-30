@@ -9,7 +9,6 @@ import { EN } from '../src/i18n/en.js';
 import {
   buildCronFromSpec,
   DEFAULT_CUSTOM_FREQUENCY,
-  formatInterval,
   formatNextRun,
   formatScheduleDateTime,
   frequencySummary,
@@ -241,15 +240,6 @@ describe('formatScheduleDateTime', () => {
   it('formats a deterministic local YYYY-MM-DD HH:mm', () => {
     expect(formatScheduleDateTime('2026-09-03T04:00:00.000Z')).toMatch(/^Sep [23](, \d{4})?, \d{2}:\d{2}$/);
     expect(formatScheduleDateTime('garbage')).toBe('garbage');
-  });
-});
-
-describe('formatInterval', () => {
-  it('picks the largest exact unit', () => {
-    expect(formatInterval(86_400_000 * 2)).toBe('2d');
-    expect(formatInterval(3_600_000 * 6)).toBe('6h');
-    expect(formatInterval(300_000)).toBe('5m');
-    expect(formatInterval(390_000)).toBe('7m');
   });
 });
 

@@ -53,8 +53,8 @@ func TestBotProviderContextAndSteer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Always reply in a thread", "top_level: true", "also_send: true",
-		"at most once per turn", "2-4 short sequential im.messages.send", "im.messages.search", "Delegate coding", "stay silent or react",
-		"Quick-ack rule: after pa.delegate succeeds",
+		"at most once per turn", "2-4 short sequential im_send", "im_find", "Ordinary assistant text is not delivered to IM", "Use im_send for IM", "pa.connectors.list {}", "Delegate coding", "stay silent or react",
+		"Quick-ack rule: after worker_delegate succeeds",
 		"in the same turn",
 		"instead of running extra serial rounds before replying",
 		"gian_pa_call canonical params",
@@ -85,7 +85,7 @@ func TestPAQuickAckRulePresentInBotCharter(t *testing.T) {
 	m := &Manager{db: db}
 	charter := m.botCharter(ctx, sess.ID)
 	for _, want := range []string{
-		"Quick-ack rule: after pa.delegate succeeds",
+		"Quick-ack rule: after worker_delegate succeeds",
 		"send your brief owner acknowledgment in the same turn",
 		"instead of running extra serial rounds before replying",
 	} {

@@ -4,7 +4,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { HistoryCommitBody } from '../src/components/HistoryCommitBody.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { GroupSlotsProvider } from '../src/bots/groups/GroupSlotsProvider.js';
 import { markScheduleDeleting, unmarkScheduleDeleting, useScheduleDetail } from '../src/controllers/use-schedules.js';

@@ -53,13 +53,16 @@ describe('the widths on the screen', () => {
   const widths = (over: Partial<Wanted>, open = true) => { const w = wanted(over); return fitWidths(w, fitWindow(w), open); };
 
   it('are what somebody chose while there is room, and the default follows the window', () => {
-    expect(widths({ sidebar: 420, panel2: 600 })).toMatchObject({ sidebar: 420, panel2: 600 });
+    expect(widths({ sidebar: 420, panel2: 500 })).toMatchObject({ sidebar: 420, panel2: 500 });
     expect(widths({}).sidebar).toBe(defaultSidebarWidth(1440));
   });
 
   it('give the extra back in a smaller window, and never less than the least', () => {
-    // The sidebar gives back only what Panel 2 at its usual width needs.
-    expect(widths({ window: 1100, sidebar: 560, panel2: 410 })).toMatchObject({ sidebar: 1100 - RAIL_WIDTH - FRAME_EDGE - PANE_MIN - FRAME_GUTTER - 410, panel2: 410 });
+    // The sidebar gives back only what Panel 2 at its usual width needs, and is no wider than the content.
+    const beside = (window: number) => window - RAIL_WIDTH - FRAME_EDGE - FRAME_GUTTER - 410;
+    expect(widths({ window: 1100, sidebar: 440, panel2: 410 })).toMatchObject({ sidebar: beside(1100) / 2, main: beside(1100) / 2, panel2: 410 });
+    expect(widths({ window: 1040, sidebar: 440, panel2: 410 })).toMatchObject({ sidebar: beside(1040) - PANE_MIN, main: PANE_MIN, panel2: 410 });
+    expect(widths({ sidebar: 420, panel2: 600 })).toMatchObject({ sidebar: 420, main: 420, panel2: 1440 - RAIL_WIDTH - FRAME_EDGE - FRAME_GUTTER - 840 });
     expect(widths({ window: 700, panel2: 900 })).toMatchObject({ panel2: 700 - RAIL_WIDTH - FRAME_EDGE - FRAME_GUTTER - PANE_MIN });
     expect(widths({ window: 390, panel2: 900 }).panel2).toBe(RIGHT_PANEL_WIDTH.min);
     expect(widths({ window: 390 }).sidebar).toBeGreaterThanOrEqual(SIDEBAR_WIDTH.min);
@@ -67,20 +70,23 @@ describe('the widths on the screen', () => {
 
   it('whatever is wanted, the panes that show keep their 300', () => {
     for (let window = 300; window <= 2000; window += 7) {
-      for (const sidebar of [null, 180, 320, 560]) for (const panel2 of [null, 300, 410, 900]) for (const panes of [1, 2]) for (const sidePane of [false, true]) for (const open of [true, false]) {
+      for (const sidebar of [null, 180, 320, 450, 560]) for (const panel2 of [null, 300, 410, 900]) for (const panes of [1, 2]) for (const sidePane of [false, true]) for (const open of [true, false]) {
         const want = { window, sidebar, panel2, panes, sidePane };
         const fit = fitWindow(want);
         const width = fitWidths(want, fit, open);
         if (window < 364) continue;
         const main = window - RAIL_WIDTH - FRAME_EDGE - (open && fit.sidebar === 'beside' ? width.sidebar : 0) - (panel2 !== null && fit.panel2 === 'beside' ? FRAME_GUTTER + width.panel2 : 0);
         expect(main, JSON.stringify({ want, fit, width })).toBeGreaterThanOrEqual(PANE_MIN * (fit.panes === 'all' ? panes : 1));
+        expect(main, JSON.stringify({ want, fit, width })).toBe(width.main);
+        if (open && fit.sidebar === 'beside') expect(main, JSON.stringify({ want, fit, width })).toBeGreaterThanOrEqual(width.sidebar);
       }
     }
   });
 
   it('a drag ends where the main pane has its least', () => {
-    expect(widths({ window: 1800, panel2: 380 })).toMatchObject({ sidebarMax: 560 });
-    expect(widths({ window: 1200, panel2: 380 })).toMatchObject({ sidebarMax: 452 });
+    expect(widths({ window: 1800, panel2: 380 })).toMatchObject({ sidebarMax: 450 });
+    expect(widths({ window: 1200, panel2: 380 })).toMatchObject({ sidebarMax: 376 });
+    expect(widths({ window: 1040, panel2: 380 })).toMatchObject({ sidebarMax: 292 });
     expect(widths({ window: 1400, panel2: 380, sidebar: 280 }).panel2Max).toBe(752);
     expect(widths({ window: 1400, panel2: 380, sidebar: 280 }, false).panel2Max).toBe(1032);
     expect(widths({ window: 1400, panel2: 380, sidebar: 280, panes: 2 }).panel2Max).toBe(452);

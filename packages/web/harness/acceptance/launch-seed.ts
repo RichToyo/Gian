@@ -86,6 +86,22 @@ const CATALOGS: Record<string, ProviderLaunchCatalog> = {
       { key: 'LOG_LEVEL', secretRecommended: false, description: 'Diagnostic log verbosity.' },
     ],
   },
+  'io.minimax.code': {
+    pluginId: 'io.minimax.code', displayName: 'MiniMax Code', supported: true, verifiedVersionMin: '0.9.3', verifiedVersionMax: '0.9.3',
+    lockedArgs: [
+      lock('acp', 'Gian starts the ACP server.'), lock('login', 'Use the login terminal.'), lock('--profile', 'Use the agent home.', { takesValue: true }),
+      lock('--help', 'Conflicts with ACP startup.', { aliases: ['-h'] }), lock('--version', 'Conflicts with ACP startup.', { aliases: ['-V'] }),
+    ],
+    suggestedArgs: [],
+    lockedEnv: [
+      { key: 'GIAN_', prefix: true, reason: 'Managed by Gian.' }, { key: 'HOME', reason: 'Managed by Gian.' },
+      { key: 'PATH', reason: 'Managed by Gian.' }, { key: 'MINIMAX_DATA_DIR', reason: 'Use the agent home.' },
+    ],
+    suggestedEnv: [
+      { key: 'MCODE_PROVIDER_API_KEY', secretRecommended: true, description: 'MiniMax API key.' },
+      { key: 'MCODE_REGION', secretRecommended: false, description: 'MiniMax account region: cn or global.' },
+    ],
+  },
   codex: {
     pluginId: 'codex', displayName: 'Codex', supported: true, verifiedVersionMin: '0.40.0', verifiedVersionMax: '0.999.99',
     lockedArgs: [
@@ -147,6 +163,7 @@ function seededLaunch(agent: UserAgentStatus, notSet: boolean): AgentLaunchConfi
     return config(['--append-system-prompt', 'Answer briefly.', '--max-turns', '40'], [{ key: 'MY_API_TOKEN', secret: true, unset: notSet }, { key: 'LOG_LEVEL', secret: false, value: 'info' }]);
   }
   if (agent.pluginId === 'codex') return config(['--config', 'profile=work'], [{ key: 'MY_API_TOKEN', secret: true }]);
+  if (agent.pluginId === 'io.minimax.code') return config([], [{ key: 'MCODE_PROVIDER_API_KEY', secret: true }, { key: 'MCODE_REGION', secret: false, value: 'global' }]);
   return config([], [], false);
 }
 
@@ -189,13 +206,15 @@ function managedArgs(agent: UserAgentStatus): AgentLaunchManagedArgToken[] {
     );
   }
   if (agent.pluginId === 'codex') return tokens('app-server', '--listen', 'stdio://');
+  if (agent.pluginId === 'io.minimax.code') return tokens('acp');
   return [];
 }
 
 function managedEnv(agent: UserAgentStatus, bin: string): AgentLaunchEnvPreviewEntry[] {
   const env: Record<string, string> = agent.pluginId === 'claude'
     ? { CLAUDE_CONFIG_DIR: '~/.gian/agents/claude', DISABLE_AUTOUPDATER: '1', GIAN_RUNTIME_BIN: bin }
-    : agent.pluginId === 'codex' ? { CODEX_HOME: agent.home?.path ?? '~/.gian/agents/codex', GIAN_RUNTIME_BIN: bin } : {};
+    : agent.pluginId === 'codex' ? { CODEX_HOME: agent.home?.path ?? '~/.gian/agents/codex', GIAN_RUNTIME_BIN: bin }
+      : agent.pluginId === 'io.minimax.code' ? { MINIMAX_DATA_DIR: agent.home?.path ?? '', GIAN_RUNTIME_BIN: bin } : {};
   return [
     ...Object.keys(env).sort().map(key => ({ key, value: env[key]!, secret: false, source: 'gian' as const })),
     { key: 'GIAN_HOST_BINDING_KEY', value: MASK, secret: true, source: 'gian' as const },

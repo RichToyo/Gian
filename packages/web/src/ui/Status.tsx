@@ -87,6 +87,18 @@ export function Presence({ state, says, className, children, ...rest }: Presence
   );
 }
 
+/** An icon with a state in its corner: what goes on behind the button while it
+ *  can't be seen (v0.8.6). The icon has a hole there, as an avatar has for its
+ *  dot. The button around it says it in words. */
+export const Marked = ({ state, children }: { state: StatusState; children: ReactNode }) => (
+  <span className="ui-marked">{children}<Status state={state} as="dot" small beside /></span>
+);
+
+/** An agent works in what this lies under (v0.8.6): a quiet light in the colour
+ *  of work that passes slowly. It fills its parent, behind the words, and moves
+ *  nothing. */
+export const AtWork = () => <span className="ui-at-work" aria-hidden><i /></span>;
+
 export interface CountProps extends Rest {
   n: number;
   /** `badge`: in the theme's badge colour, for you. `needs`: amber, waits for

@@ -6,7 +6,7 @@ import {
   FOLDER_LIMIT, FolderGatedError, canBrowse, completeFolder, displayPath, expandPath, listFolder, trimSlash, useRecentFolders,
   type FolderEntry, type TreeRoot,
 } from './folder-nav.js';
-import { named, tip, IconButton, Menu, type MenuEntry, Button } from '../ui/index.js';
+import { named, tip, IconButton, LiveInput, Menu, type MenuEntry, Button } from '../ui/index.js';
 import { keyText } from '../shortcut-prefs.js';
 
 /** Where the bar can go: beside a Session (its Files), and in the rail's Files. */
@@ -169,9 +169,9 @@ function GotoPopover({ start, home, trees, onGo, onClose }: {
       <label className="s8-goto-in">
         <Folder aria-hidden />
         <span className="s8-goto-field">
-          <input autoFocus value={value} spellCheck={false} aria-label={t('panels8.folder.goto.input')} data-testid="s8-goto-input"
+          <LiveInput autoFocus value={value} spellCheck={false} aria-label={t('panels8.folder.goto.input')} data-testid="s8-goto-input"
                  aria-controls="s8-goto-rows" aria-activedescendant={rows.length ? `s8-goto-row-${selected}` : undefined}
-                 onChange={event => { setValue(event.target.value); setMoved(false); }} onKeyDown={onKey} />
+                 onValueChange={words => { setValue(words); setMoved(false); }} onKeyDown={onKey} />
           {ghost && <span className="s8-goto-ghost" aria-hidden><span>{value}</span>{ghost}</span>}
         </span>
       </label>

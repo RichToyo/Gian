@@ -12,14 +12,18 @@ import (
 func TestSoloChannelMembership(t *testing.T) {
 	ctx := context.Background()
 	var wakes []string
-	rt, err := NewRuntime(ctx, Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(_ context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
+	rt, err := NewRuntime(ctx, EitherWay(t, Options{DataDir: t.TempDir(), StandaloneHostID: "fixture", WakeFunc: func(_ context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
 		wakes = append(wakes, r.LocalBotID)
 		return im.BotWakeResult{}, nil
-	}})
+	}}, "one", "two"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rt.Close(ctx)
+	lanes := rt.wakes
+	if q := rt.Requests(); q != nil {
+		lanes = q.sends.lanes
+	}
 	owner := rt.LocalOwner()
 	for _, id := range []string{"one", "two"} {
 		rt.RegisterLocalBot(LocalBot{ID: id, MemberID: "bot_" + id, Handle: id})
@@ -39,7 +43,7 @@ func TestSoloChannelMembership(t *testing.T) {
 		rt.wakeForMessage(ctx, msg, false, nil)
 		for _, id := range []string{"one", "two"} {
 			handled := make(chan struct{})
-			rt.wakes.Go(id, func(context.Context) { close(handled) })
+			lanes.Go(id, func(context.Context) { close(handled) })
 			<-handled
 		}
 		if fmt.Sprint(wakes) != "["+want+"]" {

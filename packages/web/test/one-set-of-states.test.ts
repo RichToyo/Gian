@@ -41,7 +41,7 @@ describe('where the keyboard is', () => {
       '.agent-arg-field': /\.agent-arg:focus-within|\.agent-arg-field/, '.browser-address input': /\.browser-address input:focus/,
       '.composer-native-select select, .composer-native-input input': /composer-native-/, '.ui-menu-field input:not([type="range"])': /\.ui-menu-field input:not\(\[type="range"\]\):focus/,
       '.ui-menu-filter input': /\.ui-menu-filter:focus-within/, '.ui-input, .ui-select': /\.ui-input:is\(:focus/, '.ui-input-box > input': /\.ui-input:is\(:focus, :focus-within\)/,
-      '.tm-item:focus-visible': /\.tm-item:focus-visible \.tm-tick/, '.side-sash, .rp-sash': /\.side-sash:focus-visible::after/, '.pane-resize': /\.pane-resize:focus-visible::after/,
+      '.tm-item:focus-visible': /\.tm-item:focus-visible \.tm-tick/, '.side-sash, .rp-sash, .sash': /\.side-sash:focus-visible::after/, '.sash': /\.sash:focus-visible::after/, '.pane-resize': /\.pane-resize:focus-visible \+ \.right-pane::after/,
       '.crop8-stage': /\.crop8-stage:focus-visible/, '.ui-pick-row': /\.ui-pick-row:focus-visible/, '.rail-go:focus-visible': /\.rail-go:focus-visible \.rail-ic/,
       '.chat-column [data-author="user"]:focus-visible': /\[data-author="user"\]:focus-visible \.user-text/, '.bot-memory .bot-memory-source': /bot-memory-source/, '.s8-goto-field input': /\.s8-goto-field/, '.ui-name-field:focus': /\.ui-name-field:focus/,
     };

@@ -14,10 +14,13 @@ import (
 var BundledProxyVersions = map[string]string{
 	"claude":              "0.8.1",
 	"codex":               "0.8.1",
+	"works.earendil.pi":   "0.1.0",
 	"io.gian.antigravity": "0.8.1",
 	"kimi":                "0.8.1",
+	"io.minimax.code":     "0.1.0",
 	"grok":                "0.8.1",
 	"ai.deepseek.harness": "0.8.1",
+	"com.zhipu.zcode":     "0.8.2",
 }
 
 // BundledProxyVersion returns the canonical bundled Go proxy version for pluginID,

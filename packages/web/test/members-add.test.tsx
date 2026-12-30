@@ -12,10 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import { resetSlackBridgeCapability } from '../src/settings/slack-bridge/capability.js';
+import { resetSlackWatch } from '../src/settings/slack-bridge/slack-watch.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import { __resetBotsStoreForTests, useBots } from '../src/bots/bots-store.js';
 
@@ -126,7 +127,7 @@ const inChannel = () => [...panel().querySelectorAll('li[data-testid^="member-"]
 const status = () => screen.getByTestId('members-status');
 const pick = (name: RegExp) => within(picker()).getByRole('checkbox', { name });
 
-beforeEach(() => { clearScopeMemory(); localStorage.clear(); resetSlackBridgeCapability(); __resetBotsStoreForTests(); });
+beforeEach(() => { clearScopeMemory(); localStorage.clear(); resetSlackBridgeCapability(); resetSlackWatch(); __resetBotsStoreForTests(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Add member', () => {

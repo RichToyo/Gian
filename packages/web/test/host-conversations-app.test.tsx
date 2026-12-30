@@ -346,9 +346,10 @@ describe('App behind the conversations probe', () => {
     const before = socket.sent.length;
     await user.click(within(card).getByRole('button', { name: 'Allow once' }));
     const frames = socket.sent.slice(before).map(frame => JSON.parse(frame) as Record<string, unknown>);
-    expect(frames.find(frame => frame.type === 'approval:resolve')).toMatchObject({
-      type: 'approval:resolve', session_id: 'worker', approval_id: 'interaction', decision: 'allow_once', native_option_id: 'once',
-    });
+    // The Host calls every option it doesn't know `allow_once`: the option goes out by its id alone.
+    const answer = frames.find(frame => frame.type === 'approval:resolve');
+    expect(answer).toMatchObject({ type: 'approval:resolve', session_id: 'worker', approval_id: 'interaction', native_option_id: 'once' });
+    expect(answer).not.toHaveProperty('decision');
     // Answered (v0.8.5): nothing is left to press.
     expect(within(card).queryByRole('button')).toBeNull();
   });

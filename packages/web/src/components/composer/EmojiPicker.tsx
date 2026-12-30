@@ -12,7 +12,7 @@ import { Clock, Flag, Hand, Lightbulb, Leaf, Plane, Search, Shapes, Smile, Troph
 import { useT } from '../../i18n/index.js';
 import { cx } from '../../ui/cx.js';
 import { dropAt, pageZoom, windowSize } from '../../ui/place.js';
-import { IconButton, named } from '../../ui/index.js';
+import { IconButton, LiveInput, named, ofInputMethod } from '../../ui/index.js';
 import { findEmoji, rememberEmoji, setEmojiTone, toned, useEmoji, useEmojiPrefs, type Emoji } from './emoji.js';
 import './emoji-picker.css';
 
@@ -152,7 +152,7 @@ export function EmojiPicker({ anchor, label, only, first, isChosen, note, onPick
     mark(other.from + Math.min(other.emoji.length - 1, (down ? 0 : lastRow(other.emoji.length)) + (place % PER_ROW)));
   };
   const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return;
+    if (ofInputMethod(event)) return;
     const typing = query !== '' && marked === null;
     if (event.key === 'Escape') onClose(true);
     else if (event.key === 'ArrowDown') walk(true);
@@ -185,9 +185,9 @@ export function EmojiPicker({ anchor, label, only, first, isChosen, note, onPick
       )}
       <label className="emoji-search">
         <Search aria-hidden />
-        <input ref={fieldRef} value={query} placeholder={t(only ? 'emoji.search.these' : 'emoji.search')} aria-label={t(only ? 'emoji.search.these' : 'emoji.search')} spellCheck={false} role="combobox" aria-expanded="true"
+        <LiveInput ref={fieldRef} value={query} placeholder={t(only ? 'emoji.search.these' : 'emoji.search')} aria-label={t(only ? 'emoji.search.these' : 'emoji.search')} spellCheck={false} role="combobox" aria-expanded="true"
                aria-autocomplete="list" aria-controls={id} aria-activedescendant={now === null ? undefined : `${id}-${now}`}
-               onChange={event => { setQuery(event.target.value); setMarked(null); if (listRef.current) listRef.current.scrollTop = 0; }} />
+               onValueChange={words => { setQuery(words); setMarked(null); if (listRef.current) listRef.current.scrollTop = 0; }} />
       </label>
       <div ref={listRef} id={id} className="emoji-list" role="listbox" aria-label={label}
            onPointerMove={event => { const to = at(event.target); if (to !== null && to !== now) setMarked(to); }}

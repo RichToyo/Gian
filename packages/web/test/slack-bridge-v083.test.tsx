@@ -102,8 +102,8 @@ describe('the capability gate (features.slackBridge)', () => {
   it('offers the Slack Bridge search entries only when the bridge is available', () => {
     const ids = (available: boolean) => availableSettingEntries({ slackBridge: available }).map(entry => entry.id).filter(id => id.startsWith('slackBridge'));
     expect(ids(false)).toEqual([]);
-    expect(ids(true)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.ownerToken', 'slackBridge.appManagement']);
-    expect(availableSettingEntries({ slackBridge: false })).toHaveLength(SETTINGS_SEARCH_REGISTRY.length - 4);
+    expect(ids(true)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.workspace', 'slackBridge.ownerToken', 'slackBridge.appManagement', 'slackBridge.member', 'slackBridge.autoChannels']);
+    expect(availableSettingEntries({ slackBridge: false })).toHaveLength(SETTINGS_SEARCH_REGISTRY.length - 7);
   });
 
   it('renders every Slack Bridge search anchor on the page', async () => {
@@ -208,45 +208,49 @@ describe('channel discovery', () => {
 describe('credentials are write-only', () => {
   it('owner token: Set sends only { userToken }, the row shows Saved, and the value is nowhere', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'connected' });
-    await page();
-    const row = screen.getByTestId('sb-owner-token-row');
-    expect(row).toHaveTextContent('Lets the bridge upload your files as you and read thread history when a bot can’t. The bridge works without it.');
-    expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Not set');
-    await user.click(screen.getByTestId('sb-owner-token-set'));
-    const field = await screen.findByTestId('sb-owner-token-input');
+    await page('bots');
+    const row = screen.getByTestId('sb-setup-user');
+    expect(row).toHaveTextContent('Uploads your files as you, and reads threads that a bot can’t. The bridge works without it. In Slack: OAuth & Permissions › User OAuth Token. Starts with xoxp-.');
+    expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Not set');
+    await user.click(screen.getByTestId('sb-setup-user-set'));
+    const field = await screen.findByTestId('sb-setup-user-input');
+    expect(screen.queryByTestId('sb-setup-bot-input')).toBeNull();
     expect(field).toHaveAttribute('type', 'password');
     expect(field).toHaveAttribute('autocomplete', 'off');
     await user.type(field, OWNER_TOKEN);
     expect(field).not.toHaveAttribute('value');
     expect(document.body.innerHTML).not.toContain(OWNER_TOKEN);
-    await user.click(screen.getByTestId('sb-owner-token-save'));
-    await waitFor(() => expect(screen.queryByTestId('sb-owner-token-dialog')).toBeNull());
+    await user.click(screen.getByTestId('sb-setup-tokens-save'));
+    await waitFor(() => expect(screen.queryByTestId('sb-setup-tokens-dialog')).toBeNull());
     expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ userToken: OWNER_TOKEN }]);
-    expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Saved');
-    expect(screen.getByTestId('sb-owner-token-row')).toHaveAttribute('data-stored', 'yes');
+    expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Saved');
+    expect(screen.getByTestId('sb-setup-user')).toHaveAttribute('data-state', 'saved');
     expectNowhere(OWNER_TOKEN, storeSpies);
     // Remove asks first and sends "".
-    await user.click(screen.getByTestId('sb-owner-token-clear'));
-    expect(await screen.findByTestId('sb-clear-owner-dialog')).toHaveTextContent('Remove your Slack user token?');
-    await user.click(screen.getByTestId('sb-clear-owner-confirm'));
-    await waitFor(() => expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Not set'));
+    await user.click(screen.getByTestId('sb-setup-user-more'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove…' }));
+    expect(await screen.findByTestId('sb-clear-user-dialog')).toHaveTextContent('Remove your user token?');
+    await user.click(screen.getByTestId('sb-clear-user-confirm'));
+    await waitFor(() => expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Not set'));
     expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ userToken: OWNER_TOKEN }, { userToken: '' }]);
   });
 
   it('owner token: a wrong prefix keeps Save disabled', async () => {
     const { user } = setup({ scenario: 'connected' });
-    await page();
-    await user.click(screen.getByTestId('sb-owner-token-set'));
-    await user.type(await screen.findByTestId('sb-owner-token-input'), 'xoxb-EXAMPLE');
-    expect(screen.getByTestId('sb-owner-token-save')).toBeDisabled();
+    await page('bots');
+    await user.click(screen.getByTestId('sb-setup-user-set'));
+    await user.type(await screen.findByTestId('sb-setup-user-input'), 'xoxb-EXAMPLE');
+    expect(screen.getByTestId('sb-setup-tokens-save')).toBeDisabled();
+    await user.tab();
+    expect(screen.getByTestId('sb-setup-user-input')).toHaveAttribute('aria-invalid', 'true');
   });
 
   it('app management pair: both fields required, both sent, values nowhere; Remove sends two ""', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'connected' });
     await page('bots');
-    expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Not set');
-    expect(screen.getByTestId('sb-apps-manual')).toHaveTextContent('Without these tokens, use Connect manually');
-    await user.click(screen.getByTestId('sb-app-tokens-set'));
+    expect(screen.getByTestId('sb-setup-pair-state')).toHaveTextContent('Not set');
+    expect(screen.getByTestId('sb-apps-manual')).toHaveTextContent('Without app configuration tokens, use Connect manually');
+    await user.click(screen.getByTestId('sb-setup-pair-set'));
     await user.type(await screen.findByTestId('sb-app-tokens-configuration'), CONFIG_TOKEN);
     expect(screen.getByTestId('sb-app-tokens-save')).toBeDisabled();
     await user.type(screen.getByTestId('sb-app-tokens-refresh'), REFRESH_TOKEN);
@@ -255,26 +259,26 @@ describe('credentials are write-only', () => {
     await user.click(screen.getByTestId('sb-app-tokens-save'));
     await waitFor(() => expect(screen.queryByTestId('sb-app-tokens-dialog')).toBeNull());
     expect(sent('PUT', '/api/slack-bridge/apps/tokens').map(request => request.body)).toEqual([{ configurationToken: CONFIG_TOKEN, refreshToken: REFRESH_TOKEN }]);
-    expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Saved');
+    expect(screen.getByTestId('sb-setup-pair-state')).toHaveTextContent('Saved');
     expectNowhere(CONFIG_TOKEN, storeSpies);
     expectNowhere(REFRESH_TOKEN, storeSpies);
     // The pair turns on Create Slack app for bots without an app.
     expect(screen.getByTestId('sb-bot-create-app-bot-03')).toBeInTheDocument();
-    await user.click(screen.getByTestId('sb-app-tokens-clear'));
+    await user.click(screen.getByTestId('sb-setup-pair-more'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove…' }));
     await user.click(await screen.findByTestId('sb-clear-pair-confirm'));
-    await waitFor(() => expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Not set'));
+    await waitFor(() => expect(screen.getByTestId('sb-setup-pair-state')).toHaveTextContent('Not set'));
     expect(sent('PUT', '/api/slack-bridge/apps/tokens')[1]?.body).toEqual({ configurationToken: '', refreshToken: '' });
     expect(screen.queryByTestId('sb-bot-create-app-bot-03')).toBeNull();
   });
 
   it('only the presence flags are read: a Host that echoed a value would still show "Saved"', async () => {
     setup({ scenario: 'discovery' });
-    await page();
-    expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Saved');
-    expect(screen.getByTestId('sb-owner-token-row').textContent).not.toMatch(/xox[pe]/);
     await page('bots');
-    expect(screen.getByTestId('sb-app-tokens-state')).toHaveTextContent('Saved');
-    expect(screen.getByTestId('sb-app-tokens-row').textContent).not.toMatch(/xox[pe]/);
+    expect(screen.getByTestId('sb-setup-user-state')).toHaveTextContent('Saved');
+    expect(screen.getByTestId('sb-setup-user').textContent).not.toMatch(/xox[pe]/);
+    expect(screen.getByTestId('sb-setup-pair-state')).toHaveTextContent('Saved');
+    expect(screen.getByTestId('sb-setup-pair').textContent).not.toMatch(/xox[pe]/);
   });
 });
 
@@ -333,7 +337,7 @@ describe('Slack app management', () => {
     });
     await page('bots');
     await user.click(screen.getByTestId('sb-bot-create-app-bot-03'));
-    await waitFor(() => expect(lastToast()).toBe('Couldn’t create a Slack app for Release Captain. Add the app configuration tokens under App management first.'));
+    await waitFor(() => expect(lastToast()).toBe('Couldn’t create a Slack app for Release Captain. Add the app configuration tokens under Workspace setup first.'));
     expect(screen.queryByTestId('sb-app-created-bot-03')).toBeNull();
   });
 
@@ -401,7 +405,7 @@ describe('every error code reads as plain copy', () => {
     [failure(0, 'NETWORK'), 'default', 'Gian didn’t answer.'],
     [failure(400, 'INVALID_ARGUMENT', 'botId is required'), 'default', 'Gian didn’t accept that: botId is required'],
     [failure(400, 'INVALID_ARGUMENT'), 'default', 'Gian didn’t accept that.'],
-    [failure(400, 'INVALID_ARGUMENT', 'configuration token required'), 'apps', 'Add the app configuration tokens under App management first.'],
+    [failure(400, 'INVALID_ARGUMENT', 'configuration token required'), 'apps', 'Add the app configuration tokens under Workspace setup first.'],
     [failure(400, 'INVALID_ARGUMENT', 'invalid app request; deletion requires confirmAppId equal to appId'), 'apps', 'The app ID you typed doesn’t match.'],
     [failure(400, 'INVALID_ARGUMENT', 'invalid Slack configuration token pair'), 'appTokens', 'Those aren’t an app configuration token pair. The configuration token starts with xoxe.xoxp- and the refresh token with xoxe-.'],
     [failure(400, 'INVALID_ARGUMENT', 'DM channel mappings are managed by bot bindings; unbind the bot to remove its DM mapping'), 'channel', 'Direct messages follow their bot. Disconnect the bot to stop relaying its direct message.'],
@@ -411,11 +415,11 @@ describe('every error code reads as plain copy', () => {
     [failure(409, 'BRIDGE_STOPPED', 'enable the Slack bridge first'), 'sync', 'Turn on the bridge first, then try again.'],
     [failure(422, 'VERIFICATION_FAILED'), 'default', 'Slack didn’t accept the tokens. Nothing was saved.'],
     [failure(500, 'INTERNAL_ERROR', 'internal server error'), 'default', 'Gian couldn’t save this on this Mac. Try again.'],
-    [failure(502, 'SLACK_API_ERROR', 'Slack app operation failed', 'invalid_auth'), 'apps', 'Slack rejected the app configuration tokens, and refreshing them failed. Replace them under App management.'],
+    [failure(502, 'SLACK_API_ERROR', 'Slack app operation failed', 'invalid_auth'), 'apps', 'Slack rejected the app configuration tokens, and refreshing them failed. Replace them under Workspace setup.'],
     [failure(502, 'SLACK_API_ERROR', '', 'invalid_auth'), 'default', 'Slack rejected the token.'],
     [failure(502, 'SLACK_API_ERROR', '', 'auth_failed'), 'default', 'Slack rejected the token.'],
     [failure(502, 'SLACK_API_ERROR', '', 'missing_scope'), 'apps', 'The Slack app is missing a permission. Copy the app manifest again and update the app in Slack.'],
-    [failure(502, 'SLACK_API_ERROR', '', 'user_not_found'), 'default', 'Slack can’t find your member ID. Check it under You on Slack.'],
+    [failure(502, 'SLACK_API_ERROR', '', 'user_not_found'), 'default', 'Slack can’t find your member ID. Check it under Workspace setup.'],
     [failure(502, 'SLACK_API_ERROR', '', 'channel_not_found'), 'default', 'Slack can’t find that channel, or the app isn’t in it.'],
     [failure(502, 'SLACK_API_ERROR', '', 'rate_limited'), 'apps', 'Slack is limiting requests for a moment.'],
     [failure(502, 'SLACK_API_ERROR', '', 'missing_token'), 'default', 'A token is missing. Replace tokens to add it.'],
@@ -442,7 +446,7 @@ describe('every error code reads as plain copy', () => {
     ['network', 'Gian can’t reach Slack right now.'],
     ['http_error', 'Gian can’t reach Slack right now.'],
     ['missing_token', 'A token is missing. Replace tokens to add it.'],
-    ['user_not_found', 'Slack can’t find your member ID. Check it under You on Slack.'],
+    ['user_not_found', 'Slack can’t find your member ID. Check it under Workspace setup.'],
     ['slack_error', 'Slack returned an error.'],
     ['unknown', 'Slack returned an error.'],
     ['something_new', 'Some channels didn’t sync.'],

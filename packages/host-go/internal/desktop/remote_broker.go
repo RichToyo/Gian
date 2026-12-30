@@ -296,15 +296,6 @@ func (c *RemoteBrokerClient) ControllerEnsure(ctx context.Context, scope string)
 	return decodeIdentityResult(fields, "controller.ensure")
 }
 
-// ControllerSign signs base64url bytes under the scoped controller identity.
-func (c *RemoteBrokerClient) ControllerSign(ctx context.Context, scope, bytesB64 string) (string, error) {
-	fields, err := c.callRaw(ctx, map[string]any{"op": "controller.sign", "scope": scope, "bytes_b64": bytesB64})
-	if err != nil {
-		return "", err
-	}
-	return decodeSignature(fields, "controller.sign")
-}
-
 // AccountGet retrieves and validates a stored remote account credential (nil if unset).
 func (c *RemoteBrokerClient) AccountGet(ctx context.Context, origin, role string) (*RemoteAccountCredential, error) {
 	fields, err := c.callRaw(ctx, map[string]any{"op": "account.get", "origin": origin, "role": role})
@@ -320,15 +311,6 @@ func (c *RemoteBrokerClient) AccountGet(ctx context.Context, origin, role string
 		return nil, fmt.Errorf("desktop remote broker account.get: %w", err)
 	}
 	return acc, nil
-}
-
-// AccountSet persists or clears a stored remote account credential.
-func (c *RemoteBrokerClient) AccountSet(ctx context.Context, origin, role string, account *RemoteAccountCredential) error {
-	fields, err := c.callRaw(ctx, map[string]any{"op": "account.set", "origin": origin, "role": role, "account": account})
-	if err != nil {
-		return err
-	}
-	return expectOKTrue(fields, "account.set")
 }
 
 // TranslationKeyGet retrieves the macOS safeStorage-encrypted OpenAI translation key (nil if unset).

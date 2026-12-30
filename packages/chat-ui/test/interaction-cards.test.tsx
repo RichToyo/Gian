@@ -126,12 +126,12 @@ describe('ApprovalCard — protocol (gian.proxy/2.0) path', () => {
     expect(container.querySelector('.cv-decision')!.getAttribute('aria-label')).toBe('Approval');
   });
 
-  it('uses the declared cancellation meaning of an opaque action ID', async () => {
+  it.each(['danger', 'secondary'] as const)('uses the declared cancellation meaning of an opaque action ID, %s', async style => {
     const onApprove = vi.fn();
     render(<ApprovalCard item={approval({ cmd: '', category: 'other', interactionKind: 'question',
       cancelInputOptionalActions: ['opaque-native-action-42'],
       inputs: [{ id: 'answer', type: 'text', label: 'Answer', required: true }],
-      actions: [{ id: 'opaque-native-action-42', label: 'Dismiss', style: 'danger' }],
+      actions: [{ id: 'opaque-native-action-42', label: 'Dismiss', style }],
     })} onApprove={onApprove} />);
     const dismiss = screen.getByRole('button', { name: 'Dismiss' });
     expect(dismiss).toBeEnabled();

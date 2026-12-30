@@ -12,11 +12,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type ImSurface } from '../src/conversations/ConversationView.js';
-import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms } from '../harness/fixtures/fixture-conversations.js';
 import { leaveConversation, markConversationRead } from '../src/conversations/HostConversations.js';
-import { RIGHT_PANE_MIN } from '../src/components/RightPane.js';
+import { RIGHT_PANE_MIN } from '../src/workbench/fit.js';
 import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
-import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
+import { createMockLocalImExtras } from '../harness/fixtures/local-im-extras-mock.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { MenuProvider } from '../src/ui/index.js';
 import { chosenItem } from './ui.js';
@@ -118,7 +118,7 @@ describe('the hover bar (im.md §7)', () => {
     expect(menu).toHaveAccessibleName('More actions');
     const items = labels(menu);
     // Translate is for others' messages; Forward needs a surface that serves it.
-    expect(items).toEqual(['Copy text', 'Edit', 'Save for later', 'Delete…']);
+    expect(items).toEqual(['Copy text', 'Edit', 'Save for later', 'View Workers', 'Delete…']);
     const del = screen.getByTestId('act-delete-question');
     expect(del.previousElementSibling).toHaveAttribute('role', 'separator');
     expect(screen.getByTestId('act-save-question')).toHaveAttribute('role', 'menuitemcheckbox');

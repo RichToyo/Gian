@@ -54,9 +54,11 @@ func (m *Manager) RotateIdleBotSession(ctx context.Context, id string, commit fu
 	if busy || m.isSessionCreating(id) {
 		return ErrSessionBusy
 	}
-	m.writeMu.Lock()
-	err := commit()
-	m.writeMu.Unlock()
+	err := func() error {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		return commit()
+	}()
 	if err != nil {
 		return err
 	}

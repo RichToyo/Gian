@@ -1610,7 +1610,7 @@ test('Bots: choosing a project moves the idle bot conversation there in a fresh 
     store.setBotConversation(bot.id, main);
     engine.start();
     engine.sendUser(bot.id, 'Hello', 'm-1');
-    await tick(); await tick();
+    await until(() => h.proxy.client.startTurnCalls.length === 1);
     h.proxy.client.fire({ method: 'turn.completed', params: { sessionId: 'proxy-session', data: { status: 'completed' } } });
     await tick();
     const before = h.sessions.getSession(main).native_session_id;
@@ -1621,7 +1621,7 @@ test('Bots: choosing a project moves the idle bot conversation there in a fresh 
     assert.equal(h.sessions.getSession(main).workspace_id, project, 'the conversation follows');
     assert.equal(store.requireBot(bot.id).rotateReason, 'workspace');
     engine.sendUser(bot.id, 'Look at the repo', 'm-2');
-    await tick(); await tick(); await tick();
+    await until(() => h.proxy.client.startTurnCalls.length === 2);
     const after = h.sessions.getSession(main).native_session_id;
     const rotation = h.proxy.client.creates.at(-1)!;
     assert.equal(rotation.cwd, '/tmp/project');

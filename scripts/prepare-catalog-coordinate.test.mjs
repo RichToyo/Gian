@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
+import { packRuntimeUstar } from './pack-runtime-ustar.mjs';
 
-import { proxyDefinitions, shippingProxyIds } from './build-proxy-artifacts.mjs';
+import { expectedProxyManifest, proxyDefinitions, shippingProxyIds } from './build-proxy-artifacts.mjs';
 import { proxyReleaseMetadata } from './proxy-release-metadata.mjs';
 import { prepareCatalogCoordinate } from './prepare-catalog-coordinate.mjs';
 import { zcodeRuntimeSource } from './zcode-runtime-source.mjs';
@@ -166,8 +167,64 @@ test('Catalog coordinate binds immutable darwin-arm64 URLs to exact certified by
   );
 });
 
-test('dormant proxies cannot supply catalog coordinates', () => {
-  assert.throws(() => proxyReleaseMetadata('zcode'), /not in the shipping package set/);
+test('ZCode coordinate binds a strict USTAR CLI archive and rejects changed provenance', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gian-zcode-coordinate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const metadata = proxyReleaseMetadata('zcode');
+  const archive = Buffer.from('zcode proxy archive');
+  const definition = proxyDefinitions.find(item => item.id === 'zcode');
+  const manifest = Buffer.from(JSON.stringify(expectedProxyManifest(definition)));
+  const entry = Buffer.from(`console.log('${zcodeRuntimeSource.cliVersion}');\n`);
+  const tarball = async source => {
+    const tree = await mkdtemp(join(root, 'tree-'));
+    await mkdir(join(tree, 'zcode/agent'), { recursive: true });
+    await writeFile(join(tree, source.entryRelativePath), entry, { mode: 0o755 });
+    await writeFile(join(tree, 'zcode/gian-source.json'), JSON.stringify(source));
+    return packRuntimeUstar(tree, join(tree, 'runtime.tar.gz'), join(tree, 'files.json'),
+      [source.entryRelativePath, 'zcode/gian-source.json']);
+  };
+  const runtimeBytes = await tarball(zcodeRuntimeSource);
+  const unpacked = gunzipSync(runtimeBytes);
+  for (const offset of [0, 1024]) {
+    assert.equal(unpacked.toString('ascii', offset + 257, offset + 265), 'ustar\x0000');
+    assert.equal(unpacked[offset + 156], 0x30, 'only regular files, no extended headers');
+  }
+  const certificate = releaseCertificate(
+    'zcode',
+    createHash('sha256').update(archive).digest('hex'),
+    createHash('sha256').update(entry).digest('hex'),
+    entry.length,
+  );
+  const runtime = certificate.runtimeArtifacts.find(candidate => candidate.provider === 'zcode');
+  runtime.asset.name = 'zcode.tar.gz';
+  runtime.asset.url = `https://github.com/RichToyo/Gian-Proxies/releases/download/${metadata.tag}/${runtime.asset.name}`;
+  runtime.asset.path = runtime.asset.name;
+  runtime.asset.sha256 = createHash('sha256').update(runtimeBytes).digest('hex');
+  runtime.asset.size = runtimeBytes.length;
+  const certificatePath = join(root, 'certificate.json');
+  await Promise.all([
+    writeFile(join(root, metadata.asset), archive),
+    writeFile(join(root, `${metadata.asset}.manifest.json`), manifest),
+    writeFile(join(root, runtime.asset.name), runtimeBytes),
+    writeFile(certificatePath, `${JSON.stringify(certificate, null, 2)}\n`),
+  ]);
+
+  const coordinate = await prepareCatalogCoordinate({
+    provider: 'zcode',
+    artifactDir: root,
+    certificatePath,
+  });
+  assert.equal(coordinate.combination.runtime.kind, 'native-binary');
+  assert.equal(coordinate.combination.runtime.format, 'tar.gz');
+  assert.equal(coordinate.combination.runtime.entryRelativePath, zcodeRuntimeSource.entryRelativePath);
+  assert.equal(coordinate.combination.runtime.asset.sha256, runtime.asset.sha256);
+
+  const changed = await tarball({ ...zcodeRuntimeSource, commit: 'f'.repeat(40) });
+  runtime.asset.sha256 = createHash('sha256').update(changed).digest('hex');
+  runtime.asset.size = changed.length;
+  await writeFile(join(root, runtime.asset.name), changed);
+  await writeFile(certificatePath, JSON.stringify(certificate));
+  await assert.rejects(prepareCatalogCoordinate({ provider: 'zcode', artifactDir: root, certificatePath }), /pinned Git source/);
 });
 
 test('Catalog coordinate rejects non-shipping packages and malformed repositories', async () => {

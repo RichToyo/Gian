@@ -219,7 +219,7 @@ func initializeMCP(exchange exchangeFunc, discover bool) ([]mcpTool, error) {
 	raw, err := exchange(probeRequest{"2.0", "health-probe", "initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.5"},
+		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.6"},
 	}}, "")
 	var init struct {
 		Version      string                     `json:"protocolVersion"`

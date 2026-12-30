@@ -141,18 +141,28 @@ export function maskedDisplay(masked: string | null | undefined): string {
   return (masked ?? '').replace('...', '••••');
 }
 
-/** The legacy shared app's subtitle once it is set up. 0.8.3: the owner
- *  token is not part of it (see `hasUserToken`). */
-export function sharedTokensLine(t: Translate, primary: SlackBridgePrimaryApp): string {
-  const part = (set: boolean, masked: string | undefined, key: string, none: string) =>
-    set ? fmt(t, key, { masked: maskedDisplay(masked) || '••••' }) : t(none);
-  return [
-    part(primary.botTokenSet, primary.botTokenMasked, 'slackBridge.channels.sharedBot', 'slackBridge.channels.sharedNoBot'),
-    part(primary.appTokenSet, primary.appTokenMasked, 'slackBridge.channels.sharedApp', 'slackBridge.channels.sharedNoApp'),
-  ].join(' · ');
+/** This Host brings changes of channels, people and bots to Slack (0.8.6): only
+ *  such a one says how Gian's app is there, and it always does. */
+export const managesSlack = (status: Pick<SlackBridgeStatus, 'primaryManifestAudit'>): boolean => status.primaryManifestAudit !== undefined;
+
+/** The channel is in Slack, too. */
+export const isMapped = (status: Pick<SlackBridgeStatus, 'localChannelMappings'>, channelId: string): boolean =>
+  status.localChannelMappings.some(mapping => mapping.gianConvId === channelId);
+
+/** Its own app in Slack, which Gian can change and delete: not the one the
+ *  whole workspace uses. */
+export function ownSlackApp(status: SlackBridgeStatus, botId: string): string | null {
+  const app = status.bots.find(bot => bot.botId === botId && bot.configured)?.slackAppId;
+  return app && app !== status.primaryManifestAudit?.appId ? app : null;
 }
 
-/** The legacy shared app is set up when its bot or app-level token is saved. */
+/** It is deleted in Gian, but Slack refused to delete its app: the Host keeps
+ *  its tokens for another try. It calls such a one no name (`handle`) any more;
+ *  `here` are the bots the app knows, which are none of these for sure. */
+export const isLeftOver = (status: SlackBridgeStatus, bot: SlackBridgeBot, here: ReadonlyArray<{ id: string }> | null): boolean =>
+  managesSlack(status) && bot.configured && !bot.handle && !here?.some(one => one.id === bot.botId);
+
+/** Gian's own app is set up when its bot or app-level token is saved. */
 export function sharedConfigured(primary: SlackBridgePrimaryApp): boolean {
   return primary.configured || primary.botTokenSet || primary.appTokenSet;
 }

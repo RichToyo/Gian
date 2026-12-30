@@ -7,6 +7,22 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.6] - 2026-12-30
+
+### Added
+
+- Support for ZCode, MiniMax Code, and Pi agents (installable once published to the official Proxy Catalog), with account/region sign-in choices, clear signed-out notices, and unified per-agent MCP permissions under Connectors.
+- Assistant quick-reply mode (`off` | `ack`), request status tracking with Retry, typed PA MCP tools with deterministic auto-idempotency, and local PA telemetry.
+- Slack Bridge workspace management card with bidirectional channel, member, and bot sync controls.
+- Browser activity indicators and virtual cursor overlay showing when an agent is working in Gian Browser without stealing focus.
+
+### Fixed
+
+- Fixed a Host writer-lock deadlock after cancelled or failed worker follow-up transactions and hardened writer-lock release paths across the Go Host.
+- Fixed approval buttons (`Approve for session` and `Deny`) across Codex, ZCode, MiniMax Code, and other agents so every button sends the decision shown.
+- Fixed steering into a running turn hiding the original question, restored message ordering after reconnects, and fixed Browser bounds and traffic-light alignment across interface zoom levels (80%-150%).
+- Hardened tool secret redaction, long command approval previews, post-restart session recovery, and connector interaction ID uniqueness.
+
 ## [0.8.5] - 2026-12-29
 
 ### Changed

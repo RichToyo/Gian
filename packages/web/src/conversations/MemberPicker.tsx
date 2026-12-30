@@ -23,8 +23,10 @@ export interface PanelCandidate {
 }
 
 /** Gian invites it there, or it is only in Gian: it has no Slack app, comes
- *  from Slack itself, or Slack Bridge doesn't run. */
-export type SlackSide = 'invited' | 'noApp' | 'peer' | 'off';
+ *  from Slack itself, or Slack Bridge doesn't run. `asked` (v0.8.6): somebody
+ *  from Slack, whom Gian invites when the channel is private there; `gianOnly`:
+ *  somebody who isn't. */
+export type SlackSide = 'invited' | 'asked' | 'noApp' | 'gianOnly' | 'peer' | 'off';
 
 /** What "Add member" needs. */
 export interface AddMembers {

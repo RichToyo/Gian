@@ -18,7 +18,7 @@ import { optionsOf } from './select.js';
 const CANT = "Can't run bots: this Agent doesn't provide Gian tools.";
 const workspace = { id: 'ws-1', name: 'Gian-Dev', hidden: 0, pinned_at: null, sort_order: null } as Workspace;
 
-type Agent = { id: string; name: string; canRunBots?: 'yes' | 'no' | 'unknown' };
+type Agent = { id: string; name: string; pluginId?: string; proxy?: string; canRunBots?: 'yes' | 'no' | 'unknown' };
 
 /** A bot from before, on an Agent that can't run bots: it has no conversation. */
 const EXISTING = {
@@ -55,6 +55,18 @@ function renderDialog() {
 }
 
 describe('New bot: Agents that can\'t run bots', () => {
+  it('knows it of Pi before Pi has ever run, unless the Host says that it can', async () => {
+    installPa([
+      { id: 'one', name: 'Pi', pluginId: 'works.earendil.pi', canRunBots: 'unknown' },
+      { id: 'two', name: 'Pi with tools', pluginId: 'works.earendil.pi', canRunBots: 'yes' },
+    ]);
+    renderDialog();
+    const select = within(await screen.findByTestId('new-assistant-form')).getByRole('combobox', { name: 'Runs on' });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(optionsOf(select).map(option => option.disabled)).toEqual([true, false]);
+    expect(select).toHaveValue('two');
+  });
+
   it('shows them disabled with the reason and creates the bot on an Agent that can', async () => {
     const posts = installPa([
       { id: 'zcode', name: 'ZCode', canRunBots: 'no' },
@@ -102,6 +114,23 @@ describe('New bot: Agents that can\'t run bots', () => {
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
     expect(optionsOf(within(form).getByRole('combobox', { name: 'Runs on' }))).toEqual([{ value: 'claude', label: 'Claude Code', disabled: false }]);
     expect(screen.queryByTestId('new-assistant-agent-note')).toBeNull();
+  });
+
+  it('never offers Pi, which the Host only finds out once it has run; MiniMax Code and ZCode it offers', async () => {
+    installPa([
+      { id: 'a-pi', name: 'Pi', pluginId: 'works.earendil.pi', proxy: 'pi' },
+      { id: 'a-minimax', name: 'MiniMax Code', pluginId: 'io.minimax.code' },
+      { id: 'a-zcode', name: 'ZCode', pluginId: 'com.zhipu.zcode', proxy: 'zcode' },
+    ]);
+    renderDialog();
+    const select = within(await screen.findByTestId('new-assistant-form')).getByRole('combobox', { name: 'Runs on' });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(optionsOf(select)).toEqual([
+      { value: 'a-pi', label: "Pi (can't run bots)", disabled: true },
+      { value: 'a-minimax', label: 'MiniMax Code', disabled: false },
+      { value: 'a-zcode', label: 'ZCode', disabled: false },
+    ]);
+    expect(select).toHaveValue('a-minimax');
   });
 
   it('Bots & Sessions: New local bot is disabled with the reason when no Agent can run bots (SquarePen and +)', async () => {

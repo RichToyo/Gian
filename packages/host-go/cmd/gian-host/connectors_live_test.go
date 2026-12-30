@@ -43,7 +43,7 @@ func TestConnectorLive(t *testing.T) {
 	evBus, hub := bus.New(), ws.NewHub(ws.HubOptions{Logger: logger})
 	defer evBus.Close()
 	defer hub.Close(ctx)
-	cfg := config.Config{Host: "127.0.0.1", Port: 8995, DataDir: dir}
+	cfg := shippedIM(config.Config{Host: "127.0.0.1", Port: 8995, DataDir: dir})
 	rt, err := newM4M5Runtime(ctx, cfg, cfg.DesktopOrigin(), db, evBus, hub, nil, nil, logger)
 	if err != nil {
 		t.Fatal(err)

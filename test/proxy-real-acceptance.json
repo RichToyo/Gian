@@ -610,6 +610,117 @@
         "plan.updated",
         "usage.updated"
       ]
+    },
+    "zcode": {
+      "displayName": "ZCode",
+      "pluginId": "com.zhipu.zcode",
+      "processScope": "shared",
+      "binary": "zcode",
+      "cheapestConfig": {},
+      "capabilities": [
+        "input.localFile",
+        "input.localImage",
+        "input.skill",
+        "catalog.resolve",
+        "session.native.list",
+        "session.replay",
+        "session.rename",
+        "session.fork",
+        "session.fork.atTurn",
+        "turn.steer",
+        "event.reasoning",
+        "event.plan",
+        "event.diff",
+        "event.usage",
+        "integration.mcp.streamableHttp",
+        "runtime.discover",
+        "runtime.probe"
+      ],
+      "implementedNotifications": [
+        "turn.started",
+        "input.recorded",
+        "content.delta",
+        "content.completed",
+        "turn.completed",
+        "turn.failed",
+        "activity.updated",
+        "interaction.requested",
+        "interaction.resolved",
+        "runtime.error",
+        "session.updated",
+        "plan.updated",
+        "diff.updated",
+        "usage.updated"
+      ],
+      "conditionalCapabilities": [
+        "interaction",
+        "customization.list"
+      ]
+    },
+    "minimax": {
+      "displayName": "MiniMax Code",
+      "pluginId": "io.minimax.code",
+      "processScope": "session",
+      "binary": "mcode",
+      "cheapestConfig": {},
+      "capabilities": [
+        "interaction",
+        "event.reasoning",
+        "event.plan",
+        "event.usage",
+        "catalog.modeSemantics",
+        "runtime.discover",
+        "runtime.probe",
+        "catalog.resolve"
+      ],
+      "implementedNotifications": [
+        "turn.started",
+        "input.recorded",
+        "content.delta",
+        "content.completed",
+        "turn.completed",
+        "turn.failed",
+        "activity.updated",
+        "interaction.requested",
+        "interaction.resolved",
+        "plan.updated",
+        "usage.updated"
+      ],
+      "conditionalCapabilities": [
+        "session.native.list",
+        "integration.mcp.streamableHttp",
+        "turn.steer"
+      ]
+    },
+    "pi": {
+      "displayName": "Pi",
+      "pluginId": "works.earendil.pi",
+      "processScope": "session",
+      "binary": "pi",
+      "cheapestConfig": {},
+      "capabilities": [
+        "input.localImage",
+        "catalog.resolve",
+        "runtime.discover",
+        "runtime.probe",
+        "turn.steer",
+        "interaction",
+        "event.reasoning",
+        "session.replay",
+        "session.fork",
+        "session.fork.atTurn"
+      ],
+      "implementedNotifications": [
+        "turn.started",
+        "input.recorded",
+        "content.delta",
+        "content.completed",
+        "turn.completed",
+        "turn.failed",
+        "activity.updated",
+        "interaction.requested",
+        "interaction.resolved"
+      ]
     }
   },
   "scenarios": [
@@ -635,7 +746,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "conditional"
+        "antigravity": "conditional",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "ACP initialize is supported; cold Gemini catalog additionally requires the separate agy helper and the OS account default Gemini HOME."
@@ -663,7 +777,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Production request parsing rejects malformed JSON, batch/shape errors and unknown methods without a Provider prompt."
@@ -690,7 +807,10 @@
         "kimi": "required",
         "grok": "unsupported",
         "dsh": "required",
-        "antigravity": "conditional"
+        "antigravity": "conditional",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Advertised exact family/Thinking/native Mode resolution is fenced; a cold resolve requires the default-HOME CLI catalog, attached resolves use live ACP choices."
@@ -718,7 +838,10 @@
         "kimi": "conditional",
         "grok": "conditional",
         "dsh": "conditional",
-        "antigravity": "conditional"
+        "antigravity": "conditional",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "claude": "The Proxy implements read-only official subscription quota. Third-party endpoints are excluded; a model prompt is forbidden. The real quota runner handler remains NOT_RUN.",
@@ -751,7 +874,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Unknown keys, bindings and unavailable native pairs are rejected before setters or prompt dispatch."
@@ -785,7 +911,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "partial",
-        "antigravity": "partial"
+        "antigravity": "partial",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Create/get/idempotent create/close are implemented; session.rename is not advertised and close is local detach, not native deletion."
@@ -818,7 +947,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "required",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Only text input is accepted; ACP local-file support is not exposed by this Proxy."
@@ -851,7 +983,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "required",
+        "minimax": "unsupported",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Only text input is accepted; no input.localImage capability is advertised."
@@ -884,7 +1019,10 @@
         "kimi": "unsupported",
         "grok": "unsupported",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "required",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Typed skill input is not advertised or accepted by this Proxy."
@@ -921,7 +1059,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "partial"
+        "antigravity": "partial",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "partial"
       },
       "providerNotes": {
         "antigravity": "Text/reasoning and terminal events are projected; usage is native context occupancy only, not billing-token totals."
@@ -955,7 +1096,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "ACP tool calls become activity.updated with native permissions; native tool availability remains account/Runtime dependent."
@@ -986,7 +1130,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "conditional"
+        "antigravity": "conditional",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Native ACP plan updates are projected when emitted; a model response need not emit a plan."
@@ -1020,7 +1167,10 @@
         "kimi": "unsupported",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "conditional",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Tool locations may be reported, but no event.diff capability or diff.updated stream is implemented."
@@ -1052,7 +1202,10 @@
         "kimi": "unsupported",
         "grok": "policy_blocked",
         "dsh": "contract_only",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Native tools use generic tool activity; a dedicated subagent/agent activity contract is not implemented."
@@ -1081,7 +1234,10 @@
         "kimi": "fake_only",
         "grok": "fake_only",
         "dsh": "fake_only",
-        "antigravity": "fake_only"
+        "antigravity": "fake_only",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "Unknown native updates and activity balancing are deterministic fixture coverage, not a claimed real Provider emission."
@@ -1116,7 +1272,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "conditional",
+        "minimax": "required",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "Native permission options and kinds are preserved with exact option IDs and idempotent response identity."
@@ -1150,7 +1309,10 @@
         "kimi": "conditional",
         "grok": "unsupported",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "Only permission presentation is emitted; no structured question/form interaction contract is implemented."
@@ -1184,7 +1346,10 @@
         "kimi": "conditional",
         "grok": "unsupported",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "conditional",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Native plan updates do not implement Gian's separate ExitPlanMode confirmation ceremony."
@@ -1219,7 +1384,10 @@
         "kimi": "unsupported",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "required",
+        "minimax": "conditional",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "turn.steer is neither advertised nor dispatched; it returns CAPABILITY_NOT_SUPPORTED."
@@ -1252,7 +1420,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "turn.interrupt maps to ACP session/cancel; uncertain cancellation does not invent a terminal outcome."
@@ -1286,7 +1457,10 @@
         "kimi": "required",
         "grok": "session_scope",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "session_scope",
+        "pi": "session_scope"
       },
       "providerNotes": {
         "antigravity": "A shared ACP connection owns independent native sessions and per-session turn admission; pending permissions do not block a sibling."
@@ -1318,7 +1492,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "contract_only",
-        "antigravity": "partial"
+        "antigravity": "partial",
+        "zcode": "required",
+        "minimax": "partial",
+        "pi": "partial"
       },
       "providerNotes": {
         "antigravity": "Native session list is conditional on upstream list capability and exact-ID resume is supported; replay/history import and replay notifications are unsupported."
@@ -1345,7 +1522,10 @@
         "kimi": "unsupported",
         "grok": "required",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "session.native.delete is unsupported; local close never claims deletion of native history."
@@ -1377,7 +1557,10 @@
         "kimi": "conditional",
         "grok": "unsupported",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "No compaction/reset command or lifecycle event is advertised; usage updates expose occupancy only."
@@ -1408,7 +1591,10 @@
         "kimi": "catalog_only",
         "grok": "catalog_only",
         "dsh": "catalog_only",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "Config changes use session.updated options/revisions; catalog.changed, history.changed and session.replay are not emitted/implemented."
@@ -1443,7 +1629,10 @@
         "kimi": "mixed_real_fake",
         "grok": "mixed_real_fake",
         "dsh": "mixed_real_fake",
-        "antigravity": "mixed_real_fake"
+        "antigravity": "mixed_real_fake",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "Runtime/turn faults and pending permission cleanup are fixture-covered; account recovery is an explicit official authentication action, never an automatic credential rewrite."
@@ -1475,7 +1664,10 @@
         "kimi": "real_plus_fake",
         "grok": "real_plus_fake",
         "dsh": "fake_only",
-        "antigravity": "real_plus_fake"
+        "antigravity": "real_plus_fake",
+        "zcode": "conditional",
+        "minimax": "conditional",
+        "pi": "conditional"
       },
       "providerNotes": {
         "antigravity": "Normal completion and accepted interruption are real paths; rare failure/refusal/uncertain outcomes require deterministic fixtures."
@@ -1511,7 +1703,10 @@
         "kimi": "unsupported",
         "grok": "unsupported",
         "dsh": "contract_only",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "event.step and event.request capabilities and their notifications are not implemented."
@@ -1543,7 +1738,10 @@
         "kimi": "partial",
         "grok": "partial",
         "dsh": "unsupported",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "partial",
+        "minimax": "unsupported",
+        "pi": "partial"
       },
       "providerNotes": {
         "antigravity": "No Side Chat or Fork methods/capabilities are implemented."
@@ -1575,7 +1773,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Shutdown retires the owned ACP process and pending work; it does not delete native conversations."
@@ -1606,7 +1807,10 @@
         "kimi": "contract_only",
         "grok": "contract_only",
         "dsh": "contract_only",
-        "antigravity": "required"
+        "antigravity": "required",
+        "zcode": "required",
+        "minimax": "required",
+        "pi": "required"
       },
       "providerNotes": {
         "antigravity": "Proxy-owned discover/probe/install-plan are implemented; probe validates the exact server/harness pair via ACP initialize without authentication or a prompt."
@@ -1633,7 +1837,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "conditional",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "customization.list is not advertised or implemented; upstream global MCP loading is not a Gian customization inventory."
@@ -1661,7 +1868,10 @@
         "kimi": "required",
         "grok": "required",
         "dsh": "required",
-        "antigravity": "unsupported"
+        "antigravity": "unsupported",
+        "zcode": "unsupported",
+        "minimax": "unsupported",
+        "pi": "unsupported"
       },
       "providerNotes": {
         "antigravity": "customization.detail is not advertised or implemented."

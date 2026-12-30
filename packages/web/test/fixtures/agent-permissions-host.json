@@ -1,0 +1,182 @@
+{
+  "matrix": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "agents": [
+        {
+          "agent_id": "ag-seed",
+          "name": "Claude"
+        },
+        {
+          "agent_id": "ag-codex",
+          "name": "Codex"
+        },
+        {
+          "agent_id": "ag-mini",
+          "name": "MiniMax Code"
+        }
+      ],
+      "sources": [
+        {
+          "source_id": "browser",
+          "name": "Browser Use",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        },
+        {
+          "source_id": "computer-use",
+          "name": "Computer Use",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        },
+        {
+          "source_id": "notes",
+          "name": "Notes search",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        },
+        {
+          "source_id": "staging",
+          "name": "Staging database",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        }
+      ]
+    }
+  },
+  "off": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "source_id": "notes",
+      "agent_id": "ag-seed",
+      "enabled": false
+    }
+  },
+  "browser_off": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "source_id": "browser",
+      "agent_id": "ag-seed",
+      "enabled": false
+    }
+  },
+  "matrix_after": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "agents": [
+        {
+          "agent_id": "ag-seed",
+          "name": "Claude"
+        },
+        {
+          "agent_id": "ag-codex",
+          "name": "Codex"
+        },
+        {
+          "agent_id": "ag-mini",
+          "name": "MiniMax Code"
+        }
+      ],
+      "sources": [
+        {
+          "source_id": "browser",
+          "name": "Browser Use",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": false
+          }
+        },
+        {
+          "source_id": "computer-use",
+          "name": "Computer Use",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        },
+        {
+          "source_id": "notes",
+          "name": "Notes search",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": false
+          }
+        },
+        {
+          "source_id": "staging",
+          "name": "Staging database",
+          "enabled_by_agent": {
+            "ag-codex": true,
+            "ag-mini": true,
+            "ag-seed": true
+          }
+        }
+      ]
+    }
+  },
+  "on": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "source_id": "notes",
+      "agent_id": "ag-seed",
+      "enabled": true
+    }
+  },
+  "http_source": {
+    "status": 400,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "error": "unknown source_id or agent_id"
+    }
+  },
+  "page_id": {
+    "status": 400,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "error": "unknown source_id or agent_id"
+    }
+  },
+  "unknown": {
+    "status": 400,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "error": "unknown source_id or agent_id"
+    }
+  },
+  "extra": {
+    "status": 400,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "error": "expected source_id, agent_id and boolean enabled"
+    }
+  },
+  "disabled_source": {
+    "status": 200,
+    "type": "application/json; charset=utf-8",
+    "body": {
+      "source_id": "staging",
+      "agent_id": "ag-seed",
+      "enabled": false
+    }
+  }
+}

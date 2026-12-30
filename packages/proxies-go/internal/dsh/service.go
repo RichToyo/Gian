@@ -39,6 +39,8 @@ type PendingModelReselect struct {
 
 // AttachedSession tracks one Gian session (or Side Chat) mapped to a native DSH session.
 type AttachedSession struct {
+	ToolProfile               proxysdk.ToolProfile
+	HostServices              []proxysdk.HostServiceDescriptor
 	ID                        string
 	BridgeSessionID           string
 	AttachmentGen             uint64
@@ -634,6 +636,8 @@ func (s *DshProxyService) RequireStream(sessionID, streamID string) (*AttachedSe
 
 // AttachParams describes a session attach request.
 type AttachParams struct {
+	ToolProfile       proxysdk.ToolProfile
+	HostServices      []proxysdk.HostServiceDescriptor
 	SessionID         string
 	BridgeSessionID   string
 	ReservationToken  string
@@ -712,6 +716,8 @@ func (s *DshProxyService) Attach(p AttachParams) (*AttachedSession, error) {
 		AcceptedTurns:        make(map[string]string),
 		SourceTurnByGianTurn: make(map[string]string),
 		TurnState:            make(map[string]*TurnState),
+		ToolProfile:          p.ToolProfile,
+		HostServices:         p.HostServices,
 		CreateFingerprint:    p.CreateFingerprint,
 	}
 	s.sessions[p.SessionID] = sess
@@ -1025,13 +1031,6 @@ func (s *DshProxyService) FinishCloseSidechatRoute(sessionID string) {
 	if sess.BridgeSessionID != "" && s.sessionsByBridgeID[sess.BridgeSessionID] == sess {
 		delete(s.sessionsByBridgeID, sess.BridgeSessionID)
 	}
-}
-
-// CloseSidechatRoute performs both Side Chat close phases immediately (used when
-// no separate bridge close retry boundary is needed).
-func (s *DshProxyService) CloseSidechatRoute(sessionID string) {
-	s.BeginCloseSidechatRoute(sessionID)
-	s.FinishCloseSidechatRoute(sessionID)
 }
 
 // HandleRuntimeExited terminalizes every open turn and transitions open sessions

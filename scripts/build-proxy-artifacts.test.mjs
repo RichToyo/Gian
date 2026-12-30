@@ -10,6 +10,8 @@ import test, { before } from 'node:test';
 import {
   assertPackagedProxySelfTest,
   assertRuntimeManifest,
+  buildGoProxyBinary,
+  hostPlatformId,
   buildProxyBundle,
   discoverProxyDefinitions,
   expectedProxyManifest,
@@ -28,8 +30,8 @@ before(async () => {
   await execFileAsync('pnpm', ['--filter', '@gian/shared', 'build'], { cwd: repoRoot });
 });
 
-test('the candidate set follows all six self-describing Proxy packages', () => {
-  assert.deepEqual([...shippingProxyIds].sort(), ['antigravity', 'claude', 'codex', 'dsh', 'grok', 'kimi']);
+test('the candidate set follows all self-describing Proxy packages', () => {
+  assert.deepEqual([...shippingProxyIds].sort(), ['antigravity', 'claude', 'codex', 'dsh', 'grok', 'kimi', 'minimax', 'pi', 'zcode']);
   assert.equal(proxyDefinitions.find(item => item.id === 'grok')?.shipping, true);
 });
 
@@ -40,8 +42,9 @@ test('Dev input packages include every source identity, referenced asset and dec
   const inventory = await prepareDevProxyPackages(directory, 'a'.repeat(40), {
     sourceEntry: definition => join(repoRoot, 'packages/proxies', definition.directory, 'src/cli/spawn.ts'),
   });
-  assert.equal(inventory.proxies.length, proxyDefinitions.length);
-  for (const definition of proxyDefinitions) {
+  const legacy = proxyDefinitions.filter(item => !item.goOnly);
+  assert.equal(inventory.proxies.length, legacy.length);
+  for (const definition of legacy) {
     const pkg = JSON.parse(await readFile(join(directory, definition.directory, 'package.json'), 'utf8'));
     const manifest = JSON.parse(await readFile(join(directory, definition.directory, 'manifest.json'), 'utf8'));
     assert.equal(pkg.main, './proxy.mjs');
@@ -120,7 +123,7 @@ test('proxy bundle has one shebang and supports CommonJS dynamic require', async
 });
 
 test('bundled shipping proxy self-test ignores an ancestor app package.json', async t => {
-  for (const plugin of proxyDefinitions.filter(item => item.shipping)) {
+  for (const plugin of proxyDefinitions.filter(item => item.shipping && !item.goOnly)) {
     const root = await mkdtemp(join(tmpdir(), `gian-proxy-self-test-${plugin.id}-`));
     t.after(() => rm(root, { recursive: true, force: true }));
     await writeFile(join(root, 'package.json'), `${JSON.stringify({ name: 'gian', version: '9.9.9' })}\n`);
@@ -143,10 +146,17 @@ test('bundled shipping proxy self-test ignores an ancestor app package.json', as
   }
 });
 
-test('every shipping official bundle self-tests as Manifest v4 with matching identity', async (t) => {
+test('every native-only proxy and legacy JS bundle self-tests as Manifest v4 with matching identity', async (t) => {
   for (const plugin of proxyDefinitions) {
     const root = await mkdtemp(join(tmpdir(), `gian-proxy-v4-${plugin.id}-`));
     t.after(() => rm(root, { recursive: true, force: true }));
+    if (plugin.goOnly) {
+      const manifest = expectedProxyManifest(plugin, { platform: hostPlatformId() });
+      assertRuntimeManifest(manifest);
+      await buildGoProxyBinary(plugin, join(root, manifest.entry), hostPlatformId());
+      await assertPackagedProxySelfTest(root, manifest);
+      continue;
+    }
     const output = join(root, 'proxy.mjs');
     await buildProxyBundle(
       join(repoRoot, 'packages', 'proxies', plugin.directory, 'src', 'cli', 'spawn.ts'),
@@ -220,9 +230,11 @@ test('expectedProxyManifest matches policy for all shipping proxies and handles 
     const goManifest = expectedProxyManifest(definition);
     assert.equal(goManifest.entry, definition.goBinaryName);
     assert.notEqual(goManifest.entry, 'proxy.mjs');
-    assert.equal(definition.manifest.entry, 'proxy.mjs');
+    assert.equal(definition.manifest.entry, definition.goOnly ? definition.goBinaryName : 'proxy.mjs');
     assert.deepEqual(goManifest, policyExpectedProxyManifest(definition));
-    assert.deepEqual(
+    if (definition.goOnly) {
+      assert.throws(() => expectedProxyManifest(definition, { legacyTS: true }), /no legacy/);
+    } else assert.deepEqual(
       expectedProxyManifest(definition, { legacyTS: true }),
       policyExpectedProxyManifest(definition, { legacyTS: true }),
     );

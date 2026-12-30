@@ -1,7 +1,16 @@
 import { createContext } from 'react';
 import type { BotEvent } from '../bots/bots-client.js';
 import type { MsgItem } from '../types.js';
-import type { TurnSource } from './bot-adapter.js';
+
+/** Where a turn of the mixed stream came from (I4): `#release`, `DM`,
+ *  `Thread · #release`, `Workbench`, an Automation or a Connector. */
+export type TurnSource =
+  | { kind: 'dm' }
+  | { kind: 'channel'; name: string }
+  | { kind: 'thread'; channel: string }
+  | { kind: 'workbench' }
+  | { kind: 'automation'; name: string | null }
+  | { kind: 'connector'; name: string | null };
 
 /**
  * Where each turn of a bot's stream came from (PRD §5.3, I4; M5.5): one

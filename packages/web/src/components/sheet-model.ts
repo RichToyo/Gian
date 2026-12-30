@@ -115,22 +115,6 @@ export interface SheetActions {
   killTab?: (id: string) => void;
 }
 
-/**
- * Append `tab` to `tabs`, evicting the group's current preview tab first
- * (preview semantics: at most one preview tab per group — opening the next
- * detail replaces the previous one in place; pinned tabs are never
- * evicted). Pure so the preview-replacement rule is unit-testable.
- */
-export function insertGroupPreviewTab(
-  tabs: SheetTab[],
-  group: SheetGroup,
-  tab: SheetTab,
-): SheetTab[] {
-  const preview = tabs.find(t => t.group === group && t.preview);
-  const base = preview ? tabs.filter(t => t.id !== preview.id) : [...tabs];
-  return [...base, tab];
-}
-
 export const IMAGE_EXTS = new Set([
   'png',
   'jpg',

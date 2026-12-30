@@ -154,6 +154,8 @@
         "grok-proxy",
         "host",
         "kimi-proxy",
+        "minimax-proxy",
+        "pi-proxy",
         "proxy-catalog-contract",
         "proxy-kit",
         "proxy-protocol",
@@ -245,6 +247,8 @@
         "grok-proxy",
         "host",
         "kimi-proxy",
+        "minimax-proxy",
+        "pi-proxy",
         "proxy-protocol",
         "shared",
         "tool-mcp",
@@ -275,6 +279,8 @@
         "grok-proxy",
         "host",
         "kimi-proxy",
+        "minimax-proxy",
+        "pi-proxy",
         "proxy-protocol",
         "zcode-proxy"
       ],
@@ -634,8 +640,7 @@
         "packages/host/test/unread-badge-socket.test.ts",
         "packages/desktop/src/dock-badge.ts",
         "packages/desktop/test/dock-badge.test.ts",
-        "packages/web/src/presentation/messages-inbox.ts",
-        "packages/web/test/messages-inbox.test.ts"
+        "packages/web/test/messages-badge.test.ts"
       ],
       "modules": [
         "shared",
@@ -877,6 +882,22 @@
         "dsh-proxy-runtime-canary"
       ],
       "reason": "DSH proxy implements gian.proxy/2.1 against the frozen bridge contract."
+    },
+    {
+      "id": "minimax-proxy-package",
+      "patterns": ["packages/proxies/minimax-proxy/**", "packages/proxies-go/internal/minimax/**", "packages/proxies-go/cmd/minimax-proxy/**", "runtimes/minimax-code/**"],
+      "modules": ["minimax-proxy", "proxy-protocol", "scripts"],
+      "scopes": ["unit", "integration", "system"],
+      "checks": ["typecheck"],
+      "reason": "Native proxy changes require the package, protocol and release checks."
+    },
+    {
+      "id": "pi-proxy-package",
+      "patterns": ["packages/proxies/pi-proxy/**", "packages/proxies-go/internal/pi/**", "packages/proxies-go/cmd/pi-proxy/**"],
+      "modules": ["pi-proxy", "proxy-protocol", "scripts"],
+      "scopes": ["unit", "integration", "system"],
+      "checks": ["typecheck"],
+      "reason": "Native proxy changes require the package, protocol and release checks."
     },
     {
       "id": "zcode-proxy-package",

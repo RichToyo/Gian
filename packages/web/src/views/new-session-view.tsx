@@ -18,7 +18,6 @@ import {
   DEFAULT_TRANSLATION_PREFERENCES,
   OPENAI_TRANSLATION_AGENT_ID,
   MAX_MESSAGE_CONTEXT_ITEMS,
-  MAX_PASTED_TEXT_BYTES,
   catalogOptionUsesProviderNativeMode,
   composerDocumentUserText,
   isApprovalMode,
@@ -28,6 +27,9 @@ import {
   usesAgentScopedModePreferences,
   usesNativeExecutorConfig,
 } from '@gian/shared';
+import { officialAgent } from '../agents/official-agents.js';
+import { SignedOutNotice } from '../agents/SignedOutNotice.js';
+import { useSignedOut } from '../agents/signed-out.js';
 import { loadAgents, loadResolvedProxyCatalog, loadSettings, peekAgents } from '../api.js';
 import { MAX_FILE_BYTES, dedupeAttachmentName, fmtBytes, isNativeImageMime } from '../attachments.js';
 import { desktopBridge } from '../desktop-bridge.js';
@@ -90,10 +92,8 @@ import {
 import { readStoredDraft, storeDraft } from '../components/composer/draft-store.js';
 import { InlineComposerEditor } from '../components/composer/InlineComposerEditor.js';
 import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from '../components/composer/use-composer-draft.js';
-import {
-  SessionReferencePicker,
-  type SessionReferenceChoice,
-} from '../components/composer/session-reference-picker.js';
+import { addSessionReference, takeLongPaste, type MessageThings } from '../components/composer/message-things.js';
+import { SessionReferencePicker } from '../components/composer/session-reference-picker.js';
 import {
   useOperationDispatchOptional,
   useOperationStoreOptional,
@@ -274,8 +274,6 @@ const ACTIVE_WORKSPACE_DRAFT_KEY = 'gian.new-session.draft.active-workspace.v1';
  *  returns to a fresh new-session page (with the created workspace
  *  preselected) when the sheet reports a successful create. */
 const RETURN_KEY = 'gian.new-session.return.v1';
-const PASTED_TEXT_CARD_MIN_CHARS = 800;
-const PASTED_TEXT_CARD_MIN_LINES = 8;
 
 interface StoredNewSession {
   workspaceId?: string;
@@ -380,6 +378,8 @@ export function NewSessionView({
   onNewWorkspace,
   creating,
   createError,
+  createFailure = null,
+  onOpenSignIn,
   createUnknown = false,
   verifyingCreate = false,
   onVerifyCreate,
@@ -406,6 +406,10 @@ export function NewSessionView({
   onNewWorkspace: () => void;
   creating: boolean;
   createError?: string | null;
+  /** The request that failed, and the Agent it was for. */
+  createFailure?: { id: string; agentId: string } | null;
+  /** To where an Agent says how to sign in to it. */
+  onOpenSignIn?: (agentId: string) => void;
   createUnknown?: boolean;
   verifyingCreate?: boolean;
   onVerifyCreate?: () => void;
@@ -467,6 +471,7 @@ export function NewSessionView({
   const [waiting, setWaiting, latestWaiting] = useLatestState<ReadonlyArray<{ id: string; name: string }>>([]);
   const latestParts = (): DraftParts => [composer.latest(), latestContextItems(), latestScreenshots()];
   const shownItems = (): MessageContextItem[] => inWords(composer.latest(), latestContextItems());
+  const things: MessageThings = { editor: editorRef, shown: shownItems, add: item => setContextItems(previous => [...previous, item]), clearError: () => setAttachmentError(null) };
   const [screenshotPreviews, setScreenshotPreviews] = useState<Record<string, string>>({});
   const [preparingAttachments, setPreparingAttachments] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -474,6 +479,9 @@ export function NewSessionView({
    *  /api/agents install status so the picker follows Settings, not a
    *  hardcoded list. Null while loading. */
   const [agents, setAgents] = useState<UserAgentStatus[] | null>(() => peekAgents());
+  // The Agent it failed for says itself whether nobody is signed in to it.
+  const refusedAgent = createFailure ? agents?.find(agent => agent.id === createFailure.agentId) : undefined;
+  const signedOut = useSignedOut(refusedAgent ? [refusedAgent] : [], createFailure?.id);
   const requestedAgentId = initialAgentId ?? draft?.agentId ?? null;
   const [agentId, setAgentId] = useState<string | null>(requestedAgentId);
   const selectedAgent = agents?.find(agent => agent.id === agentId) ?? null;
@@ -945,7 +953,7 @@ export function NewSessionView({
   const showModelChip = Boolean(cliExecutor || (catalogReady && turnModel));
   const showEffortChip = Boolean(cliExecutor || (catalogReady && turnEffort));
   const showApprovalChip = Boolean(cliExecutor || (catalogReady && catalogApproval));
-  const showNativeStatic = Boolean(executor && usesNativeExecutorConfig(executor) && !catalogReady);
+  const showNativeStatic = Boolean(executor && usesNativeExecutorConfig(executor) && !officialAgent(executor)?.noModes && !catalogReady);
   const catalogViewValues: Record<string, ConfigValue> = { ...catalogValues };
   if (catalogModel && displayModel && catalogViewValues[catalogModel.id] === undefined) {
     catalogViewValues[catalogModel.id] = displayModel;
@@ -1232,6 +1240,7 @@ export function NewSessionView({
   function removeResource(id: string): void {
     editorRef.current?.removeReference(id);
     takenOut.current.add(id);
+    setAttachmentError(null);
   }
 
   const shownFiles = inWords(composerDocument, screenshotAttachments), shownFolders = foldersInWords(composerDocument, contextItems);
@@ -1254,31 +1263,6 @@ export function NewSessionView({
     // event and surface as an app-level toast.
     if (result.error === 'busy') setAttachmentError(t('screenshot.busy'));
     else if (!result.error) setAttachmentError(t('screenshot.startFailed'));
-  }
-
-  function handleSessionReference(choice: SessionReferenceChoice): void {
-    setSessionPickerAnchor(null);
-    // The draft has no session yet; any existing session may be referenced.
-    // The menu row disables at the context cap, and a repeated pick of the
-    // same conversation is a no-op.
-    if (shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (shownItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
-    const item: MessageContextItem = {
-      type: 'session',
-      id: crypto.randomUUID(),
-      sessionId: choice.sessionId,
-      title: choice.title,
-      ...(choice.workspaceName ? { workspaceName: choice.workspaceName } : {}),
-    };
-    setContextItems(previous => [...previous, item]);
-    editorRef.current?.insertReference({
-      id: item.id,
-      referenceType: 'context',
-      label: item.title,
-      kind: 'session',
-    });
-    requestAnimationFrame(() => editorRef.current?.focus());
-    setAttachmentError(null);
   }
 
   async function pickComposerResources(): Promise<void> {
@@ -1371,41 +1355,7 @@ export function NewSessionView({
       });
       return true;
     }
-    const pastedText = typeof event.clipboardData?.getData === 'function'
-      ? event.clipboardData.getData('text/plain')
-      : '';
-    const lineCount = pastedText ? pastedText.split(/\r\n|\r|\n/).length : 0;
-    if (
-      !pastedText
-      || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
-    ) return false;
-    const byteSize = new Blob([pastedText]).size;
-    if (byteSize > MAX_PASTED_TEXT_BYTES) {
-      if (!canAttachLocalFile) return false;
-      event.preventDefault();
-      void addFiles([new File(
-        [pastedText],
-        `pasted-text-${Date.now()}.txt`,
-        { type: 'text/plain' },
-      )]);
-      return true;
-    }
-    event.preventDefault();
-    const item: MessageContextItem = {
-      type: 'pastedText',
-      id: crypto.randomUUID(),
-      text: pastedText,
-      lineCount,
-      byteSize,
-    };
-    setContextItems(previous => [...previous, item]);
-    editorRef.current?.insertReference({
-      id: item.id,
-      referenceType: 'context',
-      label: contextReferenceLabel(item),
-    });
-    return true;
+    return takeLongPaste(things, event, { store: canAttachLocalFile ? file => { void addFiles([file]); } : null });
   }
 
   /** Files dropped on the page or pasted, as from "+". A folder goes by its place on disk, which only the app knows. */
@@ -1557,9 +1507,11 @@ export function NewSessionView({
       <NewSessionHeader onCancel={onCancel} creating={creating} />
       <div className="main-scroll">
         <div className="ns-center">
-          {createError && (
+          {createError && (refusedAgent && signedOut.of(refusedAgent.id) ? (
+            <SignedOutNotice name={refusedAgent.name} details={[createError]} onGo={onOpenSignIn && (() => onOpenSignIn(refusedAgent.id))} />
+          ) : !(refusedAgent && signedOut.over(refusedAgent.id)) && (
             <Alert tone="danger" data-testid="session-create-error">{createError}</Alert>
-          )}
+          ))}
           {attachmentError && (
             <Alert tone="danger" data-testid="new-session-attachment-error">{attachmentError}</Alert>
           )}
@@ -1780,7 +1732,7 @@ export function NewSessionView({
             <SendGroup label={t('composer.send.button')} ready={canSend} busy={creating || preparingAttachments} testId="ns-send" />
           </div>
           {sessionPickerAnchor && (
-            <SessionReferencePicker anchor={sessionPickerAnchor} onSelect={handleSessionReference} onClose={() => setSessionPickerAnchor(null)} />
+            <SessionReferencePicker anchor={sessionPickerAnchor} onSelect={choice => { setSessionPickerAnchor(null); addSessionReference(things, choice); }} onClose={() => setSessionPickerAnchor(null)} />
           )}
         </ComposerBox>
       </div>

@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activateTab,
   closeAllTabs,
-  closeOtherTabs,
-  closeTab,
-  closeTabsToRight,
+  closeTabs,
   cycleTab,
   deserializeWorkbench,
   findTab,
@@ -32,6 +30,8 @@ import { sessionTabDot } from '../src/workbench/tab-status.js';
 const chat = (sessionId: string): TabRef => ({ kind: 'chat', sessionId });
 const channel = (channelId: string): TabRef => ({ kind: 'conversation', channelId });
 const opened = (...tabs: string[]) => tabs.reduce((state, id) => openTab(state, chat(id)), initialWorkbench());
+
+const closeTab = (state: WorkbenchState, id: string) => closeTabs(state, [id]);
 
 function ids(state: WorkbenchState, pane = 0): string[] {
   return state.panes[pane]!.tabs.map(tab => tab.id);
@@ -216,12 +216,11 @@ describe('workbench model: close', () => {
     expect(state.panes[0]!.activeTabId).toBeNull();
   });
 
-  it('closes others, to the right and all', () => {
+  it('closes several at once, and all', () => {
     let state = openTab(initialWorkbench(), chat('a'));
     state = openTab(state, chat('b'));
     state = openTab(state, chat('c'));
-    expect(ids(closeOtherTabs(state, 'chat:b'))).toEqual(['chat:b']);
-    expect(ids(closeTabsToRight(state, 'chat:a'))).toEqual(['chat:a']);
+    expect(ids(closeTabs(state, ['chat:a', 'chat:c']))).toEqual(['chat:b']);
     expect(ids(closeAllTabs(state, 'pane-1'))).toEqual([]);
   });
 
@@ -258,8 +257,8 @@ describe('workbench model: a closed tab comes back', () => {
   });
 
   it.each<[string, (state: WorkbenchState) => WorkbenchState]>([
-    ['others', state => closeOtherTabs(state, 'chat:c')],
-    ['to the right', state => closeTabsToRight(state, 'chat:a')],
+    ['others', state => closeTabs(state, ['chat:a', 'chat:b', 'chat:d'])],
+    ['to the right', state => closeTabs(state, ['chat:b', 'chat:c', 'chat:d'])],
     ['all', state => closeAllTabs(state, 'pane-1')],
   ])('after "Close %s" the row is as it was', (_name, close) => {
     const state = opened('a', 'b', 'c', 'd');
@@ -359,8 +358,9 @@ describe('workbench model: reorder, move, split', () => {
 
   it('clamps the split', () => {
     const state = initialWorkbench();
-    expect(setSplit(state, 0.05).split).toBe(0.2);
-    expect(setSplit(state, 0.95).split).toBe(0.8);
+    expect(setSplit(state, 0.01).split).toBe(0.05);
+    expect(setSplit(state, 0.99).split).toBe(0.95);
+    expect(setSplit(state, 0.13).split).toBe(0.13); // 300 of a wide window
   });
 });
 

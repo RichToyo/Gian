@@ -45,8 +45,8 @@ export interface SlackBridgeStatusModel {
   phase: SlackBridgePhase;
   /** Starts over: the flag, then the status (Try again). */
   reload: () => void;
-  /** One status read (after a write, an event or a timer). */
-  refresh: () => Promise<void>;
+  /** One status read (after a write, an event or a timer). Null: nothing new. */
+  refresh: () => Promise<SlackBridgeStatus | null>;
   /** Replaces the page state with a status the Host returned. */
   replace: (status: SlackBridgeStatus) => void;
   /** After `POST /sync` was queued: shows the pass as running, which starts
@@ -78,17 +78,19 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
     }
   }, []);
 
-  const readStatus = useCallback(async (gen: number, quiet: boolean) => {
+  const readStatus = useCallback(async (gen: number, quiet: boolean): Promise<SlackBridgeStatus | null> => {
     try {
       const status = await loadSlackBridgeStatus();
-      if (gen !== generation.current || !mounted.current) return;
-      if ('unavailable' in status) { await toUnavailable(gen); return; }
+      if (gen !== generation.current || !mounted.current) return null;
+      if ('unavailable' in status) { await toUnavailable(gen); return null; }
       setPhase({ kind: 'ready', status });
+      return status;
     } catch (error) {
-      if (gen !== generation.current || !mounted.current) return;
+      if (gen !== generation.current || !mounted.current) return null;
       // A failed background read keeps what the page shows.
-      if (quiet && phaseRef.current.kind === 'ready') return;
+      if (quiet && phaseRef.current.kind === 'ready') return null;
       setPhase({ kind: 'error', error: error as Error });
+      return null;
     }
   }, [toUnavailable]);
 
@@ -111,8 +113,7 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
   }, [readStatus]);
 
   const refresh = useCallback(async () => {
-    if (phaseRef.current.kind !== 'ready') return;
-    await readStatus(generation.current, true);
+    return phaseRef.current.kind === 'ready' ? readStatus(generation.current, true) : null;
   }, [readStatus]);
 
   const replace = useCallback((status: SlackBridgeStatus) => {

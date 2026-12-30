@@ -46,7 +46,7 @@ func TestRunParentManagedStdinEOFAndProvisioningContractLogHook(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ready := make(chan string, 1)
 
-	cfg := config.Config{
+	cfg := shippedIM(config.Config{
 		Host:                 "127.0.0.1",
 		Port:                 0,
 		DataDir:              dataDir,
@@ -58,7 +58,7 @@ func TestRunParentManagedStdinEOFAndProvisioningContractLogHook(t *testing.T) {
 		ProvisionDevRuntimes: true,
 		DevRuntimeAssetsDir:  filepath.Join(dataDir, "dev-assets"),
 		DrainedMarker:        markerPath,
-	}
+	})
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -179,6 +179,21 @@ func TestPersistedHostHonoredIndependentlyOfEnvPort(t *testing.T) {
 	}
 }
 
+// waitForHost returns the address of a Host once it listens. A Host that gives up or hangs
+// while it starts fails the test, and doesn't keep the whole run waiting.
+func waitForHost(t *testing.T, ready <-chan string, ended <-chan error) string {
+	t.Helper()
+	select {
+	case addr := <-ready:
+		return addr
+	case err := <-ended:
+		t.Fatalf("the Host ended before it was ready: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the Host wasn't ready after 30 seconds")
+	}
+	return ""
+}
+
 // TestProductionAuthRequiredEndToEndHTTPAndWS verifies full GIAN_AUTH_REQUIRED=true
 // production wiring including active WebSocket revocation on logout (P0-4, P1-19).
 func TestProductionAuthRequiredEndToEndHTTPAndWS(t *testing.T) {
@@ -190,7 +205,7 @@ func TestProductionAuthRequiredEndToEndHTTPAndWS(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- run(ctx, runtimeOptions{
-			Config: config.Config{
+			Config: shippedIM(config.Config{
 				Host:           "127.0.0.1",
 				Port:           0,
 				DataDir:        dataDir,
@@ -198,7 +213,7 @@ func TestProductionAuthRequiredEndToEndHTTPAndWS(t *testing.T) {
 				AuthRequired:   true,
 				AuthUsername:   "owner",
 				AuthPassword:   "super-pass-123",
-			},
+			}),
 			Stdout:    io.Discard,
 			Stderr:    io.Discard,
 			PID:       os.Getpid(),
@@ -206,7 +221,7 @@ func TestProductionAuthRequiredEndToEndHTTPAndWS(t *testing.T) {
 		})
 	}()
 
-	addr := <-ready
+	addr := waitForHost(t, ready, errCh)
 	baseURL := "http://" + addr
 
 	jar1, _ := cookiejar.New(nil)
@@ -514,12 +529,12 @@ func TestPopulatedStateSyncAndAttentionPassSharedTSValidators(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- run(ctx, runtimeOptions{
-			Config: config.Config{
+			Config: shippedIM(config.Config{
 				Host:           "127.0.0.1",
 				Port:           0,
 				DataDir:        dataDir,
 				ReleaseVersion: "0.8.0",
-			},
+			}),
 			Stdout:     io.Discard,
 			Stderr:     io.Discard,
 			PID:        os.Getpid(),
@@ -528,7 +543,7 @@ func TestPopulatedStateSyncAndAttentionPassSharedTSValidators(t *testing.T) {
 		})
 	}()
 
-	addr := <-ready
+	addr := waitForHost(t, ready, errCh)
 	hub := <-hubCh
 
 	// Fetch /api/agents JSON to validate grok proxy:null against @gian/shared legacy-plugin-aliases.
@@ -1213,13 +1228,13 @@ func TestP1_01_ProductionM2RoutesAndStateSync(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- run(ctx, runtimeOptions{
-			Config: config.Config{
+			Config: shippedIM(config.Config{
 				Host:           "127.0.0.1",
 				Port:           0,
 				DataDir:        dataDir,
 				ReleaseVersion: "0.8.0-prod-test",
 				AuthRequired:   false,
-			},
+			}),
 			ReadyAddr: readyAddr,
 		})
 	}()

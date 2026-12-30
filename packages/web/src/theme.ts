@@ -64,17 +64,6 @@ import { isSlackTheme, paintVars, SOLID_WINDOW_QUERIES, wantsWindowGradient, win
  *  still takes one; the skin engine only ever resolves `light` or `dark`. */
 export type ResolvedTheme = 'light' | 'warm' | 'dark';
 
-/** 0.8.1 theme resolution: `system` follows the OS, its light side is the
- *  chosen light theme (default warm). */
-export function resolveTheme(
-  theme: SystemConfig['theme'],
-  systemDark: boolean,
-  systemLight: 'light' | 'warm' = 'warm',
-): ResolvedTheme {
-  if (theme !== 'system') return theme;
-  return systemDark ? 'dark' : systemLight;
-}
-
 export function useSystemDark(): boolean {
   return useSyncExternalStore(
     (onChange) => {

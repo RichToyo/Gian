@@ -88,8 +88,12 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
   // v0.8.3 WS-4: Settings › Slack Bridge (anchors rendered by SlackBridgePage).
   { id: 'slackBridge.channels', navKey: 'slackBridge', control: 'slackBridge.channels', titleKey: 'slackBridge.channels.caption', aliases: ['slack channels', 'channel discovery', 'sync slack'], capability: 'slackBridge' },
-  { id: 'slackBridge.ownerToken', navKey: 'slackBridge', control: 'slackBridge.ownerToken', titleKey: 'slackBridge.ownerToken.label', aliases: ['slack user token', 'xoxp', 'owner token'], capability: 'slackBridge' },
-  { id: 'slackBridge.appManagement', navKey: 'slackBridge', control: 'slackBridge.appManagement', titleKey: 'slackBridge.apps.caption', aliases: ['slack app manifest', 'configuration token', 'create slack app'], capability: 'slackBridge' },
+  // v0.8.6: all of Workspace setup, a card in its Bots part.
+  { id: 'slackBridge.workspace', navKey: 'slackBridge', control: 'slackBridge.workspace', titleKey: 'slackBridge.workspace.title', aliases: ['shared app', 'primary app', 'slack tokens', 'update slack app', 'slack permissions'], capability: 'slackBridge' },
+  { id: 'slackBridge.ownerToken', navKey: 'slackBridge', control: 'slackBridge.ownerToken', titleKey: 'slackBridge.workspace.user', aliases: ['slack user token', 'xoxp', 'owner token'], capability: 'slackBridge' },
+  { id: 'slackBridge.appManagement', navKey: 'slackBridge', control: 'slackBridge.appManagement', titleKey: 'slackBridge.workspace.pair', aliases: ['app management', 'slack app manifest', 'configuration token', 'create slack app'], capability: 'slackBridge' },
+  { id: 'slackBridge.member', navKey: 'slackBridge', control: 'slackBridge.member', titleKey: 'slackBridge.workspace.member', aliases: ['you on slack', 'slack id'], capability: 'slackBridge' },
+  { id: 'slackBridge.autoChannels', navKey: 'slackBridge', control: 'slackBridge.autoChannels', titleKey: 'slackBridge.workspace.auto', aliases: ['automatic channels', 'private slack channel'], capability: 'slackBridge' },
 ];
 
 export const SETTINGS_SEARCH_REGISTRY: readonly SettingSearchEntry[] = [

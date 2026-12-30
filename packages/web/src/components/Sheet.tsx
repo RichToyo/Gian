@@ -22,15 +22,16 @@ import { FilePath, FileViewSwitch, ToolRow } from './DocParts.js';
 import { PanelTabs, closeEntries, type RowTab } from './shell/TabRow.js';
 import { DocIcon } from '../workbench/doc-icon.js';
 import type { GianBrowserTabSnapshot } from '@gian/shared';
-import { subscribeBrowserTabCycle, useBrowserTabRegistry } from '../controllers/browser-tab-registry.js';
+import { lockedByAgent, subscribeBrowserTabCycle, useAgentTabs, useBrowserTabRegistry } from '../controllers/browser-tab-registry.js';
 import { browserMonogram, browserMonogramTint } from '../presentation/browser-address.js';
+import { browserWork, tabWork } from '../presentation/browser-work.js';
 import {
   type SheetActions,
   type SheetGroup,
   type SheetOpenWith,
   type SheetTab,
 } from './sheet-model.js';
-import { Button, EmptyLine, EmptyState, named, Spinner, type MenuEntry } from '../ui/index.js';
+import { Button, EmptyLine, EmptyState, Marked, named, Spinner, tip, type MenuEntry } from '../ui/index.js';
 export {
   DEFAULT_OPEN_TARGET,
   IMAGE_EXTS,
@@ -157,7 +158,7 @@ export function SheetDocument({ tab, actions, renderTab, externalEditors, openAp
   );
 }
 
-type SheetTabFace = Pick<RowTab, 'face' | 'mark'>;
+type SheetTabFace = Pick<RowTab, 'face' | 'mark' | 'work'>;
 
 /** The tabs of Browser or Terminal: the row every tab has, with what a page or
  *  a shell can do in its menu. */
@@ -265,6 +266,7 @@ function BrowserTabs({ tabs, activeId, actions, onAddTab, owners, keyboardActive
 }) {
   const tr = useT();
   const registry = useBrowserTabRegistry();
+  const agents = useAgentTabs();
   const [onlyThisSession, setOnlyThisSession] = useState(false);
   const activeSessionId = owners?.activeSessionId ?? null;
   const ownerOf = (id: string) => registry.get(id)?.sourceSessionId ?? null;
@@ -276,6 +278,7 @@ function BrowserTabs({ tabs, activeId, actions, onAddTab, owners, keyboardActive
     ? tabs.filter(tab => tab.id === activeId || ownerOf(tab.id) === activeSessionId)
     : tabs;
   const hiddenCount = tabs.length - shown.length;
+  const unseen = new Map([...agents].filter(([id]) => hiddenCount > 0 && !shown.some(tab => tab.id === id)));
 
   const shownIdsRef = useRef<string[]>([]);
   shownIdsRef.current = shown.map(tab => tab.id);
@@ -317,7 +320,9 @@ function BrowserTabs({ tabs, activeId, actions, onAddTab, owners, keyboardActive
     const owner = record.sourceSessionId;
     const ownerLabel = owner ? owners?.label(owner) ?? tr('browser.tab.ownerUnknown') : null;
     const ownerText = ownerLabel ? tr('browser.tab.owner').replace('{owner}', ownerLabel) : '';
-    const controlled = record.control === 'controlled';
+    const agent = agents.get(tab.id);
+    const work = agent === undefined ? undefined : tabWork(tr, agent === null ? null : owners?.label(agent) ?? null);
+    const controlled = lockedByAgent(record);
     // Quiet by default: only a page of another session has a mark; the tooltip
     // names the session on every tab.
     const mark = controlled
@@ -327,13 +332,15 @@ function BrowserTabs({ tabs, activeId, actions, onAddTab, owners, keyboardActive
       face: {
         title: tab.name,
         icon: <BrowserTabIcon record={record} />,
-        tooltip: [tab.name, record.state.url, status, ownerText, controlled ? tr('browser.tab.controlled') : ''].filter(Boolean).join('\n'),
+        tooltip: [tab.name, record.state.url, status, ownerText, work ?? (controlled ? tr('browser.tab.controlled') : '')].filter(Boolean).join('\n'),
       },
+      work,
       mark: mark && <span className="wtab-mark" data-testid={mark.id} role="img" {...named(mark.label)}>{mark.icon}</span>,
     };
   };
 
   const filterLabel = filtering ? tr('browser.tabs.showAll') : tr('browser.tabs.filterSession');
+  const filterTip = unseen.size > 0 ? `${filterLabel}\n${browserWork(tr, unseen, id => owners?.label(id) ?? null)}` : filterLabel;
   // Reordering a filtered strip would compute indexes against the subset.
   const { reorderTab: _reorderTab, ...withoutReorder } = actions;
   return (
@@ -345,8 +352,8 @@ function BrowserTabs({ tabs, activeId, actions, onAddTab, owners, keyboardActive
       onAddTab={onAddTab}
       describe={describe}
       extraActions={canFilter && (
-        <Button size="sm" variant="ghost" icon={<ListFilter />} data-testid="browser-tabs-filter"
-                aria-pressed={filtering} {...named(filterLabel)} onClick={() => setOnlyThisSession(value => !value)}>
+        <Button size="sm" variant="ghost" icon={unseen.size > 0 ? <Marked state="running"><ListFilter /></Marked> : <ListFilter />} data-testid="browser-tabs-filter"
+                aria-pressed={filtering} {...named(filterLabel)} {...(filterTip !== filterLabel && tip(filterTip))} onClick={() => setOnlyThisSession(value => !value)}>
           {filtering && hiddenCount > 0 && tr('browser.tabs.hidden').replace('{count}', String(hiddenCount))}
         </Button>
       )}

@@ -8,7 +8,8 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { AssistantAvatar } from '../src/components/AssistantAvatar.js';
 import { BotLookDialog, NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
 import { __resetBotLooksForTest, botLookOf, seedColor } from '../src/identity/looks.js';
-import { configureIdentityApi, createMockIdentityApi } from '../src/identity/identity-api.js';
+import { configureIdentityApi } from '../src/identity/identity-api.js';
+import { createMockIdentityApi } from '../harness/fixtures/identity-mock.js';
 import { BotsSidebarHost } from '../src/botsv8/BotsSidebar.js';
 import { MenuProvider } from '../src/ui/index.js';
 import { SessionStatusBody } from '../src/components/SessionStatus.js';
@@ -188,7 +189,7 @@ describe('Status: stop an older assistant\'s work', () => {
     const user = userEvent.setup();
     render(
       <LocaleProvider locale="en">
-        <SessionStatusBody session={{ id: 'bot-chat' } as Session} items={[]} onShowLastTurn={vi.fn()} />
+        <SessionStatusBody session={{ id: 'bot-chat', executor: 'claude' } as Session} items={[]} onShowLastTurn={vi.fn()} />
       </LocaleProvider>,
     );
     await user.click(await screen.findByTestId('cs-stop-job'));

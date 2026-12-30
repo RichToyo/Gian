@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeLocalFiles, type FakeFolder } from '../harness/local-files.js';
 import { filesTree } from '../src/files/files-tree.js';
 import { HOME, disk, labels, onNewSession, onOpenFile, open, others, resetFiles, row, rows, setDisk } from './files-on-disk.js';
+import { compose, finish, imeKey } from './input-method.js';
 
 const FILES = (): FakeFolder => ({
   Work: { shop: { src: { 'cart.ts': '', 'shopCartRow.tsx': '', deep: { 'my cart.md': '' } }, node_modules: { 'cart.js': '' } }, 'recart.txt': '' },
@@ -66,6 +67,19 @@ describe('finding a file by name', () => {
       act(() => { vi.advanceTimersByTime(40); });
       expect(searches()).toEqual(['~ car']);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('a word of an input method is one search, and its keys walk and close nothing', async () => {
+    const { user } = open(FILES());
+    await user.click(await row('Work'));
+    await user.keyboard('{Meta>}f{/Meta}');
+    compose(field(), ['c', 'ca', 'car']);
+    for (const key of ['ArrowDown', 'Enter', 'Escape']) imeKey(field(), key);
+    await act(() => new Promise(done => setTimeout(done, 200)));
+    expect([searches(), onOpenFile.mock.calls.length, field().value]).toEqual([[], 0, 'car']);
+    finish(field(), 'cart', 'Enter', 'safari');
+    await found(5);
+    expect([searches(), onOpenFile.mock.calls.length]).toEqual([['~ cart'], 0]);
   });
 
   it('⌘F goes to the field, the arrows walk, Enter opens, Escape brings the tree back', async () => {

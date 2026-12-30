@@ -102,7 +102,7 @@ import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
 import { CLOCK_CHANGED_CHANNEL, CLOCK_CHANNEL, followMacClock } from './clock.js';
 import { createAlignmentTap, HAPTICS_ADDON, listenForAlignment } from './haptics.js';
-import { installDesktopTitlebar } from './titlebar.js';
+import { centreWindowControls, installDesktopTitlebar } from './titlebar.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
 import { BrowserAutomationService } from './browser-automation.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
@@ -583,6 +583,7 @@ function setMainWindowZoom(value: unknown): number {
   const percent = normalizeZoomPercent(value);
   if (!mainWindow || mainWindow.isDestroyed()) return percent;
   mainWindow.webContents.setZoomFactor(percent / 100);
+  centreWindowControls(mainWindow);
   mainWindow.webContents.send(ZOOM_CHANGED_CHANNEL, percent);
   return percent;
 }
@@ -1683,6 +1684,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
   );
   window.webContents.on('dom-ready', () => {
     if (mainWindow === window) rendererDocumentReady = true;
+    // The start pages have a zoom of their own.
+    centreWindowControls(window);
   });
   window.webContents.on('render-process-gone', () => {
     screenshotController?.invalidateTarget();
@@ -2237,9 +2240,9 @@ ipcMain.handle('desktop:browser:open-devtools', (event, tabId: unknown) => {
 
 ipcMain.handle('desktop:browser:set-layout', (event, tabId: unknown, bounds: unknown, visible: unknown) => {
   if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId) || !isBrowserBounds(bounds) || typeof visible !== 'boolean') {
-    return false;
+    return null;
   }
-  return browserController?.setLayout(tabId, bounds, visible) ?? false;
+  return browserController?.setLayout(tabId, bounds, visible) ?? null;
 });
 
 ipcMain.handle('desktop:browser:capture-frame', (event, tabId: unknown) => {

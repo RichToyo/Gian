@@ -10,30 +10,20 @@ import (
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
 const stdioGrant = "stdio_*"
 
-// Use the registered external-service policy, not the tool name or a
-// caller-supplied bot ID. An explicitly narrowed credential, external
-// controller or supervised worker must not gain a new execution path.
+// Check the authenticated grant and channel scope before resolving any
+// registered command. Never launch a disabled connector to discover its tools.
 func (s *Server) stdioIDs(ctx context.Context, a Actor) []string {
-	if s.conn == nil || a.Kind != ActorInternalSession || a.SessionID == "" || !a.HasGrant(stdioGrant) || a.Role == RolePAWorker {
+	if s.conn == nil || !a.HasGrant(stdioGrant) {
 		return nil
 	}
-	var excluded []string
-	if a.Role == RolePABot {
-		if a.SearchScope != pa.SearchScopeDM && a.SearchScope != pa.SearchScopeChannel {
-			return nil
-		}
-		var raw string
-		err := s.dispatcher.db.Reader().QueryRowContext(ctx, `
-			SELECT mcp_opt_outs_json FROM pa_bots
-			WHERE id=? AND session_id=? AND deleted_at IS NULL`, a.BotID, a.SessionID).Scan(&raw)
-		if err != nil || json.Unmarshal([]byte(raw), &excluded) != nil || excluded == nil {
-			return nil
-		}
+	excluded, reason := s.dispatcher.agentOptOuts(ctx, a)
+	if reason != "" {
+		return nil
 	}
 	entries, err := s.conn.ListExternalConnectors(ctx)
 	if err != nil {
@@ -42,13 +32,43 @@ func (s *Server) stdioIDs(ctx context.Context, a Actor) []string {
 	var ids []string
 	counts := make(map[string]int)
 	for _, c := range entries {
-		if !c.Enabled || c.Transport != "stdio" || c.ID == "gian" || c.ID == "gian-builtin" || slices.Contains(excluded, c.ID) {
+		if !c.Enabled || c.Transport != "stdio" || c.ID == "gian" || c.ID == "gian-builtin" || c.ID == sqlite.MCPBrowser || c.ID == sqlite.MCPComputer {
 			continue
 		}
-		ids = append(ids, c.ID)
 		counts[connector.StdioPrefix(c.ID)]++
+		if !excluded[c.ID] {
+			ids = append(ids, c.ID)
+		}
 	}
 	return slices.DeleteFunc(ids, func(id string) bool { return counts[connector.StdioPrefix(id)] != 1 })
+}
+
+// Return the same structured denial for stale direct names and dispatcher
+// attempts. Only direct calls can execute, and callStdio rechecks the registry
+// and permissions independently before forwarding the original JSON.
+func (s *Server) deniedStdioCall(ctx context.Context, a Actor, reqID, name string, args map[string]any) *ToolResult {
+	if name == "gian_call" || (a.Role == RolePABot && name == botCall) {
+		name, _ = args["method"].(string)
+	}
+	if !strings.HasPrefix(name, "stdio_") || !a.HasGrant(stdioGrant) {
+		return nil
+	}
+	excluded, reason := s.dispatcher.agentOptOuts(ctx, a)
+	if a.Provisional {
+		reason = "provisional_credential"
+	}
+	for id := range excluded {
+		if id != sqlite.MCPBrowser && id != sqlite.MCPComputer && strings.HasPrefix(name, connector.StdioPrefix(id)) {
+			reason = "agent_stdio_opt_out"
+			break
+		}
+	}
+	if reason == "" {
+		return nil
+	}
+	s.dispatcher.logToolAccessAudit(ctx, a, "stdio", "denied", reason)
+	denied := errResult(reqID, ErrCodePermissionDenied, "Stdio connector denied: "+reason)
+	return &denied
 }
 
 // Discovery is best-effort. A broken external command cannot suppress
@@ -77,7 +97,7 @@ func (s *Server) stdioTools(ctx context.Context, a Actor) []connector.StdioTool 
 	return slices.Concat(results...)
 }
 
-func (s *Server) callStdio(w http.ResponseWriter, r *http.Request, a Actor, rpcID json.RawMessage, name string, params json.RawMessage) {
+func (s *Server) callStdio(w http.ResponseWriter, r *http.Request, a Actor, rpcID json.RawMessage, name string, params json.RawMessage) ToolResult {
 	ctx := r.Context()
 	for _, id := range s.stdioIDs(ctx, a) {
 		if !strings.HasPrefix(name, connector.StdioPrefix(id)) {
@@ -95,12 +115,13 @@ func (s *Server) callStdio(w http.ResponseWriter, r *http.Request, a Actor, rpcI
 		if err != nil {
 			s.dispatcher.logToolAccessAudit(ctx, a, "stdio", "error", "connector_failed")
 			writeJSONRPCError(w, rpcID, -32603, "stdio connector unavailable or call failed")
-			return
+			return errResult("", ErrCodeInternalError, "stdio connector unavailable")
 		}
 		s.dispatcher.logToolAccessAudit(ctx, a, "stdio", "allowed", "")
 		writeJSONRPCResult(w, rpcID, raw)
-		return
+		return nativeToolResult(raw, nil)
 	}
 	s.dispatcher.logToolAccessAudit(ctx, a, "stdio", "denied", "connector_not_allowed")
 	writeJSONRPCError(w, rpcID, -32602, "unknown or unauthorized stdio tool")
+	return errResult("", ErrCodePermissionDenied, "unauthorized stdio tool")
 }

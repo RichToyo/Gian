@@ -7,15 +7,16 @@
 import { useMemo } from 'react';
 import type { TranscriptAuthors } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
+import { officialAgent } from '../agents/official-agents.js';
 import { useT } from '../i18n/index.js';
 
 /** The agent of a session: its name and the kind it is. */
 export interface AgentLook { name: string; proxy: string | null }
 
-/** A session from before agents had names has only the kind ("claude"). */
+/** A session without the name of its agent has only the kind ("claude"). */
 export function agentLook(session: { agent_name?: string | null | undefined; executor: string; proxy_plugin_id?: string | null | undefined }): AgentLook {
   const { agent_name: name, executor, proxy_plugin_id: proxy } = session;
-  return { name: name || executor.charAt(0).toUpperCase() + executor.slice(1), proxy: proxy ?? executor };
+  return { name: name || officialAgent(executor)?.name || executor.charAt(0).toUpperCase() + executor.slice(1), proxy: proxy ?? executor };
 }
 
 type BotLook = Parameters<typeof BotAvatar>[0]['bot'];

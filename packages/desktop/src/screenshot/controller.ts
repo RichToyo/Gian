@@ -250,39 +250,6 @@ export function displayContainingPoint(
   }) ?? null;
 }
 
-/** Convert overlay-local DIP coordinates to pixels in the actual captured
- * NativeImage. macOS does not expose Electron's DIP conversion helpers, and
- * the source thumbnail dimensions are not guaranteed to equal the request. */
-export function mapDipRectToImagePixels(
-  rect: Rectangle,
-  displayBounds: Rectangle,
-  imageSize: { width: number; height: number },
-): Rectangle {
-  if (
-    displayBounds.width <= 0
-    || displayBounds.height <= 0
-    || imageSize.width <= 0
-    || imageSize.height <= 0
-  ) {
-    throw new Error('invalid screenshot geometry');
-  }
-  const leftDip = Math.min(rect.x, rect.x + rect.width);
-  const topDip = Math.min(rect.y, rect.y + rect.height);
-  const rightDip = Math.max(rect.x, rect.x + rect.width);
-  const bottomDip = Math.max(rect.y, rect.y + rect.height);
-  const scaleX = imageSize.width / displayBounds.width;
-  const scaleY = imageSize.height / displayBounds.height;
-  const left = clamp(Math.floor(leftDip * scaleX), 0, imageSize.width);
-  const top = clamp(Math.floor(topDip * scaleY), 0, imageSize.height);
-  const right = clamp(Math.ceil(rightDip * scaleX), left, imageSize.width);
-  const bottom = clamp(Math.ceil(bottomDip * scaleY), top, imageSize.height);
-  return { x: left, y: top, width: right - left, height: bottom - top };
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 export function validatedPngBytes(value: unknown): Uint8Array | null {
   let bytes: Uint8Array;
   if (value instanceof ArrayBuffer) {

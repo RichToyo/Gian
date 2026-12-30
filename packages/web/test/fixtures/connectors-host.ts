@@ -2,9 +2,11 @@
  * The connector routes of the Go Host, in memory, for tests and the harness
  * page. The answers have the shapes of docs/connectors-custom-api.md; those of a
  * check and a test come from connector-host-answers.json, which the Host's own
- * tests wrote (internal/connector/web_contract_test.go).
+ * tests wrote (internal/connector/web_contract_test.go). What it says about the
+ * switches of the agents is in agent-permissions-host.json, recorded from the Host.
  */
 import answers from './connector-host-answers.json';
+import permissions from './agent-permissions-host.json';
 
 export type HostEvent = { time: string; kind: string; result: string; reason?: string; count?: number };
 export interface HostBinding {
@@ -19,6 +21,7 @@ export interface HostServer {
 }
 export type HostAnswer = Record<string, unknown>;
 export const HOST_ANSWERS = answers as unknown as Record<string, HostAnswer>;
+export const PERMISSION_ANSWERS = permissions as unknown as Record<string, { status: number; type: string; body: HostAnswer }>;
 
 export const TOKEN = 'pa1_test-token-that-opens-nothing-0123456789abcd';
 export const iso = (ago: number, from = Date.now()): string => new Date(from - ago).toISOString();
@@ -37,6 +40,10 @@ export class ConnectorsHost {
   bindings: HostBinding[] = [];
   servers: HostServer[] = [];
   optOuts: Record<string, string[]> = {};
+  /** The agents of a Host with a switch for each agent and server (v0.8.6); null: an older one. */
+  agents: Array<{ id: string; name: string }> | null = null;
+  /** The agents that go without a server, by the Host's name for it (`browser`). */
+  agentsWithout: Record<string, string[]> = {};
   browserUse = { enabled: true, driver: 'agent-browser', driver_note: 'agent-browser 0.31.0', tools: ['browser.open', 'browser.click', 'browser.fill'] };
   computerUse: Record<string, unknown> | null = {
     enabled: false, broker_available: true, status: {
@@ -109,11 +116,31 @@ export class ConnectorsHost {
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     if (path === '/api/capabilities') return ok({ version: '0.8.5', features: { agentLaunch: true, themeSkins: true, ...(this.gateway ? { stdioMcpGateway: true } : {}) } });
-    if (!/^\/api\/(connectors|browser-use|computer-use)(\/|$)|^\/api\/pa\/bots\/[^/]+\/(connectors|mcp-opt-outs)/.test(path)) return null;
+    if (!/^\/api\/(connectors|browser-use|computer-use|mcp\/agent-permissions)(\/|$)|^\/api\/pa\/bots\/[^/]+\/(connectors|mcp-opt-outs)/.test(path)) return null;
     this.requests.push({ method, path, body });
     const planned = this.fail.get(`${method} ${path}`);
     if (planned) { this.fail.delete(`${method} ${path}`); return planned; }
-    return this.#browser(method, path, body) ?? this.#bot(method, path, body) ?? this.#server(method, path, body) ?? wrong(404, 'not found');
+    return this.#permissions(method, path, body) ?? this.#browser(method, path, body) ?? this.#bot(method, path, body) ?? this.#server(method, path, body) ?? wrong(404, 'not found');
+  }
+
+  /** As `handleAgentPermissions` and `handleSetAgentPermission` answer (internal/mcp/agent_permissions_http.go). */
+  #permissions(method: string, path: string, body: Record<string, unknown> = {}): Reply | null {
+    if (path !== '/api/mcp/agent-permissions') return null;
+    if (!this.agents) return { status: 404, body: '404 page not found\n' };
+    const sources = [{ id: 'browser', name: 'Browser Use' }, { id: 'computer-use', name: 'Computer Use' },
+      ...this.servers.filter(server => server.transport === 'stdio').sort((a, b) => (a.id < b.id ? -1 : 1))];
+    const without = (source: string) => this.agentsWithout[source] ?? [];
+    if (method === 'GET') {
+      return ok({
+        agents: this.agents.map(({ id, name }) => ({ agent_id: id, name })),
+        sources: sources.map(({ id, name }) => ({ source_id: id, name, enabled_by_agent: Object.fromEntries(this.agents!.map(agent => [agent.id, !without(id).includes(agent.id)])) })),
+      });
+    }
+    const { source_id: source, agent_id: agent, enabled, ...more } = body;
+    if (typeof source !== 'string' || typeof agent !== 'string' || typeof enabled !== 'boolean' || Object.keys(more).length > 0) return wrong(400, 'expected source_id, agent_id and boolean enabled');
+    if (!sources.some(({ id }) => id === source) || !this.agents.some(({ id }) => id === agent)) return wrong(400, 'unknown source_id or agent_id');
+    this.agentsWithout[source] = [...without(source).filter(id => id !== agent), ...(enabled ? [] : [agent])];
+    return ok({ source_id: source, agent_id: agent, enabled });
   }
 
   #browser(method: string, path: string, body?: Record<string, unknown>): Reply | null {

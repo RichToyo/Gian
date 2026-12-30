@@ -9,7 +9,7 @@
  * Phase 2a wires this into product code: App mounts the providers with the
  * dispatcher bound to the real `GianWs`, controllers dispatch through
  * `useOperationDispatch` (or a dispatcher prop), and session rendering merges
- * `canonical + overlays` via `useSessionsWithOverlays`. Phase 2b adds the
+ * `canonical + overlays` via `useStoreSessionsWithOverlays`. Phase 2b adds the
  * queue render merge (`useQueueWithOverlays` — the queue overlay carries the
  * full expected array, see operations/queue.ts), the arbitrary-entity pending
  * hook (`useOperationPending`, e.g. `approval:<id>`), the run lookup
@@ -217,11 +217,6 @@ let snapshotCache: {
   overlayRefs: readonly (readonly OptimisticOverlay[])[];
   result: Session[];
 } | null = null;
-
-/** Context-based variant for components under the provider. */
-export function useSessionsWithOverlays(sessions: readonly Session[]): Session[] {
-  return useStoreSessionsWithOverlays(useOperationStore(), sessions);
-}
 
 // ─── Drag-reorder order overlays (2026-08-29, migration 067) ───────────────
 // The reorder operations carry whole-list id arrays on virtual entities

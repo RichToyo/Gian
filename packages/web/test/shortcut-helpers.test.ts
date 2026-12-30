@@ -1,27 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { ShortcutAction } from '@gian/shared';
 import {
   acceleratorDisplayParts,
   acceleratorFromEvent,
   comboDisplayParts,
   comboFromEvent,
   comboMatches,
-  isShortcutCustomized,
-  shortcutConflict,
 } from '../src/shortcut-prefs.js';
 
-const map = {
-  commandPalette: 'mod+p',
-  steerOrSendNow: 'mod+enter',
-  createClaudeChild: 'mod+j',
-  createCodexChild: 'mod+k',
-  markUnread: 'mod+u',
-  approveOnce: 'a',
-  approveSession: 'shift+a',
-  decline: 'd',
-} as Record<ShortcutAction, string>;
-
-describe('shortcut display and conflict helpers', () => {
+describe('shortcut display helpers', () => {
   it('maps combo tokens to keycaps', () => {
     expect(comboDisplayParts('alt+space')).toEqual(['⌥', '␣']);
     expect(comboDisplayParts('mod+tab')).toEqual(['⌘', '⇥']);
@@ -32,16 +18,6 @@ describe('shortcut display and conflict helpers', () => {
   it('maps Electron accelerators while keeping control distinct', () => {
     expect(acceleratorDisplayParts('Control+Shift+Tab')).toEqual(['⌃', '⇧', '⇥']);
     expect(acceleratorDisplayParts('')).toEqual([]);
-  });
-
-  it('reports the first conflicting action against an injected map', () => {
-    expect(shortcutConflict('mod+p', 'markUnread', map)).toBe('commandPalette');
-    expect(shortcutConflict('mod+p', 'commandPalette', map)).toBeNull();
-  });
-
-  it('detects customization against an injected map', () => {
-    expect(isShortcutCustomized('commandPalette', map)).toBe(true);
-    expect(isShortcutCustomized('decline', map)).toBe(false);
   });
 });
 

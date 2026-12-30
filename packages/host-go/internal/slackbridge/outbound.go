@@ -417,7 +417,7 @@ func (r *outboundRun) outboundEvent(ev c.Event, from int64) (outboundEvent, take
 				return e, skipOldMessage
 			}
 		}
-	case c.ConversationCreated, c.MemberUpdated:
+	case c.ConversationCreated, c.ConversationUpdated, c.MemberUpdated, c.MemberRemoved:
 		// Channels are only provisioned for events of the current run.
 		if ev.Seq <= r.startSeq {
 			return e, skipEvent
@@ -438,7 +438,7 @@ func (r *outboundRun) outboundEvent(ev c.Event, from int64) (outboundEvent, take
 // message as it is now: a message that was edited or deleted while it waited
 // is sent in its latest form, or not at all.
 func (m *Manager) deliverOutbound(ctx context.Context, r *outboundRun, e *outboundEvent) error {
-	if e.Type == c.ConversationCreated || e.Type == c.MemberUpdated {
+	if e.Type == c.ConversationCreated || e.Type == c.ConversationUpdated || e.Type == c.MemberUpdated || e.Type == c.MemberRemoved {
 		ev := c.Event{Seq: e.Seq, ConversationID: e.ConversationID, Type: e.Type, Payload: json.RawMessage(e.Payload)}
 		return m.handleGianEvent(ctx, ev, e.Seq > r.startSeq)
 	}

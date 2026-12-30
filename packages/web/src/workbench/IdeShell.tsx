@@ -7,7 +7,7 @@ import { SIDEBAR_ID } from '../components/shell/SideRail.js';
 import { ToastHost } from '../components/ToastHost.js';
 import { MAGNET, SIDEBAR_MAGNET, halfWidth } from './detents.js';
 import { TabInFrontContext, useStayingTabs } from './dirty-tabs.js';
-import { RIGHT_PANEL_WIDTH, fitWidths } from './fit.js';
+import { RIGHT_PANEL_WIDTH, fitWidths, panel2Stops } from './fit.js';
 import { FRAME_GUTTER, RAIL_WIDTH, SIDEBAR_WIDTH, defaultSidebarWidth } from './frame.js';
 import { focusedPane, type PageRef } from './model.js';
 import type { PageSlots } from './page-slots.js';
@@ -16,6 +16,7 @@ import { useSidebarScroll } from './scroll-memory.js';
 import { useSash } from './use-sash.js';
 import { VIEWS, isListPage, pageOf } from './views.js';
 import { IconButton } from '../ui/index.js';
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 /** Half of what Panel 1 and Panel 2 share, measured where they are. `room` is
  *  the fallback without a layout. */
@@ -114,7 +115,7 @@ export function IdeShell({
   useEffect(() => {
     if (!p2Full) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || ofInputMethod(event)) return;
       if (sideOver) closing.current(); else if (p2Alone) setRightView(null); else setPanel2Full(false);
     };
     window.addEventListener('keydown', onKey);
@@ -138,7 +139,7 @@ export function IdeShell({
     const side = sideRef.current;
     if (side && !side.contains(document.activeElement)) focusOn(side.querySelector<HTMLElement>('[aria-current="page"]') ?? side);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
+      if (event.key !== 'Escape' || ofInputMethod(event)) return;
       // From the rail or from nowhere. In the sidebar a field may want it first
       // (its own onKeyDown), and so does what lies over it.
       const from = event.target instanceof HTMLElement ? event.target : null;
@@ -187,7 +188,7 @@ export function IdeShell({
     max: width.panel2Max,
     initial: RIGHT_PANEL_WIDTH.initial,
     open: true,
-    detents: () => [panel2HalfWidth(shellRef.current, windowWidth() - RAIL_WIDTH - (sidebarOpen && !sideOver ? width.sidebar : 0) - FRAME_GUTTER), RIGHT_PANEL_WIDTH.initial],
+    detents: () => panel2Stops(panel2HalfWidth(shellRef.current, windowWidth() - RAIL_WIDTH - (sidebarOpen && !sideOver ? width.sidebar : 0) - FRAME_GUTTER)),
     magnet: MAGNET,
     grows: 'left',
     onWidth: ide.setRightWidth,
@@ -217,7 +218,7 @@ export function IdeShell({
             <aside ref={sideRef} id={SIDEBAR_ID} className="ide-sidebar" data-testid="ide-sidebar" data-menus="wide"
                    data-view={shownPage?.kind ?? layout.view} aria-label={sideOver ? sideTitle : undefined}
                    onKeyDown={sideOver ? event => {
-                     if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || !sideRef.current?.contains(event.target as Node)) return;
+                     if (event.key !== 'Escape' || event.defaultPrevented || ofInputMethod(event) || !sideRef.current?.contains(event.target as Node)) return;
                      event.preventDefault();
                      closeSidebar();
                    } : undefined}>
@@ -257,7 +258,7 @@ export function IdeShell({
               if (!onScreen && !state.panes.some(pane => pane.tabs.some(tab => staying.has(tab.id)))) return null;
               return (
                 <div key={view} className="wb-view" hidden={!onScreen} data-view={view}>
-                  <Workbench state={state} update={ide.updateWorkbench} onScreen={onScreen} toasts={!p2Full} alone={fit.panes === 'one'} {...workbench} />
+                  <Workbench state={state} update={ide.updateWorkbench} onScreen={onScreen} toasts={!p2Full} alone={fit.panes === 'one'} main={width.main} {...workbench} />
                 </div>
               );
             })}

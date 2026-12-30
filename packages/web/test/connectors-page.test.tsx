@@ -421,6 +421,15 @@ describe('an MCP server', () => {
     expect(screen.getByTestId('conn8-health')).toHaveAttribute('data-health', 'alive');
   });
 
+  it('says which agent’s sessions go without the tools, and doesn’t list them', async () => {
+    host.servers = [server('docs', 'Docs')];
+    const page = await openPage(host, { sessions: [CODING, { ...CODING, id: 's-pi', name: 'Look around', executor: 'works.earendil.pi', proxy_plugin_id: null }] });
+    await page.part('agents');
+    expect(screen.getByTestId('conn8-agents-line')).toHaveTextContent(/Sessions of Pi don’t\.$/);
+    expect(screen.getByTestId('conn8-mcp-coverage')).toHaveTextContent('Refactor the store');
+    expect(screen.getByTestId('conn8-mcp-coverage')).not.toHaveTextContent('Look around');
+  });
+
   it('one at an address is for every agent, and a bot can go without', async () => {
     host.servers = [server('docs', 'Docs')];
     const page = await openPage(host);

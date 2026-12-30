@@ -10,7 +10,7 @@ import { conversationScene } from '@gian/shared/bot-channel-fixtures';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { orderTasks, taskFromProjection } from '../src/conversations/tasks-model.js';
 import type { TaskProjection } from '../src/conversations/shared-types.js';
 

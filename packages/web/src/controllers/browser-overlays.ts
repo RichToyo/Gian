@@ -16,6 +16,10 @@ const selector = [
   '[data-browser-overlay]',
 ].join(',');
 
+/** Beside the page is not over it: at an interface zoom other than 100% the edge
+ *  of a tooltip that was put there differs from the page's in the last digits. */
+const TOUCHING = 0.1;
+
 export function observeBrowserOverlays(viewport: HTMLElement, sync: () => void) {
   // Track only candidates. The panel's existing layout loop rechecks their
   // geometry during animations without querying the whole document per frame.
@@ -65,8 +69,8 @@ export function observeBrowserOverlays(viewport: HTMLElement, sync: () => void) 
         }
         const box = element.getBoundingClientRect();
         if (box.width <= 0 || box.height <= 0 || rect.width <= 0 || rect.height <= 0
-          || box.right <= rect.left || box.left >= rect.right
-          || box.bottom <= rect.top || box.top >= rect.bottom) continue;
+          || box.right <= rect.left + TOUCHING || box.left >= rect.right - TOUCHING
+          || box.bottom <= rect.top + TOUCHING || box.top >= rect.bottom - TOUCHING) continue;
         const style = getComputedStyle(element);
         if (style.visibility !== 'hidden' && style.display !== 'none') return true;
       }

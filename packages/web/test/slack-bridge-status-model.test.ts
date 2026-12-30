@@ -19,7 +19,6 @@ import {
   normalizeState,
   relayedMappings,
   secretLineKey,
-  sharedTokensLine,
   tokenValid,
 } from '../src/settings/slack-bridge/status-model.js';
 
@@ -117,10 +116,8 @@ describe('the bridge itself, in the header and in Overview', () => {
 });
 
 describe('masked tokens, relayed channels and validation', () => {
-  it('draws masked values with dots and lists the shared app tokens', () => {
+  it('draws masked values with dots', () => {
     expect(maskedDisplay('xoxb-...4444')).toBe('xoxb-••••4444');
-    // 0.8.3: the owner token is reported by `hasUserToken`, not by the shared app.
-    expect(sharedTokensLine(t, seedStatus('connected').primaryApp)).toBe('Bot token xoxb-•••• · App-level token xapp-••••');
   });
 
   it('never lists a direct message as a relayed channel', () => {

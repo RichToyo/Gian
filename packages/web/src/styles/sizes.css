@@ -247,6 +247,7 @@
   /* Once round, for what moves as long as work goes on. */
   --time-spin: 800ms;
   --time-work: 1600ms;
+  --time-light: 3600ms;
   --time-dots: 1200ms;
 }
 
@@ -267,6 +268,7 @@
     --time-flash: 0s;
     --time-spin: 2400ms;
     --time-work: 0s;
+    --time-light: 0s;
     --time-dots: 0s;
   }
 }

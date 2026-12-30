@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Workspace } from '@gian/shared';
+import { agentAskedFor, rememberAskedFor } from '../agents/signed-out.js';
 import type { OperationRun } from '../operations/types.js';
 import { clearNewSessionDraft, NewSessionView } from './new-session-view.js';
 import type { CreateSessionInput } from './new-session-view.js';
@@ -20,6 +21,8 @@ export interface CodingViewProps {
    *  composer message (the Timer New scheduled task CTA's guidance prompt).
    *  Consumed once via onConsumeOpenNewWithMessage. */
   openNewWithMessage?: string | null;
+  /** The Agent that comes with that message. */
+  openNewWithAgent?: string | null;
   onConsumeOpenNewWithMessage?: () => void;
   onCreateSession: (input: CreateSessionInput) => OperationRun;
   /** Latest create run, owned by App so timed-out attempts survive this
@@ -34,6 +37,8 @@ export interface CodingViewProps {
   onVerifySessionCreate: () => Promise<void>;
   /** The tab's Cancel. */
   onCloseNewChat?: () => void;
+  /** To where an Agent says how to sign in to it. */
+  onOpenSignIn?: (agentId: string) => void;
 }
 
 /** A new session, as a tab: the form with its draft, and what became of the
@@ -58,6 +63,7 @@ export function CodingView(p: CodingViewProps) {
     : createRun?.phase === 'timed-out'
       ? 'Session creation status is unknown. Refresh sessions before retrying.'
       : null;
+  const failedAgentId = createRun?.phase === 'failed' ? agentAskedFor(createRun.id) : undefined;
   /** Workspace preselected in NewSessionView when opened via a workspace
    *  row's "+" action. Undefined when opened from the header "+" button. */
   // The new-chat tab mounts with its request already pending: the page's
@@ -67,6 +73,7 @@ export function CodingView(p: CodingViewProps) {
   /** One-shot composer prefill handed to the next NewSessionView mount. */
   const [newPrefill, setNewPrefill] = useState<string | undefined>(
     () => p.openNewWithMessage ?? undefined);
+  const [newAgent, setNewAgent] = useState<string | undefined>(() => p.openNewWithAgent ?? undefined);
   /** Remounts the new-chat page for each prefill request (the page reads its
    *  initial message once). */
   const [prefillRequest, setPrefillRequest] = useState(0);
@@ -91,6 +98,7 @@ export function CodingView(p: CodingViewProps) {
   useEffect(() => {
     if (p.openNewForWorkspace == null) return;
     setNewForWs(p.openNewForWorkspace);
+    setNewAgent(undefined);
     if (!preserveCreateRun) p.onClearSessionCreateRun();
     p.onConsumeOpenNewForWorkspace?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -100,7 +108,8 @@ export function CodingView(p: CodingViewProps) {
   // prompt prefilled in the composer (the draft store keeps it if edited).
   useEffect(() => {
     if (p.openNewWithMessage == null) return;
-    setNewForWs(undefined);
+    setNewForWs(p.openNewForWorkspace || undefined);
+    setNewAgent(p.openNewWithAgent ?? undefined);
     setNewPrefill(p.openNewWithMessage);
     setPrefillRequest(value => value + 1);
     if (!preserveCreateRun) p.onClearSessionCreateRun();
@@ -129,6 +138,7 @@ export function CodingView(p: CodingViewProps) {
         key={`workspace:${newForWs ?? 'active'}:${prefillRequest}`}
         workspaces={p.workspaces}
         initialWorkspaceId={newForWs}
+        initialAgentId={newAgent}
         initialMessage={newPrefill}
         onCancel={() => {
           // Explicit failures are safe to forget. In-flight and unknown outcomes
@@ -140,6 +150,8 @@ export function CodingView(p: CodingViewProps) {
         onNewWorkspace={p.onNewWorkspace}
         creating={creatingSession}
         createError={verifyCreateError ?? createError}
+        createFailure={failedAgentId ? { id: createRun!.id, agentId: failedAgentId } : null}
+        onOpenSignIn={p.onOpenSignIn}
         createUnknown={createUnknown}
         verifyingCreate={verifyingCreate}
         onVerifyCreate={() => void verifyUnknownCreate()}
@@ -149,7 +161,8 @@ export function CodingView(p: CodingViewProps) {
             scope: { kind: 'workspace', id: input.workspaceId },
             preserveDraftUntilUpload: (input.firstAttachments?.length ?? 0) > 0,
           };
-          p.onCreateSession(input);
+          const run = p.onCreateSession(input);
+          if (input.agentId) rememberAskedFor(run.id, input.agentId, input.executor);
         }}
       />
     </div>

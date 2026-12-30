@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Socket } from 'node:net';
 import type { WebContents } from 'electron';
+import { scrollBackgroundPage, withBackgroundViewport } from './browser-surface.js';
 import type { BrowserController } from './browser-controller.js';
 
 interface ManagedConnection {
@@ -185,11 +186,10 @@ export class BrowserCdpEndpoint {
     }
     if (!Number.isInteger(message.id) || typeof message.method !== 'string' || this.connections.get(tabId) !== connection) return;
     try {
-      const result = this.targetCommand(tabId, message.method) ?? await connection.contents.debugger.sendCommand(
-        message.method,
-        (message.params ?? {}) as Record<string, unknown>,
-        typeof message.sessionId === 'string' && message.sessionId !== `gian-${tabId}` ? message.sessionId : undefined,
-      );
+      const params = (message.params ?? {}) as Record<string, unknown>;
+      const session = typeof message.sessionId === 'string' && message.sessionId !== `gian-${tabId}` ? message.sessionId : undefined;
+      const result = this.targetCommand(tabId, message.method)
+        ?? await this.sendCommand(tabId, connection, message.method, params, session);
       writeFrame(socket, JSON.stringify({ id: message.id, result: result ?? {} }));
     } catch (error) {
       writeFrame(socket, JSON.stringify({
@@ -197,6 +197,32 @@ export class BrowserCdpEndpoint {
         error: { code: -32_000, message: error instanceof Error ? error.message : String(error) },
       }));
     }
+  }
+
+  private async sendCommand(
+    tabId: string, connection: ManagedConnection, method: string, params: Record<string, unknown>, session?: string,
+  ): Promise<unknown> {
+    const debuggerApi = connection.contents.debugger;
+    const wheel = method === 'Input.dispatchMouseEvent' && params.type === 'mouseWheel';
+    if (!session && (wheel || method === 'Page.captureScreenshot')) {
+      const { backgroundViewport } = this.controller.automationPage(tabId);
+      if (backgroundViewport) {
+        // A client may disconnect during capture. Never clear overrides on a
+        // replacement debugger session.
+        const cdp = {
+          sendCommand: async (name: string, args?: Record<string, unknown>) => {
+            if (this.connections.get(tabId) !== connection) throw new Error('Browser client disconnected');
+            return debuggerApi.sendCommand(name, args);
+          },
+        };
+        return withBackgroundViewport(cdp, backgroundViewport, async () => {
+          if (!wheel) return cdp.sendCommand(method, params);
+          await scrollBackgroundPage(cdp, Number(params.deltaX ?? 0), Number(params.deltaY ?? 0));
+          return {};
+        });
+      }
+    }
+    return debuggerApi.sendCommand(method, params, session);
   }
 
   private targetCommand(tabId: string, method: string): Record<string, unknown> | null {

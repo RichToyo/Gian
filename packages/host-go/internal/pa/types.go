@@ -18,6 +18,7 @@ var (
 	ErrAgentNotReady    = errors.New("pa: agent not ready")
 	ErrPathOutsideJail  = errors.New("pa: path outside memory jail")
 	ErrNotImplemented   = errors.New("pa: driver not configured")
+	ErrBotPaused        = errors.New("pa: the assistant is paused") // see BotMessageRequest.RefusePaused
 )
 
 // SearchScope restricts what a bot turn is allowed to search or read.
@@ -89,6 +90,9 @@ func (l *BotLook) IsSlackFilled() bool {
 
 // Bot represents a Layer-2 Personal Assistant bot bound to a primary session.
 type Bot struct {
+	PAFrontMode string        `json:"pa_front_mode"`
+	Front       FrontSettings `json:"front"`
+
 	ID                    string   `json:"id"`
 	Name                  string   `json:"name"`
 	AgentID               string   `json:"agentId,omitempty"`
@@ -275,7 +279,10 @@ type BotActivityView struct {
 
 // PASettings holds global PA orchestration preferences persisted in config KV.
 type PASettings struct {
-	WorkerStallMinutes int `json:"workerStallMinutes"`
+	WorkerStallMinutes int    `json:"workerStallMinutes"`
+	PAFrontMode        string `json:"pa_front_mode"`
+	QuickReplies       bool   `json:"quickReplies"`
+	RequestPath        bool   `json:"requestPathEnabled"`
 }
 
 // Job is a bot-managed work item opened via pa.work and closed via pa.finish.
@@ -341,6 +348,7 @@ type PAEvent struct {
 
 // CreateBotRequest carries parameters for creating a new PA bot.
 type CreateBotRequest struct {
+	FrontOptions
 	ID                    string   `json:"id,omitempty"`
 	Name                  string   `json:"name"`
 	AgentID               string   `json:"agentId"`
@@ -353,6 +361,7 @@ type CreateBotRequest struct {
 
 // UpdateBotRequest carries partial updates for an existing PA bot.
 type UpdateBotRequest struct {
+	FrontOptions
 	Name                  *string   `json:"name,omitempty"`
 	AgentID               *string   `json:"agentId,omitempty"`
 	WorkspaceID           *string   `json:"workspaceId,omitempty"`
@@ -648,6 +657,9 @@ type BotMessageRequest struct {
 	// MaySteer keeps a message out of a running turn it doesn't belong to, although the origin is
 	// the same: threads of a direct conversation share theirs. nil allows every such turn.
 	MaySteer func(ctx context.Context, turnID string) bool `json:"-"`
+	// RefusePaused is for a caller that keeps the message itself while the assistant is paused. The
+	// answer is then ErrBotPaused, and nothing is stored here.
+	RefusePaused bool `json:"-"`
 	// DeliveryID optionally specifies a caller-reserved stable delivery ID (e.g. sched-deliv-<runID>)
 	// for idempotent dispatch linkage across schedule/internal callers.
 	DeliveryID string `json:"-"`

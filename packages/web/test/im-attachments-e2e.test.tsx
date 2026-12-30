@@ -10,7 +10,7 @@ import { NO_PARTS } from '../src/im-composer/model.js';
 import { TimelineRows } from '../src/conversations/ConversationMessages.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
-import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { StartDmDialog } from '../src/conversations/StartDmDialog.js';
 import type { ConversationRoot } from '../src/conversations/shared-types.js';

@@ -141,14 +141,14 @@ for raw in sys.stdin:
 			ValidateToken: func(string, ws.ClientMode) (string, bool) { return "dev", true },
 			Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
-		cfg := config.Config{
+		cfg := shippedIM(config.Config{
 			Host:              "127.0.0.1",
 			Port:              48091,
 			DataDir:           dataDir,
 			ReleaseVersion:    "0.8.0",
 			InstanceID:        "p1r2-bug04-test",
 			BundledProxiesDir: bundledDir,
-		}
+		})
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		m2, err := newM2Runtime(ctx, cfg, db, evBus, wsHub, nil, logger)
 		if err != nil {

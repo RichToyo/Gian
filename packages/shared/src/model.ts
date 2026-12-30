@@ -24,11 +24,11 @@ export function usesCliCapabilitySurface(executor: Executor): executor is 'claud
   return legacyExecutorFeatures(executor)?.cliCapabilitySurface === true;
 }
 
-/** Kimi, Grok and DSH expose opaque native config options instead of the
+/** Native agents expose opaque config options instead of the
  * Gian ApprovalMode segmented control, so the product renders their catalog
  * options verbatim. Total for any runtime input: unknown ids answer false. */
-export function usesNativeExecutorConfig(executor: Executor): executor is 'kimi' | 'grok' | 'dsh' {
-  return legacyExecutorFeatures(executor)?.nativeExecutorConfig === true;
+export function usesNativeExecutorConfig(executor: Executor): executor is 'kimi' | 'grok' | 'dsh' | 'io.minimax.code' | 'works.earendil.pi' {
+  return executor === 'works.earendil.pi' || executor === 'io.minimax.code' || legacyExecutorFeatures(executor)?.nativeExecutorConfig === true;
 }
 
 /** How a catalog expresses its mode vocabulary. */

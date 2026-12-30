@@ -15,8 +15,9 @@ const labels = { added: 'Added', changed: 'Changed', fixed: 'Fixed', attention: 
 const tutorialHeadings = ['What it does in Gian', 'Capabilities and limitations', 'Runtime architecture', 'Installation and dependencies',
   'First use', 'HOME and isolation', 'Reverse proxies and custom endpoints', 'Operational notes', 'Troubleshooting'];
 const folders = { claude: 'cc-proxy', codex: 'codex-proxy', kimi: 'kimi-proxy',
-  'ai.deepseek.harness': 'dsh-proxy', grok: 'grok-proxy',
-  'io.gian.antigravity': 'antigravity-proxy' };
+  'ai.deepseek.harness': 'dsh-proxy', 'com.zhipu.zcode': 'zcode-proxy', grok: 'grok-proxy',
+  'io.gian.antigravity': 'antigravity-proxy', 'io.minimax.code': 'minimax-proxy',
+  'works.earendil.pi': 'pi-proxy' };
 
 export function assertHistoryEvidenceUrl(url) {
   const parsed = new URL(url);
@@ -120,6 +121,22 @@ export function validateReview({ render = false } = {}) {
     const active = current.plugins.find(p => p.id === id);
     assert.equal(history.schemaVersion, 1);
     assert.equal(history.pluginId, id);
+    if (['io.minimax.code', 'works.earendil.pi'].includes(id) && !active) {
+      // A first release candidate has source documentation but no published evidence.
+      assert.equal(manifest.id, id);
+      assert.equal(manifest.pluginVersion, pkg.version);
+      assert.equal(history.currentVersion, null);
+      assert.deepEqual(history.entries, []);
+      assert.deepEqual(history.withdrawnVersions, []);
+      tutorialChapters(containedFile(join(root, id, 'tutorial.md')));
+      containedFile(join(root, id, 'basic.md'));
+      const changelog = containedFile(join(root, id, 'changelog.md'));
+      assert.match(changelog, /No (public|published) releases/);
+      if (id === 'io.minimax.code') {
+        assert.equal(changelog, readFileSync(join(repo, 'catalog/official-source/plugins', id, 'overview.md'), 'utf8'));
+      }
+      continue;
+    }
     // Published history is evidence, not the version of an unreleased source
     // candidate. Publication still requires an exact certified snapshot in
     // projectInformation; never fabricate releases to allow development.

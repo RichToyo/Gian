@@ -10,6 +10,7 @@ import {
   optionVisible,
 } from '../components/composer/capabilities.js';
 import { useT } from '../i18n/index.js';
+import { officialAgent } from './official-agents.js';
 import { agentIdEntityKey } from '../operations/agents.js';
 import { usePendingOperations } from '../operations/use-operations.js';
 import { Alert, IconButton, Row, Section, Select, Spinner } from '../ui/index.js';
@@ -120,6 +121,10 @@ export function AgentDefaultsTab({ agent, proxyReady, onSetDefaults, onCustomRun
   const extraOptions = catalog.configOptions.filter(option => (
     !option.role && option.control === 'select' && (option.choices?.length ?? 0) > 0
   ));
+  // Its own word for the mode where another option of it is called Mode, too.
+  const modeLabel = extraOptions.some(option => option.displayName === t('settings.executors.mode'))
+    ? catalog.configOptions.find(option => option.role === 'approval_mode')?.displayName ?? t('settings.executors.mode')
+    : t('settings.executors.mode');
   const thinkingLabelKey = catalog.configOptions.some(option => option.role === 'effort')
     ? 'settings.executors.effort'
     : 'settings.executors.thinking';
@@ -156,6 +161,13 @@ export function AgentDefaultsTab({ agent, proxyReady, onSetDefaults, onCustomRun
       ? capabilityReasonKey(notice.reason) ?? 'agents.detail.defaultsUnavailable'
       : 'agents.detail.defaultsUnavailable');
 
+  // One with its own options lists them once it is signed in or set up.
+  const official = officialAgent(pluginId);
+  const waits = official?.ownOptions && ready && !loading && !errorText && catalog.configOptions.length === 0
+    ? t(official.signIn === 'gian' ? 'agents.defaults.signInFirst' : 'agents.defaults.setUpFirst').replaceAll('{name}', official.name)
+    : null;
+  const offers = (listed: boolean, saved: string) => !official?.noModes || listed || saved !== '';
+
   function retry(): void {
     if (retryBusy.current || loading || busy) return;
     retryBusy.current = true;
@@ -167,61 +179,67 @@ export function AgentDefaultsTab({ agent, proxyReady, onSetDefaults, onCustomRun
   return (
     <Section
       title={t('agents.defaults.title')}
-      about={t(ready ? 'agents.defaults.intro' : 'agents.defaults.waiting')}
-      aside={(errorText || loading) && (
+      about={waits ?? t(ready ? 'agents.defaults.intro' : 'agents.defaults.waiting')}
+      aside={(errorText || loading || waits) && (
         <IconButton label={t('agents.detail.retryDefaults')} icon={loading ? <Spinner inButton /> : <RefreshCw />}
                     data-testid="agent-defaults-retry" aria-busy={loading} disabled={disabled} onClick={retry} />
       )}
     >
       {errorText && <Alert tone="danger" small data-testid="agent-defaults-error">{errorText}</Alert>}
-      <Row
-        label={t('settings.executors.defaultModel')}
-        control={(
-          <Select
-            aria-label={t('settings.executors.defaultModel')}
-            value={defaults.model}
-            disabled={disabled || !models.some(model => model.model !== '')}
-            onValueChange={model => { void onSetDefaults({ model }); }}
-            options={[
-              { value: '', label: t('settings.executors.proxyDefault') },
-              ...(defaults.model && !models.some(model => model.model === defaults.model) ? [{ value: defaults.model, label: defaults.model }] : []),
-              ...models.filter(model => model.model !== '').map(model => ({ value: model.model, label: model.displayName || model.model })),
-            ]}
-          />
-        )}
-      />
-      <Row
-        label={t(thinkingLabelKey)}
-        control={(
-          <Select
-            aria-label={t(thinkingLabelKey)}
-            value={defaults.thinking}
-            disabled={disabled || thinkingLevels.length === 0}
-            onValueChange={thinking => { void onSetDefaults({ thinking }); }}
-            options={[
-              { value: '', label: t('settings.executors.modelDefault') },
-              ...(defaults.thinking && !thinkingLevels.includes(defaults.thinking) ? [{ value: defaults.thinking, label: defaults.thinking }] : []),
-              ...thinkingLevels.map(level => ({ value: level, label: level })),
-            ]}
-          />
-        )}
-      />
-      <Row
-        label={t('settings.executors.mode')}
-        control={(
-          <Select
-            aria-label={t('settings.executors.mode')}
-            value={defaults.mode}
-            disabled={disabled || modes.length === 0}
-            onValueChange={mode => { void onSetDefaults({ mode }); }}
-            options={[
-              { value: '', label: t('settings.executors.proxyDefault') },
-              ...(defaults.mode && !modes.some(mode => mode.id === defaults.mode) ? [{ value: defaults.mode, label: defaults.mode }] : []),
-              ...modes.map(mode => ({ value: mode.id, label: mode.label })),
-            ]}
-          />
-        )}
-      />
+      {offers(models.length > 0, defaults.model) && (
+        <Row
+          label={t('settings.executors.defaultModel')}
+          control={(
+            <Select
+              aria-label={t('settings.executors.defaultModel')}
+              value={defaults.model}
+              disabled={disabled || !models.some(model => model.model !== '')}
+              onValueChange={model => { void onSetDefaults({ model }); }}
+              options={[
+                { value: '', label: t('settings.executors.proxyDefault') },
+                ...(defaults.model && !models.some(model => model.model === defaults.model) ? [{ value: defaults.model, label: defaults.model }] : []),
+                ...models.filter(model => model.model !== '').map(model => ({ value: model.model, label: model.displayName || model.model })),
+              ]}
+            />
+          )}
+        />
+      )}
+      {offers(thinkingLevels.length > 0, defaults.thinking) && (
+        <Row
+          label={t(thinkingLabelKey)}
+          control={(
+            <Select
+              aria-label={t(thinkingLabelKey)}
+              value={defaults.thinking}
+              disabled={disabled || thinkingLevels.length === 0}
+              onValueChange={thinking => { void onSetDefaults({ thinking }); }}
+              options={[
+                { value: '', label: t('settings.executors.modelDefault') },
+                ...(defaults.thinking && !thinkingLevels.includes(defaults.thinking) ? [{ value: defaults.thinking, label: defaults.thinking }] : []),
+                ...thinkingLevels.map(level => ({ value: level, label: level })),
+              ]}
+            />
+          )}
+        />
+      )}
+      {!official?.noModes && (
+        <Row
+          label={modeLabel}
+          control={(
+            <Select
+              aria-label={modeLabel}
+              value={defaults.mode}
+              disabled={disabled || modes.length === 0}
+              onValueChange={mode => { void onSetDefaults({ mode }); }}
+              options={[
+                { value: '', label: t('settings.executors.proxyDefault') },
+                ...(defaults.mode && !modes.some(mode => mode.id === defaults.mode) ? [{ value: defaults.mode, label: defaults.mode }] : []),
+                ...modes.map(mode => ({ value: mode.id, label: mode.label })),
+              ]}
+            />
+          )}
+        />
+      )}
       {extraOptions.map(option => {
         if (!optionVisible(option, conditionValues)) return null;
         const current = defaults.options?.[option.id];

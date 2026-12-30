@@ -200,11 +200,33 @@ var antigravityCatalog = ProviderLaunchCatalog{
 	},
 }
 
-// SupportsLaunchCustomization reports whether pluginID supports per-agent launch
-// arguments and custom environment management (Claude Code, Codex, and Antigravity).
+var miniMaxCatalog = ProviderLaunchCatalog{
+	PluginID: "io.minimax.code", DisplayName: "MiniMax Code", Supported: true,
+	VerifiedVersionMin: "0.9.3", VerifiedVersionMax: "0.9.3",
+	LockedArgs: []LockedArgSpec{
+		{Flag: "acp", Reason: "Gian starts the ACP server."},
+		{Flag: "login", Reason: "Use the login terminal."},
+		{Flag: "--profile", TakesValue: true, Reason: "Use the agent home."},
+		{Flag: "--help", Aliases: []string{"-h"}, Reason: "Conflicts with ACP startup."},
+		{Flag: "--version", Aliases: []string{"-V"}, Reason: "Conflicts with ACP startup."},
+	},
+	SuggestedArgs: []SuggestedArgSpec{},
+	LockedEnv: []LockedEnvSpec{
+		{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."},
+		{Key: "HOME", Reason: "Managed by Gian."},
+		{Key: "PATH", Reason: "Managed by Gian."},
+		{Key: "MINIMAX_DATA_DIR", Reason: "Use the agent home."},
+	},
+	SuggestedEnv: []SuggestedEnvSpec{
+		{Key: "MCODE_PROVIDER_API_KEY", SecretRecommended: true, Description: "MiniMax API key."},
+		{Key: "MCODE_REGION", Description: "MiniMax account region: cn or global."},
+	},
+}
+
+// SupportsLaunchCustomization reports support for agent arguments and environment.
 func SupportsLaunchCustomization(pluginID string) bool {
 	canon := proxy.CanonicalProviderID(pluginID)
-	return canon == "claude" || canon == "codex" || canon == "io.gian.antigravity"
+	return canon == "claude" || canon == "codex" || canon == "io.gian.antigravity" || canon == "io.minimax.code"
 }
 
 // CatalogForProvider returns the launch catalog for pluginID. Unsupported providers
@@ -218,6 +240,17 @@ func CatalogForProvider(pluginID string) ProviderLaunchCatalog {
 		return cloneCatalog(codexCatalog)
 	case "io.gian.antigravity":
 		return cloneCatalog(antigravityCatalog)
+	case "com.zhipu.zcode":
+		// The Proxy owns the app-server arguments and the session MCP leases.
+		return ProviderLaunchCatalog{
+			PluginID: canon, DisplayName: "ZCode", Supported: false,
+			VerifiedVersionMin: proxy.ZCodeCLIVersion, VerifiedVersionMax: proxy.ZCodeCLIVersion,
+			LockedArgs: []LockedArgSpec{}, SuggestedArgs: []SuggestedArgSpec{},
+			LockedEnv:    []LockedEnvSpec{{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."}},
+			SuggestedEnv: []SuggestedEnvSpec{},
+		}
+	case "io.minimax.code":
+		return cloneCatalog(miniMaxCatalog)
 	default:
 		name := canon
 		if name == "" {
@@ -243,6 +276,7 @@ func AllSupportedCatalogs() []ProviderLaunchCatalog {
 		cloneCatalog(claudeCatalog),
 		cloneCatalog(codexCatalog),
 		cloneCatalog(antigravityCatalog),
+		cloneCatalog(miniMaxCatalog),
 	}
 }
 

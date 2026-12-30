@@ -3,8 +3,6 @@ package imv2
 import (
 	"context"
 	"errors"
-	"io"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imwake"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest/requesttest"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
@@ -66,16 +65,12 @@ type recoveryEnv struct {
 	rt     *Runtime
 	client *shakyClient
 	conv   string
+	later  time.Duration // than the clock of the computer
 }
 
 func newRecoveryEnv(t *testing.T) *recoveryEnv {
 	t.Helper()
-	db, err := sqlite.Open(context.Background(), sqlite.Options{Path: filepath.Join(t.TempDir(), "main.db"), LogWriter: io.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	e := &recoveryEnv{T: t, dir: t.TempDir(), db: db}
+	e := &recoveryEnv{T: t, dir: t.TempDir(), db: requesttest.Open(t, "a")}
 	e.open()
 	dm, _, err := e.rt.OpenLocalDM(context.Background(), "a")
 	if err != nil {
@@ -88,14 +83,20 @@ func newRecoveryEnv(t *testing.T) *recoveryEnv {
 
 func (e *recoveryEnv) open() {
 	e.Helper()
-	rt, err := NewRuntime(context.Background(), Options{DataDir: e.dir, StandaloneHostID: "fixture", Wakes: imwake.New(e.db), WakeMaxAge: time.Hour,
+	opts := Options{DataDir: e.dir, StandaloneHostID: "fixture", Wakes: imwake.New(e.db), WakeMaxAge: time.Hour,
 		WakeFunc: func(ctx context.Context, r im.BotWakeRequest) (im.BotWakeResult, error) {
 			e.log.add(r.Message.Body)
 			return im.BotWakeResult{}, nil
-		}})
+		}}
+	if requesttest.On() {
+		opts.WakeFunc = requesttest.Agent(e, e.db, opts.WakeFunc)
+		opts.Requests = &RequestOptions{DB: e.db, Now: func() time.Time { return time.Now().Add(e.later) }}
+	}
+	rt, err := NewRuntime(context.Background(), opts)
 	if err != nil {
 		e.Fatal(err)
 	}
+	rt.createdAt = rt.createdAt.Add(e.later)
 	rt.RegisterLocalBot(LocalBot{ID: "a", MemberID: "bot_a", Handle: "a"})
 	e.client = &shakyClient{Client: rt.localClient, cut: make(chan struct{})}
 	rt.localClient, rt.client = e.client, e.client
@@ -194,8 +195,15 @@ func TestOfflineMessageIsOneMessage(t *testing.T) {
 	e.log.wait(t, "offline", "online")
 
 	// Gian ended before the assistant got it: the final message takes its place.
-	if _, err := e.db.Writer().Exec(`UPDATE im_wakes SET state = 'open' WHERE message_key LIKE '%c-1'`); err != nil {
-		t.Fatal(err)
+	for _, forget := range []string{
+		`UPDATE im_wakes SET state = 'open' WHERE message_key LIKE '%c-1'`,
+		`UPDATE pa_requests SET message_id = 'pending-c-1', state = 'received', finished_at = NULL, s2_delivery_id = NULL, s2_turn_id = NULL,
+			next_attempt_at = created_at WHERE message_key LIKE '%c-1'`,
+		`DELETE FROM tool_deliveries`, `DELETE FROM turns`,
+	} {
+		if _, err := e.db.Writer().Exec(forget); err != nil {
+			t.Fatal(err)
+		}
 	}
 	e.restart()
 	time.Sleep(100 * time.Millisecond)
@@ -211,14 +219,15 @@ func TestOldMessagesAreMissed(t *testing.T) {
 	_ = e.rt.StopEvents(context.Background())
 	m := say(t, e.rt, e.conv, "two")
 	_ = e.rt.Close(context.Background())
+	e.later = 61 * time.Minute // Gian starts an hour later
 	e.open()
-	e.rt.createdAt = time.Now().Add(61 * time.Minute) // Gian starts an hour later
 	e.rt.Start(context.Background())
 	for deadline := time.Now().Add(5 * time.Second); !strings.HasPrefix(receiptOf(e.rt, m), "failed"); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("not marked")
 		}
 	}
+	e.later = 0
 	e.restart()
 	say(t, e.rt, e.conv, "four")
 	e.log.wait(t, "one", "four")

@@ -18,7 +18,6 @@
 import {
   conversationOwnerSendSchema,
   conversationReadAckSchema,
-  threadReplyAttention,
   type ComposerDocument,
   type InputItem,
   type MessageContextItem,
@@ -150,21 +149,6 @@ export function rootSummary(root: ConversationRoot): RootSummaryView | null {
   const { replyCount, latestReply, hasUnreadReplies } = root.summary;
   if (replyCount === 0) return null;
   return { replyCount, latest: latestReply, unread: hasUnreadReplies };
-}
-
-/** The owner started the thread or replied in it. */
-export function ownerParticipated(root: ConversationRoot, replies: readonly ConversationReply[]): boolean {
-  return root.author.kind === 'owner' || replies.some(reply => reply.author.kind === 'owner');
-}
-
-/** Attention for an incoming reply (amendment 5): the root's unread replies
- *  and the conversation's unread/Needs you/notification. */
-export function replyAttention(reply: ConversationReply, root: ConversationRoot, earlier: readonly ConversationReply[]) {
-  return threadReplyAttention({
-    authorKind: reply.author.kind,
-    ownerParticipated: ownerParticipated(root, earlier.filter(row => row.seq < reply.seq)),
-    alsoSend: reply.alsoSend,
-  });
 }
 
 /** The thread composer's also-send label key: a DM's main timeline is "the

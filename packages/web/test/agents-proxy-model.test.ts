@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { UserAgentStatus } from '@gian/shared';
 import type { ProxyCatalogSource, ProxyItem, ProxyStage } from '../src/api.js';
-import { fixtureCatalog, fixtureItem, fixtureOperation, PROXY_SCENARIOS } from '../src/agents/proxy-fixtures.js';
+import { fixtureCatalog, fixtureItem, fixtureOperation, PROXY_SCENARIOS } from '../harness/fixtures/proxy-fixtures.js';
 import {
-  PROXY_ERROR_CODES,
   PROXY_STAGES,
   agentStatus,
   catalogNote,
@@ -80,7 +79,7 @@ describe('Proxy status → Agent status (§11.2)', () => {
     expect(launchGate(view)).toBe('v16');
   });
 
-  it('follows the precedence Off → P7 → P6 → P2 → P1 → uninstalling → CLI V3–V7 → V2 → P4 → Ready', () => {
+  it('follows the precedence Off → P7 → P6 → P2 → P1 → uninstalling → CLI V3–V7 → V2 → signed out → P4 → Ready', () => {
     const missingCli = agent({ cli: { state: 'missing', path: null, version: null, source: null } });
     const unverified = agent({ cli: { state: 'ready', path: '/x', version: '2.2.0', verifiedVersions: ['2.1.40'], source: 'managed' } });
     const p1 = proxyView(fixtureItem({ ...base, status: 'available' }));
@@ -93,6 +92,9 @@ describe('Proxy status → Agent status (§11.2)', () => {
     expect(agentStatus(unverified, p4).kind).toBe('runtime-unverified');
     expect(agentStatus(agent(), p4).kind).toBe('update-available');
     expect(agentStatus(agent(), null).kind).toBe('ready');
+    const out = { signedOut: true };
+    expect([agentStatus(agent({ enabled: false }), p4, out), agentStatus(missingCli, p4, out), agentStatus(unverified, p4, out), agentStatus(agent(), p4, out), agentStatus(agent(), null, out)].map(status => status.kind))
+      .toEqual(['off', 'runtime-missing', 'runtime-unverified', 'signed-out', 'signed-out']);
   });
 
   it('maps the CLI states V3–V7 when the Proxy is usable', () => {
@@ -192,7 +194,7 @@ describe('Error codes (§11.1)', () => {
     UPSTREAM_RATE_LIMITED: 'rateLimited',
     NETWORK_UNAVAILABLE: 'network',
   };
-  it.each([...PROXY_ERROR_CODES, 'SELF_TEST_FAILED', 'DISK_FULL'].map(code => [code]))('%s → Proxy install failed with its own copy', code => {
+  it.each([...Object.keys(slugs), 'SELF_TEST_FAILED', 'DISK_FULL'].map(code => [code]))('%s → Proxy install failed with its own copy', code => {
     const view = proxyView(fixtureItem({ ...base, status: 'error', error: { code, message: 'm' } }));
     expect(view.state).toBe('failed');
     expect(view.errorCode).toBe(code);

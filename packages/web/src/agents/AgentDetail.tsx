@@ -12,6 +12,7 @@ import { AgentHomeTab } from './AgentHomeTab.js';
 import { AgentLaunchTab } from './AgentLaunchTab.js';
 import { AgentUsageTab } from './AgentUsageTab.js';
 import { ProxyBanner, type ProxyBannerAction } from './ProxyBanner.js';
+import { SignedOutAgentAlert } from './SignedOutNotice.js';
 import { fill } from './ProxyProgress.js';
 import type { AgentLaunchTabProps } from './launch-seam.js';
 import type { ProxyLogoDisplay } from './catalog-model.js';
@@ -34,6 +35,8 @@ export interface AgentDetailProps {
   /** The Agent's Proxy is missing although the catalog lists nothing (catalog error). */
   proxyMissingWithoutItem: boolean;
   hostLaunch: boolean;
+  /** Nobody is signed in to it, and it says so itself. */
+  signedOut: boolean;
   tab: AgentTab;
   onTab: (tab: AgentTab) => void;
   back: ListPageFrame['back'];
@@ -62,7 +65,7 @@ export interface AgentDetailProps {
  * Home & login. What its integration needs stands on top of Launch.
  */
 export function AgentDetail({
-  agent, display, proxy, item, proxyMissingWithoutItem, hostLaunch, tab, onTab, back, errorNotice,
+  agent, display, proxy, item, proxyMissingWithoutItem, hostLaunch, signedOut, tab, onTab, back, errorNotice,
   quota, quotaRead, refreshingQuota, onRefreshQuota, onRename, onSetEnabled, onSetDefaults, onChangeHome, onLogin,
   onDelete, onOpenProxy, onProxyAction, onCustomRuntimeFailed, canOpenUpdates, launch,
 }: AgentDetailProps) {
@@ -79,7 +82,7 @@ export function AgentDetail({
     { id: 'delete', label: t('agents.detail.delete'), icon: Trash2, danger: true, disabled: busy, onSelect: onDelete },
   ], { label: fill(t('agents.detail.more'), { name: agent.name }) });
 
-  const status = agentStatus(agent, proxy, { checking });
+  const status = agentStatus(agent, proxy, { checking, signedOut });
   const gate = proxy ? launchGate(proxy) : proxyMissingWithoutItem ? 'v16' : null;
   const proxyReady = gate !== 'v16' && gate !== 'v17' && gate !== 'v18';
   const enabled = enabledPending ?? agent.enabled !== false;
@@ -109,6 +112,9 @@ export function AgentDetail({
       setEnabledPending(null);
     }
   }
+
+  const signIn = status.kind === 'signed-out' && !proxyMissingWithoutItem
+    && <SignedOutAgentAlert agent={agent} onLogin={onLogin} onGo={() => onTab('home')} />;
 
   const label = fill(t('agents.detail.tabs'), { name: agent.name });
   const showBanner = proxyMissingWithoutItem || (proxy !== null && (gate !== null || proxy.state === 'failed'));
@@ -145,6 +151,7 @@ export function AgentDetail({
           top={(
             <>
               {errorNotice}
+              {signIn}
               {showBanner && <ProxyBanner view={proxy} gate={gate} fallbackName={display.name} canOpenUpdates={canOpenUpdates} onAction={onProxyAction} />}
             </>
           )}
@@ -158,6 +165,7 @@ export function AgentDetail({
       ) : (
         <PageBody key={tab} label={label} testId={`agent-${tab}-tab`}>
           {errorNotice}
+          {tab !== 'home' && signIn}
           {tab === 'defaults' && (
             <AgentDefaultsTab
               agent={agent}

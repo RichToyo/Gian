@@ -224,13 +224,13 @@ for raw in sys.stdin:
 	defer func() { _ = wsHub.Close(ctx) }()
 
 	entriesJSON, _ := json.Marshal(map[string]string{"codex": proxyScript})
-	cfg := config.Config{
+	cfg := shippedIM(config.Config{
 		Host:            "127.0.0.1",
 		Port:            8991,
 		DataDir:         dataDir,
 		ReleaseVersion:  "0.8.1",
 		DevProxyEntries: string(entriesJSON),
-	}
+	})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	m2, err := newM2Runtime(ctx, cfg, db, evBus, wsHub, desktop.NewGitHubBrokerClient(""), logger)
 	if err != nil {

@@ -55,16 +55,21 @@
 /* A native view, over everything the app draws. */
 .browser-stage { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; margin-inline: var(--frame-page); background: var(--surface); }
 /* Panel 2's edge: its line reaches the page, as it reaches what the other views
-   show, and the handle has on Panel 1's side what the page covers of it. */
+   show, and the handle has on Panel 1's side what the page covers of it. The
+   line grows to Panel 1's side only: its other end is the box's own edge, which
+   is sharp at every interface zoom, and lies where the page begins. */
 .rpanel[data-mode="browser"] .rp-sash { width: calc(var(--frame-handle) + var(--frame-page)); margin-left: calc(-1 * var(--frame-page)); }
-.rpanel[data-mode="browser"] .rp-sash::after { left: calc(var(--frame-handle) / 2 + var(--frame-page)); right: calc(var(--frame-handle) / 2 - 1px - var(--frame-page)); }
+.rpanel[data-mode="browser"] .rp-sash::after { left: calc(var(--frame-handle) / 2 + var(--frame-page)); right: calc(var(--frame-handle) / 2 - 2px - var(--frame-page) - var(--page-left, 0px)); box-shadow: -0.5px 0 0 0.5px transparent; }
+.rpanel[data-mode="browser"] .rp-sash:is(:hover, .drag)::after { box-shadow: -0.5px 0 0 0.5px var(--accent); }
 /* Held by a stop it is one bar, thicker on Panel 1's side only. It has no glow:
    beside the tools one would see both halves of it, beside the page only one. */
-.rpanel[data-mode="browser"] .rp-sash.held:not(:focus-visible)::after { box-shadow: -1.5px 0 0 2.5px var(--accent); }
+.rpanel[data-mode="browser"] .rp-sash.held::after { box-shadow: -2px 0 0 2px var(--accent); }
+.rpanel[data-mode="browser"] .rp-sash:focus-visible::after { box-shadow: -0.5px 0 0 0.5px var(--focus-ring); }
 .browser-viewport { flex: 1; min-width: 0; min-height: 0; background: var(--surface); }
 /* While something lies over the page the native view is hidden, and this
-   picture of it stands in, so that it never moves. */
-.browser-freeze { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; user-select: none; }
+   picture of it stands in, so that it never moves: device pixel for device
+   pixel where the page was (--page-*: what that leaves free of the stage). */
+.browser-freeze { position: absolute; top: var(--page-top, 0px); left: var(--page-left, 0px); width: calc(100% - var(--page-left, 0px) - var(--page-right, 0px)); height: calc(100% - var(--page-top, 0px) - var(--page-bottom, 0px)); object-fit: fill; user-select: none; }
 .browser-failed { position: absolute; inset: 0; z-index: 4; background: var(--surface); }
 .browser-failed code { display: block; max-width: 100%; margin-top: 8px; overflow: hidden; color: var(--text-2); font: var(--fs-small)/1.5 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 

@@ -6,8 +6,7 @@
 //     the P1 stopgaps (inline scroll cap / Diffs-owned Sheet tabs);
 //   - rows render NO ⇥ panel hint (removed 2026-08-27): the click alone
 //     routes to panel 2;
-//   - transcript details identify themselves as chat-owned panel-2 content;
-//   - independent diff-event text tabs keep their Sheet preview semantics.
+//   - transcript details identify themselves as chat-owned panel-2 content.
 
 import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/react';
@@ -20,8 +19,8 @@ import {
   ToolEvent,
 } from '../src/transcript/items.js';
 import { ChatPanelOpenContext, type ChatPanelRequest } from '../src/presentation/chat-panel.js';
-import { insertGroupPreviewTab, type SheetTab } from '../src/components/sheet-model.js';
 import { SheetDocument } from '../src/components/Sheet.js';
+import type { SheetTab } from '../src/components/sheet-model.js';
 import { Transcript } from '../src/transcript/Transcript.js';
 
 function commandItem(overrides: Partial<CommandItem> = {}): CommandItem {
@@ -250,45 +249,12 @@ describe('P3 level-3 routing', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Diff-event preview-tab semantics (sheet-model)
+// Preview: a text from the transcript
 // ---------------------------------------------------------------------------
 
 function tab(id: string, over: Partial<SheetTab> = {}): SheetTab {
   return { id, group: 'diffs', name: id, kind: 'text', icoKind: 'term', ico: '›', ...over };
 }
-
-describe('diff-event preview tab semantics (insertGroupPreviewTab)', () => {
-  it('appends when the group has no preview tab', () => {
-    const tabs = [tab('a'), tab('b', { preview: false })];
-    const next = insertGroupPreviewTab(tabs, 'diffs', tab('c', { preview: true }));
-    expect(next.map(t => t.id)).toEqual(['a', 'b', 'c']);
-  });
-
-  it('opening the next detail evicts the current preview tab', () => {
-    const tabs = [tab('old', { preview: true }), tab('pinned', { preview: false })];
-    const next = insertGroupPreviewTab(tabs, 'diffs', tab('new', { preview: true }));
-    expect(next.map(t => t.id)).toEqual(['pinned', 'new']);
-  });
-
-  it('a pinned (double-clicked) tab is never evicted — the new detail opens alongside', () => {
-    const pinned = tab('pinned', { preview: false });
-    const withPreview = insertGroupPreviewTab([pinned], 'diffs', tab('p1', { preview: true }));
-    // Pin p1 (what pinTab does), then open the next detail.
-    const afterPin = withPreview.map(t => t.id === 'p1' ? { ...t, preview: false } : t);
-    const next = insertGroupPreviewTab(afterPin, 'diffs', tab('p2', { preview: true }));
-    expect(next.map(t => t.id)).toEqual(['pinned', 'p1', 'p2']);
-  });
-
-  it('preview tabs in OTHER groups are left alone', () => {
-    const filesPreview = tab('file-prev', { group: 'files', kind: 'file', preview: true });
-    const next = insertGroupPreviewTab([filesPreview], 'diffs', tab('d1', { preview: true }));
-    expect(next.map(t => t.id)).toEqual(['file-prev', 'd1']);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Preview: a text from the transcript
-// ---------------------------------------------------------------------------
 
 describe('a text from the transcript in Preview', () => {
   it('has its full body in the code font', () => {

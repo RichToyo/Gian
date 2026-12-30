@@ -31,6 +31,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 const (
@@ -1270,17 +1271,27 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 		return errResult(reqID, ErrCodeInvalidArgument, fmt.Sprintf("unknown method %q", method))
 	}
 
+	invocation, _ := ctx.Value(paInvocationKey{}).(*paInvocation)
 	params := make(map[string]any, len(rawParams))
 	for k, v := range rawParams {
 		if k == "idempotency_key" {
-			if idempotencyKey == "" {
-				if s, ok := v.(string); ok {
-					idempotencyKey = s
+			if idempotencyKey == "" || (invocation != nil && strings.TrimSpace(idempotencyKey) == "") {
+				if key, ok := v.(string); ok {
+					idempotencyKey = key
+				} else if invocation != nil {
+					return errResult(reqID, ErrCodeInvalidArgument, "idempotency_key must be a string")
 				}
 			}
 			continue
 		}
 		params[k] = v
+	}
+
+	// Restrict automatic keys to authenticated PA MCP requests. Other
+	// transports retain their explicit-key contract.
+	if invocation != nil && def.Kind == KindWrite && strings.TrimSpace(idempotencyKey) == "" {
+		idempotencyKey = invocation.callKey
+		invocation.sample.AutoIdempotency = true
 	}
 
 	// 1. Capability / RBAC grant check.
@@ -1294,7 +1305,7 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 		return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("external controller cannot invoke internal method %q", method))
 	}
 	// P0-3: Re-check Worker session guard directly against SQLite independently of optional PA engine wiring!
-	// Fail CLOSED on DB lookup error so workers can NEVER escalate beyond pa.progress + browser.* (+ cua_*).
+	// Workers have only pa.progress and browser.* on the canonical dispatcher.
 	if actor.Kind == ActorInternalSession {
 		var workerCnt int
 		wErr := d.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_assignments WHERE session_id = ?`, actor.SessionID).Scan(&workerCnt)
@@ -1304,11 +1315,12 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 			}
 			return errResult(reqID, ErrCodePermissionDenied, "failed to verify worker assignment authority")
 		}
-		if (actor.Role == RolePAWorker || workerCnt > 0) && method != "pa.progress" && !strings.HasPrefix(method, "browser.") {
+		workerProgress := method == "pa.progress" && !invocation.workProgress()
+		if (actor.Role == RolePAWorker || workerCnt > 0) && !workerProgress && !strings.HasPrefix(method, "browser.") {
 			if isAuditedTool(method) {
 				d.logToolAccessAudit(ctx, actor, method, "denied", "worker_denied")
 			}
-			return errResult(reqID, ErrCodePermissionDenied, "supervised PA Worker sessions may only call pa.progress, browser.*, and cua_*")
+			return errResult(reqID, ErrCodePermissionDenied, "supervised PA Workers may only call pa.progress and browser.* through the canonical dispatcher")
 		}
 	}
 	if !actor.HasGrant(method) {
@@ -1316,6 +1328,13 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 			d.logToolAccessAudit(ctx, actor, method, "denied", "missing_grant")
 		}
 		return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("caller is not granted method %q", method))
+	}
+
+	// Check permissions before validating or replaying a prior browser write.
+	if def.Kind == KindWrite && isBrowserMethod(method) {
+		if denied := d.checkBrowserAccess(ctx, actor, reqID, method); denied != nil {
+			return *denied
+		}
 	}
 
 	if strings.HasPrefix(method, "slack.") {
@@ -1359,6 +1378,10 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 				params = cloned
 			}
 		}
+	}
+
+	if method == "pa.progress" && actor.Role == RolePABot && invocation.workProgress() {
+		def = workProgressDefinition(def)
 	}
 
 	// 2. Recursive parameter schema validation (P1-20).
@@ -1595,12 +1618,10 @@ func (d *Dispatcher) execTask(ctx context.Context, actor Actor, reqID, method st
 		name := strings.TrimSpace(strParam(params, "name"))
 		desc := nullableStrParam(params, "description")
 		now := d.clock().UTC().Format(time.RFC3339Nano)
-		d.writeMu.Lock()
-		insRes, err := d.db.Writer().ExecContext(ctx, `
+		insRes, err := writeguard.Exec(ctx, &d.writeMu, d.db.Writer(), `
 			INSERT INTO tasks (id, name, description, status, pinned, sort_order, created_at, updated_at)
 			VALUES (?, ?, ?, 'open', 0, 0, ?, ?)
 		`, id, name, desc, now, now)
-		d.writeMu.Unlock()
 		if err != nil {
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
@@ -1649,12 +1670,10 @@ func (d *Dispatcher) execTask(ctx context.Context, actor Actor, reqID, method st
 			}
 		}
 		now := d.clock().UTC().Format(time.RFC3339Nano)
-		d.writeMu.Lock()
-		updRes, err := d.db.Writer().ExecContext(ctx, `
+		updRes, err := writeguard.Exec(ctx, &d.writeMu, d.db.Writer(), `
 			UPDATE tasks SET name = ?, description = ?, status = ?, pinned = ?, updated_at = ?
 			WHERE id = ?
 		`, name, desc, status, pinned, now, taskID)
-		d.writeMu.Unlock()
 		if err != nil {
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
@@ -2064,9 +2083,7 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 		if t["status"] != "open" {
 			return errResult(reqID, ErrCodeTaskNotOpen, "target task is not open")
 		}
-		d.writeMu.Lock()
-		updRes, err := d.db.Writer().ExecContext(ctx, `UPDATE sessions SET task_id = ?, revision = revision + 1, updated_at = datetime('now') WHERE id = ?`, taskID, sessID)
-		d.writeMu.Unlock()
+		updRes, err := writeguard.Exec(ctx, &d.writeMu, d.db.Writer(), `UPDATE sessions SET task_id = ?, revision = revision + 1, updated_at = datetime('now') WHERE id = ?`, taskID, sessID)
 		if err != nil {
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
@@ -2091,17 +2108,16 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 		}
 		// R9-P0-2: Transactional session+turn lifecycle update — NEVER leave sessions.status='done'
 		// with an orphaned turns.status='running' row or stale bot turn origin!
-		d.writeMu.Lock()
+		releaseWrite := writeguard.Lock(&d.writeMu)
+		defer releaseWrite()
 		tx, txErr := d.db.Writer().BeginTx(ctx, nil)
 		if txErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, txErr.Error())
 		}
 		defer func() { _ = tx.Rollback() }()
 
 		var runningTurns int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM turns WHERE session_id = ? AND status = 'running'`, sessID).Scan(&runningTurns); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		targetStatus := "new"
@@ -2113,17 +2129,14 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 					WHERE session_id = ? AND status = 'running'
 				`, sessID)
 				if tErr != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, tErr.Error())
 				}
 				if n, raErr := tRes.RowsAffected(); raErr != nil || n != int64(runningTurns) {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, fmt.Sprintf("failed to finalize running turns (expected=%d affected=%d)", runningTurns, n))
 				}
 			}
 			var activeDelivs int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM tool_deliveries WHERE session_id = ? AND state IN ('started', 'steered')`, sessID).Scan(&activeDelivs); err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			if activeDelivs > 0 {
@@ -2132,11 +2145,9 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 					WHERE session_id = ? AND state IN ('started', 'steered')
 				`, sessID)
 				if dErr != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, dErr.Error())
 				}
 				if n, raErr := dRes.RowsAffected(); raErr != nil || n != int64(activeDelivs) {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, fmt.Sprintf("failed to finalize active deliveries (expected=%d affected=%d)", activeDelivs, n))
 				}
 			}
@@ -2144,26 +2155,21 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			if bErr := tx.QueryRowContext(ctx, `SELECT id FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL`, sessID).Scan(&botID); bErr == nil && botID != "" {
 				var origCnt int
 				if cErr := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM config WHERE key = ?`, "pa.active_origin."+botID).Scan(&origCnt); cErr != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, cErr.Error())
 				}
 				if origCnt > 0 {
 					oRes, oErr := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, "pa.active_origin."+botID)
 					if oErr != nil {
-						d.writeMu.Unlock()
 						return errResult(reqID, ErrCodeInternalError, oErr.Error())
 					}
 					if n, raErr := oRes.RowsAffected(); raErr != nil || n != int64(origCnt) {
-						d.writeMu.Unlock()
 						return errResult(reqID, ErrCodeInternalError, "failed to clear bot origin on subtask completion")
 					}
 				}
 			} else if bErr != nil && !errors.Is(bErr, sql.ErrNoRows) {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, bErr.Error())
 			}
 		} else if runningTurns > 0 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, "cannot transition session with active running turn back to new")
 		}
 
@@ -2172,18 +2178,15 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			WHERE id = ?
 		`, targetStatus, sessID)
 		if sErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, sErr.Error())
 		}
 		if n, raErr := sRes.RowsAffected(); raErr != nil || n != 1 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "failed to update session subtask state")
 		}
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		updated, uErr := d.db.Sessions().Get(ctx, sessID)
 		if uErr != nil {
 			return errResult(reqID, ErrCodeInternalError, uErr.Error())
@@ -2283,41 +2286,37 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			return errResult(reqID, ErrCodeDeliveryNotCancelable, fmt.Sprintf("delivery in state %q cannot be cancelled", state))
 		}
 		now := d.clock().UTC().Format(time.RFC3339Nano)
-		d.writeMu.Lock()
+		releaseWrite := writeguard.Lock(&d.writeMu)
+		defer releaseWrite()
 		tx, txErr := d.db.Writer().BeginTx(ctx, nil)
 		if txErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, txErr.Error())
 		}
+		defer tx.Rollback()
 		if qID.Valid && qID.String != "" {
 			qRes, qErr := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE id = ? AND session_id = ?`, qID.String, sessID)
 			if qErr != nil {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, qErr.Error())
 			}
 			if n, raErr := qRes.RowsAffected(); raErr != nil || n != 1 {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeDeliveryNotCancelable, fmt.Sprintf("queued entry %q could not be deleted (affected=%d)", qID.String, n))
 			}
 		}
 		dRes, err := tx.ExecContext(ctx, `UPDATE tool_deliveries SET state = 'cancelled', updated_at = ? WHERE id = ? AND state = 'queued'`, now, delivID)
 		if err != nil {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, raErr := dRes.RowsAffected(); raErr != nil || n != 1 {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeDeliveryNotCancelable, fmt.Sprintf("delivery cancel affected %d rows", n))
 		}
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		d.endWithdrawnAssignments(ctx, sessID)
 		return okResult(reqID, map[string]any{
 			"delivery_id": delivID,
@@ -2585,10 +2584,10 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 	}
 	expRev := strParam(params, "expected_queue_revision")
 
-	d.writeMu.Lock()
+	releaseWrite := writeguard.Lock(&d.writeMu)
+	defer releaseWrite()
 	tx, err := d.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		d.writeMu.Unlock()
 		return errResult(reqID, ErrCodeInternalError, err.Error())
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -2597,7 +2596,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 	if expRev != "" {
 		actualRev := computeQueueRevisionFrom(ctx, tx, sessID)
 		if expRev != actualRev {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, fmt.Sprintf("expected queue revision %q, actual %q", expRev, actualRev))
 		}
 	}
@@ -2609,19 +2607,16 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		now := d.clock().UTC().Format(time.RFC3339Nano)
 		res, err := tx.ExecContext(ctx, `UPDATE queue_entries SET text = ?, updated_at = ? WHERE id = ? AND session_id = ?`, text, now, qID, sessID)
 		if err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeNotFound, "queue entry not found")
 		}
 		newRev := computeQueueRevisionFrom(ctx, tx, sessID)
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		queue := d.listQueueEntries(ctx, sessID)
 		return okResult(reqID, map[string]any{"entry": map[string]any{"id": qID, "text": text}, "queue": queue, "queue_revision": newRev})
 
@@ -2630,16 +2625,13 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		qID := strParam(params, "queue_id")
 		var queuedDelivCount int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM tool_deliveries WHERE queue_id = ? AND session_id = ? AND state = 'queued'`, qID, sessID).Scan(&queuedDelivCount); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE id = ? AND session_id = ?`, qID, sessID)
 		if err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeNotFound, "queue entry not found")
 		}
 		dRes, err := tx.ExecContext(ctx, `
@@ -2647,19 +2639,16 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			WHERE queue_id = ? AND session_id = ? AND state = 'queued'
 		`, qID, sessID)
 		if err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, raErr := dRes.RowsAffected(); raErr != nil || int(n) != queuedDelivCount {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "failed to cancel queued delivery record")
 		}
 		newRev := computeQueueRevisionFrom(ctx, tx, sessID)
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		d.endWithdrawnAssignments(ctx, sessID)
 		queue := d.listQueueEntries(ctx, sessID)
 		return okResult(reqID, map[string]any{"removed": qID, "queue": queue, "queue_revision": newRev})
@@ -2670,33 +2659,27 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		before := listQueueEntriesFrom(ctx, tx, sessID)
 		var queuedDelivCount int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM tool_deliveries WHERE session_id = ? AND state = 'queued'`, sessID).Scan(&queuedDelivCount); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		delRes, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE session_id = ?`, sessID)
 		if err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, raErr := delRes.RowsAffected(); raErr != nil || int(n) != len(before) {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "failed to delete all queued entries")
 		}
 		updRes, err := tx.ExecContext(ctx, `UPDATE tool_deliveries SET state = 'cancelled', updated_at = datetime('now') WHERE session_id = ? AND state = 'queued'`, sessID)
 		if err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		if n, raErr := updRes.RowsAffected(); raErr != nil || int(n) != queuedDelivCount {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "failed to cancel all queued delivery records")
 		}
 		newRev := computeQueueRevisionFrom(ctx, tx, sessID)
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		d.endWithdrawnAssignments(ctx, sessID)
 		return okResult(reqID, map[string]any{"removed": before, "queue": []any{}, "queue_revision": newRev})
 
@@ -2714,7 +2697,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			FROM queue_entries WHERE session_id = ? AND `+session.QueueStartableSQL+` ORDER BY position ASC, id ASC
 		`, sessID)
 		if qErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, qErr.Error())
 		}
 		var allRows []qRow
@@ -2727,14 +2709,12 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		_ = rows.Close()
 		if len(allRows) == 0 {
 			newRev := computeQueueRevisionFrom(ctx, tx, sessID)
-			d.writeMu.Unlock()
 			return okResult(reqID, map[string]any{"mode": "noop", "affected": []any{}, "queue": []any{}, "queue_revision": newRev})
 		}
 
 		var liveStatus string
 		var modelNull, effortNull sql.NullString
 		if sErr := tx.QueryRowContext(ctx, `SELECT status, model, thinking_effort FROM sessions WHERE id = ?`, sessID).Scan(&liveStatus, &modelNull, &effortNull); sErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, sErr.Error())
 		}
 
@@ -2759,12 +2739,10 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			if qErr == nil && dID != "" {
 				orig, _, oErr := pa.ExtractTurnOriginFromConfigStrict(snap.String)
 				if oErr != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeConflict, "queued delivery has malformed or inconsistent turn_origin: "+oErr.Error())
 				}
 				claimedDelivs[r.id] = claimedDelivery{id: dID, origin: orig}
 			} else if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, qErr.Error())
 			}
 		}
@@ -2785,30 +2763,25 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			ORDER BY turn_number DESC LIMIT 2
 		`, sessID)
 		if rtErr != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, rtErr.Error())
 		}
 		for rtRows.Next() {
 			var rt qRunningTurn
 			if sErr := rtRows.Scan(&rt.id, &rt.turnNum, &rt.inp, &rt.cfg); sErr != nil {
 				_ = rtRows.Close()
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, sErr.Error())
 			}
 			qRunning = append(qRunning, rt)
 		}
 		if rErr := rtRows.Err(); rErr != nil {
 			_ = rtRows.Close()
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, rErr.Error())
 		}
 		_ = rtRows.Close()
 		if len(qRunning) > 1 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, "inconsistent session has multiple simultaneously running turns")
 		}
 		if liveStatus != "running" && len(qRunning) > 0 {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, "inconsistent idle session has an active running turn")
 		}
 
@@ -2818,7 +2791,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		for _, r := range claimed[1:] {
 			cd := claimedDelivs[r.id]
 			if !turnOriginsCompatible(headOrigin, cd.origin) {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeConflict, "cannot merge queued messages with conflicting conversation origins")
 			}
 		}
@@ -2833,21 +2805,17 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			hasActiveTurn = true
 			activeOrig, _, aErr := pa.ExtractTurnOriginFromConfigStrict(activeCfgStr)
 			if aErr != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeConflict, "active running turn has malformed turn_origin: "+aErr.Error())
 			}
 			if activeOrig != nil && activeOrig.TurnID != "" && activeOrig.TurnID != activeTurnID {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeConflict, "active running turn embedded turn_id mismatch")
 			}
 			for _, r := range claimed {
 				cd := claimedDelivs[r.id]
 				if cd.origin != nil && cd.origin.TurnID != "" && cd.origin.TurnID != activeTurnID {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeConflict, "queued message carries mismatched or stale turn_id")
 				}
 				if !turnOriginsCompatible(activeOrig, cd.origin) {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeConflict, "cannot steer queued message with different conversation origin into active turn")
 				}
 			}
@@ -2856,7 +2824,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			for _, r := range claimed {
 				cd := claimedDelivs[r.id]
 				if cd.origin != nil && cd.origin.TurnID != "" {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeConflict, "queued message carries unexpected turn_id before turn start")
 				}
 			}
@@ -2870,11 +2837,9 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		for _, r := range claimed {
 			delRes, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE id = ? AND session_id = ?`, r.id, sessID)
 			if err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			if n, _ := delRes.RowsAffected(); n != 1 {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeConflict, "queued entry was concurrently modified")
 			}
 			affected = append(affected, map[string]any{
@@ -2939,28 +2904,23 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 
 				uTurnRes, err := tx.ExecContext(ctx, `UPDATE turns SET input_json = ?, config_json = ? WHERE id = ?`, string(newInputBytes), cfgJSON, turnID)
 				if err != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, err.Error())
 				}
 				if n, raErr := uTurnRes.RowsAffected(); raErr != nil || n != 1 {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, "failed to update steered turn row")
 				}
 				evData, _ := json.Marshal(map[string]any{"text": combinedText, "steered": true})
 				evRes, err := tx.ExecContext(ctx, `INSERT INTO events (id, session_id, turn_id, call_id, type, data) VALUES (?, ?, ?, ?, 'user_message', ?)`,
 					uuid.NewString(), sessID, turnID, uuid.NewString(), string(evData))
 				if err != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, err.Error())
 				}
 				if n, raErr := evRes.RowsAffected(); raErr != nil || n != 1 {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, "failed to insert steered event row")
 				}
 			} else {
 				// No active turn row existed despite status='running'; start 1 turn preserving verified headOrigin.
 				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?`, sessID).Scan(&turnNum); err != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, err.Error())
 				}
 				turnID = uuid.NewString()
@@ -2972,17 +2932,14 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 				tRes, err := tx.ExecContext(ctx, `INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json) VALUES (?, ?, ?, 'running', ?, ?)`,
 					turnID, sessID, turnNum, inJSON, cfgJSON)
 				if err != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, err.Error())
 				}
 				if n, raErr := tRes.RowsAffected(); raErr != nil || n != 1 {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, "failed to insert recovery turn row")
 				}
 			}
 		} else {
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?`, sessID).Scan(&turnNum); err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			turnID = uuid.NewString()
@@ -2991,20 +2948,16 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			tRes, err := tx.ExecContext(ctx, `INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json) VALUES (?, ?, ?, 'running', ?, ?)`,
 				turnID, sessID, turnNum, inJSON, cfgJSON)
 			if err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			if n, raErr := tRes.RowsAffected(); raErr != nil || n != 1 {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, "failed to insert started turn row")
 			}
 			sRes, err := tx.ExecContext(ctx, `UPDATE sessions SET status = 'running', revision = revision + 1, updated_at = datetime('now') WHERE id = ?`, sessID)
 			if err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			if n, raErr := sRes.RowsAffected(); raErr != nil || n != 1 {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, "failed to update session running state")
 			}
 		}
@@ -3021,11 +2974,9 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 					WHERE id = ? AND session_id = ?
 				`, resMode, turnID, turnNum, cfgJSON, cd.id, sessID)
 				if uErr != nil {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, uErr.Error())
 				}
 				if n, raErr := uRes.RowsAffected(); raErr != nil || n != 1 {
-					d.writeMu.Unlock()
 					return errResult(reqID, ErrCodeInternalError, "failed to update claimed delivery record")
 				}
 			}
@@ -3037,11 +2988,9 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 				VALUES (?, ?, ?, ?, ?, ?)
 			`, primaryDeliveryID, sessID, turnID, turnNum, resMode, cfgJSON)
 			if err != nil {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, err.Error())
 			}
 			if n, raErr := insRes.RowsAffected(); raErr != nil || n != 1 {
-				d.writeMu.Unlock()
 				return errResult(reqID, ErrCodeInternalError, "failed to insert delivery record")
 			}
 		}
@@ -3049,10 +2998,9 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 		newRev := computeQueueRevisionFrom(ctx, tx, sessID)
 		remaining := listQueueEntriesFrom(ctx, tx, sessID)
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
-		d.writeMu.Unlock()
+		releaseWrite()
 		d.publishSessionUpdated(sessID)
 		return okResult(reqID, map[string]any{
 			"mode":           resMode,
@@ -3063,7 +3011,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 			"queue_revision": newRev,
 		})
 	}
-	d.writeMu.Unlock()
 	return errResult(reqID, ErrCodeInvalidArgument, "unsupported queue method")
 }
 
@@ -3161,18 +3108,18 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 
 		var category string
 		var rev int
-		globalInteractionMu.Lock()
+		releaseInteraction := writeguard.Lock(&globalInteractionMu)
+		defer releaseInteraction()
 		if _, active := globalInFlightFences[fenceKey]; active {
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, "interaction response is actively executing in flight")
 		}
-		d.writeMu.Lock()
+		releaseWrite := writeguard.Lock(&d.writeMu)
+		defer releaseWrite()
 		tx, txErr := d.db.Writer().BeginTx(ctx, nil)
 		if txErr != nil {
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, txErr.Error())
 		}
+		defer tx.Rollback()
 		var status string
 		var subjectNull, nativeOptsNull, resolvedByNull, resolvedAtNull sql.NullString
 		err = tx.QueryRowContext(ctx, `
@@ -3181,14 +3128,10 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		`, interID, sessID).Scan(&category, &status, &rev, &subjectNull, &nativeOptsNull, &resolvedByNull, &resolvedAtNull)
 		if errors.Is(err, sql.ErrNoRows) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeNotFound, "interaction not found")
 		}
 		if err != nil {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 
@@ -3205,8 +3148,6 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				delete(globalPanickedInteractions, interactionExecutedKey(d.dbKey, sessID, interID, rev-1))
 			}
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInteractionAlreadyResolved, "interaction already resolved")
 		}
 		// R11-P0-2, R11-P1-3 & R11-P2-1: Read authoritative `dispatchKey` BEFORE handling panic fallback so we
@@ -3216,8 +3157,6 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		hasDispRec := dispRecErr == nil && strings.TrimSpace(rawDispRec) != ""
 		if dispRecErr != nil && !errors.Is(dispRecErr, sql.ErrNoRows) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, dispRecErr.Error())
 		}
 		var existingDisp durableDispatchRecord
@@ -3238,8 +3177,6 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		hasDurablePanicFB := pfErr == nil
 		if pfErr != nil && !errors.Is(pfErr, sql.ErrNoRows) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, pfErr.Error())
 		}
 		memPanicRaw, hasMemPanic := globalPanickedInteractions[execKey]
@@ -3266,8 +3203,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					} else {
 						_ = tx.Rollback()
 					}
-					d.writeMu.Unlock()
-					globalInteractionMu.Unlock()
+					releaseWrite()
+					releaseInteraction()
 					if !quarantined {
 						return errResult(reqID, ErrCodeInternalError, "failed to quarantine invalid or mismatched interaction panic fallback (0 rows deleted)")
 					}
@@ -3281,8 +3218,6 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				} else {
 					delete(globalPanickedInteractions, execKey)
 					_ = tx.Rollback()
-					d.writeMu.Unlock()
-					globalInteractionMu.Unlock()
 					return errResult(reqID, ErrCodeUnknownOutcome, "invalid in-memory interaction panic guard quarantined")
 				}
 			}
@@ -3322,8 +3257,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					_ = tx.Rollback()
 					quarantined = true
 				}
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if !quarantined {
 					return errResult(reqID, ErrCodeInternalError, "failed to quarantine unverified or fence-mismatched interaction panic fallback (0 rows deleted)")
 				}
@@ -3366,8 +3301,6 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					dRes, dErr := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ? AND value = ?`, panicFallbackKey, rawPanicFB)
 					if dErr != nil || func() bool { n, raErr := dRes.RowsAffected(); return raErr != nil || n != 1 }() {
 						_ = tx.Rollback()
-						d.writeMu.Unlock()
-						globalInteractionMu.Unlock()
 						return errResult(reqID, ErrCodeUnknownOutcome, "failed to clean reconciled interaction panic fallback")
 					}
 				}
@@ -3377,8 +3310,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			} else {
 				_ = tx.Rollback()
 			}
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
+			releaseWrite()
+			releaseInteraction()
 			if existingTerminal && existingDisp.State == "executed" {
 				return errResult(reqID, ErrCodeInteractionAlreadyResolved, "provider runtime already executed this interaction revision")
 			}
@@ -3389,15 +3322,13 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		// Any contradictory/non-canonical durable record MUST fail closed as uncertain (NEVER `failed_revert`)!
 		if globalExecutedInteractions[execKey] || (resolvedByNull.Valid && strings.HasPrefix(resolvedByNull.String, "executed:")) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInteractionAlreadyResolved, "provider runtime already executed this interaction revision")
 		}
 		if hasDispRec {
 			if !validExistingDisp {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if status == "resolving" {
 					d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				}
@@ -3408,8 +3339,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					existingDisp.Revision == rev && isValidExecutionFence(existingDisp.Fence) &&
 					(status != "resolving" || (resolvedByNull.Valid && existingDisp.Fence == resolvedByNull.String))
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if status == "resolving" {
 					d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				}
@@ -3420,8 +3351,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			}
 			if existingDisp.State == "failed_uncertain" || existingDisp.State == "panicked_uncertain" {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if status == "resolving" {
 					d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				}
@@ -3438,8 +3369,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				efRec.Revision == rev && isValidExecutionFence(efRec.Fence) &&
 				(status != "resolving" || (resolvedByNull.Valid && efRec.Fence == resolvedByNull.String)) {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if status == "resolving" {
 					d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				}
@@ -3450,8 +3381,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			scRec.SessionID == sessID && isValidExecutionFence(scRec.Fence) &&
 			(status != "resolving" || (resolvedByNull.Valid && scRec.Fence == resolvedByNull.String)) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
+			releaseWrite()
+			releaseInteraction()
 			if status == "resolving" {
 				d.reconcileExpiredOnDemand(ctx, sessID, interID)
 			}
@@ -3463,8 +3394,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				mRec.Revision == rev && isValidExecutionFence(mRec.Fence) &&
 				(status != "resolving" || (resolvedByNull.Valid && mRec.Fence == resolvedByNull.String)) {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				if status == "resolving" {
 					d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				}
@@ -3480,21 +3411,15 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			// treat `now >= leaseExp` (`!leaseExp.After(nowTime)`) as expired consistently with Ledger!
 			if !resolvedAtNull.Valid {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeUnknownOutcome, "resolving interaction lacks valid expiry timestamp")
 			}
 			leaseExp, validExp := parseStrictCanonicalUTC(resolvedAtNull.String)
 			if !validExp {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeUnknownOutcome, "resolving interaction has malformed expiry timestamp")
 			}
 			if leaseExp.After(nowTime) {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeConflict, "interaction response is already in flight")
 			}
 			// P0-3 (R6), R7-P0-2, & R8-P0-2: NEVER auto-reclaim/re-execute an expired 'resolving' row
@@ -3502,8 +3427,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			// fence matching resolved_by, exact session/interaction/rev, and valid timestamp)!
 			if !hasDispRec || !resolvedByNull.Valid || !isValidReclaimableFailedRevert(existingDisp, sessID, interID, rev, resolvedByNull.String, true) {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
+				releaseWrite()
+				releaseInteraction()
 				// R12-P1-4: Recover expired stranded resolving interaction & expired ledger rows on demand!
 				d.reconcileExpiredOnDemand(ctx, sessID, interID)
 				return errResult(reqID, ErrCodeUnknownOutcome, "prior provider dispatch outcome is uncertain or unverified; refusing automatic re-execution")
@@ -3511,19 +3436,13 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			reclaimingExpiredLease = true
 		} else if status != "pending" {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInteractionAlreadyResolved, "interaction already resolved")
 		} else if hasDispRec && !isValidReclaimableFailedRevert(existingDisp, sessID, interID, rev, "", false) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeUnknownOutcome, "durable dispatch record indicates prior uncertain execution")
 		}
 		if expRevStr != "" && expRevStr != strconv.Itoa(rev) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, fmt.Sprintf("expected interaction revision %s, actual %d", expRevStr, rev))
 		}
 
@@ -3533,97 +3452,67 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		advertisedOptionIDs, optParseErr := parseAdvertisedOptionIDsStrict(nativeOptsNull.String)
 		if optParseErr != nil {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInvalidInteractionResponse, "malformed native_options payload: "+optParseErr.Error())
 		}
 		if hasDecision && (hasNative || hasAnswers) {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInvalidInteractionResponse, "decision cannot be combined with native_option_id or answers")
 		}
 		if len(advertisedOptionIDs) > 0 {
 			if hasDecision {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "Use native_option_id without a generic decision")
 			}
 			if nativeOptID == "" || !advertisedOptionIDs[nativeOptID] {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, fmt.Sprintf("native_option_id %q is not in advertised native_options", nativeOptID))
 			}
 			// TS service.ts:1148: Validate inputs/questions BEFORE native dispatch (honoring cancelInputOptionalActions)!
 			// Reject extraneous answers on plain native choices that declare no questions/inputs.
 			if qErr := validateInteractionAnswers(subjectNull.String, answersObj, hasAnswers, nativeOptID, false); qErr != nil {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, qErr.Error())
 			}
 		} else if category == "native_choice" {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInvalidInteractionResponse, "native_choice has no advertised native_options")
 		} else if category == "question" {
 			if hasDecision {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "Questions are answered with answers, not a decision")
 			}
 			if hasNative {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "question interaction does not advertise native_options")
 			}
 			if qErr := validateInteractionAnswers(subjectNull.String, answersObj, hasAnswers, "", true); qErr != nil {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, qErr.Error())
 			}
 		} else {
 			if hasNative {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "interaction does not advertise native_options")
 			}
 			if hasAnswers {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "answers are only valid for question interactions or native inputs")
 			}
 			if !hasDecision || decision == "" {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, "decision is required")
 			}
 			allowed, aErr := allowedDecisionsForInteraction(category, subjectNull.String)
 			if aErr != nil {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, aErr.Error())
 			}
 			if !allowed[decision] {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, fmt.Sprintf("decision %q is not advertised/allowed for category %q", decision, category))
 			}
 			if qErr := validateInteractionAnswers(subjectNull.String, answersObj, hasAnswers, "", false); qErr != nil {
 				_ = tx.Rollback()
-				d.writeMu.Unlock()
-				globalInteractionMu.Unlock()
 				return errResult(reqID, ErrCodeInvalidInteractionResponse, qErr.Error())
 			}
 		}
@@ -3658,14 +3547,10 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		}
 		if dispErr != nil {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "failed to persist durable pre-dispatch marker: "+dispErr.Error())
 		}
 		if n, raErr := dispRes.RowsAffected(); raErr != nil || n != 1 {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, "durable pre-dispatch marker write affected 0 rows")
 		}
 
@@ -3687,24 +3572,18 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		}
 		if resvErr != nil {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, resvErr.Error())
 		}
 		if n, _ := resv.RowsAffected(); n != 1 {
 			_ = tx.Rollback()
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeConflict, "interaction was concurrently claimed")
 		}
 		if err := tx.Commit(); err != nil {
-			d.writeMu.Unlock()
-			globalInteractionMu.Unlock()
 			return errResult(reqID, ErrCodeInternalError, err.Error())
 		}
 		globalInFlightFences[fenceKey] = execFence
-		d.writeMu.Unlock()
-		globalInteractionMu.Unlock()
+		releaseWrite()
+		releaseInteraction()
 		defer d.publishRequestAnswered(sessID, interID) // however it ends; copies of the request may close
 
 		normalExit := false
@@ -3717,7 +3596,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
 				panicAt := d.clock().UTC().Format(fixedUTCFormat)
 				uncRaw := makeDispRec("panicked_uncertain", panicAt)
-				d.writeMu.Lock()
+				releaseCleanup := writeguard.Lock(&d.writeMu)
+				defer releaseCleanup()
 				cfgRes, cfgErr := d.db.Writer().ExecContext(cleanCtx, `
 					UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?
 				`, uncRaw, dispatchKey, dispRaw)
@@ -3737,7 +3617,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					`, panicFallbackKey, uncRaw)
 					fbOK = fbErr == nil && func() bool { n, raErr := fbRes.RowsAffected(); return raErr == nil && n == 1 }()
 				}
-				d.writeMu.Unlock()
+				releaseCleanup()
 				cleanCancel()
 
 				if !cfgOK || !intOK || !fbOK {
@@ -3810,45 +3690,50 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					// R15-P1-1: Acquire SQLite BEGIN IMMEDIATE write tx FIRST, sample authoritative clock
 					// INSIDE tx, strictly parse resolved_at (no lexical SQL > comparison!), and CAS-update!
 					hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-					d.writeMu.Lock()
-					hbTx, hbErr := d.db.Writer().BeginTx(hbCtx, nil)
-					if hbErr == nil {
+					reported, hbErr := func() (bool, error) {
+						d.writeMu.Lock()
+						defer d.writeMu.Unlock()
+						hbTx, err := d.db.Writer().BeginTx(hbCtx, nil)
+						if err != nil {
+							return false, err
+						}
+						defer hbTx.Rollback()
+						var curStatus string
 						var curResAt sql.NullString
-						qErr := hbTx.QueryRowContext(hbCtx, `
-							SELECT resolved_at FROM proxy_interactions
-							WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ?
-						`, interID, sessID, rev, execFence).Scan(&curResAt)
-						if qErr != nil {
-							hbErr = fmt.Errorf("interaction lease renewal reservation missing: %w", qErr)
-						} else {
-							nowHB := d.clock().UTC()
-							curExp, validExp := parseStrictCanonicalUTC(curResAt.String)
-							if !curResAt.Valid || !validExp || !curExp.After(nowHB) {
-								hbErr = errors.New("interaction lease expired or has malformed resolved_at")
-							} else {
-								nextLease := nowHB.Add(interactionResolveLease).Format(fixedUTCFormat)
-								hbRes, uErr := hbTx.ExecContext(hbCtx, `
-									UPDATE proxy_interactions SET resolved_at = ?
-									WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ? AND resolved_at = ?
-								`, nextLease, interID, sessID, rev, execFence, curResAt.String)
-								if uErr != nil {
-									hbErr = uErr
-								} else if n, raErr := hbRes.RowsAffected(); raErr != nil || n != 1 {
-									hbErr = fmt.Errorf("interaction lease renewal lost reservation (affected=%d)", n)
-								}
-							}
+						if err := hbTx.QueryRowContext(hbCtx, `
+							SELECT status, resolved_at FROM proxy_interactions
+							WHERE id = ? AND session_id = ? AND resolved_by = ?
+						`, interID, sessID, execFence).Scan(&curStatus, &curResAt); err != nil {
+							return false, fmt.Errorf("interaction lease renewal reservation missing: %w", err)
 						}
-						if hbErr == nil {
-							hbErr = hbTx.Commit()
-						} else {
-							_ = hbTx.Rollback()
+						if curStatus != "resolving" {
+							return true, hbTx.Commit()
 						}
-					}
-					d.writeMu.Unlock()
+						nowHB := d.clock().UTC()
+						curExp, validExp := parseStrictCanonicalUTC(curResAt.String)
+						if !curResAt.Valid || !validExp || !curExp.After(nowHB) {
+							return false, errors.New("interaction lease expired or has malformed resolved_at")
+						}
+						nextLease := nowHB.Add(interactionResolveLease).Format(fixedUTCFormat)
+						hbRes, err := hbTx.ExecContext(hbCtx, `
+							UPDATE proxy_interactions SET resolved_at = ?
+							WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ? AND resolved_at = ?
+						`, nextLease, interID, sessID, rev, execFence, curResAt.String)
+						if err != nil {
+							return false, err
+						}
+						if n, err := hbRes.RowsAffected(); err != nil || n != 1 {
+							return false, fmt.Errorf("interaction lease renewal lost reservation (affected=%d)", n)
+						}
+						return false, hbTx.Commit()
+					}()
 					hbCancel()
 					if hbErr != nil {
 						recordInterLeaseLoss(fmt.Errorf("interaction lease renewal failed: %w", hbErr))
 						return
+					}
+					if reported {
+						return // the connector closed the question: nothing is left to hold
 					}
 				}
 			}
@@ -3875,7 +3760,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			// or any error lacking explicit pre-dispatch non-execution proof MUST NOT revert to 'pending'
 			// or write 'failed_revert' (which would permit duplicate execution after lease expiry)!
 			if !isProvablePreDispatchFailure(rtErr) {
-				d.writeMu.Lock()
+				releaseFailure := writeguard.Lock(&d.writeMu)
+				defer releaseFailure()
 				uncAt := d.clock().UTC().Format(fixedUTCFormat)
 				uncRaw := makeDispRec("failed_uncertain", uncAt)
 				cRes, cErr := d.db.Writer().ExecContext(finCtx, `
@@ -3885,7 +3771,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					UPDATE proxy_interactions SET status = 'failed', resolved_by = 'uncertain:transport_error', resolved_at = ?
 					WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ?
 				`, uncAt, interID, sessID, rev, execFence)
-				d.writeMu.Unlock()
+				releaseFailure()
 				cOK := cErr == nil && func() bool { n, e := cRes.RowsAffected(); return e == nil && n == 1 }()
 				iOK := iErr == nil && func() bool { n, e := iRes.RowsAffected(); return e == nil && n == 1 }()
 				if !cOK || !iOK {
@@ -3898,12 +3784,10 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			// Revert proxy_interactions back to pending AND remove/mark dispatch record!
 			reverted := false
 			for attempt := 0; attempt < 2; attempt++ {
-				d.writeMu.Lock()
-				revRes, revErr := d.db.Writer().ExecContext(finCtx, `
+				revRes, revErr := writeguard.Exec(finCtx, &d.writeMu, d.db.Writer(), `
 					UPDATE proxy_interactions SET status = 'pending', resolved_by = NULL, resolved_at = NULL
 					WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ?
 				`, interID, sessID, rev, execFence)
-				d.writeMu.Unlock()
 				if revErr == nil {
 					if n, _ := revRes.RowsAffected(); n == 1 {
 						reverted = true
@@ -3915,25 +3799,19 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				// Record complete, verified durable proof ("failed_revert" bound to exact fence/session/interaction/rev)
 				// so ONLY a matching expired lease can safely recover (R7-P0-2)!
 				frRaw := makeDispRec("failed_revert", d.clock().UTC().Format(fixedUTCFormat))
-				d.writeMu.Lock()
-				frRes, frErr := d.db.Writer().ExecContext(finCtx, `
+				frRes, frErr := writeguard.Exec(finCtx, &d.writeMu, d.db.Writer(), `
 					UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?
 				`, frRaw, dispatchKey, dispRaw)
-				d.writeMu.Unlock()
 				if frErr != nil || func() bool { n, raErr := frRes.RowsAffected(); return raErr != nil || n != 1 }() {
 					return errResult(reqID, ErrCodeUnknownOutcome, "provider interaction dispatch failed and reservation/marker revert failed: "+rtErr.Error())
 				}
 				return errResult(reqID, ErrCodeUnknownOutcome, "provider interaction dispatch failed and reservation revert failed (lease will auto-expire): "+rtErr.Error())
 			}
 			// Reverted proxy_interactions cleanly; delete pre-dispatch marker (checking RowsAffected == 1)!
-			d.writeMu.Lock()
-			delRes, delErr := d.db.Writer().ExecContext(finCtx, `DELETE FROM config WHERE key = ? AND value = ?`, dispatchKey, dispRaw)
-			d.writeMu.Unlock()
+			delRes, delErr := writeguard.Exec(finCtx, &d.writeMu, d.db.Writer(), `DELETE FROM config WHERE key = ? AND value = ?`, dispatchKey, dispRaw)
 			if delErr != nil || func() bool { n, raErr := delRes.RowsAffected(); return raErr != nil || n != 1 }() {
 				frRaw := makeDispRec("failed_revert", d.clock().UTC().Format(fixedUTCFormat))
-				d.writeMu.Lock()
-				frRes, frErr := d.db.Writer().ExecContext(finCtx, `UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?`, frRaw, dispatchKey, dispRaw)
-				d.writeMu.Unlock()
+				frRes, frErr := writeguard.Exec(finCtx, &d.writeMu, d.db.Writer(), `UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?`, frRaw, dispatchKey, dispRaw)
 				if frErr != nil || func() bool { n, raErr := frRes.RowsAffected(); return raErr != nil || n != 1 }() {
 					return errResult(reqID, ErrCodeUnknownOutcome, "provider interaction dispatch failed and dispatch marker cleanup/revert failed: "+rtErr.Error())
 				}
@@ -3953,7 +3831,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		// retains host-wide `globalExecutedProvenance[execKey]` and returns an explicit error!
 		persistSecondaryExecMarker := func(rawExec string) error {
 			secKey := interactionExecutedFallbackKey(interID, rev)
-			d.writeMu.Lock()
+			releaseMarker := writeguard.Lock(&d.writeMu)
+			defer releaseMarker()
 			secRes, secErr := d.db.Writer().ExecContext(finCtx, `
 				INSERT OR REPLACE INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
 			`, secKey, rawExec)
@@ -3969,7 +3848,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 					}
 				}
 			}
-			d.writeMu.Unlock()
+			releaseMarker()
 			if secErr != nil {
 				// R16-P1-2: Persist durable on-disk sidecar provenance alongside the SQLite file
 				// (temp+fsync+rename+dir fsync) so confirmed execution survives a genuine OS process restart!
@@ -3999,10 +3878,11 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		// (`executed:lease_lost`) + `tool_requests='failed'` (if still owned by us) in ONE transaction!
 		if leaseErr != nil {
 			leaseFailRes := errResult(reqID, ErrCodeUnknownOutcome, "lease lost during interaction execution; refusing split finalization: "+leaseErr.Error())
-			d.writeMu.Lock()
+			releaseLease := writeguard.Lock(&d.writeMu)
+			defer releaseLease()
 			ltx, ltxErr := d.db.Writer().BeginTx(finCtx, nil)
 			if ltxErr != nil {
-				d.writeMu.Unlock()
+				releaseLease()
 				if ledState != nil {
 					ledState.skipSeparateComplete = true
 				}
@@ -4012,6 +3892,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 				}
 				return leaseFailRes
 			}
+			defer ltx.Rollback()
 			leaseNow := d.clock().UTC().Format(fixedUTCFormat)
 			leaseExecRaw := makeDispRec("executed", leaseNow)
 			atomicErr := error(nil)
@@ -4047,7 +3928,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			} else {
 				_ = ltx.Rollback()
 			}
-			d.writeMu.Unlock()
+			releaseLease()
 			if ledState != nil {
 				if atomicErr == nil {
 					ledState.committed = true
@@ -4081,10 +3962,11 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		// R13-P1-8 & R15-P1-1: Acquire SQLite BEGIN IMMEDIATE transaction FIRST, sample authoritative
 		// `now` INSIDE ftx, strictly parse & verify `proxy_interactions.resolved_at > now` (NO lexical
 		// SQL string comparison!), and commit tool_requests + proxy_interactions + marker delete ATOMICALLY!
-		d.writeMu.Lock()
+		releaseFinal := writeguard.Lock(&d.writeMu)
+		defer releaseFinal()
 		ftx, ftxErr := d.db.Writer().BeginTx(finCtx, nil)
 		if ftxErr != nil {
-			d.writeMu.Unlock()
+			releaseFinal()
 			if ledState != nil {
 				ledState.skipSeparateComplete = true
 			}
@@ -4095,49 +3977,40 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			}
 			return errResult(reqID, ErrCodeUnknownOutcome, "provider runtime executed but SQLite finalization transaction failed: "+ftxErr.Error())
 		}
+		defer ftx.Rollback()
 		finNowTime := d.clock().UTC()
 		finNow := finNowTime.Format(fixedUTCFormat)
 		execRaw := makeDispRec("executed", finNow)
 		var finErr error
-		var curResAt sql.NullString
-		providerResolved := false
+		var curStatus string
+		var curDecision, curResAt sql.NullString
+		// The connector reports the answer right behind its reply, so its report can close the row first.
+		// The fence proves whose answer that was: nobody else writes it, and everybody else who closes a
+		// row (the end of a turn, an expiry) replaces it.
 		if qErr := ftx.QueryRowContext(finCtx, `
-			SELECT resolved_at FROM proxy_interactions
-			WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ?
-		`, interID, sessID, rev, execFence).Scan(&curResAt); qErr != nil {
-			if errors.Is(qErr, sql.ErrNoRows) {
-				var status, resolvedBy string
-				var resolvedDecision sql.NullString
-				resolutionErr := ftx.QueryRowContext(finCtx, `
-					SELECT status, decision, resolved_by FROM proxy_interactions WHERE id = ? AND session_id = ?
-				`, interID, sessID).Scan(&status, &resolvedDecision, &resolvedBy)
-				if resolutionErr == nil && status == "resolved" && resolvedDecision.Valid &&
-					interactionResolvedDecisionMatches(storedDecision, nativeOptID, nativeOptsNull.String, resolvedDecision.String) &&
-					(resolvedBy == "auto" || resolvedBy == actor.CallerID) {
-					providerResolved = true
-				} else if resolutionErr != nil {
-					finErr = fmt.Errorf("interaction reservation missing or closed before finalization: %w", resolutionErr)
-				} else {
-					finErr = errors.New("interaction was closed by a different decision or actor before finalization")
-				}
-			} else {
-				finErr = fmt.Errorf("interaction reservation lookup before finalization failed: %w", qErr)
-			}
-		} else {
+			SELECT status, decision, resolved_at FROM proxy_interactions
+			WHERE id = ? AND session_id = ? AND resolved_by = ?
+		`, interID, sessID, execFence).Scan(&curStatus, &curDecision, &curResAt); qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			finErr = fmt.Errorf("interaction reservation lookup before finalization failed: %w", qErr)
+		} else if curStatus == "resolving" {
 			curExp, validExp := parseStrictCanonicalUTC(curResAt.String)
 			if !curResAt.Valid || !validExp || !curExp.After(finNowTime) {
 				finErr = errors.New("interaction lease expired or has malformed resolved_at before finalization")
 			}
+		} else if reported, ok := reportedInteractionDecision(curStatus, curDecision.String, storedDecision, nativeOptID, nativeOptsNull.String); ok {
+			storedDecision = reported
+		} else {
+			finErr = errors.New("interaction was closed by a different decision or actor before finalization")
 		}
 		if finErr == nil && ledState != nil {
 			finErr = d.ledger.CompleteWithTokenTx(finCtx, ftx, ledState.callerID, ledState.idempotencyKey, ledState.leaseToken, okToolRes)
 		}
-		if finErr == nil && !providerResolved {
+		if finErr == nil {
 			res, uErr := ftx.ExecContext(finCtx, `
 				UPDATE proxy_interactions
 				SET status = 'resolved', decision = ?, answers_json = ?, resolved_by = ?, resolved_at = ?, revision = revision + 1
-				WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ? AND resolved_at = ?
-			`, storedDecision, answersJSON, actor.CallerID, finNow, interID, sessID, rev, execFence, curResAt.String)
+				WHERE id = ? AND session_id = ? AND resolved_by = ?
+			`, storedDecision, answersJSON, actor.CallerID, finNow, interID, sessID, execFence)
 			if uErr != nil {
 				finErr = uErr
 			} else if n, raErr := res.RowsAffected(); raErr != nil || n != 1 {
@@ -4157,7 +4030,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		} else {
 			_ = ftx.Rollback()
 		}
-		d.writeMu.Unlock()
+		releaseFinal()
 
 		if finErr != nil {
 			// R14-P1-6 & R15-P1-3: Finalization rolled back without a ledger commit.
@@ -4167,12 +4040,13 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 			if ledState != nil {
 				ledState.skipSeparateComplete = true
 			}
-			d.writeMu.Lock()
+			releaseUpgrade := writeguard.Lock(&d.writeMu)
+			defer releaseUpgrade()
 			updRes, updErr := d.db.Writer().ExecContext(finCtx, `
 				UPDATE config SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?
 			`, execRaw, dispatchKey, dispRaw)
 			upgraded := updErr == nil && func() bool { n, raErr := updRes.RowsAffected(); return raErr == nil && n == 1 }()
-			d.writeMu.Unlock()
+			releaseUpgrade()
 			if !upgraded {
 				if secErr := persistSecondaryExecMarker(execRaw); secErr != nil {
 					return errResult(reqID, ErrCodeUnknownOutcome,
@@ -4193,6 +4067,20 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		return okToolRes
 	}
 	return errResult(reqID, ErrCodeInvalidArgument, "unsupported interaction method")
+}
+
+// reportedInteractionDecision is the decision of a question that the connector closed, or false when
+// that can't have been the answer that was on its way.
+func reportedInteractionDecision(status, reported, stored, nativeOptionID, rawOptions string) (string, bool) {
+	switch {
+	case status == "cancelled": // how Grok and Kimi report a "no" to a question
+		return "decline", interactionResolvedDecisionMatches(stored, nativeOptionID, rawOptions, "decline")
+	case status != "resolved":
+		return "", false
+	case reported == "":
+		return stored, true
+	}
+	return reported, stored == "" || interactionResolvedDecisionMatches(stored, nativeOptionID, rawOptions, reported)
 }
 
 func interactionResolvedDecisionMatches(storedDecision, nativeOptionID, rawOptions, actual string) bool {
@@ -4221,13 +4109,13 @@ func interactionResolvedDecisionMatches(storedDecision, nativeOptionID, rawOptio
 			break
 		}
 	}
-	if kind == "" {
+	if kind == "" || kind == nativeOptionID { // an option without a kind is stored with its id as the kind
 		switch nativeOptionID {
 		case "acceptForSession", "grantForSession", "allow_always":
 			kind = "allow_always"
 		case "accept", "grantForTurn", "allow_once":
 			kind = "allow_once"
-		case "decline", "deny", "reject_once", "reject_always", "cancel":
+		case "decline", "deny", "reject", "reject_once", "reject_always", "cancel":
 			kind = "reject_once"
 		}
 	}
@@ -4985,7 +4873,8 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 		return errResult(reqID, ErrCodeExecutorNotReady, "PA engine is not configured")
 	}
 
-	if method == "pa.progress" {
+	invocation, _ := ctx.Value(paInvocationKey{}).(*paInvocation)
+	if method == "pa.progress" && (actor.Role != RolePABot || !invocation.workProgress()) {
 		res, err := d.pa.RecordProgress(ctx, actor.SessionID, strParam(params, "note"))
 		if err != nil {
 			return mapPAError(reqID, err)
@@ -5146,6 +5035,12 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 		}
 		return okResult(reqID, res)
 
+	case "pa.progress":
+		jobID, err := d.pa.RecordWorkProgress(ctx, botID, strParam(params, "job_id"), strParam(params, "note"), effectiveOrigin)
+		if err != nil {
+			return mapPAError(reqID, err)
+		}
+		return okResult(reqID, map[string]any{"job_id": jobID})
 	case "pa.finish":
 		job, err := d.pa.FinishWorkWithOrigin(ctx, botID, strParam(params, "job_id"), strParam(params, "summary"), strParam(params, "outcome"), &effectiveOrigin)
 		if err != nil {
@@ -5969,66 +5864,4 @@ func (d *Dispatcher) verifyBotChannelMembership(ctx context.Context, botID, chan
 		return fmt.Errorf("bot %q does not have an active bot membership in channel %q", botID, channelID)
 	}
 	return nil
-}
-
-// checkChannelEntryOwnership positively verifies whether targetID exists in im_messages or pa_events
-// and belongs to the bot's active channel/epoch/root (P1-16->P0).
-func (d *Dispatcher) checkChannelEntryOwnership(ctx context.Context, botID, targetID string, live pa.TurnOrigin) (found bool, owns bool, err error) {
-	if strings.TrimSpace(targetID) == "" {
-		return false, false, nil
-	}
-	if verifier, ok := d.im.(IMVerifier); ok && verifier != nil {
-		vFound, vOwns, vErr := verifier.CheckChannelEntryOwnership(ctx, botID, targetID, live)
-		if vErr != nil || vFound {
-			return vFound, vOwns, vErr
-		}
-	}
-	var msgConvID string
-	var msgRootNull sql.NullString
-	mErr := d.db.Reader().QueryRowContext(ctx, `SELECT conversation_id, root_id FROM im_messages WHERE id = ?`, targetID).Scan(&msgConvID, &msgRootNull)
-	if mErr == nil {
-		if msgConvID != live.ChannelID {
-			return true, false, nil
-		}
-		if live.RootID != "" {
-			if targetID != live.RootID && (!msgRootNull.Valid || msgRootNull.String != live.RootID) {
-				return true, false, nil
-			}
-		}
-		return true, true, nil
-	}
-	if !errors.Is(mErr, sql.ErrNoRows) {
-		return false, false, mErr
-	}
-
-	var evBotID, evTurnSrc string
-	eErr := d.db.Reader().QueryRowContext(ctx, `SELECT bot_id, turn_source FROM pa_events WHERE id = ?`, targetID).Scan(&evBotID, &evTurnSrc)
-	if eErr == nil {
-		if evBotID != botID || evTurnSrc == "dm" {
-			return true, false, nil
-		}
-		rawEvOrig, ok, gErr := d.db.Settings().GetRaw(ctx, "pa.event_origin."+targetID)
-		if gErr != nil || !ok || strings.TrimSpace(rawEvOrig) == "" {
-			return true, false, nil
-		}
-		evOrig, uErr := pa.ParseTurnOriginStrict(rawEvOrig)
-		if uErr != nil {
-			return true, false, nil
-		}
-		if evOrig.Scope != pa.SearchScopeChannel || evOrig.ChannelID != live.ChannelID || evOrig.Epoch != live.Epoch || evOrig.MembershipGeneration != live.MembershipGeneration {
-			return true, false, nil
-		}
-		// P0-4 (R5): Thread-scoped origins (live.RootID != "") MUST require exact RootID match
-		// (or targetID == live.RootID), strictly rejecting unrelated rootless PA events!
-		if live.RootID != "" {
-			if targetID != live.RootID && evOrig.RootID != live.RootID {
-				return true, false, nil
-			}
-		}
-		return true, true, nil
-	}
-	if !errors.Is(eErr, sql.ErrNoRows) {
-		return false, false, eErr
-	}
-	return false, false, nil
 }

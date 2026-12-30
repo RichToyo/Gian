@@ -5,14 +5,15 @@
  * never one for always. A question, a plan, a request this window does not
  * know yet and one without a fitting option are not decided here.
  */
-import type { ApprovalDecision } from '@gian/shared';
+import { approvalAnswer } from '@gian/chat-ui';
+import type { ApprovalDecision, NativeApprovalOption } from '@gian/shared';
 import { useOperationDispatchOptional, useOperationPending } from '../operations/use-operations.js';
 import { usePendingApprovalFor, type PendingApprovalRecord } from './pending-approvals.js';
 // Registers approval.resolve.
 import '../operations/approval.js';
 
 /** Undefined: the Agent has no options of its own; null: none of them fits. */
-function nativeChoice(record: PendingApprovalRecord, decision: 'allow' | 'deny'): string | null | undefined {
+function nativeChoice(record: PendingApprovalRecord, decision: 'allow' | 'deny'): NativeApprovalOption | null | undefined {
   const options = record.native_options ?? [];
   if (options.length === 0) return undefined;
   const found = decision === 'allow'
@@ -20,7 +21,7 @@ function nativeChoice(record: PendingApprovalRecord, decision: 'allow' | 'deny')
       ?? options.find(option => option.kind === 'approved' || option.optionId === 'approved')
     : options.find(option => option.kind === 'reject_once')
       ?? options.find(option => option.kind === 'rejected' || option.optionId === 'rejected');
-  return found ? found.optionId : null;
+  return found ?? null;
 }
 
 export interface ApprovalChoice {
@@ -40,8 +41,10 @@ export function useApprovalChoice(sessionId: string, approvalId?: string): Appro
   const deny = nativeChoice(request, 'deny');
   if (allow === null || deny === null) return { request, decide: null };
   const id = request.id;
-  const send = (decision: ApprovalDecision, nativeOptionId: string | undefined) => {
-    dispatch('approval.resolve', { sessionId, approvalId: id, decision, ...(nativeOptionId ? { nativeOptionId } : {}) });
+  const send = (plain: ApprovalDecision, option: NativeApprovalOption | undefined) => {
+    dispatch('approval.resolve', option
+      ? { sessionId, approvalId: id, decision: approvalAnswer({ id: option.optionId, kind: option.kind }), nativeOptionId: option.optionId }
+      : { sessionId, approvalId: id, decision: plain });
   };
   return { request, decide: { busy, allow: () => send('allow_once', allow), deny: () => send('decline', deny) } };
 }

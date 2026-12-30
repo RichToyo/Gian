@@ -48,11 +48,6 @@ func NewUDSServer(svc *Service) (*UDSServer, error) {
 	}, nil
 }
 
-// SocketPath returns the path of the Unix domain socket.
-func (u *UDSServer) SocketPath() string {
-	return u.socketPath
-}
-
 // Start performs strict socket ownership hygiene (P1-7):
 //   - Refuse symlink or non-socket file at socketPath
 //   - Probe existing socket with raw Unix connect: ONLY unlink if confirmed stale

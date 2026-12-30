@@ -27,7 +27,7 @@ const (
 	defaultKillGrace       = 2 * time.Second
 	defaultWriteTimeout    = 5 * time.Second
 	defaultHostName        = "gian-host"
-	defaultHostVersion     = "0.8.5"
+	defaultHostVersion     = "0.8.6"
 )
 
 // StderrRingBuffer is a thread-safe bounded circular buffer for proxy stderr diagnostics.
@@ -354,10 +354,8 @@ func Spawn(ctx context.Context, spec SpawnSpec) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) PID() int               { return c.pid }
-func (c *Client) PGID() int              { return c.pgid }
-func (c *Client) HostBindingKey() string { return c.hostBindingKey }
-func (c *Client) StderrTail() string     { return c.stderrBuf.String() }
+func (c *Client) PID() int { return c.pid }
+
 func (c *Client) WaitDone() <-chan struct{} {
 	return c.waitDone
 }
@@ -1291,20 +1289,6 @@ func (c *Client) SessionNativeList(ctx context.Context, params SessionNativeList
 	return res, err
 }
 
-func (c *Client) SessionNativeDelete(ctx context.Context, nativeSessionID string) (OKResult, error) {
-	if err := c.requireCapability(CapSessionNativeDelete); err != nil {
-		return OKResult{}, err
-	}
-	var res OKResult
-	if err := c.Call(ctx, "session.native.delete", SessionNativeDeleteParams{NativeSessionID: nativeSessionID}, &res); err != nil {
-		return OKResult{}, err
-	}
-	if !res.OK {
-		return OKResult{}, fmt.Errorf("%w: session.native.delete returned ok=false", ErrProtocolViolation)
-	}
-	return res, nil
-}
-
 func (c *Client) SessionReplay(ctx context.Context, params SessionReplayParams) (SessionReplayResult, error) {
 	if err := c.requireCapability(CapSessionReplay); err != nil {
 		return SessionReplayResult{}, err
@@ -1699,42 +1683,6 @@ func (s *Supervisor) Register(key string, client *Client) {
 	if prev != nil && prev != client && !prev.IsClosed() {
 		_ = prev.Close(context.Background())
 	}
-}
-
-// Ensure spawns and initializes a proxy client under key if not already running (serialized per key, P1-03).
-func (s *Supervisor) Ensure(ctx context.Context, key string, spec SpawnSpec) (*Client, error) {
-	if existing, ok := s.Get(key); ok {
-		return existing, nil
-	}
-	unlock := s.LockKey(key)
-	defer unlock()
-	if existing, ok := s.Get(key); ok {
-		return existing, nil
-	}
-
-	userOnExit := spec.OnExit
-	spec.OnExit = func(info ExitInfo) {
-		s.mu.Lock()
-		if cur, ok := s.clients[key]; ok && cur.PID() == info.PID {
-			delete(s.clients, key)
-		}
-		s.mu.Unlock()
-		if userOnExit != nil {
-			userOnExit(info)
-		}
-	}
-
-	client, err := Spawn(ctx, spec)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := client.Initialize(ctx); err != nil {
-		_ = client.Close(context.Background())
-		return nil, err
-	}
-
-	winner, _ := s.RegisterOrAdopt(key, client)
-	return winner, nil
 }
 
 // Stop terminates and removes a specific proxy client by key.

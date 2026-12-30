@@ -5,6 +5,7 @@
  * - `UpdateAppDialog`: warns that Update REPLACES the app's manifest in
  *   Slack, custom features included, before `POST /apps/update`. A Host with
  *   onboarding adds what is missing and keeps the rest, and the dialog says so.
+ *   It serves a bot's app and the app of the whole workspace.
  * - `DeleteAppDialog`: deletes the Slack app itself (`POST /apps/delete`)
  *   only after the owner types the exact app ID. The local binding stays;
  *   the dialog says how to unbind. Never used for a local disconnect.
@@ -16,17 +17,17 @@
  */
 import { useState } from 'react';
 import { ExternalLink, Plug, X } from 'lucide-react';
-import type { SlackBridgeAppResult, SlackBridgeBot } from '../../api.js';
+import type { SlackAppDiff, SlackBridgeAppResult, SlackBridgeBot } from '../../api.js';
 import {
   deleteSlackBridgeBotApp,
+  unbindSlackBridgeBot,
   unmapSlackBridgeChannel,
-  updateSlackBridgeBotApp,
   type SlackBridgeDispatch,
 } from '../../operations/slack-bridge.js';
 import { Alert, Button, ButtonLink, Dialog, Field, IconButton, Input } from '../../ui/index.js';
 import { toast } from '../../feedback.js';
 import { errorText, fmt, type Translate } from './copy.js';
-import { CopyPrompt } from './onboarding.js';
+import { addedGroups, CopyPrompt } from './onboarding.js';
 import { Note } from './parts.js';
 import { botName, slackLink } from './status-model.js';
 
@@ -36,24 +37,27 @@ export interface CreatedApp extends SlackBridgeAppResult {
   action: 'create' | 'update';
 }
 
-export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone, adds = false }: {
+export function UpdateAppDialog({ t, title, appId, update, onClose, onDone, adds = false, diff, after }: {
   t: Translate;
-  bot: SlackBridgeBot;
+  title: string;
   appId: string;
-  dispatch: SlackBridgeDispatch | null;
+  update: () => Promise<SlackBridgeAppResult>;
   onClose: () => void;
   onDone: (result: SlackBridgeAppResult) => void;
   /** This Host keeps what the app has, and adds what it lacks. */
   adds?: boolean;
+  /** What it lacks, when somebody has looked. */
+  diff?: SlackAppDiff | undefined;
+  /** What has to be done in Slack then. */
+  after?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const name = botName(bot);
   const confirm = () => {
     if (busy) return;
     setBusy(true);
     setFailure(null);
-    updateSlackBridgeBotApp(dispatch, bot.botId, appId).then(
+    update().then(
       result => onDone(result),
       (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'apps')); },
     );
@@ -62,7 +66,7 @@ export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone, adds
     <Dialog
       role="alertdialog"
       size="sm"
-      title={fmt(t, 'slackBridge.appUpdate.title', { bot: name })}
+      title={title}
       onClose={onClose}
       busy={busy}
       hideClose
@@ -83,8 +87,23 @@ export function UpdateAppDialog({ t, bot, appId, dispatch, onClose, onDone, adds
           <span>{fmt(t, 'slackBridge.appUpdate.warnBody', { app: appId })}</span>
         </Note>
       )}
-      <p className="slb-quiet">{t('slackBridge.appUpdate.after')}</p>
+      {adds && diff && <AppAdds t={t} diff={diff} />}
+      <p className="slb-quiet">{after ?? t('slackBridge.appUpdate.after')}</p>
     </Dialog>
+  );
+}
+
+/** What the update adds, in words, with Slack's own names behind them. */
+export function AppAdds({ t, diff }: { t: Translate; diff: SlackAppDiff }) {
+  return (
+    <div className="slb-adds" data-testid="sb-app-adds">
+      {addedGroups(t, diff).map(group => (
+        <div key={group.id} data-group={group.id}>
+          <p>{group.title}</p>
+          <ul>{group.items.map(item => <li key={item.name ?? item.words}>{item.words}{item.name && <> <span className="mono">{item.name}</span></>}</li>)}</ul>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -149,6 +168,49 @@ export function DeleteAppDialog({ t, bot, appId, dispatch, onClose, onDone }: {
   );
 }
 
+/** The app of a bot that is deleted in Gian already (v0.8.6): Slack refused it
+ *  the first time. Asked for once more, with its own Yes. */
+export function DeleteLeftAppDialog({ t, bot, dispatch, onClose, onDone }: {
+  t: Translate;
+  bot: SlackBridgeBot;
+  dispatch: SlackBridgeDispatch | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const app = bot.slackAppId ?? '';
+  const confirm = () => {
+    if (busy) return;
+    setBusy(true);
+    setFailure(null);
+    unbindSlackBridgeBot(dispatch, bot.botId, true).then(
+      () => onDone(),
+      (error: unknown) => { setBusy(false); setFailure(errorText(t, error, 'apps')); },
+    );
+  };
+  return (
+    <Dialog
+      role="alertdialog"
+      size="sm"
+      title={fmt(t, 'slackBridge.left.title', { app })}
+      description={fmt(t, 'slackBridge.left.body', { name: botName(bot) })}
+      busy={busy}
+      onClose={onClose}
+      hideClose
+      error={failure}
+      errorTestId="sb-left-error"
+      data-testid="sb-left-dialog"
+      footer={(
+        <>
+          <Button onClick={onClose} data-testid="sb-left-cancel">{t('slackBridge.common.cancel')}</Button>
+          <Button variant="danger" busy={busy} onClick={confirm} data-testid="sb-left-confirm">{t('slackBridge.left.confirm')}</Button>
+        </>
+      )}
+    />
+  );
+}
+
 export function StopRelayDialog({ t, gianConvId, name, dispatch, onClose, onDone }: {
   t: Translate;
   gianConvId: string;
@@ -193,7 +255,7 @@ export function StopRelayDialog({ t, gianConvId, name, dispatch, onClose, onDone
 }
 
 /** A link that looks like a small secondary button and opens in the browser. */
-function SlackLinkButton({ href, children, testId }: { href: string; children: string; testId: string }) {
+export function SlackLinkButton({ href, children, testId }: { href: string; children: string; testId: string }) {
   return (
     <ButtonLink size="sm" icon={<ExternalLink />} href={href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
       {children}

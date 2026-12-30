@@ -66,26 +66,6 @@ export function applyHostProfileUpdated(raw: unknown): void {
   cacheOwner({ name: profile.display_name, avatar: profile.look });
 }
 
-export function createMockIdentityApi(options: { fail?: boolean } = {}): IdentityApi & {
-  saved: Array<{ kind: 'owner'; profile: OwnerProfile } | { kind: 'bot'; botId: string; look: IdentityLook }>;
-} {
-  const saved: Array<{ kind: 'owner'; profile: OwnerProfile } | { kind: 'bot'; botId: string; look: IdentityLook }> = [];
-  return {
-    hostPersistence: true,
-    saved,
-    async saveOwner(profile) {
-      if (options.fail) throw new Error('The Host could not save the avatar.');
-      saved.push({ kind: 'owner', profile });
-      await localIdentityApi.saveOwner(profile);
-    },
-    async saveBotLook(botId, look) {
-      if (options.fail) throw new Error('The Host could not save the avatar.');
-      saved.push({ kind: 'bot', botId, look });
-      await localIdentityApi.saveBotLook(botId, look);
-    },
-  };
-}
-
 let api: IdentityApi = localIdentityApi;
 
 export function identityApi(): IdentityApi { return api; }

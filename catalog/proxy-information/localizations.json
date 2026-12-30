@@ -39,6 +39,16 @@
       "tagline": "DeepSeek Harness sessions in Gian."
     }
   },
+  "com.zhipu.zcode": {
+    "en": {
+      "displayName": "ZCode",
+      "tagline": "Zhipu ZCode sessions in Gian."
+    },
+    "zh-CN": {
+      "displayName": "ZCode",
+      "tagline": "Zhipu ZCode sessions in Gian."
+    }
+  },
   "grok": {
     "en": {
       "displayName": "Grok Build",

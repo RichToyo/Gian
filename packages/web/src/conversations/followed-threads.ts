@@ -8,7 +8,7 @@
  * `setFollowing` and the owner-wide `threads.followed.changed` event. The UI
  * talks to a `FollowedThreadsSource` only, so the same store runs over the
  * Host (followed-threads-http.ts) and over the contract fixtures
- * (followed-threads-fixture.ts). Every answer is decoded with the strict
+ * (harness/fixtures/followed-threads-fixture.ts). Every answer is decoded with the strict
  * shared schemas.
  *
  * - The list holds ALL followed threads in the contract order
@@ -35,8 +35,6 @@ import {
 export type { FollowedThread, FollowedThreadsPage };
 export type FollowingReceipt = ReturnType<typeof followingReceiptSchema.parse>;
 export type SetFollowingEnvelope = ReturnType<typeof setFollowingSchema.parse>;
-export type FollowedThreadsChanged = ReturnType<typeof followedThreadsChangedSchema.parse>;
-
 export interface FollowedThreadsSource {
   /** `GET /api/pa/followed-threads` (conversationLocalMethods.followedThreads). */
   list(query: { cursor?: string; limit?: number }, signal?: AbortSignal): Promise<unknown>;

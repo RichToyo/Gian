@@ -16,10 +16,10 @@ import (
 	"testing"
 )
 
-func TestDormantProxyHasNoBundledFallback(t *testing.T) {
+func TestZCodeVersionDoesNotEnableMissingBundledFallback(t *testing.T) {
 	for _, id := range []string{"zcode", "com.zhipu.zcode"} {
-		if BundledProxyVersion(id) != "" {
-			t.Fatalf("unexpected bundled version for %s", id)
+		if BundledProxyVersion(id) != "0.8.2" {
+			t.Fatalf("unexpected version for %s", id)
 		}
 		active := &PluginInstallState{EntryPath: "legacy.mjs"}
 		if prefer, _ := ShouldPreferBundledProxy(active, "", id); prefer {

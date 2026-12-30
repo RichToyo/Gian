@@ -323,7 +323,7 @@ export function SideChatPanel({
             scrollerSelector=".sidechat-scroll"
             onApprove={(
               approvalId: string,
-              decision: ApprovalDecision,
+              decision: ApprovalDecision | undefined,
               answers?: Record<string, string | boolean | string[]>,
               context?: ApprovalActionContext,
             ) => dispatch('approval.resolve', {

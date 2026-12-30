@@ -12,9 +12,9 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { clearThreadDrafts } from '../src/conversations/ConversationThreadPane.js';
-import { fixtureConversations, fixtureRooms, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms, type FixtureConversations } from '../harness/fixtures/fixture-conversations.js';
 import {
-  alsoSendLabelKey, ownerReply, replyAttention, rootSummary, threadItems, timelineItems, visibleInTimeline, visibleReadAck,
+  alsoSendLabelKey, ownerReply, rootSummary, threadItems, timelineItems, visibleInTimeline, visibleReadAck,
 } from '../src/conversations/thread-model.js';
 import type { ConversationReply, ConversationRoot } from '../src/conversations/shared-types.js';
 
@@ -43,21 +43,6 @@ describe('thread model', () => {
   it('reads the root summary: reply count, latest reply and unread replies', () => {
     expect(rootSummary(root)).toEqual({ replyCount: 2, latest: { id: 'public', at: 3000, author: { id: 'review', kind: 'bot', name: 'Review' } }, unread: true });
     expect(rootSummary({ ...root, summary: { replyCount: 0, latestReply: null, hasUnreadReplies: false } })).toBeNull();
-  });
-
-  it('applies amendment 5 attention: participation or also-send raises conversation attention', () => {
-    // The owner started this thread: an incoming bot reply is unread on the
-    // root and counts for the conversation.
-    expect(replyAttention(privateReply, root, [])).toEqual({ rootUnread: true, conversationAttention: true });
-    const botRoot = { ...root, author: { id: 'inbox', kind: 'bot', name: 'Inbox' } } as ConversationRoot;
-    // A bot-started thread the owner never joined stays quiet…
-    expect(replyAttention(privateReply, botRoot, [])).toEqual({ rootUnread: false, conversationAttention: false });
-    // …unless the reply was also sent, or the owner replied earlier.
-    expect(replyAttention({ ...privateReply, alsoSend: true }, botRoot, [])).toEqual({ rootUnread: false, conversationAttention: true });
-    const ownerEarlier = { ...privateReply, id: 'o', seq: 1, author: { id: 'owner', kind: 'owner', name: 'Owner' } } as ConversationReply;
-    expect(replyAttention(privateReply, botRoot, [ownerEarlier])).toEqual({ rootUnread: true, conversationAttention: true });
-    // Owner replies never raise attention.
-    expect(replyAttention(ownerEarlier, root, [])).toEqual({ rootUnread: false, conversationAttention: false });
   });
 
   it('sends a reply into the thread only, unless also-send is chosen', () => {

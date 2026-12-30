@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 )
@@ -183,6 +184,9 @@ func TestUnreadAndThreadCursorsAcrossEnrollAndUnenroll(t *testing.T) {
 	if _, err := svc.SendMessage(ctx, dm.ID, im.SendInput{Body: "owner enrolled msg"}); err != nil {
 		t.Fatalf("owner enrolled msg: %v", err)
 	}
+	// The list of followed threads below puts the latest activity first and counts in
+	// milliseconds, so the reply has to come at least one later than the message above.
+	time.Sleep(2 * time.Millisecond)
 	if _, err := svc.SendMessage(ctx, dm.ID, im.SendInput{Body: "owner enrolled reply", RootID: &rootID}); err != nil {
 		t.Fatalf("owner enrolled reply: %v", err)
 	}
@@ -224,7 +228,8 @@ func TestUnreadAndThreadCursorsAcrossEnrollAndUnenroll(t *testing.T) {
 		t.Fatalf("post-reenroll attention = %+v, want Unread=0 LastID=%s thread read", att, botMsg2.Message.ID)
 	}
 
-	// Followed threads must include both owner-started roots with none marked unread.
+	// Followed threads must include both owner-started roots with none marked unread,
+	// the one with the later reply first.
 	threads, err := svc.ListFollowedThreads(ctx)
 	if err != nil || len(threads) != 2 || threads[0].Root.ID != rootID {
 		t.Fatalf("ListFollowedThreads post-reenroll = %+v err=%v", threads, err)

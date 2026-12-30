@@ -123,6 +123,11 @@ async function open(host: Host, { type = '', tab = 'all', strict = false, channe
   return { user, shown, route, openWebUrl, everywhere, go: (next: string | null) => act(() => { go(next); }) };
 }
 const settled = () => waitFor(() => expect(list()).toHaveAttribute('aria-busy', 'false'));
+/** All the words at once. Letters that come one by one are a search each when they are more than SEARCH_DEBOUNCE_MS apart. */
+async function enter(user: ReturnType<typeof userEvent.setup>, words: string) {
+  await user.click(box());
+  await user.paste(words);
+}
 /** What an open list looks like to the panel; jsdom lays nothing out. */
 function size(element: HTMLElement, { height, content, top }: { height: number; content: number; top: number }) {
   Object.defineProperty(element, 'clientHeight', { configurable: true, value: height });
@@ -712,7 +717,8 @@ describe('where the Host has no tabs', () => {
   it.each([['an older Host', { old: true }], ['a conversation outside its history', { status: 404 }], ['one that is only on a server', { status: 503 }]] as const)(
     'finds messages with the older search, of this conversation alone, and says what it can not list (%s)', async (_name, how) => {
       const host = fakeHost({ ...how, mixes: true });
-      const { user } = await open(host, { type: 'harbour' });
+      const { user } = await open(host);
+      await enter(user, 'harbour');
       await waitFor(() => expect(results()).toEqual(['m1', 'm2', 'm5']));
       const older = searches(host).filter(url => !url.searchParams.has('kind'));
       expect(older.map(url => `${url.pathname}${url.search}`)).toEqual([`/api/pa/channels/build/search?q=harbour&limit=${OLDER_SEARCH_LIMIT}`]);
@@ -733,7 +739,7 @@ describe('where the Host has no tabs', () => {
     const { user } = await open(host);
     await settled();
     host.fail = 1;
-    await user.type(box(), 'harbour');
+    await enter(user, 'harbour');
     expect(await screen.findByRole('alert')).toHaveTextContent('Search failed.');
     expect(searches(host).every(url => url.searchParams.has('kind'))).toBe(true);
   });
@@ -743,8 +749,7 @@ describe('where the Host has no tabs', () => {
     const host = fakeHost({ messages: [{ id: 'long', conv: 'build', from: 'bot_inbox', at: 1, text: long }] });
     const { user } = await open(host);
     await settled();
-    await user.click(box());
-    await user.paste(long);
+    await enter(user, long);
     await waitFor(() => expect(results()).toEqual(['long']));
     expect(searches(host).at(-1)!.pathname).toBe('/api/pa/channels/build/search');
     expect(screen.queryByTestId('search-everywhere')).toBeNull();

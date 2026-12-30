@@ -16,7 +16,6 @@ import { __resetPreviewForTests, openPreview, updatePreview } from '../src/panel
 import {
   __resetSessionSidesForTests,
   SessionFrame,
-  lastSessionSideTab,
   setSessionSide,
 } from '../src/panels8/SessionSide.js';
 import { paneWidthKey } from '../src/components/pane-resize.js';
@@ -89,12 +88,10 @@ describe('a session: Chat, Status, Files and Git', () => {
     expect(screen.getByTestId('session-side-status-panel')).toHaveAttribute('data-form', 'beside');
     expect(screen.getByTestId('session-side-title')).toHaveTextContent('Status');
     expect(screen.getByTestId('status-content')).toBeInTheDocument();
-    expect(lastSessionSideTab()).toBe('status');
 
     await user.click(tab('file'));
     expect(screen.getByTestId('files-content')).toBeInTheDocument();
     expect(screen.queryByTestId('status-content')).toBeNull();
-    expect(lastSessionSideTab()).toBe('file');
     expect(document.querySelectorAll('.right-pane')).toHaveLength(1);
 
     await user.click(tab('file'));
@@ -136,6 +133,9 @@ describe('a session: Chat, Status, Files and Git', () => {
     const taken = (event: Event) => event.preventDefault();
     document.addEventListener('keydown', taken, { once: true });
     fireEvent.keyDown(screen.getByTestId('session-chat'), { key: 'Escape' });
+    // The Escape that drops a word of an input method, as Chromium and as Safari say it.
+    fireEvent.keyDown(screen.getByTestId('session-chat'), { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(screen.getByTestId('session-chat'), { key: 'Escape', keyCode: 229 });
     expect(screen.getByTestId('status-content')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByTestId('session-chat'), { key: 'Escape' });
     expect(screen.queryByTestId('status-content')).toBeNull();

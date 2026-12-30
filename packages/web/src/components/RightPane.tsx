@@ -3,8 +3,8 @@
  * bot's tasks. It stands under the page's own header and tabs, from there to
  * the bottom, parted by one line: no card, no gap.
  *
- * - 40 % of the page wide, at least 300, and the messages keep 300. A width
- *   somebody dragged stays, for all it shows.
+ * - 40 % of the page wide, at least 300, and the messages keep 300
+ *   (workbench/fit.ts). A width somebody dragged stays, for all it shows.
  * - A page too narrow for both (under about 690) shows the pane in the
  *   messages' place; one narrower still (a phone) in the place of everything,
  *   header and tabs too. Its body stays mounted, in its place in the tree,
@@ -22,28 +22,10 @@ import { useT } from '../i18n/index.js';
 import type { KeyId } from '../shortcut-prefs.js';
 import { goBack, lastFocus, trailOf } from '../ui/dialog-stack.js';
 import { IconButton } from '../ui/index.js';
+import { RIGHT_PANE_MIN, fitRightPane, rightPaneForm, type RightPaneForm } from '../workbench/fit.js';
 import { PaneResizeHandle, usePaneWidth } from './pane-resize.js';
 import '../styles/right-pane.css';
-
-/** Its share of the page, its narrowest, and what the messages keep. */
-export const RIGHT_PANE_SHARE = 0.4;
-export const RIGHT_PANE_MIN = 300;
-export const RIGHT_PANE_MAIN_MIN = 300;
-/** Narrower than this, the pane covers the messages; than that, everything. */
-export const RIGHT_PANE_BESIDE = 690;
-export const RIGHT_PANE_UNDER_HEAD = 480;
-/** It goes back beside them this much later, so that it does not flip back
- *  and forth under a drag at that width. */
-export const RIGHT_PANE_HYSTERESIS = 16;
-
-/** Beside the messages, over them, or over the whole page. */
-export type RightPaneForm = 'beside' | 'over' | 'page';
-
-export function rightPaneForm(width: number, now: RightPaneForm = 'beside'): RightPaneForm {
-  if (width <= 0) return 'beside';
-  if (width >= RIGHT_PANE_BESIDE + (now === 'beside' ? 0 : RIGHT_PANE_HYSTERESIS)) return 'beside';
-  return width >= RIGHT_PANE_UNDER_HEAD + (now === 'page' ? RIGHT_PANE_HYSTERESIS : 0) ? 'over' : 'page';
-}
+import { ofInputMethod } from '../ui/LiveInput.js';
 
 const widthOf = (host: RefObject<HTMLElement | null>) => {
   const element = host.current;
@@ -100,8 +82,9 @@ export function RightPane({ hostRef, form, widthId, title, label, sub, actions, 
   const width = usePaneWidth({
     id: widthId,
     min: RIGHT_PANE_MIN,
-    defaultWidth: () => widthOf(hostRef) * RIGHT_PANE_SHARE,
-    max: () => { const host = widthOf(hostRef); return host > 0 ? host - RIGHT_PANE_MAIN_MIN : Infinity; },
+    defaultWidth: () => fitRightPane(widthOf(hostRef)).usual,
+    max: () => fitRightPane(widthOf(hostRef)).max,
+    stops: () => fitRightPane(widthOf(hostRef)).stops,
     target: hostRef,
     cssVar: '--right-pane-w',
   });
@@ -118,7 +101,7 @@ export function RightPane({ hostRef, form, widthId, title, label, sub, actions, 
   closing.current = onClose;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || ofInputMethod(event)) return;
       const from = event.target instanceof HTMLElement ? event.target : null;
       // In a dialog over the page, it is the dialog's: also in one the browser
       // closes by itself, which prevents nothing.

@@ -139,13 +139,8 @@ func approvalResponse(category, subject, options string) questionResponse {
 			if o.OptionID == "" {
 				continue
 			}
-			action := "allow_once"
-			switch cmp.Or(o.Kind, o.OptionID) {
-			case "reject_once", "reject_always", "decline", "cancel", "dismiss", "deny", "reject", "keep_planning":
-				action = "decline"
-			case "allow_always", "allow_session":
-				action = "allow_session"
-			}
+			// Owner choices require an explicit approval decision on the wire.
+			action := cmp.Or(session.NativeOptionDecision(o), "allow_once")
 			if slices.Contains(fields.CancelInputOptionalActions, o.OptionID) {
 				action = "decline"
 			}

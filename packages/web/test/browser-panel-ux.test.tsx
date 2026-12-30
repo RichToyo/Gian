@@ -71,7 +71,7 @@ function makeBrowser(initial: GianBrowserState, tabs: GianBrowserTabSnapshot[] =
     reload: resolved({ ...initial, loading: true }),
     recover: resolved({ ...initial, error: undefined }),
     stop: resolved({ ...initial, loading: false }),
-    setLayout: vi.fn().mockResolvedValue(true),
+    setLayout: vi.fn().mockImplementation(async (_tabId, bounds) => bounds),
     captureFrame: vi.fn().mockResolvedValue('data:image/png;base64,Zm9vZQ=='),
     capturePageSnapshot: vi.fn().mockResolvedValue(null),
     capturePageScreenshot: vi.fn().mockResolvedValue({ mimeType: 'image/png', base64: 'iVBORw0KGgo=', width: 2, height: 2 }),

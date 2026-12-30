@@ -750,11 +750,6 @@ func (s *Service) SearchChannels(ctx context.Context, query string) ([]ChannelSe
 	return out, nil
 }
 
-// SearchDMs searches DM targets (existing DMs and DM-eligible members) for the local host.
-func (s *Service) SearchDMs(ctx context.Context, query string) ([]DMSearchCandidate, error) {
-	return s.SearchDMsForMachine(ctx, query, s.LocalMachineID())
-}
-
 // SearchDMsForMachine searches DM targets (existing DMs and DM-eligible humans/bots)
 // matching query by handle, display name, member ID, or existing conversation ID.
 // Strictly enforces Pillar 2 Private Bot DM machine ACL: private bots that do not allow
@@ -857,11 +852,6 @@ func (s *Service) SearchConversationsForMachine(ctx context.Context, query strin
 		res.DMs = dms
 	}
 	return res, nil
-}
-
-// JoinOrOpenDM finds/joins an existing DM or creates a new DM by conversation_id, member_id, or handle.
-func (s *Service) JoinOrOpenDM(ctx context.Context, target string) (Conversation, error) {
-	return s.JoinOrOpenDMForMachine(ctx, target, s.LocalMachineID())
 }
 
 // JoinOrOpenDMForMachine implements unified search-and-join OR create for DMs while enforcing

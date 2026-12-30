@@ -263,8 +263,8 @@ func helperSpawnSpec(t *testing.T, mode string, onNotif NotificationHandler, onE
 }
 
 func TestProtocolConstantsVersionGatingAndTSAlignedDTOs(t *testing.T) {
-	if len(AllCapabilities) != 28 {
-		t.Fatalf("expected 28 capabilities, got %d", len(AllCapabilities))
+	if len(AllCapabilities) != 33 {
+		t.Fatalf("expected 33 capabilities, got %d", len(AllCapabilities))
 	}
 	if len(AllNotificationFrameTypes) != 19 {
 		t.Fatalf("expected 19 notification frame types, got %d", len(AllNotificationFrameTypes))
@@ -1321,6 +1321,23 @@ func TestR7_P1_04_OversizedOutboundFrameReturnsErrPreDispatch(t *testing.T) {
 	}
 }
 
+// timeUpContext is a deadline that is over when the test closes up.
+type timeUpContext struct {
+	context.Context
+	up chan struct{}
+}
+
+func (c timeUpContext) Done() <-chan struct{} { return c.up }
+
+func (c timeUpContext) Err() error {
+	select {
+	case <-c.up:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestR8_P1_04_BlockedWriterPreWriteExpirationReturnsErrPreDispatch(t *testing.T) {
 	// 1. Pre-write expiration while queued behind a blocked earlier write MUST return ErrPreDispatch
 	// and write ZERO bytes of the expired frame to the pipe!
@@ -1428,15 +1445,25 @@ func TestR8_P1_04_BlockedWriterPreWriteExpirationReturnsErrPreDispatch(t *testin
 	defer c2.closeStdin()
 
 	// Send an oversized TurnStart directly into an un-read pipe so stdinFile.Write starts and blocks mid-write.
+	// Its time is up when the first byte is in the pipe: encoding 2 MiB can take longer than any short timeout.
 	bigText := strings.Repeat("Z", 2*1024*1024)
-	midCtx, midCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer midCancel()
-	_, midErr := c2.TurnStart(midCtx, TurnStartParams{
-		SessionID: "sess-r8-mid",
-		StreamID:  "stream-r8-mid",
-		TurnID:    "turn-r8-mid",
-		Input:     []InputItem{{Type: "text", Text: bigText}},
-	})
+	midCtx := timeUpContext{context.Background(), make(chan struct{})}
+	midDone := make(chan error, 1)
+	go func() {
+		_, err := c2.TurnStart(midCtx, TurnStartParams{
+			SessionID: "sess-r8-mid",
+			StreamID:  "stream-r8-mid",
+			TurnID:    "turn-r8-mid",
+			Input:     []InputItem{{Type: "text", Text: bigText}},
+		})
+		midDone <- err
+	}()
+	_ = r2.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if _, err := r2.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("P1-04 (R8): the write never started: %v", err)
+	}
+	close(midCtx.up)
+	midErr := <-midDone
 	if midErr == nil {
 		t.Fatal("P1-04 (R8): expected mid-write timeout error")
 	}

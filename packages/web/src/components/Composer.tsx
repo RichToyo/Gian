@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Crop, MessageSquare, Paperclip } from 'lucide-react';
 import type { ApprovalMode, ComposerDocument, ComposerReferenceSegment, ConfigOption, ConfigValue, Executor, MessageContextItem, PickComposerResourcesResult, NativeConfigValue, ProductExecutor, ProxyModeCapabilities, Session, SlashCommand, ThinkingEffort } from '@gian/shared';
-import { MAX_MESSAGE_CONTEXT_ITEMS, MAX_PASTED_TEXT_BYTES, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
+import { MAX_MESSAGE_CONTEXT_ITEMS, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, fmtBytes, isNativeImageMime, servedAttachmentUrl } from '../attachments.js';
 import type { UploadedAttachment } from '../api.js';
 import {
@@ -23,6 +23,7 @@ import {
 } from '../operations/use-operations.js';
 import '../operations/context.js';
 import { useLatestState } from '../utils/use-latest-state.js';
+import { agentLook } from '../transcript/authors.js';
 import { ImageZoomContext } from '../transcript/items.js';
 import { publishScreenshotTarget, startScreenshotCapture } from '../screenshot-target.js';
 import { AgentLogo } from './AgentLogo.js';
@@ -47,10 +48,8 @@ import {
 import { forgetDraft, readStoredDraft, storeDraft } from './composer/draft-store.js';
 import { InlineComposerEditor } from './composer/InlineComposerEditor.js';
 import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from './composer/use-composer-draft.js';
-import {
-  SessionReferencePicker,
-  type SessionReferenceChoice,
-} from './composer/session-reference-picker.js';
+import { addSessionReference, takeLongPaste, type MessageThings } from './composer/message-things.js';
+import { SessionReferencePicker } from './composer/session-reference-picker.js';
 import { useCommandSource } from './composer/suggest-sources.js';
 import { ComposerBox } from './composer/ComposerBox.js';
 import { canAsk, kindsOf, pathOf, useLongWait, type DroppedFile } from './composer/local-things.js';
@@ -104,8 +103,6 @@ const draftKey = (sessionId: string) => `${DRAFT_KEY_PREFIX}${sessionId}`;
 const v3DraftKey = (sessionId: string) => `${V3_DRAFT_KEY_PREFIX}${sessionId}`;
 const v2DraftKey = (sessionId: string) => `${V2_DRAFT_KEY_PREFIX}${sessionId}`;
 const legacyDraftKey = (sessionId: string) => `${LEGACY_DRAFT_KEY_PREFIX}${sessionId}`;
-const PASTED_TEXT_CARD_MIN_CHARS = 800;
-const PASTED_TEXT_CARD_MIN_LINES = 8;
 
 export interface DraftAttachment {
   id: string;
@@ -564,6 +561,7 @@ export function Composer({
   const [contextItems, setContextItems, latestContextItems] = useLatestState<MessageContextItem[]>(initialDraft.contextItems);
   const latestParts = (): DraftParts => [draft.latest(), latestFiles(), latestContextItems()];
   const shownItems = (): MessageContextItem[] => inWords(draft.latest(), latestContextItems());
+  const things: MessageThings = { editor: editorRef, shown: shownItems, add: item => setContextItems(previous => [...previous, item]), clearError: () => setContextError(null) };
 
   // Session swap: snapshot current draft under the OUTGOING session's key,
   // then load the INCOMING session's draft. We use the React-blessed
@@ -1369,30 +1367,6 @@ export function Composer({
     else if (!result.error) setContextError(t('screenshot.startFailed'));
   }
 
-  function handleSessionReference(choice: SessionReferenceChoice) {
-    setSessionPickerAnchor(null);
-    // The menu row disables at the context cap; the picker itself closes on
-    // selection. Referencing the same conversation twice is a no-op.
-    if (shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS) return;
-    if (shownItems().some(item => item.type === 'session' && item.sessionId === choice.sessionId)) return;
-    const item: MessageContextItem = {
-      type: 'session',
-      id: crypto.randomUUID(),
-      sessionId: choice.sessionId,
-      title: choice.title,
-      ...(choice.workspaceName ? { workspaceName: choice.workspaceName } : {}),
-    };
-    setContextItems(previous => [...previous, item]);
-    editorRef.current?.insertReference({
-      id: item.id,
-      referenceType: 'context',
-      label: item.title,
-      kind: 'session',
-    });
-    requestAnimationFrame(() => editorRef.current?.focus());
-    setContextError(null);
-  }
-
   const takesFile = (file: File) => canAttachLocalFile || (canAttachLocalImage && isNativeImageMime(file.type));
 
   /** Files dropped on the chat or pasted: uploaded, as from "+". A folder goes by its place on disk, which only the app knows. */
@@ -1584,40 +1558,7 @@ export function Composer({
       return true;
     }
 
-    const pastedText = typeof e.clipboardData?.getData === 'function'
-      ? e.clipboardData.getData('text/plain')
-      : '';
-    const lineCount = pastedText ? pastedText.split(/\r\n|\r|\n/).length : 0;
-    if (
-      !pastedText
-      || (pastedText.length <= PASTED_TEXT_CARD_MIN_CHARS && lineCount <= PASTED_TEXT_CARD_MIN_LINES)
-      || shownItems().length >= MAX_MESSAGE_CONTEXT_ITEMS
-    ) return false;
-
-    const byteSize = new Blob([pastedText]).size;
-    if (byteSize > MAX_PASTED_TEXT_BYTES) {
-      if (fixed || !canAttachLocalFile) return false;
-      e.preventDefault();
-      uploadOne(new File([pastedText], `pasted-text-${Date.now()}.txt`, { type: 'text/plain' }));
-      return true;
-    }
-    e.preventDefault();
-    const item: MessageContextItem = {
-      type: 'pastedText',
-      id: crypto.randomUUID(),
-      text: pastedText,
-      lineCount,
-      byteSize,
-    };
-    setContextItems(previous => [...previous, item]);
-    editorRef.current?.insertReference({
-      id: item.id,
-      referenceType: 'context',
-      label: contextReferenceLabel(item),
-    });
-    requestAnimationFrame(() => editorRef.current?.focus());
-    setContextError(null);
-    return true;
+    return takeLongPaste(things, e, { store: fixed || !canAttachLocalFile ? null : file => uploadOne(file) });
   }
 
   function handleEditorKeyDown(e: KeyboardEvent): boolean {
@@ -1677,8 +1618,8 @@ export function Composer({
     if (fastOption) setCatalogOption(fastOption, on);
     else onSetServiceTier?.(on ? 'fast' : null);
   };
-  const agentLogo = <AgentLogo proxy={session.executor as ProductExecutor | null} fallback={session.agent_name || session.executor} size={16} />;
-  const agentName = session.agent_name || session.executor;
+  const { name: agentName } = agentLook(session);
+  const agentLogo = <AgentLogo proxy={session.executor as ProductExecutor | null} fallback={agentName} size={16} />;
   const about = {
     model: t('composer.model.section'), effort: t('composer.reasoning.effort'), fast: fastOption?.description ?? t('composer.fast.title'), mode: t('composer.approval.title'),
   };
@@ -1889,7 +1830,7 @@ export function Composer({
           <SessionReferencePicker
             anchor={sessionPickerAnchor}
             excludeSessionId={session.id}
-            onSelect={handleSessionReference}
+            onSelect={choice => { setSessionPickerAnchor(null); addSessionReference(things, choice); }}
             onClose={() => setSessionPickerAnchor(null)}
           />
         )}

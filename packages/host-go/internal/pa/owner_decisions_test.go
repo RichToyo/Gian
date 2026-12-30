@@ -95,3 +95,30 @@ func TestChatTimestampWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerNativeApprovalDecisions(t *testing.T) {
+	for _, tc := range []struct{ id, kind, style, want string }{
+		{"rejected", "other", "", "decline"},
+		{"opt-2", "opt-2", "danger", "decline"},
+		{"opt-2", "reject_always", "primary", "decline"},
+		{"opt-2", "allow_once", "danger", "allow_once"},
+		{"opt-3", "allow_session", "primary", "allow_session"},
+		{"approve_always", "other", "", "allow_session"},
+		{"approve_always", "reject_once", "", "decline"},
+		{"approved", "other", "danger", "allow_once"},
+		{"dismiss", "other", "", "decline"},
+		{"keep_planning", "", "", "decline"},
+		{"acceptForSession", "", "", "allow_session"},
+		{"submit", "", "primary", "allow_once"},
+		{"abort", "", "secondary", "decline"},
+	} {
+		raw, err := json.Marshal([]map[string]string{{"optionId": tc.id, "kind": tc.kind, "style": tc.style}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := approvalResponse("command", `{"cancelInputOptionalActions":["abort"]}`, string(raw)).Choices
+		if len(got) != 1 || got[0].OptionID != tc.id || got[0].Decision != tc.want {
+			t.Errorf("%+v: got %+v", tc, got)
+		}
+	}
+}

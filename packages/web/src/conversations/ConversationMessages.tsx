@@ -7,13 +7,13 @@
  * The hover action bar holds 4 quick reactions, Add reaction, Reply in
  * thread and ⋯ More; everything else is in the More menu. The bar and the
  * menu are positioned over the row, so hovering never changes its height.
- * A post shows its replies in one bar, and the Workers it started in another
- * like it; a reply also sent to the timeline says which thread it came from,
- * on one muted line above the name. What Workers and bots say to each other
+ * A post shows its replies in one bar, which also says how many Workers it
+ * started (workers.tsx); a reply also sent to the timeline says which thread it
+ * came from, on one muted line above the name. What Workers and bots say to each other
  * never reaches these rows: the models drop it before rendering.
  */
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Bookmark, Copy, Hammer, MessageSquareReply, MoreHorizontal, Pencil, Shield, Trash2 } from 'lucide-react';
+import { Bookmark, Copy, MessageSquareReply, MoreHorizontal, Pencil, Shield, Trash2 } from 'lucide-react';
 import type { ConversationDeliveryState } from '@gian/shared';
 import { DayLine, dayBoxes, formatDayTime, MESSAGE_FACE, MessageRow, NewLine, RowBar } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
@@ -28,8 +28,9 @@ import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactio
 import { reactionKey, useConversationReactions, type ReactionEmoji } from './reactions.js';
 import { ImEditComposer } from '../im-composer/ImComposer.js';
 import { MentionMarkdown, MentionPlain } from './MentionText.js';
+import { AnswerRoomContext, retryAnswer, useAgainAt, useAllAnswers, useAnswers } from './answer-requests.js';
 import { deriveScopePendingStatus } from './delivery-status.js';
-import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap } from './receipts-model.js';
+import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap, type ReceiptChipView } from './receipts-model.js';
 import { ReceiptChip, SeenBy } from './Receipts.js';
 import './company-im-view.css';
 import { rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
@@ -38,6 +39,7 @@ import type { ConversationActor, ConversationDecision, ConversationMessage, Conv
 import type { IdentityLook } from '../identity/looks.js';
 import type { ForwardCard } from './local-im-extras.js';
 import { useWatchedQuestion } from './questions.js';
+import { MessageWorkersContext, WorkersSign, WorkersWords, type WorkerCount } from './workers.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { Alert, Button, Checkbox, Dialog, Field, IconButton, Input, Select, Status, TextArea, tip, tipIfCut, useContextMenu, useMenuButton, type MenuEntry, type MenuItem, type StatusState } from '../ui/index.js';
 
@@ -139,7 +141,7 @@ function authorName(author: ConversationActor, t: (key: string) => string): stri
   return author.kind === 'owner' ? t('channel.you') : author.name;
 }
 
-function ConversationRow({ message, bots, children, via, testId, channelId, hint, onReply, continued = false }: {
+function ConversationRow({ message, bots, children, via, testId, channelId, hint, onReply, continued = false, workers = null }: {
   message: ConversationMessage;
   bots: ReadonlyMap<string, BotLook>;
   children?: ReactNode;
@@ -152,6 +154,8 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
   onReply?: () => void;
   /** Continues the group above: no avatar, no name; the time shows on hover in the gutter. */
   continued?: boolean;
+  /** The Workers it started, where no bar under it says so. */
+  workers?: WorkerCount | null;
 }) {
   const t = useT();
   const slots = useGroupSlots();
@@ -252,7 +256,8 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
         </>
       )}
       at={message.createdAt}
-      notes={<>{edited}{editHint}</>}
+      notes={<>{edited}{editHint}{workers && <span className="cv-workers" data-testid={`workers-${message.id}`}><WorkersWords of={workers} /></span>}</>}
+      sign={workers && <WorkersSign of={workers} />}
       via={via}
       continued={grouped}
       timeTestId={`gutter-time-${message.id}`}
@@ -290,6 +295,7 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
             <div className="cv-bd msg-text md"><MentionMarkdown softBreaks text={text} /></div>
           ) : null}
           {grouped && (edited || editHint) && <div className="cv-cont-meta">{edited}{editHint}</div>}
+          {grouped && workers && <span className="visually-hidden" data-testid={`workers-${message.id}`}><WorkersWords of={workers} /></span>}
           {forward && forwards!.render(forward)}
           {!editing && acts?.below?.(message, text)}
           <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
@@ -321,8 +327,7 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
           <MessageDeliveryStatus message={message} state={deliveryState} error={deliveryError} />
           {/* change #8: reactions under the message; receipts on their own "Seen by" strip after them. */}
           <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
-          <ReceiptStrip message={message} bots={bots} />
-          {message.deliveries && <Deliveries message={message} bots={bots} />}
+          <MessageReceipts message={message} bots={bots} />
           {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
           {hint && message.author.kind === 'owner' && (
             <Slot component={slots.hint} channelId={channelId} rootId={message.kind === 'reply' ? message.rootId : null} messageId={message.id} />
@@ -461,11 +466,10 @@ function messageMenu({ message: { id }, text, copied = text, onEdit, onDelete, b
 /** Retries a channel delivery by its dispatch (0.7.7). Absent: no Retry. */
 export const DeliveryRetryContext = createContext<((dispatchId: string, messageId?: string) => Promise<unknown>) | null>(null);
 
-type Delivery = NonNullable<ConversationMessage['deliveries']>[number];
 /** The plain delivery lines (P1, C4); the chips replace Working and Failed (R5), and nothing shows before pickup (R3). */
-const DELIVERY_LABEL: Partial<Record<Delivery['state'], string>> = {
-  queued: 'groups.delivery.queued', offline: 'groups.delivery.offline', paused: 'groups.delivery.paused',
-  cancelled: 'groups.delivery.cancelled', failed: 'groups.delivery.failed',
+const DELIVERY_LABEL: Record<DeliveryLineView['state'], string> = {
+  queued: 'groups.delivery.queued', offline: 'groups.delivery.offline', paused: 'groups.delivery.paused', quota: 'groups.delivery.quota',
+  cancelled: 'groups.delivery.cancelled', failed: 'groups.delivery.failed', expired: 'groups.delivery.expired',
 };
 
 /** Who a bot is for a receipt: its name and, for a bot on another Gian, the host (shown on hover, P3). */
@@ -483,20 +487,30 @@ function useReceiptName(bots: ReadonlyMap<string, BotLook>) {
   };
 }
 
+/** Where a message stands with each bot: the chips, and the lines below them. */
+function MessageReceipts({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+  const { chips, lines, dueAt } = messageReceipts(message, useContext(ReceiptPhasesContext), useAnswers(message.id));
+  useAgainAt(dueAt);
+  return (
+    <>
+      <ReceiptStrip message={message} bots={bots} chips={chips} />
+      <Deliveries message={message} bots={bots} shown={lines} />
+    </>
+  );
+}
+
 /** The bot-attributed receipts under a message, after its reactions: a
  *  separate muted "Seen by" strip (im.md change #8), so they never read as
  *  reactions. Each bot keeps its phase (emoji, name and host on hover). */
-function ReceiptStrip({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+function ReceiptStrip({ message, bots, chips }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook>; chips: readonly ReceiptChipView[] }) {
   const t = useT();
-  const phases = useContext(ReceiptPhasesContext);
   const who = useReceiptName(bots);
-  const { chips } = messageReceipts(message, phases);
   if (chips.length === 0) return null;
   return (
     <SeenBy label={t('im.timeline.seenBy')} testId={`receipts-${message.id}`}>
       {chips.map(chip => {
         const { name, host } = who(chip.botId);
-        const label = t(`im.receipt.${chip.phase}`);
+        const label = chip.note === 'posting' ? t('im.receipt.posting') : `${t(`im.receipt.${chip.phase}`)}${chip.note ? ` · ${t('im.receipt.firstReply')}` : ''}`;
         return (
           <ReceiptChip key={chip.botId} testId={`receipt-${message.id}-${chip.botId}`} phase={chip.phase} name={name} label={label}
                        title={`${name}${host ? ` @ ${host}` : ''} · ${label}`}
@@ -508,37 +522,38 @@ function ReceiptStrip({ message, bots }: { message: ConversationMessage; bots: R
 }
 
 /** A delivery line's dot: neutral text, the state in colour (change #8). */
-const DELIVERY_STATUS: Partial<Record<Delivery['state'], StatusState>> = {
-  queued: 'waiting', offline: 'offline', paused: 'paused', cancelled: 'stopped', failed: 'failed',
+const DELIVERY_STATUS: Record<DeliveryLineView['state'], StatusState> = {
+  queued: 'waiting', offline: 'offline', paused: 'paused', quota: 'waiting', cancelled: 'stopped', failed: 'failed', expired: 'needs',
 };
 
 /** Where a message stands with each bot that is not on a chip: one plain
  *  line each (`Queued (#2)`, `Offline · Retry`, `· Paused`, `· Cancelled`),
- *  and a failed one's reason and Retry, so a failure never hides in a tooltip. */
-function Deliveries({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+ *  and the reason and Retry of one that failed or was never answered, so that
+ *  never hides in a tooltip. */
+function Deliveries({ message, bots, shown }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook>; shown: readonly DeliveryLineView[] }) {
   const t = useT();
   const retry = useContext(DeliveryRetryContext);
-  const phases = useContext(ReceiptPhasesContext);
+  const room = useContext(AnswerRoomContext);
   const who = useReceiptName(bots);
-  const shown = messageReceipts(message, phases).lines;
   if (shown.length === 0) return null;
   return (
     <div className="cv-deliveries" data-testid={`deliveries-${message.id}`}>
       {shown.map(delivery => {
         const { name: plain, host } = who(delivery.botId);
         const name = host ? `${plain} @ ${host}` : plain;
-        const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state]!;
-        const { dispatchId } = delivery;
+        const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state];
+        const { dispatchId, request } = delivery;
         const canRetry = Boolean(retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed'));
-        const onRetry = canRetry && retry && dispatchId
+        // A row knows its run: a Retry of one that is over starts nothing.
+        const onRetry = request && room ? () => retryAnswer(room, request) : canRetry && retry && dispatchId
           ? () => dispatchId.startsWith('im-receipt:') ? retry(dispatchId, message.id) : retry(dispatchId)
           : null;
-        if (delivery.state === 'failed') {
+        if (delivery.state === 'failed' || delivery.state === 'expired') {
           return (
             <FailedDelivery
               key={delivery.botId}
               messageId={message.id}
-              delivery={delivery}
+              delivery={delivery.state === 'expired' ? { ...delivery, error: fill(t('groups.delivery.expired.why'), { name }) } : delivery}
               label={fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
               onRetry={onRetry}
             />
@@ -547,7 +562,7 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
         return (
           <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} {...tip(delivery.error)}
                 data-testid={`delivery-${message.id}-${delivery.botId}`}>
-            <Status state={DELIVERY_STATUS[delivery.state] ?? 'stopped'} as="dot" beside small />
+            <Status state={DELIVERY_STATUS[delivery.state]} as="dot" beside small />
             {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
             {onRetry && (
               <DeliveryRetry
@@ -571,11 +586,12 @@ function FailedDelivery({ messageId, delivery, label, onRetry }: {
   const t = useT();
   const [retryError, setRetryError] = useState<string | null>(null);
   return (
-    <div className="cv-delivery-fail" role="alert" data-testid={`delivery-fail-${messageId}-${delivery.botId}`}>
+    // An old message that nobody answered is no news to read out when its conversation is opened.
+    <div className="cv-delivery-fail" role={delivery.state === 'failed' ? 'alert' : undefined} data-testid={`delivery-fail-${messageId}-${delivery.botId}`}>
       <div className="cv-delivery-fail-head">
-        <span className="cv-delivery" data-state="failed" {...tip(delivery.error)}
+        <span className="cv-delivery" data-state={delivery.state} {...tip(delivery.error)}
               data-testid={`delivery-${messageId}-${delivery.botId}`}>
-          <Status state="failed" as="dot" beside small />
+          <Status state={DELIVERY_STATUS[delivery.state]} as="dot" beside small />
           {label}
           {onRetry && (
             <DeliveryRetry
@@ -638,18 +654,20 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
 }) {
   const t = useT();
   const phases = useContext(ReceiptPhasesContext);
+  const answers = useAllAnswers();
   const who = useReceiptName(bots);
-  const activity = scopeActivity(messages, phases);
+  const activity = scopeActivity(messages, phases, answers);
+  useAgainAt(activity.dueAt);
   const label = (botId: string) => { const { name, host } = who(botId); return host ? `${name} @ ${host}` : name; };
   const join = (ids: readonly string[]) => ids.map(label).join(', ');
-  let state: 'working' | 'waiting' | 'queued' | 'paused';
+  let state: 'working' | 'waiting' | 'queued' | 'paused' | 'quota';
   let text: string;
   let lead: string | null;
   if (activity.working.length > 0) {
     state = 'working';
     lead = activity.working[0]!;
     // im.md §10 (WS-5c): "Inbox and Review are working…"; over two names, "3 bots are working…".
-    text = activity.working.length === 1 ? fill(t('conversations.live.working'), { name: label(lead) })
+    text = activity.working.length === 1 ? fill(t(activity.replied ? 'conversations.live.replied' : 'conversations.live.working'), { name: label(lead) })
       : activity.working.length === 2 ? fill(t('im.live.workingTwo'), { a: label(activity.working[0]!), b: label(activity.working[1]!) })
         : fill(t('im.live.working.many'), { n: activity.working.length });
   } else if (activity.waiting.length > 0) {
@@ -657,7 +675,7 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
     lead = activity.waiting[0]!;
     text = fill(t('im.live.waiting'), { names: join(activity.waiting) });
   } else {
-    const status = deriveScopePendingStatus(messages, bots, phases);
+    const status = deriveScopePendingStatus(messages, bots, phases, answers);
     if (!status || status.state === 'working') return null;
     const first = status.bots[0]!;
     const names = status.bots.map(bot => label(bot.id)).join(', ');
@@ -668,6 +686,7 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
         ? (first.queuePosition ? fill(t('conversations.live.queuedAt'), { name: label(first.id), n: first.queuePosition })
           : fill(t('conversations.live.queued'), { name: label(first.id) }))
         : fill(t('conversations.live.queuedMany'), { names }))
+      : status.state === 'quota' ? fill(t('conversations.live.quota'), { names })
       : status.bots.length === 1 ? fill(t('conversations.live.paused'), { name: label(first.id) })
         : fill(t('conversations.live.pausedMany'), { names });
   }
@@ -692,26 +711,10 @@ function threadExcerpt(text: string) {
     .replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
-/** The Workers a message started: how many there are and how many still work. */
-export interface MessageWorkers { total: number; running: number; needs: number; lastAt: number | null }
-/** By the message that started them, and the way to them in the right pane. */
-export const MessageWorkersContext = createContext<{ of: ReadonlyMap<string, MessageWorkers>; open(rootId: string): void } | null>(null);
-
-function WorkersLine({ rootId }: { rootId: string }) {
-  const t = useT();
-  const workers = useContext(MessageWorkersContext);
-  const mine = workers?.of.get(rootId);
-  if (!workers || !mine) return null;
-  const count = fill(t(mine.total === 1 ? 'im.workers.one' : 'im.workers.many'), { n: mine.total });
-  const doing = mine.needs > 0 ? fill(t(mine.needs === 1 ? 'conversations.needs.one' : 'conversations.needs.many'), { n: mine.needs })
-    : mine.running > 0 ? fill(t('im.workers.running'), { n: mine.running })
-      : mine.lastAt !== null ? fill(t('im.workers.last'), { time: formatDayTime(mine.lastAt) }) : null;
-  return <RowBar onOpen={() => workers.open(rootId)} testId={`workers-link-${rootId}`} faces={<span className="cv-tl-tool"><Hammer /></span>}
-                 count={count} last={doing} go={t('im.workers.view')} />;
-}
-
-/** The thread under a root: who is in it, how many replies, the last one's time. */
-function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bots: ReadonlyMap<string, BotLook>; onOpen: (event: MouseEvent) => void; active: boolean }) {
+/** The thread under a root: who is in it, how many replies, the last one's
+ *  time, and the Workers its first message started. A click anywhere on it
+ *  opens the thread. */
+function ThreadLine({ root, bots, onOpen, active, workers }: { root: ConversationRoot; bots: ReadonlyMap<string, BotLook>; onOpen: (event: MouseEvent) => void; active: boolean; workers: WorkerCount | null }) {
   const t = useT();
   const acts = useContext(MessageActionsContext);
   const isDeleted = (root.deletedAt != null && root.deletedAt > 0) || (acts?.deleted?.has(root.id) ?? false);
@@ -738,7 +741,8 @@ function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bo
             faces={people.length > 0 && people.map(person => <AuthorAvatar key={`${person.kind}:${person.id}`} author={person} bots={bots} size={24} />)}
             count={fill(t(summary.replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: summary.replyCount })}
             spoken={latest ? fill(t('conversations.thread.latest'), { name: authorName(latest.author, t) }) : undefined}
-            last={latest && fill(t('channel.lastReply'), { time: formatDayTime(latest.at) })} go={t('im.timeline.viewThread')} />
+            last={latest && fill(t('channel.lastReply'), { time: formatDayTime(latest.at) })} go={t('im.timeline.viewThread')}
+            also={workers && <WorkersWords of={workers} />} />
   );
 }
 
@@ -761,6 +765,7 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
   onOpenThread: (rootId: string, focusEntryId?: string) => void;
 }) {
   const t = useT();
+  const workersOf = useContext(MessageWorkersContext);
   const pending = [...extra].sort((a, b) => a.at - b.at);
   const before = (at: number | null) => {
     if (at === null) return null;
@@ -784,12 +789,13 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
         if (item.type === 'day') return <DayLine key="day" at={item.at} />;
         if (item.type === 'new') return <NewLine key={item.key} label={t('channel.newDivider')} />;
         if (item.type === 'post') {
+          const workers = workersOf.get(item.message.id) ?? null;
           return (
             <ConversationRow key={item.key} message={item.message} bots={bots} testId={`post-${item.message.id}`} channelId={channelId} hint
-                        continued={item.continued === true && !afterExtra} onReply={() => onOpenThread(item.message.id)}>
-              <ThreadLine root={item.message} bots={bots} active={activeRootId === item.message.id}
+                        continued={item.continued === true && !afterExtra} onReply={() => onOpenThread(item.message.id)}
+                        workers={rootSummary(item.message) ? null : workers}>
+              <ThreadLine root={item.message} bots={bots} active={activeRootId === item.message.id} workers={workers}
                           onOpen={() => onOpenThread(item.message.id)} />
-              <WorkersLine rootId={item.message.id} />
             </ConversationRow>
           );
         }

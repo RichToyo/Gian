@@ -15,7 +15,6 @@ import { buildImSidebar, localPresence } from '../src/conversations/im-sidebar-m
 import { GroupSlotsContext, INERT_GROUP_SLOTS } from '../src/conversations/group-slots.js';
 import { SIDEBAR_FILTERS, applySidebarFilter, botBusy, buildSidebar, loadSidebarFilter, saveSidebarFilter, type SidebarFilter } from '../src/conversations/sidebar-model.js';
 import { SECTIONS_COLLAPSED_KEY } from '../src/conversations/section-collapse.js';
-import { activeRows, filterRows, isBotBusy } from '../src/presentation/messages-inbox.js';
 
 function bot(id: string, extra: Partial<BotView> = {}): BotView {
   return {
@@ -96,16 +95,28 @@ describe('sidebar model', () => {
     expect(buildSidebar({ ...input, shown: { sessions: new Set(['chat-inbox']), conversations: new Set<string>() } }).counts.unread).toBe(0);
   });
 
-  it('keeps the production Messages list on the same busy rule (Active filter)', () => {
-    expect(isBotBusy(bot('a', { activity: 'working' }))).toBe(true);
-    expect(isBotBusy(bot('a', { openAsks: 2, activity: 'needs_you' }))).toBe(false);
-    const ids = activeRows(sessions, bots).map(row => row.id);
-    expect(ids).toContain('chat-review');
-    expect(ids).toContain('cart');
-    // A busy Worker stays under its bot; quiet sessions are never listed.
-    expect(ids).not.toContain('spawned');
-    expect(ids).not.toContain('quiet');
-    expect(filterRows('active', sessions, bots).map(row => row.id)).toEqual(ids);
+  it('lists sessions by repository, the newest first in each and the repositories by their newest; what has no repository comes last', () => {
+    const at = (day: number, extra: Partial<Session> = {}) => ({ workspace_id: 'acme', updated_at: `2026-12-0${day}T08:00:00.000Z`, ...extra });
+    const m = buildSidebar({
+      workspaces: [...workspaces, { id: 'root', name: '__gian_root__' }],
+      sessions: [
+        session('old', at(1)), session('new', at(5)), session('gian', at(4, { workspace_id: 'gian' })),
+        // A chat of a Task is an ordinary session of its repository.
+        session('of-a-task', at(3, { type: 'subtask', task_id: 'task-1' })),
+        session('loose', at(9, { workspace_id: null })), session('repo-gone', at(8, { workspace_id: 'gone' })), session('root', at(7, { workspace_id: 'root' })),
+      ],
+    });
+    expect(m.sessions.map(group => [group.repo?.name ?? null, group.sessions.map(row => row.session.id)])).toEqual([
+      ['acme-web', ['new', 'of-a-task', 'old']],
+      ['gian-app', ['gian']],
+      [null, ['loose', 'repo-gone', 'root']],
+    ]);
+  });
+
+  it('counts a failed session neither as waiting nor as unread', () => {
+    const m = buildSidebar({ sessions: [session('broken', { status: 'error', unread: 1 }), session('ask', { status: 'pending' })] });
+    expect(m.counts).toEqual({ running: 0, unread: 0, needs: 1 });
+    expect(applySidebarFilter(m, 'needs').sessions.flatMap(group => group.sessions.map(row => row.session.id))).toEqual(['ask']);
   });
 });
 

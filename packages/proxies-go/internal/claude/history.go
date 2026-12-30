@@ -535,11 +535,6 @@ func ReplayNativeSession(hostSessionID, nativeSessionID, cwd string, getenv func
 	return streamID, events
 }
 
-func sha256HexBytes(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])[:24]
-}
-
 // ReadSavedModelUsage returns the modelUsage map from the last `cost-state`
 // record in a Claude JSONL transcript, or nil when absent.
 func ReadSavedModelUsage(nativeSessionID, cwd string, getenv func(string) string) map[string]any {

@@ -861,7 +861,7 @@ try {
     'browser-smoke-secondary',
     { x: 100, y: 100, width: 640, height: 420 },
     false,
-  )), false, 'late BrowserPanel cleanup must not recreate a closed tab');
+  )), null, 'late BrowserPanel cleanup must not recreate a closed tab');
   assert.equal(
     (await window.evaluate(() => window.gianDesktop.browser.listTabs())).tabs
       .some(tab => tab.id === 'browser-smoke-secondary'),

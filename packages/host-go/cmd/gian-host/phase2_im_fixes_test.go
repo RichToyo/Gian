@@ -101,7 +101,9 @@ for raw in sys.stdin:
 	return bundledDir
 }
 
-func bootPhase2Runtime(t *testing.T, withProxy bool) (http.Handler, *sqlite.DB, *m2Runtime, *m4m5Runtime) {
+// bootPhase2Runtime starts a Host on the older IM, which most tests that call it are about; with
+// shippedIM it starts on the one Gian ships.
+func bootPhase2Runtime(t *testing.T, withProxy bool, with ...func(config.Config) config.Config) (http.Handler, *sqlite.DB, *m2Runtime, *m4m5Runtime) {
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -127,6 +129,9 @@ func bootPhase2Runtime(t *testing.T, withProxy bool) (http.Handler, *sqlite.DB, 
 		DataDir:        dataDir,
 		ReleaseVersion: "0.8.0",
 		InstanceID:     "phase2-im-fixes-test",
+	}
+	for _, change := range with {
+		cfg = change(cfg)
 	}
 	var m2 *m2Runtime
 	if withProxy {

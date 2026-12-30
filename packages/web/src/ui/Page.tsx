@@ -16,10 +16,12 @@ import type { TipProps } from './tip.js';
 export interface PageProps extends HTMLAttributes<HTMLDivElement> {
   /** In a pane beside something else: its edge is nearer. */
   side?: boolean;
+  /** It has a table, which may be as wide as the pane. */
+  wide?: boolean;
 }
 
-export function Page({ side, className, ...rest }: PageProps) {
-  return <div className={cx('ui-page', side && 'is-side', className)} {...rest} />;
+export function Page({ side, wide, className, ...rest }: PageProps) {
+  return <div className={cx('ui-page', side && 'is-side', wide && 'is-wide', className)} {...rest} />;
 }
 
 /** The page under a header: it scrolls, the header stays. */
