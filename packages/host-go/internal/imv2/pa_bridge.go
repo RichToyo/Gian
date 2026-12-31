@@ -378,6 +378,8 @@ func (b *PABridge) HasConversation(ctx context.Context, channelID string) bool {
 	return true
 }
 
+const directoryItemsMax = 100
+
 // ListDirectoryItems lists all V2 conversations with canSendOffline computed
 // from contract.IsLocalFallbackEligible(members, r.localHostID).
 // Served cache-first (< 1ms when warm, with async background refresh when stale)
@@ -386,8 +388,8 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 	if b == nil || b.rt == nil {
 		return []map[string]any{}, nil
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 100
+	if limit <= 0 || limit > directoryItemsMax {
+		limit = directoryItemsMax
 	}
 	snap := b.rt.snapshot()
 	convs, err := b.rt.warmDirectoryData(ctx, true, limit)
@@ -395,6 +397,7 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 		return nil, mapSDKErrorToPA(err)
 	}
 	rev := int(b.rt.Revision())
+	addressed := b.rt.attention.counts(ctx, listedOf(convs, limit))
 	items := make([]map[string]any, 0, min(len(convs), limit))
 	for _, conv := range convs {
 		if conv.Archived {
@@ -458,6 +461,16 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 			"unread":         unread,
 			"canSendOffline": canSendOffline,
 		})
+		// What the row shows in its red circle, how much of that is in threads only, the level chosen
+		// for it, and the one it has without. A page takes their absence for a Host without levels.
+		if count, ok := addressed[conv.ID]; ok {
+			item := items[len(items)-1]
+			item["badge"], item["threadBadge"], item["notificationLevel"] = count.Count(), min(count.Count(), count.InThreads), nil
+			if count.Level != "" {
+				item["notificationLevel"] = count.Level
+			}
+			item["notificationDefault"] = count.Default
+		}
 		if len(items) >= limit {
 			break
 		}
@@ -2741,6 +2754,7 @@ func (b *PABridge) HandleSetFollowedThread(w http.ResponseWriter, req *http.Requ
 	if snap.state != nil {
 		_ = snap.state.SetThreadUnfollowed(req.Context(), payload.Params.ChannelID, payload.Params.RootID, !payload.Params.Following)
 	}
+	b.rt.attention.forget(payload.Params.ChannelID)
 	b.rt.emitChanged("message", payload.Params.ChannelID)
 	epoch := payload.Params.Epoch
 	if epoch == "" {

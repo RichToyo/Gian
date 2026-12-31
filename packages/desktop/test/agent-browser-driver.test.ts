@@ -44,7 +44,7 @@ function harness(artifactDirectory = join(tmpdir(), 'unused')) {
   return { driver, calls };
 }
 
-test('agent-browser uses the pinned binary, CDP endpoint, session and tab pinning', async () => {
+test('agent-browser uses the pinned binary, CDP endpoint and tab pinning, with a helper for each session and tab', async () => {
   const { driver, calls } = harness();
   assert.equal(await driver.available(), true);
   const result = await driver.call('tab-a', 'browser.click', { snapshot_id: 'unused', ref: '@e1' }, { sessionId: 'gian-session-a' })
@@ -55,7 +55,38 @@ test('agent-browser uses the pinned binary, CDP endpoint, session and tab pinnin
   assert.equal(clicked.url, 'https://example.test/after');
   const command = calls.find(call => call.args.includes('click'))!;
   assert.equal(command.binary, 'agent-browser');
-  assert.deepEqual(command.args.slice(0, 6), ['--cdp', 'ws://127.0.0.1:9000/tab-a', '--session', 'gian-session-a', '--pin-tab', '--json']);
+  const name = command.args[3]!;
+  assert.deepEqual(command.args.slice(0, 6), ['--cdp', 'ws://127.0.0.1:9000/tab-a', '--session', name, '--pin-tab', '--json']);
+  assert.match(name, /^[0-9a-f]{24}$/);
+  const names = async (tab: string, sessionId: string) => {
+    await driver.call(tab, 'browser.evaluate', { expression: '1' }, { sessionId });
+    return calls.at(-1)!.args[3];
+  };
+  assert.equal(await names('tab-a', 'gian-session-a'), name);
+  assert.equal(new Set([name, await names('tab-b', 'gian-session-a'), await names('tab-a', 'gian-session-b')]).size, 3);
+});
+
+test('a click that closes its page is no failure, and a number of another page says what to do', async () => {
+  let answer: AgentBrowserExecution = { code: 0, stdout: '{"success":true,"data":{}}', stderr: '' };
+  const driver = new AgentBrowserDriver({
+    cdpEndpoint: tabId => `ws://127.0.0.1:9000/${tabId}`,
+    artifactDirectory: '',
+    env: { GIAN_AGENT_BROWSER_BIN: 'agent-browser' },
+    execute: async (_binary, args) => {
+      if (args[0] === '--version') return { code: 0, stdout: '0.45.1', stderr: '' };
+      if (args.includes('get')) return { code: 1, stdout: '{"success":false,"error":"CDP connection failed"}', stderr: '' };
+      return answer;
+    },
+  });
+  const actor = { sessionId: 's1' };
+  const { snapshot_id } = await driver.call('tab-a', 'browser.snapshot', {}, actor);
+  const clicked = await driver.call('tab-a', 'browser.click', { snapshot_id, ref: '@e1' }, actor);
+  assert.deepEqual([clicked.clicked, clicked.url], [true, '']);
+  answer = { code: 1, stdout: '{"success":false,"error":"Unknown ref: e1"}', stderr: '' };
+  await assert.rejects(
+    driver.call('tab-a', 'browser.click', { snapshot_id, ref: '@e1' }, actor),
+    { code: 'PRECONDITION_FAILED', message: 'Browser snapshot is stale; take a new snapshot' },
+  );
 });
 
 test('snapshot bounds output and produces a linear diff', () => {
@@ -146,7 +177,7 @@ test('loopback CDP endpoint bridges only the requested managed tab', async t => 
   debuggerApi.detach = () => { debuggerApi.attached = false; };
   debuggerApi.isAttached = () => debuggerApi.attached;
   debuggerApi.sendCommand = async method => method === 'Runtime.evaluate' ? { result: { value: 7 } } : {};
-  const contents = { debugger: debuggerApi, isDestroyed: () => false };
+  const contents = { debugger: debuggerApi, isDestroyed: () => false, getURL: () => 'https://example.test/' };
   const controller = {
     automationPage: (tabId: string) => {
       assert.equal(tabId, 'managed-tab');
@@ -188,7 +219,7 @@ test('the agent-browser bridge scrolls and captures hidden tabs without sending 
       return {};
     },
   });
-  const contents = { debugger: debuggerApi, isDestroyed: () => false };
+  const contents = { debugger: debuggerApi, isDestroyed: () => false, getURL: () => 'https://example.test/' };
   const endpoint = new BrowserCdpEndpoint({
     automationPage: () => ({ contents, backgroundViewport: { x: 0, y: 0, width: 960, height: 540 } }),
     getState: () => ({ title: 'Hidden', url: 'https://example.test/' }),
@@ -211,4 +242,114 @@ test('the agent-browser bridge scrolls and captures hidden tabs without sending 
     'Emulation.setDeviceMetricsOverride', 'Page.captureScreenshot', 'Emulation.clearDeviceMetricsOverride',
   ]);
   socket.close();
+});
+
+/** The endpoint with one page behind it, and a client that keeps everything it is sent. */
+async function endpointFor(t: { after(run: () => unknown): void }, url: string, sendCommand: (method: string, params: Record<string, unknown>) => Promise<unknown>) {
+  const debuggerApi = Object.assign(new EventEmitter(), { isAttached: () => false, attach() { steps.push('attach'); }, sendCommand });
+  const steps: string[] = [];
+  let count = 0;
+  const contents = Object.assign(new EventEmitter(), {
+    debugger: debuggerApi, isDestroyed: () => false, getURL: () => url,
+    loadURL: async (next: string) => { url = next; steps.push(`load ${next}`); },
+    navigationHistory: { removeEntryAtIndex: (index: number) => { steps.push(`forget ${index}`); } },
+    mainFrame: { framesInSubtree: [{ processId: 1, frameToken: 'main', executeJavaScript: async (code: string) => [1, code.includes('mousedown') ? 0 : count] }] },
+  });
+  const endpoint = new BrowserCdpEndpoint({
+    automationPage: () => ({ contents }), getState: () => ({ title: 'Page', url }),
+  } as unknown as BrowserController);
+  await endpoint.start();
+  t.after(() => endpoint.close());
+  const socket = new WebSocket(endpoint.websocketForTab('tab'));
+  const messages: Array<Record<string, unknown>> = [];
+  socket.addEventListener('message', event => { messages.push(JSON.parse(String(event.data))); });
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', () => reject(new Error('CDP socket failed')), { once: true });
+  });
+  t.after(() => socket.close());
+  let id = 0;
+  const call = async (method: string, params: Record<string, unknown> = {}) => {
+    const own = ++id;
+    socket.send(JSON.stringify({ id: own, method, params, sessionId: 'gian-tab' }));
+    for (const until = Date.now() + 2_000; Date.now() < until;) {
+      const answer = messages.find(message => message['id'] === own);
+      if (answer) return answer;
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    throw new Error(`no answer to ${method}`);
+  };
+  return { contents, debuggerApi, steps, messages, call, arrive: () => { count += 1; } };
+}
+
+test('a tab without a page gets a blank document before the client asks, and Back does not lead there', async t => {
+  const { steps, contents } = await endpointFor(t, '', async () => ({}));
+  assert.deepEqual(steps, ['load about:blank', 'attach']);
+  contents.emit('did-navigate');
+  contents.emit('did-navigate');
+  assert.deepEqual(steps, ['load about:blank', 'attach', 'forget 0']);
+  const loaded = await endpointFor(t, 'https://example.test/', async () => ({}));
+  assert.deepEqual(loaded.steps, ['attach']);
+});
+
+test('events carry the session the client attached to, and Gian\'s own windows stay unseen', async t => {
+  const forwarded: string[] = [];
+  const { debuggerApi, messages, call } = await endpointFor(t, 'https://example.test/', async method => { forwarded.push(method); return {}; });
+  assert.deepEqual((await call('Target.attachToTarget')).result, { sessionId: 'gian-tab' });
+  await call('Target.setDiscoverTargets', { discover: true });
+  assert.deepEqual(forwarded, []);
+  debuggerApi.emit('message', {}, 'Page.loadEventFired', { timestamp: 1 }, '');
+  debuggerApi.emit('message', {}, 'Page.loadEventFired', { timestamp: 2 }, 'a frame of its own');
+  await call('Page.enable');
+  assert.deepEqual(messages.filter(message => message['method']).map(message => message['sessionId']), ['gian-tab', 'a frame of its own']);
+});
+
+test('a press or key the page never got comes back as an error, sent once', async t => {
+  const sent: unknown[] = [];
+  let takes = false;
+  const { call, arrive } = await endpointFor(t, 'https://example.test/', async (_method, params) => { sent.push(params['type']); if (takes) arrive(); return {}; });
+  const press = await call('Input.dispatchMouseEvent', { type: 'mousePressed' });
+  assert.match((press['error'] as { message: string }).message, /did not receive the click/);
+  const key = await call('Input.dispatchKeyEvent', { type: 'rawKeyDown' });
+  assert.match((key['error'] as { message: string }).message, /did not receive the key/);
+  assert.deepEqual(sent.splice(0), ['mousePressed', 'mouseReleased', 'rawKeyDown'], 'no button stays pressed in the page');
+  // Gian takes some keys for itself, and a move or a release is no press.
+  for (const [method, params] of [
+    ['Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 4 }],
+    ['Input.dispatchMouseEvent', { type: 'mouseMoved' }],
+    ['Input.dispatchMouseEvent', { type: 'mouseReleased' }],
+  ] as const) assert.deepEqual((await call(method, params))['result'], {});
+  sent.length = 0;
+  takes = true;
+  assert.deepEqual((await call('Input.dispatchMouseEvent', { type: 'mousePressed' }))['result'], {});
+  assert.deepEqual((await call('Input.dispatchMouseEvent', { type: 'mouseReleased' }))['result'], {});
+  assert.deepEqual(sent, ['mousePressed', 'mouseReleased'], 'the release of the client itself');
+});
+
+test('a page that is busy with the press got it, and the client goes on', async t => {
+  const { call, arrive } = await endpointFor(t, 'https://example.test/', async () => { arrive(); return new Promise(() => {}); });
+  assert.deepEqual((await call('Input.dispatchMouseEvent', { type: 'mousePressed' }))['result'], {});
+});
+
+test('a hidden page: the answer to a move is not waited for, and a wheel becomes a scroll', async t => {
+  const sent: unknown[] = [];
+  const { call } = await endpointFor(t, 'https://example.test/', async (method, params) => {
+    sent.push(params['type'] ?? params['expression']);
+    if (method === 'Runtime.evaluate') return { result: { value: true } };
+    return new Promise(() => {});
+  });
+  assert.deepEqual((await call('Input.dispatchMouseEvent', { type: 'mouseMoved' }))['result'], {});
+  assert.deepEqual((await call('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaY: 200 }))['result'], {});
+  assert.deepEqual(sent, ['mouseMoved', 'document.visibilityState === "hidden"', 'window.scrollBy({"left":0,"top":200,"behavior":"instant"})']);
+});
+
+test('a helper of agent-browser is told to end when it has nothing to do', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gian-agent-browser-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const binary = join(directory, 'agent-browser');
+  await writeFile(binary, `#!/bin/sh
+[ "$1" = --version ] && echo 0.45.1 || printf '{"success":true,"data":{"result":"%s"}}' "$AGENT_BROWSER_IDLE_TIMEOUT_MS"
+`, { mode: 0o755 });
+  const driver = new AgentBrowserDriver({ cdpEndpoint: () => 'ws://127.0.0.1:9000/tab', artifactDirectory: '', env: { GIAN_AGENT_BROWSER_BIN: binary } });
+  assert.equal((await driver.call('tab', 'browser.evaluate', { expression: '1' }, { sessionId: 's1' }) as { value: unknown }).value, '600000');
 });

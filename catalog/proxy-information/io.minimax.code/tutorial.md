@@ -14,7 +14,7 @@ One Go proxy supervises one direct `mcode acp` process per live session. The man
 
 ## 4. Installation and dependencies
 
-Choose a managed runtime when available or select an existing `mcode` executable from [MiniMax Code on npm](https://www.npmjs.com/package/@minimax-ai/code). For a local install, use Node 24 and `npm install -g @minimax-ai/code@0.9.3`. The optional native SQLite dependency must be installed and loadable.
+Choose a managed runtime when available or select an existing `mcode` executable from [MiniMax Code on npm](https://www.npmjs.com/package/@minimax-ai/code). For a local install, use Node 24 and `npm install -g @minimax-ai/code@0.9.4`. The optional native SQLite dependency must be installed and loadable.
 
 ## 5. First use
 

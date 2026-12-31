@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	primerMemoryChars  = 16000
-	primerJournalChars = 8000
-	journalLineChars   = 400
+	primerMemoryBytes = 2048
+	journalLineChars  = 400
 )
 
 func journalOneLine(text string) string {
@@ -24,14 +23,6 @@ func journalOneLine(text string) string {
 		return string(runes[:journalLineChars]) + "…"
 	}
 	return text
-}
-
-func promptTail(text string, max int) string {
-	runes := []rune(strings.TrimSpace(text))
-	if len(runes) <= max {
-		return string(runes)
-	}
-	return "[earlier part omitted]\n" + string(runes[len(runes)-max:])
 }
 
 // AppendJournal adds one concise line using only descriptor-confined os.Root operations.
@@ -83,42 +74,20 @@ func AppendJournal(dataDir, botID, line string, at time.Time) error {
 	return err
 }
 
-func readPrimerFile(root *os.Root, rel string) string {
-	parent, base, err := openParentRoot(root, rel, false)
-	if err != nil {
-		return ""
-	}
-	defer parent.Close()
-	raw, err := readRootRegularFile(parent, base, PAMemoryFileMaxBytes, true)
-	if err != nil || !utf8.Valid(raw) {
-		return ""
-	}
-	return string(raw)
-}
-
-// MemoryPrimer is the 0.7 first-turn memory and two-day journal seed.
-func MemoryPrimer(dataDir, botID string, at time.Time) (string, error) {
+// MemoryPrimer includes only the head of the private rules file. Journals and
+// notes stay on disk until the agent needs them.
+func MemoryPrimer(dataDir, botID string) (string, error) {
 	root, abs, err := openMemoryRoot(dataDir, botID, false)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	memory := strings.TrimSpace(readPrimerFile(root, "MEMORY.md"))
-	if memory == "" {
-		memory = "(empty)"
-	} else {
-		memory = promptTail(memory, primerMemoryChars)
+	hint := "Memory directory: " + abs + " (MEMORY.md, notes/, journal/). Use memory_read (pa.memory.read via gian_pa_call) for the full file or notes on demand."
+	raw, err := readRootRegularFile(root, "MEMORY.md", primerMemoryBytes, true)
+	if err != nil || !utf8.Valid(raw) || len(raw) == 0 {
+		return hint, nil
 	}
-	parts := []string{
-		"Your memory directory is " + abs + " (MEMORY.md, journal/YYYY-MM-DD.md, notes/). Edit it with your own file tools; keep MEMORY.md small and current. Gian adds journal lines for what it records.",
-		"MEMORY.md:\n\n" + memory,
-	}
-	for _, day := range []string{at.AddDate(0, 0, -1).Format("2006-01-02"), at.Format("2006-01-02")} {
-		if text := strings.TrimSpace(readPrimerFile(root, "journal/"+day+".md")); text != "" {
-			parts = append(parts, "Journal "+day+":\n\n"+promptTail(text, primerJournalChars))
-		}
-	}
-	return strings.Join(parts, "\n\n"), nil
+	return hint + "\nMEMORY.md (first 2048 bytes, private reference):\n" + string(raw), nil
 }
 
 func journalEventLine(kind string, payload json.RawMessage) string {
@@ -171,8 +140,7 @@ func (e *Engine) SyncJournal(ctx context.Context, botID string) error {
 	if _, err := e.db.Writer().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pa_journal_receipts(event_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, created_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
-	// A fresh agent's primer must not include the current switch delivery
-	// or later messages still waiting for their own turn.
+	// Keep pending switch deliveries out of the journal until delivered.
 	rows, err := e.db.Reader().QueryContext(ctx, `SELECT id, kind, payload_json, created_at FROM pa_events
 		WHERE bot_id=? AND id NOT IN (SELECT event_id FROM pa_journal_receipts WHERE bot_id=?)
 		AND NOT (kind='bot.message' AND COALESCE(json_extract(CASE WHEN json_valid(payload_json) THEN payload_json END, '$.wait_for_idle'),0)=1

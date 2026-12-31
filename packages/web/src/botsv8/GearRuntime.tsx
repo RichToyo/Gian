@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { Session } from '@gian/shared';
 import { switchBotAgent, updateBot, type BotView } from '../bots/bots-client.js';
 import { putBot, refreshBot, useBotAgents } from '../bots/bots-store.js';
 import { AgentLogo } from '../components/AgentLogo.js';
@@ -6,7 +7,7 @@ import { useT } from '../i18n/index.js';
 import { useOperationDispatchOptional } from '../operations/use-operations.js';
 import { readBotDmPolicy, runSetBotDmPolicy, runSetBotExternalChannels, type BotDmPolicy, type BotDmVisibility } from '../operations/groups.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
-import { applyBotSessionConfig, useBotSessionConfig, type BotConfigField } from '../assistants/bot-session-config.js';
+import { applyBotSessionConfig, thinkingName, useBotSessionConfig, type BotConfigField } from '../assistants/bot-session-config.js';
 import { toast } from '../feedback.js';
 import { useHostFeatures } from '../utils/host-features.js';
 import { useBotAgentNow } from './agent-now.js';
@@ -31,13 +32,19 @@ export function BotRuntimeSettings({ sessionId, disabled = false, first = {} }: 
   const directory = useSessionDirectory();
   const dispatch = useOperationDispatchOptional();
   const session = (sessionId && directory?.find(sessionId)) || null;
-  const config = useBotSessionConfig(session, t);
-  const [picked, setPicked] = useState<Partial<Record<RuntimeKey, string>>>({});
+  const [picked, setPicked] = useState<Partial<Record<Exclude<RuntimeKey, 'thinking'>, string>>>({});
+  // Another model starts with its own thinking: the Host drops the level that was saved for the one before.
+  // Until it has, that level doesn't show for the new model.
+  const [before, setBefore] = useState<Pick<Session, 'model' | 'thinking_effort'> | null>(null);
+  const level = session?.thinking_effort ?? null;
+  useEffect(() => setBefore(null), [level]);
+  const dropped = !!before && !!session && session.model !== before.model && level === before.thinking_effort;
+  const config = useBotSessionConfig(dropped ? { ...session, thinking_effort: null } : session, t);
   const off = disabled || !session || !config || !dispatch;
   const field = (key: RuntimeKey, label: string, value: BotConfigField | undefined) => {
     const start = session ? null : first[key];
-    const current = picked[key] ?? value?.value ?? start ?? '';
-    const choices = value?.choices ?? (start ? [{ value: start, label: start }] : []);
+    const current = (key === 'thinking' ? null : picked[key]) ?? value?.value ?? start ?? '';
+    const choices = value?.choices ?? (start ? [{ value: start, label: key === 'thinking' ? thinkingName(start) : start }] : []);
     return (
       <Row key={key} label={label} control={(
         <Select aria-label={label} value={current} disabled={off || choices.length === 0} data-testid={`bot-settings-${key}`}
@@ -46,16 +53,24 @@ export function BotRuntimeSettings({ sessionId, disabled = false, first = {} }: 
                 options={choices}
                 onValueChange={next => {
                   if (!session || !config || !dispatch) return;
-                  setPicked(previous => ({ ...previous, [key]: next }));
+                  if (key !== 'thinking') setPicked(previous => ({ ...previous, [key]: next }));
+                  setBefore(key === 'model' ? { model: session.model, thinking_effort: level } : key === 'thinking' ? null : before);
                   applyBotSessionConfig(dispatch, session, config, key, next);
                 }} />
-      )} />
+      )}>
+        {key === 'thinking' && config?.thinkingGone && (
+          <p className="ui-section-about" data-testid="bot-settings-thinking-gone">
+            {t('bot.settings.thinkingGone').replace('{thinking}', thinkingName(current))
+              .replace('{model}', config.model.choices.find(choice => choice.value === config.model.value)?.label ?? config.model.value)}
+          </p>
+        )}
+      </Row>
     );
   };
   return (
     <div data-testid="bot-settings-runtime">
       {field('model', t('bot.settings.model'), config?.model)}
-      {field('thinking', t('bot.settings.thinking'), config?.thinking)}
+      {config?.thinking !== null && field('thinking', t('bot.settings.thinking'), config?.thinking)}
       {field('approval', t('bot.settings.approval'), config?.approval)}
       <p className="ui-section-foot" data-testid="bot-settings-note">
         {session ? t('bot.settings.appliesNow') : t('bot.settings.noSession')}

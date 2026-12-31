@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
@@ -95,6 +96,12 @@ func (s *Service) ReindexAll(ctx context.Context) (ReindexReport, error) {
 		INSERT INTO config (key, value, updated_at) VALUES (?, '1', datetime('now'))
 		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
 	`, backfillCompleteConfigKey); err != nil {
+		return ReindexReport{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+	`, indexVersionConfigKey, strconv.Itoa(CurrentSearchIndexVersion)); err != nil {
 		return ReindexReport{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -215,7 +222,7 @@ func (s *Service) IndexSession(ctx context.Context, sessionID string) error {
 		folded := foldTurnRawEvents(tm.turnNumber, rawEvs)
 		hasUser := false
 		for _, fm := range folded {
-			if fm.messageKind == "user" {
+			if fm.messageKind == "user" && !fm.isSteer {
 				hasUser = true
 			}
 			if strings.TrimSpace(fm.text) == "" {
@@ -299,8 +306,9 @@ func (s *Service) IndexSession(ctx context.Context, sessionID string) error {
 	return tx.Commit()
 }
 
-// EnsureBackfillIfNeeded runs ReindexAll when legacy import left search.backfill_complete='0'
-// or when sessions exist with an empty search index.
+// EnsureBackfillIfNeeded runs ReindexAll when legacy import left search.backfill_complete='0',
+// when the persisted index version is behind CurrentSearchIndexVersion, or when sessions exist
+// with an empty search index.
 func (s *Service) EnsureBackfillIfNeeded(ctx context.Context) error {
 	if s.db == nil {
 		return nil
@@ -308,6 +316,13 @@ func (s *Service) EnsureBackfillIfNeeded(ctx context.Context) error {
 	needs := false
 	if raw, ok, err := s.db.Settings().GetRaw(ctx, backfillCompleteConfigKey); err == nil && ok && strings.TrimSpace(raw) == "0" {
 		needs = true
+	}
+	if !needs && !s.isIndexVersionCurrent(ctx) {
+		var docCount int
+		_ = s.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM search_documents`).Scan(&docCount)
+		if docCount > 0 || s.countSearchableSourceRows(ctx) > 0 {
+			needs = true
+		}
 	}
 	if !needs {
 		var docCount, sessCount int
@@ -445,7 +460,7 @@ func collectAllDocumentsTx(ctx context.Context, tx *sql.Tx) ([]storage.SearchDoc
 		folded := foldTurnRawEvents(tm.turnNumber, rawEvs)
 		hasUser := false
 		for _, fm := range folded {
-			if fm.messageKind == "user" {
+			if fm.messageKind == "user" && !fm.isSteer {
 				hasUser = true
 			}
 			if strings.TrimSpace(fm.text) == "" {
@@ -695,27 +710,30 @@ type rawTurnEvent struct {
 type foldedMessage struct {
 	messageID   string
 	messageKind string // "user" | "assistant"
+	isSteer     bool
 	turn        int
 	text        string
 	updatedAt   string
 }
 
-// foldTurnRawEvents ports packages/host/src/search/fold.ts:37-139 verbatim (R2-09).
-// Only user_message (and user.message) and assistant display.type==="message" (plus
-// simple assistant.message/assistant_message) are indexed; reasoning/tools/commands/drafts are ignored.
+// foldTurnRawEvents ports packages/host/src/search/fold.ts:37-139 (R2-09) and also indexes
+// mid-turn user.steer events under <turn number>:user:<event id>.
+// Reasoning/tools/commands/drafts remain excluded.
 func foldTurnRawEvents(turnNumber int, events []rawTurnEvent) []foldedMessage {
 	byID := map[string]*foldedMessage{}
 	var order []string
 
-	replaceMsg := func(msgID, kind, text, updatedAt string) {
+	replaceMsg := func(msgID, kind, text, updatedAt string, isSteer bool) {
 		if ex, ok := byID[msgID]; ok {
 			ex.text = text
 			ex.updatedAt = updatedAt
+			ex.isSteer = isSteer
 			return
 		}
 		byID[msgID] = &foldedMessage{
 			messageID:   msgID,
 			messageKind: kind,
+			isSteer:     isSteer,
 			turn:        turnNumber,
 			text:        text,
 			updatedAt:   updatedAt,
@@ -755,7 +773,17 @@ func foldTurnRawEvents(turnNumber int, events []rawTurnEvent) []foldedMessage {
 				callKey = ev.id
 			}
 			msgID := fmt.Sprintf("%d:user:%s", turnNumber, callKey)
-			replaceMsg(msgID, "user", text, ev.createdAt)
+			replaceMsg(msgID, "user", text, ev.createdAt, false)
+			continue
+		}
+		if ev.evType == "user.steer" {
+			text := extractFoldUserText(payload, ev.data)
+			eventKey := ev.id
+			if eventKey == "" {
+				eventKey = ev.callID
+			}
+			msgID := fmt.Sprintf("%d:user:%s", turnNumber, eventKey)
+			replaceMsg(msgID, "user", text, ev.createdAt, true)
 			continue
 		}
 
@@ -877,7 +905,29 @@ func extractFoldUserText(payload map[string]any, raw string) string {
 		}
 	}
 	if text, ok := payload["text"].(string); ok {
-		return strings.TrimSpace(text)
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			return trimmed
+		}
+	}
+	if items, ok := payload["input"].([]any); ok {
+		var parts []string
+		for _, item := range items {
+			im, _ := item.(map[string]any)
+			if im == nil {
+				continue
+			}
+			if t, ok := im["text"].(string); ok {
+				if trimmed := strings.TrimSpace(t); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	if _, hasText := payload["text"]; hasText {
+		return ""
 	}
 	return extractReadableText(raw)
 }

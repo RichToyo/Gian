@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { GianBrowserApi, GianBrowserState } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserPanel } from '../src/components/BrowserPanel.js';
+import { BrowserPanel, HANDOVER_LIMIT } from '../src/components/BrowserPanel.js';
 import { Sheet } from '../src/components/Sheet.js';
 import type { SheetTab } from '../src/components/sheet-model.js';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -166,13 +166,150 @@ describe('BrowserPanel', () => {
     try {
       document.body.append(overlay);
       await waitFor(() => expect(document.querySelector('.browser-freeze')).not.toBeNull());
-      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, bounds, false);
+      await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, bounds, false));
       expect(browser.captureFrame).toHaveBeenCalledTimes(1);
     } finally {
       overlay.remove();
     }
     await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, bounds, true));
-    expect(document.querySelector('.browser-freeze')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.browser-freeze')).toBeNull());
+  });
+
+  describe('its picture is there before the page goes, and until it is back', () => {
+    const PICTURE = 'data:image/png;base64,Zm9vZQ==';
+    const freeze = () => document.querySelector<HTMLImageElement>('.browser-freeze');
+    const shown = () => vi.mocked(browser.setLayout).mock.calls.at(-1)?.[2];
+    const ms = (time: number) => act(async () => { await vi.advanceTimersByTimeAsync(time); });
+    /** Two frames, and the start of the next. */
+    const FRAMES = 40;
+    let overlay: HTMLElement;
+    let panel: ReturnType<typeof renderPanel>;
+    const cover = () => act(async () => { document.body.append(overlay); });
+    const uncover = () => act(async () => { overlay.remove(); });
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+      HTMLImageElement.prototype.decode = async () => {};
+      ({ overlay, panel } = overlayFixture());
+      overlay.setAttribute('role', 'menu');
+      await ms(20);
+      expect(shown()).toBe(true);
+    });
+    afterEach(() => {
+      overlay.remove();
+      delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode;
+      vi.useRealTimers();
+    });
+
+    it('a quick picture: the page goes as soon as that is drawn, not before', async () => {
+      await cover();
+      expect(freeze()?.getAttribute('src')).toBe(PICTURE);
+      await ms(FRAMES);
+      expect(shown()).toBe(true);
+      fireEvent.load(freeze()!);
+      expect(shown()).toBe(true);
+      await ms(FRAMES);
+      expect(shown()).toBe(false);
+      const calls = vi.mocked(browser.setLayout).mock.calls.length;
+      await ms(HANDOVER_LIMIT * 2);
+      expect(browser.setLayout).toHaveBeenCalledTimes(calls);
+    });
+
+    it('a slow picture: the page goes at the limit, and the picture still comes', async () => {
+      const slow = Promise.withResolvers<string>();
+      vi.mocked(browser.captureFrame).mockReturnValueOnce(slow.promise);
+      await cover();
+      await ms(HANDOVER_LIMIT - 5);
+      expect(shown()).toBe(true);
+      await ms(10);
+      expect([shown(), freeze()]).toEqual([false, null]);
+      await act(async () => { slow.resolve(PICTURE); });
+      expect([shown(), freeze()?.getAttribute('src')]).toEqual([false, PICTURE]);
+    });
+
+    it.each([
+      ['no picture', async () => null],
+      ['an error', async () => { throw new Error('gone'); }],
+    ])('%s: nothing to wait for, the page goes at once', async (_name, answer) => {
+      vi.mocked(browser.captureFrame).mockImplementationOnce(answer);
+      await cover();
+      expect([shown(), freeze()]).toEqual([false, null]);
+    });
+
+    it('open and shut in the middle: the page never goes, also when the picture comes later', async () => {
+      const slow = Promise.withResolvers<string>();
+      vi.mocked(browser.captureFrame).mockReturnValueOnce(slow.promise);
+      await cover();
+      await ms(50);
+      await uncover();
+      await act(async () => { slow.resolve(PICTURE); });
+      await ms(HANDOVER_LIMIT * 2);
+      expect(freeze()).toBeNull();
+      expect(vi.mocked(browser.setLayout).mock.calls.every(call => call[2])).toBe(true);
+    });
+
+    it('and shut after the picture came, before it was drawn: the same', async () => {
+      await cover();
+      fireEvent.load(freeze()!);
+      await uncover();
+      await ms(HANDOVER_LIMIT * 2);
+      expect(freeze()).toBeNull();
+      expect(vi.mocked(browser.setLayout).mock.calls.every(call => call[2])).toBe(true);
+    });
+
+    it('the picture stays until the desktop app has put the page back', async () => {
+      await cover();
+      await ms(HANDOVER_LIMIT);
+      const back = Promise.withResolvers<null>();
+      vi.mocked(browser.setLayout).mockReturnValueOnce(back.promise);
+      await uncover();
+      expect(shown()).toBe(true);
+      await ms(FRAMES);
+      expect(freeze()).not.toBeNull();
+      await act(async () => { back.resolve(null); });
+      expect(freeze()).not.toBeNull();
+      await ms(FRAMES);
+      expect(freeze()).toBeNull();
+    });
+
+    it('open again at once: the picture of before does not go under the new one', async () => {
+      await cover();
+      await ms(HANDOVER_LIMIT);
+      await uncover();
+      vi.mocked(browser.captureFrame).mockResolvedValueOnce('data:image/png;base64,bmV3');
+      await cover();
+      await ms(HANDOVER_LIMIT);
+      expect([shown(), freeze()?.getAttribute('src')]).toEqual([false, 'data:image/png;base64,bmV3']);
+    });
+
+    it('another size in the middle: the page moves there and still goes', async () => {
+      const slow = Promise.withResolvers<string>();
+      vi.mocked(browser.captureFrame).mockReturnValueOnce(slow.promise);
+      await cover();
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function () { return this.classList.contains('browser-viewport') ? new DOMRect(300, 20, 440, 300) : new DOMRect(); });
+      await ms(20);
+      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, { x: 300, y: 20, width: 440, height: 300 }, true);
+      await ms(HANDOVER_LIMIT);
+      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, { x: 300, y: 20, width: 440, height: 300 }, false);
+    });
+
+    it('the panel left in the middle: the page goes with it and nothing brings it back', async () => {
+      await cover();
+      fireEvent.load(freeze()!);
+      panel.unmount();
+      const calls = vi.mocked(browser.setLayout).mock.calls.length;
+      expect(shown()).toBe(false);
+      await ms(HANDOVER_LIMIT * 2);
+      expect(browser.setLayout).toHaveBeenCalledTimes(calls);
+    });
+
+    it('a failed load fills the stage itself: the page goes at once', async () => {
+      const failed = document.createElement('div');
+      failed.dataset.browserOverlay = 'failed';
+      vi.mocked(browser.captureFrame).mockReturnValueOnce(new Promise(() => {}));
+      await act(async () => { document.querySelector('.browser-stage')!.append(failed); });
+      expect(shown()).toBe(false);
+      failed.remove();
+    });
   });
 
   it('ignores permanent lists and distant menus, and rejects late captures on reopen', async () => {

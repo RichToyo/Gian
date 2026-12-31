@@ -119,7 +119,7 @@ func applySignedCatalogIndex(t *testing.T, catMgr *catalog.Manager, priv ed25519
 }
 
 func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.T) {
-	t.Setenv("GIAN_RELEASE_VERSION", "0.8.1")
+	t.Setenv("GIAN_RELEASE_VERSION", "0.8.3")
 
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -136,12 +136,12 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("ed25519.GenerateKey: %v", err)
 	}
 
-	tar047, mf047 := buildSignedPluginTarGz(t, "codex", "0.8.2", "codex-proxy")
-	tar048, mf048 := buildSignedPluginTarGz(t, "codex", "0.8.3", "codex-proxy")
-	url047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.2/gian-proxy-codex-0.8.2-darwin-arm64.tar.gz"
-	url048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.3/gian-proxy-codex-0.8.3-darwin-arm64.tar.gz"
-	mfURL047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.2/gian-proxy-codex-0.8.2-darwin-arm64.tar.gz.manifest.json"
-	mfURL048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.3/gian-proxy-codex-0.8.3-darwin-arm64.tar.gz.manifest.json"
+	tar047, mf047 := buildSignedPluginTarGz(t, "codex", "0.8.4", "codex-proxy")
+	tar048, mf048 := buildSignedPluginTarGz(t, "codex", "0.8.5", "codex-proxy")
+	url047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.4/gian-proxy-codex-0.8.4-darwin-arm64.tar.gz"
+	url048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.5/gian-proxy-codex-0.8.5-darwin-arm64.tar.gz"
+	mfURL047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.4/gian-proxy-codex-0.8.4-darwin-arm64.tar.gz.manifest.json"
+	mfURL048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.5/gian-proxy-codex-0.8.5-darwin-arm64.tar.gz.manifest.json"
 	plat := catalog.CurrentPlatform()
 
 	catMgr := catalog.NewManager(catalog.ManagerOptions{
@@ -162,7 +162,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		BootstrapGate: func(_ context.Context, _ string, _ string) (string, error) { return "2.3", nil },
 	})
 
-	// Seed catalog sequence 1 with codex 0.8.2 (newer than bundled 0.8.1) + an extra non-bundled plugin.
+	// Seed catalog sequence 1 with codex 0.8.4 (newer than bundled 0.8.3) + an extra non-bundled plugin.
 	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
 		SchemaVersion: 1,
 		SourceID:      catalog.OfficialSourceID,
@@ -174,7 +174,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 				DisplayName: "Codex",
 				Tagline:     "OpenAI Codex CLI integration",
 				Stable: catalog.CatalogChannelEntry{
-					PluginVersion: "0.8.2",
+					PluginVersion: "0.8.4",
 					ProtocolRange: ">=2.2 <3.0",
 					ProcessScope:  "shared",
 					Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
@@ -247,7 +247,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		AvailableActions []string `json:"availableActions"`
 	}
 
-	// 1. GET /api/proxies returns real bundled versions, updateAvailable=true, update_proxy action, hostVersions=["0.8.1"], and extra catalog plugin.
+	// 1. GET /api/proxies returns real bundled versions, updateAvailable=true, update_proxy action, hostVersions=["0.8.3"], and extra catalog plugin.
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxies", nil))
 	if rec.Code != http.StatusOK {
@@ -294,17 +294,17 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	if codexItem == nil {
 		t.Fatalf("expected codex in catalog.items, got %+v", listResp.Catalog.Items)
 	}
-	if !slices.Equal(codexItem.Compatibility.HostVersions, []string{"0.8.1"}) {
-		t.Fatalf("expected hostVersions=[0.8.1], got %v", codexItem.Compatibility.HostVersions)
+	if !slices.Equal(codexItem.Compatibility.HostVersions, []string{"0.8.3"}) {
+		t.Fatalf("expected hostVersions=[0.8.3], got %v", codexItem.Compatibility.HostVersions)
 	}
-	if codexItem.Installation.InstalledVersion == nil || *codexItem.Installation.InstalledVersion != "0.8.1" {
-		t.Fatalf("expected bundled codex installedVersion=0.8.1, got %v", codexItem.Installation.InstalledVersion)
+	if codexItem.Installation.InstalledVersion == nil || *codexItem.Installation.InstalledVersion != "0.8.3" {
+		t.Fatalf("expected bundled codex installedVersion=0.8.3, got %v", codexItem.Installation.InstalledVersion)
 	}
-	if codexItem.Installation.LatestVersion == nil || *codexItem.Installation.LatestVersion != "0.8.2" {
-		t.Fatalf("expected codex latestVersion=0.8.2, got %v", codexItem.Installation.LatestVersion)
+	if codexItem.Installation.LatestVersion == nil || *codexItem.Installation.LatestVersion != "0.8.4" {
+		t.Fatalf("expected codex latestVersion=0.8.4, got %v", codexItem.Installation.LatestVersion)
 	}
 	if !codexItem.Installation.UpdateAvailable {
-		t.Fatal("expected codex updateAvailable=true when catalog 0.8.2 > bundled 0.8.1")
+		t.Fatal("expected codex updateAvailable=true when catalog 0.8.4 > bundled 0.8.3")
 	}
 	if codexItem.Installation.LatestReleasedAt == nil || *codexItem.Installation.LatestReleasedAt != "2026-12-16T08:00:00Z" {
 		t.Fatalf("expected latestReleasedAt populated from catalog issuedAt, got %v", codexItem.Installation.LatestReleasedAt)
@@ -314,8 +314,8 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 
 	agyItem := findItem(listResp.Catalog.Items, "io.gian.antigravity")
-	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.8.1" {
-		t.Fatalf("expected antigravity bundled version 0.8.1, got %+v", agyItem)
+	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.8.3" {
+		t.Fatalf("expected antigravity bundled version 0.8.3, got %+v", agyItem)
 	}
 	extraItem := findItem(listResp.Catalog.Items, "io.example.extra")
 	if extraItem == nil || extraItem.Installation.State != "not_installed" || !slices.Contains(extraItem.AvailableActions, "install_proxy") {
@@ -348,7 +348,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("expected full {catalog, proxies, plugins} in sync response, got %+v", syncResp)
 	}
 
-	// 3. POST /api/proxies/codex/install installs 0.8.2 AND calls StopPluginClients (bumping pluginGen["codex"]).
+	// 3. POST /api/proxies/codex/install installs 0.8.4 AND calls StopPluginClients (bumping pluginGen["codex"]).
 	genBeforeInstall := mgr.pluginGen["codex"]
 	instRec := httptest.NewRecorder()
 	mux.ServeHTTP(instRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/install", nil))
@@ -363,7 +363,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("expected receipt in install response, got %s", instRec.Body.String())
 	}
 
-	// 4. Advance catalog to 0.8.3, run POST /api/proxies/codex/update, verify StopPluginClients AND rollback_proxy/uninstall_proxy actions!
+	// 4. Advance catalog to 0.8.5, run POST /api/proxies/codex/update, verify StopPluginClients AND rollback_proxy/uninstall_proxy actions!
 	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
 		SchemaVersion: 1,
 		SourceID:      catalog.OfficialSourceID,
@@ -374,7 +374,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 			DisplayName: "Codex",
 			Tagline:     "OpenAI Codex CLI integration",
 			Stable: catalog.CatalogChannelEntry{
-				PluginVersion: "0.8.3",
+				PluginVersion: "0.8.5",
 				ProtocolRange: ">=2.2 <3.0",
 				ProcessScope:  "shared",
 				Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
@@ -404,17 +404,17 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 	_ = json.Unmarshal(recAfterUpd.Body.Bytes(), &listAfterUpd)
 	codexUpd := findItem(listAfterUpd.Catalog.Items, "codex")
-	if codexUpd == nil || codexUpd.Installation.InstalledVersion == nil || *codexUpd.Installation.InstalledVersion != "0.8.3" {
-		t.Fatalf("expected codex installedVersion=0.8.3, got %+v", codexUpd)
+	if codexUpd == nil || codexUpd.Installation.InstalledVersion == nil || *codexUpd.Installation.InstalledVersion != "0.8.5" {
+		t.Fatalf("expected codex installedVersion=0.8.5, got %+v", codexUpd)
 	}
 	if codexUpd.Installation.UpdateAvailable {
-		t.Fatal("expected updateAvailable=false after updating to latest 0.8.3")
+		t.Fatal("expected updateAvailable=false after updating to latest 0.8.5")
 	}
 	if !slices.Contains(codexUpd.AvailableActions, "rollback_proxy") || !slices.Contains(codexUpd.AvailableActions, "uninstall_proxy") {
 		t.Fatalf("expected rollback_proxy and uninstall_proxy in availableActions, got %v", codexUpd.AvailableActions)
 	}
 
-	// 5. POST /api/proxies/codex/rollback restores 0.8.2 AND calls StopPluginClients!
+	// 5. POST /api/proxies/codex/rollback restores 0.8.4 AND calls StopPluginClients!
 	genBeforeRollback := mgr.pluginGen["codex"]
 	rbRec := httptest.NewRecorder()
 	mux.ServeHTTP(rbRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/rollback", nil))

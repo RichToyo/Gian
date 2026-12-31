@@ -11,11 +11,11 @@ import (
 
 const (
 	PluginID       = "io.minimax.code"
-	PluginVersion  = "0.1.0"
+	PluginVersion  = "0.1.1"
 	PluginName     = "MiniMax Code"
 	RuntimeID      = "minimax-code"
 	RuntimeDisplay = "MiniMax Code CLI"
-	runtimeVersion = "0.9.3"
+	runtimeVersion = "0.9.4"
 	setupURL       = "https://www.npmjs.com/package/@minimax-ai/code"
 )
 

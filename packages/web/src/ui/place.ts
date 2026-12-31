@@ -3,6 +3,8 @@
 export interface Box { left: number; top: number; right: number; bottom: number }
 export interface Size { width: number; height: number }
 
+export type Side = 'above' | 'below' | 'right' | 'left';
+
 export const pointBox = (x: number, y: number): Box => ({ left: x, top: y, right: x, bottom: y });
 
 export const windowSize = (): Size => ({ width: window.innerWidth, height: window.innerHeight });
@@ -31,14 +33,26 @@ export function dropAt(anchor: Box, size: Size, room: Size, { gap = 4, edge = 8,
   };
 }
 
-/** Off the Browser's page when a push is enough. In the desktop app that page
- *  lies over everything: showing a tooltip on it means hiding it for a moment. */
-export function offPage<P extends { left: number; top: number }>(place: P, size: Size, anchor: Box, page: Box | undefined): P {
-  if (!page || place.left >= page.right || place.left + size.width <= page.left || place.top >= page.bottom || place.top + size.height <= page.top) return place;
+/** Does it lie on the page? Beside it is not on it, whatever the last digits of
+ *  a measure at another interface zoom say (controllers/browser-overlays.ts). */
+export const onPage = (place: { left: number; top: number }, size: Size, page: Box): boolean =>
+  place.left < page.right - 0.1 && place.left + size.width > page.left + 0.1 && place.top < page.bottom - 0.1 && place.top + size.height > page.top + 0.1;
+
+/** Off the Browser's page. In the desktop app that page lies over everything:
+ *  showing a tooltip on it means hiding it for a moment. What is beside the page
+ *  gets a push when that is enough. What is above it, its tabs and its tools,
+ *  never has its tooltip on it: pushed up, else beside the control, else over it. */
+export function offPage<P extends { left: number; top: number; side?: Side }>(place: P, size: Size, anchor: Box, page: Box | undefined, room: Size, { gap = 8, edge = 4 } = {}):
+  P | { left: number; top: number; side?: Side } {
+  if (!page || !onPage(place, size, page)) return place;
   if ((anchor.left + anchor.right) / 2 < page.left && page.left >= size.width) return { ...place, left: page.left - size.width };
   const middle = (anchor.top + anchor.bottom) / 2;
-  if (middle < page.top && page.top - size.height >= middle) return { ...place, top: page.top - size.height };
-  return place;
+  if (middle >= page.top) return place;
+  if (page.top - size.height >= middle) return { ...place, top: page.top - size.height };
+  const top = Math.max(0, Math.min(Math.max(edge, middle - size.height / 2), page.top - size.height));
+  if (anchor.right + gap + size.width <= room.width - edge) return { left: anchor.right + gap, top, side: 'right' };
+  if (anchor.left - gap - size.width >= edge) return { left: anchor.left - gap - size.width, top, side: 'left' };
+  return { left: within((anchor.left + anchor.right - size.width) / 2, size.width, room.width, edge), top };
 }
 
 /** Beside a box: on its right, or on the left when there is no room. `overlap`

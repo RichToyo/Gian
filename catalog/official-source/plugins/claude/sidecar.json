@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "id": "claude",
   "displayName": "Claude Code",
-  "pluginVersion": "0.4.6",
+  "pluginVersion": "0.8.3",
   "entry": "proxy.mjs",
   "protocol": {
     "name": "gian.proxy",
@@ -16,7 +16,7 @@
     "id": "claude",
     "displayName": "Claude Code",
     "verifiedVersions": [
-      "2.1.354"
+      "2.1.358"
     ]
   },
   "branding": {

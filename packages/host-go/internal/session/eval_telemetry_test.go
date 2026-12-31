@@ -41,7 +41,7 @@ func TestEvalTelemetryTurnMetricsAndSteerStopFeedback(t *testing.T) {
 		OwnerIM:      true,
 		TriggerKind:  "dm",
 		TriggerMsgID: "msg-dm-100",
-		Memory:       memBody,
+		Memory:       func() string { return memBody },
 	})
 	turn1, err := mgr.SendMessage(dmCtx, SendMessageInput{
 		SessionID:    sess.ID,

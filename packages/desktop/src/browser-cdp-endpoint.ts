@@ -4,8 +4,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Socket } from 'node:net';
 import type { WebContents } from 'electron';
+import { inputNotReceived, isHiddenPage, sendBrowserInput, takesKey } from './browser-input.js';
 import { scrollBackgroundPage, withBackgroundViewport } from './browser-surface.js';
 import type { BrowserController } from './browser-controller.js';
+
+const MOVE_LIMIT_MS = 50;
 
 interface ManagedConnection {
   contents: WebContents;
@@ -84,7 +87,17 @@ export class BrowserCdpEndpoint {
     }
     let connection = this.connections.get(tabId);
     try {
-      if (!connection) connection = this.attach(tabId);
+      if (!connection) {
+        // A page without a document answers no command that needs its renderer,
+        // and the client's first question is one.
+        const { contents } = this.controller.automationPage(tabId);
+        if (!contents.getURL()) {
+          await contents.loadURL('about:blank');
+          // Back must not lead there.
+          contents.once('did-navigate', () => { contents.navigationHistory.removeEntryAtIndex(0); });
+        }
+        connection = this.connections.get(tabId) ?? this.attach(tabId);
+      }
       const accept = createHash('sha1').update(`${requestKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
       socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
       connection.sockets.add(socket);
@@ -115,7 +128,8 @@ export class BrowserCdpEndpoint {
       contents,
       sockets: new Set(),
       onMessage: (_event, method, params, sessionId) => {
-        const message = JSON.stringify({ method, params, ...(sessionId ? { sessionId } : {}) });
+        // The client attached to this page and drops events of any other session.
+        const message = JSON.stringify({ method, params, sessionId: sessionId || `gian-${tabId}` });
         for (const socket of connection.sockets) writeFrame(socket, message);
       },
       onDetach: () => {
@@ -222,7 +236,24 @@ export class BrowserCdpEndpoint {
         });
       }
     }
-    return debuggerApi.sendCommand(method, params, session);
+    const send = () => debuggerApi.sendCommand(method, params, session);
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved') {
+      // A page on screen answers with its next frame. A hidden one takes
+      // seconds, and the client sends the press only after this answer.
+      return Promise.race([send(), new Promise(resolve => setTimeout(() => resolve({}), MOVE_LIMIT_MS))]);
+    }
+    if (wheel && !session && await isHiddenPage(debuggerApi)) {
+      await scrollBackgroundPage(debuggerApi, Number(params.deltaX ?? 0), Number(params.deltaY ?? 0));
+      return {};
+    }
+    const event = method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' ? 'pointerdown'
+      : method === 'Input.dispatchKeyEvent' && (params.type === 'keyDown' || params.type === 'rawKeyDown') && takesKey(params.modifiers) ? 'keydown'
+        : null;
+    if (!event) return send();
+    if (await sendBrowserInput(connection.contents, event, send)) return {};
+    // The client sends no release after an error, and a button must not stay pressed.
+    if (event === 'pointerdown') void debuggerApi.sendCommand(method, { ...params, type: 'mouseReleased' }, session).catch(() => {});
+    throw new Error(inputNotReceived(event));
   }
 
   private targetCommand(tabId: string, method: string): Record<string, unknown> | null {
@@ -239,7 +270,8 @@ export class BrowserCdpEndpoint {
     if (method === 'Target.getTargetInfo') return { targetInfo };
     if (method === 'Target.createTarget') return { targetId: tabId };
     if (method === 'Target.attachToTarget') return { sessionId: `gian-${tabId}` };
-    if (method === 'Target.activateTarget' || method === 'Target.detachFromTarget') return {};
+    // The client sees the one page it was given, not Gian's own windows.
+    if (method === 'Target.activateTarget' || method === 'Target.detachFromTarget' || method === 'Target.setDiscoverTargets') return {};
     return null;
   }
 }

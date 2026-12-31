@@ -72,19 +72,18 @@ jobs:
         with:
           version: 10.33.2
 
+      # Self-hosted macOS runner keeps persistent local pnpm/Go caches under $HOME;
+      # disable remote GitHub Actions Cache here to avoid redundant multi-minute transfers.
       - name: Install Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: pnpm
 
       - name: Install Go
         uses: actions/setup-go@v6
         with:
           go-version: 1.26.4
-          cache-dependency-path: |
-            packages/host-go/go.sum
-            packages/proxies-go/go.sum
+          cache: false
 
       - name: Scan publication source for public English
         run: node scripts/check-public-english.mjs --ref "${{ github.sha }}"
@@ -282,20 +281,96 @@ jobs:
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           RELEASE_DIR=packages/desktop/release
+          # Order the two largest artifacts first so they upload concurrently.
           ASSETS=(
             "${RELEASE_DIR}/Gian-${VERSION}-arm64.dmg"
-            "${RELEASE_DIR}/Gian-${VERSION}-arm64.dmg.blockmap"
             "${RELEASE_DIR}/Gian-${VERSION}-arm64.zip"
+            "${RELEASE_DIR}/Gian-${VERSION}-arm64.dmg.blockmap"
             "${RELEASE_DIR}/Gian-${VERSION}-arm64.zip.blockmap"
             "${RELEASE_DIR}/latest-mac.yml"
             "${RELEASE_DIR}/gian-tool-skill-${VERSION}.tar.gz"
             "${RELEASE_DIR}/SHA256SUMS"
           )
-          gh release create "${GIAN_RELEASE_TAG}" \
-            "${ASSETS[@]}" \
-            --draft --target "$GITHUB_SHA" --generate-notes \
-            --notes "Signed RC. Awaiting explicitly authorized Desktop acceptance." \
-            --title "Gian ${GIAN_RELEASE_TAG}"
+
+          # Create the draft release shell once (idempotent if the same-SHA draft already exists).
+          EXISTING_DRAFT="$(gh release view "${GIAN_RELEASE_TAG}" \
+            --json databaseId,isDraft,targetCommitish \
+            --jq '[.databaseId, .isDraft, .targetCommitish] | @tsv' 2>/dev/null || true)"
+          if [[ -n "${EXISTING_DRAFT}" ]]; then
+            IFS=$'\t' read -r RELEASE_ID IS_DRAFT TARGET_SHA <<< "${EXISTING_DRAFT}"
+            if [[ "${IS_DRAFT}" != "true" || "${TARGET_SHA}" != "${GITHUB_SHA}" || -z "${RELEASE_ID}" ]]; then
+              echo "Existing release ${GIAN_RELEASE_TAG} does not match draft target ${GITHUB_SHA}" >&2
+              exit 1
+            fi
+          else
+            gh release create "${GIAN_RELEASE_TAG}" \
+              --draft --target "$GITHUB_SHA" --generate-notes \
+              --notes "Signed RC. Awaiting explicitly authorized Desktop acceptance." \
+              --title "Gian ${GIAN_RELEASE_TAG}"
+            RELEASE_ID="$(gh release view "${GIAN_RELEASE_TAG}" --json databaseId --jq '.databaseId')"
+          fi
+          test -n "${RELEASE_ID}"
+
+          upload_asset() {
+            local asset="$1"
+            local name expected_size expected_digest attempt existing
+            local asset_id asset_state asset_size asset_digest
+            name="$(basename "${asset}")"
+            expected_size="$(wc -c < "${asset}" | tr -d '[:space:]')"
+            expected_digest="sha256:$(shasum -a 256 "${asset}" | awk '{print $1}')"
+
+            for attempt in 1 2 3; do
+              if gh release upload "${GIAN_RELEASE_TAG}" "${asset}"; then
+                return 0
+              fi
+              echo "Upload attempt ${attempt} failed for ${name}; checking draft asset state..." >&2
+              existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" \
+                --jq ".[] | select(.name == \"${name}\") | [.id, .state, .size, (.digest // \"\")] | @tsv" 2>/dev/null || true)"
+              if [[ -n "${existing}" ]]; then
+                IFS=$'\t' read -r asset_id asset_state asset_size asset_digest <<< "${existing}"
+                if [[ "${asset_state}" == "uploaded" ]]; then
+                  if [[ "${asset_size}" == "${expected_size}" && ( -z "${asset_digest}" || "${asset_digest}" == "${expected_digest}" ) ]]; then
+                    echo "Asset ${name} is already uploaded with matching size and digest." >&2
+                    return 0
+                  fi
+                  echo "Asset ${name} already exists in uploaded state with mismatched metadata." >&2
+                  return 1
+                fi
+                if [[ "${asset_state}" == "starter" && -n "${asset_id}" ]]; then
+                  echo "Deleting incomplete starter asset ${name} (id ${asset_id}) before retry..." >&2
+                  gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >/dev/null 2>&1 || true
+                fi
+              fi
+              if [[ "${attempt}" -lt 3 ]]; then
+                sleep $((attempt * 5))
+              fi
+            done
+            echo "Failed to upload ${name} after 3 attempts." >&2
+            return 1
+          }
+
+          # Upload distinct assets with bounded concurrency (2) compatible with macOS bash 3.2.
+          MAX_CONCURRENCY=2
+          FAILED=0
+          i=0
+          while [[ "${i}" -lt "${#ASSETS[@]}" ]]; do
+            PIDS=()
+            j=0
+            while [[ "${j}" -lt "${MAX_CONCURRENCY}" && "${i}" -lt "${#ASSETS[@]}" ]]; do
+              upload_asset "${ASSETS[${i}]}" &
+              PIDS+=("$!")
+              i=$((i + 1))
+              j=$((j + 1))
+            done
+            for PID in "${PIDS[@]}"; do
+              if ! wait "${PID}"; then
+                FAILED=1
+              fi
+            done
+            if [[ "${FAILED}" -ne 0 ]]; then
+              exit 1
+            fi
+          done
 
       - name: Verify exact draft release assets
         env:

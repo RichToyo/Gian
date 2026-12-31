@@ -9,11 +9,13 @@
  * again, and answered three seconds later.
  *
  * `&firstreply=<case>`: the setting for all bots, and Inbox's own choice:
- * `off`, `on`, `strict`, `model`, `best`, or why it can't (`unsupported`,
- * `agentoff`, `paused`, `mismatch`, `invalid`, `unverified`, `ineligible`,
- * `nothere`). `old` plays a Host without all of it. The whole bot is one of
+ * `off`, `on`, `strict`, `model`, `best`, with a model and thinking of its
+ * agent (`agy`, `family`, `inmodel`, `kimi`, `nolevel`), or why it can't
+ * (`unsupported`, `agentoff`, `paused`, `mismatch`, `invalid`, `unverified`,
+ * `ineligible`, `nottold`, `nothere`). `old` plays a Host without all of it. The whole bot is one of
  * that agent: its session, models, thinking and approval too.
  */
+import offers from '../../test/fixtures/first-reply-offers.json' with { type: 'json' };
 import { seededAgents } from './agents-seed.js';
 
 type Raw = Record<string, unknown>;
@@ -50,35 +52,43 @@ const FRONT: Record<string, Raw> = {
   off: { mode: 'off', state: 'off', override: false, enforcement: 'strict' },
   on: { mode: 'ack', state: 'ready', override: false, enforcement: 'strict' },
   strict: { mode: 'ack', state: 'ready', override: true, enforcement: 'strict' },
-  model: { mode: 'ack', state: 'ready', override: true, enforcement: 'strict', model: 'haiku', effort: 'low' },
-  best: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'codex', model: 'gpt-5.5-mini', effort: 'low' },
+  model: { mode: 'ack', state: 'ready', override: true, enforcement: 'strict', model: 'opus', effort: 'xhigh' },
+  best: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'codex', model: 'gpt-5.5-mini', effort: 'high' },
+  agy: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'io.gian.antigravity', model: 'gemini-3.1-pro', effort: 'high' },
+  // This family has no low thinking: nothing chosen is medium here.
+  family: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'io.gian.antigravity', model: 'gemini-3-flash' },
+  nothinking: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'kimi', model: 'kimi-lite' },
+  inmodel: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'io.gian.antigravity', model: 'gemini-2.5-flash-high' },
+  kimi: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'kimi', model: 'kimi-k3', effort: 'high' },
+  kimioff: { mode: 'ack', state: 'ready', override: true, enforcement: 'best_effort', agentId: 'kimi' },
+  nottold: { mode: 'ack', state: 'configured', stateReason: 'unverified', override: true, enforcement: '', agentId: 'kimi' },
   unsupported: { mode: 'ack', state: 'configured', stateReason: 'unsupported_agent', override: false, enforcement: '', agentId: 'grok' },
   agentoff: { mode: 'ack', state: 'configured', stateReason: 'unsupported_agent', override: true, enforcement: '' },
   paused: { mode: 'ack', state: 'configured', stateReason: 'paused', override: true, enforcement: 'strict' },
   // Its next turn is Codex's, its conversation is still Claude Code's.
-  mismatch: { mode: 'ack', state: 'configured', stateReason: 'agent_mismatch', override: true, enforcement: '', agentId: 'codex', model: 'gpt-5.5-mini', effort: 'low' },
+  mismatch: { mode: 'ack', state: 'configured', stateReason: 'agent_mismatch', override: true, enforcement: '', agentId: 'codex' },
   // Chosen when the agent still listed it.
   invalid: { mode: 'ack', state: 'configured', stateReason: 'invalid_settings', override: true, enforcement: 'strict', model: 'claude-sonnet-4-5', effort: 'low' },
   unverified: { mode: 'ack', state: 'configured', stateReason: 'unverified', override: true, enforcement: '' },
-  ineligible: { mode: 'ack', state: 'configured', stateReason: 'ineligible_proxy', override: true, enforcement: 'best_effort', agentId: 'kimi', effort: 'low' },
+  ineligible: { mode: 'ack', state: 'configured', stateReason: 'ineligible_proxy', override: true, enforcement: 'best_effort', agentId: 'kimi' },
   nothere: { mode: 'ack', state: 'configured', stateReason: 'request_path_disabled', override: true, enforcement: '' },
 };
 const select = (id: string, displayName: string, binding: string, choices: Array<[string, string]>) => ({
   id, displayName, binding, control: 'select', required: true, defaultValue: choices[0]![0], choices: choices.map(([value, name]) => ({ value, displayName: name })) });
-/** What the agents offer, in the form of their own connectors. */
-const OFFERS: Record<string, { name: string; model: string; effort: string | null; approval: string | null; models?: Raw[]; configOptions?: Raw[]; specialCatalogs?: Raw }> = {
-  claude: { name: 'Claude Code', model: 'claude-opus', effort: 'high', approval: 'ask' },
-  codex: { name: 'Codex', model: 'gpt-5.5', effort: 'medium', approval: 'ask', models: [
-    { id: 'gpt-5.5', model: 'gpt-5.5', displayName: 'GPT-5.5', description: '', hidden: false, isDefault: true, defaultEffort: 'medium', supportedEfforts: ['low', 'medium', 'high'] },
-    { id: 'gpt-5.5-mini', model: 'gpt-5.5-mini', displayName: 'GPT-5.5 mini', description: '', hidden: false, isDefault: false, defaultEffort: 'low', supportedEfforts: ['low', 'medium'] }] },
-  grok: { name: 'Grok', model: 'grok-4.6', effort: null, approval: null, specialCatalogs: { model: 'model', thinking: 'reasoning_effort', approvalMode: 'permission_mode' }, configOptions: [
-    select('model', 'Model', 'turn', [['grok-4.6', 'Grok 4.6'], ['grok-fast', 'Grok Fast']]),
-    select('reasoning_effort', 'Thinking', 'turn', [['high', 'High'], ['low', 'Low']]),
-    select('permission_mode', 'Mode', 'turn', [['default', 'Default'], ['auto', 'Auto'], ['always_approve', 'Always approve']])] },
-  kimi: { name: 'Kimi', model: 'kimi', effort: null, approval: null, specialCatalogs: { model: 'model', thinking: 'thinking', approvalMode: 'approval_mode' }, configOptions: [
-    select('model', 'Model', 'turn', [['kimi', 'Kimi']]),
-    select('thinking', 'Thinking', 'turn', [['on', 'On'], ['off', 'Off']]),
-    select('approval_mode', 'Approval mode', 'turn', [['manual', 'Manual'], ['yolo', 'Yolo'], ['auto', 'Auto']])] },
+/** What the agents offer, in the form of their own connectors: a list, and that of one model where the connector can be asked for it. */
+interface Offer { catalogRevision?: string; configOptions: Raw[]; specialCatalogs: Raw }
+const OFFERS: Record<string, { name: string; model: string; effort: string | null; approval: string | null; list: Offer; resolve?: Record<string, Offer> }> = {
+  claude: { name: 'Claude Code', model: 'opus', effort: 'high', approval: 'ask', ...offers.claude },
+  codex: { name: 'Codex', model: 'gpt-5.5', effort: 'medium', approval: 'ask', list: offers.codex.list },
+  'io.gian.antigravity': { name: 'Antigravity', model: 'gemini-3.1-pro', effort: 'high', approval: null, ...offers['io.gian.antigravity'] },
+  kimi: { name: 'Kimi', model: 'kimi-k2.5', effort: 'on', approval: null, ...offers.kimi },
+  grok: { name: 'Grok', model: 'grok-4.6', effort: null, approval: null, list: { specialCatalogs: { model: 'model', thinking: 'reasoning_effort' }, configOptions: [
+    select('model', 'Model', 'turn', [['grok-4.6', 'Grok 4.6'], ['grok-fast', 'Grok Fast']]), select('reasoning_effort', 'Thinking', 'turn', [['high', 'High'], ['low', 'Low']])] } },
+};
+/** How each of them asks before it acts. */
+const APPROVAL: Record<string, Array<[string, string]>> = {
+  claude: [['ask', 'Ask'], ['auto', 'Auto']], codex: [['ask', 'Ask for approval'], ['auto', 'Approve for me'], ['full-access', 'Full access']],
+  'io.gian.antigravity': [['default', 'Default'], ['auto', 'Auto']], kimi: [['manual', 'Manual'], ['yolo', 'Yolo'], ['auto', 'Auto']], grok: [['default', 'Default'], ['auto', 'Auto'], ['always_approve', 'Always approve']],
 };
 
 /** `sessions`: those of the harness, where the bot has its own. */
@@ -132,7 +142,7 @@ export function setUpAnswersSeed(params: URLSearchParams, tell: (frame: unknown)
     const withFront = (bot: Raw) => (bot.id === 'inbox' && choice && !old ? { ...bot, agentId: front.agentId, front, ...(waits ? { pendingAgentId: front.agentId } : {}), ...(choice === 'paused' ? { pausedAt: 1 } : {}) } : bot);
     if (choice && url === '/api/pa/bots') {
       const page = await (await harness(input, init)).json() as { bots: Raw[]; agents: Raw[] };
-      return json({ ...page, bots: page.bots.map(withFront), agents: Object.entries(OFFERS).map(([id, one]) => ({ id, name: one.name, proxy: id, canRunBots: 'yes', enabled: id !== 'claude' || choice !== 'agentoff', defaults: { model: '' } })) });
+      return json({ ...page, bots: page.bots.map(withFront), agents: Object.entries(OFFERS).map(([id, one]) => ({ id, name: one.name, pluginId: id, proxy: id, canRunBots: 'yes', enabled: id !== 'claude' || choice !== 'agentoff', defaults: { model: '' } })) });
     }
     if ((which === 'plain' || which === 'paused') && url === '/api/pa/bots') {
       const page = await (await harness(input, init)).json() as { bots: Raw[] };
@@ -142,8 +152,12 @@ export function setUpAnswersSeed(params: URLSearchParams, tell: (frame: unknown)
       return json({ agents: Object.entries(OFFERS).map(([id, one]) => ({ ...seededAgents()[0]!, id, name: one.name, proxy: id, executor: id, pluginId: id, proxyName: one.name, enabled: id !== 'claude' || choice !== 'agentoff' })) });
     }
     if (choice && url === '/api/capabilities') return json({ features: { agentLaunch: true, themeSkins: true, agentSwitch: true } });
-    if (choice && runs !== 'claude' && url.startsWith(`/api/proxy/${runs}/`)) {
-      return json({ models: offer.models ?? [], modes: [], slashCommands: [], capabilities: {}, configOptions: offer.configOptions ?? [], ...(offer.specialCatalogs ? { specialCatalogs: offer.specialCatalogs } : {}) });
+    const proxy = choice ? /^\/api\/proxy\/([^/]+)\/(capabilities|models|catalog\/resolve)/.exec(url) : null, told = OFFERS[proxy?.[1] ?? ''];
+    if (proxy && told) {
+      if (choice === 'nottold') return json({ error: 'agent proxy not connected' }, 503);
+      const model = (body.turnConfig as Raw | undefined)?.model as string | undefined, offer = (proxy[2] === 'catalog/resolve' && told.resolve?.[model ?? '']) || told.list;
+      return json({ models: [], modes: [], slashCommands: [], input: [], capabilities: told.resolve ? { 'catalog.resolve': 1 } : {}, resolvedDefaults: { sessionConfig: {}, turnConfig: {} }, ...offer,
+        configOptions: [...offer.configOptions, select('approval_mode', 'Approval', 'turn', APPROVAL[proxy[1]!]!)], specialCatalogs: { ...offer.specialCatalogs, approvalMode: 'approval_mode' } });
     }
     if (choice && url === '/api/pa/bots/inbox' && method === 'PATCH' && body.front) {
       const { mode, ...rest } = body.front as Raw;

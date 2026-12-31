@@ -48,7 +48,7 @@ func newIMFlow(ctx context.Context, store *sqlite.DB, engine *pa.Engine, session
 	if !disabled && err == nil && (!found || value == "true") {
 		logger.Info("messages for assistants run on the request store")
 		f := newIMRequestFlow(store, engine, sessions, logger)
-		f.front = &paFront{db: store, sessions: sessions, engine: engine}
+		f.front = &paFront{db: store, sessions: sessions, engine: engine, logger: logger}
 		return f
 	}
 	return newIMReplies(store, engine, tracker, logger)

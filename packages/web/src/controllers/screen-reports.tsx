@@ -4,11 +4,13 @@ import { desktopBridge } from '../desktop-bridge.js';
 import type { Locale } from '../i18n/messages.js';
 import { visibleSessionOf } from '../notifications.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
+import { useWindowInUse } from '../window-focus.js';
 import { useScreen } from '../workbench/on-screen.js';
 
 /**
  * What follows from what is on the screen (workbench/on-screen.ts): the desktop
- * app hears it, to keep quiet about it, and the sessions among it are read. A
+ * app hears it, to keep quiet about it, and the sessions among it are read while
+ * the owner has the window in front of them. A
  * component of its own, so that the app isn't drawn again for it.
  */
 export function ScreenReports({ sessions, ops, ready, locale }: {
@@ -19,6 +21,7 @@ export function ScreenReports({ sessions, ops, ready, locale }: {
   locale: Locale;
 }): null {
   const screen = useScreen();
+  const inUse = useWindowInUse();
 
   useEffect(() => {
     const notifications = desktopBridge()?.notifications;
@@ -41,6 +44,7 @@ export function ScreenReports({ sessions, ops, ready, locale }: {
       tries.current.clear();
       return;
     }
+    if (!inUse) return;
     for (const sessionId of screen.sessions) {
       const session = sessions.get(sessionId);
       if (session?.unread !== 1 || session.status === 'running' || session.status === 'pending') continue;
@@ -50,6 +54,6 @@ export function ScreenReports({ sessions, ops, ready, locale }: {
       const run = ops.dispatch('session.setUnread', { sessionId, unread: false });
       tries.current.set(sessionId, { runId: run.id, updatedAt: session.updated_at });
     }
-  }, [screen.sessions, sessions, ops, ready]);
+  }, [screen.sessions, sessions, ops, ready, inUse]);
   return null;
 }

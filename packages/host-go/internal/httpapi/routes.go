@@ -473,6 +473,9 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 				Payload: map[string]any{"type": "settings:appearance", "appearance": updated.AppearanceKeys()},
 			})
 		}
+		if _, changed := patch["notifications"]; changed && deps.Bus != nil {
+			deps.Bus.Publish(bus.Event{Topic: "settings:notifications", Payload: updated.Notifications})
+		}
 		if _, changed := patch["conversation_link_target"]; changed {
 			if deps.WSHub != nil {
 				deps.WSHub.Broadcast(ws.OutboundMessage{

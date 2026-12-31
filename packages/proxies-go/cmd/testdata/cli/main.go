@@ -44,7 +44,7 @@ func main() {
 		return
 	}
 	if slices.Contains(os.Args[3:], "--version") {
-		fmt.Println(map[string]string{"agy": "1.5.29", "codex": "codex-cli 0.178.0", "claude": "2.1.100 (Claude Code)", "grok": "grok 1.0.116", "kimi": "kimi, version 2.10.1", "pi": "1.12.0", "mcode": "0.9.3", "zcode": "zcode 0.18.4"}[kind])
+		fmt.Println(map[string]string{"agy": "1.5.29", "codex": "codex-cli 0.178.0", "claude": "2.1.100 (Claude Code)", "grok": "grok 1.0.122", "kimi": "kimi, version 2.10.1", "pi": "1.12.0", "mcode": "0.9.4", "zcode": "zcode 0.18.4"}[kind])
 		return
 	}
 	// Reap the grandchild ourselves even under a non-reaping container init.
@@ -97,9 +97,9 @@ func main() {
 					if os.Args[3] != "acp" || p["clientCapabilities"].(obj)["auth"].(obj)["terminal"] != true {
 						panic("invalid MiniMax ACP handshake")
 					}
-					info = obj{"name": "minimax-code", "version": "0.9.3"}
+					info = obj{"name": "minimax-code", "version": "0.9.4"}
 				} else if kind == "grok" {
-					info = obj{"name": "grok", "version": "1.0.116"}
+					info = obj{"name": "grok", "version": "1.0.122"}
 				}
 				reply(id, obj{"protocolVersion": 1, "agentInfo": info, "agentCapabilities": obj{
 					"loadSession": true, "mcpCapabilities": obj{"http": true}, "sessionCapabilities": obj{"resume": obj{}, "close": obj{}, "list": obj{}},

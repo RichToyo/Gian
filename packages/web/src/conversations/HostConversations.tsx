@@ -30,6 +30,10 @@ import { useT } from '../i18n/index.js';
 import type { BotLook } from './ConversationMessages.js';
 import { ConversationSidebar, type SidebarRowActions } from './ConversationSidebar.js';
 import { imRequest } from '../api.js';
+import { runMarkThreadsRead } from '../operations/conversations.js';
+import { setNotificationLevel, type NotificationLevel } from './notification-level.js';
+import { toast } from '../feedback.js';
+import { subscribeWindowInUse, useWindowInUse, windowInUse } from '../window-focus.js';
 import { timelineItems, visibleReadAck } from './thread-model.js';
 import { ConversationView, type FocusRequest, type ImSurface, type RightPane } from './ConversationView.js';
 import { ConversationStore } from './conversation-store.js';
@@ -39,7 +43,7 @@ import type { AnswerActions } from './AnswerHere.js';
 import { charterOf, type BotProfileData } from './BotProfile.js';
 import { useMentionCounts } from './mention-counts.js';
 import { nextWaiting } from '../ui/index.js';
-import { buildImSidebar, isActiveRow, isSecurityConversation, localPresence, remotePresence } from './im-sidebar-model.js';
+import { buildImSidebar, isActiveRow, isSecurityConversation, localPresence, newsOf, remotePresence } from './im-sidebar-model.js';
 import { botWaiting } from './waiting.js';
 import { useLocalImExtras } from './local-im-extras.js';
 import { countDrafts, draftChannelsKey, subscribeDrafts } from './scope-memory.js';
@@ -277,9 +281,12 @@ const NO_THREADS: readonly FollowedThread[] = [];
  * Mark a conversation read from the sidebar (v0.8.2 WS-5b): read its latest
  * page and acknowledge every top-level message the Host delivered, through
  * the same read route the open conversation uses (`PUT
- * /api/pa/channels/:channelId/reads`). Thread replies keep their own reads.
+ * /api/pa/channels/:channelId/reads`). Thread replies keep their own reads,
+ * except where the row counts them.
  */
 export async function markConversationRead(store: ConversationStore, channelId: string): Promise<boolean> {
+  // The row's number has the threads in it, on a Host that says one (v0.8.7).
+  if ((store.entry(channelId)?.badge ?? 0) > 0) await runMarkThreadsRead({ channelId }).catch(() => undefined);
   const history = await store.loadHistory(channelId);
   if (!history) return false;
   const seqs = timelineItems(history).flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
@@ -287,6 +294,13 @@ export async function markConversationRead(store: ConversationStore, channelId: 
   if (acked) await store.loadDirectory().catch(() => undefined);
   return acked;
 }
+
+const setLevel = (store: ConversationStore, channelId: string, level: NotificationLevel | null, t: (key: string) => string): void => {
+  void setNotificationLevel(store, channelId, level).catch(error => {
+    console.warn('Could not set what notifies', channelId, error);
+    toast({ kind: 'error', message: t('im.notify.failed') });
+  });
+};
 
 const markRead = (store: ConversationStore, channelId: string): void => {
   void markConversationRead(store, channelId).catch(error => console.warn('Could not mark the conversation read', channelId, error));
@@ -299,6 +313,10 @@ export async function leaveConversation(store: ConversationStore, channelId: str
   await imRequest(`conversations/${encodeURIComponent(channelId)}/members/${encodeURIComponent(owner.id)}`, 'DELETE');
   await store.loadDirectory().catch(() => undefined);
 }
+
+/** Nothing on the screen is being read while the window is in the back. */
+const NOTHING_SHOWN: ReadonlySet<string> = new Set();
+const isShown = (channelId: string): boolean => windowInUse() && onScreen().conversations.has(channelId);
 
 /** Local IM (0.8 PRD §4.2): Threads, Later, Drafts, Channels and one DMs section. */
 export function HostConversationsSidebar({ runtime, bots, waits, activeKey, actions }: {
@@ -332,9 +350,12 @@ export function HostConversationsSidebar({ runtime, bots, waits, activeKey, acti
       const channelId = row.kind === 'channel' ? row.entry.channelId : row.channelId;
       if (channelId) markRead(runtime.store, channelId);
     },
+    setLevel: (channelId, level) => setLevel(runtime.store, channelId, level, t),
     leave: row => { void leaveConversation(runtime.store, row.entry.channelId).catch(error => console.warn('Could not leave the channel', row.entry.channelId, error)); },
-  }), [runtime, hasPages]);
-  const { conversations: shown } = useScreen();
+  }), [runtime, hasPages, t]);
+  const { conversations } = useScreen();
+  const inUse = useWindowInUse();
+  const shown = inUse ? conversations : NOTHING_SHOWN;
   const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, shown, ...(waits ? { waits } : {}),
     drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions }),
   [snapshot.directory, bots, waits, shown, draftsKey, mentions]);
@@ -513,6 +534,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   /** Settings › Chat language pair (IM translation). */
   translation?: TranslationPreferences | null;
 }) {
+  const t = useT();
   // The right pane beside the conversation (R-UI1, 0.7.6). A request (a notification, a followed thread, Needs you, a
   // decision card) wins; else what the owner left open here, kept while the
   // app runs (the tab remounts when another tab comes forward).
@@ -560,10 +582,11 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     forwardTargets: () => forwardTargets(runtime, bots),
     leave: (id: string) => leaveConversation(runtime.store, id),
     markRead: (id: string) => markRead(runtime.store, id),
+    setLevel: (id, level) => setLevel(runtime.store, id, level, t),
     ...(onMessageBot ? { message: onMessageBot } : {}),
     ...(onSearchEverywhere ? { searchEverywhere: onSearchEverywhere } : {}),
     ...(workerPane ? { worker: workerPane } : {}),
-  } : null), [runtime, bots, waits, onOpenInBot, onMessageBot, onSearchEverywhere, onGone, workerPane]);
+  } : null), [runtime, bots, waits, onOpenInBot, onMessageBot, onSearchEverywhere, onGone, workerPane, t]);
   // Cmd+F: the Search panel, or its box when it is open.
   useFindKey(active && im !== null, tabRef, () => {
     const box = tabRef.current?.querySelector<HTMLInputElement>('.cv-sp input[type="search"]');
@@ -641,6 +664,9 @@ export function HostThreadsTab({ runtime, bots, onOpen, onOpenWorker, onResolve 
   );
 }
 
+/** The number on a conversation's tab: that of its row. */
+const tabCount = (entry: ConversationDirectoryEntry): number => entry.badge ?? entry.unread;
+
 /** Compact signature of IM unread counts (and followed thread unread count)
  *  so workbench tab badges stay live without re-rendering on other store ticks. */
 export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | null): string {
@@ -657,7 +683,8 @@ export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | nu
       const dir = store.getSnapshot().directory;
       let sig = '';
       for (const entry of dir) {
-        if (entry.unread > 0) sig += `${entry.channelId}:${entry.unread},`;
+        const n = tabCount(entry);
+        if (n > 0) sig += `${entry.channelId}:${n},`;
       }
       const tUnread = followed?.getSnapshot().unreadThreadCount ?? 0;
       return tUnread > 0 ? `${sig}|t:${tUnread}` : sig;
@@ -665,19 +692,27 @@ export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | nu
   );
 }
 
-/** Whether anything in IM is unread (the rail's dot): a conversation that isn't
- *  on the screen (the sidebar doesn't count that either), or a thread. */
-export function useImUnread(runtime: HostConversationsRuntime | null): boolean {
+/** What the rail says about IM: how many unread messages are addressed to the
+ *  owner, the sum of the rows' numbers (a Host since v0.8.7); else whether
+ *  anything is unread, in a conversation or in a followed thread. What is on
+ *  the screen being read counts as little as in the sidebar. */
+export function useImNews(runtime: HostConversationsRuntime | null): { count: number; unread: boolean } {
   const store = runtime?.store ?? null;
   const followed = runtime?.followed ?? null;
-  return useSyncExternalStore(
+  // One number, for a stable snapshot: how many, or -1 for a dot.
+  const news = useSyncExternalStore(
     useCallback((listener: () => void) => {
-      const unsubscribe = [store?.subscribe(listener), followed?.subscribe(listener), subscribeOnScreen(listener)];
+      const unsubscribe = [store?.subscribe(listener), followed?.subscribe(listener), subscribeOnScreen(listener), subscribeWindowInUse(listener)];
       return () => { for (const stop of unsubscribe) stop?.(); };
     }, [store, followed]),
-    () => (followed?.getSnapshot().unreadThreadCount ?? 0) > 0
-      || (store?.getSnapshot().directory.some(entry => entry.unread > 0 && !onScreen().conversations.has(entry.channelId)) ?? false),
+    () => {
+      const rows = store?.getSnapshot().directory.map(entry => newsOf(entry, isShown(entry.channelId))) ?? [];
+      const count = rows.reduce((sum, row) => sum + (row.badge ?? 0), 0);
+      if (count > 0) return count;
+      return rows.some(row => row.unread > 0) || (followed?.getSnapshot().unreadThreadCount ?? 0) > 0 ? -1 : 0;
+    },
   );
+  return { count: Math.max(0, news), unread: news < 0 };
 }
 
 /** Tab title, icon, and unread count for a conversation, Threads, Later or Drafts. */
@@ -706,7 +741,7 @@ export function describeHostTab(runtime: HostConversationsRuntime | null,
   const bot = entry?.kind === 'dm' ? bots.find(item => entry.members.some(member => member.kind === 'bot' && member.id.replace(/^bot_/, '') === item.id)) : undefined;
   const peer = entry?.kind === 'dm' && !bot && !security ? entry.members.find(member => member.kind !== 'owner') : undefined;
   const title = bot?.name ?? entry?.title ?? waiting ?? t('ide.chat.unavailable');
-  const unread = entry?.unread ?? 0;
+  const unread = entry ? tabCount(entry) : 0;
   return {
     title,
     icon: security ? <Shield size={16} aria-hidden />

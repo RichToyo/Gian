@@ -632,8 +632,11 @@ type WakeEvent struct {
 type BotMessageRequest struct {
 	// IM DMs and direct owner messages share the same search scope.
 	IMWake bool `json:"-"`
-	// QuietCompletion marks background/automated wakes so they do not flip
-	// the bot's Bots-view session unread flag on completion.
+	// QuietCompletion says that the end of this turn is no news: it neither flips the
+	// unread flag of the bot's own session nor notifies. It says nothing about what the bot
+	// posts into a conversation meanwhile: a message there reaches the owner by the rules of
+	// imv2/attention.go, also in a turn that nobody but the bot knows of. So a background
+	// turn that posts nothing stays silent, and a bot's answer to somebody doesn't.
 	QuietCompletion      bool             `json:"-"`
 	Key                  string           `json:"key,omitempty"`
 	Text                 string           `json:"text"`

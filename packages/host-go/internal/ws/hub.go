@@ -372,14 +372,20 @@ func (h *Hub) BroadcastBadge(count int) {
 }
 
 // BroadcastAttention validates and sends a strictly typed AttentionEnvelope
-// (SessionAttentionMessage or ScheduleConfirmationAttentionMessage) to both full
-// and attention clients. Returns an error without sending if validation fails.
+// (SessionAttentionMessage, ScheduleConfirmationAttentionMessage or MessageAttentionMessage)
+// to both full and attention clients. Returns an error without sending if validation fails.
 func (h *Hub) BroadcastAttention(env AttentionEnvelope) error {
 	if env == nil {
 		return fmt.Errorf("ws: nil attention envelope")
 	}
 	if err := env.Validate(); err != nil {
 		return fmt.Errorf("ws: invalid attention envelope: %w", err)
+	}
+	if m, ok := env.(MessageAttentionMessage); ok {
+		h.Broadcast(OutboundMessage{Type: "attention", Payload: m, Only: ModeAttention})
+		m.Type = "im:attention"
+		h.Broadcast(OutboundMessage{Type: m.Type, Payload: m, Only: ModeFull})
+		return nil
 	}
 	h.Broadcast(OutboundMessage{
 		Type:    "attention",
@@ -609,7 +615,7 @@ func (c *Client) shouldReceive(msg OutboundMessage) bool {
 	c.modeMu.RLock()
 	defer c.modeMu.RUnlock()
 
-	if !c.authed {
+	if !c.authed || msg.Only != "" && msg.Only != c.mode {
 		return false
 	}
 	if c.mode == ModeAttention {

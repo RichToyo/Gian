@@ -2,7 +2,18 @@
 
 Generated from the structured changelog, newest Proxy version first. Original publication and later repository distributions are recorded separately; missing historical details are not invented.
 
-Release combination snapshot: Proxy **0.8.0**, Runtime **1.5.30**. These are distribution targets, not this machine's installed state.
+Release combination snapshot: Proxy **0.8.1**, Runtime **1.6.4**. These are distribution targets, not this machine's installed state.
+
+## 0.8.1
+
+First published: 2026-12-24T07:33:00Z (UTC).
+
+- [RichToyo/Gian-Proxies distribution](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-antigravity-v0.8.1): 2026-12-24T07:33:00Z.
+- CLI: 1.6.4 (Manifest compatibility declaration, not local installation state).
+
+### Changed
+
+- Proxy 0.8.1 ships Antigravity CLI (agy) 1.6.4 as a strict POSIX USTAR archive. Real account, Provider and Desktop acceptance are not claimed. [Source 1](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-antigravity-v0.8.1) [Source 2](https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-antigravity-v0.8.1/gian-proxy-antigravity-0.8.1-darwin-arm64.tar.gz.manifest.json)
 
 ## 0.8.0
 

@@ -14,4 +14,4 @@ The name and icon stay in the title. Installation actions and progress follow th
 
 ## Current release-target snapshot
 
-Proxy **0.1.7** uses Runtime **1.5.24**.
+Proxy **0.8.2** uses Runtime **1.6.6**.

@@ -10,10 +10,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
+
+const frontCatalogResolveTimeout = 500 * time.Millisecond
 
 // FrontSettings describes configuration, not proof of a running restricted
 // session. The Host still checks the proxy's tool inventory at dispatch.
@@ -50,9 +53,38 @@ type FrontOptions struct {
 	model, effort *string
 }
 
-var frontModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,127}$`)
+var frontModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+\[\]-]{0,127}$`)
 
-func ValidFrontModel(model string) bool { return frontModel.MatchString(model) }
+func ValidFrontModel(model string) bool {
+	if !frontModel.MatchString(model) {
+		return false
+	}
+	if strings.Contains(model, "..") || strings.Contains(model, "//") || strings.HasSuffix(model, "/") {
+		return false
+	}
+	inBracket := false
+	bracketLen := 0
+	for i := 0; i < len(model); i++ {
+		switch model[i] {
+		case '[':
+			if inBracket {
+				return false
+			}
+			inBracket = true
+			bracketLen = 0
+		case ']':
+			if !inBracket || bracketLen == 0 {
+				return false
+			}
+			inBracket = false
+		default:
+			if inBracket {
+				bracketLen++
+			}
+		}
+	}
+	return !inBracket
+}
 
 func ValidFrontEffort(effort string) bool {
 	switch effort {
@@ -78,7 +110,7 @@ func botFrontMode(raw json.RawMessage, patch bool) (*frontMode, error) {
 	return &mode, nil
 }
 
-func (e *Engine) validateFront(ctx context.Context, agentID string, opts *FrontOptions, patch bool) error {
+func (e *Engine) validateFront(ctx context.Context, agentID, existingModel string, opts *FrontOptions, patch bool) error {
 	front := &struct {
 		Mode    json.RawMessage `json:"mode"`
 		AgentID string          `json:"agentId"`
@@ -110,19 +142,61 @@ func (e *Engine) validateFront(ctx context.Context, agentID string, opts *FrontO
 	if front.AgentID != "" && front.AgentID != agentID {
 		return fmt.Errorf("%w: quick replies must use the assistant's agent", ErrConflict)
 	}
-	if front.Effort != nil && *front.Effort != "" && !ValidFrontEffort(*front.Effort) {
-		return fmt.Errorf("%w: invalid effort", ErrInvalidArgument)
+	var ag storage.Agent
+	var hasAgent bool
+	loadAgent := func() (storage.Agent, error) {
+		if hasAgent {
+			return ag, nil
+		}
+		var gErr error
+		ag, gErr = e.db.Agents().Get(ctx, agentID)
+		if gErr == nil {
+			hasAgent = true
+		}
+		return ag, gErr
+	}
+	var liveOpts []proxy.ConfigOption
+	var liveLoaded bool
+	loadLiveOpts := func(a storage.Agent) []proxy.ConfigOption {
+		if !liveLoaded {
+			if frontAgent(a) {
+				liveOpts = e.frontCatalogOptions(ctx, a.ID, a.Executor)
+			}
+			liveLoaded = true
+		}
+		return liveOpts
 	}
 	if (mode != nil && *mode == "ack") || (front.Model != nil && *front.Model != "") {
-		ag, err := e.db.Agents().Get(ctx, agentID)
-		if err != nil || !frontAgent(ag) {
+		a, err := loadAgent()
+		if err != nil || !frontAgent(a) {
 			return fmt.Errorf("%w: unsupported quick reply agent", ErrConflict)
 		}
-		if front.Model != nil && *front.Model != "" && !frontModelAllowed(ag, *front.Model) {
+		if front.Model != nil && *front.Model != "" && !frontModelAllowed(a, *front.Model, loadLiveOpts(a)) {
 			return fmt.Errorf("%w: unknown quick reply model", ErrConflict)
 		}
-		if proxy.FrontTier(ag.Executor) == "best_effort" && front.Effort != nil && *front.Effort != "" && *front.Effort != "low" {
-			return fmt.Errorf("%w: quick replies require low effort", ErrInvalidArgument)
+	}
+	if front.Effort != nil && *front.Effort != "" {
+		a, _ := loadAgent()
+		effectiveModel := existingModel
+		if front.Model != nil {
+			effectiveModel = *front.Model
+		}
+		var optsForEffort []proxy.ConfigOption
+		resolvedForModel := false
+		resolveFailed := false
+		if hasAgent {
+			optsForEffort = loadLiveOpts(a)
+			if effectiveModel != "" && len(optsForEffort) > 0 {
+				if resolved, ok, failed := e.frontResolvedCatalogOptions(ctx, a.ID, a.Executor, effectiveModel); ok {
+					optsForEffort = resolved
+					resolvedForModel = true
+				} else if failed {
+					resolveFailed = true
+				}
+			}
+		}
+		if allowed, _ := frontEffortAllowedForModel(a, effectiveModel, *front.Effort, optsForEffort, resolvedForModel, resolveFailed); !allowed {
+			return fmt.Errorf("%w: invalid effort", ErrInvalidArgument)
 		}
 	}
 	opts.model, opts.effort = front.Model, front.Effort
@@ -214,38 +288,260 @@ func frontAgent(a storage.Agent) bool {
 		proxy.CanonicalProviderID(a.Executor) == proxy.CanonicalProviderID(a.PluginID)
 }
 
-// Select only from this exact agent's model list. A provider with no
-// lightweight variant uses low effort without borrowing another agent's model.
-func lightModel(provider, model string) bool {
-	name := strings.ToLower(model)
-	switch provider {
-	case "codex":
-		return strings.HasPrefix(name, "gpt-") && (strings.Contains(name, "mini") || strings.Contains(name, "nano") || strings.Contains(name, "spark"))
-	case "io.gian.antigravity":
-		return strings.HasPrefix(name, "gemini-") && strings.Contains(name, "flash")
-	case "kimi":
-		return strings.HasPrefix(name, "kimi-") && (strings.Contains(name, "turbo") || strings.Contains(name, "instant") || strings.Contains(name, "flash"))
+func (e *Engine) frontCatalogOptions(ctx context.Context, agentID, executor string) []proxy.ConfigOption {
+	if e == nil || e.catalogOptionsProvider == nil || agentID == "" {
+		return nil
+	}
+	opts, err := e.catalogOptionsProvider(ctx, agentID, executor)
+	if err != nil {
+		return nil
+	}
+	return opts
+}
+
+func (e *Engine) frontResolvedCatalogOptions(ctx context.Context, agentID, executor, model string) (opts []proxy.ConfigOption, resolved bool, failed bool) {
+	if e == nil || e.catalogResolveProvider == nil || agentID == "" || model == "" {
+		return nil, false, false
+	}
+	if proxy.CanonicalProviderID(executor) == "codex" {
+		return nil, false, false
+	}
+	rCtx, cancel := context.WithTimeout(ctx, frontCatalogResolveTimeout)
+	defer cancel()
+	opts, ok, err := e.catalogResolveProvider(rCtx, agentID, executor, model)
+	if err != nil {
+		return nil, false, true
+	}
+	if !ok {
+		return nil, false, false
+	}
+	return opts, true, false
+}
+
+func isFrontModelOption(opt proxy.ConfigOption) bool {
+	return opt.Role == "model" || opt.ID == "model"
+}
+
+func findFrontModelOpt(opts []proxy.ConfigOption) *proxy.ConfigOption {
+	for i := range opts {
+		if opts[i].Role == "model" && opts[i].ID != "" {
+			return &opts[i]
+		}
+	}
+	for i := range opts {
+		if opts[i].ID == "model" {
+			return &opts[i]
+		}
+	}
+	return nil
+}
+
+func isFrontEffortOption(opt proxy.ConfigOption) bool {
+	switch opt.Role {
+	case "effort", "thinking", "reasoning_effort", "thought_level", "thinking_level":
+		return true
+	}
+	switch opt.ID {
+	case "effort", "thinking", "thinkingEffort", "reasoning_effort", "thought_level", "thinking_level":
+		return true
 	}
 	return false
 }
 
-func frontModelAllowed(a storage.Agent, model string) bool {
+func findFrontEffortOpt(opts []proxy.ConfigOption) *proxy.ConfigOption {
+	for i := range opts {
+		if isFrontEffortOption(opts[i]) && opts[i].ID != "" {
+			return &opts[i]
+		}
+	}
+	return nil
+}
+
+func hasLiveModelCatalog(opts []proxy.ConfigOption) bool {
+	opt := findFrontModelOpt(opts)
+	if opt == nil {
+		return false
+	}
+	if len(opt.Choices) > 0 {
+		return true
+	}
+	def, ok := opt.DefaultValue.(string)
+	return ok && strings.TrimSpace(def) != ""
+}
+
+func hasAntigravityModelVariantSuffix(model string) bool {
+	for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh", "-max"} {
+		if strings.HasSuffix(model, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func frontEnabledWhenAllowsModel(conditions []proxy.ConfigCondition, modelKey, model string) bool {
+	if len(conditions) == 0 || model == "" {
+		return true
+	}
+	for _, cond := range conditions {
+		if cond.OptionID != modelKey && cond.OptionID != "model" {
+			continue
+		}
+		if len(cond.OneOf) > 0 {
+			matched := false
+			for _, candidate := range cond.OneOf {
+				if frontChoiceMatches(candidate, model) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func frontChoiceMatches(choice any, value string) bool {
+	switch v := choice.(type) {
+	case string:
+		return strings.TrimSpace(v) == value
+	case bool:
+		if v {
+			return value == "on" || value == "true"
+		}
+		return value == "off" || value == "false"
+	default:
+		return false
+	}
+}
+
+func frontOptionHasChoice(opt proxy.ConfigOption, value string) bool {
+	for _, ch := range opt.Choices {
+		if frontChoiceMatches(ch.Value, value) {
+			return true
+		}
+	}
+	if len(opt.Choices) == 0 && opt.Control == "boolean" {
+		switch value {
+		case "on", "off", "true", "false":
+			return true
+		}
+	}
+	return false
+}
+
+func frontModelAllowed(a storage.Agent, model string, liveOpts []proxy.ConfigOption) bool {
 	if !ValidFrontModel(model) {
 		return false
 	}
 	provider := proxy.CanonicalProviderID(a.Executor)
-	if provider != "claude" && !lightModel(provider, model) {
-		return false
-	}
 	if provider == "claude" && model == "haiku" {
 		return true
 	}
+	for _, opt := range liveOpts {
+		if !isFrontModelOption(opt) {
+			continue
+		}
+		if frontOptionHasChoice(opt, model) {
+			return true
+		}
+		if def, ok := opt.DefaultValue.(string); ok && strings.TrimSpace(def) == model {
+			return true
+		}
+	}
 	var cfg struct {
-		Model  string
-		Models []string
+		Model  string   `json:"model"`
+		Models []string `json:"models"`
 	}
 	return json.Unmarshal([]byte(a.ConfigJSON), &cfg) == nil &&
 		(model == cfg.Model || slices.Contains(cfg.Models, model))
+}
+
+func frontEffortFallbackAllowed(a storage.Agent, effort string) bool {
+	if ValidFrontEffort(effort) {
+		return true
+	}
+	switch proxy.CanonicalProviderID(a.Executor) {
+	case "kimi":
+		return effort == "off" || effort == "on"
+	case "codex":
+		return effort == "none" || effort == "minimal"
+	}
+	return false
+}
+
+func frontEffortAllowedForModel(a storage.Agent, model, effort string, liveOpts []proxy.ConfigOption, resolvedForModel, resolveFailed bool) (allowed bool, unverified bool) {
+	if effort == "" {
+		return true, false
+	}
+	provider := proxy.CanonicalProviderID(a.Executor)
+	if provider == "io.gian.antigravity" && model != "" && hasAntigravityModelVariantSuffix(model) {
+		return false, false
+	}
+	modelOpt := findFrontModelOpt(liveOpts)
+	modelKey := "model"
+	defaultModel := ""
+	if modelOpt != nil {
+		if modelOpt.ID != "" {
+			modelKey = modelOpt.ID
+		}
+		if def, ok := modelOpt.DefaultValue.(string); ok {
+			defaultModel = strings.TrimSpace(def)
+		}
+	}
+	effModel := model
+	if effModel == "" {
+		effModel = defaultModel
+	}
+	effortOpt := findFrontEffortOpt(liveOpts)
+
+	if resolvedForModel {
+		if effortOpt == nil {
+			return false, false
+		}
+		if len(effortOpt.EnabledWhen) > 0 && !frontEnabledWhenAllowsModel(effortOpt.EnabledWhen, modelKey, effModel) {
+			return false, false
+		}
+		return frontOptionHasChoice(*effortOpt, effort), false
+	}
+
+	if len(liveOpts) > 0 {
+		isNonDefaultModel := provider != "codex" && model != "" &&
+			((defaultModel != "" && model != defaultModel) || (defaultModel == "" && resolveFailed))
+		if effortOpt != nil {
+			if len(effortOpt.EnabledWhen) > 0 && !frontEnabledWhenAllowsModel(effortOpt.EnabledWhen, modelKey, effModel) {
+				return false, false
+			}
+			// When catalog.resolve timed out or failed for a non-default model,
+			// do not fall back to the default model's effort list to reject a
+			// syntactically valid effort; allow saving as unverified instead.
+			if isNonDefaultModel && resolveFailed {
+				if frontEffortFallbackAllowed(a, effort) {
+					return true, true
+				}
+				return false, false
+			}
+			if frontOptionHasChoice(*effortOpt, effort) {
+				return true, false
+			}
+			if isNonDefaultModel && frontEffortFallbackAllowed(a, effort) {
+				return true, true
+			}
+			return false, false
+		}
+		if modelOpt != nil {
+			if !isNonDefaultModel {
+				return false, false
+			}
+			if frontEffortFallbackAllowed(a, effort) {
+				return true, true
+			}
+			return false, false
+		}
+	}
+
+	return frontEffortFallbackAllowed(a, effort), false
 }
 
 // Remember only negotiated metadata. The next isolated turn must prove its
@@ -267,6 +563,43 @@ func (e *Engine) describeFront(ctx context.Context, b *Bot, agent storage.Agent,
 	f.Enforcement = c.Enforcement
 	f.AgentReady = b.AgentID != "" && frontAgent(agent) && b.PendingAgentID == "" && !b.Paused &&
 		(sessionExecutor == "" || proxy.CanonicalProviderID(sessionExecutor) == f.Provider)
+	var liveOpts []proxy.ConfigOption
+	if f.AgentReady && (f.Model != "" || f.Effort != "") {
+		liveOpts = e.frontCatalogOptions(ctx, b.AgentID, agent.Executor)
+	}
+	var settingsInvalid, settingsUnverified bool
+	if f.AgentReady {
+		if f.Model != "" {
+			if !ValidFrontModel(f.Model) {
+				settingsInvalid = true
+			} else if !frontModelAllowed(agent, f.Model, liveOpts) {
+				if hasLiveModelCatalog(liveOpts) {
+					settingsInvalid = true
+				} else {
+					settingsUnverified = true
+				}
+			}
+		}
+		if !settingsInvalid && f.Effort != "" {
+			effortOpts := liveOpts
+			resolvedForModel := false
+			resolveFailed := false
+			if f.Model != "" && len(liveOpts) > 0 {
+				if resolved, ok, failed := e.frontResolvedCatalogOptions(ctx, b.AgentID, agent.Executor, f.Model); ok {
+					effortOpts = resolved
+					resolvedForModel = true
+				} else if failed {
+					resolveFailed = true
+				}
+			}
+			allowed, effortUnverified := frontEffortAllowedForModel(agent, f.Model, f.Effort, effortOpts, resolvedForModel, resolveFailed)
+			if !allowed {
+				settingsInvalid = true
+			} else if effortUnverified {
+				settingsUnverified = true
+			}
+		}
+	}
 	switch {
 	case !e.requestPath.Load():
 		f.StateReason = "request_path_disabled"
@@ -276,31 +609,16 @@ func (e *Engine) describeFront(ctx context.Context, b *Bot, agent storage.Agent,
 		f.StateReason = "paused"
 	case !f.AgentReady:
 		f.StateReason = "agent_mismatch"
-	case f.Model != "" && !frontModelAllowed(agent, f.Model) || f.Effort != "" && !ValidFrontEffort(f.Effort):
+	case settingsInvalid:
 		f.StateReason = "invalid_settings"
 	case c.Enforcement == "":
 		f.StateReason = "unverified"
 	case !c.Eligible:
 		f.StateReason = "ineligible_proxy"
+	case settingsUnverified:
+		f.StateReason = "unverified"
 	default:
 		f.Eligible = true
-	}
-	if proxy.FrontTier(f.Provider) == "best_effort" {
-		f.Effort = "low"
-		if f.Model == "" {
-			var cfg struct {
-				Model  string
-				Models []string
-			}
-			if json.Unmarshal([]byte(agent.ConfigJSON), &cfg) == nil {
-				for _, model := range append(cfg.Models, cfg.Model) {
-					if ValidFrontModel(model) && lightModel(f.Provider, model) {
-						f.Model = model
-						break
-					}
-				}
-			}
-		}
 	}
 	f.State = "off"
 	if f.Mode == "ack" {

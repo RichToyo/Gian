@@ -4,7 +4,7 @@
 
 Kimi Code Integration connects coding sessions through the Kimi Code 2.7 local server API. Gian displays messages, plans, tools and interactions; the Kimi Runtime owns model work and native sessions. It does not control the Kimi website or parse terminal screens for responses.
 
-The Runtime supplies model and thinking choices. The Go Proxy accepts Kimi Code from 2.7.1 up to, but not including, 3.0.0. The managed baseline is 2.10.2.
+The Runtime supplies model and thinking choices. The Go Proxy accepts Kimi Code from 2.7.1 up to, but not including, 3.0.0. The managed baseline is 2.12.0.
 
 ## 2. Capabilities and limitations
 
@@ -34,7 +34,7 @@ The Runtime owns tool execution. Gian maps interrupt requests to native prompt c
 
 ## 4. Installation and dependencies
 
-Install Kimi Code from Agent Integrations. The managed Runtime target is 2.10.2. Gian verifies the signed Catalog's exact Runtime archive, Proxy, digests, installation plan, extraction result and actual version before activation.
+Install Kimi Code from Agent Integrations. The managed Runtime target is 2.12.0. Gian verifies the signed Catalog's exact Runtime archive, Proxy, digests, installation plan, extraction result and actual version before activation.
 
 ```text
 <dataDir>/runtimes/kimi/<runtime-version>/<artifact-sha256>/kimi
@@ -88,7 +88,7 @@ Use separate Agent HOME directories for different endpoints/accounts. Avoid mach
 | --- | --- | --- |
 | Target differs from a remembered CLI version | Catalog artifact and Manifest compatibility list | Use the certified target, not an arbitrary old/new version |
 | No models or authentication failure | This Agent's KIMI_CODE_HOME | Configure it in its own maintenance terminal |
-| Runtime version refused | The selected binary's `kimi --version` | Use the managed Runtime 2.10.2 or another supported Kimi Code binary |
+| Runtime version refused | The selected binary's `kimi --version` | Use the managed Runtime 2.12.0 or another supported Kimi Code binary |
 | Fork/Sidechat unavailable | Session state, whether the selected turn finished, and whether it is a conversation with Gian tools | Use available actions; do not fabricate a fork. Conversations with Gian tools have no fork, Sidechat or rename |
 | A bot conversation fails to start | The error naming Kimi's reason for its Gian tool server | Retry; check sign-in and network for this Agent's HOME |
 | Restoration times out or becomes invalid | Native session existence and retryability | Preserve history and follow recovery diagnostics |

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,6 +126,7 @@ type liveSession struct {
 	usageSourceKey     string
 	kindReg            *InteractionKindRegistry
 	turnConfigOptions  []proxy.ConfigOption
+	levelCheck         thinkingLevelCheck
 	turnConfigRevision string
 	slashCommands      []proxy.SlashCommand
 	stopWaitTurnID         string
@@ -193,6 +195,8 @@ type proxyOperationState struct {
 // Manager orchestrates sessions, turns, Event Storage v3, durable queues/steering,
 // interactive approvals + Desktop attention emission, sidechats, tasks, usage, and quotas.
 type Manager struct {
+	lastBadge atomic.Int64 // the number on the Dock that was sent last
+
 	db                      *sqlite.DB
 	bus                     *bus.Bus
 	wsHub                   *ws.Hub
@@ -208,6 +212,7 @@ type Manager struct {
 	paOpenWorkProvider      PAOpenWorkItemsProvider
 	paTurnNote              PATurnNoteProvider
 	paNativeContextProvider PANativeContextProvider
+	paSeedsReady            atomic.Bool
 	localProxies            map[string]string
 	bundledProxies          map[string]string
 	devRuntimeBins          map[string]string
@@ -865,11 +870,13 @@ func (m *Manager) getPAOpenWorkProvider() PAOpenWorkItemsProvider {
 	return m.paOpenWorkProvider
 }
 
-// CatalogConfigOptionsForAgent returns live advertised proxy ConfigOptions for an
-// agent/executor when a proxy client is already running, or nil if none is live.
-func (m *Manager) CatalogConfigOptionsForAgent(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error) {
+// lookupLiveClientForAgent resolves an already-running proxy client for
+// agentID/executor in strict priority order: supervisor-cached agent client,
+// agent-bound live session client (such as a per-session Bot proxy), and
+// finally a generic executor-level proxy client.
+func (m *Manager) lookupLiveClientForAgent(ctx context.Context, agentID, executor string) *proxy.Client {
 	if m == nil {
-		return nil, nil
+		return nil
 	}
 	var client *proxy.Client
 	if agentID != "" && m.supervisor != nil {
@@ -877,11 +884,25 @@ func (m *Manager) CatalogConfigOptionsForAgent(ctx context.Context, agentID, exe
 			client = c
 		}
 	}
+	if client == nil && agentID != "" && m.db != nil {
+		if ag, err := m.db.Agents().Get(ctx, agentID); err == nil {
+			if c, ok := m.lookupAgentBoundClient(ag); ok && c != nil && !c.IsClosed() {
+				client = c
+			}
+		}
+	}
 	if client == nil && executor != "" {
 		if c, ok := m.lookupProxyClient(ctx, executor); ok && c != nil && !c.IsClosed() {
 			client = c
 		}
 	}
+	return client
+}
+
+// CatalogConfigOptionsForAgent returns live advertised proxy ConfigOptions for an
+// agent/executor when a proxy client is already running, or nil if none is live.
+func (m *Manager) CatalogConfigOptionsForAgent(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error) {
+	client := m.lookupLiveClientForAgent(ctx, agentID, executor)
 	if client == nil {
 		return nil, nil
 	}
@@ -898,17 +919,7 @@ func (m *Manager) ProxyCapabilitiesForAgent(ctx context.Context, agentID, execut
 	if m == nil {
 		return nil
 	}
-	var client *proxy.Client
-	if agentID != "" && m.supervisor != nil {
-		if c, ok := m.supervisor.Get(agentSupervisorKey(agentID)); ok && c != nil && !c.IsClosed() {
-			client = c
-		}
-	}
-	if client == nil && executor != "" {
-		if c, ok := m.lookupProxyClient(ctx, executor); ok && c != nil && !c.IsClosed() {
-			client = c
-		}
-	}
+	client := m.lookupLiveClientForAgent(ctx, agentID, executor)
 	if client != nil {
 		if info, ok := client.ServerInfo(); ok && len(info.Capabilities) > 0 {
 			out := make(map[string]int, len(info.Capabilities))
@@ -1047,6 +1058,10 @@ func (m *Manager) emitSessionAttention(ctx context.Context, msg ws.SessionAttent
 	if err := msg.Validate(); err != nil {
 		return err
 	}
+	if cfg, err := m.db.Settings().Load(ctx); err == nil && !cfg.Notifications.Wants(msg.Kind) {
+		m.emitAttentionBadge(ctx) // the number is about what is unread, not about what notifies
+		return nil
+	}
 	if m.bus != nil {
 		m.bus.Publish(bus.Event{
 			Topic:     "attention",
@@ -1063,8 +1078,16 @@ func (m *Manager) emitSessionAttention(ctx context.Context, msg ws.SessionAttent
 	return nil
 }
 
+// RefreshBadge sends the number on the Dock when it isn't the one that was sent last.
+func (m *Manager) RefreshBadge(ctx context.Context) {
+	if int64(m.BadgeCount(ctx)) != m.lastBadge.Load() {
+		m.emitAttentionBadge(ctx)
+	}
+}
+
 func (m *Manager) emitAttentionBadge(ctx context.Context) {
 	count := m.BadgeCount(ctx)
+	m.lastBadge.Store(int64(count))
 	badge := ws.AttentionBadgeMessage{Type: "attention:badge", Count: count}
 	if m.bus != nil {
 		m.bus.Publish(bus.Event{
@@ -2837,7 +2860,13 @@ func (m *Manager) syncLegacyTurnConfig(ctx context.Context, updated storage.Sess
 				} else {
 					targetID := existingKeys[0]
 					if len(advertisedOpts) > 0 {
-						if resolved, ok := resolveLegacyThinkingOptionID(advertisedOpts, val); ok {
+						selectedModel := ""
+						if curModel, ok := merged["model"]; ok && curModel != nil {
+							selectedModel = strings.TrimSpace(fmt.Sprint(curModel))
+						} else if updated.Model != nil {
+							selectedModel = strings.TrimSpace(*updated.Model)
+						}
+						if resolved, ok := resolveLegacyThinkingOptionIDForModel(advertisedOpts, selectedModel, val); ok {
 							targetID = resolved
 						}
 					}
@@ -4156,6 +4185,9 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 			return err
 		}
 		tr.newID = uuid.NewString()
+		if !tr.sourceTurnID.Valid || tr.sourceTurnID.String == "" {
+			tr.sourceTurnID = sql.NullString{String: tr.oldID, Valid: true}
+		}
 		turnMap[tr.oldID] = tr.newID
 		copiedTurns = append(copiedTurns, tr)
 	}
@@ -4212,7 +4244,14 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 			if !ok {
 				continue
 			}
-			if _, err := m.events.AppendEvent(ctx, dstSessionID, newTurnID, ev.CallID, ev.Type, ev.Data); err != nil {
+			callID := ev.CallID
+			if mappedCallID, mapped := turnMap[callID]; mapped {
+				callID = mappedCallID
+			} else if ev.Type == "state.turn-started" || ev.Type == "state.turn-completed" {
+				callID = newTurnID
+			}
+			data, _ := remapForkedEventData(ev.Data, ev.Type, newTurnID, turnMap)
+			if _, err := m.events.AppendEvent(ctx, dstSessionID, newTurnID, callID, ev.Type, data); err != nil {
 				return err
 			}
 		}
@@ -4221,6 +4260,52 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 		}
 	}
 	return nil
+}
+
+// remapForkedEventData clones only modified maps and remaps session-local turn ID
+// fields (turnId, turn_id) to the forked child session's turn ID while preserving
+// provider/fork lineage fields (sourceTurnId, source_turn_id) verbatim.
+func remapForkedEventData(data map[string]any, evType, newTurnID string, turnMap map[string]string) (map[string]any, bool) {
+	if len(data) == 0 {
+		return data, false
+	}
+	var out map[string]any
+	ensureClone := func() {
+		if out == nil {
+			out = make(map[string]any, len(data))
+			for k, v := range data {
+				out[k] = v
+			}
+		}
+	}
+	isTurnLifecycle := evType == "state.turn-started" || evType == "state.turn-completed"
+	for k, v := range data {
+		switch k {
+		case "turnId", "turn_id":
+			if oldID, ok := v.(string); ok {
+				if mapped, exists := turnMap[oldID]; exists && mapped != oldID {
+					ensureClone()
+					out[k] = mapped
+				} else if isTurnLifecycle && newTurnID != "" && oldID != "" && oldID != newTurnID {
+					ensureClone()
+					out[k] = newTurnID
+				}
+			}
+		case "sourceTurnId", "source_turn_id":
+			continue
+		default:
+			if nested, ok := v.(map[string]any); ok {
+				if remapped, changed := remapForkedEventData(nested, evType, newTurnID, turnMap); changed {
+					ensureClone()
+					out[k] = remapped
+				}
+			}
+		}
+	}
+	if out != nil {
+		return out, true
+	}
+	return data, false
 }
 
 // ReplaySession validates contiguous stream/sequence identity, projects every replayed event
@@ -4635,11 +4720,12 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			if err := m.recordToolDeliveryErr(context.WithoutCancel(ctx), steerDeliveryID, in.SessionID, activeTurnID, activeTurnNum, in.QueueID, "dispatching"); err != nil {
 				return DeliveryReceipt{}, err
 			}
+			steerInput, _, accepted := m.providerInput(ctx, in, items)
 			if _, err := client.TurnSteer(ctx, proxy.TurnSteerParams{
 				SessionID: in.SessionID,
 				StreamID:  streamID,
 				TurnID:    activeTurnID,
-				Input:     m.providerInput(ctx, in, items),
+				Input:     steerInput,
 			}); err != nil {
 				if !isCapabilityNotSupportedErr(err) && (isTurnEndedSteerErr(err) || (isDefinitePreAckError(err) && !m.isTurnStillActive(in.SessionID, activeTurnID))) {
 					return m.queueMissedSteer(ctx, in, items, activeTurnID, steerDeliveryID)
@@ -4661,6 +4747,9 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			`, steerDeliveryID)
 			steerData := map[string]any{
 				"text": in.Text, "input": items, "context_items": in.ContextItems, "composer_document": in.ComposerDocument,
+			}
+			if accepted != nil {
+				accepted()
 			}
 			addMessageMetadata(steerData, in.SessionID, in.SendID, items, imFilesFor(ctx, steerDeliveryID))
 			if steerDeliveryID != "" {
@@ -4843,32 +4932,110 @@ func configOptionSupportsValue(opt proxy.ConfigOption, val string) bool {
 	return false
 }
 
+func isValidExplicitThinkingValue(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || len(trimmed) > 128 {
+		return false
+	}
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return false
+		}
+	}
+	return true
+}
+
+func configOptionMatchesModel(opt proxy.ConfigOption, selectedModel string) bool {
+	if selectedModel == "" {
+		return true
+	}
+	check := func(conds []proxy.ConfigCondition) bool {
+		for _, cond := range conds {
+			if cond.OptionID != "model" || len(cond.OneOf) == 0 {
+				continue
+			}
+			matched := false
+			for _, v := range cond.OneOf {
+				if strings.TrimSpace(fmt.Sprint(v)) == selectedModel {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+		return true
+	}
+	return check(opt.VisibleWhen) && check(opt.EnabledWhen)
+}
+
+func selectThinkingOptionID(candidates []proxy.ConfigOption, selectedModel, val string) (string, bool) {
+	if len(candidates) == 0 {
+		return "", false
+	}
+	if selectedModel != "" {
+		for _, opt := range candidates {
+			if configOptionMatchesModel(opt, selectedModel) && configOptionSupportsValue(opt, val) {
+				return opt.ID, true
+			}
+		}
+		for _, opt := range candidates {
+			if configOptionMatchesModel(opt, selectedModel) {
+				return opt.ID, true
+			}
+		}
+	}
+	for _, opt := range candidates {
+		if configOptionSupportsValue(opt, val) {
+			return opt.ID, true
+		}
+	}
+	return candidates[0].ID, true
+}
+
 // resolveLegacyThinkingOptionID maps a legacy session.ThinkingEffort value to
 // the provider's advertised turn config option ID, preferring explicit role
 // metadata before falling back to known canonical thinking option IDs. When
 // advertisedOpts is empty, it returns "effort" to preserve legacy fallback
-// behavior for unhydrated sessions.
+// behavior for unhydrated sessions. When a thinking/effort option key is
+// advertised, explicit valid values are passed through under that key even if
+// they are absent from the initial default-model choice list so the proxy can
+// validate them for the selected model.
 func resolveLegacyThinkingOptionID(advertisedOpts []proxy.ConfigOption, val string) (string, bool) {
+	return resolveLegacyThinkingOptionIDForModel(advertisedOpts, "", val)
+}
+
+func resolveLegacyThinkingOptionIDForModel(advertisedOpts []proxy.ConfigOption, selectedModel, val string) (string, bool) {
+	if !isValidExplicitThinkingValue(val) {
+		return "", false
+	}
+	trimmedVal := strings.TrimSpace(val)
 	if len(advertisedOpts) == 0 {
 		return "effort", true
 	}
+	trimmedModel := strings.TrimSpace(selectedModel)
+
+	var roleCandidates []proxy.ConfigOption
 	for _, opt := range advertisedOpts {
-		if isThinkingOptionRole(opt.Role) {
-			if opt.ID != "" && configOptionSupportsValue(opt, val) {
-				return opt.ID, true
-			}
-			return "", false
+		if isThinkingOptionRole(opt.Role) && opt.ID != "" {
+			roleCandidates = append(roleCandidates, opt)
 		}
 	}
+	if len(roleCandidates) > 0 {
+		return selectThinkingOptionID(roleCandidates, trimmedModel, trimmedVal)
+	}
+
+	var knownCandidates []proxy.ConfigOption
 	for _, candidateID := range knownThinkingOptionIDs {
 		for _, opt := range advertisedOpts {
 			if opt.ID == candidateID {
-				if configOptionSupportsValue(opt, val) {
-					return opt.ID, true
-				}
-				return "", false
+				knownCandidates = append(knownCandidates, opt)
 			}
 		}
+	}
+	if len(knownCandidates) > 0 {
+		return selectThinkingOptionID(knownCandidates, trimmedModel, trimmedVal)
 	}
 	return "", false
 }
@@ -4960,12 +5127,35 @@ func (m *Manager) dispatchReservedTurn(
 			effectiveTurnCfg["model"] = v
 		}
 	}
+	selectedModel := ""
+	if rawModel, ok := turnCfg["model"]; ok && rawModel != nil {
+		if s, ok := rawModel.(string); ok {
+			selectedModel = strings.TrimSpace(s)
+		}
+	}
+	if selectedModel == "" {
+		if rawModel, ok := effectiveTurnCfg["model"]; ok && rawModel != nil {
+			if s, ok := rawModel.(string); ok {
+				selectedModel = strings.TrimSpace(s)
+			}
+		}
+	}
+	if selectedModel == "" && sess.Model != nil {
+		selectedModel = strings.TrimSpace(*sess.Model)
+	}
 	if sess.ThinkingEffort != nil {
 		if v := strings.TrimSpace(*sess.ThinkingEffort); v != "" {
-			optID, ok := resolveLegacyThinkingOptionID(advertisedOpts, v)
-			if !ok && proxy.CanonicalProviderID(sess.Executor) == "codex" {
+			optID, ok := resolveLegacyThinkingOptionIDForModel(advertisedOpts, selectedModel, v)
+			if !ok && proxy.CanonicalProviderID(sess.Executor) == "codex" && isValidExplicitThinkingValue(v) {
 				// Never silently drop a Codex effort lock because the catalog is stale.
 				optID, ok = "effort", true
+			}
+			if ok && !hasExplicitThinkingConfig(turnCfg, optID) {
+				model, _ := turnCfg["model"].(string)
+				if model = strings.TrimSpace(model); model == "" {
+					model, _ = effectiveTurnCfg["model"].(string)
+				}
+				ok = !m.leaveOutThinkingLevel(ctx, sess, ls, client, advertisedOpts, strings.TrimSpace(model), optID, v)
 			}
 			if ok && !hasExplicitThinkingConfig(turnCfg, optID) {
 				if len(advertisedOpts) == 0 {
@@ -4976,7 +5166,7 @@ func (m *Manager) dispatchReservedTurn(
 						}
 					}
 				} else {
-					for _, key := range knownThinkingOptionIDs {
+					for _, key := range collectExistingThinkingKeys(effectiveTurnCfg, advertisedOpts) {
 						if key != optID {
 							delete(effectiveTurnCfg, key)
 						}
@@ -5154,7 +5344,7 @@ func (m *Manager) dispatchReservedTurn(
 		onTurnReserved(ctx, sess.ID, turnID, inQueueID, deliveryID)
 	}
 
-	provInput, memInjectedBytes := m.providerInputWithMetrics(ctx, in, items)
+	provInput, memInjectedBytes, accepted := m.providerInput(ctx, in, items)
 	if note := m.turnNote(ctx, sess.ID, deliveryID); note != "" {
 		provInput = append(provInput, proxy.InputItem{Type: "text", Text: note})
 	}
@@ -5186,6 +5376,9 @@ func (m *Manager) dispatchReservedTurn(
 		return DeliveryReceipt{}, err
 	}
 
+	if accepted != nil {
+		accepted()
+	}
 	return DeliveryReceipt{
 		OriginBound: bindOrigin && d.Origin != nil,
 		DeliveryID:  deliveryID,
@@ -7199,9 +7392,10 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 
 	router := m.getInteractionRouter()
 	routeToSupervisor := router != nil && router.ShouldRouteWorkerInteraction(ctx, sess.ID)
-	// A Worker is quiet for the owner because its assistant looks after it. When the assistant
-	// can't take the request, the owner is the only one left who can.
-	ownerCanSee := !sess.QuietForOwner || m.isAssistantWorker(ctx, sess.ID)
+	// A Worker is quiet for the owner because its assistant looks after it, and a session-spawned
+	// child session is quiet on completion because it is hidden from the owner's session list.
+	// When no assistant handles a pending request, the owner is the only one left who can.
+	ownerCanSee := !sess.QuietForOwner || m.isAssistantWorker(ctx, sess.ID) || isSessionSpawnedChild(sess)
 	notifyOwner := ownerCanSee && !routeToSupervisor
 	showToOwner := func(ctx context.Context, tx *sql.Tx) error {
 		if err := approvalWrite(tx.ExecContext(ctx, `
@@ -7281,9 +7475,9 @@ func (m *Manager) handleInteractionRequested(ctx context.Context, sess storage.S
 
 	emitOwnerAttention := func(attCtx context.Context) {
 		// M1 Rebase Item 3: Strictly valid ws.SessionAttentionMessage passing @gian/shared isAttentionMessage!
-		sessName := sess.ID
-		if sess.Name != nil && *sess.Name != "" {
-			sessName = *sess.Name
+		sessName := ""
+		if sess.Name != nil {
+			sessName = ws.AttentionSessionName(*sess.Name)
 		}
 		attKind := "approval"
 		attEvent := "approval_needed"
@@ -7382,6 +7576,11 @@ func (m *Manager) isAssistantWorker(ctx context.Context, sessionID string) bool 
 	var worker bool
 	_ = m.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pa_assignments WHERE session_id = ?)`, sessionID).Scan(&worker)
 	return worker
+}
+
+// isSessionSpawnedChild reports whether this session was created by another internal session.
+func isSessionSpawnedChild(sess storage.Session) bool {
+	return sess.CreatedByActorKind != nil && *sess.CreatedByActorKind == "internal_session"
 }
 
 // addWhilePending runs add in one transaction with a check that nobody has answered the
@@ -7858,8 +8057,8 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 
 func (m *Manager) emitTurnAttention(ctx context.Context, sess storage.Session, turnID string, turn int, status string) {
 	name := ""
-	if sess.Name != nil && ws.IsSafeAttentionSessionName(*sess.Name) {
-		name = *sess.Name
+	if sess.Name != nil {
+		name = ws.AttentionSessionName(*sess.Name)
 	}
 	kind, event, body := "turn-completed", "turn_complete", "Turn complete"
 	if status == "failed" {
@@ -9246,7 +9445,7 @@ func (m *Manager) PendingItems(ctx context.Context, limit int) ([]MenubarTodo, i
 
 	all := []MenubarTodo{}
 	for _, s := range sessions {
-		// A quiet session appears only for a request that its assistant could not take.
+		// A quiet session appears only for a pending request shown to the owner.
 		if s.QuietForOwner && !shown[interBySession[s.ID].ID] {
 			continue
 		}

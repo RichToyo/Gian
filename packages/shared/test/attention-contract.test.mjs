@@ -8,6 +8,9 @@ import {
   attentionBurstKey,
   attentionSessionName,
   formatAttentionBurstBody,
+  isAttentionMessage,
+  messageRefCovers,
+  messageRefId,
   parseAttentionLookup,
   parseAttentionServerFrame,
   safeAttentionSessionName,
@@ -220,4 +223,25 @@ test('burst coalescer keys non-urgent targets and respects window, clock skew, a
   coalescer.record('k3', coalescer.evaluate('k3', 'id-3', 3_000), 3_000);
   assert.deepEqual(coalescer.evaluate('k1', 'id-4', 4_000), { coalesced: false, notificationId: 'id-4', count: 1 });
   assert.deepEqual(coalescer.evaluate('k2', 'id-5', 4_000), { coalesced: true, notificationId: 'id-2', count: 2 });
+});
+
+test('a message in the IM: its words, its place, and nothing else (v0.8.7)', () => {
+  const message = {
+    type: 'attention', id: 'im:m7', kind: 'message', event: 'mention', timestamp: 1, title: 'Robin mentioned you in #build', body: 'Ready', conversation: '#build',
+    target: { type: 'channel_entry', channel_id: 'c1', epoch: '1', root_id: 'm3', entry_id: 'm7' }, inbox_ref: { id: messageRefId('c1', 'm3'), generation: 7 },
+  };
+  assert.equal(isAttentionMessage(message), true);
+  const { conversation: _none, ...unnamed } = message;
+  const wrong = {
+    'no text': { ...message, body: '' }, 'too long a text': { ...message, body: 'x'.repeat(513) }, 'no conversation': unnamed,
+    'another event': { ...message, event: 'turn_complete' }, 'a session behind it': { ...message, session_id: 's1' },
+    'about a session': { ...message, target: { type: 'session', session_id: 's1', turn: 1 } }, 'an item of the inbox': { ...message, inbox_ref: { id: 'approval:1', generation: 7 } },
+  };
+  for (const [name, value] of Object.entries(wrong)) assert.equal(isAttentionMessage(value), false, name);
+  assert.deepEqual([messageRefId('c1', null), messageRefId('c1', 'm3')], ['im:c1', 'im:c1/m3']);
+  assert.deepEqual(['im:c1', 'im:c1/m3', 'im:c12', 'im:c12/m3'].map(id => messageRefCovers('im:c1', id)), [true, true, false, false]);
+  // Joined by the place, whoever writes; a thread and its channel apart.
+  const key = (root, id, generation = 7) => attentionBurstKey({ ...message, id, inbox_ref: { id: messageRefId('c1', root), generation } });
+  assert.equal(key('m3', 'a'), key('m3', 'b', 8));
+  assert.notEqual(key('m3', 'a'), key(null, 'a'));
 });

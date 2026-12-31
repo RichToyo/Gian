@@ -31,7 +31,7 @@ export interface BotFront {
 }
 
 /** A save for one bot. `mode: null` goes back to the setting for all; what is left out stays as it is, and an empty model or effort is the agent's default. */
-export interface BotFrontChange { mode?: QuickReplyMode | null; model?: string; effort?: string }
+export interface BotFrontChange { mode?: QuickReplyMode | null; model?: string; effort?: string; /** Whose they are: the Host refuses them once the bot has another agent. */ agentId?: string }
 
 export interface QuickReplySettings { mode: QuickReplyMode; pathOn: boolean }
 

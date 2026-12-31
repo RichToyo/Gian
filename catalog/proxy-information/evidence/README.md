@@ -4,7 +4,10 @@ Collected on 2026-09-20, with later publication records appended in the same fil
 
 - releases.json: public Release pages for the shipping Proxies, excluding drafts and prereleases. Distribution records remain the captured RichLogic/Gian and RichLogic/Gian-Proxies coordinates.
 - manifests.json: Manifest sidecars for those records, each checked against the SHA-256 published with the GitHub asset. Old recommended CLI fields and newer verifiedVersions are both kept, and they stay distinct.
-- current-combinations.json: the managed-target basis taken from a previously downloaded and signature-checked Catalog. It is not this machine's active state.
+- current-combinations.json: six combinations from signed Catalog 95. The ZCode
+  entry has a separate `historicalCatalog` reference to Catalog 93 and is not
+  active in Catalog 95. MiniMax Code and Pi have no published entries yet.
+  Do not infer installed versions or new release evidence from candidate pins.
 - dsh-bridge-versions.json: versions read from dsh-bridge/package.json at the corresponding old public Git tag. That proves a source combination only. It does not replace archive integrity or a real run.
 
 Old Release bodies are often generated cross-Proxy compare links, for example from a Claude tag to a Codex tag. That link is not Codex's user-facing changelog. changelog.json uses only attributable Manifest differences, confirmed source fixes, and public release facts. Everything else is metadata-only.

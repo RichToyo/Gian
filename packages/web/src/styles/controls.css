@@ -222,6 +222,10 @@ body[data-theme="dark"] .ui-tip { --tip-bg: color-mix(in oklab, var(--text-inv),
   background: inherit;
   transform: translate(-50%, -50%) rotate(45deg);
 }
+/* Cut after whole lines. The space under the last one is a border: in a padding
+   the next line would show. */
+.ui-tip[data-cut] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--tip-lines); overflow: hidden; padding-bottom: 0; border-bottom: var(--tip-pad-y) solid transparent; }
+.ui-tip:is([data-cut], :not([data-side]))::after { display: none; }
 .ui-tip[data-side="above"]::after { left: var(--tip-at); top: 100%; }
 .ui-tip[data-side="below"]::after { left: var(--tip-at); top: 0; }
 .ui-tip[data-side="right"]::after { left: 0; top: var(--tip-at); }

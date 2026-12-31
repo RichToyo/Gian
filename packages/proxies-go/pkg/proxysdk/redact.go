@@ -224,13 +224,36 @@ func RedactSensitiveText(input string) string {
 	return redactPlainText(input)
 }
 
+func hasBearerOrBasic(s string) bool {
+	return strings.Contains(s, "Bearer") || strings.Contains(s, "bearer") ||
+		strings.Contains(s, "Basic") || strings.Contains(s, "basic")
+}
+
+func hasKnownKeyPrefix(s string) bool {
+	return strings.Contains(s, "sk-") || strings.Contains(s, "gh") ||
+		strings.Contains(s, "xox") || strings.Contains(s, "AIza") || strings.Contains(s, "AKIA")
+}
+
 func redactPlainText(input string) string {
-	s := redactResumeRefValues(input)
-	s = resumeQueryRe.ReplaceAllString(s, "${1}"+RedactedPlaceholder)
-	s = bearerTokenRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
-	s = inlineSecretRe.ReplaceAllString(s, "${1}="+RedactedPlaceholder)
-	s = openAIKeyRe.ReplaceAllString(s, RedactedPlaceholder)
-	s = jwtTokenRe.ReplaceAllString(s, RedactedPlaceholder)
+	s := input
+	if strings.Contains(s, ":") {
+		s = redactResumeRefValues(s)
+	}
+	if strings.Contains(s, "=") {
+		s = resumeQueryRe.ReplaceAllString(s, "${1}"+RedactedPlaceholder)
+	}
+	if hasBearerOrBasic(s) {
+		s = bearerTokenRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
+	}
+	if strings.Contains(s, "=") {
+		s = inlineSecretRe.ReplaceAllString(s, "${1}="+RedactedPlaceholder)
+	}
+	if strings.Contains(s, "sk-") {
+		s = openAIKeyRe.ReplaceAllString(s, RedactedPlaceholder)
+	}
+	if strings.Contains(s, "eyJ") {
+		s = jwtTokenRe.ReplaceAllString(s, RedactedPlaceholder)
+	}
 	return s
 }
 
@@ -274,46 +297,58 @@ func RedactShellCommandText(command string) string {
 }
 
 func redactShellSecrets(command string) string {
-	s := headerArgRe.ReplaceAllStringFunc(command, func(match string) string {
-		parts := headerArgRe.FindStringSubmatch(match)
-		if !namesCredential(parts[2]) {
-			return match
-		}
-		return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
-	})
-	s = credFlagPairRe.ReplaceAllStringFunc(s, func(match string) string {
-		parts := credFlagPairRe.FindStringSubmatch(match)
-		if len(parts) < 4 || !namesCredential(parts[2]) {
-			return match
-		}
-		return parts[1] + parts[2] + "=" + RedactedPlaceholder
-	})
-	s = shellEnvAssign.ReplaceAllStringFunc(s, func(match string) string {
-		parts := shellEnvAssign.FindStringSubmatch(match)
-		if len(parts) < 4 || !IsSensitiveKey(parts[2]) {
-			return match
-		}
-		return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
-	})
-	s = credFlagSpaceRe.ReplaceAllStringFunc(s, func(match string) string {
-		parts := credFlagSpaceRe.FindStringSubmatch(match)
-		if len(parts) < 4 || parts[3] == "=" || parts[3] == ":=" || !namesCredential(parts[2]) {
-			return match
-		}
-		flag, val := parts[1]+parts[2], parts[3]
-		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
-			if len(val) == 2 {
+	s := command
+	if strings.Contains(s, ":") && (strings.Contains(s, "-H") || strings.Contains(s, "-h")) {
+		s = headerArgRe.ReplaceAllStringFunc(s, func(match string) string {
+			parts := headerArgRe.FindStringSubmatch(match)
+			if !namesCredential(parts[2]) {
 				return match
 			}
-			q := string(val[0])
-			return flag + " " + q + RedactedPlaceholder + q
+			return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
+		})
+	}
+	if strings.Contains(s, "=") {
+		if strings.Contains(s, "-") {
+			s = credFlagPairRe.ReplaceAllStringFunc(s, func(match string) string {
+				parts := credFlagPairRe.FindStringSubmatch(match)
+				if len(parts) < 4 || !namesCredential(parts[2]) {
+					return match
+				}
+				return parts[1] + parts[2] + "=" + RedactedPlaceholder
+			})
 		}
-		if strings.HasPrefix(val, "-") {
-			return match
-		}
-		return flag + " " + RedactedPlaceholder
-	})
-	return shellBearerRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
+		s = shellEnvAssign.ReplaceAllStringFunc(s, func(match string) string {
+			parts := shellEnvAssign.FindStringSubmatch(match)
+			if len(parts) < 4 || !IsSensitiveKey(parts[2]) {
+				return match
+			}
+			return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
+		})
+	}
+	if strings.Contains(s, "-") {
+		s = credFlagSpaceRe.ReplaceAllStringFunc(s, func(match string) string {
+			parts := credFlagSpaceRe.FindStringSubmatch(match)
+			if len(parts) < 4 || parts[3] == "=" || parts[3] == ":=" || !namesCredential(parts[2]) {
+				return match
+			}
+			flag, val := parts[1]+parts[2], parts[3]
+			if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+				if len(val) == 2 {
+					return match
+				}
+				q := string(val[0])
+				return flag + " " + q + RedactedPlaceholder + q
+			}
+			if strings.HasPrefix(val, "-") {
+				return match
+			}
+			return flag + " " + RedactedPlaceholder
+		})
+	}
+	if hasBearerOrBasic(s) {
+		s = shellBearerRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
+	}
+	return s
 }
 
 // RedactToolText is RedactShellCommandText for a command awaiting an answer and
@@ -334,15 +369,21 @@ func RedactToolText(text string) string {
 		}
 	}
 	s := redactShellSecrets(text)
-	s = urlTokenRe.ReplaceAllStringFunc(s, redactURLSecrets)
-	s = namedValueRe.ReplaceAllStringFunc(s, func(match string) string {
-		parts := namedValueRe.FindStringSubmatch(match)
-		if !IsSensitiveKey(parts[2]) || !looksSecret(parts[4]) {
-			return match
-		}
-		return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
-	})
-	s = knownKeyRe.ReplaceAllString(s, "${1}"+RedactedPlaceholder)
+	if strings.Contains(s, "://") {
+		s = urlTokenRe.ReplaceAllStringFunc(s, redactURLSecrets)
+	}
+	if strings.Contains(s, ":") {
+		s = namedValueRe.ReplaceAllStringFunc(s, func(match string) string {
+			parts := namedValueRe.FindStringSubmatch(match)
+			if !IsSensitiveKey(parts[2]) || !looksSecret(parts[4]) {
+				return match
+			}
+			return parts[1] + parts[2] + parts[3] + RedactedPlaceholder
+		})
+	}
+	if hasKnownKeyPrefix(s) {
+		s = knownKeyRe.ReplaceAllString(s, "${1}"+RedactedPlaceholder)
+	}
 	return redactPlainText(s)
 }
 

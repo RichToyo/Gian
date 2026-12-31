@@ -2587,7 +2587,7 @@ export function updatePaBot(
 }
 
 /** One bot's quick first reply (v0.8.6): its own choice, or `mode: null` for the setting for all. */
-export function setPaBotFirstReply(botId: string, front: { mode?: 'off' | 'ack' | null; model?: string; effort?: string }): Promise<{ bot: BotView }> {
+export function setPaBotFirstReply(botId: string, front: { mode?: 'off' | 'ack' | null; model?: string; effort?: string; agentId?: string }): Promise<{ bot: BotView }> {
   return paWrite(paBotPath(botId), 'PATCH', { front });
 }
 

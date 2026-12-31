@@ -2,7 +2,18 @@
 
 Generated from the structured changelog, newest Proxy version first. Original publication and later repository distributions are recorded separately; missing historical details are not invented.
 
-Release combination snapshot: Proxy **0.8.0**, Runtime **0.177.4**. These are distribution targets, not this machine's installed state.
+Release combination snapshot: Proxy **0.8.1**, Runtime **0.180.0**. These are distribution targets, not this machine's installed state.
+
+## 0.8.1
+
+First published: 2026-12-24T07:34:08Z (UTC).
+
+- [RichToyo/Gian-Proxies distribution](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-codex-v0.8.1): 2026-12-24T07:34:08Z.
+- CLI: 0.180.0 (Manifest compatibility declaration, not local installation state).
+
+### Changed
+
+- Proxy 0.8.1 ships Codex 0.180.0 as a strict POSIX USTAR archive. Real account, Provider and Desktop acceptance are not claimed. [Source 1](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-codex-v0.8.1) [Source 2](https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-codex-v0.8.1/gian-proxy-codex-0.8.1-darwin-arm64.tar.gz.manifest.json)
 
 ## 0.8.0
 

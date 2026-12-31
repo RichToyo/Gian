@@ -121,24 +121,15 @@ export class OverlayPage {
   ): Promise<OverlayPage> {
     const page = await openPage(browser, width, height, scale);
     await page.addInitScript(() => {
-      const bridge = { image: '', captures: 0, claims: true, completed: [] as unknown[], result: true as unknown, cancelled: 0, painted: 0, refresh: () => {} };
+      const bridge = { image: '', captures: 0, claims: true, completed: [] as unknown[], result: true as unknown, cancelled: 0, painted: 0, report: undefined as unknown, refresh: (_capture: unknown) => {}, clear: () => {} };
       Object.assign(window, {
         bridge,
         gianScreenshotOverlay: {
-          getCapture: async () => {
-            bridge.captures++;
-            return {
-              captureId: 'capture-1',
-              imagePngBytes: Uint8Array.from(atob(bridge.image), char => char.charCodeAt(0)),
-              targetLabel: 'Example session',
-              clipboardOnly: false,
-            };
-          },
           claim: async () => bridge.claims,
           cancel: async () => { bridge.cancelled++; return true; },
-          painted: () => { bridge.painted++; },
-          onRefresh: (listener: () => void) => { bridge.refresh = listener; },
-          onClear: () => {},
+          painted: (report: unknown) => { bridge.painted++; bridge.report = report; },
+          onRefresh: (listener: (capture: unknown) => void) => { bridge.refresh = listener; },
+          onClear: (listener: () => void) => { bridge.clear = listener; },
           complete: async (_id: string, bytes: Uint8Array, action?: string, extra?: unknown) => {
             bridge.completed.push({ bytes, action, extra });
             return bridge.result;
@@ -158,7 +149,13 @@ export class OverlayPage {
       const { bridge } = window as any;
       if (image) bridge.image = image;
       bridge.painted = 0;
-      bridge.refresh();
+      bridge.captures++;
+      bridge.refresh({
+        captureId: 'capture-1',
+        imagePngBytes: Uint8Array.from(atob(bridge.image), char => char.charCodeAt(0)),
+        targetLabel: 'Example session',
+        clipboardOnly: false,
+      });
     }, png && Buffer.from(png).toString('base64'));
     await this.page.waitForFunction(() => (window as any).bridge.painted === 1);
   }

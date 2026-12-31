@@ -14,12 +14,12 @@ The name and icon stay in the title. Install and update actions and progress com
 
 ## Current release-target snapshot
 
-The candidate release target is Proxy **0.5.4**, Runtime **2.8.1**, pending exact-artifact qualification and publication. The Proxy accepts Kimi Code 2.7.1 and 2.8.1 only. The current signed coordinates remain in ../evidence/current-combinations.json. The version on a user's machine comes from the Host receipt.
+The candidate release target is Proxy **0.8.2**, Runtime **2.12.0**, pending exact-artifact qualification and publication. The Go Proxy accepts stable Kimi Code versions from 2.7.1 up to but excluding 3.0.0. The current signed coordinates remain in ../evidence/current-combinations.json. The version on a user's machine comes from the Host receipt.
 
 Example target location:
 
 ```text
-<dataDir>/runtimes/kimi/2.8.1/<artifact-sha256>/kimi
+<dataDir>/runtimes/kimi/2.12.0/<artifact-sha256>/kimi
 ```
 
 `<dataDir>` comes from the running environment. `<artifact-sha256>` comes from the current signed combination. The UI should consume the Host install plan. The Web does not assemble the path itself. Full coordinates are in ../evidence/current-combinations.json.

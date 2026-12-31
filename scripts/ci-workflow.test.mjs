@@ -374,3 +374,214 @@ test('release and desktop packaging fail closed before expensive builds', async 
     assert.match(desktopPackage.scripts[script], /pnpm run bundle:build:go/);
   }
 });
+
+test('release disables remote Actions Cache only on self-hosted macos-arm64 while keeping ubuntu-latest cache', async () => {
+  const workflow = await readFile(releaseWorkflowUrl, 'utf8');
+  const sourceJob = workflow.slice(workflow.indexOf('  source:'), workflow.indexOf('  macos-arm64:'));
+  const macosJob = workflow.slice(workflow.indexOf('  macos-arm64:'));
+
+  // ubuntu-latest source job retains remote pnpm cache.
+  assert.match(sourceJob, /runs-on: ubuntu-latest/);
+  assert.match(sourceJob, /uses: actions\/setup-node@v6\n\s+with:\n\s+node-version: 24\n\s+cache: pnpm/);
+
+  // self-hosted macos-arm64 disables remote caches on setup-node and setup-go.
+  assert.match(macosJob, /runs-on: \[self-hosted, macOS, ARM64, gian-release-mac\]/);
+  const nodeStep = macosJob.slice(macosJob.indexOf('- name: Install Node.js'), macosJob.indexOf('- name: Install Go'));
+  assert.match(nodeStep, /uses: actions\/setup-node@v6/);
+  assert.match(nodeStep, /node-version: 24/);
+  assert.doesNotMatch(nodeStep, /\bcache:/);
+
+  const goStep = macosJob.slice(macosJob.indexOf('- name: Install Go'), macosJob.indexOf('- name: Scan publication source'));
+  assert.match(goStep, /uses: actions\/setup-go@v6/);
+  assert.match(goStep, /go-version: 1\.26\.4/);
+  assert.match(goStep, /cache: false/);
+  assert.doesNotMatch(goStep, /cache-dependency-path:/);
+});
+
+test('release stages draft shell first and uploads distinct assets with bounded concurrency, starter recovery, and strict failure propagation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gian-release-stage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const version = '1.2.3';
+  const sha = 'a'.repeat(40);
+  const releaseDir = join(root, 'packages', 'desktop', 'release');
+  await mkdir(releaseDir, { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ version }));
+
+  const assetNames = [
+    `Gian-${version}-arm64.dmg`,
+    `Gian-${version}-arm64.zip`,
+    `Gian-${version}-arm64.dmg.blockmap`,
+    `Gian-${version}-arm64.zip.blockmap`,
+    'latest-mac.yml',
+    `gian-tool-skill-${version}.tar.gz`,
+    'SHA256SUMS',
+  ];
+  for (const name of assetNames) {
+    await writeFile(join(releaseDir, name), `fixture:${name}\n`);
+  }
+
+  const release = await readFile(releaseWorkflowUrl, 'utf8');
+  const stageScript = release
+    .split('- name: Stage draft GitHub Release\n')[1]
+    .split('\n      - name: ')[0]
+    .split('run: |')[1];
+
+  const runStage = (scenarioEnv = {}) => {
+    const stateDir = join(root, `state-${Math.random().toString(36).slice(2)}`);
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `
+      mkdir -p "${stateDir}"
+      sleep() { :; }
+      gh() {
+        local cmd="$1"; shift || true
+        if [[ "$cmd" == "release" && "$1" == "view" ]]; then
+          if [[ -n "\${MOCK_EXISTING_DRAFT:-}" ]]; then
+            echo "\${MOCK_EXISTING_DRAFT}"
+            return 0
+          fi
+          if [[ -f "${stateDir}/created" ]]; then
+            echo "999"
+            return 0
+          fi
+          return 1
+        fi
+        if [[ "$cmd" == "release" && "$1" == "create" ]]; then
+          echo "$*" >> "${stateDir}/creates.log"
+          touch "${stateDir}/created"
+          return 0
+        fi
+        if [[ "$cmd" == "release" && "$1" == "upload" ]]; then
+          local tag="$2" file="$3" name
+          name="$(basename "$file")"
+          # Track active concurrency using atomic lock directories.
+          local active_dir="${stateDir}/active"
+          mkdir -p "$active_dir"
+          local slot="${stateDir}/active/\${name}.\${RANDOM}"
+          mkdir "$slot"
+          local current
+          current="$(ls -1 "$active_dir" | wc -l | tr -d '[:space:]')"
+          echo "$current" >> "${stateDir}/concurrency.log"
+          # Call /bin/sleep directly to avoid macOS bash 3.2 subshell bug with the command builtin.
+          /bin/sleep 0.05
+          rmdir "$slot"
+
+          local count_file="${stateDir}/count-\${name}"
+          local count=0
+          if [[ -f "$count_file" ]]; then count="$(cat "$count_file")"; fi
+          count=$((count + 1))
+          echo "$count" > "$count_file"
+
+          if [[ "$name" == "\${MOCK_PERMANENT_FAIL:-}" ]]; then
+            return 1
+          fi
+          if [[ "$name" == "\${MOCK_STARTER_ONCE:-}" && "$count" -eq 1 ]]; then
+            echo "starter" > "${stateDir}/remote-\${name}"
+            return 1
+          fi
+          if [[ "$name" == "\${MOCK_ALREADY_UPLOADED_MATCH:-}" ]]; then
+            echo "uploaded_match" > "${stateDir}/remote-\${name}"
+            return 1
+          fi
+          if [[ "$name" == "\${MOCK_ALREADY_UPLOADED_MISMATCH:-}" ]]; then
+            echo "uploaded_mismatch" > "${stateDir}/remote-\${name}"
+            return 1
+          fi
+          echo "$name" >> "${stateDir}/uploaded.log"
+          return 0
+        fi
+        if [[ "$cmd" == "api" && "$1" == "-X" && "$2" == "DELETE" ]]; then
+          echo "$3" >> "${stateDir}/deleted.log"
+          return 0
+        fi
+        if [[ "$cmd" == "api" ]]; then
+          local jq_expr=""
+          while [[ "$#" -gt 0 ]]; do
+            if [[ "$1" == "--jq" ]]; then jq_expr="$2"; shift 2; else shift; fi
+          done
+          for name in ${assetNames.join(' ')}; do
+            if [[ "$jq_expr" == *"\\"$name\\""* ]]; then
+              local state_file="${stateDir}/remote-\${name}"
+              if [[ -f "$state_file" ]]; then
+                local mode="$(cat "$state_file")"
+                if [[ "$mode" == "starter" ]]; then
+                  printf '777\tstarter\t0\t\n'
+                elif [[ "$mode" == "uploaded_match" ]]; then
+                  local sz dg
+                  sz="$(wc -c < "${releaseDir}/\${name}" | tr -d '[:space:]')"
+                  dg="sha256:$(shasum -a 256 "${releaseDir}/\${name}" | awk '{print $1}')"
+                  printf '888\tuploaded\t%s\t%s\n' "$sz" "$dg"
+                elif [[ "$mode" == "uploaded_mismatch" ]]; then
+                  printf '889\tuploaded\t999999\tsha256:0000\n'
+                fi
+              fi
+              return 0
+            fi
+          done
+          return 0
+        fi
+        return 2
+      }
+      ${stageScript}
+    `], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: 'RichToyo/Gian',
+        GITHUB_SHA: sha,
+        GIAN_RELEASE_TAG: `v${version}`,
+        ...scenarioEnv,
+      },
+    });
+    return { ...result, stateDir };
+  };
+
+  // 1. Fresh run creates draft shell once (without assets) and uploads all 7 distinct assets with concurrency <= 2.
+  const fresh = runStage();
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const creates = (await readFile(join(fresh.stateDir, 'creates.log'), 'utf8')).trim().split('\n');
+  assert.equal(creates.length, 1);
+  assert.doesNotMatch(creates[0], /\.dmg|\.zip|SHA256SUMS/);
+  const uploaded = (await readFile(join(fresh.stateDir, 'uploaded.log'), 'utf8')).trim().split('\n').sort();
+  assert.deepEqual(uploaded, [...assetNames].sort());
+  const observedConcurrency = (await readFile(join(fresh.stateDir, 'concurrency.log'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map(Number);
+  assert.ok(Math.max(...observedConcurrency) <= 2, `concurrency exceeded 2: ${observedConcurrency}`);
+  assert.ok(observedConcurrency.includes(2), `expected parallel overlap of 2: ${observedConcurrency}`);
+
+  // 2. Transient failure leaving a 'starter' asset deletes the starter asset and succeeds on retry.
+  const starterRecovery = runStage({ MOCK_STARTER_ONCE: `Gian-${version}-arm64.zip` });
+  assert.equal(starterRecovery.status, 0, starterRecovery.stderr);
+  assert.match(starterRecovery.stderr, /Deleting incomplete starter asset/);
+  const deleted = (await readFile(join(starterRecovery.stateDir, 'deleted.log'), 'utf8')).trim();
+  assert.equal(deleted, 'repos/RichToyo/Gian/releases/assets/777');
+
+  // 3. Idempotent retry on existing same-SHA draft with already-uploaded matching asset succeeds without re-creating draft.
+  const idempotent = runStage({
+    MOCK_EXISTING_DRAFT: `999\ttrue\t${sha}`,
+    MOCK_ALREADY_UPLOADED_MATCH: `Gian-${version}-arm64.dmg`,
+  });
+  assert.equal(idempotent.status, 0, idempotent.stderr);
+  assert.match(idempotent.stderr, /already uploaded with matching size and digest/);
+  assert.equal(existsSync(join(idempotent.stateDir, 'creates.log')), false);
+
+  // 4. Existing draft targeting a different SHA fails closed.
+  const wrongSha = runStage({ MOCK_EXISTING_DRAFT: `999\ttrue\t${'b'.repeat(40)}` });
+  assert.notEqual(wrongSha.status, 0);
+
+  // 5. Existing non-draft release fails closed.
+  const notDraft = runStage({ MOCK_EXISTING_DRAFT: `999\tfalse\t${sha}` });
+  assert.notEqual(notDraft.status, 0);
+
+  // 6. Existing uploaded asset with mismatched size/digest fails closed without clobbering.
+  const mismatch = runStage({
+    MOCK_EXISTING_DRAFT: `999\ttrue\t${sha}`,
+    MOCK_ALREADY_UPLOADED_MISMATCH: `Gian-${version}-arm64.dmg`,
+  });
+  assert.notEqual(mismatch.status, 0);
+
+  // 7. Permanent failure in a background upload propagates non-zero exit strictly.
+  const permFail = runStage({ MOCK_PERMANENT_FAIL: `Gian-${version}-arm64.zip` });
+  assert.notEqual(permFail.status, 0);
+});

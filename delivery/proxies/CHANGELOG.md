@@ -1,5 +1,33 @@
 # Gian Proxies Changelog
 
+## Catalog 97 candidates - 2026-12-31
+
+- Upgrade Antigravity, Claude, Codex, DSH, Grok, Kimi and ZCode to Proxy 0.8.3,
+  and upgrade MiniMax Code and Pi to Proxy 0.1.1, keeping all nine certified
+  managed Runtime targets unchanged (agy 1.6.6, Claude Code 2.1.358, Codex
+  0.180.0, DeepSeek Harness 0.3.0-rc.5 with Bridge 0.1.16, Grok 1.0.122, Kimi
+  Code 2.12.0, MiniMax Code 0.9.4, Pi 1.12.0 and ZCode 0.18.4).
+- Integrate Proxy Parity Batch 2 across all Go proxies: Wave 2 Claude display,
+  multimodal and session-scoped approval alignment plus Pi usage, MCP, rename
+  and diff parity; Wave 3a Antigravity customization/quota/catalog, MiniMax
+  events/diff/catalog and ZCode discovery/audit fixes; Wave 3b Codex, Kimi and
+  Grok parity, steer ordering, diff/subagent and SESSION_BUSY fixes.
+- Select signed Catalog 96 (`catalog-v1.96.0`) as the base Catalog. Hosted
+  qualification, publication and real account acceptance remain separate from
+  these source changes.
+
+## Catalog 96 candidates - 2026-12-30
+
+- Upgrade Antigravity, Claude, Codex, DSH, Grok, Kimi and ZCode to Proxy 0.8.2.
+  The managed targets are agy 1.6.6, Claude Code 2.1.358, Codex 0.180.0,
+  DeepSeek Harness 0.3.0-rc.5, Grok 1.0.122, Kimi Code 2.12.0 and ZCode 0.18.4.
+- Add MiniMax Code and Pi as Go-only Proxy 0.1.0 candidates with MiniMax Code
+  0.9.4 (ACP) and Pi 1.12.0 (RPC). Use Node 24.24.0 for qualification.
+- Keep DSH Bridge 0.1.16 paired with its exact peer. DSH 0.4.0-rc.2 omits
+  the workflow packages required by the standard and cordis presets.
+- Signed Catalog 95 remains the published baseline. Hosted qualification,
+  publication and real account acceptance are separate from these source changes.
+
 ## Runtime CLI refresh batch - 2026-12-14
 
 - **Codex Proxy 0.4.6 candidate**: Upgrade managed Codex Runtime from `0.177.3` to official `0.177.4` (`rust-v0.177.4` archive `3bde8796…`, 170807262 bytes). No app-server protocol change across `0.177.3 -> 0.177.4` (upstream stops inheriting the source turn's access program for composer predictions, #67501); per-session lanes, bounded interrupts, explicit `approvalsReviewer` routing, `CODEX_HOME` mapping, and ChatGPT subscription quota inspection remain compatible.

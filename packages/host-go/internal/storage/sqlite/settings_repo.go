@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -386,7 +387,8 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 		}
 	}
 	if v, ok := kv["notifications"]; ok {
-		var np storage.NotificationPreferences
+		// What an older version stored lacks the choices for messages: those keep their defaults.
+		np := storage.DefaultNotificationPreferences()
 		if err := json.Unmarshal([]byte(v), &np); err == nil {
 			cfg.Notifications = np
 		}
@@ -472,6 +474,20 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 				if err := applyAppearancePatchToValidated(cur, themePatch, validated, deleted); err != nil {
 					return fmt.Errorf("%w: %s", storage.ErrInvalid, err.Error())
 				}
+			}
+			if changes, ok := validated["notifications"]; ok {
+				cur, err := r.loadFrom(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal([]byte(changes), &cur.Notifications); err != nil {
+					return err
+				}
+				merged, err := json.Marshal(cur.Notifications)
+				if err != nil {
+					return err
+				}
+				validated["notifications"] = string(merged)
 			}
 			if len(deleted) > 0 {
 				delStmt, err := tx.PrepareContext(ctx, `DELETE FROM config WHERE key = ?`)
@@ -649,23 +665,26 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 		return string(b), true, err
 
 	case "notifications":
-		m, err := requireExactObject(raw, "notifications", []string{"enabled", "session_done", "approval_needed", "errors"})
-		if err != nil {
-			return "", false, err
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return "", false, fmt.Errorf("notifications must be an object")
 		}
-		enabled, ok1 := m["enabled"].(bool)
-		done, ok2 := m["session_done"].(bool)
-		approval, ok3 := m["approval_needed"].(bool)
-		errs, ok4 := m["errors"].(bool)
-		if !ok1 || !ok2 || !ok3 || !ok4 {
-			return "", false, fmt.Errorf("notifications fields must be booleans")
+		for _, key := range []string{"enabled", "session_done", "approval_needed", "errors"} {
+			if _, ok := m[key]; !ok {
+				return "", false, fmt.Errorf("notifications.%s is required", key)
+			}
 		}
-		b, err := json.Marshal(storage.NotificationPreferences{
-			Enabled:        enabled,
-			SessionDone:    done,
-			ApprovalNeeded: approval,
-			Errors:         errs,
-		})
+		// A page from before v0.8.7 doesn't know these; PatchWithHook keeps what is stored for them.
+		known := []string{"enabled", "session_done", "approval_needed", "errors", "direct_messages", "mentions", "channel_messages", "slack_channels"}
+		for key, value := range m {
+			if !slices.Contains(known, key) {
+				return "", false, fmt.Errorf("unknown notifications field: %s", key)
+			}
+			if _, ok := value.(bool); !ok {
+				return "", false, fmt.Errorf("notifications fields must be booleans")
+			}
+		}
+		b, err := json.Marshal(m)
 		return string(b), true, err
 
 	case "layout":

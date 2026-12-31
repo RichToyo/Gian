@@ -180,7 +180,10 @@ export function validateReview({ render = false } = {}) {
         const basis = r.verifiedVersions || r.verifiedCliVersions ? 'verified-declaration'
           : r.recommendedCliVersion ? 'recommended-declaration' : 'unrecorded';
         assert.equal(d.runtimeDeclaration.basis, basis, 'Runtime evidence was silently promoted');
-        const archive = source.assets.find(a => a.name.endsWith('.tar.gz'));
+        // A runtime archive can sort before the corresponding Proxy archive.
+        const archive = source.assets.find(a => a.name.endsWith('.tar.gz')
+          && `${a.url}.manifest.json` === sidecar.manifestUrl);
+        assert.ok(archive, 'Release lacks the archive paired with its Proxy manifest');
         assert.equal(d.archive?.url, archive?.url);
         assert.equal(d.archive?.sha256, archive?.digest?.replace(/^sha256:/, '') ?? null);
       }

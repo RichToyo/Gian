@@ -30,7 +30,7 @@ test('history evidence accepts only the exact new and retained public repositori
 });
 
 test('authored histories remain complete and their Markdown projection matches', () => {
-  assert.deepEqual(validateReview(), { proxies: 9, versions: 184, distributions: 187, metadataOnly: 28 });
+  assert.deepEqual(validateReview(), { proxies: 9, versions: 190, distributions: 193, metadataOnly: 28 });
 });
 
 test('v1 tutorial concatenation preserves all nine chapters byte for byte', () => {
@@ -95,9 +95,12 @@ test('catalog authoring has no second locale file and no Han product copy', () =
     'evidence/manifests.json',
     'evidence/releases.json',
   ];
-  for (const plugin of current.plugins) {
+  const metadata = JSON.parse(readFileSync(join(root, 'localizations.json'), 'utf8'));
+  assert.equal(Object.keys(metadata).length, 9);
+  for (const id of Object.keys(metadata)) {
+    assert.deepEqual(metadata[id].en, metadata[id]['zh-CN']);
     for (const name of ['basic.md', 'changelog.json', 'changelog.md', 'tutorial.md']) {
-      authored.push(`${plugin.id}/${name}`);
+      authored.push(`${id}/${name}`);
     }
   }
   for (const rel of authored) {

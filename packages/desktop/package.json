@@ -1,7 +1,7 @@
 {
   "name": "@gian/desktop",
   "productName": "Gian",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "private": true,
   "description": "macOS desktop shell for the Gian coding agent workspace",
   "author": "RichToyo",

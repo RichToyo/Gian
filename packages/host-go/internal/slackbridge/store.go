@@ -451,6 +451,20 @@ func (s *Store) SlackChannelForGian(gianConvID string) (string, bool, error) {
 	return slackID, true, nil
 }
 
+// MirroredSince tells whether a conversation is a channel mirrored from Slack, and since when.
+func (s *Store) MirroredSince(gianConvID string) (time.Time, bool, error) {
+	var at string
+	err := s.db.QueryRow(`SELECT created_at FROM channel_map WHERE gian_conv_id = ?`, gianConvID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	since, err := time.Parse(time.RFC3339Nano, at)
+	return since, err == nil, err
+}
+
 // GianConvForSlack looks up the Gian-IM conversation ID for a Slack channel ID.
 func (s *Store) GianConvForSlack(slackChannelID string) (string, bool, error) {
 	var gianID string

@@ -1,22 +1,32 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ScreenshotDisplay, ScreenshotSource, ScreenPermissionStatus } from './controller.js';
+import { unpackedPng } from './unpacked.js';
 
 // Raw capture budget, independent of the smaller attachment transport limit.
 export const MAX_SCREENSHOT_BYTES = 96 * 1024 * 1024;
+/** What an unpacked picture needs besides its pixels, with room to spare: the
+ * profile, the list of strips and a byte for each row. */
+const UNPACKED_EXTRA_BYTES = 1024 * 1024;
+/** Take the picture again only while it still shows what the shortcut was
+ * pressed for. */
+const RETRY_WITHIN_MS = 1_000;
 
 export class ScreenPermissionError extends Error {}
 
 export async function withScreenPermission<T>(
   permission: () => ScreenPermissionStatus,
-  capture: () => Promise<T>,
+  capture: (status: ScreenPermissionStatus) => Promise<T>,
 ): Promise<T> {
   const status = permission();
   if (status === 'denied' || status === 'restricted') throw new ScreenPermissionError();
-  const result = await capture();
+  const result = await capture(status);
+  // Each question to the system blocks this process for about 10 ms.
+  if (status === 'granted') return result;
   // A first request may trigger TCC. A refusal can return just the wallpaper.
   const current = permission();
   if (current !== 'granted' && current !== 'unknown') throw new ScreenPermissionError();
@@ -33,20 +43,56 @@ function nativePixels(display: ScreenshotDisplay, png: Buffer): Buffer {
   return png;
 }
 
+type MacExecute = (file: string, args: string[], options: { signal: AbortSignal }) => Promise<unknown>;
+
 /** With a single display there is no ambiguity about the main screen.
- * Capture it silently, without a picker, cursor or thumbnail resampling. */
+ * Capture it silently, without a picker, cursor or thumbnail resampling.
+ *
+ * With `unpacked` the tool writes plain pixels, which is much faster than a PNG.
+ * If they can't be used the tool takes a PNG after all, and `onRefused` hears of
+ * it, so that the next capture needn't try again. */
 export async function captureMacScreen(
   display: ScreenshotDisplay,
   signal: AbortSignal,
-  execute: (file: string, args: string[], options: { signal: AbortSignal }) => Promise<unknown> = promisify(execFile),
-): Promise<Buffer> {
-  const dir = await mkdtemp(join(tmpdir(), 'gian-capture-'));
-  const file = join(dir, 'screen.png');
+  execute: MacExecute = promisify(execFile),
+  unpacked?: { onRefused(): void },
+): Promise<{ png: Uint8Array; unpacked: boolean }> {
+  const width = Math.round(display.bounds.width * display.scaleFactor);
+  const height = Math.round(display.bounds.height * display.scaleFactor);
+  if (unpacked && width * height * 4 + UNPACKED_EXTRA_BYTES <= MAX_SCREENSHOT_BYTES) {
+    const started = performance.now();
+    try {
+      return { png: await unpackedPng(await macScreenFile('tiff', signal, execute), width, height), unpacked: true };
+    } catch (error) {
+      if (signal.aborted || error instanceof ScreenPermissionError) throw error;
+      unpacked.onRefused();
+      if (performance.now() - started > RETRY_WITHIN_MS) throw error;
+    }
+  }
+  return { png: new Uint8Array(nativePixels(display, await macScreenFile('png', signal, execute))), unpacked: false };
+}
+
+/** The file that Apple's tool writes. Its private folder is gone when this
+ * ends, and at once when the capture is called off: the app may be quitting. */
+async function macScreenFile(format: 'png' | 'tiff', signal: AbortSignal, execute: MacExecute): Promise<Buffer> {
+  signal.throwIfAborted();
+  const dir = mkdtempSync(join(tmpdir(), 'gian-capture-'));
+  const file = join(dir, `screen.${format}`);
+  const clear = () => rmSync(dir, { recursive: true, force: true });
+  const clearNow = () => {
+    try {
+      clear();
+    } catch {
+      // The tool was still writing. The end below clears what is left.
+    }
+  };
   try {
-    await execute('/usr/sbin/screencapture', ['-x', '-m', '-t', 'png', file], { signal });
+    const written = execute('/usr/sbin/screencapture', ['-x', '-m', '-t', format, file], { signal });
+    signal.addEventListener('abort', clearNow);
+    await written;
     const info = await stat(file);
     if (!info.isFile() || info.size > MAX_SCREENSHOT_BYTES) throw new Error('Invalid capture size');
-    return nativePixels(display, await readFile(file, { signal }));
+    return await readFile(file, { signal });
   } catch (error) {
     const { stderr } = error as { stderr?: string };
     if (/not authorized|permission denied|not permitted|screen recording/i.test(stderr ?? '')) {
@@ -54,7 +100,8 @@ export async function captureMacScreen(
     }
     throw error;
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    signal.removeEventListener('abort', clearNow);
+    clear();
   }
 }
 

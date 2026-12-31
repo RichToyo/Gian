@@ -206,6 +206,15 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				writeMu.Unlock()
 				continue
 			}
+			switch os.Getenv("GIAN_TEST_CATALOG_RESOLVE") {
+			case "no_answer":
+				continue
+			case "error":
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "no list", "data": map[string]any{"domainCode": "RUNTIME_ERROR"}}})
+				writeMu.Unlock()
+				continue
+			}
 			rev := p.CatalogRevision
 			if rev == "" {
 				rev = "cat-1"
@@ -214,7 +223,7 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				CatalogResult: proxy.CatalogResult{
 					CatalogRevision: rev,
 					Input:           []proxy.InputDesc{{Type: "text"}},
-					ConfigOptions:   []proxy.ConfigOption{},
+					ConfigOptions:   testModelList(p.TurnConfig["model"], []proxy.ConfigOption{}),
 					SlashCommands:   []proxy.SlashCommand{},
 				},
 				ResolvedDefaults: proxy.ResolvedDefaults{

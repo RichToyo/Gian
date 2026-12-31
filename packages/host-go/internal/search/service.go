@@ -34,6 +34,8 @@ const (
 
 	indexRevisionConfigKey    = "search.index_revision"
 	backfillCompleteConfigKey = "search.backfill_complete"
+	indexVersionConfigKey     = "search.index_version"
+	CurrentSearchIndexVersion = 2 // v2: indexes user.steer events as <turn>:user:<event_id>
 )
 
 // ContractError represents a typed search API error with HTTP status mapping
@@ -1191,12 +1193,27 @@ func (s *Service) Coverage(ctx context.Context, partialScan bool) (SearchCoverag
 	}, nil
 }
 
+func (s *Service) isIndexVersionCurrent(ctx context.Context) bool {
+	if s.db == nil {
+		return true
+	}
+	val, ok, err := s.db.Settings().GetRaw(ctx, indexVersionConfigKey)
+	if err != nil || !ok {
+		return false
+	}
+	ver, err := strconv.Atoi(strings.TrimSpace(val))
+	return err == nil && ver >= CurrentSearchIndexVersion
+}
+
 func (s *Service) isBackfillComplete(ctx context.Context) bool {
 	if s.db == nil {
 		return true
 	}
 	val, ok, err := s.db.Settings().GetRaw(ctx, backfillCompleteConfigKey)
-	return err == nil && ok && strings.TrimSpace(val) == "1"
+	if err != nil || !ok || strings.TrimSpace(val) != "1" {
+		return false
+	}
+	return s.isIndexVersionCurrent(ctx)
 }
 
 func (s *Service) countSearchableSourceRows(ctx context.Context) int {

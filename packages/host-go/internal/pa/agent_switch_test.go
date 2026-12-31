@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
@@ -129,7 +128,7 @@ func TestAgentSwitchConcurrentHolds(t *testing.T) {
 	if err := e.SyncJournal(ctx, bot.ID); err != nil {
 		t.Fatal(err)
 	}
-	if primer, err := pa.MemoryPrimer(dir, bot.ID, time.Now()); err != nil || strings.Contains(primer, "held-") {
+	if primer, err := pa.MemoryPrimer(dir, bot.ID); err != nil || strings.Contains(primer, "held-") {
 		t.Fatalf("held input leaked into the first turn primer: %v", err)
 	}
 	for i := range count {

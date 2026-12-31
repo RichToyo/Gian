@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
@@ -19,7 +20,9 @@ type paFront struct {
 	verifySlack func(context.Context, string, string, time.Duration) (bool, error)
 	engine      *pa.Engine
 	sessions    *session.Manager
+	logger      *slog.Logger
 	run         imv2.AckRun
+	frontToken  func() (string, error)
 }
 
 // Read the global defaults and overrides in one SQLite snapshot. Fail closed

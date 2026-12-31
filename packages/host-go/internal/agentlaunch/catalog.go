@@ -202,7 +202,7 @@ var antigravityCatalog = ProviderLaunchCatalog{
 
 var miniMaxCatalog = ProviderLaunchCatalog{
 	PluginID: "io.minimax.code", DisplayName: "MiniMax Code", Supported: true,
-	VerifiedVersionMin: "0.9.3", VerifiedVersionMax: "0.9.3",
+	VerifiedVersionMin: "0.9.4", VerifiedVersionMax: "0.9.4",
 	LockedArgs: []LockedArgSpec{
 		{Flag: "acp", Reason: "Gian starts the ACP server."},
 		{Flag: "login", Reason: "Use the login terminal."},

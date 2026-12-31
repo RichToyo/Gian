@@ -74,6 +74,12 @@ export function useFreshSlackWatch(on: string): SlackWatch {
   return useSlackWatch();
 }
 
+/** Whether a channel of this Host is mirrored from Slack. */
+export function useSlackChannels(): boolean {
+  const now = useFreshSlackWatch('');
+  return now.kind === 'ready' && now.status.localChannelMappings.length > 0;
+}
+
 const warningKey = (warning: SlackManagementWarning): string => `${warning.operation}|${warning.target}|${warning.at}`;
 /** All that the Host keeps, the newest first. */
 const refusals = (status: SlackBridgeStatus): SlackManagementWarning[] => status.managementWarnings ?? (status.managementWarning ? [status.managementWarning] : []);

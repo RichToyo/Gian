@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.6"
+				ver = "0.8.7"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -305,6 +305,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 	startedAt := time.Now()
 
 	var m2 *m2Runtime
+	var m45 *m4m5Runtime
 	wsHub := ws.NewHub(ws.HubOptions{
 		ValidateToken:  makeWSTokenValidator(effectiveCfg, authMgr),
 		AllowedOrigins: effectiveCfg.AllowedOrigins,
@@ -336,16 +337,16 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		},
 		// P2-5: Live attention:lookup reconciliation against SQLite inbox_items.
 		AttentionLookup: func(reqCtx context.Context, refs []ws.AttentionInboxRef) []ws.AttentionControlItem {
-			qRefs := make([]storage.AttentionLookupRef, 0, len(refs))
-			for _, r := range refs {
+			out, inbox := m45.attention.lookup(reqCtx, m45.IMV2, refs)
+			qRefs := make([]storage.AttentionLookupRef, 0, len(inbox))
+			for _, r := range inbox {
 				qRefs = append(qRefs, storage.AttentionLookupRef{ID: r.ID, Generation: r.Generation})
 			}
 			items, err := store.Inbox().LookupAttentionControl(reqCtx, qRefs)
 			if err != nil {
 				logger.Warn("attention:lookup failed", "error", err)
-				return []ws.AttentionControlItem{}
+				return out
 			}
-			out := make([]ws.AttentionControlItem, 0, len(items))
 			for _, it := range items {
 				out = append(out, ws.AttentionControlItem{
 					ID:         it.ID,
@@ -372,7 +373,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		}
 	}()
 
-	m45, err := newM4M5Runtime(ctx, effectiveCfg, expectedOrigin, store, evBus, wsHub, m2.Sessions, browserBroker, logger)
+	m45, err = newM4M5Runtime(ctx, effectiveCfg, expectedOrigin, store, evBus, wsHub, m2.Sessions, browserBroker, logger)
 	if err == nil {
 		m45.Computer = computerBroker
 		m45.Dispatcher.SetComputerClient(computerBroker)

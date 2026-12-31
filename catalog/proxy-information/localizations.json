@@ -59,6 +59,26 @@
       "tagline": "xAI Grok Build sessions in Gian."
     }
   },
+  "io.minimax.code": {
+    "en": {
+      "displayName": "MiniMax Code",
+      "tagline": "Coding sessions and PA bots through MiniMax Code ACP."
+    },
+    "zh-CN": {
+      "displayName": "MiniMax Code",
+      "tagline": "Coding sessions and PA bots through MiniMax Code ACP."
+    }
+  },
+  "works.earendil.pi": {
+    "en": {
+      "displayName": "Pi",
+      "tagline": "Coding sessions through the official Pi RPC interface."
+    },
+    "zh-CN": {
+      "displayName": "Pi",
+      "tagline": "Coding sessions through the official Pi RPC interface."
+    }
+  },
   "io.gian.antigravity": {
     "en": {
       "displayName": "Antigravity",

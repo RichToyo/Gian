@@ -36,10 +36,12 @@ test('managed Runtime candidates pin exact official Pi, Claude, Codex, Kimi, and
   assert.equal(upstreamRuntimeCandidates.kimi.publish, true);
   assert.equal(upstreamRuntimeCandidates.grok.format, 'raw');
   assert.equal(upstreamRuntimeCandidates.grok.entryRelativePath, 'bin/grok');
-  assert.equal(upstreamRuntimeCandidates.grok.version, '1.0.116');
+  assert.equal(upstreamRuntimeCandidates.grok.version, '1.0.122');
   assert.equal(upstreamRuntimeCandidates.grok.publish, true);
-  assert.match(upstreamRuntimeCandidates.grok.url, /^https:\/\/x\.ai\/cli\/grok-1\.0\.116-macos-aarch64$/);
-  assert.match(upstreamRuntimeCandidates.kimi.url, /^https:\/\/github\.com\/MoonshotAI\/kimi-code\/releases\/download\//);
+  assert.match(upstreamRuntimeCandidates.grok.url, /^https:\/\/x\.ai\/cli\/grok-1\.0\.122-macos-aarch64$/);
+  const { kimi } = upstreamRuntimeCandidates;
+  assert.equal(kimi.url,
+    `https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%40${kimi.version}/kimi-code-darwin-arm64.tar.gz`);
 });
 
 test('Dev pins raw upstream bytes or the published strict USTAR product, never the source tarball', () => {
@@ -84,9 +86,9 @@ test('DeepSeek Harness Runtime has a complete exact npm lock', async () => {
     'utf8',
   ));
   assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.packages[''].dependencies['@deepseek-ai/dsh'], '0.3.0-rc.4');
+  assert.equal(lock.packages[''].dependencies['@deepseek-ai/dsh'], '0.3.0-rc.5');
   for (const name of ['dsh', 'dsh-mcp-client', 'dsh-office-kit', 'dsh-tool-document', 'dsh-tool-registry-ptc']) {
-    assert.equal(lock.packages[`node_modules/@deepseek-ai/${name}`].version, '0.3.0-rc.4', name);
+    assert.equal(lock.packages[`node_modules/@deepseek-ai/${name}`].version, '0.3.0-rc.5', name);
   }
   assert.equal(lock.packages['node_modules/@modelcontextprotocol/client'].version, '2.3.1');
   assert.equal(lock.packages['node_modules/fflate'].version, '0.8.3');
@@ -103,14 +105,14 @@ test('DeepSeek Harness Runtime has a complete exact npm lock', async () => {
 
 test('MiniMax ships the official direct CLI with its locked native SQLite dependency', async () => {
   const lock = JSON.parse(await readFile(new URL('../runtimes/minimax-code/package-lock.json', import.meta.url)));
-  assert.deepEqual(lock.packages[''].dependencies, { '@minimax-ai/code': '0.9.3' });
-  assert.equal(lock.packages['node_modules/@minimax-ai/code'].version, '0.9.3');
+  assert.deepEqual(lock.packages[''].dependencies, { '@minimax-ai/code': '0.9.4' });
+  assert.equal(lock.packages['node_modules/@minimax-ai/code'].version, '0.9.4');
   assert.equal(lock.packages['node_modules/better-sqlite3'].version, '12.11.1');
   assert.ok(Object.values(lock.packages).slice(1).every(pkg => pkg.integrity?.startsWith('sha512-')));
   const metadata = proxyReleaseMetadata('minimax');
   assert.equal(metadata.pluginId, 'io.minimax.code');
   assert.equal(metadata.processScope, 'session');
-  assert.deepEqual(metadata.runtime.verifiedVersions, ['0.9.3']);
+  assert.deepEqual(metadata.runtime.verifiedVersions, ['0.9.4']);
 });
 
 test('ZCode source lock binds CLI, immutable Git revision, toolchain and dependencies', () => {

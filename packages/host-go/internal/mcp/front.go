@@ -3,12 +3,29 @@ package mcp
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pafront"
 )
+
+// FrontToken generates a single-turn S1 front bearer token in the canonical
+// gian_mcp_v1.<uuid>.<43-char base64url> format required by strict MCP relays.
+// It fails closed and returns any token generation error upward.
+func FrontToken() (string, error) {
+	tok, err := generateMCPToken(uuid.NewString())
+	if err != nil {
+		return "", err
+	}
+	if tok == "" {
+		return "", errors.New("mcp: generated empty front token")
+	}
+	return tok, nil
+}
 
 // FrontHandler is a single-turn endpoint, not a credential for the normal
 // dispatcher. It has no generic gian_call, connectors or session grants.
@@ -16,7 +33,7 @@ func FrontHandler(host, bearer string, call func(string, json.RawMessage) (json.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		_, browser := r.Header["Origin"]
-		if r.Method != "POST" || r.URL.Path != "/mcp" || r.Host != host || browser || media != "application/json" ||
+		if r.Method != "POST" || r.URL.Path != "/internal/mcp" || r.Host != host || browser || media != "application/json" ||
 			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(bearer)) != 1 {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -46,7 +63,7 @@ func FrontHandler(host, bearer string, call func(string, json.RawMessage) (json.
 		switch req.Method {
 		case "initialize":
 			writeJSONRPCResult(w, req.ID, map[string]any{"protocolVersion": MCPProtocolVersion,
-				"serverInfo":   map[string]string{"name": pafront.Role, "version": "0.8.6"},
+				"serverInfo":   map[string]string{"name": pafront.Role, "version": "0.8.7"},
 				"capabilities": map[string]any{"tools": map[string]any{}}})
 		case "ping":
 			writeJSONRPCResult(w, req.ID, map[string]any{})

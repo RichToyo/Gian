@@ -189,19 +189,15 @@ func TestStreamFaultBeforeTurnAck(t *testing.T) {
 	}
 }
 
-func TestStreamRenewalRetiresPreviousGeneration(t *testing.T) {
+func TestManualResetStartsFreshNativeSession(t *testing.T) {
 	f := newStreamFixture(t, "before")
 	old := f.create("pa")
 	last := f.send("pa", "first")
 	f.terminal("pa", last, "completed")
-	if _, err := f.db.Writer().ExecContext(t.Context(), `
-		CREATE TABLE pa_native_seed_receipts(session_id TEXT, native_id TEXT);
-		INSERT INTO pa_native_seed_receipts VALUES('pa','native-pa');
-		INSERT INTO pa_bots(id,name,session_id) VALUES('bot','Archivist','pa');
-	`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.RenewIdleBotSession(t.Context(), PARenewal{SessionID: "pa", NativeID: "native-pa", BotID: "bot", TurnID: last, Reason: "daily"}); err != nil {
+	if err := f.RotateIdleBotSession(t.Context(), "pa", func() error {
+		_, err := f.db.Writer().ExecContext(t.Context(), "UPDATE sessions SET native_session_id=NULL WHERE id='pa'")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if f.getLiveSession("pa") != nil || old.client.StreamReady("pa", old.streamID) {

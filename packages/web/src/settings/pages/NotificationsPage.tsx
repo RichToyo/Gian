@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { SystemConfig } from '@gian/shared';
+import type { NotificationPreferences, SystemConfig } from '@gian/shared';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '@gian/shared';
 import type { GianDesktopNotificationState } from '../../desktop-bridge.js';
 import { desktopBridge } from '../../desktop-bridge.js';
@@ -14,17 +14,26 @@ import {
 } from '../../notifications.js';
 import { Button, Row, Section } from '../../ui/index.js';
 import type { SettingsPageProps } from '../registry.js';
+import { useSlackChannels } from '../slack-bridge/slack-watch.js';
 import { SettingsPageBody, ToggleRow } from './page-kit.js';
 
-const KINDS = [
-  ['session_done', 'settings.notifications.sessionDone'],
+const SESSIONS = [
   ['approval_needed', 'settings.notifications.approvalNeeded'],
+  ['session_done', 'settings.notifications.sessionDone'],
   ['errors', 'settings.notifications.errors'],
+] as const;
+/** Messages in the IM (v0.8.7). A Host from before has none of them. */
+const MESSAGES = [
+  ['direct_messages', 'settings.notifications.directMessages'],
+  ['mentions', 'settings.notifications.mentions'],
+  ['channel_messages', 'settings.notifications.channelMessages'],
+  ['slack_channels', 'settings.notifications.slackChannels'],
 ] as const;
 
 /**
- * Settings › Notifications (v0.8.2 WS-3b): the user-level switch and the
- * event kinds (`config.notifications`, saved with `settings.save`), and
+ * Settings › Notifications (v0.8.2 WS-3b): the user-level switch and what
+ * notifies, in sessions and in messages (`config.notifications`, saved with
+ * `settings.save`; a conversation can have its own choice, in its menu), and
  * this device's sound and OS permission (the native service on the signed
  * desktop app, localStorage in a browser). Was the Notifications half of
  * General › More › Notifications & Updates.
@@ -42,6 +51,9 @@ function NotificationsBody({ config, patch }: { config: SystemConfig; patch: Set
   const notifications = desktopBridge()?.notifications;
   const native = notifications?.native === true;
   const preferences = config.notifications ?? DEFAULT_NOTIFICATION_PREFERENCES;
+  // Only what this Host has: it refuses a choice it doesn't know.
+  const messages = MESSAGES.filter(([key]) => config.notifications?.[key] !== undefined);
+  const mirrored = useSlackChannels() || preferences.slack_channels === false;
   const [permission, setPermission] = useState<BrowserNotificationPermission>(browserNotificationPermission());
   // Device-level consent and sound: the native service on the signed
   // desktop app, localStorage (v2) in a plain browser.
@@ -117,6 +129,16 @@ function NotificationsBody({ config, patch }: { config: SystemConfig; patch: Set
     lastError === 'withdraw_failed' && 'settings.notifications.withdrawFailed',
     registryError === 'persist_failed' && 'settings.notifications.registryFailed',
   ].filter((key): key is string => Boolean(key));
+  const kind = (key: Exclude<keyof NotificationPreferences, 'enabled'>, labelKey: string, help?: string) => (
+    <ToggleRow
+      key={key}
+      label={t(labelKey)}
+      {...(help ? { help } : {})}
+      checked={preferences[key] === true}
+      disabled={kindsDisabled}
+      onChange={value => patch({ notifications: { ...preferences, [key]: value } })}
+    />
+  );
   // Words next to the switch only when macOS stands in the way.
   const blocked = !supported
     ? t('settings.notifications.status.unsupported')
@@ -139,17 +161,13 @@ function NotificationsBody({ config, patch }: { config: SystemConfig; patch: Set
         />
       </Section>
 
-      <Section title={t('settings8.notifications.events')}>
-        {KINDS.map(([key, labelKey]) => (
-          <ToggleRow
-            key={key}
-            label={t(labelKey)}
-            checked={preferences[key]}
-            disabled={kindsDisabled}
-            onChange={value => patch({ notifications: { ...preferences, [key]: value } })}
-          />
-        ))}
-      </Section>
+      <Section title={t('settings8.notifications.sessions')}>{SESSIONS.map(([key, label]) => kind(key, label))}</Section>
+      {messages.length > 0 && (
+        <Section title={t('settings8.notifications.messages')}>
+          {messages.map(([key, label]) => (key === 'slack_channels' && !mirrored ? null
+            : kind(key, label, key === 'channel_messages' ? t('settings.notifications.channelMessages.help') : undefined)))}
+        </Section>
+      )}
 
       <Section title={t('settings8.notifications.thisDevice')}>
         <ToggleRow

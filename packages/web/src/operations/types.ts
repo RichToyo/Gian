@@ -89,6 +89,8 @@ export type OperationName =
   | 'conversation.retry'
   | 'conversation.retryAnswer'
   | 'conversation.read'
+  | 'conversation.readThreads'
+  | 'conversation.notifications'
   | 'conversation.follow'
   | 'conversation.answer'
   // 0.7.7 channels (@gian/shared groupRoutes) and channel uploads
@@ -283,6 +285,8 @@ export const OPERATION_POLICIES = {
   'conversation.retry': 'pending',
   'conversation.retryAnswer': 'pending',
   'conversation.read': 'pending',
+  'conversation.readThreads': 'pending',
+  'conversation.notifications': 'pending',
   'conversation.follow': 'pending',
   'conversation.answer': 'pending',
   'conversation.upload': 'pending',

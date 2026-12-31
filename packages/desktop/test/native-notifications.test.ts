@@ -911,12 +911,12 @@ test('delivery recovery retains per-id withdrawal failures until all clear, inde
 
   passId = first.osId;
   withdraw(first);
-  assert.deepEqual(service.attentionLookupRefs(), [{ id: second.id, generation: second.generation }]);
+  assert.deepEqual(service.attentionLookupRefs(), [{ id: second.id, generation: second.generation }, { id: 'session:s1', generation: 2 }]);
   assert.equal(service.getState().lastError, 'withdraw_failed');
   passId = second.osId;
   failSave = true;
   withdraw(second);
-  assert.deepEqual(service.attentionLookupRefs(), []);
+  assert.deepEqual(service.attentionLookupRefs(), [{ id: 'session:s1', generation: 2 }]);
   assert.equal(service.getState().lastError, null);
   assert.equal(service.getState().registryError, 'persist_failed');
   assert.deepEqual(removedIds, [first.osId, second.osId, first.osId, second.osId]);

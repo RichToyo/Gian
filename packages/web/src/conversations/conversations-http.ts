@@ -100,7 +100,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const params = conversationLocalMethods.list.params.parse(cursor ? { cursor } : {});
-      const answer = conversationLocalMethods.list.result.parse(await get(`${path(conversationRoutes.list)}${search(params)}`, signal));
+      const answer = conversationLocalMethods.list.result.parse(await get(`${path(conversationRoutes.list)}${search({ ...params, notifications: 1 })}`, signal));
       items.push(...answer.items);
       if (!answer.nextCursor) break;
       cursor = answer.nextCursor;

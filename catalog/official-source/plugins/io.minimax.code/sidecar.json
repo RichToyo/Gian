@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "id": "io.minimax.code",
   "displayName": "MiniMax Code",
-  "pluginVersion": "0.1.0",
+  "pluginVersion": "0.1.1",
   "entry": "minimax-proxy",
   "protocol": {
     "name": "gian.proxy",
@@ -30,7 +30,7 @@
     "id": "minimax-code",
     "displayName": "MiniMax Code CLI",
     "verifiedVersions": [
-      "0.9.3"
+      "0.9.4"
     ]
   }
 }

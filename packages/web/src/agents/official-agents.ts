@@ -39,16 +39,20 @@ export interface OfficialAgent {
   noModes?: true;
   /** Takes no tools from the Host: no assistant can run on it, and no connector reaches it. */
   noHostTools?: true;
+  /** Models it takes by these names even when it doesn't list them, and what to call them. */
+  alsoTakes?: Readonly<Record<string, string>>;
+  /** Its CLI lists a model once for each level (`…-high`), and takes no other level beside such a name. */
+  thinkingInModel?: true;
 }
 
 const OFFICIAL_AGENTS: readonly OfficialAgent[] = [
-  { pluginId: 'claude', aliases: ['cc', 'cc-proxy'], name: 'Claude', vendor: 'Anthropic', signIn: 'gian', launch: true },
+  { pluginId: 'claude', aliases: ['cc', 'cc-proxy'], name: 'Claude', vendor: 'Anthropic', signIn: 'gian', launch: true, alsoTakes: { haiku: 'Haiku' } },
   { pluginId: 'codex', aliases: ['codex-proxy'], name: 'Codex', vendor: 'OpenAI', signIn: 'gian', launch: true },
   { pluginId: 'kimi', aliases: ['kimi-proxy'], name: 'Kimi', vendor: 'Moonshot AI', signIn: 'gian' },
   { pluginId: 'grok', name: 'Grok', vendor: 'xAI', signIn: 'gian' },
   { pluginId: 'ai.deepseek.harness', aliases: ['dsh', 'dsh-proxy', 'deepseek-harness'], name: 'DeepSeek', vendor: 'DeepSeek', homeVariable: 'DSH_HOME', noQuota: true },
   { pluginId: 'com.zhipu.zcode', aliases: ['zcode'], name: 'ZCode', vendor: 'Z.ai', signIn: 'gian', homeVariable: 'HOME', homeInside: true, loginChoices: ['zai', 'bigmodel'], noQuota: true, signedOut: { check: 'zcode_cli_config_missing', noModel: true } },
-  { pluginId: 'io.gian.antigravity', aliases: ['antigravity', 'agy'], name: 'Antigravity', vendor: 'Google', launch: true },
+  { pluginId: 'io.gian.antigravity', aliases: ['antigravity', 'agy'], name: 'Antigravity', vendor: 'Google', launch: true, thinkingInModel: true },
   { pluginId: 'io.minimax.code', name: 'MiniMax Code', vendor: 'MiniMax', signIn: 'gian', homeVariable: 'MINIMAX_DATA_DIR', loginChoices: ['global', 'cn'], noQuota: true, signedOut: { check: 'RUNTIME_AUTH_REQUIRED' }, launch: true, ownOptions: true },
   { pluginId: 'works.earendil.pi', aliases: ['pi'], name: 'Pi', vendor: 'Earendil Works', signIn: 'agent', homeVariable: 'PI_CODING_AGENT_DIR', noQuota: true, signedOut: { noModel: true }, ownOptions: true, noModes: true, noHostTools: true },
 ];

@@ -110,7 +110,7 @@ import {
   openConversationAt,
   useHostConversations,
   useHostTabUnreadSignature,
-  useImUnread,
+  useImNews,
 } from './conversations/HostConversations.js';
 import { scopeKey, useOpenThreads } from './conversations/scope-memory.js';
 import type { AnswerActions } from './conversations/AnswerHere.js';
@@ -230,7 +230,7 @@ import {
 } from './desktop-bridge.js';
 import { resolveSessionNavigation, settingsLinkForDesktopTarget, subscribeDesktopNavigation } from './desktop-navigation.js';
 import { botsWaiting } from './conversations/waiting.js';
-import { channelEntryOf, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
+import { channelEntryOf, conversationListed, createImReady, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
 import { peekSessionReveal, requestSessionReveal, retireSessionReveal, subscribeSessionReveal } from './presentation/session-reveal.js';
 import type {
   ConversationListMode,
@@ -877,6 +877,11 @@ function AppContent() {
   const onImProbe = useCallback((available: boolean) => setImProbe(available ? 'available' : 'unavailable'), []);
   const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket, onProbe: onImProbe });
   useHostTabUnreadSignature(hostConversations);
+  const [imReady] = useState(createImReady);
+  useEffect(() => {
+    if (hostConversations) imReady.tell(hostConversations);
+    else if (imProbe === 'unavailable') imReady.tell(null);
+  }, [hostConversations, imProbe, imReady]);
   // The folders to work in: not the hidden ones, nor a bot's own home.
   const displayWorkspaces = useMemo(() => {
     const homes = new Set((bots ?? []).flatMap(bot => (bot.homeWorkspaceId ? [bot.homeWorkspaceId] : [])));
@@ -901,6 +906,28 @@ function AppContent() {
     if (!hostConversations) return false;
     requestChannelEntry(hostConversations, target);
     return true;
+  };
+  // A notification about a message: the click can come before the page has the
+  // conversations (the app was just started), and after the conversation is gone.
+  const openMessageRef = useRef<(target: Extract<GianDesktopNavigationTarget, { type: 'message' }>, isCurrent?: () => boolean) => Promise<DesktopNavigationDelivery>>(
+    async () => 'pending');
+  openMessageRef.current = async (target, isCurrent) => {
+    const entry = channelEntryOf(target);
+    if (!entry) return 'settled';
+    cancelNavigationIntentRef.current();
+    const { current: generation } = navigationGenerationRef;
+    const runtime = await imReady.wait();
+    const listed = runtime !== null && await conversationListed(runtime.store, entry.channel_id);
+    if (isCurrent && !isCurrent()) return 'dropped';
+    // The owner has asked for another page meanwhile.
+    if (generation !== navigationGenerationRef.current) return 'settled';
+    if (!runtime || !listed) {
+      toast({ kind: 'warning', message: appT('navigation.conversationMissing') });
+      return 'settled';
+    }
+    requestChannelEntry(runtime, entry);
+    ide.open({ kind: 'conversation', channelId: entry.channel_id });
+    return 'settled';
   };
   // Until the Host names the entry: a bot-session notification lands in the
   // DM at its newest bot message, or (an approval, a question) its decision.
@@ -1383,7 +1410,7 @@ function AppContent() {
   const handleAttentionMessage = useCallback((message: AttentionMessage) => {
     // A Worker's request reached the owner: its assistant's "Needs you" has it
     // now, and the Worker's open chat lets the owner answer.
-    if (message.target?.type === 'session' && message.target.interaction_id) {
+    if (message.kind !== 'message' && message.target?.type === 'session' && message.target.interaction_id) {
       const assistant = workerParentsRef.current.get(message.target.session_id);
       const bot = assistant ? botsRef.current?.find(candidate => candidate.sessionId === assistant) : undefined;
       if (bot) invalidateBot(bot.id);
@@ -1397,6 +1424,10 @@ function AppContent() {
       onClick: () => {
         // Renderer-fallback click (native path is read by main with the
         // desktop token): read exactly the notified generation, then navigate.
+        if (message.kind === 'message') {
+          desktopNavigationRef.current({ type: 'message', target: message.target, inboxRef: message.inbox_ref });
+          return;
+        }
         if (isScheduleConfirmationAttentionMessage(message)) {
           ops.dispatch('inbox.markRead', message.inbox_ref);
           desktopNavigationRef.current({
@@ -2003,6 +2034,7 @@ function AppContent() {
       ide.open({ kind: 'conversation', channelId: entry.channel_id });
       return 'settled';
     }
+    if (target.type === 'message') return openMessageRef.current(target, isCurrent);
     if (target.type === 'session' && !sessionOnly) {
       const dm = notificationDmRef.current(target.sessionId);
       const openDm = (channelId: string): DesktopNavigationDelivery => {
@@ -2499,7 +2531,7 @@ function AppContent() {
   const focusedTab = tabOnScreen(ide.layout);
   const hostActiveKey = focusedTab?.ref.kind === 'conversation' ? `channel:${focusedTab.ref.channelId}`
     : focusedTab?.ref.kind === 'im' ? (focusedTab.ref.view === 'threads' ? 'threads' : `im-${focusedTab.ref.view}`) : null;
-  const imUnread = useImUnread(hostConversations);
+  const imNews = useImNews(hostConversations);
   // The Worker its bot's page shows (M5.10); read here, before any early return.
   const focusedBotWorker = useBotWorker(focusedTab?.ref.kind === 'bot' ? focusedTab.ref.botId : null);
   const sessionById = useMemo(() => new Map(displaySessions.map(session => [session.id, session])), [displaySessions]);
@@ -4736,7 +4768,8 @@ function AppContent() {
             sidebarOpen={ide.sidebarOpen}
             onSelect={selectRail}
             onToggleSidebar={() => ide.setSidebarOpen(!ide.sidebarOpen)}
-            imUnread={imUnread}
+            imUnread={imNews.unread}
+            imBadge={imNews.count}
             botsBadge={botsNeedsYouCount(bots ?? [], displaySessions)}
             foot={chips}
             avatar={(

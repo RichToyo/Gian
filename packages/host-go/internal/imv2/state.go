@@ -90,6 +90,27 @@ func (s *syncStateStore) del(ctx context.Context, key string) error {
 	return err
 }
 
+// withPrefix lists what is stored under the keys that start with prefix, by the rest of the key.
+func (s *syncStateStore) withPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	out := make(map[string]string)
+	if s == nil || s.db == nil {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(key, length(?1) + 1), value FROM im_v2_sync_state WHERE substr(key, 1, length(?1)) = ?1`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, rows.Err()
+}
+
 // BindAccount verifies the persisted cursor belongs to scope. If the account
 // or server changed, it resets after_seq to 0 and records the new scope.
 func (s *syncStateStore) BindAccount(ctx context.Context, scope string) error {

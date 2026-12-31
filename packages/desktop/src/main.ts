@@ -161,6 +161,7 @@ import {
   screenshotShortcutForPlatform,
   type ScreenPermissionStatus,
 } from './screenshot/controller.js';
+import { logTiming } from './screenshot/timing.js';
 import {
   DEFAULT_SCREENSHOT_PREFERENCES,
   FileScreenshotPreferenceStore,
@@ -990,7 +991,12 @@ function initializeScreenshotController(): void {
   if (screenshotController) return;
   screenshotController = createScreenshotController();
   screenshotController.registerShortcut();
-  void screenshotController.warmUp().catch(error => {
+  warmUpScreenshots();
+}
+
+/** Does nothing for overlays that are ready. */
+function warmUpScreenshots(): void {
+  void screenshotController?.warmUp().catch(error => {
     console.warn('[desktop] screenshot overlay warm-up failed', error);
   });
 }
@@ -1237,6 +1243,7 @@ function createScreenshotController(): ScreenshotController {
       if (error === 'no-target' || error === 'capture-failed') revealMainWindow(window);
       window.webContents.send('desktop:screenshot:error', error);
     },
+    onTiming: line => { void logTiming(logDirectory(), line); },
   });
 }
 
@@ -1507,6 +1514,15 @@ function buildApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Whether the owner has the window in front of them: what it shows is then read,
+ *  and no notification says it (v0.8.7). */
+function reportWindowFocus(window: BrowserWindow): void {
+  if (mainWindow !== window || window.isDestroyed()) return;
+  const focused = window.isFocused();
+  notificationService?.setWindowFocused(focused);
+  if (rendererReady) window.webContents.send('desktop:window-focus', focused);
+}
+
 async function createMainWindow(): Promise<BrowserWindow> {
   rendererReady = false;
   rendererDocumentReady = false;
@@ -1555,6 +1571,13 @@ async function createMainWindow(): Promise<BrowserWindow> {
     });
   }
   mainWindow = window;
+  const reportFocus = () => { reportWindowFocus(window); };
+  window.on('focus', reportFocus);
+  window.on('blur', reportFocus);
+  window.on('show', reportFocus);
+  window.on('hide', reportFocus);
+  window.on('minimize', reportFocus);
+  window.on('restore', reportFocus);
   const controller = new BrowserController({
     window,
     hostUrl: targets.hostUrl,
@@ -1717,6 +1740,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
     if (mainWindow === null) {
       rendererReady = false;
       rendererDocumentReady = false;
+      notificationService?.setWindowFocused(false);
     }
     notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   });
@@ -1917,11 +1941,8 @@ ipcMain.handle('desktop:screenshot:set-preferences', (event, value: unknown) => 
   return { ...screenshotPreferences };
 });
 
-ipcMain.handle('desktop:screenshot-overlay:get-capture', event =>
-  screenshotController?.getOverlayCapture(event.sender.id) ?? null);
-
-ipcMain.on('desktop:screenshot-overlay:painted', event => {
-  screenshotController?.markOverlayPainted(event.sender.id);
+ipcMain.on('desktop:screenshot-overlay:painted', (event, report: unknown) => {
+  screenshotController?.markOverlayPainted(event.sender.id, report);
 });
 
 ipcMain.handle('desktop:screenshot-overlay:claim', (event, captureId: unknown) =>
@@ -1997,6 +2018,7 @@ ipcMain.handle('desktop:set-frame-vibrancy', (event, theme: unknown, system: unk
 ipcMain.handle('desktop:navigation:ready', event => {
   if (!isMainWindowSender(event.sender) || !rendererDocumentReady) return null;
   rendererReady = true;
+  if (mainWindow) reportWindowFocus(mainWindow);
   const delivered = pendingNavigationTarget;
   // Returning this object is delivery. A newer pending target is a different
   // object, so an older click cannot mark that newer generation read.
@@ -2365,7 +2387,11 @@ if (!hasSingleInstanceLock) {
     screenshotPreferences = screenshotPreferencesStore.load();
     screenshotController = createScreenshotController();
     buildApplicationMenu();
-    await ensureMainWindow();
+    const opening = ensureMainWindow();
+    // While the Host is starting. Making the overlays blocks this process for a
+    // moment, so the first page gets on screen before that.
+    mainWindow?.once('ready-to-show', () => { setTimeout(warmUpScreenshots, 250); });
+    await opening;
     if (process.platform === 'darwin' && isLocalMenubarOrigin(targets.hostUrl) && isLocalMenubarOrigin(targets.webUrl)) {
       menubarController = new MenubarController({
         webUrl: targets.webUrl,
@@ -2401,9 +2427,7 @@ if (!hasSingleInstanceLock) {
       });
     }
     screenshotController.registerShortcut();
-    void screenshotController.warmUp().catch(error => {
-      console.warn('[desktop] screenshot overlay warm-up failed', error);
-    });
+    warmUpScreenshots();
     attentionClient?.start();
 
     app.on('activate', () => {

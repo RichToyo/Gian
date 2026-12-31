@@ -424,7 +424,11 @@ func redactText(raw string, depth int, approval bool) string {
 	})
 	s = secretDigestSchemePattern.ReplaceAllString(s, "Digest [REDACTED]")
 	s = secretAuthHeaderPattern.ReplaceAllString(s, "$1: [REDACTED]")
-	s = secretSchemePattern.ReplaceAllString(s, "$1 [REDACTED]")
+	if approval {
+		s = redactApprovalSchemes(s)
+	} else {
+		s = secretSchemePattern.ReplaceAllString(s, "$1 [REDACTED]")
+	}
 	s = secretKeyPattern.ReplaceAllString(s, "[REDACTED]")
 	s = secretEnvAssignPattern.ReplaceAllString(s, "$1=[REDACTED]")
 	// P1-06 (Round 8) + P1-07 (Round 7): Scan textual KV pairs iteratively so a non-sensitive

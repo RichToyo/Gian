@@ -24,12 +24,12 @@ it('says at once that the bot of a conversation is deleted, in the list and on i
   const named = (one: { id: string; name: string }) => (deleted.has(one.id) ? { ...one, name: `${one.name} (deleted)` } : one);
   const { user, requests } = await bootApp({ answer: url => {
     if (url === '/api/pa/bots') return { bots: [bot('inbox', 'Inbox'), bot('review', 'Review')].filter(one => !deleted.has(one.id)), agents: [], enabled: true };
-    if (url === '/api/pa/channels') return { ...directory, items: directory.items.map(entry => ({ ...entry, title: entry.title === 'Inbox' && deleted.has('inbox') ? 'Inbox (deleted)' : entry.title, members: entry.members.map(named) })) };
+    if (url === '/api/pa/channels?notifications=1') return { ...directory, items: directory.items.map(entry => ({ ...entry, title: entry.title === 'Inbox' && deleted.has('inbox') ? 'Inbox (deleted)' : entry.title, members: entry.members.map(named) })) };
     return undefined;
   } });
   const list = () => within(screen.getByTestId('conversation-sidebar'));
   const tabs = () => screen.getByTestId('window-tabs').textContent;
-  const reads = () => requests.filter(({ call }) => call === 'GET /api/pa/channels').length;
+  const reads = () => requests.filter(({ call }) => call === 'GET /api/pa/channels?notifications=1').length;
   await user.click(await list().findByRole('button', { name: /^Inbox/ }));
   await waitFor(() => expect(tabs()).toContain('Inbox'));
 

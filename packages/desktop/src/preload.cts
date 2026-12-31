@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('desktop:host-ready', handler);
       return () => ipcRenderer.removeListener('desktop:host-ready', handler);
     },
+    onWindowFocus: (listener: (focused: boolean) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, focused: unknown) => listener(focused === true);
+      ipcRenderer.on('desktop:window-focus', handler);
+      return () => ipcRenderer.removeListener('desktop:window-focus', handler);
+    },
     retryConnection: () => ipcRenderer.invoke('desktop:retry-connection'),
     // The local starting page listens while the Host is not listening yet.
     startup: Object.freeze({

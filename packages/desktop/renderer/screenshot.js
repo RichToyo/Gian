@@ -35,7 +35,8 @@ import './tip.js';
   const customColor = document.getElementById('custom-color');
   const textEditor = document.getElementById('text-editor');
 
-  const image = new Image();
+  // The frozen screen, as an ImageBitmap.
+  let image = null;
   let capture = null;
   let selection = null;
   let drag = null;
@@ -94,8 +95,8 @@ import './tip.js';
   // Use physical source pixels throughout. scaleX/Y map CSS coordinates to
   // the actual per-display DPR, including fractional Windows display scales.
   function sizeCanvasToDisplay() {
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
+    canvas.width = image.width;
+    canvas.height = image.height;
   }
 
   function imagePoint(event) {
@@ -176,7 +177,8 @@ import './tip.js';
     selectLayer(-1);
     frameMosaic = cropBlur = frameBlur = source = cursor = null;
     sourceFills = [];
-    image.removeAttribute('src');
+    image?.close();
+    image = null;
     canvas.width = 1;
     canvas.height = 1;
     setTool('cursor');
@@ -268,8 +270,8 @@ import './tip.js';
     if (source && sameLayers(sourceFills, fills)) return source;
     if (!source) {
       const copy = document.createElement('canvas');
-      copy.width = image.naturalWidth;
-      copy.height = image.naturalHeight;
+      copy.width = image.width;
+      copy.height = image.height;
       source = copy.getContext('2d', { alpha: false, willReadFrequently: true });
     }
     source.drawImage(image, 0, 0);
@@ -414,7 +416,7 @@ import './tip.js';
   }
 
   function render() {
-    if (!image.complete || !image.naturalWidth) return;
+    if (!image) return;
     context.setTransform(1, 0, 0, 1, 0, 0);
     drawFrame(context);
     drawSelection(context);
@@ -1097,13 +1099,14 @@ import './tip.js';
   });
 
   window.addEventListener('resize', () => {
-    if (!image.complete || !image.naturalWidth) return;
+    if (!image) return;
     sizeCanvasToDisplay();
     render();
   });
   window.addEventListener('dragstart', event => event.preventDefault());
 
-  async function loadCapture() {
+  async function loadCapture(nextCapture) {
+    const received = Date.now();
     if (!api || !context) {
       displayStatus('The screenshot tools failed to start');
       return;
@@ -1111,25 +1114,23 @@ import './tip.js';
     releaseCaptureMemory();
     const loading = generation;
     try {
-      const nextCapture = await api.getCapture();
-      if (generation !== loading) return;
       if (!nextCapture) throw new Error('No active capture');
-      const imageUrl = URL.createObjectURL(new Blob(
-        [nextCapture.imagePngBytes],
-        { type: 'image/png' },
-      ));
-      try {
-        image.src = imageUrl;
-        await image.decode();
-      } finally {
-        URL.revokeObjectURL(imageUrl);
+      const started = performance.now();
+      // An image element unpacks a large picture twice, for decode() and again
+      // to draw it. A bitmap does it once, with the same colours, and its
+      // memory is free as soon as it is closed.
+      const bitmap = await createImageBitmap(new Blob([nextCapture.imagePngBytes], { type: 'image/png' }));
+      if (generation !== loading) {
+        bitmap.close();
+        return;
       }
-      if (generation !== loading) return;
+      image = bitmap;
+      const decoded = performance.now();
       capture = nextCapture;
       targetLabel.textContent = capture.clipboardOnly ? 'Clipboard' : capture.targetLabel;
       sizeCanvasToDisplay();
       render();
-      api.painted();
+      api.painted({ captureId: capture.captureId, received, decode: decoded - started, paint: performance.now() - decoded });
       // Copy the frame now, after the first paint, so the first move is smooth.
       window.setTimeout(() => {
         if (generation === loading) sourceContext();
@@ -1141,8 +1142,8 @@ import './tip.js';
     }
   }
 
-  // Wait for the controller to bind the source, even on the first load.
-  // Warm-up occurs before there is any capture to fetch.
-  api?.onRefresh?.(() => { void loadCapture(); });
+  // The page is loaded long before there is a capture, which then comes in one
+  // message.
+  api?.onRefresh?.(next => { void loadCapture(next); });
   api?.onClear?.(releaseCaptureMemory);
 })();

@@ -78,7 +78,7 @@ export async function verifyManagedRuntimeCandidates(directory = join(rootDir, '
   try {
     for (const candidate of manifest.candidates) {
       const assetPath = join(candidateDir, candidate.asset.name);
-      if (candidate.provider === 'minimax' && (candidate.version !== '0.9.3' || candidate.format !== 'tar.gz'
+      if (candidate.provider === 'minimax' && (candidate.version !== '0.9.4' || candidate.format !== 'tar.gz'
         || candidate.entryRelativePath !== 'bin/mcode' || candidate.asset.name !== 'minimax.tar.gz')) {
         throw new Error('Unexpected MiniMax Runtime coordinate.');
       }

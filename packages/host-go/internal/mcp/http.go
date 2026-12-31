@@ -242,7 +242,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.6",
+				"version": "0.8.7",
 			},
 			"instructions": instructions,
 		})

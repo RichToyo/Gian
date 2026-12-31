@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -57,6 +58,8 @@ type DB struct {
 	defaultPort int
 	portFromEnv bool
 	logWriter   io.Writer
+
+	conversations atomic.Pointer[func(context.Context) []storage.BadgeConversation]
 
 	settings   *SettingsRepo
 	workspaces *WorkspaceRepo
@@ -1310,11 +1313,11 @@ func (db *DB) MessagesBadgeCount(ctx context.Context) (int, error) {
 	}
 
 	botRows, err := tx.QueryContext(ctx, `
-		SELECT b.session_id, b.paused, COUNT(a.id)
+		SELECT b.session_id, b.paused,
+			(SELECT COUNT(1) FROM pa_asks ak WHERE ak.bot_id = b.id AND `+storage.OpenAskSQL+`)
+			+ (SELECT COUNT(1) FROM proxy_interactions i WHERE `+storage.OwnerApprovalSQL+`)
 		FROM pa_bots b
-		LEFT JOIN pa_asks a ON a.bot_id = b.id AND a.status IN ('pending', 'open')
 		WHERE b.deleted_at IS NULL
-		GROUP BY b.id
 	`)
 	if err != nil {
 		return 0, err
@@ -1345,7 +1348,34 @@ func (db *DB) MessagesBadgeCount(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	return storage.ComputeMessagesBadgeCount(sessions, bots), nil
+	var conversations []storage.BadgeConversation
+	if count := db.conversations.Load(); count != nil {
+		conversations = (*count)(ctx)
+	}
+	return storage.ComputeMessagesBadgeCount(sessions, bots, conversations...), nil
+}
+
+// CountConversations names what says which messages in the IM are unread, for MessagesBadgeCount.
+func (db *DB) CountConversations(count func(context.Context) []storage.BadgeConversation) {
+	db.conversations.Store(&count)
+}
+
+// UnreadSessions lists the sessions a notification can be about.
+func (db *DB) UnreadSessions(ctx context.Context) (map[string]bool, error) {
+	rows, err := db.reader.QueryContext(ctx, `SELECT id FROM sessions WHERE unread = 1 AND archived = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
 }
 
 func (db *DB) Settings() storage.SettingsRepo    { return db.settings }

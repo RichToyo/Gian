@@ -11,19 +11,16 @@ import (
 	"unicode/utf16"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
 
-// The directory, bot list, activity and answer route must agree about when a
+// The directory, bot list, activity, answer route and the number on the Dock must agree about when a
 // worker request belongs to the owner. A linked ask represents it only once.
-const liveBackingSQL = `(NULLIF(ak.interaction_id,'') IS NULL OR EXISTS (
- SELECT 1 FROM proxy_interactions p WHERE p.id=ak.interaction_id AND p.status='pending'))`
-
-const openAskSQL = `ak.status IN ('pending','open') AND ` + liveBackingSQL
-
-const ownerApprovalSQL = `i.status='pending' AND (i.session_id=b.session_id OR (
- EXISTS (SELECT 1 FROM pa_assignments a WHERE a.session_id=i.session_id AND a.bot_id=b.id AND a.status IN ('running','active'))
- AND EXISTS (SELECT 1 FROM inbox_items WHERE id='approval:'||i.id AND status='pending')
-)) AND NOT EXISTS (SELECT 1 FROM pa_asks ak WHERE ak.bot_id=b.id AND ak.interaction_id=i.id AND ` + openAskSQL + `)`
+const (
+	liveBackingSQL   = storage.LiveBackingSQL
+	openAskSQL       = storage.OpenAskSQL
+	ownerApprovalSQL = storage.OwnerApprovalSQL
+)
 
 type entryTarget struct {
 	Kind      string `json:"kind"`

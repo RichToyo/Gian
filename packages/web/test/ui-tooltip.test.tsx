@@ -251,6 +251,98 @@ describe('where it is and what it costs', () => {
     expect(shown()!.style.left).toBe('240px');
   });
 
+  describe('of the row above the Browser page', () => {
+    /** The words of a tooltip have `letters` letters of 7 px, in lines of 16 px. */
+    const words = (letters: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.getAttribute('role') !== 'tooltip') return new DOMRect();
+      const width = Math.min(letters * 7, parseFloat(this.style.maxWidth) || 320), lines = Math.ceil(letters * 7 / width);
+      return new DOMRect(0, 0, width, 16 + 16 * (this.dataset.cut === undefined ? lines : Math.min(lines, Number(this.style.getPropertyValue('--tip-lines')))));
+    });
+    const high = (px: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () { return this.getAttribute('role') === 'tooltip' ? new DOMRect(0, 0, 100, px) : new DOMRect(); });
+    /** Three tabs, each with a place for its page; the last one is in front, the others have no size. */
+    const row = () => {
+      render(<Bar><div className="browser-viewport" /><div className="browser-viewport" /><div className="browser-viewport" data-testid="page" /></Bar>);
+      put(screen.getByTestId('page'), 600, 118, 424, 640);
+      put(button('Back'), 700, 48, 100, 30);
+      put(button('Files'), 700, 48, 100, 30);
+    };
+    const box = () => { const { left, top } = shown()!.style, { width, height } = shown()!.getBoundingClientRect(); return { left: parseFloat(left), top: parseFloat(top), right: parseFloat(left) + width, bottom: parseFloat(top) + height }; };
+
+    it('with several tabs: the page is the one on screen, not the first in the document', () => {
+      high(48);
+      row();
+      over(button('Back'));
+      wait(TIP_DELAY);
+      expect([shown()!.dataset.side, box().bottom]).toEqual(['below', 118]);
+    });
+
+    it('beside its tab when it is too high to be pushed up, also for the keyboard', () => {
+      high(97);
+      row();
+      const at = () => [shown()!.dataset.side, box().left, box().bottom <= 118, shown()!.style.getPropertyValue('--tip-at')];
+      over(button('Back'));
+      wait(TIP_DELAY);
+      expect(at()).toEqual(['right', 808, true, '48.5px']);
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      expect(says()).toBeNull();
+      act(() => button('Back').focus());
+      wait(TIP_DELAY);
+      expect(at()).toEqual(['right', 808, true, '48.5px']);
+    });
+
+    it('wider when it is higher than the whole row; what that can not hold is cut at the end, in whole lines', () => {
+      const size = () => [box().right - box().left, box().bottom - box().top, shown()!.dataset.cut !== undefined, box().bottom <= 118];
+      // Straight from one tab to the next: it is the same box.
+      const next = (name: string, letters: number) => { vi.restoreAllMocks(); words(letters); over(button(name)); };
+      words(400);
+      row();
+      over(button('Back'));
+      wait(TIP_DELAY);
+      expect(size()).toEqual([640, 16 + 5 * 16, false, true]);
+      next('Files', 4_000);
+      expect(size()).toEqual([640, 16 + 6 * 16, true, true]);
+      expect(says()).toContain('Files');
+      // The next one starts from the usual size, and is not cut.
+      next('Back', 400);
+      expect(size()).toEqual([640, 16 + 5 * 16, false, true]);
+      next('Files', 200);
+      expect(size()).toEqual([320, 16 + 5 * 16, false, true]);
+    });
+
+    it('in a small window over its tab, and then without an arrow, also right after one that had it', () => {
+      const wide = window.innerWidth;
+      window.innerWidth = 700;
+      try {
+        words(200);
+        row();
+        put(button('Files'), 10, 48, 100, 30);
+        put(button('Back'), 300, 48, 100, 30);
+        put(screen.getByTestId('page'), 4, 118, 696, 640);
+        over(button('Files'));
+        wait(TIP_DELAY);
+        expect(shown()!.dataset.side).toBe('right');
+        vi.restoreAllMocks();
+        words(400);
+        over(button('Back'));
+        expect([box().left, box().right, box().bottom <= 118, shown()!.dataset.side]).toEqual([30, 670, true, undefined]);
+      } finally {
+        window.innerWidth = wide;
+      }
+    });
+
+    it.each([
+      ['over the page itself', 700, 300],
+      ['as high up as its tabs, in the panel beside it', 100, 48],
+    ])('as narrow as everywhere for a control %s', (_where, left, top) => {
+      words(400);
+      row();
+      put(button('Back'), left, top, 100, 30);
+      over(button('Back'));
+      wait(TIP_DELAY);
+      expect([box().right - box().left, shown()!.dataset.cut]).toEqual([320, undefined]);
+    });
+  });
+
   it('measures nothing while the pointer moves over a long conversation, and listens in one place', () => {
     const listens = vi.spyOn(Element.prototype, 'addEventListener');
     render(<Bar>{Array.from({ length: 500 }, (_, at) => <p key={at} data-testid={`m${at}`} {...tipIfCut()}>Message {at}</p>)}</Bar>);

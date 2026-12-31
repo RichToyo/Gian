@@ -4,15 +4,19 @@ import {
   AttentionBurstCoalescer,
   attentionBurstKey,
   formatAttentionBurstBody,
+  isMessageRefId,
+  messageRefCovers,
 } from '@gian/shared';
 import type {
   AttentionChannelEntryTarget,
+  AttentionControlItem,
   AttentionControlMessage,
   AttentionEvent,
   AttentionInboxRef,
   AttentionKind,
   AttentionMessage,
   AttentionNavigationTarget,
+  MessageAttentionMessage,
   ScheduleConfirmationAttentionMessage,
   SessionAttentionMessage,
   VisibleNotificationSurface,
@@ -69,7 +73,15 @@ export type DesktopNotificationTarget =
       controlSessionId: string;
       sessionName?: string;
       inboxRef: { id: string; generation: number };
-    };
+    }
+  | MessageNavigationTarget;
+
+/** A message in the IM: its conversation, its thread and itself (v0.8.7). */
+export interface MessageNavigationTarget {
+  type: 'message';
+  target: AttentionChannelEntryTarget;
+  inboxRef: { id: string; generation: number };
+}
 
 export interface DesktopNotificationState {
   supported: boolean;
@@ -154,7 +166,8 @@ export type DesktopAttentionActivation =
       controlSessionId: string;
       sessionName?: string;
       inboxRef: { id: string; generation: number };
-    };
+    }
+  | MessageNavigationTarget;
 
 /** One shown OS notification and the Inbox ref that can withdraw it. */
 export interface DesktopAttentionRefRecord {
@@ -212,17 +225,28 @@ export interface NativeNotificationServiceOptions {
   maxWithdrawFailures?: number;
   maxRememberedIds?: number;
   maxActiveNotifications?: number;
+  /** Runs `run` a moment later; gives back what cancels it. For a joined notification that grew. */
+  scheduleRedraw?: (run: () => void) => () => void;
   /** Clock used for burst coalescing. Defaults to `Date.now`. */
   now?: () => number;
   /** Sliding cooldown window (ms) for coalescing rapid sequential completion notifications. */
   burstWindowMs?: number;
 }
 
+const MAX_PLACE_REFS = 128;
 const DEFAULT_WITHDRAW_FAILURES = 4;
 const DEFAULT_WITHDRAW_RETRY_MS = 1000;
+/** A joined notification says its new number at most this often: a thousand messages are a few updates. */
+const JOINED_REDRAW_MS = 500;
 
 function defaultScheduleWithdrawRetry(run: () => void): () => void {
   const timer = setTimeout(run, DEFAULT_WITHDRAW_RETRY_MS);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
+function defaultScheduleRedraw(run: () => void): () => void {
+  const timer = setTimeout(run, JOINED_REDRAW_MS);
   timer.unref();
   return () => clearTimeout(timer);
 }
@@ -233,7 +257,7 @@ export function attentionLocaleOf(value: unknown): DesktopAttentionLocale | null
 }
 
 export function formatNativeAttention(message: AttentionMessage): { title: string; body: string } {
-  if (!message.event) return { title: message.title, body: message.body };
+  if (message.kind === 'message' || !message.event) return { title: message.title, body: message.body };
   const sessionName = message.session_name;
   return {
     title: sessionName?.trim() ? sessionName : 'Untitled',
@@ -341,6 +365,9 @@ export function desktopNavigationTargetsEqual(
       && candidate.controlSessionId === expected.controlSessionId
       && inboxRefsEqual(expected.inboxRef, candidate.inboxRef);
   }
+  if (expected.type === 'message') {
+    return channelEntryTargetsEqual(expected.target, candidate.target);
+  }
   if (candidate.type !== 'session') return false;
   const expectedIsChannelEntry = expected.target?.type === 'channel_entry';
   const actualIsChannelEntry = Boolean(
@@ -388,7 +415,8 @@ export function desktopNotificationContextFromIpc(
   };
 }
 
-/** Match an attention notification against the renderer's active visible surface(s) (R-UI4). */
+/** Match an attention notification against the renderer's active visible surface(s) (R-UI4).
+ *  The one place that says whether a window already shows what a notification is about. */
 export function attentionMatchesVisibleSurface(
   message: AttentionMessage,
   context: DesktopNotificationContext,
@@ -406,6 +434,7 @@ export function attentionMatchesVisibleSurface(
       && surface.threadRootId === target.root_id
     ));
   }
+  if (message.kind === 'message') return false;
   if (surfaces !== undefined) {
     if (message.target?.type === 'session') {
       const targetSessionId = message.target.session_id;
@@ -460,6 +489,8 @@ export class NativeNotificationService {
   /** Failed remove attempts per os id. A successful remove clears that id only. */
   private withdrawFailures = new Map<string, number>();
   private withdrawRetryCancels = new Map<string, () => void>();
+  /** Joined notifications of messages drawn a moment ago, with the newest message since. */
+  private readonly redraws = new Map<string, { newest: AttentionMessage | null; cancel: () => void }>();
   private rememberedIds = new Set<string>();
   private pendingAttention = new Map<string, AttentionMessage>();
   private listeners = new Set<(state: DesktopNotificationState) => void>();
@@ -468,6 +499,8 @@ export class NativeNotificationService {
   private channelActivations: DesktopChannelActivationRecord[] = [];
   /** Exact `{host, inbox id, generation}` values that must not pop later. */
   private withdrawnKeys = new Set<string>();
+  /** How far a conversation or thread was read, so that a late message doesn't pop. */
+  private readThrough = new Map<string, number>();
   /** OS ids that were shown or restored. Pending-only refs are absent. */
   private posted = new Set<string>();
   private withdrawingOsIds = new Set<string>();
@@ -592,7 +625,7 @@ export class NativeNotificationService {
     // never notified merely because IPC initialization lost a race.
     if (!this.hasRendererContext) {
       this.pendingAttention.set(message.id, message);
-      this.trackShownRef(message, 0, false);
+      if (!placeRefOf(message)) this.trackShownRef(message, 0, false);
       while (this.pendingAttention.size > this.maxRememberedIds) {
         const oldest = this.pendingAttention.keys().next().value as string | undefined;
         if (!oldest) break;
@@ -608,6 +641,10 @@ export class NativeNotificationService {
   applyAttentionControl(message: AttentionControlMessage): void {
     let revisionChanged = false;
     for (const item of message.items) {
+      if (isPlaceRefId(item.id)) {
+        this.applyPlaceControl(item);
+        continue;
+      }
       const index = this.shownRefs.findIndex(ref => (
         ref.hostId === this.hostId
         && ref.id === item.id
@@ -632,14 +669,49 @@ export class NativeNotificationService {
     if (revisionChanged) this.persistRefs();
   }
 
+  /**
+   * A session, a conversation or a thread. Several notifications can be about
+   * one, so what was read goes by how far: `read` takes all up to `generation`,
+   * `terminal` alone the one message that was deleted, and both together
+   * everything in a conversation that is gone or muted, with its threads.
+   */
+  private applyPlaceControl(item: AttentionControlItem): void {
+    const isSession = !isMessageRefId(item.id);
+    // A Host from before v0.8.7 knows no sessions here and calls them terminal.
+    if (isSession && !item.read) return;
+    const covers = (ref: AttentionInboxRef): boolean => {
+      if (isSession) return ref.id === item.id;
+      if (item.read && item.terminal) return messageRefCovers(item.id, ref.id);
+      if (ref.id !== item.id) return false;
+      return item.read ? ref.generation <= item.generation : item.terminal && ref.generation === item.generation;
+    };
+    for (const [notificationId, pending] of this.pendingAttention) {
+      const ref = placeRefOf(pending);
+      if (!ref || !covers(ref)) continue;
+      this.pendingAttention.delete(notificationId);
+      this.remember(notificationId);
+    }
+    if (item.read && !isSession) {
+      const through = Math.max(item.generation, this.readThrough.get(item.id) ?? 0);
+      this.readThrough.delete(item.id);
+      this.readThrough.set(item.id, through);
+      if (this.readThrough.size > this.maxRememberedIds) {
+        this.readThrough.delete(this.readThrough.keys().next().value!);
+      }
+    }
+    for (const ref of this.shownRefs.filter(shown => shown.hostId === this.hostId && covers(shown))) {
+      this.withdrawShown(ref);
+    }
+  }
+
   attentionLookupRefs(): AttentionInboxRef[] {
     return this.shownRefs
       .filter(ref => ref.hostId === this.hostId)
       .map(ref => ({ id: ref.id, generation: ref.generation }));
   }
 
-  private deliverAttention(message: AttentionMessage): boolean {
-    if (this.rememberedIds.has(message.id)) return false;
+  private deliverAttention(message: AttentionMessage, redraw = false): boolean {
+    if (!redraw && this.rememberedIds.has(message.id)) return false;
     if (this.refWithdrawn(message.inbox_ref)) {
       this.remember(message.id);
       this.forgetShownNotification(message.id);
@@ -659,9 +731,20 @@ export class NativeNotificationService {
     const defaultOsId = osIdForMessage(this.hostId, message);
     const now = this.now();
     const burstKey = attentionBurstKey(message);
-    const burst = burstKey ? this.burstCoalescer.evaluate(burstKey, defaultOsId, now) : null;
+    let burst = burstKey ? this.burstCoalescer.evaluate(burstKey, defaultOsId, now) : null;
+    if (burstKey && burst?.coalesced && message.kind === 'message') {
+      if (redraw) burst = { ...burst, count: burst.count - 1 };
+      const drawn = this.redraws.get(burst.notificationId);
+      if (drawn) {
+        drawn.newest = message;
+        this.burstCoalescer.record(burstKey, burst, now);
+        return true;
+      }
+      this.redrawLater(burst.notificationId);
+    }
     const osId = burst ? burst.notificationId : defaultOsId;
     const copy = this.copyFor(message);
+    const title = burst?.coalesced && message.kind === 'message' ? message.conversation : copy.title;
     const body = burst?.coalesced ? formatAttentionBurstBody(burst.count) : copy.body;
     const silent = burst?.coalesced ? true : !this.preferences.sound;
     const isCurrentBurstOwner = (): boolean => (
@@ -679,7 +762,7 @@ export class NativeNotificationService {
     try {
       const handle = this.options.delivery.show({
         id: osId,
-        title: copy.title,
+        title,
         body,
         silent,
       }, {
@@ -728,7 +811,9 @@ export class NativeNotificationService {
       }
       this.posted.add(osId);
       this.active.set(message.id, handle);
-      this.trackShownRef(message, this.storedRevision(message), true);
+      const place = placeRefOf(message);
+      if (place) this.trackPlace(message, place, osId);
+      else this.trackShownRef(message, this.storedRevision(message), true);
       if (!message.inbox_ref && target.type === 'session' && target.target?.type === 'channel_entry') {
         this.trackChannelActivation(message, { ...target, target: target.target }, osId);
       }
@@ -753,6 +838,15 @@ export class NativeNotificationService {
     }
   }
 
+  private redrawLater(osId: string): void {
+    const cancel = (this.options.scheduleRedraw ?? defaultScheduleRedraw)(() => {
+      const newest = this.redraws.get(osId)?.newest;
+      this.redraws.delete(osId);
+      if (newest && !this.disposed) this.deliverAttention(newest, true);
+    });
+    this.redraws.set(osId, { newest: null, cancel });
+  }
+
   private flushPendingAttention(): void {
     const messages = [...this.pendingAttention.values()];
     this.pendingAttention.clear();
@@ -766,6 +860,8 @@ export class NativeNotificationService {
     this.disposed = true;
     for (const cancel of this.withdrawRetryCancels.values()) cancel();
     this.withdrawRetryCancels.clear();
+    for (const { cancel } of this.redraws.values()) cancel();
+    this.redraws.clear();
     for (const notification of this.active.values()) notification.close?.();
     this.active.clear();
     this.burstOwnerByOsId.clear();
@@ -1050,6 +1146,21 @@ export class NativeNotificationService {
     this.persistRefs();
   }
 
+  /** Remember a notification about a session, conversation or thread. A joined one
+   *  has the first one's OS id and leads to the newest message. */
+  private trackPlace(message: AttentionMessage, ref: AttentionInboxRef, osId: string): void {
+    const activation = activationFor(message, ref);
+    this.shownRefs = this.shownRefs.filter(item => !(item.hostId === this.hostId && item.osId === osId));
+    this.shownRefs.push({
+      hostId: this.hostId, osId, notificationId: message.id, id: ref.id, generation: ref.generation, revision: 0,
+      ...(activation ? { activation } : {}),
+    });
+    // They must not push out approvals, which wait for an answer.
+    const places = this.shownRefs.filter(item => isPlaceRefId(item.id));
+    if (places.length > MAX_PLACE_REFS) this.forgetShownNotification(places[0]!.notificationId);
+    this.persistRefs();
+  }
+
   private forgetShownNotification(notificationId: string | undefined): void {
     if (!notificationId) return;
     const dropped = this.shownRefs.filter(item => item.notificationId === notificationId);
@@ -1081,6 +1192,7 @@ export class NativeNotificationService {
 
   private refWithdrawn(ref: AttentionMessage['inbox_ref']): boolean {
     if (!ref) return false;
+    if (isMessageRefId(ref.id) && ref.generation <= (this.readThrough.get(ref.id) ?? 0)) return true;
     return this.withdrawnKeys.has(attentionRefKey(this.hostId, ref.id, ref.generation));
   }
 
@@ -1461,6 +1573,12 @@ function sanitizeActivation(
   if (record.type === 'schedule_confirmation') {
     return sanitizeScheduleConfirmationActivation(record, id, generation);
   }
+  if (record.type === 'message') {
+    const target = sanitizeNavigationTarget(record.target);
+    const ref = record.inboxRef as { id?: unknown; generation?: unknown } | null | undefined;
+    if (target?.type !== 'channel_entry' || ref?.id !== id || ref.generation !== generation) return undefined;
+    return { type: 'message', target, inboxRef: { id, generation } };
+  }
   const candidate = value as Partial<Extract<DesktopAttentionActivation, { type: 'session' }>>;
   const turn = candidate.turn;
   if (
@@ -1575,6 +1693,20 @@ function osIdForMessage(hostId: string, message: AttentionMessage): string {
   });
 }
 
+const SESSION_REF = 'session:';
+const isPlaceRefId = (id: string): boolean => isMessageRefId(id) || id.startsWith(SESSION_REF);
+
+/** What a notification is about when that isn't one thing to answer but a place
+ *  that is read: a message's conversation or thread, or the session a turn ended in. */
+function placeRefOf(message: AttentionMessage): AttentionInboxRef | null {
+  if (message.kind === 'message') return message.inbox_ref;
+  if (message.inbox_ref || !hasSessionTurn(message)) return null;
+  if (message.kind !== 'turn-completed' && message.kind !== 'error') return null;
+  if (message.target && message.target.type !== 'session') return null;
+  const id = `${SESSION_REF}${message.session_id}`;
+  return id.length <= 128 ? { id, generation: message.turn } : null;
+}
+
 const SCHEDULE_CONFIRMATION_ACTIVATION_KEYS = new Set([
   'type', 'confirmationId', 'controlSessionId', 'sessionName', 'inboxRef',
 ]);
@@ -1616,7 +1748,7 @@ function sanitizeScheduleConfirmationActivation(
 function isScheduleConfirmationAttention(
   message: AttentionMessage,
 ): message is ScheduleConfirmationAttentionMessage {
-  if ('turn' in message) return false;
+  if (message.kind === 'message' || 'turn' in message) return false;
   if (message.target.type !== 'schedule_confirmation') return false;
   return message.target.confirmation_id.length > 0
     && message.inbox_ref.id.length > 0
@@ -1645,7 +1777,14 @@ function scheduleConfirmationNavigation(
   };
 }
 
+const messageNavigation = (message: MessageAttentionMessage): MessageNavigationTarget => ({
+  type: 'message',
+  target: message.target,
+  inboxRef: { id: message.inbox_ref.id, generation: message.inbox_ref.generation },
+});
+
 function navigationTargetFor(message: AttentionMessage): DesktopNotificationTarget | null {
+  if (message.kind === 'message') return messageNavigation(message);
   if (isScheduleConfirmationAttention(message)) return scheduleConfirmationNavigation(message);
   if (!hasSessionTurn(message)) return null;
   if (message.schedule) {
@@ -1673,6 +1812,7 @@ function activationFor(
   message: AttentionMessage,
   ref: AttentionInboxRef,
 ): DesktopAttentionActivation | undefined {
+  if (message.kind === 'message') return messageNavigation(message);
   if (isScheduleConfirmationAttention(message)) {
     const target = scheduleConfirmationNavigation(message);
     if (target.confirmationId !== message.target.confirmation_id) return undefined;
@@ -1707,7 +1847,13 @@ function storedNavigationTarget(ref: DesktopAttentionRefRecord): DesktopNotifica
       inboxRef: { id: ref.id, generation: ref.generation },
     };
   }
+  if (activation.type === 'message') return activation;
   if (!Number.isInteger(activation.turn) || activation.turn < 1) return null;
+  // The place it is about is no Inbox item that could be marked as read.
+  if (isPlaceRefId(ref.id)) {
+    const { inboxRef: _place, ...target } = activation;
+    return target;
+  }
   return activation;
 }
 

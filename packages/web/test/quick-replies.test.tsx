@@ -13,7 +13,9 @@ import { QuickReplySetting } from '../src/bots/QuickReplySetting.js';
 import { GearFirstReply } from '../src/botsv8/GearFirstReply.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { MenuProvider } from '../src/ui/index.js';
+import { clearComposerCapabilityCaches } from '../src/components/composer/capabilities.js';
 import recorded from './fixtures/answer-requests.json' with { type: 'json' };
+import offers from './fixtures/first-reply-offers.json' with { type: 'json' };
 import { choose, optionsOf } from './select.js';
 import { mockFetch } from './setup.js';
 
@@ -45,6 +47,9 @@ function host({ settings = off as Raw, bot = front.follows as Raw | null, agent 
       return json({ bot: one() });
     }
     if (url === '/api/pa/bots/b1') return json({ bot: one(), events: [] });
+    // What its agent offers (first-reply-choice.test.tsx has all of that).
+    const told = /^\/api\/proxy\/(claude|codex)\//.exec(url)?.[1] as 'claude' | 'codex' | undefined;
+    if (told) return json({ capabilities: {}, ...offers[told].list });
     return json({}, 404);
   });
   return state;
@@ -61,7 +66,7 @@ const select = () => screen.getByTestId('gear-first-reply-select') as HTMLButton
 const note = () => screen.getByTestId('gear-first-reply-note').textContent;
 
 /** A page that has read nothing yet. */
-const fresh = () => { resetQuickRepliesForTests(); __resetBotsStoreForTests(); };
+const fresh = () => { resetQuickRepliesForTests(); __resetBotsStoreForTests(); clearComposerCapabilityCaches(); };
 beforeEach(fresh);
 
 describe('the setting for all bots', () => {
@@ -173,14 +178,15 @@ describe('one bot’s own choice', () => {
       fresh();
       host({ bot: { ...front.ready, enforcement } });
       const page = show('gear');
-      words.push((await screen.findByTestId('gear-first-reply-note')).textContent!);
+      await waitFor(() => expect(note()).toMatch(/It uses/));
+      words.push(note()!);
       page.unmount();
     }
     expect(words).toEqual([
       'Gian makes sure that Claude Code can do nothing else while it writes this reply.',
       'Claude Code is told to do nothing else while it writes this reply. Gian can’t rule out that it does.',
       'It isn’t known how strictly Claude Code keeps to this one reply.',
-    ]);
+    ].map(promise => `${promise} It uses the agent’s default model with low thinking.`));
   });
 
   it('has a sentence of its own for each reason, and none of them a code', async () => {
@@ -190,7 +196,9 @@ describe('one bot’s own choice', () => {
       fresh();
       host({ bot: { ...front.own, stateReason }, settings: { ...on, requestPathEnabled: stateReason !== 'request_path_disabled' } });
       const page = show('gear');
-      words.push((await screen.findByTestId('gear-first-reply-note')).textContent!);
+      await screen.findByTestId('gear-first-reply-note');
+      await waitFor(() => expect(note()).not.toMatch(/Loading/));
+      words.push(note()!);
       page.unmount();
     }
     expect(new Set(words).size).toBe(reasons.length);
@@ -211,33 +219,17 @@ describe('one bot’s own choice', () => {
     expect(note()).toBe('Claude Code is turned off. Turn it on under Agents, or choose another agent.');
   });
 
-  it('lets a model and a thinking level be chosen only where the Host takes one', async () => {
-    const at = await open(front.model);
-    expect(optionsOf(screen.getByTestId('gear-first-reply-model')).map(option => option.value)).toEqual(['', 'haiku', 'opus']);
-    expect(optionsOf(screen.getByTestId('gear-first-reply-effort')).map(option => option.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
-    choose(screen.getByTestId('gear-first-reply-model'), '');
-    await waitFor(() => expect(at.saves).toEqual([{ front: { model: '' } }]));
-    expect(at.bot).toMatchObject({ mode: 'ack', override: true });
-  });
-
   it('takes them from a bot that follows a default that is on, and the bot goes on following', async () => {
     const at = await open({ ...front.ready, override: false }, { settings: on });
     expect(select()).toHaveTextContent('Default (on)');
-    choose(screen.getByTestId('gear-first-reply-model'), 'haiku');
+    choose(screen.getByTestId('gear-first-reply-model'), 'opus');
     expect(select()).toHaveTextContent('Default (on)');
     await waitFor(() => expect(select()).toBeEnabled());
-    choose(screen.getByTestId('gear-first-reply-effort'), 'low');
-    await waitFor(() => expect(at.saves).toEqual([{ front: { model: 'haiku' } }, { front: { effort: 'low' } }]));
+    choose(screen.getByTestId('gear-first-reply-effort'), 'high');
+    await waitFor(() => expect(at.saves).toEqual([{ front: { agentId: 'claude', model: 'opus' } }, { front: { agentId: 'claude', effort: 'high' } }]));
     await waitFor(() => expect(select()).toBeEnabled());
     expect(select()).toHaveTextContent('Default (on)');
-    expect(at.bot).toMatchObject({ override: false, model: 'haiku', effort: 'low' });
-  });
-
-  it('says what the other agents use instead', async () => {
-    await open({ ...front.ready, provider: 'codex', enforcement: 'best_effort', model: 'gpt-mini', effort: 'low' }, { agent: { name: 'Codex' } });
-    expect(note()).toMatch(/It uses gpt-mini with low thinking\.$/);
-    expect(screen.queryByTestId('gear-first-reply-model')).toBeNull();
-    expect(screen.queryByTestId('gear-first-reply-effort')).toBeNull();
+    expect(at.bot).toMatchObject({ override: false, model: 'opus', effort: 'high' });
   });
 
   it('chooses no model for a bot that is off, by itself or by default', async () => {

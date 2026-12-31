@@ -97,6 +97,23 @@ func IsSafeAttentionSessionName(s string) bool {
 	if strings.ContainsRune(s, 0) {
 		return false
 	}
+	return cleanSessionName(s) == s && !attentionForbiddenPrefixPattern.MatchString(s) && utf8.RuneCountInString(s) <= AttentionSessionNameMax
+}
+
+// AttentionSessionName is attentionSessionName in packages/shared/src/attention.ts: a session's name as
+// a notification may show it. Without a safe one it is "", for which the desktop has words.
+func AttentionSessionName(s string) string {
+	cleaned := cleanSessionName(s)
+	if attentionForbiddenPrefixPattern.MatchString(cleaned) {
+		return ""
+	}
+	if runes := []rune(cleaned); len(runes) > AttentionSessionNameMax {
+		cleaned = strings.TrimSpace(string(runes[:AttentionSessionNameMax]))
+	}
+	return cleaned
+}
+
+func cleanSessionName(s string) string {
 	// Replace ASCII control chars (0x00..0x1f, 0x7f) and ECMA-262 whitespace runs with
 	// a single ASCII space and trim leading/trailing whitespace.
 	var b strings.Builder
@@ -113,14 +130,7 @@ func IsSafeAttentionSessionName(s string) bool {
 		b.WriteRune(r)
 		inSpace = false
 	}
-	cleaned := strings.TrimRight(b.String(), " ")
-	if cleaned != s {
-		return false
-	}
-	if attentionForbiddenPrefixPattern.MatchString(cleaned) {
-		return false
-	}
-	return utf8.RuneCountInString(cleaned) <= AttentionSessionNameMax
+	return strings.TrimRight(b.String(), " ")
 }
 
 // ClientMode discriminates full UI sockets from Desktop attention-only sockets.
@@ -134,8 +144,9 @@ const (
 // OutboundMessage represents a canonical server->client frame with an explicit type.
 type OutboundMessage struct {
 	Type      string
-	SessionID string // populated for "event" frames to apply subscription filtering
-	Payload   any    // JSON-serializable struct carrying exact wire keys
+	SessionID string     // populated for "event" frames to apply subscription filtering
+	Only      ClientMode // set: no other kind of client gets it
+	Payload   any        // JSON-serializable struct carrying exact wire keys
 }
 
 // AuthOKMessage matches exactKeys: {"type","user"}.
@@ -455,6 +466,63 @@ func (m ScheduleConfirmationAttentionMessage) Validate() error {
 	}
 	if err := m.Target.validateAttentionTarget(); err != nil {
 		return err
+	}
+	return m.InboxRef.Validate()
+}
+
+var validMessageEvents = map[string]bool{"direct_message": true, "mention": true, "thread_reply": true, "channel_message": true}
+
+// MessageRefID is messageRefId in packages/shared/src/attention.ts: a conversation of the IM, or one of
+// its threads, as an inbox_ref names it. Its generation is a message's number.
+func MessageRefID(conversationID, rootID string) string {
+	if rootID == "" {
+		return messageRefPrefix + conversationID
+	}
+	return messageRefPrefix + conversationID + "/" + rootID
+}
+
+const messageRefPrefix = "im:"
+
+// ParseMessageRef tells which conversation and thread a reference is about.
+func ParseMessageRef(id string) (conversationID, rootID string, ok bool) {
+	rest, ok := strings.CutPrefix(id, messageRefPrefix)
+	conversationID, rootID, _ = strings.Cut(rest, "/")
+	return conversationID, rootID, ok && conversationID != ""
+}
+
+// SessionRefID names all notifications of a session's turns, in attention:control and to look up.
+func SessionRefID(sessionID string) string { return "session:" + sessionID }
+
+// MessageAttentionMessage matches @gian/shared MessageAttentionMessage: a message in the IM. A client
+// from before v0.8.7 drops it, and a page gets it as "im:attention", which an older page doesn't know.
+type MessageAttentionMessage struct {
+	Type         string                      `json:"type"`
+	ID           string                      `json:"id"`
+	Kind         string                      `json:"kind"`
+	Event        string                      `json:"event"`
+	Timestamp    int64                       `json:"timestamp"`
+	Title        string                      `json:"title"`
+	Body         string                      `json:"body"`
+	Conversation string                      `json:"conversation"`
+	Target       ChannelEntryAttentionTarget `json:"target"`
+	InboxRef     AttentionInboxRef           `json:"inbox_ref"`
+}
+
+func (MessageAttentionMessage) attentionEnvelopeMarker() {}
+
+// Validate enforces packages/shared/src/attention.ts isMessageAttentionMessage.
+func (m MessageAttentionMessage) Validate() error {
+	if m.Type != "attention" || m.Kind != "message" || !validMessageEvents[m.Event] {
+		return fmt.Errorf("invalid message attention kind %q, event %q", m.Kind, m.Event)
+	}
+	if !isBoundedString(m.ID, 1, 512) || !isBoundedString(m.Title, 1, 256) || !isBoundedString(m.Body, 1, 512) || !isBoundedString(m.Conversation, 1, 256) {
+		return fmt.Errorf("invalid message attention text")
+	}
+	if err := m.Target.validateAttentionTarget(); err != nil {
+		return err
+	}
+	if _, _, ok := ParseMessageRef(m.InboxRef.ID); !ok {
+		return fmt.Errorf("invalid message attention reference")
 	}
 	return m.InboxRef.Validate()
 }

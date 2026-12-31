@@ -62,6 +62,10 @@ installMatchMedia();
 // fixture again, not a reset vi.fn returning undefined.
 beforeEach(installMatchMedia);
 
+// jsdom's document has the focus only while one of its elements has it. A test of a
+// window in the back says so itself.
+beforeEach(() => { document.hasFocus = () => true; });
+
 // Times are 24 hours in the suites, whatever the Mac is set to; a test of the other clock sets it.
 beforeEach(() => setClockHours(24));
 

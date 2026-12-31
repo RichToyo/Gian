@@ -50,6 +50,7 @@ type EngineOptions struct {
 	AgentLister            func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
 	AgentMCP               func(id, pluginID string) (supported, known bool)
 	CatalogOptionsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
+	CatalogResolveProvider func(ctx context.Context, agentID, executor, model string) ([]proxy.ConfigOption, bool, error)
 	FrontCapabilities      func(context.Context, string) map[string]int
 	Clock                  func() time.Time
 	// AfterFunc starts the timers of the delivery retries (default time.AfterFunc). It must not
@@ -79,6 +80,7 @@ type Engine struct {
 	agentLister            func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
 	agentMCP               func(id, pluginID string) (supported, known bool)
 	catalogOptionsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
+	catalogResolveProvider func(ctx context.Context, agentID, executor, model string) ([]proxy.ConfigOption, bool, error)
 	routeAdvisor           RouteAdvisor
 	memoryReviewScheduler  MemoryReviewScheduler
 	askLifecycleHook       AskLifecycleHook
@@ -141,6 +143,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		agentLister:            opts.AgentLister,
 		agentMCP:               opts.AgentMCP,
 		catalogOptionsProvider: opts.CatalogOptionsProvider,
+		catalogResolveProvider: opts.CatalogResolveProvider,
 		frontCapabilities:      opts.FrontCapabilities,
 		clock:                  clk,
 		outbox: eventOutbox{
@@ -749,7 +752,7 @@ func (e *Engine) CreateBot(ctx context.Context, req CreateBotRequest) (Bot, erro
 	}
 	agentID, executor := ag.ID, ag.Executor
 
-	if err := e.validateFront(ctx, agentID, &req.FrontOptions, false); err != nil {
+	if err := e.validateFront(ctx, agentID, "", &req.FrontOptions, false); err != nil {
 		return Bot{}, err
 	}
 	if _, err := EnsureMemoryDir(e.dataDir, botID); err != nil {
@@ -1025,6 +1028,8 @@ func (e *Engine) UpdateBot(ctx context.Context, botID string, req UpdateBotReque
 		return Bot{}, err
 	}
 	wasPaused := bot.Paused
+	oldAgentID := bot.AgentID
+	existingFrontModel := bot.Front.Model
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
 		if n == "" || len(n) > 120 {
@@ -1039,8 +1044,23 @@ func (e *Engine) UpdateBot(ctx context.Context, botID string, req UpdateBotReque
 		}
 		bot.AgentID = ag.ID
 	}
-	if err := e.validateFront(ctx, bot.AgentID, &req.FrontOptions, true); err != nil {
+	agentSwitched := req.AgentID != nil && bot.AgentID != oldAgentID
+	effectiveExistingModel := existingFrontModel
+	if agentSwitched {
+		effectiveExistingModel = ""
+	}
+	if err := e.validateFront(ctx, bot.AgentID, effectiveExistingModel, &req.FrontOptions, true); err != nil {
 		return Bot{}, err
+	}
+	if agentSwitched {
+		if req.FrontOptions.model == nil {
+			empty := ""
+			req.FrontOptions.model = &empty
+		}
+		if req.FrontOptions.effort == nil {
+			empty := ""
+			req.FrontOptions.effort = &empty
+		}
 	}
 	if req.Look != nil {
 		lookCopy := *req.Look
@@ -1620,8 +1640,9 @@ func (e *Engine) dispatchBotMessage(ctx context.Context, botID, sessID string, r
 		},
 	}
 	if origin.Scope == SearchScopeDM && req.TurnSource == "dm" {
-		if mem, err := ReadMemory(e.dataDir, botID, "MEMORY.md", 1, 0, 8192); err == nil {
-			dispatch.Memory = mem.Text
+		dispatch.Memory = func() string {
+			mem, _ := ReadMemory(e.dataDir, botID, "MEMORY.md", 1, 0, DefaultMemoryChars)
+			return mem.Text
 		}
 	}
 	ctx = session.WithPADispatch(ctx, dispatch)
@@ -4891,8 +4912,9 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 		TriggerKind:       evTriggerKind,
 	}
 	if effectiveOrigin.Scope == SearchScopeDM {
-		if mem, mErr := ReadMemory(e.dataDir, bot.ID, "MEMORY.md", 1, 0, 8192); mErr == nil {
-			dispatch.Memory = mem.Text
+		dispatch.Memory = func() string {
+			mem, _ := ReadMemory(e.dataDir, bot.ID, "MEMORY.md", 1, 0, DefaultMemoryChars)
+			return mem.Text
 		}
 	}
 	dispatchCtx := session.WithPADispatch(ctx, dispatch)

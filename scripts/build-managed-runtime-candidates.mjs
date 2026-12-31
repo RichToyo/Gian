@@ -65,21 +65,21 @@ export const upstreamRuntimeCandidates = Object.freeze({
     publish: true,
   }),
   kimi: Object.freeze({
-    version: '2.11.0',
+    version: '2.12.0',
     format: 'tar.gz',
     entryRelativePath: 'kimi',
-    url: 'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.11.0/kimi-code-darwin-arm64.tar.gz',
-    sha256: 'bd326c8ebbb84f699dc33fd53878495e37c1a266970f4680c41c9cff9c32e25b',
-    size: 61957754,
+    url: 'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.12.0/kimi-code-darwin-arm64.tar.gz',
+    sha256: '288f01ae766414e2053838733d3968310f328fc62c1d0bb6e7b5647abc5f90da',
+    size: 66109911,
     publish: true,
   }),
   grok: Object.freeze({
-    version: '1.0.116',
+    version: '1.0.122',
     format: 'raw',
     entryRelativePath: 'bin/grok',
-    url: 'https://x.ai/cli/grok-1.0.116-macos-aarch64',
-    sha256: 'f9a61bb280d4f9995055986ff31d7f802fd4877d65fd4082e12a98c87d6e080f',
-    size: 198066672,
+    url: 'https://x.ai/cli/grok-1.0.122-macos-aarch64',
+    sha256: '0a819a8818d0fa17c3bba861eb733e4d92998730af2c786bd9e616bd8501fd39',
+    size: 228944528,
     publish: true,
   }),
 });
@@ -275,7 +275,7 @@ export async function buildDshRuntimeCandidate(outputDir, workDir) {
 async function buildMiniMax(target, workDir) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('MiniMax requires darwin-arm64.');
   const provider = 'minimax';
-  const version = '0.9.3';
+  const version = '0.9.4';
   const root = join(workDir, 'minimax-runtime');
   const home = join(workDir, 'minimax-home');
   const locked = join(rootDir, 'runtimes/minimax-code');

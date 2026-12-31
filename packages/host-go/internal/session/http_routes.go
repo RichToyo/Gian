@@ -1194,7 +1194,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.6"
+	return "0.8.7"
 }
 
 func managedRuntimeUpdateAvailable(active *catalog.ManagedRuntimeGeneration, latest *catalog.CertifiedRuntimeCombination) bool {

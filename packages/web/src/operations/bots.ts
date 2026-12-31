@@ -172,7 +172,7 @@ export const runUpdateBotWorkspace = define(
 /** One bot's own choice (v0.8.6), or `mode: null` to follow the setting for all. What is left out stays as it is; an empty model or effort takes it back. */
 export const runSetBotFirstReply = define(
   'bot.firstReply',
-  ({ botId, ...front }: { botId: string; mode?: 'off' | 'ack' | null; model?: string; effort?: string }) => `bot:${botId}:first-reply:${fingerprint(JSON.stringify(front))}`,
+  ({ botId, ...front }: { botId: string; mode?: 'off' | 'ack' | null; model?: string; effort?: string; agentId?: string }) => `bot:${botId}:first-reply:${fingerprint(JSON.stringify(front))}`,
   ({ botId, ...front }) => setPaBotFirstReply(botId, front),
 );
 

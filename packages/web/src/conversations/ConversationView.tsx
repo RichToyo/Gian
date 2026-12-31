@@ -43,6 +43,7 @@ import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibl
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
 import { TabInFrontContext } from '../workbench/dirty-tabs.js';
+import { useWindowInUse } from '../window-focus.js';
 import { useOnScreen } from '../workbench/on-screen.js';
 import { keepScroll, nextClientKey, readScroll, scopeKey, sentMentions, type ScopeSend } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
@@ -87,6 +88,7 @@ import type { BotPlace } from '../botsv8/bot-side.js';
 import { ConversationInfo } from './ConversationSidebars.js';
 import { MembersPanel, MembersPill, PanelKeys, type PanelMember } from './MembersPanel.js';
 import { SearchPanel } from './SearchPanel.js';
+import { notificationsItem, type NotificationLevel } from './notification-level.js';
 import { closeKeptSearch } from './history-client.js';
 import { flashRow } from './jump-flash.js';
 import { usePageWindow, type JumpResult } from './page-window.js';
@@ -153,6 +155,8 @@ export interface ImSurface {
   gone?(): void;
   /** Marks the conversation read to its end (the title menu, while it isn't). */
   markRead?(channelId: string): void;
+  /** Which of its messages notify (the title menu, on a Host since v0.8.7). */
+  setLevel?(channelId: string, level: NotificationLevel | null): void;
   /** Looks for these words in every conversation (Cmd+K). */
   searchEverywhere?(words: string): void;
   /** A Worker's conversation, for the right pane; absent: it opens in a tab. */
@@ -769,20 +773,21 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const paneShown = pane !== null && !strayMembers && (pane.kind !== 'thread' || thread !== null);
   const covered = paneShown && form !== 'beside';
   const inFront = useContext(TabInFrontContext);
+  const inUse = useWindowInUse();
   useOnScreen(covered ? null : { kind: 'conversation', channelId, threadRootId: null });
   useOnScreen(thread ? { kind: 'conversation', channelId, threadRootId: thread.root.id } : null);
   // At its end, it follows the messages it marks as read.
   useStayAtEnd(scrollRef, `${scope} ${shown}`, news.endRef, atLatest && !covered && inFront ? history?.items.at(-1)?.id : null);
   useEffect(() => {
-    if (!history || !atLatest || covered || !inFront) return;
+    if (!history || !atLatest || covered || !inFront || !inUse) return;
     const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
     void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
-  }, [store, history, items, atLatest, covered, inFront]);
+  }, [store, history, items, atLatest, covered, inFront, inUse]);
   const atLatestReplies = !replies.detached && (!soughtReply || replySought === soughtReply);
   useEffect(() => {
-    if (!thread || !atLatestReplies || !inFront) return;
+    if (!thread || !atLatestReplies || !inFront || !inUse) return;
     void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
-  }, [store, thread, atLatestReplies, inFront]);
+  }, [store, thread, atLatestReplies, inFront, inUse]);
   /** From older messages back to the end of the latest ones, and focus with it. */
   const backToLatest = () => {
     showLatest();
@@ -953,12 +958,13 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
 
   // The title's ▾ menu, and the same behind the ⋮ at the far end (im.md §5):
   // all that the menu of its row in the sidebar has, but "Open in new tab": the
-  // conversation is in one already. Copy link and Mute wait for Host support
-  // (no message or conversation link format, no mute field).
+  // conversation is in one already. Copy link waits for Host support (no message
+  // or conversation link format).
   const headEntries: MenuEntry[] = im ? [
     { id: 'details', label: t('im.head.details'), icon: Info, testId: 'head-menu-details', onSelect: () => onPane({ kind: 'info' }) },
     ...(localBot ? [{ id: 'bot', label: t('im.openInBot'), icon: ArrowUpRight, testId: 'head-menu-open-in-bot', onSelect: () => im.openInBot!(localBot.id) }] : []),
-    ...(im.markRead && entry && entry.unread > 0 ? [{ id: 'read', label: t('im.sidebar.row.markRead'), icon: MailCheck, testId: 'head-menu-read', onSelect: () => im.markRead!(channelId) }] : []),
+    ...(im.setLevel ? notificationsItem(t, entry, im.setLevel) : []),
+    ...(im.markRead && entry && (entry.unread > 0 || (entry.badge ?? 0) > 0) ? [{ id: 'read', label: t('im.sidebar.row.markRead'), icon: MailCheck, testId: 'head-menu-read', onSelect: () => im.markRead!(channelId) }] : []),
     { kind: 'separator', id: 'sep-leave' },
     ...(kind === 'group' && im.leave ? [{
       id: 'leave', label: t('im.sidebar.row.leave'), icon: LogOut, danger: true, testId: 'head-menu-leave',

@@ -69,7 +69,7 @@ test('Proxy product excludes App and private protocol source and reuses the exac
   assert.equal(proxiesExportPath('packages/proxies/codex-proxy/test/fixtures/customization-inventory/p0-evidence/sample.json'), 'packages/proxies/codex-proxy/test/fixtures/customization-inventory/p0-evidence/sample.json');
   assert.equal(proxiesExportPath('scripts/check-public-english.mjs'), 'scripts/check-public-english.mjs');
   assert.equal(proxiesExportPath('scripts/media-review.json'), 'scripts/media-review.json');
-  for (const path of ['scripts/build-zcode-runtime.mjs', 'scripts/zcode-runtime-source.mjs',
+  for (const path of ['scripts/build-zcode-runtime.mjs', 'scripts/build-zcode-runtime.test.mjs', 'scripts/zcode-runtime-source.mjs',
     'scripts/build-antigravity-runtime.mjs', 'scripts/pack-runtime-ustar.mjs',
     'scripts/build-antigravity-runtime.test.mjs',
     'scripts/verify-zcode-runtime-protocol.mjs',

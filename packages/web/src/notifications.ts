@@ -2,10 +2,12 @@ import {
   AttentionBurstCoalescer,
   attentionBurstKey,
   formatAttentionBurstBody,
+  type AttentionEvent,
   type AttentionMessage,
   type VisibleNotificationSurface,
 } from '@gian/shared';
 import { desktopBridge } from './desktop-bridge.js';
+import { windowInUse } from './window-focus.js';
 
 // v2 stores device-level fields only. The user-level master/kind switches
 // moved into the Host config (`notifications` settings section), where the
@@ -41,7 +43,7 @@ export function visibleSessionOf(surfaces: readonly VisibleNotificationSurface[]
  */
 export function surfaceShowsAttention(
   surfaces: readonly VisibleNotificationSurface[],
-  message: Pick<AttentionMessage, 'session_id' | 'target'>,
+  message: Pick<AttentionMessage, 'target'> & { session_id?: string },
 ): boolean {
   const target = message.target;
   if (target?.type === 'channel_entry') {
@@ -152,7 +154,7 @@ export function maybeNotifyForAttention(
     /** Semantic-event rendering (0.6.7): the client localizes the event and
      *  uses the safe conversation name; legacy title/body pass through
      *  unchanged when `event` is absent. */
-    localizeEvent?: (event: NonNullable<AttentionMessage['event']>) => string;
+    localizeEvent?: (event: AttentionEvent) => string;
     untitledLabel?: string;
     /** Clock used for burst coalescing. Defaults to `Date.now`. */
     now?: () => number;
@@ -167,19 +169,16 @@ export function maybeNotifyForAttention(
   const prefs = loadDeviceNotificationPrefs();
   if (!prefs.desktop || browserNotificationPermission() !== 'granted') return false;
   if (
-    document.hasFocus()
-    && document.visibilityState === 'visible'
+    windowInUse()
     && surfaceShowsAttention(options.visible, message)
   ) {
     return false;
   }
 
-  const title = message.event !== undefined
-    ? message.session_name || options.untitledLabel || message.title
-    : message.title;
-  const baseBody = message.event !== undefined && options.localizeEvent
-    ? options.localizeEvent(message.event)
-    : message.body;
+  // A message has its own words: who wrote it, where, and what.
+  const event = message.kind === 'message' ? undefined : message.event;
+  const title = message.kind === 'message' || event === undefined ? message.title : message.session_name || options.untitledLabel || message.title;
+  const baseBody = event !== undefined && options.localizeEvent ? options.localizeEvent(event) : message.body;
 
   const coalescer = options.burstCoalescer ?? defaultBurstCoalescer;
   const now = (options.now ?? Date.now)();
@@ -187,10 +186,11 @@ export function maybeNotifyForAttention(
   const burst = burstKey ? coalescer.evaluate(burstKey, message.id, now) : null;
   const tag = burst ? burst.notificationId : message.id;
   const body = burst?.coalesced ? formatAttentionBurstBody(burst.count) : baseBody;
+  const shownTitle = burst?.coalesced && message.kind === 'message' ? message.conversation : title;
   const silent = burst?.coalesced ? true : !prefs.sound;
 
   try {
-    const notification = new Notification(title, {
+    const notification = new Notification(shownTitle, {
       body,
       // The Host id is stable across replay, so the OS itself de-duplicates
       // a re-broadcast of the same display event. Coalesced burst updates

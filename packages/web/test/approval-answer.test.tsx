@@ -26,6 +26,7 @@ type Row = [id: string, label: string, style: Style, kind: string | undefined, s
 const BUTTONS: Record<string, Row[]> = {
   'Claude Code, a tool': [
     ['allow_once', 'Allow once', 'primary', undefined, 'allow_once', 'approved-once'],
+    ['allow_session', 'Allow for this session', 'secondary', undefined, 'allow_session', 'approved-session'],
     ['reject_once', 'Reject', 'danger', undefined, 'decline', 'declined'],
   ],
   'Claude Code, a question': [

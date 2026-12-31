@@ -28,6 +28,7 @@ import {
 } from '../src/screenshot/controller.js';
 import { MAX_PINS } from '../src/screenshot/pin-geometry.js';
 import { FakePinWindow } from './screenshot-pin-window.js';
+import { pixelsOf, tiffOf, unwrap } from './screenshot-tiff.js';
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_BYTES = new Uint8Array(retinaPng(1, 1));
@@ -378,7 +379,7 @@ function macHarness(overrides: Partial<ScreenshotControllerDependencies> = {}): 
     platform: 'darwin',
     listDisplays: () => [RETINA],
     captureScreens: async () => assert.fail('Do not sample thumbnails on a single Mac display'),
-    executeMacCapture: async (_, args) => writeFile(args[4]!, retinaPng()),
+    executeMacCapture: async (_, args) => writeFile(args[4]!, args[3] === 'tiff' ? retinaTiff : retinaPng()),
     ...overrides,
   });
 }
@@ -389,18 +390,21 @@ function claim(controller: ScreenshotController, sender = 100): string {
   return captureId;
 }
 
+// What the tool writes for the same display without packing it (v0.8.7).
+const retinaPixels = pixelsOf(5120, 2880, (x, y) => [x & 255, y & 255, x >> 8]);
+const retinaTiff = tiffOf(5120, 2880, retinaPixels);
+
 describe('native macOS capture', () => {
   it('silently freezes a 5K display, removes private output and waits for confirmation', async () => {
-    const png = retinaPng();
     let output = '';
     const harness = macHarness({
       executeMacCapture: async (file, args, { signal }) => {
         assert.equal(file, '/usr/sbin/screencapture');
         output = args[4]!;
-        assert.deepEqual(args, ['-x', '-m', '-t', 'png', output]);
+        assert.deepEqual(args, ['-x', '-m', '-t', 'tiff', output]);
         assert.equal(signal.aborted, false);
         if (process.platform !== 'win32') assert.equal((await stat(dirname(output))).mode & 0o077, 0);
-        await writeFile(output, png);
+        await writeFile(output, retinaTiff);
       },
     });
     const { controller } = harness;
@@ -410,7 +414,9 @@ describe('native macOS capture', () => {
     await assert.rejects(access(dirname(output)), { code: 'ENOENT' });
     assert.equal(harness.windows.length, 1);
     assert.equal(harness.windows[0]?.options.width, 2560);
-    assert.deepEqual(Buffer.from(controller.getOverlayCapture(100)!.imagePngBytes), png);
+    const shown = unwrap(controller.getOverlayCapture(100)!.imagePngBytes);
+    assert.deepEqual([shown.width, shown.height], [5120, 2880]);
+    assert.ok(shown.pixels.equals(retinaPixels));
     assert.deepEqual(harness.captures, []);
     assert.deepEqual(harness.clipboardWrites, []);
     const crop = retinaPng(640, 480);
@@ -454,7 +460,8 @@ describe('native macOS capture', () => {
     });
     assert.deepEqual(await harness.controller.start(), { ok: true });
     assert.deepEqual(sizes, [{ width: 1280, height: 800 }, { width: 3024, height: 1964 }]);
-    assert.deepEqual(scales, [1, 2, 1]);
+    // The display under the pointer comes first (v0.8.7).
+    assert.deepEqual(scales, [2, 1, 1]);
     assert.deepEqual(Buffer.from(harness.controller.getOverlayCapture(101)!.imagePngBytes), retinaPng(3024, 1964));
     await harness.controller.cancelFromOverlay(101);
     assert.ok(harness.windows.every(w => w.webContents.sentChannels.at(-1) === 'desktop:screenshot-overlay:clear'));
@@ -512,7 +519,7 @@ describe('native macOS capture', () => {
           started.resolve();
           await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
         }
-        await writeFile(args[4]!, retinaPng());
+        await writeFile(args[4]!, retinaTiff);
       },
     });
     const first = controller.start();

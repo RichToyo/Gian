@@ -858,7 +858,10 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 	if trigMsgID == "" {
 		trigMsgID = strings.TrimSpace(paDisp.TriggerMsgID)
 	}
-	memInjected := len(paDisp.Memory)
+	memInjected := 0
+	if nextTurn == 1 && paDisp.Memory != nil {
+		memInjected = len(paDisp.Memory())
+	}
 	compactedInt := 0
 	if paDisp.CompactedBeforeTurn {
 		compactedInt = 1

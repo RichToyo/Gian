@@ -635,6 +635,14 @@ func (e *Engine) handleListPAChannels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// A page from before v0.8.7 refuses a list with fields it doesn't know.
+	if r.URL.Query().Get("notifications") != "1" {
+		for _, item := range items {
+			for _, field := range []string{"badge", "threadBadge", "notificationLevel", "notificationDefault"} {
+				delete(item, field)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nextCursor": nil,
 		"items":      items,

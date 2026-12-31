@@ -135,7 +135,7 @@ func TestStubAgentProcess(t *testing.T) {
 			notify("turn.started", p.SessionID, p.StreamID, p.TurnID, map[string]any{})
 			if strings.HasPrefix(text, "STUB-CONTEXT") {
 				notify("usage.updated", p.SessionID, p.StreamID, p.TurnID, map[string]any{
-					"context": map[string]any{"used": 600, "window": 1000},
+					"context": map[string]any{"used": 875, "window": 1000},
 				})
 			}
 			switch {

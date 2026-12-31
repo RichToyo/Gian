@@ -8,6 +8,7 @@ import type {
   GianToolMethodData,
   GianToolMethodParams,
 } from '@gian/shared';
+import { CLICK_BLOCKED_BY, inputNotReceived, isHiddenPage, readyBrowserPage, sendBrowserInput, takesKey } from './browser-input.js';
 import { scrollBackgroundPage, withBackgroundViewport } from './browser-surface.js';
 import type { BrowserController } from './browser-controller.js';
 import { clearBrowserCursor, showBrowserCursor, withBrowserCursor } from './browser-cursor.js';
@@ -36,6 +37,8 @@ const BROWSER_METHODS = new Set<GianToolMethod>([
   'browser.reload',
   'browser.close',
 ]);
+// A snapshot belongs to the layout that is clicked afterwards.
+const NEEDS_READY_PAGE = new Set(['browser.snapshot', 'browser.click', 'browser.fill', 'browser.press']);
 const INTERACTIVE_ROLES = new Set([
   'button',
   'checkbox',
@@ -384,12 +387,13 @@ export class BrowserAutomationService {
             method as Extract<GianToolMethod, `browser.${string}`>,
             params as Record<string, unknown>,
             { sessionId: agentSession, signal: deadline.signal },
-            (step, run) => {
+            async (step, run) => {
               checkSession();
               if (method === 'browser.batch' && action) {
                 this.controller.recordAgentAction(lease, { ...action, method: step });
               }
               const { contents } = this.controller.automationPage(tabId);
+              await this.ready(deadline, tabId, step);
               return withBrowserCursor(contents, step, async () => {
                 checkSession();
                 return run();
@@ -420,6 +424,7 @@ export class BrowserAutomationService {
       }
       return result as GianToolMethodData[M];
     }
+    await this.ready(deadline, tabId, method);
     switch (method) {
       case 'browser.open': result = { ...await this.open(deadline, tabId, params as GianToolMethodParams['browser.open']), driver: 'legacy-cdp' }; break;
       case 'browser.snapshot': result = await this.snapshot(deadline, tabId, params as GianToolMethodParams['browser.snapshot']); break;
@@ -449,6 +454,17 @@ export class BrowserAutomationService {
       default: throw new BrowserAutomationError('INVALID_ARGUMENT', `Unsupported Browser method: ${method}`);
     }
     return result as GianToolMethodData[M];
+  }
+
+  /** The one place for both drivers: the page can take input before anything is sent to it. */
+  private async ready(deadline: BrowserDeadline, tabId: string, method: string): Promise<void> {
+    if (!NEEDS_READY_PAGE.has(method)) return;
+    const { contents, backgroundViewport } = this.controller.automationPage(tabId);
+    if (!contents.getURL()) throw new BrowserAutomationError('PRECONDITION_FAILED', 'Open a page in this Browser tab first');
+    // agent-browser's connection keeps the debugger between two commands.
+    if (contents.debugger.isAttached()) {
+      await deadline.run(readyBrowserPage(contents.debugger, backgroundViewport).catch(error => { throw cdpError(error); }));
+    } else await withCdp(contents, deadline, cdp => readyBrowserPage(cdp, backgroundViewport));
   }
 
   private async open(
@@ -577,7 +593,7 @@ export class BrowserAutomationService {
       const objectId = await resolveObjectId(debuggerApi, target.backendNodeId);
       await debuggerApi.sendCommand('Runtime.callFunctionOn', {
         objectId,
-        functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center"}); }',
+        functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center",behavior:"instant"}); }',
       });
       const response = await debuggerApi.sendCommand('DOM.getBoxModel', {
         backendNodeId: target.backendNodeId,
@@ -589,9 +605,25 @@ export class BrowserAutomationService {
       const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
       const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
       await showBrowserCursor(target.contents, 'browser.click', { x, y });
-      await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-      await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-      await debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+      // A hidden page answers a move only seconds later, but at once when a press follows it.
+      void debuggerApi.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }).catch(() => {});
+      const { result } = await debuggerApi.sendCommand('Runtime.callFunctionOn', {
+        objectId, functionDeclaration: CLICK_BLOCKED_BY, arguments: [{ value: x }, { value: y }], returnByValue: true,
+      }) as { result?: { value?: unknown } };
+      if (typeof result?.value === 'string' && result.value) {
+        throw new BrowserAutomationError(
+          'PRECONDITION_FAILED',
+          result.value === 'disabled' ? 'The element is disabled. Nothing was clicked.'
+            : `Something covers the element: ${compactText(result.value, 120)}. Nothing was clicked. Close it or click it instead, then take a new snapshot.`,
+        );
+      }
+      const button = (type: string) => debuggerApi.sendCommand('Input.dispatchMouseEvent', {
+        type, x, y, button: 'left', clickCount: 1,
+      });
+      const arrived = await sendBrowserInput(
+        target.contents, 'pointerdown', () => button('mousePressed'), () => button('mouseReleased'),
+      );
+      if (!arrived) throw new BrowserAutomationError('PRECONDITION_FAILED', inputNotReceived('pointerdown'));
     });
     return { tab_id: tabId, clicked: true, url: this.controller.getState(tabId).url, status: 'clicked', driver: 'legacy-cdp' };
   }
@@ -662,8 +694,14 @@ export class BrowserAutomationService {
         modifiers: key.modifiers,
         ...(key.text !== undefined ? { text: key.text, unmodifiedText: key.text } : {}),
       };
-      await debuggerApi.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
-      await debuggerApi.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event, text: '' });
+      const down = () => debuggerApi.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
+      const up = () => debuggerApi.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event, text: '' });
+      if (takesKey(key.modifiers)) {
+        if (!await sendBrowserInput(contents, 'keydown', down, up)) throw new BrowserAutomationError('PRECONDITION_FAILED', inputNotReceived('keydown'));
+      } else {
+        await down();
+        await up();
+      }
     });
     return { tab_id: tabId, pressed: params.key, url: this.controller.getState(tabId).url, status: 'pressed', driver: 'legacy-cdp' };
   }
@@ -686,6 +724,7 @@ export class BrowserAutomationService {
           await scrollBackgroundPage(debuggerApi, deltaX, deltaY, objectId);
         });
       }
+      if (await isHiddenPage(debuggerApi)) return scrollBackgroundPage(debuggerApi, deltaX, deltaY);
       await debuggerApi.sendCommand('Input.dispatchMouseEvent', {
         type: 'mouseWheel', ...point, deltaX, deltaY,
       });

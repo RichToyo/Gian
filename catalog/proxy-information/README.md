@@ -1,6 +1,6 @@
 # Proxy information source
 
-This directory holds tutorials and version history. After review, the Gian-Proxies Catalog workflow compiles them. The compatible v1 body projection does not change Proxy versions, signing keys, or a running App. Rewriting this source into English is not a newly signed Catalog. A basic-information sample on this machine is not a static published state.
+This directory holds tutorials, release history and review evidence. The signed schema 2 Catalog contains the index and signature only. Updating this source does not publish a release or change installed versions.
 
 ## Which files to read
 
@@ -12,8 +12,11 @@ This directory holds tutorials and version history. After review, the Gian-Proxi
 | DeepSeek Harness | [Basic information](ai.deepseek.harness/basic.md) | [Tutorial](ai.deepseek.harness/tutorial.md) | [Version history](ai.deepseek.harness/changelog.md) |
 | ZCode | [Basic information](com.zhipu.zcode/basic.md) | [Tutorial](com.zhipu.zcode/tutorial.md) | [Version history](com.zhipu.zcode/changelog.md) |
 | Grok Build | [Basic information](grok/basic.md) | [Tutorial](grok/tutorial.md) | [Version history](grok/changelog.md) |
+| Antigravity | [Basic information](io.gian.antigravity/basic.md) | [Tutorial](io.gian.antigravity/tutorial.md) | [Version history](io.gian.antigravity/changelog.md) |
+| MiniMax Code | [Basic information](io.minimax.code/basic.md) | [Tutorial](io.minimax.code/tutorial.md) | [Version history](io.minimax.code/changelog.md) |
+| Pi | [Basic information](works.earendil.pi/basic.md) | [Tutorial](works.earendil.pi/tutorial.md) | [Version history](works.earendil.pi/changelog.md) |
 
-Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's per-session Runtime. All seven tutorials use the same nine chapters. Capabilities, runtime behavior, and limits follow each implementation. They do not share one capability sheet.
+All nine tutorials use the same nine chapters. Capabilities, runtime behavior, and limits follow each implementation.
 
 ## Boundaries of this draft
 
@@ -22,7 +25,6 @@ Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's pe
 - The release-combination snapshot uses published Proxy certification records and keeps combinations from the previous signed Catalog that were not updated. It does not mean this machine has that Runtime installed.
 - Version history merges old and new repository distributions of the same version. A migration is not a new Proxy version. Withdrawn 0.4.0 is not an available version.
 - Most old Releases only have a whole-repository compare link. That is not a detailed changelog for one Proxy. Historical release dates, protocols, and CLI declarations have evidence. Feature changes that cannot be attributed stay unrecorded. Do not invent Added or Fixed notes.
-- Grok 0.3.5 completed its own admission. The Catalog declares only capabilities that Grok CLI 1.0.41 actually exposes over stdio.
 
 ## Review focus
 
@@ -34,19 +36,16 @@ Read Claude's full flow first, then DeepSeek Harness dependencies, and Grok's pe
 
 ## Files used by implementation and publication
 
-- `localizations.json`: display name and tagline for the seven Proxies. `en` and `zh-CN` locale keys both carry the same English product copy so the signed localization shape stays compatible. `tutorial.md` is the only tutorial. `changelog.json` is the only structured history, including the English notes. There is no `history-copy.en.json` and no `tutorial.en.md`.
-- Bilingual compilation still adds the signed assets `catalog-localizations-v1.json` and `docs/<pluginId>/<locale>/*.md`. It does not change old v1 index fields. Gian selects `en` or `zh-CN` from the interface language. Document URLs and caches stay isolated by language. An old Catalog without localization assets keeps its original content. This source does not invent a translation that was not published.
+- `localizations.json`: display names and taglines for all nine Proxies. The legacy `en` and `zh-CN` keys both carry the same English product copy.
 - [Information and publication contract](CONTRACT.md): field sources, the three-line display, validation rules, legacy migration, and acceptance.
 - Each Proxy's changelog.json is the only structured history. changelog.md is the review projection. Do not maintain two histories.
-- [Content validator](validate.mjs): checks that the current version is unique, history order, real release dates and digests, the nine-chapter structure, and Markdown projection consistency. The Catalog publication workflow runs it. Failure blocks publication.
+- [Content validator](validate.mjs): check history order, release dates and digests, the nine-chapter structure and Markdown projection consistency before export.
 - [v1 body projection](project.mjs): setup is tutorial chapters 1–4, usage is chapters 5–8, and troubleshooting is chapter 9. The current UI renders them in order as the full tutorial. overview publishes the full version-history Markdown. A separate version-history view still needs a consumer.
 - [Evidence notes](evidence/README.md): collection scope, source tiers, and known gaps.
 - [Current release combinations](evidence/current-combinations.json).
 - [Public Release records](evidence/releases.json), [historical Manifests](evidence/manifests.json), and [DeepSeek Harness Bridge versions](evidence/dsh-bridge-versions.json).
 
-Publication copies official-source into a temporary directory, then this directory generates the four body files and replaces old placeholders. It does not add fields to the old strict schema. The maintenance index for the full history remains changelog.json. The current signed assets carry only its Markdown projection. They do not pretend a new wire-level release index already exists. basic.md, CONTRACT.md, and evidence are maintenance and review material. They are not published as the machine's basic information.
-
-Do not invent unpublished versions to fill gaps in historical numbering. This draft lists 69 unique versions and 72 public distributions. 28 older versions still cannot recover a complete feature changelog. Their evidence limits stay explicit.
+Do not invent unpublished versions to fill gaps in historical numbering. The Catalog 95 review covers 190 versions and 193 public distributions. For 28 older versions only metadata is available.
 
 The validator is read-only unless `--render` is passed. That flag regenerates changelog.md from changelog.json. It reuses the repository's locked SemVer and Markdown parser. It does not add a new dependency set.
 

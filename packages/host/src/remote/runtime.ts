@@ -1331,6 +1331,8 @@ export class RemoteRuntime {
         return;
       }
       if (message.type === 'attention') {
+        // A message in a conversation belongs to no session. Only the Go Host sends these.
+        if (message.kind === 'message') return;
         // Push notices choose their own targets: phones that aren't connected
         // and can see this conversation by their directory access rules, so
         // conversations without a Task notify too. Never throws.

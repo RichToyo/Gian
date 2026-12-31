@@ -41,6 +41,7 @@ import (
 // 70-tool dispatcher, Connector UDS gian-tool-v1.sock, Schedule Engine) and M5-A
 // (Unified Local + Company IM Engine) subsystems cleanly wired into cmd/gian-host.
 type m4m5Runtime struct {
+	attention   *ownerAttention
 	PA          *pa.Engine
 	Schedule    *schedule.Engine
 	Connector   *connector.Service
@@ -96,6 +97,7 @@ func newM4M5Runtime(
 	var agentMCP func(id, pluginID string) (supported, known bool)
 	var hydrateAgent func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	var catalogOptsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
+	var catalogResolveProvider func(ctx context.Context, agentID, executor, model string) ([]proxy.ConfigOption, bool, error)
 	if sessMgr != nil {
 		approvals = sessMgr
 		paSessions = &sessionManagerPADriver{
@@ -106,6 +108,7 @@ func newM4M5Runtime(
 		agentMCP = sessMgr.AgentSupportsHostMCP
 		hydrateAgent = sessMgr.HydrateAgent
 		catalogOptsProvider = sessMgr.CatalogConfigOptionsForAgent
+		catalogResolveProvider = sessMgr.ResolveCatalogOptionsForAgent
 	}
 	paEngine, err := pa.NewEngine(pa.EngineOptions{
 		DB:                     store,
@@ -116,6 +119,7 @@ func newM4M5Runtime(
 		AgentLister:            agentLister,
 		AgentMCP:               agentMCP,
 		CatalogOptionsProvider: catalogOptsProvider,
+		CatalogResolveProvider: catalogResolveProvider,
 		FrontCapabilities: func(ctx context.Context, agentID string) map[string]int {
 			// No executor fallback: another agent may run a different proxy build.
 			return sessMgr.ProxyCapabilitiesForAgent(ctx, agentID, "")
@@ -131,10 +135,7 @@ func newM4M5Runtime(
 			unread := true
 			_, _ = sessMgr.PatchSession(pCtx, sessionID, session.SessionPatch{Unread: &unread})
 		})
-		sessMgr.SetPANativeContextProvider(func(pCtx context.Context, sessionID, nativeID string) (session.PANativeContext, error) {
-			native, err := paEngine.NativeContext(pCtx, sessionID, nativeID)
-			return session.PANativeContext{Primer: native.Primer, MemoryHash: native.MemoryHash, MemoryChanged: native.MemoryChanged, FirstTurn: native.FirstTurn}, err
-		})
+		sessMgr.SetPANativeContextProvider(paEngine.NativeContext)
 		paEngine.SetRouteAdvisor(&sessionRouteAdvisor{sessMgr: sessMgr})
 		sessMgr.SetPATurnNoteProvider(paEngine.SetAsideNote)
 		sessMgr.SetPAOpenWorkItemsProvider(func(pCtx context.Context, botID string, origin any) ([]session.PAWorkItemSummary, error) {
@@ -271,6 +272,7 @@ func newM4M5Runtime(
 	var imv2Rt *imv2.Runtime
 	var imv2Bridge *imv2.PABridge
 	var flow imFlow
+	attention := &ownerAttention{store: store, hub: wsHub, sessions: sessMgr, logger: logger}
 	if cfg.IMV2Enabled {
 		account, _ := imStore.GetAccount(ctx)
 		standaloneHostID := im.DeriveDataDirProfileID(cfg.DataDir)
@@ -294,6 +296,7 @@ func newM4M5Runtime(
 			WSHub:            v2WS,
 			Bus:              v2Bus,
 			Wakes:            wakeTracker.wakes,
+			Attention:        attention.options(),
 			OnOwnerReaction: func(rCtx context.Context, messageID, emoji string, added bool) {
 				if err := store.RecordMessageReactionFeedback(context.WithoutCancel(rCtx), messageID, emoji, added, "owner"); err != nil && logger != nil {
 					logger.Debug("imv2: failed to record reaction feedback", "message_id", messageID, "error", err)
@@ -309,6 +312,8 @@ func newM4M5Runtime(
 			return nil, fmt.Errorf("init im v2 runtime: %w", err)
 		}
 		flow.use(imv2Rt)
+		store.CountConversations(imv2Rt.UnreadForOwner)
+		attention.settings = imv2Rt.NotificationSettingsChanged
 		imv2Bridge = imv2Rt.NewPABridge()
 		logger.Info("IM V2 runtime enabled", "mode", imv2Rt.Mode(), "local_host_id", imv2Rt.LocalHostID(), "company_id", imv2Rt.CompanyID())
 	} else {
@@ -445,6 +450,7 @@ func newM4M5Runtime(
 			_ = udsSrv.Close(ctx)
 			return nil, fmt.Errorf("init local slack bridge: %w", err)
 		}
+		attention.slack.Store(slackMgr.Store())
 		imv2Rt.SetSlackSoloResolver(slackMgr.SoloTarget)
 		imv2Rt.SetSlackManagement(slackMgr)
 		dispatcher.SetSlackBridge(slackMgr)
@@ -456,6 +462,7 @@ func newM4M5Runtime(
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	rt := &m4m5Runtime{
+		attention:   attention,
 		PA:          paEngine,
 		Schedule:    schedEngine,
 		Connector:   connSvc,
@@ -693,6 +700,14 @@ func newM4M5Runtime(
 					payload, _ := ev.Payload.(map[string]any)
 					kind, _ := payload["event"].(string)
 					turn, _ := payload["turn"].(int)
+					if kind == "user.steer" && ev.SessionID != "" {
+						rt.searchMu.RLock()
+						svc := rt.searchSvc
+						rt.searchMu.RUnlock()
+						if svc != nil {
+							_ = svc.IndexSession(bgCtx, ev.SessionID)
+						}
+					}
 					if imSvc != nil {
 						wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
 					} else if flow != nil {
@@ -863,6 +878,15 @@ func newM4M5Runtime(
 	}
 	if slackMgr != nil {
 		slackMgr.Start(bgCtx)
+	}
+	if evBus != nil {
+		attention.start(bgCtx, evBus, func(work func()) {
+			rt.bgWG.Add(1)
+			go func() {
+				defer rt.bgWG.Done()
+				work()
+			}()
+		})
 	}
 	rt.bgWG.Add(2)
 	go func() {

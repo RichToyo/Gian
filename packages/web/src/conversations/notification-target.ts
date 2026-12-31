@@ -71,6 +71,29 @@ export function directoryLoaded(store: Pick<ConversationStore, 'subscribe' | 'ge
   });
 }
 
+/** Whether the conversation is there: asked again when the list, which may be
+ *  older than the message, doesn't have it. */
+export async function conversationListed(store: Pick<ConversationStore, 'subscribe' | 'getSnapshot' | 'loadDirectory' | 'entry'>, channelId: string): Promise<boolean> {
+  await directoryLoaded(store);
+  if (!store.entry(channelId)) await store.loadDirectory().catch(() => null);
+  return store.entry(channelId) !== null;
+}
+
+/** Waits for this Host's conversations; null when it has none. */
+export interface ImReady { tell(runtime: HostConversationsRuntime | null): void; wait(): Promise<HostConversationsRuntime | null> }
+export function createImReady(): ImReady {
+  let known: HostConversationsRuntime | null | undefined;
+  let waiting: Array<(runtime: HostConversationsRuntime | null) => void> = [];
+  return {
+    tell(runtime) {
+      known = runtime;
+      for (const answer of waiting) answer(runtime);
+      waiting = [];
+    },
+    wait: () => (known !== undefined ? Promise.resolve(known) : new Promise(resolve => { waiting.push(resolve); })),
+  };
+}
+
 /**
  * The DM a bot-session notification should open: now (directory loaded), a
  * promise (a cold start still reading the directory), or null (not a bot

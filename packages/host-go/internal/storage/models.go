@@ -191,6 +191,29 @@ type NotificationPreferences struct {
 	SessionDone    bool `json:"session_done"`
 	ApprovalNeeded bool `json:"approval_needed"`
 	Errors         bool `json:"errors"`
+	// Messages in the IM: direct ones, mentions with replies in the owner's threads, all others, and
+	// whether channels mirrored from Slack do any of it.
+	DirectMessages  bool `json:"direct_messages"`
+	Mentions        bool `json:"mentions"`
+	ChannelMessages bool `json:"channel_messages"`
+	SlackChannels   bool `json:"slack_channels"`
+}
+
+// Wants tells whether a session's notification of this kind is shown, as attentionKindEnabled does in
+// packages/shared/src/attention.ts.
+func (p NotificationPreferences) Wants(kind string) bool {
+	switch kind {
+	case "turn-completed":
+		return p.Enabled && p.SessionDone
+	case "approval", "question":
+		return p.Enabled && p.ApprovalNeeded
+	}
+	return p.Enabled && p.Errors
+}
+
+// DefaultNotificationPreferences matches DEFAULT_NOTIFICATION_PREFERENCES in packages/shared/src/model.ts.
+func DefaultNotificationPreferences() NotificationPreferences {
+	return NotificationPreferences{Enabled: true, SessionDone: true, ApprovalNeeded: true, Errors: true, DirectMessages: true, Mentions: true, SlackChannels: true}
 }
 
 type TerminalPreferences struct {
@@ -352,12 +375,7 @@ func DefaultSystemConfig(host string, port int) SystemConfig {
 				ShellIntegration: true,
 			},
 		},
-		Notifications: NotificationPreferences{
-			Enabled:        true,
-			SessionDone:    true,
-			ApprovalNeeded: true,
-			Errors:         true,
-		},
+		Notifications: DefaultNotificationPreferences(),
 		Terminal: TerminalPreferences{
 			FontFamily:      "jetbrains-mono",
 			FontSize:        13,

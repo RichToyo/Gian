@@ -188,7 +188,7 @@ func TestResolveInstallPlanEntry_BundledFallbackAndPrecedence(t *testing.T) {
 		}
 
 		// Newer Go catalog install -> active catalog Go wins.
-		newerMgr, catalogEntry := installVersion(t, "0.8.1", "codex-proxy")
+		newerMgr, catalogEntry := installVersion(t, "0.8.4", "codex-proxy")
 		entry, err = newerMgr.resolveInstallPlanEntry("codex")
 		if err != nil || entry != catalogEntry {
 			t.Fatalf("expected newer catalog Go proxy %q, got %q (err=%v)", catalogEntry, entry, err)

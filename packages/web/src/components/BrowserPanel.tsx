@@ -184,6 +184,14 @@ function BrowserList({ title, action, onClose, children }: { title: string; acti
   );
 }
 
+/** What opens over the page is seen after this many ms at the latest, whether
+ *  the picture that stands in for the page is there by then or not. Measured:
+ *  40 to 120 ms, more only for a page of noise in the whole window at 2x. */
+export const HANDOVER_LIMIT = 130;
+
+/** What was drawn last is on screen by then, and a native view that came back, too. */
+const twoFramesLater = (run: () => void): void => { requestAnimationFrame(() => requestAnimationFrame(run)); };
+
 /** Focus or pointer in the panel's own controls. The page itself is a native
  *  view: its keys never reach this window. */
 const insidePanel = (target: EventTarget | null) => target instanceof Element && !!target.closest('.browser-panel');
@@ -221,7 +229,7 @@ export function BrowserPanel({
   const [extensions, setExtensions] = useState<GianBrowserExtension[]>([]);
   const extensionsRevisionRef = useRef(-1);
   const [attachPending, setAttachPending] = useState<'screenshot' | 'snapshot' | null>(null);
-  const [frozenFrame, setFrozenFrame] = useState<string | null>(null);
+  const [frozenFrame, setFrozenFrame] = useState<{ src: string; onScreen: () => void } | null>(null);
   const [copyPending, setCopyPending] = useState(false);
   // The first pointer click that focuses the address keeps the select-all
   // from onFocus (the browser's mouseup would otherwise place a caret).
@@ -453,6 +461,9 @@ export function BrowserPanel({
     let last: { bounds: GianBrowserBounds; density: number; visible: boolean } | undefined;
     let generation = 0;
     let occluded = false;
+    /** Under what lies over it the page is still there until its picture is. */
+    let gone = false;
+    let limit: ReturnType<typeof setTimeout> | undefined;
     let frame = 0;
     setFrozenFrame(null);
     /** The page lies in whole units of the window: at an interface zoom other
@@ -460,7 +471,7 @@ export function BrowserPanel({
      *  far as the page does, and the picture that stands in for it has the same
      *  size (browser.css). */
     const panel = viewport.closest<HTMLElement>('.rpanel') ?? viewport;
-    const place = (bounds: GianBrowserBounds, shown: boolean) => void browser.setLayout(tabId, bounds, shown).then(page => {
+    const place = (bounds: GianBrowserBounds, shown: boolean) => browser.setLayout(tabId, bounds, shown).then(page => {
       if (!page || !visible) return;
       panel.style.setProperty('--page-left', `${page.x - bounds.x}px`);
       panel.style.setProperty('--page-top', `${page.y - bounds.y}px`);
@@ -476,20 +487,35 @@ export function BrowserPanel({
       // window even when the app's own numbers stay.
       const density = window.devicePixelRatio;
       const covered = overlays?.intersects(rect) ?? false;
+      let uncovered = false;
+      let placed: Promise<void> | undefined;
       if (covered !== occluded) {
         occluded = covered;
         const request = ++generation;
+        clearTimeout(limit);
         if (covered) {
-          // Issue ordered IPCs without awaiting capture: a slow page must
-          // never keep the native surface above a menu or re-hide it later.
-          void browser.captureFrame(tabId).then(image => {
-            if (request === generation) setFrozenFrame(image);
-          }).catch(() => undefined);
+          // The page stays until its picture is there, or its place would be
+          // empty for a moment. A slow page must never keep the native surface
+          // above a menu, though, or hide it again later.
+          const go = () => {
+            if (request !== generation || gone) return;
+            gone = true;
+            sync();
+          };
+          limit = setTimeout(go, HANDOVER_LIMIT);
+          void browser.captureFrame(tabId).catch(() => null).then(image => {
+            if (request !== generation) return;
+            setFrozenFrame(image ? { src: image, onScreen: go } : null);
+            if (!image) go();
+          });
+          // Nothing has to stand in under a failed load: that fills the stage.
+          gone = !!viewport.parentElement?.querySelector(':scope > [data-browser-overlay]');
         } else {
-          setFrozenFrame(null);
+          gone = false;
+          uncovered = true;
         }
       }
-      const nativeVisible = visible && !covered;
+      const nativeVisible = visible && !gone;
       if (
         !last || last.visible !== nativeVisible
         || last.bounds.x !== bounds.x || last.bounds.y !== bounds.y
@@ -497,7 +523,13 @@ export function BrowserPanel({
         || last.density !== density
       ) {
         last = { bounds, density, visible: nativeVisible };
-        place(bounds, nativeVisible);
+        placed = place(bounds, nativeVisible);
+      }
+      if (uncovered) {
+        // The picture stays until the page is over it again.
+        const request = generation;
+        const drop = () => twoFramesLater(() => { if (request === generation) setFrozenFrame(null); });
+        void Promise.resolve(placed).then(drop, drop);
       }
     };
     const overlays = visible ? observeBrowserOverlays(viewport, sync) : null;
@@ -508,6 +540,7 @@ export function BrowserPanel({
     tick();
     return () => {
       generation++;
+      clearTimeout(limit);
       overlays?.disconnect();
       cancelAnimationFrame(frame);
       if (last?.visible) void browser.setLayout(tabId, last.bounds, false);
@@ -567,7 +600,7 @@ export function BrowserPanel({
   // The ⋯ menu may lie over the native view, which is detached then, so a
   // capture would come back empty: wait two frames for it to be back.
   function afterNativeViewRestored(run: () => void): void {
-    requestAnimationFrame(() => requestAnimationFrame(run));
+    twoFramesLater(run);
   }
 
   function notifyAttachResult(result: 'attached' | 'full' | 'capture-failed' | 'upload-failed'): void {
@@ -853,7 +886,11 @@ export function BrowserPanel({
       <div className="browser-stage">
         <div className="browser-viewport" ref={viewportRef} aria-label={t('browser.viewport')} />
         {frozenFrame && (
-          <img className="browser-freeze" src={frozenFrame} alt="" aria-hidden="true" draggable={false} />
+          <img className="browser-freeze" src={frozenFrame.src} alt="" aria-hidden="true" draggable={false}
+               onLoad={event => {
+                 const drawn = () => twoFramesLater(frozenFrame.onScreen);
+                 void event.currentTarget.decode().then(drawn, drawn);
+               }} />
         )}
         {failed && (
           // A stage overlay: the detector hides the native view (which would

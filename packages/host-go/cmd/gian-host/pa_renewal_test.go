@@ -8,7 +8,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
 
-func TestIdleBotRenewsOnDelivery(t *testing.T) {
+func TestPAKeepsNativeSessionAtHighUsageAndAcrossMidnight(t *testing.T) {
 	h := newWorkerHost(t)
 	ctx := t.Context()
 	bot, err := h.m45.PA.CreateBot(ctx, pa.CreateBotRequest{Name: "Archivist", AgentID: "agent-claude", WorkspaceID: "ws-1", Instructions: "Verify every reference."})
@@ -40,11 +40,8 @@ func TestIdleBotRenewsOnDelivery(t *testing.T) {
 	}
 	turn := send(pa.BotMessageRequest{Text: "Check this thread.", TurnSource: "thread", ChannelID: "channel-1", RootID: "root-1", Epoch: "1", MembershipGeneration: 1})
 	after := native()
-	if after == "" || after == before {
-		t.Fatal("delivery did not open a fresh native session")
-	}
-	if reason := h.str(`SELECT json_extract(data,'$.reason') FROM events WHERE session_id=? AND type='activity.notice' AND json_extract(data,'$.code')='session_renewed'`, bot.SessionID); reason != "context" {
-		t.Fatalf("reason=%q", reason)
+	if after != before {
+		t.Fatal("87.5 percent usage rotated the native session")
 	}
 	cfg := h.str("SELECT config_json FROM turns WHERE id=?", turn)
 	if !strings.Contains(cfg, "channel-1") || !strings.Contains(cfg, "root-1") {
@@ -54,20 +51,19 @@ func TestIdleBotRenewsOnDelivery(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("got %d messages", len(msgs))
 	}
-	for _, part := range []string{"Archivist", "Verify every reference.", "The release color is gold.", "Remember the earlier exchange.", "Done.", "Nightly review"} {
-		if !strings.Contains(msgs[2].Text, part) {
-			t.Errorf("missing %q in new native context", part)
-		}
+	if !strings.Contains(msgs[0].Text, "The release color is gold.") || msgs[1].Text != "Nightly review" || msgs[2].Text != "Check this thread." {
+		t.Fatalf("unexpected primer or repeated context: %+v", msgs)
 	}
 	if strings.Contains(h.str("SELECT input_json FROM turns WHERE id=?", turn), "release color") {
 		t.Fatal("private memory leaked into transcript")
 	}
-	send(pa.BotMessageRequest{Text: "Next delivery."})
-	if native() != after {
-		t.Fatal("usage from a prior native session leaked into the new one")
-	}
 
+	h.exec("DELETE FROM events WHERE session_id=? AND type='usage.updated'", bot.SessionID)
 	h.exec("UPDATE pa_native_seed_receipts SET seeded_at='2000-01-01T00:00:00Z' WHERE session_id=?", bot.SessionID)
+	send(pa.BotMessageRequest{Text: "Next delivery."})
+	if native() != before {
+		t.Fatal("crossing midnight rotated the native session")
+	}
 	active, err := h.m45.PA.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{Text: "STUB-HOLD", TriggerKind: "schedule"})
 	if err != nil || active.State != "started" {
 		t.Fatalf("holding automation: %+v, %v", active, err)
@@ -84,5 +80,48 @@ func TestIdleBotRenewsOnDelivery(t *testing.T) {
 	})
 	if native() != after {
 		t.Fatal("queue drain rotated the native session")
+	}
+}
+
+func TestPAOnlySendsChangedInstructionsAcrossFourTurns(t *testing.T) {
+	h := newWorkerHost(t)
+	ctx := t.Context()
+	bot, err := h.m45.PA.CreateBot(ctx, pa.CreateBotRequest{Name: "Archivist", AgentID: "agent-claude", WorkspaceID: "ws-1", Instructions: "Verify every reference."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec("INSERT INTO pa_jobs(id,bot_id,title,status) VALUES('proof',?,'Check citations','open')", bot.ID)
+	send := func(text string) string {
+		t.Helper()
+		d, err := h.m45.PA.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{Text: text, TurnSource: "dm"})
+		if err != nil || d.State != "started" {
+			t.Fatalf("send: %+v %v", d, err)
+		}
+		h.eventually("completion", func() bool { return h.str("SELECT status FROM turns WHERE id=?", d.TurnID) == "completed" })
+		h.reconnect(bot)
+		msgs := h.messages("claude", bot.SessionID)
+		return msgs[len(msgs)-1].Text
+	}
+	first := send("Start.")
+	for _, part := range []string{"Archivist", "Charter: Verify every reference.", "Open work items:", "Check citations", "MEMORY.md", "notes/", "memory_read"} {
+		if !strings.Contains(first, part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+	if _, err := pa.WriteMemory(filepath.Join(h.root, "data"), bot.ID, "MEMORY.md", "New durable fact."); err != nil {
+		t.Fatal(err)
+	}
+	if got := send("Continue."); got != "Continue." {
+		t.Fatalf("turn two repeated context: %q", got)
+	}
+	updated := "Cite the primary source."
+	if _, err := h.m45.PA.UpdateBot(ctx, bot.ID, pa.UpdateBotRequest{Instructions: &updated}); err != nil {
+		t.Fatal(err)
+	}
+	if got := send("Next."); got != "Next.\n[Gian charter update] "+updated+"\n[End Gian context]" {
+		t.Fatalf("turn three: %q", got)
+	}
+	if got := send("Finish."); got != "Finish." {
+		t.Fatalf("turn four repeated context: %q", got)
 	}
 }

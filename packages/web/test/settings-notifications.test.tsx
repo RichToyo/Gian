@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemConfig } from '@gian/shared';
 import {
@@ -11,6 +11,7 @@ import type {
   GianDesktopNotificationState,
 } from '../src/desktop-bridge.js';
 import { loadDeviceNotificationPrefs } from '../src/notifications.js';
+import { resetSlackWatch } from '../src/settings/slack-bridge/slack-watch.js';
 import { renderSettingsPage } from './settings-page-harness.js';
 import * as api from '../src/api.js';
 
@@ -27,6 +28,11 @@ class FakeNotification {
   static requestPermission = vi.fn(async () => FakeNotification.permission);
 }
 
+/** What a Host says that has the choices for messages (v0.8.7). */
+const PREFERENCES = {
+  ...DEFAULT_NOTIFICATION_PREFERENCES,
+  direct_messages: true, mentions: true, channel_messages: false, slack_channels: true,
+};
 const originalNotification = globalThis.Notification;
 
 function config(overrides: Partial<SystemConfig> = {}): SystemConfig {
@@ -39,7 +45,7 @@ function config(overrides: Partial<SystemConfig> = {}): SystemConfig {
     default_claude_model: '', default_claude_effort: '',
     default_codex_model: '', default_codex_effort: '',
     auth_username: '', external_editors: [],
-    notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+    notifications: { ...PREFERENCES },
     ...overrides,
   };
 }
@@ -87,6 +93,7 @@ describe('Settings › Notifications page', () => {
     vi.clearAllMocks();
     localStorage.clear();
     delete window.gianDesktop;
+    resetSlackWatch();
     installNotification('default');
   });
 
@@ -101,15 +108,46 @@ describe('Settings › Notifications page', () => {
     });
   });
 
+  const names = (section: string) => within(screen.getByRole('heading', { name: section }).closest('section')!).getAllByRole('switch').map(item => document.getElementById(item.getAttribute('aria-labelledby')!)!.textContent);
+
+  it('has what notifies in sessions, then in messages, and saves one choice with the others (v0.8.7)', async () => {
+    renderSettingsPage('notifications', config());
+    await screen.findByRole('switch', { name: 'Direct messages' });
+    expect(names('Sessions')).toEqual(['Approvals and questions', 'Completed turns', 'Agent errors']);
+    // Nothing is mirrored from Slack here: that choice would do nothing.
+    expect(names('Messages')).toEqual(['Direct messages', 'Mentions and replies in your threads', 'Other channel messages']);
+    fireEvent.click(screen.getByRole('switch', { name: 'Other channel messages' }));
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({ notifications: { ...PREFERENCES, channel_messages: true } }));
+  });
+
+  it('has no choices for messages with a Host that doesn\'t know them, and sends it none', async () => {
+    renderSettingsPage('notifications', config({ notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES } }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Agent errors' }));
+    expect(screen.queryByRole('heading', { name: 'Messages' })).toBeNull();
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({ notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, errors: false } }));
+  });
+
+  it.each([[true, 1], [false, 0]])('the choice for channels from Slack: with %s mirrored channels', async (mirrored, shown) => {
+    resetSlackWatch({ kind: 'ready', status: { localChannelMappings: mirrored ? [{}] : [] } as never });
+    renderSettingsPage('notifications', config());
+    await screen.findByRole('switch', { name: 'Direct messages' });
+    expect(screen.queryAllByRole('switch', { name: 'Channels mirrored from Slack' })).toHaveLength(shown);
+  });
+
+  it('keeps the Slack choice while it is off, so that it can be turned on again', async () => {
+    renderSettingsPage('notifications', config({ notifications: { ...PREFERENCES, slack_channels: false } }));
+    expect(await screen.findByRole('switch', { name: 'Channels mirrored from Slack' })).not.toBeChecked();
+  });
+
   it('patches the user-level master switch and performs the device consent flow', async () => {
     const notifications = installNativeNotifications({ desktop: false, sound: false });
     FakeNotification.requestPermission = vi.fn(async () => 'granted');
-    renderSettingsPage('notifications', config({ notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled: false } }));
+    renderSettingsPage('notifications', config({ notifications: { ...PREFERENCES, enabled: false } }));
 
     fireEvent.click(await screen.findByRole('switch', { name: 'System notifications' }));
 
     await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({
-      notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled: true },
+      notifications: { ...PREFERENCES, enabled: true },
     }));
     await waitFor(() => expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(notifications.updatePreferences).toHaveBeenCalledWith({
@@ -122,13 +160,13 @@ describe('Settings › Notifications page', () => {
   it('keeps the master switch on when the OS permission is denied and offers macOS Settings', async () => {
     const notifications = installNativeNotifications({ desktop: false, sound: false });
     installNotification('denied');
-    renderSettingsPage('notifications', config({ notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled: false } }));
+    renderSettingsPage('notifications', config({ notifications: { ...PREFERENCES, enabled: false } }));
 
     fireEvent.click(await screen.findByRole('switch', { name: 'System notifications' }));
 
     // Denied consent must not silently revert the user-level switch…
     await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({
-      notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled: true },
+      notifications: { ...PREFERENCES, enabled: true },
     }));
     // …and must not grant device-level consent.
     expect(notifications.updatePreferences).not.toHaveBeenCalledWith({
@@ -148,14 +186,14 @@ describe('Settings › Notifications page', () => {
     fireEvent.click(await screen.findByRole('switch', { name: 'Completed turns' }));
 
     await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({
-      notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, session_done: false },
+      notifications: { ...PREFERENCES, session_done: false },
     }));
   });
 
   it('disables the kind switches while the master switch is off', async () => {
     installNotification('granted');
     installNativeNotifications({ desktop: true, sound: false });
-    renderSettingsPage('notifications', config({ notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled: false } }));
+    renderSettingsPage('notifications', config({ notifications: { ...PREFERENCES, enabled: false } }));
 
     expect(await screen.findByRole('switch', { name: 'Completed turns' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: 'Approvals and questions' })).toBeDisabled();

@@ -1941,6 +1941,7 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			Model:              strPtr(model),
 			ThinkingEffort:     strPtr(effort),
 			ActiveChannel:      strPtr("web"),
+			QuietForOwner:      actor.Kind == ActorInternalSession,
 			CreatedByActorKind: strPtr(actorKindStr),
 			CreatedByActorID:   strPtr(actorIDStr),
 		})

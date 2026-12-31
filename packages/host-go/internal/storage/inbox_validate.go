@@ -65,10 +65,36 @@ func badgeBotAsks(b BadgeBot) bool {
 	return !b.Paused && b.Activity != "paused" && b.OpenAsks > 0
 }
 
+// BadgeConversation is a conversation of the IM with its unread messages, each in one of the three
+// numbers only: BadgeConversation in packages/shared/src/messages-badge.ts.
+type BadgeConversation struct {
+	Direct   int    `json:"direct"`
+	Mentions int    `json:"mentions"`
+	Replies  int    `json:"replies"`
+	Level    string `json:"level"` // "all", "mentions", "none", or "" when nothing was chosen
+	SlackOff bool   `json:"slackOff"`
+	// InThreads says how many of them don't show in the conversation itself.
+	InThreads int `json:"-"`
+	// Default is the level that the settings amount to here, for a conversation without its own.
+	Default string `json:"-"`
+}
+
+// Count is conversationBadge in packages/shared/src/messages-badge.ts. Both read the table in
+// packages/shared/test/fixtures/messages-badge.json.
+func (c BadgeConversation) Count() int {
+	if c.Level == "none" || c.SlackOff && c.Level == "" {
+		return 0
+	}
+	return max(0, c.Direct) + max(0, c.Mentions) + max(0, c.Replies)
+}
+
 // ComputeMessagesBadgeCount implements packages/shared/src/messages-badge.ts
-// messagesBadgeCount(sessions, bots) verbatim (P2-4).
-func ComputeMessagesBadgeCount(sessions []BadgeSession, bots []BadgeBot) int {
+// messagesBadgeCount(sessions, bots, conversations) verbatim (P2-4).
+func ComputeMessagesBadgeCount(sessions []BadgeSession, bots []BadgeBot, conversations ...BadgeConversation) int {
 	unread := 0
+	for _, c := range conversations {
+		unread += c.Count()
+	}
 	needsYou := make(map[string]struct{})
 	byID := make(map[string]BadgeSession, len(sessions))
 	for _, s := range sessions {
@@ -85,7 +111,7 @@ func ComputeMessagesBadgeCount(sessions []BadgeSession, bots []BadgeBot) int {
 			continue
 		}
 		chat, ok := byID[b.SessionID]
-		if ok && isListedBadgeSession(chat) && badgeBotAsks(b) {
+		if ok && chat.Archived == 0 && (badgeBotAsks(b) || !isQuietBadgeSession(chat) && chat.Status == "pending") {
 			needsYou[chat.ID] = struct{}{}
 		}
 	}

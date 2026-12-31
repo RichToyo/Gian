@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { checkZcodeBuilder, stageZcodeCredentialKeyring, ZCODE_KEYRING_PACKAGES } from './build-zcode-runtime.mjs';
+import {
+  checkZcodeBuilder,
+  formatZcodeCommandFailure,
+  sanitizeZcodeCommandOutput,
+  stageZcodeCredentialKeyring,
+  ZCODE_KEYRING_PACKAGES,
+  zcodeBuildEnv,
+} from './build-zcode-runtime.mjs';
 
 test('ZCode accepts compatible Node 24 builders and rejects ABI or platform drift', () => {
   for (const node of ['24.14.0', '24.22.2']) {
@@ -65,4 +72,50 @@ test('ZCode Runtime staging fails closed when the native binding is missing', as
   const agent = join(root, 'runtime/zcode/agent');
   put(join(agent, 'zcode.cjs'), '');
   await assert.rejects(stageZcodeCredentialKeyring(checkout, agent), /ENOENT/);
+});
+
+test('ZCode build environment strips leaked parent npm/pnpm config while preserving tool paths', () => {
+  const env = zcodeBuildEnv({
+    PATH: '/usr/bin:/bin',
+    HOME: '/tmp/home',
+    PNPM_HOME: '/tmp/pnpm-home',
+    HTTPS_PROXY: 'http://127.0.0.1:6152',
+    npm_config_engine_strict: 'true',
+    NPM_CONFIG_AUTO_INSTALL_PEERS: 'true',
+    npm_config_frozen_lockfile: '',
+    pnpm_config_verify_deps_before_run: 'false',
+    npm_lifecycle_event: 'qualify',
+    npm_package_name: 'gian-proxies',
+    npm_package_json: '/work/Gian-Proxies/package.json',
+    npm_command: 'run-script',
+    npm_execpath: '/opt/pnpm/pnpm.cjs',
+    npm_node_execpath: '/opt/node/bin/node',
+    PNPM_SCRIPT_SRC_DIR: '/work/Gian-Proxies',
+    PNPM_PACKAGE_NAME: 'gian-proxies',
+  });
+  assert.deepEqual(env, {
+    PATH: '/usr/bin:/bin',
+    HOME: '/tmp/home',
+    PNPM_HOME: '/tmp/pnpm-home',
+    HTTPS_PROXY: 'http://127.0.0.1:6152',
+    ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+    CI: 'true',
+  });
+});
+
+test('ZCode command failure formatter surfaces sanitized tail stdout and stderr', () => {
+  const secretToken = ['ghp', 'FixtureSecretToken123456'].join('_');
+  const error = formatZcodeCommandFailure('pnpm', ['install', '--frozen-lockfile'], {
+    code: 1,
+    signal: null,
+    stdout: `\x1b[31mERR_PNPM_UNSUPPORTED_ENGINE\x1b[0m\nExpected version: 24.14.0\nGot: v24.24.0\ntoken=${secretToken}`,
+    stderr: `Authorization: Bearer super-secret-value\nhttps://user:pass@registry.example.invalid/pkg.tgz\nfetch failed`,
+  });
+  assert.match(error.message, /ZCode build command failed: pnpm install --frozen-lockfile \(code 1, signal none;/);
+  assert.match(error.message, /stdout: ERR_PNPM_UNSUPPORTED_ENGINE \| Expected version: 24\.14\.0 \| Got: v24\.24\.0/);
+  assert.match(error.message, /stderr:.*https:\/\/\[redacted\]@registry\.example\.invalid\/pkg\.tgz \| fetch failed/);
+  assert.doesNotMatch(error.message, /FixtureSecretToken123456/);
+  assert.doesNotMatch(error.message, /super-secret-value/);
+  assert.doesNotMatch(error.message, /user:pass/);
+  assert.equal(sanitizeZcodeCommandOutput('x'.repeat(2000), 120).length, 120);
 });

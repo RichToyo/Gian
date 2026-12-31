@@ -53,6 +53,8 @@ export type GianDesktopNavigationTarget =
       sessionName?: string;
       inboxRef: { id: string; generation: number };
     }
+  /** A message in the IM: its conversation, its thread and itself (v0.8.7). */
+  | { type: 'message'; target: AttentionNavigationTarget; inboxRef: { id: string; generation: number } }
   | { type: 'settings'; section: 'updates' }
   /** The menu bar's commands for the window's tabs. */
   | { type: 'tab'; action: 'new' | 'reopen' | 'close' | 'previous' | 'next' };
@@ -158,6 +160,8 @@ export interface GianDesktopBridge {
   openLogs?: () => Promise<string>;
   /** The Host that the app just started answers. Returns the unsubscribe. */
   onHostReady?: (listener: () => void) => () => void;
+  /** Whether the window has the focus, now and at every change (v0.8.7). */
+  onWindowFocus?: (listener: (focused: boolean) => void) => () => void;
   /** Opens an http(s) URL in the OS default browser (0.8.3 WS-1). The main
    *  process re-validates the scheme; false when it refused the URL. */
   openExternalUrl?: (url: string) => Promise<boolean>;

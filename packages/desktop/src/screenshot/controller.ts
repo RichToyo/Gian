@@ -20,6 +20,7 @@ import {
   withScreenPermission,
 } from './native.js';
 import { ScreenshotPins, type ScreenshotPinWindow } from './pins.js';
+import { captureTimingLine, paintReport, type CaptureMarks, type OverlayPaintReport } from './timing.js';
 
 export { MAX_SCREENSHOT_BYTES };
 // Go accepts 25 MiB, but the IM relay and Remote protocol both stop at 20.
@@ -30,6 +31,9 @@ export const MAX_CAPTURE_PNG_BYTES = 192 * 1024 * 1024;
  * the window anyway. Decoding a large PNG over IPC is normally well under
  * this; the timeout only guards against a wedged renderer. */
 export const OVERLAY_PAINT_TIMEOUT_MS = 2_000;
+/** Packing a large picture blocks this process, and with it the overlay that
+ * was just told to come up. Two frames of a 60 Hz display let it. */
+export const OVERLAY_SETTLE_MS = 34;
 export const MAC_SCREENSHOT_SHORTCUT = 'Control+Command+A';
 export const OTHER_SCREENSHOT_SHORTCUT = 'Control+Shift+A';
 
@@ -130,6 +134,8 @@ export interface ScreenshotControllerDependencies {
   onImCancelled?(): void;
   onCaptured(capture: GianScreenshotCapture): Promise<void> | void;
   onError(error: GianScreenshotErrorCode): Promise<void> | void;
+  /** One line per capture that was shown, for the local log. */
+  onTiming?(line: string): void;
 }
 
 interface OverlayBinding {
@@ -153,13 +159,22 @@ interface ActiveCapture {
   /** A save dialog is open or a pin is being drawn. Nothing else may finish. */
   saving?: boolean;
   target: GianScreenshotTarget | null;
+  /** Who took the pictures and how, for the timing line. */
+  way: string;
   restoreToken?: unknown;
   stopWatchingDisplays?: () => void;
   bindings: Map<number, OverlayBinding>;
   windows: ScreenshotOverlayWindow[];
   /** Overlay webContents ids that have drawn the frozen desktop. */
   painted: Set<number>;
-  paintedResolve?: () => void;
+  reports: Map<number, OverlayPaintReport>;
+  /** Called when the overlay with that id has drawn. */
+  waiting: Map<number, () => void>;
+  /** The overlays on screen, in the order in which they came up. */
+  revealed: ScreenshotOverlayWindow[];
+  focused?: ScreenshotOverlayWindow;
+  /** The save dialog is in front, so no overlay may come up. */
+  behindDialog?: boolean;
   ownerSenderId?: number;
   cleaned: boolean;
   finishing: boolean;
@@ -327,6 +342,10 @@ export class ScreenshotController {
   readonly pins: ScreenshotPins;
   private warmUpPromise: Promise<void> | null = null;
   private shortcutRegistered = false;
+  private shownBefore = false;
+  /** Apple's tool wrote something else than plain pixels, so let it pack its
+   *  pictures until the next start. */
+  private packedOnly = false;
   private disposed = false;
 
   constructor(private readonly dependencies: ScreenshotControllerDependencies) {
@@ -390,7 +409,7 @@ export class ScreenshotController {
     if (this.disposed) return Promise.resolve();
     if (this.warmUpPromise) return this.warmUpPromise;
     const displays = this.dependencies.listDisplays();
-    const windows = this.overlayWindowsFor(displays);
+    const windows = this.overlayWindowsFor(displays).filter(window => !this.isOverlayLoaded(window));
     this.warmUpPromise = Promise.all(
       windows.map(window => window.loadFile(this.dependencies.overlayHtmlPath)),
     ).then(() => {
@@ -419,21 +438,29 @@ export class ScreenshotController {
       id: this.dependencies.randomId(),
       abort: new AbortController(),
       target: target ? cloneTarget(target) : null,
+      way: 'desktopCapturer',
       bindings: new Map(),
       windows: [],
       painted: new Set(),
+      reports: new Map(),
+      waiting: new Map(),
+      revealed: [],
       cleaned: false,
       finishing: false,
     };
     this.active = capture;
+    const marks: Partial<CaptureMarks> = { trigger: performance.now() };
 
     try {
       if (this.warmUpPromise) await this.warmUpPromise.catch(() => undefined);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
+      marks.ready = performance.now();
       capture.restoreToken = await this.dependencies.prepareMainWindow();
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       await this.dependencies.waitForDesktopToSettle(capture.restoreToken);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
+
+      marks.hidden = performance.now();
 
       const displays = this.dependencies.listDisplays();
       const thumbnailSize = thumbnailSizeForDisplays(displays);
@@ -451,7 +478,7 @@ export class ScreenshotController {
       // system screen grab does not depend on the overlay, and loading the
       // page (first capture only) does not depend on the grab.
       const [frames] = await Promise.all([
-        this.freezeDisplays(displays, thumbnailSize, capture.abort.signal),
+        this.freezeDisplays(displays, thumbnailSize, capture),
         (async () => {
           const fresh = windows.filter(window => !this.isOverlayLoaded(window));
           await Promise.all(fresh.map(window =>
@@ -463,34 +490,43 @@ export class ScreenshotController {
       ]);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
 
-      for (const [index, display] of displays.entries()) {
-        const imagePngBytes = frames[index]!;
+      // Every picture has been taken, so an overlay can no longer get into one
+      // or take the focus from what another display shows. The display under
+      // the pointer comes first; the others don't hold it up.
+      const pointed = displays.indexOf(this.displayUnderPointer(displays));
+      const pending: Promise<void>[] = [];
+      for (const index of new Set([pointed, ...displays.keys()])) {
+        if (index !== pointed) await waitUnlessOver(capture, OVERLAY_SETTLE_MS);
+        if (capture.cleaned) break;
         const window = windows[index]!;
         capture.bindings.set(window.webContents.id, {
           captureId: capture.id,
-          displayId: display.id,
-          display,
-          imagePngBytes,
+          displayId: displays[index]!.id,
+          display: displays[index]!,
+          imagePngBytes: frames[index]!(),
           window,
         });
+        if (index === pointed) {
+          marks.sent = performance.now();
+          marks.sentAt = Date.now();
+        }
+        // The page is loaded already, and this message brings it the picture.
+        window.webContents.send('desktop:screenshot-overlay:refresh', this.getOverlayCapture(window.webContents.id));
+        const drawn = this.overlayPainted(capture, window.webContents.id).then(() => this.reveal(capture, window, displays));
+        if (index === pointed) {
+          await drawn;
+          marks.shown = performance.now();
+        } else {
+          pending.push(drawn);
+        }
       }
-
-      // Reuse the warm-up page when possible: refresh it in place instead of
-      // paying a full loadFile (HTML/CSS/JS re-parse) on every capture.
-      for (const window of capture.windows) {
-        window.webContents.send('desktop:screenshot-overlay:refresh');
-      }
-
-      await this.waitForOverlaysPainted(capture);
-      if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
-
-      for (const window of capture.windows) window.showInactive();
-      const cursorDisplay = displayContainingPoint(displays, this.dependencies.getCursorPoint())
-        ?? displays[0]!;
-      const focused = [...capture.bindings.values()]
-        .find(binding => binding.displayId === cursorDisplay.id)?.window;
-      focused?.show();
-      focused?.focus();
+      await Promise.all(pending);
+      // Whoever finished or left while the last display was on its way has had
+      // the overlay. Only a capture that was called off has failed.
+      if (capture.abortCode) return { ok: false, error: capture.abortCode };
+      if (capture.cleaned) return capture.revealed.length ? { ok: true } : { ok: false, error: 'capture-failed' };
+      marks.allShown = performance.now();
+      this.reportTiming(capture, marks as CaptureMarks, displays, windows[pointed]!.webContents.id);
       return { ok: true };
     } catch (cause) {
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
@@ -507,18 +543,24 @@ export class ScreenshotController {
     }
   }
 
+  /** Take every picture now. Packing one blocks this process, so that waits
+   * until its display's turn. */
   private async freezeDisplays(
     displays: ScreenshotDisplay[],
     thumbnailSize: { width: number; height: number },
-    signal: AbortSignal,
-  ): Promise<Uint8Array[]> {
+    capture: ActiveCapture,
+  ): Promise<Array<() => Uint8Array>> {
+    const { signal } = capture.abort;
     const deps = this.dependencies;
     const mac = deps.platform === 'darwin';
     if (mac && displays.length === 1) {
-      const png = await withScreenPermission(deps.getScreenPermissionStatus,
-        () => captureMacScreen(displays[0]!, signal, deps.executeMacCapture));
+      // The first request for the permission goes the way it always has.
+      const { png, unpacked } = await withScreenPermission(deps.getScreenPermissionStatus,
+        status => captureMacScreen(displays[0]!, signal, deps.executeMacCapture,
+          status === 'granted' && !this.packedOnly ? { onRefused: () => { this.packedOnly = true; } } : undefined));
       if (!hasPngSignature(png)) throw new Error('Invalid screenshot');
-      return [new Uint8Array(png)];
+      capture.way = unpacked ? 'screencapture, unpacked' : 'screencapture';
+      return [() => png];
     }
     const sources = mac
       ? await captureMacDisplaySources(displays, deps.captureScreens, deps.getScreenPermissionStatus, signal)
@@ -533,7 +575,7 @@ export class ScreenshotController {
       throw new Error('captured desktop exceeds pixel budget');
     }
     let totalPngBytes = 0;
-    return displays.map(display => {
+    return displays.map(display => () => {
       const source = matched.get(display.id)!;
       const png = mac ? macDisplayPng(display, source) : source.thumbnail.toPNG();
       totalPngBytes += png.byteLength;
@@ -558,18 +600,17 @@ export class ScreenshotController {
   }
 
   /** Called when an overlay renderer has decoded and drawn its frozen frame.
-   * `start()` waits for every bound overlay before showing them, so the
-   * capture appears without a black flash. */
-  markOverlayPainted(senderId: number): void {
+   * It is shown only then, so the capture appears without a black flash. */
+  markOverlayPainted(senderId: number, report?: unknown): void {
     const capture = this.active;
     if (!capture || capture.cleaned || capture.finishing) return;
-    if (!capture.bindings.has(senderId)) return;
-    if (capture.painted.has(senderId)) return;
+    if (!capture.windows.some(window => window.webContents.id === senderId)) return;
+    const measured = paintReport(report);
+    // The page may still have been drawing for a capture that is over.
+    if (measured && measured.captureId !== capture.id) return;
+    if (measured) capture.reports.set(senderId, measured);
     capture.painted.add(senderId);
-    if (capture.painted.size === capture.bindings.size) {
-      capture.paintedResolve?.();
-      capture.paintedResolve = undefined;
-    }
+    capture.waiting.get(senderId)?.();
   }
 
   claimFromOverlay(senderId: number, captureId: unknown): boolean {
@@ -640,6 +681,7 @@ export class ScreenshotController {
     capture.saving = true;
     try {
       // A screen-saver-level panel would obscure the native save dialog.
+      capture.behindDialog = true;
       for (const window of capture.windows) window.hide();
       const saved = await (this.dependencies.saveScreenshot ?? saveScreenshot)(
         screenshotFilename(this.dependencies.now(), 'image/png'), bytes, capture.abort.signal,
@@ -652,8 +694,9 @@ export class ScreenshotController {
       return false;
     } finally {
       capture.saving = false;
+      capture.behindDialog = false;
       if (!capture.cleaned) {
-        for (const window of capture.windows) window.showInactive();
+        for (const window of capture.revealed) window.showInactive();
         owner.show();
         owner.focus();
       }
@@ -744,7 +787,6 @@ export class ScreenshotController {
     if (capture) {
       capture.cleaned = true;
       capture.abort.abort();
-      capture.paintedResolve?.();
       capture.stopWatchingDisplays?.();
       capture.bindings.clear();
       capture.windows.length = 0;
@@ -768,16 +810,34 @@ export class ScreenshotController {
     this.reportError(error);
   }
 
-  private async waitForOverlaysPainted(capture: ActiveCapture): Promise<void> {
-    if (capture.painted.size >= capture.bindings.size) return;
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, OVERLAY_PAINT_TIMEOUT_MS);
-      capture.paintedResolve = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
-    capture.paintedResolve = undefined;
+  /** Resolves when the overlay has drawn, when it is overdue or when the
+   * capture is over. */
+  private async overlayPainted(capture: ActiveCapture, senderId: number): Promise<void> {
+    if (capture.painted.has(senderId)) return;
+    await waitUnlessOver(capture, OVERLAY_PAINT_TIMEOUT_MS, drawn => { capture.waiting.set(senderId, drawn); });
+    capture.waiting.delete(senderId);
+  }
+
+  private displayUnderPointer(displays: readonly ScreenshotDisplay[]): ScreenshotDisplay {
+    return displayContainingPoint(displays, this.dependencies.getCursorPoint()) ?? displays[0]!;
+  }
+
+  private reveal(capture: ActiveCapture, window: ScreenshotOverlayWindow, displays: readonly ScreenshotDisplay[]): void {
+    if (capture.cleaned || capture.finishing || window.isDestroyed()) return;
+    capture.revealed.push(window);
+    if (capture.behindDialog) return;
+    window.showInactive();
+    // The keys belong to the overlay under the pointer, which may have moved to
+    // this display meanwhile. Until that one is up the first one has them, so
+    // Esc works at once. A selection that has started keeps them.
+    if (capture.ownerSenderId !== undefined) return;
+    const { id } = this.displayUnderPointer(displays);
+    const next = capture.revealed.find(shown => capture.bindings.get(shown.webContents.id)?.displayId === id)
+      ?? capture.focused ?? window;
+    if (next === capture.focused) return;
+    capture.focused = next;
+    next.show();
+    next.focus();
   }
 
   private async cleanupCapture(
@@ -787,7 +847,6 @@ export class ScreenshotController {
     if (capture.cleaned) return;
     capture.cleaned = true;
     capture.abort.abort();
-    capture.paintedResolve?.();
     capture.stopWatchingDisplays?.();
     capture.stopWatchingDisplays = undefined;
     capture.bindings.clear();
@@ -804,6 +863,22 @@ export class ScreenshotController {
       if (this.active === capture) this.active = null;
       if (outcome !== 'success' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.();
     }
+  }
+
+  /** Written after the overlay is up, so it delays nothing. */
+  private reportTiming(
+    capture: ActiveCapture, marks: CaptureMarks, displays: readonly ScreenshotDisplay[], shownId: number | undefined,
+  ): void {
+    const first = !this.shownBefore;
+    this.shownBefore = true;
+    const { onTiming } = this.dependencies;
+    if (!onTiming) return;
+    onTiming(captureTimingLine(marks, capture.reports.get(shownId ?? -1) ?? null, {
+      way: capture.way,
+      sizes: displays.map(({ bounds, scaleFactor }) =>
+        `${Math.round(bounds.width * scaleFactor)}x${Math.round(bounds.height * scaleFactor)}`),
+      first,
+    }));
   }
 
   private reportError(error: GianScreenshotErrorCode): void {
@@ -905,6 +980,22 @@ export class ScreenshotController {
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     return window;
   }
+}
+
+/** Wait, but not beyond the end of the capture. `early` gets what ends it sooner. */
+function waitUnlessOver(capture: ActiveCapture, ms: number, early?: (done: () => void) => void): Promise<void> {
+  const { signal } = capture.abort;
+  if (signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done);
+    early?.(done);
+  });
 }
 
 function hasPngSignature(bytes: Uint8Array): boolean {

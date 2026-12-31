@@ -878,6 +878,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
         case 'attention':
           current.onAttention?.(message);
           return;
+        case 'im:attention':
+          current.onAttention?.({ ...message, type: 'attention' });
+          return;
         case 'schedule:changed':
           // Coarse invalidation only (contract N): the Timer list/detail
           // controllers re-fetch via the schedules REST API.

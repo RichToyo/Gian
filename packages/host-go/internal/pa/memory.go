@@ -289,7 +289,7 @@ func readRootRegularFileBounded(parentRoot *os.Root, baseName string, maxBytes i
 	return readRootRegularFile(parentRoot, baseName, maxBytes, false)
 }
 
-func readRootRegularFile(parentRoot *os.Root, baseName string, maxBytes int64, allowTail bool) ([]byte, error) {
+func readRootRegularFile(parentRoot *os.Root, baseName string, maxBytes int64, allowPrefix bool) ([]byte, error) {
 	info, err := parentRoot.Lstat(baseName)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -324,17 +324,20 @@ func readRootRegularFile(parentRoot *os.Root, baseName string, maxBytes int64, a
 		return nil, fmt.Errorf("%w: memory target must be a regular file", ErrPathOutsideJail)
 	}
 	if fi.Size() > maxBytes {
-		if !allowTail {
+		if !allowPrefix {
 			return nil, fmt.Errorf("%w: memory file exceeds %d bytes limit", ErrInvalidArgument, maxBytes)
 		}
-		// A journal can grow beyond the whole-file read limit. Read only
-		// the suffix at the observed size, dropping a partial leading rune.
-		raw := make([]byte, maxBytes)
-		if _, err := f.ReadAt(raw, fi.Size()-maxBytes); err != nil {
+		// The primer may end inside a multi-byte rune. Never skip the top rules.
+		raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+		if err != nil {
 			return nil, err
 		}
-		for i := 0; i < utf8.UTFMax-1 && len(raw) > 0 && !utf8.RuneStart(raw[0]); i++ {
-			raw = raw[1:]
+		for len(raw) > 0 {
+			r, size := utf8.DecodeLastRune(raw)
+			if r != utf8.RuneError || size != 1 {
+				break
+			}
+			raw = raw[:len(raw)-1]
 		}
 		return raw, nil
 	}

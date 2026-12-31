@@ -45,7 +45,7 @@ describe('HTTP conversation adapter', () => {
     expect(overHttp.channel('build').history).toEqual(direct.channel('build').history);
     expect(overHttp.channel('build').threads.get('question')).toEqual(direct.channel('build').threads.get('question'));
     expect(host.calls.map(call => `${call.method} ${call.url}`)).toEqual([
-      'GET /api/pa/channels',
+      'GET /api/pa/channels?notifications=1',
       'GET /api/pa/channels/build/history',
       'GET /api/pa/channels/build/threads/question',
     ]);
@@ -58,7 +58,7 @@ describe('HTTP conversation adapter', () => {
     mockFetch(async url => { calls.push(String(url)); return Response.json(calls.length === 1 ? page(0, 100, 'b') : calls.length === 2 ? page(100, 100, 'c') : page(200, 30, null)); });
     const store = new ConversationStore(httpConversations());
     await store.loadDirectory();
-    expect(calls).toEqual(['/api/pa/channels', '/api/pa/channels?cursor=b', '/api/pa/channels?cursor=c']);
+    expect(calls).toEqual(['/api/pa/channels?notifications=1', '/api/pa/channels?cursor=b&notifications=1', '/api/pa/channels?cursor=c&notifications=1']);
     expect(store.getSnapshot().directory).toHaveLength(230);
     expect(store.getSnapshot().directory.at(-1)!.channelId).toBe('c-229');
   });

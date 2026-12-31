@@ -147,11 +147,15 @@ export const SCENES = [
   { id: 'answer-retry-done', surface: 'IM sidebar, DM, channel, thread pane', query: '&answers=failed', steps: [channel('inbox-dm'), click('delivery-retry-ask-failed-inbox'), pause(4000)] },
   ...['off', 'on', 'nothere'].map(choice => (
     { id: `chat-first-reply-${choice}`, surface: 'Settings › Chat', query: `&firstreply=${choice}`, steps: [settings('chat'), pause(300)] })),
-  ...['off', 'on', 'strict', 'model', 'best', 'unsupported', 'agentoff', 'paused', 'mismatch', 'invalid', 'unverified', 'ineligible', 'nothere'].map(choice => (
+  ...['off', 'on', 'strict', 'model', 'best', 'agy', 'family', 'nothinking', 'inmodel', 'kimi', 'kimioff', 'nottold', 'unsupported', 'agentoff', 'paused', 'mismatch', 'invalid', 'unverified', 'ineligible', 'nothere'].map(choice => (
     { id: `gear-first-reply-${choice}`, surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: `&botcfg=1&firstreply=${choice}`,
       steps: [botPage, click('bot-side-tab-settings'), waitFor('gear-first-reply'), showFirstReply, pause(300)] })),
   { id: 'gear-first-reply-choices', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '&botcfg=1&firstreply=strict',
     steps: [botPage, click('bot-side-tab-settings'), waitFor('gear-first-reply'), showFirstReply, click('gear-first-reply-select'), pause(300)], note: 'The way back to the default is there with a choice of its own too.' },
+  // v0.8.7: the lists of the first reply's own model and thinking.
+  ...[['model', 'effort'], ['best', 'model'], ['family', 'effort'], ['kimioff', 'effort']].map(([choice, list]) => (
+    { id: `gear-first-reply-${choice}-list`, surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: `&botcfg=1&firstreply=${choice}`,
+      steps: [botPage, click('bot-side-tab-settings'), waitFor('gear-first-reply'), showFirstReply, click(`gear-first-reply-${list}`), pause(300)] })),
   { id: 'im-thread', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build'), click('thread-link-question'), waitFor('thread-pane')], mockup: 'im#thread', note: 'WS-5b: "Thread in #Build" head with Following, the parent, one "3 replies" label, grouped replies.' },
   { id: 'im-timeline', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build')], mockup: 'im#default', note: 'WS-5b: 5-minute grouping, date chip, saved rows, the one-line thread summary, "New" on the right, the labelled head.' },
   { id: 'im-unreads', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), key('ControlOrMeta+Shift+a'), click('section-dms-toggle')], mockup: 'im#unreads', note: 'WS-5a: the Unreads view (⌘⇧A; WS-7 removed the on-screen toggle) with Direct messages collapsed.' },

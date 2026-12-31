@@ -40,7 +40,7 @@ const ITEMS: ReadonlyArray<{ id: RailItem; Icon: LucideIcon; label: string; titl
  * In a low window the items move closer together, then they scroll; the foot
  * stays in view (styles/side-rail.css).
  */
-export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnread = false, botsBadge = 0, foot, avatar }: {
+export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnread = false, imBadge = 0, botsBadge = 0, foot, avatar }: {
   /** What the sidebar shows, or would show if it were open. */
   active: RailItem;
   sidebarOpen: boolean;
@@ -50,6 +50,8 @@ export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnr
   onToggleSidebar: () => void;
   /** Something in IM is unread, outside the conversation on screen. */
   imUnread?: boolean;
+  /** How many unread messages in IM are addressed to the owner. */
+  imBadge?: number;
   /** How many bots and sessions need you (I6). */
   botsBadge?: number;
   /** What the app has to say about itself, above the avatar. */
@@ -81,7 +83,10 @@ export function SideRail({ active, sidebarOpen, onSelect, onToggleSidebar, imUnr
       >
         <span className="rail-ic">
           <Icon aria-hidden />
-          {id === 'im' && imUnread && <Status state="unread" as="dot" small className="rail-dot" data-testid="rail-im-unread">{t('shell.imUnread')}</Status>}
+          {id === 'im' && imBadge > 0 && (
+            <Count n={imBadge} className="rail-count" data-testid="topbar-im-badge" label={t('conversations.badge.unreadN').replace('{n}', String(imBadge))} />
+          )}
+          {id === 'im' && imBadge === 0 && imUnread && <Status state="unread" as="dot" small className="rail-dot" data-testid="rail-im-unread">{t('shell.imUnread')}</Status>}
           {id === 'bots' && botsBadge > 0 && (
             <Count n={botsBadge} className="rail-count" data-testid="topbar-bots-badge" label={t('shell.needsYou').replace('{n}', String(botsBadge))} />
           )}

@@ -118,6 +118,17 @@ func TestHostIMDecisions(t *testing.T) {
 				if needs != want || open != want || activity != want {
 					t.Fatalf("needsYou=%v openAsks=%v activity=%v want %v", needs, open, activity, want)
 				}
+				// The number on the Dock has the bot once, however much it asks, and nothing of its own unread words.
+				waiting, unread := 0, 0
+				for _, c := range h.m45.IMV2.UnreadForOwner(ctx) {
+					unread += c.Count()
+				}
+				if want > 0 {
+					waiting = 1
+				}
+				if got, err := h.db.MessagesBadgeCount(ctx); err != nil || got != waiting+unread {
+					t.Fatalf("the Dock says %d, %v; want %d waiting and %d unread", got, err, waiting, unread)
+				}
 			}
 			changes := func() {
 				t.Helper()

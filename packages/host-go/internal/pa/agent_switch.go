@@ -101,12 +101,8 @@ func (e *Engine) rotateBotAgent(ctx context.Context, bot Bot, req CreateSessionR
 		}
 		return tx.Commit()
 	}
-	driver := e.sessions
-	if wrapped, ok := driver.(*renewingDriver); ok {
-		driver = wrapped.liveDriver
-	}
 	var err error
-	if live, ok := driver.(idleSessionRotator); ok {
+	if live, ok := e.sessions.(idleSessionRotator); ok {
 		err = live.RotateIdleBotSession(ctx, bot.SessionID, commit)
 	} else {
 		err = commit()

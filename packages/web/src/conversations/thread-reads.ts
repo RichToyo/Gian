@@ -1,5 +1,6 @@
 import type { ConversationStore } from './conversation-store.js';
 import type { FollowedThread } from './followed-threads.js';
+import { subscribeWindowInUse, windowInUse } from '../window-focus.js';
 import { visibleReadAck } from './thread-model.js';
 
 // Resorting or filtering after an ack can bring another card under a stationary
@@ -16,10 +17,10 @@ export function observeRead(target: Element, read: () => void) {
     clearTimeout(timer);
     timer = undefined;
     if (list && lastBatch.get(list) === list.scrollTop) return;
-    if (visible && document.visibilityState === 'visible') {
+    if (visible && windowInUse()) {
       timer = setTimeout(() => {
         timer = undefined;
-        if (!target.isConnected || document.visibilityState !== 'visible') return;
+        if (!target.isConnected || !windowInUse()) return;
         if (list) lastBatch.set(list, list.scrollTop);
         read();
       }, 700);
@@ -32,12 +33,12 @@ export function observeRead(target: Element, read: () => void) {
   observer.observe(target);
   const scroll = () => { if (visible && timer === undefined) update(); };
   list?.addEventListener('scroll', scroll);
-  document.addEventListener('visibilitychange', update);
+  const unsubscribe = subscribeWindowInUse(update);
   return () => {
     clearTimeout(timer);
     observer.disconnect();
     list?.removeEventListener('scroll', scroll);
-    document.removeEventListener('visibilitychange', update);
+    unsubscribe();
   };
 }
 

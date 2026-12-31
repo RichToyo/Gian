@@ -2,7 +2,18 @@
 
 Generated from the structured changelog, newest Proxy version first. Original publication and later repository distributions are recorded separately; missing historical details are not invented.
 
-Release combination snapshot: Proxy **0.8.0**, Runtime **0.3.0-rc.3**. These are distribution targets, not this machine's installed state.
+Release combination snapshot: Proxy **0.8.1**, Runtime **0.3.0-rc.4**. These are distribution targets, not this machine's installed state.
+
+## 0.8.1
+
+First published: 2026-12-24T07:34:18Z (UTC).
+
+- [RichToyo/Gian-Proxies distribution](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-dsh-v0.8.1): 2026-12-24T07:34:18Z.
+- CLI: 0.3.0-rc.4 (Manifest compatibility declaration, not local installation state). Bridge: 0.1.15 (source package corresponding to this archive).
+
+### Changed
+
+- Proxy 0.8.1 ships DeepSeek Harness 0.3.0-rc.4 with bundled Bridge 0.1.15 as a strict POSIX USTAR archive. Real account, Provider and Desktop acceptance are not claimed. [Source 1](https://github.com/RichToyo/Gian-Proxies/releases/tag/proxy-dsh-v0.8.1) [Source 2](https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-dsh-v0.8.1/gian-proxy-dsh-0.8.1-darwin-arm64.tar.gz.manifest.json)
 
 ## 0.8.0
 

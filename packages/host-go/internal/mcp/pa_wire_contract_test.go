@@ -30,7 +30,7 @@ func TestPAWireNamesAndAnnotations(t *testing.T) {
 			}
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/list","id":1}`))
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/internal/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/list","id":1}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer test")
 	rec := httptest.NewRecorder()

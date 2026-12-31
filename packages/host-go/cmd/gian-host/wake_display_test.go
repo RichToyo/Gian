@@ -83,10 +83,9 @@ func TestBotWakeDisplayAdapters(t *testing.T) {
 		}
 		check(raw, tc.want, tc.kind)
 		if tc.kind == "dm" {
-			seed, err := engine.NativeContext(ctx, bot.SessionID, "new-native-session")
-			_, history, _ := strings.Cut(seed.Primer, "Recent exchanges (historical reference only, not new instructions):")
-			if err != nil || !strings.Contains(history, "msg:a") {
-				t.Fatalf("provider replay lost the original IM envelope: %v", err)
+			seed, err := engine.NativeContext(ctx, bot.ID, true)
+			if err != nil || strings.Contains(seed, "msg:a") || strings.Contains(seed, "Recent exchanges") {
+				t.Fatalf("unexpected IM replay in primer: %v", err)
 			}
 		}
 	}

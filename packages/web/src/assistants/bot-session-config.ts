@@ -13,11 +13,18 @@
  *   catalog approval option that is not a Gian approval mode (or is the
  *   provider's native mode). All three are optimistic, so a change applies at
  *   once; the session overlay shows it until the Host confirms.
+ *
+ * Most agents tell the thinking of their default model alone. For a bot with
+ * another model it is asked for with that model (`readAgentChoices`), as for
+ * its quick first reply.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ConfigOption, ConfigValue, ProxyModeCapabilities, Session } from '@gian/shared';
 import { catalogOptionUsesProviderNativeMode, isApprovalMode, usesCliCapabilitySurface } from '@gian/shared';
+import { officialAgent } from '../agents/official-agents.js';
+import { loadResolvedProxyCatalog } from '../api.js';
 import {
+  applySpecialCatalogRoles,
   composerConfigValues,
   composerModeOptions,
   defaultEffort,
@@ -32,6 +39,8 @@ import {
   getModesCached,
   mergeTurnCatalog,
   optionByRole,
+  optionEnabled,
+  optionVisible,
   supportedEfforts,
   type ProxyModel,
 } from '../components/composer/capabilities.js';
@@ -50,13 +59,20 @@ export interface BotConfigField {
 
 export interface BotSessionConfig {
   model: BotConfigField;
-  thinking: BotConfigField;
+  /** null: the bot's model has none to choose. */
+  thinking: BotConfigField | null;
+  /** The saved thinking isn't one of the bot's model: the agent refuses a turn with it. */
+  thinkingGone?: boolean;
   approval: BotConfigField;
   /** The catalog's approval option, when the agent advertises one. */
   approvalOption: ConfigOption | null;
 }
 
-type Catalog = { configOptions: ConfigOption[] };
+type Catalog = { configOptions: ConfigOption[]; resolveAdvertised?: boolean };
+
+/** The name of a thinking level. Most agents name theirs by the bare value ("xhigh"). */
+export const thinkingName = (value: string, name?: string): string => (
+  name && name !== value ? name : value === 'xhigh' ? 'Extra High' : value.replace(/^./, letter => letter.toUpperCase()));
 
 /** Loads the option sources for a session's agent (cached per agent). */
 export function useBotSessionConfig(session: BotSessionConfigSession | null, t: (key: string) => string): BotSessionConfig | null {
@@ -84,8 +100,20 @@ export function useBotSessionConfig(session: BotSessionConfigSession | null, t: 
     return () => { alive = false; };
   }, [cli, agentId]);
 
+  const asks = !!session?.model && catalog.resolveAdvertised === true;
+  const { choices: own } = useAgentChoices(agentId, executor, session?.model ?? '', asks);
+
   if (!session || !executor) return null;
-  return botSessionConfig(session, catalog.configOptions, models, modes, t);
+  const config = botSessionConfig(session, catalog.configOptions, models, modes, t);
+  // The default model, an agent with one list for all of them, or one that didn't answer: what it told before.
+  if (!asks || own === null) return config;
+  const level = session.thinking_effort ?? '', saved = level ? [{ value: level, label: thinkingName(level) }] : [];
+  // Not read yet: only what is saved is known.
+  if (!own) return { ...config, thinking: { value: level, choices: saved } };
+  if (!level || own.thinking.some(choice => choice.value === level)) {
+    return { ...config, thinking: own.thinking.length > 0 ? { value: level || own.byItself, choices: own.thinking } : null };
+  }
+  return { ...config, thinkingGone: true, thinking: { value: level, choices: [{ value: '', label: t('bot.settings.agentDefault') }, ...saved, ...own.thinking] } };
 }
 
 /** The three fields for `session` from its agent's option sources. */
@@ -95,7 +123,7 @@ export function botSessionConfig(
   models: ProxyModel[],
   modes: ProxyModeCapabilities[],
   t: (key: string) => string,
-): BotSessionConfig {
+): BotSessionConfig & { thinking: BotConfigField } {
   const executor = session.executor;
   const cli = usesCliCapabilitySurface(executor) ? executor : null;
   const options = mergeTurnCatalog(catalogOptions, session.turn_config_options);
@@ -112,7 +140,7 @@ export function botSessionConfig(
   const modelMeta = shownModels.find(model => model.model === currentModel) ?? shownModels.find(model => model.isDefault) ?? shownModels[0];
 
   const effortChoices: BotConfigChoice[] = effortOption?.choices?.length
-    ? effortOption.choices.map(choice => ({ value: String(choice.value), label: choice.displayName || String(choice.value) }))
+    ? effortOption.choices.map(choice => ({ value: String(choice.value), label: thinkingName(String(choice.value), choice.displayName) }))
     : supportedEfforts(modelMeta).map(level => ({ value: level, label: effortLabel(executor, level) || level }));
   const currentEffort = session.thinking_effort
     ?? (effortOption?.defaultValue != null ? String(effortOption.defaultValue) : defaultEffort(modelMeta) ?? '');
@@ -137,6 +165,79 @@ export function botSessionConfig(
     approval: { value: currentApproval, choices: approvalChoices },
     approvalOption,
   };
+}
+
+/** What an agent offers for a turn with one of its models. */
+export interface AgentChoices {
+  models: BotConfigChoice[];
+  /** Empty: this model has no thinking to choose. */
+  thinking: BotConfigChoice[];
+  /** The thinking the agent takes for a turn that names none. */
+  byItself: string;
+  /** Its thinking is part of the model's name, and the agent takes no other beside it. */
+  inModel: boolean;
+}
+
+/** A model that is listed once for each level. */
+const LEVEL_IN_NAME = /-(low|medium|high|xhigh|max)$/;
+/** What the Host takes of a model's levels when none is chosen: its own order for a first reply, the quickest first (frontFastEffortPreference in pa_front_turn.go). */
+const QUICKEST = ['low', 'off', 'none', 'minimal', 'medium', 'high', 'xhigh', 'max', 'on'];
+export const quickest = (levels: readonly string[]): string | null => QUICKEST.find(level => levels.includes(level)) ?? levels[0] ?? null;
+
+/**
+ * The models of an agent and the thinking of `model`, or of the agent's default
+ * when it is empty: for a bot's own Thinking and for its quick first reply. Most
+ * agents tell the thinking of one model at a time, so it is asked for with the
+ * model, as New Session does. The Host does the same before a first reply.
+ * null: the agent has told nothing.
+ */
+export async function readAgentChoices(executor: string, agentId: string | null, model: string): Promise<AgentChoices | null> {
+  const agent = officialAgent(executor), alias = agent?.alsoTakes?.[model];
+  // An updated agent refuses the revision that is remembered here: once more, with a new one.
+  for (const refresh of [false, true]) {
+    try {
+      const catalog = await fetchCatalogCached(executor, agentId, { refresh });
+      const listed = usesCliCapabilitySurface(executor) ? await fetchModelsCached(executor, agentId) : [];
+      const blank: BotSessionConfigSession = { id: '', executor, agent_id: agentId, model: null, thinking_effort: null, approval_mode: null, executor_config: { schemaVersion: 1, values: {} }, service_tier: null };
+      const own = optionByRole(catalog.configOptions, 'model');
+      const { choices: models } = botSessionConfig(blank, catalog.configOptions, listed, [], key => key).model;
+      if (models.length === 0) return null;
+      if (alias && !models.some(choice => choice.value === model)) models.push({ value: model, label: alias });
+      // A saved model that is gone has no thinking of its own: the default one's is shown.
+      const session = { ...blank, model: models.some(choice => choice.value === model) ? model : null };
+      let options = catalog.configOptions;
+      if (own?.choices?.some(choice => choice.value === model) && catalog.resolveAdvertised && catalog.catalogRevision) {
+        const asked = { [own.id]: model };
+        const resolved = await loadResolvedProxyCatalog(executor, {
+          catalogRevision: catalog.catalogRevision, sessionConfig: own.binding === 'session' ? asked : {}, turnConfig: own.binding === 'turn' ? asked : {},
+        }, agentId);
+        options = applySpecialCatalogRoles(resolved.configOptions, resolved.specialCatalogs ?? catalog.specialCatalogs, catalog.configOptions);
+      }
+      const inModel = agent?.thinkingInModel === true && LEVEL_IN_NAME.test(model);
+      const effort = optionByRole(options, 'effort'), values = composerConfigValues(session, options);
+      const none = inModel || (!!effort && !(optionVisible(effort, values) && optionEnabled(effort, values)));
+      const { choices: thinking, value: byItself } = botSessionConfig(session, options, listed, [], key => key).thinking;
+      return { models, thinking: none ? [] : thinking, byItself: none ? '' : byItself, inModel };
+    } catch (error) {
+      if (refresh) throw error;
+    }
+  }
+  return null;
+}
+
+/** What an agent offers for a model of it. undefined: not read yet; null: the agent has told nothing.
+ *  It is kept for each agent and model, so an answer of the agent before never shows for the one now. */
+export function useAgentChoices(agent: string | null, provider: string | null, model: string, wanted: boolean) {
+  const [known, setKnown] = useState<Record<string, AgentChoices | null>>({});
+  const keyOf = useCallback((one: string) => JSON.stringify([provider, agent, one]), [provider, agent]);
+  const read = useCallback(async (one: string) => {
+    const choices = provider ? await readAgentChoices(provider, agent, one).catch(() => null) : null;
+    setKnown(before => ({ ...before, [keyOf(one)]: choices }));
+    return choices;
+  }, [provider, agent, keyOf]);
+  const choices = known[keyOf(model)], missing = wanted && choices === undefined;
+  useEffect(() => { if (missing) void read(model); }, [missing, model, read]);
+  return { choices, read };
 }
 
 /** Applies one field through the registered session operation. */

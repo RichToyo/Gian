@@ -10,7 +10,7 @@ import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { SIDEBAR_ID, SideRail, type RailItem } from '../src/components/shell/SideRail.js';
 import { MenuProvider } from '../src/ui/index.js';
 import { useAppShortcuts } from '../src/controllers/use-app-shortcuts.js';
-import { useImUnread, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
+import { useImNews, type HostConversationsRuntime } from '../src/conversations/HostConversations.js';
 import { useOnScreen } from '../src/workbench/on-screen.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { setKeymapPreferences } from '../src/shortcut-prefs.js';
@@ -217,14 +217,29 @@ describe('the keys', () => {
 });
 
 describe('unread in IM', () => {
-  const runtime = (unread: Record<string, number>, threads = 0) => ({
+  it('has a number for what is addressed to the owner, else a dot', () => {
+    const view = render(rail({ active: 'bots', imUnread: false, imBadge: 3 }));
+    expect(screen.getByTestId('topbar-im-badge')).toHaveTextContent('3');
+    expect(screen.queryByTestId('rail-im-unread')).toBeNull();
+    view.rerender(rail({ active: 'bots', imUnread: true, imBadge: 0 }));
+    expect(screen.queryByTestId('topbar-im-badge')).toBeNull();
+    expect(screen.getByTestId('rail-im-unread')).toBeInTheDocument();
+  });
+
+  it('counts what is on the screen while the window is in the back', () => {
+    document.hasFocus = () => false;
+    render(<Probe of={runtime({ build: { unread: 1, badge: 1 } })} shows="build" />);
+    expect(JSON.parse(screen.getByRole('status').textContent!)).toEqual({ count: 1, unread: false });
+  });
+  type Row = number | { unread: number; badge: number; threadBadge?: number; notificationLevel?: 'none' };
+  const runtime = (unread: Record<string, Row>, threads = 0) => ({
     store: { subscribe: () => () => undefined, getSnapshot: () => directory(unread) },
     followed: { subscribe: () => () => undefined, getSnapshot: () => ({ unreadThreadCount: threads }) },
   }) as unknown as HostConversationsRuntime;
   const cache = new Map<string, object>();
-  function directory(unread: Record<string, number>) {
+  function directory(unread: Record<string, Row>) {
     const key = JSON.stringify(unread);
-    if (!cache.has(key)) cache.set(key, { directory: Object.entries(unread).map(([channelId, count]) => ({ channelId, unread: count })) });
+    if (!cache.has(key)) cache.set(key, { directory: Object.entries(unread).map(([channelId, row]) => ({ channelId, ...(typeof row === 'number' ? { unread: row } : row) })) });
     return cache.get(key)!;
   }
   function Shows({ channelId }: { channelId: string }) {
@@ -232,16 +247,21 @@ describe('unread in IM', () => {
     return null;
   }
   function Probe({ of, shows = null }: { of: HostConversationsRuntime | null; shows?: string | null }) {
-    return <>{shows && <Shows channelId={shows} />}<output>{String(useImUnread(of))}</output></>;
+    return <>{shows && <Shows channelId={shows} />}<output>{JSON.stringify(useImNews(of))}</output></>;
   }
   it.each([
-    ['no Host conversations', null, null, 'false'],
-    ['all read', runtime({ build: 0 }), null, 'false'],
-    ['an unread conversation', runtime({ build: 2 }), null, 'true'],
-    ['only the one on screen', runtime({ build: 2, ops: 0 }), 'build', 'false'],
-    ['an unread thread', runtime({ build: 0 }, 1), 'build', 'true'],
-  ])('%s', (_name, of, shows, expected) => {
+    ['no Host conversations', null, null, 0, false],
+    ['all read', runtime({ build: 0 }), null, 0, false],
+    ['an unread conversation', runtime({ build: 2 }), null, 0, true],
+    ['only the one on screen', runtime({ build: 2, ops: 0 }), 'build', 0, false],
+    ['an unread thread', runtime({ build: 0 }, 1), 'build', 0, true],
+    // A Host since v0.8.7 says how much of it is addressed to the owner.
+    ['messages for the owner, in two conversations', runtime({ dm: { unread: 2, badge: 2 }, build: { unread: 5, badge: 1 } }), null, 3, false],
+    ['a channel with nothing for the owner', runtime({ build: { unread: 5, badge: 0 } }), null, 0, true],
+    ['a muted one', runtime({ build: { unread: 5, badge: 0, notificationLevel: 'none' } }), null, 0, false],
+    ['the one on the screen, but for its threads', runtime({ build: { unread: 5, badge: 4, threadBadge: 1 } }), 'build', 1, false],
+  ])('%s', (_name, of, shows, count, unread) => {
     render(<Probe of={of} shows={shows} />);
-    expect(screen.getByRole('status')).toHaveTextContent(expected);
+    expect(JSON.parse(screen.getByRole('status').textContent!)).toEqual({ count, unread });
   });
 });

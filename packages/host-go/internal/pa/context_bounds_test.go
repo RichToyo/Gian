@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
@@ -23,37 +22,23 @@ func TestPAContextOversizedPrimer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	files := []struct {
-		path, marker string
-		limit        int
-	}{
-		{"MEMORY.md", "memory-tail", 16000},
-		{"journal/2025-12-31.md", "yesterday-tail", 8000},
-		{"journal/2026-01-01.md", "today-tail", 8000},
-	}
-	for _, f := range files {
-		// Offset the final byte so the bounded read starts inside a rune.
-		text := "old prefix" + strings.Repeat(wide, pa.PAMemoryFileMaxBytes/4+1) + f.marker + "!"
-		if err := os.WriteFile(filepath.Join(root, f.path), []byte(text), 0600); err != nil {
+	const rule = "Never publish without review."
+	for _, name := range []string{"MEMORY.md", "journal/2026-01-01.md"} {
+		text := rule + strings.Repeat(wide, pa.PAMemoryFileMaxBytes/4+1) + "private tail"
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "journal", "2026-02-31.md"), []byte("invalid date"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	primer, err := pa.MemoryPrimer(dir, "primer", at)
+	primer, err := pa.MemoryPrimer(dir, "primer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range files {
-		tail := f.marker + "!"
-		want := "[earlier part omitted]\n" + strings.Repeat(wide, f.limit-len(tail)) + tail
+	for _, want := range []string{root, "MEMORY.md", "notes/", "memory_read", rule + wide} {
 		if !strings.Contains(primer, want) {
-			t.Errorf("%s: missing bounded tail (%d primer bytes)", f.path, len(primer))
+			t.Errorf("missing %q", want)
 		}
 	}
-	if !utf8.ValidString(primer) || strings.Contains(primer, "old prefix") || strings.Contains(primer, "invalid date") || utf8.RuneCountInString(primer) > 33000 {
+	if !utf8.ValidString(primer) || strings.Count(primer, rule) != 1 || strings.Contains(primer, "private tail") || len(primer) > len(root)+2400 {
 		t.Fatal("unexpected primer contents or size")
 	}
 }

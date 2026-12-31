@@ -153,6 +153,7 @@ type DshProxy struct {
 	resumeStore    *proxysdk.OpaqueSidechatResumeStore
 
 	mu                       sync.Mutex
+	replayToolNames          map[string]map[string]string
 	initialized              bool
 	protocolVersion          string
 	capabilities             map[string]int
@@ -3354,6 +3355,38 @@ func (p *DshProxy) sessionReplay(ctx context.Context, params map[string]any) (an
 	}, nil
 }
 
+func (p *DshProxy) recordReplayToolName(replayStreamID, callID, name string) {
+	if replayStreamID == "" || callID == "" || name == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.replayToolNames == nil {
+		p.replayToolNames = make(map[string]map[string]string)
+	}
+	byCall := p.replayToolNames[replayStreamID]
+	if byCall == nil {
+		if len(p.replayToolNames) >= 64 {
+			p.replayToolNames = make(map[string]map[string]string)
+		}
+		byCall = make(map[string]string)
+		p.replayToolNames[replayStreamID] = byCall
+	}
+	byCall[callID] = name
+}
+
+func (p *DshProxy) lookupReplayToolName(replayStreamID, callID string) string {
+	if replayStreamID == "" || callID == "" {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.replayToolNames == nil {
+		return ""
+	}
+	return p.replayToolNames[replayStreamID][callID]
+}
+
 func (p *DshProxy) replayEventsFor(
 	sessionID, nativeSessionID, identityRevision, replayStreamID, evType string,
 	data map[string]any,
@@ -3476,10 +3509,12 @@ func (p *DshProxy) replayEventsFor(
 		if callID == "" || name == "" {
 			return nil
 		}
+		p.recordReplayToolName(replayStreamID, callID, name)
 		argsStr, _ := data["arguments"].(string)
+		safeArgs := proxysdk.RedactToolText(argsStr)
 		presData := proxysdk.BoundPresentationData("tool", map[string]any{
 			"name":  name,
-			"input": boundActivityString(argsStr),
+			"input": boundActivityString(safeArgs),
 		}, proxysdk.MaxActivityJSONBytes)
 		return []map[string]any{mkEnv(proxysdk.NotifyActivityUpdated, replayEventID("activity-updated"), map[string]any{
 			"activityId": callID,
@@ -3498,25 +3533,36 @@ func (p *DshProxy) replayEventsFor(
 		if callID == "" {
 			callID = fmt.Sprintf("tool-%d", evSeq)
 		}
+		toolName := p.lookupReplayToolName(replayStreamID, callID)
+		if toolName == "" {
+			toolName, _ = msg["name"].(string)
+		}
+		if toolName == "" {
+			toolName, _ = data["name"].(string)
+		}
+		if toolName == "" {
+			toolName = callID
+		}
 		st := "succeeded"
 		if data["error"] != nil {
 			st = "failed"
 		}
-		contentVal, _ := boundActivityPayload(msg["content"])
+		safeContent := proxysdk.RedactToolValue(msg["content"])
+		contentVal, _ := boundActivityPayload(safeContent)
 		outBytes, _ := proxysdk.MarshalCompactJSON(contentVal)
 		if contentVal == nil {
 			outBytes = []byte(`""`)
 		}
 		outStr := boundActivityString(string(outBytes))
 		presData := proxysdk.BoundPresentationData("tool", map[string]any{
-			"name":   callID,
+			"name":   toolName,
 			"output": outStr,
 		}, proxysdk.MaxActivityJSONBytes)
 		detailsVal := proxysdk.BoundJSONField(map[string]any{"native": contentVal}, proxysdk.MaxActivityJSONBytes)
 		out := []map[string]any{mkEnv(proxysdk.NotifyActivityUpdated, replayEventID("activity-updated"), map[string]any{
 			"activityId": callID,
-			"kind":       callID,
-			"title":      callID,
+			"kind":       toolName,
+			"title":      toolName,
 			"status":     st,
 			"presentation": map[string]any{
 				"type": "tool",
@@ -3529,7 +3575,7 @@ func (p *DshProxy) replayEventsFor(
 				diffID := HashID([]any{nativeSessionID, "diff", callID, file.Path, idx})
 				out = append(out, mkEnv(proxysdk.NotifyDiffUpdated, replayEventID("diff-updated", diffID), map[string]any{
 					"diffId":    diffID,
-					"diff":      UnifiedDiff(file),
+					"diff":      proxysdk.RedactToolText(UnifiedDiff(file)),
 					"truncated": false,
 					"files":     []map[string]any{{"path": file.Path, "status": DiffStatusFor(file)}},
 				}))
@@ -3642,7 +3688,7 @@ func (p *DshProxy) replayEventsFor(
 			},
 		}
 		if reason, ok := data["reason"].(string); ok {
-			payload["description"] = reason
+			payload["description"] = proxysdk.RedactToolText(reason)
 		}
 		return []map[string]any{mkEnv(proxysdk.NotifyInteractionRequested, replayEventID("interaction-requested", interactionID), payload)}
 	case "approval/decided":

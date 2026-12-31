@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -796,4 +797,228 @@ func TestR4_09_StrictArtifactMarkerValidationAndSingleReaderNoDeadlock(t *testin
 	if gotReal, _ := m["realRef"].(string); gotReal != "HYDRATED_REAL" {
 		t.Fatalf("R2-09 valid artifact ref failed to hydrate! got %#v", m["realRef"])
 	}
+}
+
+func TestUserSteerIndexedAndSearchable(t *testing.T) {
+	ctx := context.Background()
+	db := openSearchTestDB(t)
+
+	ws, err := db.Workspaces().Create(ctx, storage.Workspace{Name: "SteerWS", Path: filepath.Join(t.TempDir(), "steer-ws")})
+	if err != nil {
+		t.Fatalf("create ws: %v", err)
+	}
+	sess, err := db.Sessions().Create(ctx, storage.Session{
+		WorkspaceID: strPtr(ws.ID),
+		Executor:    "claude",
+		Name:        strPtr("Steer Search Session"),
+	})
+	if err != nil {
+		t.Fatalf("create sess: %v", err)
+	}
+
+	// Turn 1: regular user_message + two mid-turn user.steer events (sharing call_id = turn-1) + assistant message.
+	// Turn 2: legacy turn whose prompt is only in turns.input_json + a mid-turn user.steer event.
+	_, err = db.Writer().ExecContext(ctx, `
+		INSERT INTO turns (id, session_id, turn_number, status, input_json, created_at) VALUES
+			('turn-1', ?, 1, 'completed', '[{"type":"text","text":"initial prompt alpha"}]', '2026-10-06T10:00:00Z'),
+			('turn-2', ?, 2, 'completed', '[{"type":"text","text":"legacy fallback prompt gamma"}]', '2026-10-06T10:05:00Z');
+
+		INSERT INTO events (id, session_id, turn_id, call_id, type, data, sequence, created_at) VALUES
+			('ev-u1', ?, 'turn-1', 'turn-1', 'user_message', '{"text":"initial prompt alpha"}', 1, '2026-10-06T10:00:01Z'),
+			('ev-steer-1', ?, 'turn-1', 'turn-1', 'user.steer', '{"text":"steer directive zephyr"}', 2, '2026-10-06T10:00:02Z'),
+			('ev-steer-2', ?, 'turn-1', 'turn-1', 'user.steer', '{"text":"","input":[{"type":"text","text":"second steer solstice"}]}', 3, '2026-10-06T10:00:03Z'),
+			('ev-a1', ?, 'turn-1', 'msg-a1', 'message', '{"text":"assistant reply acknowledged","itemId":"msg-a1","delta":false}', 4, '2026-10-06T10:00:04Z'),
+			('ev-steer-legacy', ?, 'turn-2', 'turn-2', 'user.steer', '{"text":"legacy turn steer comet"}', 5, '2026-10-06T10:05:01Z');
+	`, sess.ID, sess.ID, sess.ID, sess.ID, sess.ID, sess.ID, sess.ID)
+	if err != nil {
+		t.Fatalf("seed steer events: %v", err)
+	}
+
+	svc := NewService(db)
+	for _, mode := range []string{"IndexSession", "ReindexAll"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "IndexSession" {
+				if _, err := svc.ReindexAll(ctx); err != nil {
+					t.Fatalf("initial ReindexAll: %v", err)
+				}
+				if err := svc.IndexSession(ctx, sess.ID); err != nil {
+					t.Fatalf("IndexSession: %v", err)
+				}
+			} else {
+				if _, err := svc.ReindexAll(ctx); err != nil {
+					t.Fatalf("ReindexAll: %v", err)
+				}
+			}
+
+			// Verify both user.steer events are found by FindInSession with <turn>:user:<event_id> message IDs.
+			for _, tc := range []struct {
+				query     string
+				wantMsgID string
+			}{
+				{"steer directive zephyr", "1:user:ev-steer-1"},
+				{"second steer solstice", "1:user:ev-steer-2"},
+				{"initial prompt alpha", "1:user:turn-1"},
+				{"legacy fallback prompt gamma", "2:user:turn-2"},
+				{"legacy turn steer comet", "2:user:ev-steer-legacy"},
+			} {
+				found, err := svc.FindInSession(ctx, sess.ID, tc.query, 10, "")
+				if err != nil {
+					t.Fatalf("FindInSession(%q): %v", tc.query, err)
+				}
+				if found.Total != 1 || len(found.Matches) != 1 {
+					t.Fatalf("FindInSession(%q): expected 1 match (not 0/0), got total=%d matches=%+v", tc.query, found.Total, found.Matches)
+				}
+				if gotMsgID, _ := found.Matches[0].Target["message_id"].(string); gotMsgID != tc.wantMsgID {
+					t.Fatalf("FindInSession(%q): message_id=%q, want %q", tc.query, gotMsgID, tc.wantMsgID)
+				}
+
+				res, err := svc.Search(ctx, QueryInput{Query: tc.query, Types: []string{"message"}})
+				if err != nil {
+					t.Fatalf("Search(%q): %v", tc.query, err)
+				}
+				if len(res.Results) != 1 || res.Results[0].Target["message_id"] != tc.wantMsgID {
+					t.Fatalf("Search(%q): unexpected results=%+v", tc.query, res.Results)
+				}
+			}
+
+			// Verify ReadContext resolves a user.steer message_id cleanly.
+			turnOne := 1
+			cp, err := svc.ReadContext(ctx, ContextRequest{
+				SessionID:  sess.ID,
+				MessageID:  "1:user:ev-steer-1",
+				TurnNumber: &turnOne,
+				Before:     0,
+				After:      0,
+			})
+			if err != nil {
+				t.Fatalf("ReadContext(1:user:ev-steer-1): %v", err)
+			}
+			foundSteerEvent := false
+			for _, ev := range cp.Events {
+				if ev.Event == "user.steer" {
+					foundSteerEvent = true
+					break
+				}
+			}
+			if !foundSteerEvent {
+				t.Fatalf("ReadContext did not return user.steer event: %+v", cp.Events)
+			}
+		})
+	}
+}
+
+func TestPersistedSessionsReindexForSteerWithoutHistoryLoss(t *testing.T) {
+	ctx := context.Background()
+
+	seedOldIndexDB := func(t *testing.T) (*sqlite.DB, string, string) {
+		t.Helper()
+		db := openSearchTestDB(t)
+		ws, err := db.Workspaces().Create(ctx, storage.Workspace{Name: "PersistWS", Path: filepath.Join(t.TempDir(), "persist-ws")})
+		if err != nil {
+			t.Fatalf("create ws: %v", err)
+		}
+		histSess, err := db.Sessions().Create(ctx, storage.Session{
+			WorkspaceID: strPtr(ws.ID),
+			Executor:    "claude",
+			Name:        strPtr("Historical Session"),
+		})
+		if err != nil {
+			t.Fatalf("create histSess: %v", err)
+		}
+		steerSess, err := db.Sessions().Create(ctx, storage.Session{
+			WorkspaceID: strPtr(ws.ID),
+			Executor:    "claude",
+			Name:        strPtr("Steered Session"),
+		})
+		if err != nil {
+			t.Fatalf("create steerSess: %v", err)
+		}
+
+		_, err = db.Writer().ExecContext(ctx, `
+			INSERT INTO turns (id, session_id, turn_number, status, input_json, created_at) VALUES
+				('t-hist-1', ?, 1, 'completed', '[{"type":"text","text":"historical archive lantern"}]', '2026-10-01T10:00:00Z'),
+				('t-steer-1', ?, 1, 'completed', '[{"type":"text","text":"original steered question"}]', '2026-10-02T10:00:00Z');
+
+			INSERT INTO events (id, session_id, turn_id, call_id, type, data, sequence, created_at) VALUES
+				('ev-hist-u1', ?, 't-hist-1', 't-hist-1', 'user_message', '{"text":"historical archive lantern"}', 1, '2026-10-01T10:00:01Z'),
+				('ev-hist-a1', ?, 't-hist-1', 'hist-a1', 'message', '{"text":"historical assistant reply","itemId":"hist-a1","delta":false}', 2, '2026-10-01T10:00:02Z'),
+				('ev-st-u1', ?, 't-steer-1', 't-steer-1', 'user_message', '{"text":"original steered question"}', 1, '2026-10-02T10:00:01Z'),
+				('ev-st-1', ?, 't-steer-1', 't-steer-1', 'user.steer', '{"text":"persisted steer nebula"}', 2, '2026-10-02T10:00:02Z');
+
+			-- Simulate a pre-fix persisted index (backfill_complete='1', no search.index_version,
+			-- historical docs present, user.steer doc missing).
+			INSERT INTO search_documents (document_id, kind, workspace_id, session_id, turn_id, title, body, normalized, text_revision, updated_at) VALUES
+				('session:' || ?, 'session', ?, ?, NULL, 'Historical Session', 'claude', 'historical session claude', 'rev-h0', '2026-10-01T10:00:02Z'),
+				('msg:t-hist-1:1:user:t-hist-1', 'message', ?, ?, 't-hist-1', 'Historical Session', 'historical archive lantern', 'historical session historical archive lantern', 'rev-h1', '2026-10-01T10:00:01Z'),
+				('msg:t-steer-1:1:user:t-steer-1', 'message', ?, ?, 't-steer-1', 'Steered Session', 'original steered question', 'steered session original steered question', 'rev-s1', '2026-10-02T10:00:01Z');
+
+			INSERT INTO config (key, value, updated_at) VALUES ('search.backfill_complete', '1', datetime('now'))
+			ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now');
+			DELETE FROM config WHERE key = 'search.index_version';
+		`, histSess.ID, steerSess.ID,
+			histSess.ID, histSess.ID, steerSess.ID, steerSess.ID,
+			histSess.ID, ws.ID, histSess.ID,
+			ws.ID, histSess.ID,
+			ws.ID, steerSess.ID)
+		if err != nil {
+			t.Fatalf("seed old index db: %v", err)
+		}
+		return db, histSess.ID, steerSess.ID
+	}
+
+	t.Run("startup_EnsureBackfillIfNeeded_reindexes_safely_and_is_idempotent", func(t *testing.T) {
+		db, histSessID, steerSessID := seedOldIndexDB(t)
+		svc := NewService(db)
+
+		if err := svc.EnsureBackfillIfNeeded(ctx); err != nil {
+			t.Fatalf("EnsureBackfillIfNeeded: %v", err)
+		}
+
+		// Index version must now be persisted at CurrentSearchIndexVersion.
+		ver, ok, err := db.Settings().GetRaw(ctx, indexVersionConfigKey)
+		if err != nil || !ok || ver != strconv.Itoa(CurrentSearchIndexVersion) {
+			t.Fatalf("index_version=%q ok=%v err=%v, want %d", ver, ok, err, CurrentSearchIndexVersion)
+		}
+
+		// Steer message is now indexed and searchable.
+		steerFound, err := svc.FindInSession(ctx, steerSessID, "persisted steer nebula", 10, "")
+		if err != nil || steerFound.Total != 1 || steerFound.Matches[0].Target["message_id"] != "1:user:ev-st-1" {
+			t.Fatalf("steer not found after reindex: found=%+v err=%v", steerFound, err)
+		}
+
+		// Historical session entries remain intact.
+		histFound, err := svc.FindInSession(ctx, histSessID, "historical archive lantern", 10, "")
+		if err != nil || histFound.Total != 1 {
+			t.Fatalf("historical entry lost after reindex: found=%+v err=%v", histFound, err)
+		}
+		histReply, err := svc.FindInSession(ctx, histSessID, "historical assistant reply", 10, "")
+		if err != nil || histReply.Total != 1 {
+			t.Fatalf("historical assistant reply lost after reindex: found=%+v err=%v", histReply, err)
+		}
+
+		// Second EnsureBackfillIfNeeded call must be a no-op (index_revision unchanged).
+		revBefore := svc.currentIndexRevision(ctx)
+		if err := svc.EnsureBackfillIfNeeded(ctx); err != nil {
+			t.Fatalf("second EnsureBackfillIfNeeded: %v", err)
+		}
+		if revAfter := svc.currentIndexRevision(ctx); revAfter != revBefore {
+			t.Fatalf("EnsureBackfillIfNeeded reindexed redundantly: rev %s -> %s", revBefore, revAfter)
+		}
+	})
+
+	t.Run("query_auto_reindexes_stale_version_without_losing_history", func(t *testing.T) {
+		db, histSessID, steerSessID := seedOldIndexDB(t)
+		svc := NewService(db)
+
+		// Direct FindInSession without prior EnsureBackfillIfNeeded auto-reindexes stale version.
+		steerFound, err := svc.FindInSession(ctx, steerSessID, "persisted steer nebula", 10, "")
+		if err != nil || steerFound.Total != 1 || steerFound.Matches[0].Target["message_id"] != "1:user:ev-st-1" {
+			t.Fatalf("auto-reindex on FindInSession failed: found=%+v err=%v", steerFound, err)
+		}
+
+		histFound, err := svc.FindInSession(ctx, histSessID, "historical archive lantern", 10, "")
+		if err != nil || histFound.Total != 1 {
+			t.Fatalf("historical entry missing after auto-reindex: found=%+v err=%v", histFound, err)
+		}
+	})
 }

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"os"
 	"regexp"
 	"slices"
@@ -16,7 +18,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RichToyo/gian-proxies-go/internal/acp"
 	"github.com/RichToyo/gian-proxies-go/internal/eventorder"
@@ -44,8 +48,9 @@ type ProxyOptions struct {
 
 var (
 	interjectMissingRe = regexp.MustCompile(`(?i)session not found`)
+	deleteParamRe      = regexp.MustCompile(`(?i)missing field.*sessionId|sessionId`)
 	validSandbox       = []string{"workspace", "read-only", "strict", "off"}
-	validPermMode      = []string{"default", "auto", "always_approve"}
+	validPermMode      = []string{"default", "acceptEdits", "auto", "always_approve", "plan"}
 )
 
 type elicitField struct {
@@ -149,6 +154,7 @@ type grokSession struct {
 	streamID              string
 	cwd                   string
 	state                 string
+	toolProfile           proxysdk.ToolProfile
 	sandboxProfile        string
 	permMode              string
 	model                 string
@@ -227,6 +233,8 @@ type Proxy struct {
 	initialized     bool
 	protocolVersion string
 	interjectOK     bool
+	renameOK        bool
+	deleteOK        bool
 	auxClient       *acp.Client
 	models          []grokModel
 	currentModel    string
@@ -334,14 +342,14 @@ func (p *Proxy) Close() error {
 	return nil
 }
 
-func (p *Proxy) newACPClient(cwd, sandbox string, admitted *AdmittedHostMCP, diskNames []string) *acp.Client {
+func (p *Proxy) newACPClient(cwd, sandbox string, admitted *AdmittedHostMCP, diskNames []string, restrictUserMCP bool, hostOnly bool) *acp.Client {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 	var owner *acp.Client
 	owner = acp.NewClient(acp.ClientOptions{
 		BinaryPath: p.opts.BinaryPath,
-		Args:       BuildSpawnArgs(admitted, diskNames),
+		Args:       BuildSpawnArgsWithProfile(admitted, diskNames, restrictUserMCP, hostOnly),
 		CWD:        cwd,
 		Env:        ChildEnv(p.opts.Env, p.getenv, sandbox),
 		ClientInfo: acp.ClientInfo{Name: OriginClientID, Version: PluginVersion},
@@ -373,7 +381,7 @@ func (p *Proxy) ensureAuxClient(ctx context.Context) (*acp.Client, error) {
 		return cli, nil
 	}
 	cwd, _ := os.Getwd()
-	newCli := p.newACPClient(cwd, "workspace", nil, nil)
+	newCli := p.newACPClient(cwd, "workspace", nil, nil, true, false)
 	if _, err := newCli.EnsureStarted(ctx); err != nil {
 		return nil, err
 	}
@@ -399,6 +407,8 @@ func (p *Proxy) handle(ctx context.Context, req proxysdk.WireRequest) (any, erro
 	inited := p.initialized
 	protoVer := p.protocolVersion
 	interjectOK := p.interjectOK
+	renameOK := p.renameOK
+	deleteOK := p.deleteOK
 	p.mu.Unlock()
 	if !inited {
 		return nil, proxysdk.ErrNotInitialized("initialize must be the first request.")
@@ -415,8 +425,16 @@ func (p *Proxy) handle(ctx context.Context, req proxysdk.WireRequest) (any, erro
 		return p.handleSessionGet(req.Params)
 	case proxysdk.MethodSessionClose:
 		return p.handleSessionClose(ctx, req.Params)
-	case proxysdk.MethodSessionRename, proxysdk.MethodSessionNativeDelete:
-		return nil, proxysdk.ErrCapabilityNotSupported(fmt.Sprintf("%s is not advertised by Grok Proxy.", req.Method))
+	case proxysdk.MethodSessionRename:
+		if !renameOK {
+			return nil, proxysdk.ErrCapabilityNotSupported("session.rename (x.ai/session/rename) was not confirmed on this Grok runtime.")
+		}
+		return p.handleSessionRename(ctx, req.Params)
+	case proxysdk.MethodSessionNativeDelete:
+		if !deleteOK {
+			return nil, proxysdk.ErrCapabilityNotSupported("session.native.delete (x.ai/session/delete) was not confirmed on this Grok runtime.")
+		}
+		return p.handleSessionNativeDelete(ctx, req.Params)
 	case proxysdk.MethodSessionNativeList:
 		return p.handleSessionNativeList(ctx, req.Params)
 	case proxysdk.MethodSessionReplay:
@@ -535,8 +553,10 @@ func (p *Proxy) handleInitialize(ctx context.Context, raw json.RawMessage) (prox
 		return proxysdk.InitializeResult{}, proxysdk.ErrIncompatibleProtocol("gian.proxy/2.1, 2.2, or 2.3 is required.")
 	}
 
-	// Live probe for `_x.ai/interject` registration (side-effect-free).
+	// Live side-effect-free probes for Grok shell extension RPCs.
 	interjectConfirmed := false
+	renameConfirmed := false
+	deleteConfirmed := false
 	if cli, err := p.ensureAuxClient(ctx); err == nil {
 		if initResp := cli.Negotiated(); initResp != nil && initResp.Meta != nil {
 			p.observeModelsFromInitMeta(initResp.Meta)
@@ -552,6 +572,27 @@ func (p *Proxy) handleInitialize(ctx context.Context, raw json.RawMessage) (prox
 				combined := rpcErr.Message + "\n" + string(rpcErr.Data)
 				if interjectMissingRe.MatchString(combined) {
 					interjectConfirmed = true
+				}
+			}
+
+			_, rerr := cli.Call(ctx, ToWireExtMethod("x.ai/session/rename"), map[string]any{
+				"sessionId": "gian-probe-missing-session",
+				"title":     "probe",
+			}, 5*time.Second)
+			var rRPCErr *acp.RPCError
+			if errors.As(rerr, &rRPCErr) && (rRPCErr.Code == -32600 || rRPCErr.Code == -32602) {
+				combined := rRPCErr.Message + "\n" + string(rRPCErr.Data)
+				if interjectMissingRe.MatchString(combined) {
+					renameConfirmed = true
+				}
+			}
+
+			_, derr := cli.Call(ctx, ToWireExtMethod("x.ai/session/delete"), map[string]any{}, 5*time.Second)
+			var dRPCErr *acp.RPCError
+			if errors.As(derr, &dRPCErr) && dRPCErr.Code == -32602 {
+				combined := dRPCErr.Message + "\n" + string(dRPCErr.Data)
+				if deleteParamRe.MatchString(combined) {
+					deleteConfirmed = true
 				}
 			}
 		}
@@ -576,6 +617,12 @@ func (p *Proxy) handleInitialize(ctx context.Context, raw json.RawMessage) (prox
 	if interjectConfirmed {
 		caps[proxysdk.CapTurnSteer] = 1
 	}
+	if renameConfirmed {
+		caps[proxysdk.CapSessionRename] = 1
+	}
+	if deleteConfirmed {
+		caps[proxysdk.CapSessionNativeDelete] = 1
+	}
 	if ver == proxysdk.ProtocolV22 || ver == proxysdk.ProtocolV23 {
 		caps[proxysdk.CapRuntimeDiscover] = 1
 		caps[proxysdk.CapRuntimeProbe] = 1
@@ -589,13 +636,15 @@ func (p *Proxy) handleInitialize(ctx context.Context, raw json.RawMessage) (prox
 	p.initialized = true
 	p.protocolVersion = ver
 	p.interjectOK = interjectConfirmed
+	p.renameOK = renameConfirmed
+	p.deleteOK = deleteConfirmed
 	p.mu.Unlock()
 
 	return proxysdk.InitializeResult{
 		Protocol:     proxysdk.ProtocolNegotiated{Name: proxysdk.ProtocolName, Version: ver},
 		Plugin:       proxysdk.PluginIdentity{ID: PluginID, Name: PluginName, Version: PluginVersion},
 		Process:      proxysdk.ProcessDescriptor{Scope: proxysdk.ProcessScopeSession},
-		Capabilities: caps,
+		Capabilities: proxysdk.WithToolProfile(caps, proxysdk.Strict),
 	}, nil
 }
 
@@ -681,11 +730,7 @@ func (p *Proxy) buildCatalogLocked(turnDraft proxysdk.ConfigMap) proxysdk.Catalo
 		ID: "permission_mode", DisplayName: "Mode",
 		Description: "Applies on the next turn. It does not change the turn that is already running.",
 		Binding:     "turn", Control: "select", Required: false, DefaultValue: defPerm,
-		Choices: []proxysdk.ConfigChoice{
-			{Value: "default", DisplayName: "Default", Description: "Ask before running tools."},
-			{Value: "auto", DisplayName: "Auto", Description: "Approve safe tools automatically."},
-			{Value: "always_approve", DisplayName: "Always approve", Description: "Skip tool permission prompts."},
-		},
+		Choices:     grokPermissionModeChoices(),
 	})
 
 	options = append(options, proxysdk.ConfigOption{
@@ -803,8 +848,8 @@ func normalizeGrokStopReason(raw string, cancelled bool) string {
 
 func (p *Proxy) handleSessionCreate(ctx context.Context, req proxysdk.WireRequest) (proxysdk.SessionResult, error) {
 	var params proxysdk.SessionCreateParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return proxysdk.SessionResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "Invalid session.create params."}
+	if err := proxysdk.DecodeSessionCreate(req.Params, &params); err != nil {
+		return proxysdk.SessionResult{}, err
 	}
 	if params.SessionID == "" || params.Workspace.CWD == "" || len(params.Workspace.Roots) == 0 {
 		return proxysdk.SessionResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "sessionId, workspace.cwd, and workspace.roots are required."}
@@ -831,14 +876,20 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, req proxysdk.WireReques
 
 	// Exclude rotated hostServices auth headers from structural fingerprint (GROK-P1-4)
 	// while keeping exactFP to detect when credentials rotated and require a fresh child.
-	structFPBytes, _ := proxysdk.MarshalCompactJSON(map[string]any{
+	structFPMap := map[string]any{
 		"cwd": params.Workspace.CWD, "native": params.NativeSession, "config": params.Config,
 		"hostServices": sanitizeGrokHostServicesForFingerprint(params.HostServices),
-	})
-	structuralFP := string(structFPBytes)
-	exactFPBytes, _ := proxysdk.MarshalCompactJSON(map[string]any{
+	}
+	exactFPMap := map[string]any{
 		"cwd": params.Workspace.CWD, "native": params.NativeSession, "config": params.Config, "hostServices": params.HostServices,
-	})
+	}
+	if params.ToolProfile != "" {
+		structFPMap["toolProfile"] = params.ToolProfile
+		exactFPMap["toolProfile"] = params.ToolProfile
+	}
+	structFPBytes, _ := proxysdk.MarshalCompactJSON(structFPMap)
+	structuralFP := string(structFPBytes)
+	exactFPBytes, _ := proxysdk.MarshalCompactJSON(exactFPMap)
 	fp := string(exactFPBytes)
 
 	p.mu.Lock()
@@ -867,8 +918,13 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, req proxysdk.WireReques
 	}
 	p.mu.Unlock()
 
-	diskNames := ScanDiskConfiguredMCPServers(params.Workspace.CWD, p.getenv)
-	cli := p.newACPClient(params.Workspace.CWD, sandbox, admitted, diskNames)
+	hostOnly := params.ToolProfile == proxysdk.HostOnly
+	restrictUserMCP := hostOnly || (admitted != nil && len(admitted.Servers) > 0)
+	var diskNames []string
+	if restrictUserMCP {
+		diskNames = ScanDiskConfiguredMCPServers(params.Workspace.CWD, p.getenv)
+	}
+	cli := p.newACPClient(params.Workspace.CWD, sandbox, admitted, diskNames, restrictUserMCP, hostOnly)
 	if _, err := cli.EnsureStarted(ctx); err != nil {
 		return proxysdk.SessionResult{}, err
 	}
@@ -877,7 +933,7 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, req proxysdk.WireReques
 	}
 	cliGen := cli.ActiveGeneration()
 
-	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted)
+	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted, restrictUserMCP)
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sess := &grokSession{
@@ -885,6 +941,7 @@ func (p *Proxy) handleSessionCreate(ctx context.Context, req proxysdk.WireReques
 		streamID:              proxysdk.NewUUID(),
 		cwd:                   params.Workspace.CWD,
 		state:                 "idle",
+		toolProfile:           params.ToolProfile,
 		sandboxProfile:        sandbox,
 		permMode:              "default",
 		client:                cli,
@@ -1052,7 +1109,11 @@ func (p *Proxy) buildSessionMCPServers(
 	cliGen int64,
 	diskNames []string,
 	admitted *AdmittedHostMCP,
+	restrictUserMCP bool,
 ) ([]map[string]any, []string) {
+	if !restrictUserMCP && (admitted == nil || len(admitted.Servers) == 0) {
+		return []map[string]any{}, nil
+	}
 	var liveNames []string
 	if rawList, lerr := cli.CallOnGeneration(ctx, cliGen, ToWireExtMethod("x.ai/mcp/list"), map[string]any{}, 5*time.Second); lerr == nil {
 		if reading, perr := ParseMCPListPayload(rawList); perr == nil {
@@ -1408,11 +1469,7 @@ func (p *Proxy) projectTurnConfigLocked(s *grokSession) ([]proxysdk.ConfigOption
 			ID: "permission_mode", DisplayName: "Mode",
 			Description: "Applies on the next turn. It does not change the turn that is already running.",
 			Binding:     "turn", Control: "select", Required: false, DefaultValue: defPerm,
-			Choices: []proxysdk.ConfigChoice{
-				{Value: "default", DisplayName: "Default", Description: "Ask before running tools."},
-				{Value: "auto", DisplayName: "Auto", Description: "Approve safe tools automatically."},
-				{Value: "always_approve", DisplayName: "Always approve", Description: "Skip tool permission prompts."},
-			},
+			Choices:     grokPermissionModeChoices(),
 		})
 		return turnOpts, stableGrokID("turn-cfg", turnOpts, 20)
 	}
@@ -1437,6 +1494,109 @@ func (p *Proxy) projectTurnConfigLocked(s *grokSession) ([]proxysdk.ConfigOption
 		return nil, ""
 	}
 	return turnOpts, stableGrokID("turn-cfg", turnOpts, 20)
+}
+
+func grokPermissionModeChoices() []proxysdk.ConfigChoice {
+	return []proxysdk.ConfigChoice{
+		{Value: "default", DisplayName: "Default", Description: "Ask before running tools."},
+		{Value: "acceptEdits", DisplayName: "Accept edits", Description: "Approve file edits automatically while asking before running commands."},
+		{Value: "auto", DisplayName: "Auto", Description: "Approve safe tools automatically."},
+		{Value: "always_approve", DisplayName: "Always approve", Description: "Skip tool permission prompts."},
+		{Value: "plan", DisplayName: "Plan", Description: "Plan changes without editing code until approved."},
+	}
+}
+
+func grokWirePermissionMode(pm string) string {
+	if pm == "always_approve" {
+		return "always-approve"
+	}
+	return pm
+}
+
+func (p *Proxy) applyGrokPermissionMode(ctx context.Context, cli *acp.Client, cliGen int64, nativeID, prevMode, nextMode string) {
+	wireMode := grokWirePermissionMode(nextMode)
+	_ = cli.NotifyOnGeneration(cliGen, ToWireExtMethod("x.ai/yolo_mode_changed"), map[string]any{
+		"sessionId":        nativeID,
+		"clientIdentifier": OriginClientID,
+		"permission_mode":  wireMode,
+		"yolo_mode":        nextMode == "always_approve",
+		"auto_mode":        nextMode == "auto",
+		"plan_mode":        nextMode == "plan",
+	})
+	if nextMode == "plan" || prevMode == "plan" {
+		_, _ = cli.CallOnGeneration(ctx, cliGen, "session/set_mode", map[string]any{
+			"sessionId": nativeID,
+			"modeId":    wireMode,
+		}, 5*time.Second)
+	}
+}
+
+func (p *Proxy) handleSessionRename(ctx context.Context, raw json.RawMessage) (proxysdk.OKResult, error) {
+	var params proxysdk.SessionRenameParams
+	if err := json.Unmarshal(raw, &params); err != nil || params.SessionID == "" || params.StreamID == "" {
+		return proxysdk.OKResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "sessionId and streamId are required."}
+	}
+	if utf8.RuneCountInString(params.Name) > proxysdk.MaxSessionNameCodePoints {
+		return proxysdk.OKResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "Session name exceeds 200 Unicode code points."}
+	}
+	name := strings.TrimSpace(params.Name)
+	s, err := p.requireOrdinaryStream(params.SessionID, params.StreamID)
+	if err != nil {
+		return proxysdk.OKResult{}, err
+	}
+	if name == "" {
+		return proxysdk.OKResult{OK: true}, nil
+	}
+	cli, cliGen, err := p.ensureAttached(ctx, s)
+	if err != nil {
+		return proxysdk.OKResult{}, err
+	}
+	p.mu.Lock()
+	nativeID := s.nativeSessionID
+	p.mu.Unlock()
+	rawResp, err := cli.CallOnGeneration(ctx, cliGen, ToWireExtMethod("x.ai/session/rename"), map[string]any{
+		"sessionId": nativeID,
+		"title":     name,
+	}, 10*time.Second)
+	if err != nil {
+		if errors.Is(err, acp.ErrGenerationRetired) {
+			return proxysdk.OKResult{}, proxysdk.ErrSessionStale("Grok runtime generation retired.")
+		}
+		return proxysdk.OKResult{}, mapGrokACPError(err, true)
+	}
+	if _, err := UnwrapExtMethodResult("x.ai/session/rename", rawResp); err != nil {
+		return proxysdk.OKResult{}, err
+	}
+	return proxysdk.OKResult{OK: true}, nil
+}
+
+func (p *Proxy) handleSessionNativeDelete(ctx context.Context, raw json.RawMessage) (proxysdk.OKResult, error) {
+	var params proxysdk.SessionNativeDeleteParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.NativeSessionID) == "" {
+		return proxysdk.OKResult{}, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "nativeSessionId is required."}
+	}
+	nativeID := strings.TrimSpace(params.NativeSessionID)
+	p.mu.Lock()
+	if s, ok := p.byNative[nativeID]; ok && s != nil && !s.closing {
+		p.mu.Unlock()
+		return proxysdk.OKResult{}, proxysdk.ErrSessionBusy("Native session is attached; close it before deleting.", false)
+	}
+	p.mu.Unlock()
+
+	cli, err := p.ensureAuxClient(ctx)
+	if err != nil {
+		return proxysdk.OKResult{}, err
+	}
+	rawResp, err := cli.Call(ctx, ToWireExtMethod("x.ai/session/delete"), map[string]any{
+		"sessionId": nativeID,
+	}, 15*time.Second)
+	if err != nil {
+		return proxysdk.OKResult{}, mapGrokACPError(err, true)
+	}
+	if _, err := UnwrapExtMethodResult("x.ai/session/delete", rawResp); err != nil {
+		return proxysdk.OKResult{}, err
+	}
+	return proxysdk.OKResult{OK: true}, nil
 }
 
 func (p *Proxy) handleSessionGet(raw json.RawMessage) (proxysdk.SessionResult, error) {
@@ -1855,7 +2015,14 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 			}
 		}
 	}
-	if pm, ok := params.Config["permission_mode"].(string); ok && pm != "" {
+	pm, _ := params.Config["permission_mode"].(string)
+	p.mu.Lock()
+	hostOnly := s.toolProfile == proxysdk.HostOnly
+	p.mu.Unlock()
+	if hostOnly {
+		pm = "default"
+	}
+	if pm != "" {
 		if !slices.Contains(validPermMode, pm) {
 			p.mu.Lock()
 			delete(p.turnFingerpr, turnKey)
@@ -1863,17 +2030,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 			return proxysdk.AcceptedTurnResult{}, proxysdk.ErrConfigValueInvalid("Invalid permission_mode.")
 		}
 		if pm != curPerm {
-			wireMode := pm
-			if pm == "always_approve" {
-				wireMode = "always-approve"
-			}
-			_ = cli.NotifyOnGeneration(cliGen, ToWireExtMethod("x.ai/yolo_mode_changed"), map[string]any{
-				"sessionId":        nativeID,
-				"clientIdentifier": OriginClientID,
-				"permission_mode":  wireMode,
-				"yolo_mode":        pm == "always_approve",
-				"auto_mode":        pm == "auto",
-			})
+			p.applyGrokPermissionMode(ctx, cli, cliGen, nativeID, curPerm, pm)
 			p.mu.Lock()
 			s.permMode = pm
 			p.mu.Unlock()
@@ -2135,20 +2292,231 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 		if errors.Is(err, acp.ErrGenerationRetired) {
 			return proxysdk.AcceptedTurnResult{}, proxysdk.ErrSessionStale("Grok runtime generation retired.")
 		}
-		return proxysdk.AcceptedTurnResult{}, mapGrokACPError(err, false)
+		return proxysdk.AcceptedTurnResult{}, mapGrokSteerError(err)
 	}
 	body, err := UnwrapExtMethodResult("x.ai/interject", rawResp)
 	if err != nil {
-		return proxysdk.AcceptedTurnResult{}, err
+		return proxysdk.AcceptedTurnResult{}, mapGrokSteerError(err)
 	}
 	var res struct {
 		Status string `json:"status"`
 	}
 	_ = json.Unmarshal(body, &res)
 	if res.Status != "queued" {
-		return proxysdk.AcceptedTurnResult{}, proxysdk.ErrRuntimeError("x.ai/interject did not return status queued.", false)
+		return proxysdk.AcceptedTurnResult{}, proxysdk.ErrSessionBusy("Grok refused steering while the session is busy.", true)
 	}
+	p.rotateOpenContentForSteer(s, turn)
 	return proxysdk.AcceptedTurnResult{Accepted: true, TurnID: params.TurnID}, nil
+}
+
+func mapGrokSteerError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var wireErr *proxysdk.WireRequestError
+	if errors.As(err, &wireErr) {
+		return wireErr
+	}
+	var domErr *proxysdk.DomainError
+	if errors.As(err, &domErr) {
+		switch domErr.Code {
+		case proxysdk.DomainRuntimeUnavailable,
+			proxysdk.DomainSessionBusy,
+			proxysdk.DomainTurnNotFound,
+			proxysdk.DomainRuntimeAuthRequired,
+			proxysdk.DomainSessionStale,
+			proxysdk.DomainSessionNotFound,
+			proxysdk.DomainSessionClosed,
+			proxysdk.DomainConfigValueInvalid,
+			proxysdk.DomainCapabilityNotSupported,
+			proxysdk.DomainNativeSessionNotFound,
+			proxysdk.DomainConflict,
+			proxysdk.DomainCancelled:
+			return domErr
+		default:
+			if isGrokSteerTransportMsg(domErr.Message) {
+				return proxysdk.NewDomainError(proxysdk.DomainRuntimeUnavailable, domErr.Message, true, domErr.Details)
+			}
+			if isGrokAuthMsg(domErr.Message) {
+				return proxysdk.NewDomainError(proxysdk.DomainRuntimeAuthRequired, domErr.Message, false, domErr.Details)
+			}
+			if isGrokTurnEndedMsg(domErr.Message) {
+				return proxysdk.NewDomainError(proxysdk.DomainTurnNotFound, domErr.Message, false, domErr.Details)
+			}
+			if isGrokSteerRefusedMsg(domErr.Message) {
+				return proxysdk.NewDomainError(proxysdk.DomainSessionBusy, domErr.Message, true, domErr.Details)
+			}
+			return proxysdk.NewDomainError(proxysdk.DomainRuntimeUnavailable, domErr.Message, true, domErr.Details)
+		}
+	}
+	var toErr *acp.TimeoutError
+	if errors.As(err, &toErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return proxysdk.ErrRuntimeUnavailable(err.Error(), true)
+	}
+	if isGrokSteerTransportErr(err) {
+		return proxysdk.ErrRuntimeUnavailable(err.Error(), true)
+	}
+	var rpcErr *acp.RPCError
+	if errors.As(err, &rpcErr) {
+		details := map[string]any{"acpCode": rpcErr.Code}
+		combined := rpcErr.Message + "\n" + string(rpcErr.Data)
+		if isGrokAuthMsg(combined) {
+			return proxysdk.NewDomainError(proxysdk.DomainRuntimeAuthRequired, rpcErr.Message, false, details)
+		}
+		if isGrokTurnEndedMsg(combined) {
+			return proxysdk.NewDomainError(proxysdk.DomainTurnNotFound, rpcErr.Message, false, details)
+		}
+		if isGrokSteerRefusedMsg(combined) {
+			return proxysdk.NewDomainError(proxysdk.DomainSessionBusy, rpcErr.Message, true, details)
+		}
+		return proxysdk.NewDomainError(proxysdk.DomainRuntimeUnavailable, rpcErr.Message, true, details)
+	}
+	return proxysdk.ErrRuntimeUnavailable(err.Error(), true)
+}
+
+func isGrokSteerTransportErr(err error) bool {
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, os.ErrClosed) {
+		return true
+	}
+	return isGrokSteerTransportMsg(err.Error())
+}
+
+func isGrokSteerTransportMsg(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, needle := range []string{
+		"broken pipe",
+		"connection closed",
+		"connection reset",
+		"connection refused",
+		"use of closed network connection",
+		"file already closed",
+		"process exited",
+		"client closed",
+		"runtime closed",
+		"runtime stopped",
+		"runtime exited",
+		"transport closed",
+		"pipe closed",
+		"unexpected eof",
+		"context deadline exceeded",
+		"context canceled",
+		"timed out",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGrokSteerRefusedMsg(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, needle := range []string{
+		"busy",
+		"cannot steer",
+		"can't steer",
+		"cannot interject",
+		"can't interject",
+		"steer refused",
+		"steer rejected",
+		"steering refused",
+		"steering rejected",
+		"interject refused",
+		"interject rejected",
+		"turn in progress",
+		"already steering",
+		"not ready for steer",
+		"queue full",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGrokAuthMsg(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "authentication required") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "sign in") ||
+		strings.Contains(lower, "not logged in") ||
+		strings.Contains(lower, "grok login")
+}
+
+func isGrokTurnEndedMsg(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, needle := range []string{
+		"no active turn",
+		"turn not found",
+		"turn already ended",
+		"already completed",
+		"not running",
+		"session not found",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Proxy) rotateOpenContentForSteer(s *grokSession, turn *grokActiveTurn) {
+	type closedSeg struct {
+		cid  string
+		kind string
+		text string
+	}
+	var (
+		toClose []closedSeg
+		scope   proxysdk.TurnScope
+	)
+	p.mu.Lock()
+	if s.activeTurn != turn || turn.finished {
+		p.mu.Unlock()
+		return
+	}
+	scope = proxysdk.TurnScope{SessionID: s.id, StreamID: s.streamID, TurnID: turn.turnID, SourceTurnID: turn.sourceTurnID}
+	cids := make([]string, 0, len(turn.contentOpen))
+	for cid := range turn.contentOpen {
+		cids = append(cids, cid)
+	}
+	slices.Sort(cids)
+	for _, cid := range cids {
+		kind := turn.contentOpen[cid]
+		text := turn.contentText[cid]
+		delete(turn.contentOpen, cid)
+		delete(turn.contentText, cid)
+		delete(turn.contentJSONLen, cid)
+		if turn.contentSeg == nil {
+			turn.contentSeg = make(map[string]int)
+		}
+		baseCID := "msg-" + turn.turnID
+		if kind == "reasoning" {
+			baseCID = "thought-" + turn.turnID
+		}
+		turn.contentSeg[baseCID]++
+		p.appendReplayLocked(s, proxysdk.NotifyContentCompleted, turn.sourceTurnID, proxysdk.ContentCompletedData{
+			ContentID: cid, Kind: kind, Format: grokContentFormat(kind), Content: text,
+		})
+		toClose = append(toClose, closedSeg{cid: cid, kind: kind, text: text})
+	}
+	p.mu.Unlock()
+
+	for _, item := range toClose {
+		p.notifier.ContentCompleted(scope, proxysdk.ContentCompletedData{
+			ContentID: item.cid, Kind: item.kind, Format: grokContentFormat(item.kind), Content: item.text,
+		})
+	}
+	if len(toClose) > 0 {
+		p.orderedSink.WaitPublished(s.streamID)
+	}
 }
 
 func (p *Proxy) handleTurnInterrupt(raw json.RawMessage) (proxysdk.AcceptedTurnResult, error) {
@@ -2544,6 +2912,7 @@ func (p *Proxy) handleSessionFork(ctx context.Context, raw json.RawMessage) (pro
 	}
 	cwd := src.cwd
 	sandbox := src.sandboxProfile
+	srcToolProfile := src.toolProfile
 	p.mu.Unlock()
 
 	rawFork, err := srcCli.CallOnGeneration(ctx, srcGen, ToWireExtMethod("x.ai/session/fork"), forkReq, 20*time.Second)
@@ -2569,13 +2938,18 @@ func (p *Proxy) handleSessionFork(ctx context.Context, raw json.RawMessage) (pro
 	if err != nil {
 		return proxysdk.SessionForkResult{}, err
 	}
-	diskNames := ScanDiskConfiguredMCPServers(cwd, p.getenv)
-	cli := p.newACPClient(cwd, sandbox, admitted, diskNames)
+	hostOnly := srcToolProfile == proxysdk.HostOnly
+	restrictUserMCP := hostOnly || (admitted != nil && len(admitted.Servers) > 0)
+	var diskNames []string
+	if restrictUserMCP {
+		diskNames = ScanDiskConfiguredMCPServers(cwd, p.getenv)
+	}
+	cli := p.newACPClient(cwd, sandbox, admitted, diskNames, restrictUserMCP, hostOnly)
 	if _, err := cli.EnsureStarted(ctx); err != nil {
 		return proxysdk.SessionForkResult{}, err
 	}
 	cliGen := cli.ActiveGeneration()
-	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted)
+	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted, restrictUserMCP)
 	rawForkResume, err := cli.CallOnGeneration(ctx, cliGen, "session/resume", map[string]any{
 		"sessionId": forkResp.NewSessionID, "cwd": cwd, "mcpServers": mcpServers,
 		"_meta": map[string]any{"clientIdentifier": OriginClientID},
@@ -2599,6 +2973,7 @@ func (p *Proxy) handleSessionFork(ctx context.Context, raw json.RawMessage) (pro
 		streamID:        proxysdk.NewUUID(),
 		cwd:             cwd,
 		state:           "idle",
+		toolProfile:     srcToolProfile,
 		sandboxProfile:  sandbox,
 		permMode:        "default",
 		client:          cli,
@@ -2672,12 +3047,12 @@ func (p *Proxy) handleSidechatCreate(ctx context.Context, raw json.RawMessage) (
 	// Layer 2 MCP shadowing for Side Chats: populate diskNames and shadow every
 	// configured MCP server via the dead-endpoint shadow server just like main sessions.
 	diskNames := ScanDiskConfiguredMCPServers(cwd, p.getenv)
-	cli := p.newACPClient(cwd, sandbox, nil, diskNames)
+	cli := p.newACPClient(cwd, sandbox, nil, diskNames, true, false)
 	if _, err := cli.EnsureStarted(ctx); err != nil {
 		return proxysdk.SidechatResult{}, err
 	}
 	cliGen := cli.ActiveGeneration()
-	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, nil)
+	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, nil, true)
 	if targetNativeID != "" {
 		if _, err := cli.CallOnGeneration(ctx, cliGen, "session/resume", map[string]any{
 			"sessionId": targetNativeID, "cwd": cwd, "mcpServers": mcpServers,
@@ -2753,12 +3128,12 @@ func (p *Proxy) handleSidechatResume(ctx context.Context, raw json.RawMessage) (
 		sandbox = "workspace"
 	}
 	diskNames := ScanDiskConfiguredMCPServers(cwd, p.getenv)
-	cli := p.newACPClient(cwd, sandbox, nil, diskNames)
+	cli := p.newACPClient(cwd, sandbox, nil, diskNames, true, false)
 	if _, err := cli.EnsureStarted(ctx); err != nil {
 		return proxysdk.SidechatResult{}, err
 	}
 	cliGen := cli.ActiveGeneration()
-	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, nil)
+	mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, nil, true)
 	if _, err := cli.CallOnGeneration(ctx, cliGen, "session/resume", map[string]any{
 		"sessionId": rec.NativeSessionID, "cwd": cwd, "mcpServers": mcpServers,
 	}, 20*time.Second); err != nil {
@@ -3158,7 +3533,7 @@ func (p *Proxy) publishTurnUpdate(s *grokSession, turn *grokActiveTurn, upd map[
 		if strings.TrimSpace(title) == "" {
 			title = "Tool"
 		}
-		title = eventorder.BoundWireStringJSON(title, eventorder.MaxWireLabelBytes)
+		title = eventorder.BoundWireStringJSON(proxysdk.RedactToolText(title), eventorder.MaxWireLabelBytes)
 		st := "running"
 		switch upd["status"] {
 		case "completed":
@@ -3175,7 +3550,7 @@ func (p *Proxy) publishTurnUpdate(s *grokSession, turn *grokActiveTurn, upd map[
 				turn.activityOpen[tcID] = title
 			}
 		}
-		diffText := eventorder.BoundWireStringJSON(extractDiffFromToolUpdate(upd), eventorder.MaxWireDiffBytes)
+		diffText := eventorder.BoundWireStringJSON(proxysdk.RedactToolText(extractDiffFromToolUpdate(upd)), eventorder.MaxWireDiffBytes)
 		p.mu.Unlock()
 		if tcID != "" {
 			presData := map[string]any{"name": title}
@@ -3183,7 +3558,7 @@ func (p *Proxy) publishTurnUpdate(s *grokSession, turn *grokActiveTurn, upd map[
 				if k == "name" {
 					continue
 				}
-				presData[k] = v
+				presData[k] = proxysdk.RedactToolValue(v)
 			}
 			p.notifier.ActivityUpdated(scope, proxysdk.ActivityUpdatedData{
 				ActivityID:   tcID,
@@ -3236,9 +3611,163 @@ func (p *Proxy) publishTurnUpdate(s *grokSession, turn *grokActiveTurn, upd map[
 			p.notifier.TurnUsageUpdated(scope, u)
 		}
 
+	case "background_tasks", "task_backgrounded", "task_completed":
+		acts := buildBackgroundTaskActivities(kind, upd)
+		for _, act := range acts {
+			if act.Status == "running" {
+				turn.activityOpen[act.ActivityID] = act.Title
+			} else {
+				delete(turn.activityOpen, act.ActivityID)
+			}
+		}
+		p.mu.Unlock()
+		for _, act := range acts {
+			p.notifier.ActivityUpdated(scope, act)
+		}
+
 	default:
 		p.mu.Unlock()
 	}
+}
+
+func mapBackgroundTaskStatus(eventKind string, rawStatus any) string {
+	st := strings.ToLower(strings.TrimSpace(fmt.Sprint(rawStatus)))
+	if rawStatus == nil {
+		st = ""
+	}
+	switch eventKind {
+	case "task_backgrounded":
+		return "running"
+	case "task_completed":
+		switch st {
+		case "failed", "error", "errored":
+			return "failed"
+		case "cancelled", "canceled", "interrupted", "killed":
+			return "cancelled"
+		default:
+			return "succeeded"
+		}
+	default:
+		if backgroundTaskActive(rawStatus) {
+			return "running"
+		}
+		switch st {
+		case "failed", "error", "errored":
+			return "failed"
+		case "cancelled", "canceled", "interrupted", "killed":
+			return "cancelled"
+		default:
+			return "succeeded"
+		}
+	}
+}
+
+func buildBackgroundTaskActivity(eventKind string, entry map[string]any) (proxysdk.ActivityUpdatedData, bool) {
+	if entry == nil {
+		return proxysdk.ActivityUpdatedData{}, false
+	}
+	tid, _ := entry["task_id"].(string)
+	if tid == "" {
+		tid, _ = entry["taskId"].(string)
+	}
+	if tid == "" {
+		return proxysdk.ActivityUpdatedData{}, false
+	}
+	actID := eventorder.EncodeDisjointWireID("grok-bgtask", tid)
+	status := mapBackgroundTaskStatus(eventKind, entry["status"])
+	rawType := ""
+	for _, k := range []string{"task_type", "taskType", "kind", "type"} {
+		if s, ok := entry[k].(string); ok && s != "" {
+			rawType = strings.ToLower(s)
+			break
+		}
+	}
+	actKind := "task"
+	presType := "task"
+	if strings.Contains(rawType, "agent") || strings.Contains(rawType, "subagent") {
+		actKind = "agent"
+		presType = "agent"
+	}
+	title := ""
+	for _, k := range []string{"title", "description", "label", "name", "command"} {
+		if s, ok := entry[k].(string); ok && strings.TrimSpace(s) != "" {
+			title = s
+			break
+		}
+	}
+	if title == "" {
+		title = "Background task"
+	}
+	title = eventorder.BoundWireStringJSON(proxysdk.RedactToolText(title), eventorder.MaxWireLabelBytes)
+	if strings.TrimSpace(title) == "" {
+		title = "Background task"
+	}
+	summary := ""
+	for _, k := range []string{"summary", "output", "message", "command"} {
+		if s, ok := entry[k].(string); ok && strings.TrimSpace(s) != "" {
+			summary = eventorder.BoundWireStringJSON(proxysdk.RedactToolText(s), 4096)
+			break
+		}
+	}
+	presData := map[string]any{
+		"taskId": proxysdk.RedactToolText(tid),
+		"status": status,
+	}
+	if actKind == "agent" {
+		presData["agentId"] = proxysdk.RedactToolText(tid)
+		agentState := status
+		if status == "succeeded" {
+			agentState = "completed"
+		}
+		presData["state"] = agentState
+	}
+	for k, v := range entry {
+		if k == "task_id" || k == "taskId" || k == "status" {
+			continue
+		}
+		presData[k] = proxysdk.RedactToolValue(v)
+	}
+	return proxysdk.ActivityUpdatedData{
+		ActivityID: actID,
+		Kind:       actKind,
+		Title:      title,
+		Status:     status,
+		Summary:    summary,
+		Presentation: proxysdk.ActivityPresentation{
+			Type: presType,
+			Data: proxysdk.BoundPresentationData(presType, presData, proxysdk.MaxActivityJSONBytes),
+		},
+	}, true
+}
+
+func buildBackgroundTaskActivities(eventKind string, upd map[string]any) []proxysdk.ActivityUpdatedData {
+	if eventKind == "background_tasks" {
+		rawTasks, _ := upd["tasks"].([]any)
+		out := make([]proxysdk.ActivityUpdatedData, 0, len(rawTasks))
+		for _, rt := range rawTasks {
+			if m, ok := rt.(map[string]any); ok {
+				if act, ok := buildBackgroundTaskActivity(eventKind, m); ok {
+					out = append(out, act)
+				}
+			}
+		}
+		return out
+	}
+	entry := upd
+	if snap, ok := upd["task_snapshot"].(map[string]any); ok && snap != nil {
+		merged := make(map[string]any, len(upd)+len(snap))
+		for k, v := range upd {
+			merged[k] = v
+		}
+		for k, v := range snap {
+			merged[k] = v
+		}
+		entry = merged
+	}
+	if act, ok := buildBackgroundTaskActivity(eventKind, entry); ok {
+		return []proxysdk.ActivityUpdatedData{act}
+	}
+	return nil
 }
 
 func (p *Proxy) captureLoadUpdateLocked(s *grokSession, kind string, upd map[string]any) {
@@ -3298,6 +3827,22 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 		p.mu.Unlock()
 		return acp.PermissionResponse{Outcome: map[string]any{"outcome": "cancelled"}}
 	}
+	if s.toolProfile == proxysdk.HostOnly {
+		defer p.mu.Unlock()
+		if s.admittedMCP != nil {
+			for _, srvName := range s.admittedMCP.Names {
+				if !proxysdk.HostMCPCall(req.ToolCall, srvName) {
+					continue
+				}
+				for _, opt := range req.Options {
+					if opt.Kind == "allow_once" && opt.OptionID != "" {
+						return acp.PermissionResponse{Outcome: map[string]any{"outcome": "selected", "optionId": opt.OptionID}}
+					}
+				}
+			}
+		}
+		return acp.PermissionResponse{Outcome: map[string]any{"outcome": "cancelled"}}
+	}
 	turn := s.activeTurn
 	intID := proxysdk.NewInteractionID("grok-perm", p.intSeq.Add(1))
 	optMap := make(map[string]string, len(req.Options))
@@ -3330,13 +3875,18 @@ func (p *Proxy) onPermissionRequest(owner *acp.Client, req acp.PermissionRequest
 	if strings.TrimSpace(title) == "" {
 		title = "Grok permission request"
 	}
+	title = proxysdk.RedactToolText(title)
+	var safeToolCall map[string]any
+	if req.ToolCall != nil {
+		safeToolCall, _ = proxysdk.RedactToolValue(req.ToolCall).(map[string]any)
+	}
 	reqData, fitOK := eventorder.BoundInteractionRequest(proxysdk.InteractionRequestedData{
 		InteractionID: intID,
 		Title:         title,
 		Presentation:  proxysdk.InteractionPresentation{Kind: "approval"},
 		Inputs:        []proxysdk.InteractionInput{},
 		Actions:       actions,
-		Context:       req.ToolCall,
+		Context:       safeToolCall,
 	}, eventorder.MaxInteractionPayloadJSONBytes)
 	if !fitOK {
 		// R14-P1-3: Fail closed cleanly without dropping any decision option.
@@ -3796,7 +4346,7 @@ func (p *Proxy) onReverseRequest(owner *acp.Client, method string, rawParams jso
 		p.mu.Unlock()
 		return nil, &acp.RPCError{Code: proxysdk.CodeInvalidParams, Message: "Unknown or unowned sessionId for reverse request."}
 	}
-	if s.activeTurn == nil || s.activeTurn.finished || s.activeTurn.cancelled || s.activeTurn.deferredFinish {
+	if s.activeTurn == nil || s.activeTurn.finished || s.activeTurn.cancelled || s.activeTurn.deferredFinish || s.toolProfile == proxysdk.HostOnly {
 		p.mu.Unlock()
 		if kind == "elicit" {
 			return map[string]any{"action": "decline", "cancelled": true}, nil
@@ -4118,10 +4668,15 @@ func (p *Proxy) ensureAttached(ctx context.Context, s *grokSession) (*acp.Client
 		cwd := s.cwd
 		sandbox := s.sandboxProfile
 		admitted := s.admittedMCP
+		hostOnly := s.toolProfile == proxysdk.HostOnly
+		restrictUserMCP := s.isSidechat || hostOnly || (admitted != nil && len(admitted.Servers) > 0)
 		nativeID := s.nativeSessionID
 		wantModel := s.model
 		wantEffort := s.effort
 		wantPerm := s.permMode
+		if hostOnly {
+			wantPerm = "default"
+		}
 		prevState := s.state
 		p.mu.Unlock()
 
@@ -4134,8 +4689,11 @@ func (p *Proxy) ensureAttached(ctx context.Context, s *grokSession) (*acp.Client
 			p.mu.Unlock()
 		}
 
-		diskNames := ScanDiskConfiguredMCPServers(cwd, p.getenv)
-		cli := p.newACPClient(cwd, sandbox, admitted, diskNames)
+		var diskNames []string
+		if restrictUserMCP {
+			diskNames = ScanDiskConfiguredMCPServers(cwd, p.getenv)
+		}
+		cli := p.newACPClient(cwd, sandbox, admitted, diskNames, restrictUserMCP, hostOnly)
 		if _, err := cli.EnsureStarted(ctx); err != nil {
 			finishReattach()
 			return nil, 0, mapGrokACPError(err, true)
@@ -4144,7 +4702,7 @@ func (p *Proxy) ensureAttached(ctx context.Context, s *grokSession) (*acp.Client
 			p.observeModelsFromInitMeta(initResp.Meta)
 		}
 		cliGen := cli.ActiveGeneration()
-		mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted)
+		mcpServers, turnedOff := p.buildSessionMCPServers(ctx, cli, cliGen, diskNames, admitted, restrictUserMCP)
 
 		rawResp, err := cli.CallOnGeneration(ctx, cliGen, "session/resume", map[string]any{
 			"sessionId":  nativeID,
@@ -4247,17 +4805,7 @@ func (p *Proxy) ensureAttached(ctx context.Context, s *grokSession) (*acp.Client
 			}
 		}
 		if wantPerm != "" && wantPerm != "default" {
-			wireMode := wantPerm
-			if wantPerm == "always_approve" {
-				wireMode = "always-approve"
-			}
-			_ = cli.NotifyOnGeneration(cliGen, ToWireExtMethod("x.ai/yolo_mode_changed"), map[string]any{
-				"sessionId":        nativeID,
-				"clientIdentifier": OriginClientID,
-				"permission_mode":  wireMode,
-				"yolo_mode":        wantPerm == "always_approve",
-				"auto_mode":        wantPerm == "auto",
-			})
+			p.applyGrokPermissionMode(ctx, cli, cliGen, nativeID, "default", wantPerm)
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -4546,6 +5094,7 @@ func (p *Proxy) serializeSessionLocked(s *grokSession) proxysdk.Session {
 		NativeSession:      &proxysdk.NativeSessionID{ID: s.nativeSessionID},
 		StreamID:           s.streamID,
 		State:              s.state,
+		ToolProfile:        s.toolProfile,
 		SessionConfig:      proxysdk.ConfigMap{"sandbox_profile": s.sandboxProfile},
 		LastError:          s.lastError,
 		TurnConfigOptions:  turnOpts,

@@ -13,6 +13,8 @@ import type {
 export const AGENT_BROWSER_VERSION = '0.45.1';
 const MAX_SNAPSHOT_TEXT = 128 * 1024;
 const MAX_OUTPUT_BYTES = 6 * 1024 * 1024;
+// A helper without work ends by itself. The next command starts it again.
+const HELPER_IDLE_MS = 10 * 60_000;
 
 export interface AgentBrowserExecution {
   code: number;
@@ -240,7 +242,11 @@ export class AgentBrowserDriver {
   }
 
   private async currentUrl(run: (args: string[]) => Promise<unknown>): Promise<string> {
-    const data = await run(['get', 'url']);
+    // What came before has happened. A page that closed itself on it has no address any more.
+    const data = await run(['get', 'url']).catch(error => {
+      if (error instanceof AgentBrowserDriverError) return '';
+      throw error;
+    });
     if (typeof data === 'string') return data;
     if (isRecord(data)) {
       for (const key of ['url', 'value', 'result']) if (typeof data[key] === 'string') return data[key];
@@ -257,7 +263,7 @@ export class AgentBrowserDriver {
   private async execute(binary: string, tabId: string, sessionId: string, args: string[], signal?: AbortSignal): Promise<unknown> {
     const result = await (this.options.execute ?? executeFile)(
       binary,
-      ['--cdp', this.options.cdpEndpoint(tabId), '--session', sessionId, '--pin-tab', '--json', ...args],
+      ['--cdp', this.options.cdpEndpoint(tabId), '--session', helperName(sessionId, tabId), '--pin-tab', '--json', ...args],
       35_000, signal,
     );
     if (Buffer.byteLength(result.stdout) > MAX_OUTPUT_BYTES) {
@@ -271,6 +277,9 @@ export class AgentBrowserDriver {
     }
     if (result.code !== 0 || parsed.success === false) {
       const message = compactError(stringifyError(parsed.error) || result.stderr || 'agent-browser command failed');
+      if (/unknown ref/i.test(message)) {
+        throw new AgentBrowserDriverError('PRECONDITION_FAILED', 'Browser snapshot is stale; take a new snapshot');
+      }
       throw new AgentBrowserDriverError(/timed? ?out/i.test(message) ? 'TIMEOUT' : /not found|no element|stale/i.test(message) ? 'NOT_FOUND' : 'INTERNAL_ERROR', message);
     }
     return parsed.data ?? parsed;
@@ -280,6 +289,13 @@ export class AgentBrowserDriver {
     this.resolution ??= resolveAgentBrowserBinary(this.options);
     return this.resolution;
   }
+}
+
+// agent-browser keeps a helper process for each name, with one connection and
+// the numbers of one snapshot. Every tab has an address of its own here, so a
+// helper shared by two tabs loses both each time the agent changes the tab.
+function helperName(sessionId: string, tabId: string): string {
+  return createHash('sha256').update(JSON.stringify([sessionId, tabId])).digest('hex').slice(0, 24);
 }
 
 async function resolveAgentBrowserBinary(options: AgentBrowserDriverOptions): Promise<{ binary: string | null; note?: string }> {
@@ -309,7 +325,8 @@ async function resolveAgentBrowserBinary(options: AgentBrowserDriverOptions): Pr
 
 function executeFile(binary: string, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<AgentBrowserExecution> {
   return new Promise((resolve, reject) => {
-    execFile(binary, args, { timeout: timeoutMs, signal, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true }, (error, stdout, stderr) => {
+    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: String(HELPER_IDLE_MS) };
+    execFile(binary, args, { timeout: timeoutMs, signal, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env }, (error, stdout, stderr) => {
       if (error && !('code' in error)) {
         reject(error);
         return;

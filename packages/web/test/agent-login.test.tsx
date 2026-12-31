@@ -108,8 +108,8 @@ describe('Log in', () => {
     expect(await screen.findByTestId('screen')).toBeInTheDocument();
     expect(fetched.mock.calls.map(([url, init]) => [init.method, url, JSON.parse(String(init.body))]))
       .toEqual([['POST', '/api/agents/a1/login-terminal', { term_id: 'login-1', variant }]]);
-    // A second start would replace the login that runs.
-    expect(types()).toEqual(['term:replay-request']);
+    // A second start would replace the login that runs. The terminal asks in an effect, after it is shown.
+    await waitFor(() => expect(types()).toEqual(['term:replay-request']));
     expect(screen.getByRole('dialog')).toHaveTextContent(`You chose ${name}. The login command uses this Agent HOME: /home/me/.own`);
     expect(screen.queryByTestId('agent-login-question')).toBeNull();
   });

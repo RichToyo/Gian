@@ -16,7 +16,7 @@
  * - a remote bot's host is a muted "@ host" suffix; offline dims the row.
  */
 import { memo, useCallback, useRef, type ReactNode } from 'react';
-import { ArrowUpRight, Bookmark, FilePenLine, Hash, MessageCircle, MessagesSquare, Monitor, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
+import { ArrowUpRight, BellOff, Bookmark, FilePenLine, Hash, MessageCircle, MessagesSquare, Monitor, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OPENS } from '../workbench/open-gesture.js';
 import { useT } from '../i18n/index.js';
@@ -29,6 +29,7 @@ import {
   PRESENCE_STATUS,
 } from './im-sidebar-model.js';
 import { newTabEntry } from '../workbench/new-tab-entry.js';
+import { notificationsItem, type NotificationLevel } from './notification-level.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -56,6 +57,8 @@ export interface SidebarRowActions {
   leave?(row: ImChannelRow): void;
   /** A local bot's page (on its DM's row). */
   openInBot?(botId: string): void;
+  /** Which of the conversation's messages notify (a Host since v0.8.7). */
+  setLevel?(channelId: string, level: NotificationLevel | null): void;
 }
 
 /** A utility entry: whether it is open and its count. */
@@ -171,6 +174,7 @@ const Conversation = memo(function Conversation({ row, active, rowActions, onOpe
   const entries = () => {
     const list: MenuEntry[] = [newTabEntry(t, go)];
     if (rowActions?.openInBot && row.kind === 'dm' && row.bot) list.push({ id: 'bot', label: t('im.openInBot'), icon: ArrowUpRight, onSelect: () => rowActions.openInBot!(row.bot!.id) });
+    if (rowActions?.setLevel) list.push(...notificationsItem(t, row.entry, rowActions.setLevel));
     if (rowActions?.markRead && isUnreadRow(row)) list.push({ id: 'read', label: t('im.sidebar.row.markRead'), onSelect: () => rowActions.markRead!(row) });
     if (rowActions?.leave && row.kind === 'channel') list.push({ id: 'leave', label: t('im.sidebar.row.leave'), danger: true, onSelect: () => rowActions.leave!(row) });
     return list;
@@ -181,7 +185,8 @@ const Conversation = memo(function Conversation({ row, active, rowActions, onOpe
     <SideRow icon={row.kind === 'channel' ? <Hash aria-hidden /> : <DmAvatar row={row} />} name={title}
              after={host && <HostSuffix host={host} />} full={host ? `${title} @ ${host.name}` : undefined}
              more={row.needsYou > 0 && row.mentions > 0 ? count(t, 'im.sidebar.row.mentions', row.mentions) : null}
-             end={rowIndicator(row) && <Sign row={row} />} current={active} unread={isUnreadRow(row)} data-testid={row.key} data-draft={row.draft ? 'true' : undefined}
+             end={rowIndicator(row) ? <Sign row={row} /> : row.muted && <span className="side-mark"><BellOff role="img" aria-label={t('im.sidebar.row.muted')} data-testid={`${row.key}:muted`} /></span>}
+             data-muted={row.muted ? 'true' : undefined} current={active} unread={isUnreadRow(row)} data-testid={row.key} data-draft={row.draft ? 'true' : undefined}
              data-presence={row.kind === 'dm' ? row.presence : undefined} data-offline={host && !host.connected ? 'true' : undefined}
              {...OPENS} {...menu(fill(t('im.sidebar.row.more'), { name: title }), entries)} onClick={go} />
   );
@@ -194,6 +199,8 @@ function Sign({ row }: { row: ImSidebarRow }) {
   switch (sign?.kind) {
     case 'mention':
       return <Count n={sign.n} sign="@" data-testid={`${row.key}:mentions`} label={count(t, 'im.sidebar.row.mentions', sign.n)} />;
+    case 'badge':
+      return <Count n={sign.n} data-testid={`${row.key}:badge`} label={fill(t('conversations.badge.unreadN'), { n: sign.n })} />;
     case 'needs':
       return <Count n={sign.n} kind="needs" data-testid={`${row.key}:needs`} label={fill(t('side.needs.n'), { n: sign.n })} />;
     case 'unread':

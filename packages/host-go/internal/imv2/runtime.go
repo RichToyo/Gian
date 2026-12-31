@@ -136,6 +136,8 @@ type Options struct {
 	// Requests lets the messages for assistants run on the request store instead, see Requests. Wakes
 	// is needed for the read positions all the same.
 	Requests        *RequestOptions
+	// Attention tells the owner about messages. Without it nobody is told, and nothing is counted.
+	Attention       *AttentionOptions
 	OnExplicitPost  func(botID, convID, rootID string)
 	OnOwnerReaction func(ctx context.Context, messageID, emoji string, added bool)
 	OnDelivered     func(contract.Message)
@@ -274,6 +276,7 @@ type Runtime struct {
 	filedWakes          sync.Map     // those in a lane, by message and assistant
 	postingComposers    sync.Map     // (conversation, client message ID) -> local composer JSON during send
 	wakeStore           *imwake.Store
+	attention           *attention // nil when the owner isn't told about messages
 	wakeMaxAge          time.Duration
 	createdAt           time.Time
 	afterSeq            int64
@@ -413,9 +416,12 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		rt.path = newRequests(rt, *opts.Requests)
 	}
 
+	rt.attention = newAttention(rt, opts.Attention)
+
 	if err := rt.initLocalLocked(ctx); err != nil {
 		return nil, err
 	}
+	rt.attention.open(ctx)
 	return rt, nil
 }
 
@@ -3267,6 +3273,9 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 				Delivery:       im.DeliverySent,
 			})
 			r.emitChanged("message", msg.ConversationID)
+			if !isRemote {
+				r.attention.message(ctx, msg)
+			}
 			return r.offer(ctx, msg, isRemote, nil)
 		}
 	case contract.MessageUpdated, contract.MessageDeleted:
@@ -3278,6 +3287,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 				ConversationID: msg.ConversationID,
 				Message:        toIMMessage(msg),
 			})
+			r.attention.edited(msg)
 			r.emitChanged("message", msg.ConversationID)
 			r.path.changed(ctx, msg)
 		}
@@ -3312,6 +3322,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 		}
 		r.unmarkHostJoined(ctx, ev.ConversationID)
 		r.deleteConvCache(ev.ConversationID)
+		r.forgetNotificationLevel(ctx, ev.ConversationID)
 		r.emitChanged("conversations", ev.ConversationID)
 	case contract.MemberUpdated, contract.MemberRemoved:
 		// Mark cached membership stale rather than deleting it so concurrent
@@ -3876,6 +3887,7 @@ func (r *Runtime) isOwnerMemberID(memberID string) bool {
 }
 
 func (r *Runtime) emitChanged(scope, convID string) {
+	r.attention.changed(convID)
 	rev := r.revision.Add(1)
 	ev := im.WSChangedEvent{
 		Type:           "im:changed",

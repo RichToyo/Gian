@@ -57,9 +57,9 @@ function makeFakeWindow(initialDestroyed = false): DestroyableWindow & {
 }
 
 describe('Case #9: desktop version and destroyed-window lifecycle guards', () => {
-  it('reports 0.8.6 in packages/desktop/package.json', () => {
+  it('reports 0.8.7 in packages/desktop/package.json', () => {
     const pkg = JSON.parse(readFileSync(join(testDir, '..', 'package.json'), 'utf8')) as { version: string };
-    assert.equal(pkg.version, '0.8.6');
+    assert.equal(pkg.version, '0.8.7');
   });
 
   it('skips showUnavailable without throwing when loadURL aborts after window destruction (early SIGTERM)', async () => {

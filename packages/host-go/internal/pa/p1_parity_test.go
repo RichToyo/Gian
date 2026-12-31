@@ -56,7 +56,7 @@ func TestP1RoutingQuotaLoadAndDeadlines(t *testing.T) {
 	}
 }
 
-func TestP1JournalNativeSeedRotationAndMemoryDelta(t *testing.T) {
+func TestP1JournalStaysOnDiskAndNewPrimerReadsCurrentMemory(t *testing.T) {
 	ctx := context.Background()
 	engine, db, _, dir := setupPATestEnv(t)
 	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{Name: "Memory", AgentID: "agent-claude", WorkspaceID: "ws-1"})
@@ -66,24 +66,18 @@ func TestP1JournalNativeSeedRotationAndMemoryDelta(t *testing.T) {
 	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_events(id,bot_id,kind,turn_source,payload_json) VALUES('owner-1',?,'message','dm','{"text":"remember this"}')`, bot.ID); err != nil {
 		t.Fatal(err)
 	}
-	first, err := engine.NativeContext(ctx, bot.SessionID, "native-a")
-	if err != nil || !first.FirstTurn || !strings.Contains(first.Primer, "Owner: remember this") || !strings.Contains(first.Primer, "MEMORY.md") {
-		t.Fatalf("first=%+v err=%v", first, err)
+	first, err := engine.NativeContext(ctx, bot.ID, true)
+	if err != nil || strings.Contains(first, "Owner: remember this") || !strings.Contains(first, "MEMORY.md") {
+		t.Fatalf("first=%q err=%v", first, err)
 	}
-	second, err := engine.NativeContext(ctx, bot.SessionID, "native-a")
-	if err != nil || second.FirstTurn || second.Primer != "" || second.MemoryChanged {
-		t.Fatalf("second=%+v err=%v", second, err)
-	}
-	if _, err := pa.WriteMemory(dir, bot.ID, "MEMORY.md", "# Memory\n\nOwner prefers concise answers.\n"); err != nil {
+	if _, err := pa.WriteMemory(dir, bot.ID, "MEMORY.md", "Owner prefers concise answers."); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := engine.NativeContext(ctx, bot.SessionID, "native-a")
-	if err != nil || !changed.MemoryChanged || changed.Primer != "" {
-		t.Fatalf("changed=%+v err=%v", changed, err)
+	if next, err := engine.NativeContext(ctx, bot.ID, false); err != nil || next != "" {
+		t.Fatalf("steady state=%q err=%v", next, err)
 	}
-	rotated, err := engine.NativeContext(ctx, bot.SessionID, "native-b")
-	if err != nil || !rotated.FirstTurn {
-		t.Fatalf("rotation=%+v err=%v", rotated, err)
+	if fresh, err := engine.NativeContext(ctx, bot.ID, true); err != nil || !strings.Contains(fresh, "Owner prefers concise answers.") {
+		t.Fatalf("fresh=%q err=%v", fresh, err)
 	}
 	journal, err := os.ReadFile(filepath.Join(dir, "bots", bot.ID, "memory", "journal", time.Now().Format("2006-01-02")+".md"))
 	if err != nil || strings.Count(string(journal), "Owner: remember this") != 1 {

@@ -14,12 +14,12 @@ The name and icon stay in the title. Install and update actions and progress com
 
 ## Current release-target snapshot
 
-The candidate release target is Proxy **0.4.2**, Runtime **0.2.2-rc.5**, pending qualification and publication. This is not this machine's install state. It bundles Bridge 0.1.13, covered by the whole Proxy archive digest. The dependency is explained in the tutorial. It does not add a fourth Basic line.
+The candidate release target is Proxy **0.8.2**, Runtime **0.3.0-rc.5**, pending qualification and publication. This is not this machine's install state. It bundles Bridge 0.1.16, covered by the whole Proxy archive digest. The dependency is explained in the tutorial. It does not add a fourth Basic line.
 
 Example path shape (`<artifact-sha256>` comes from the signed artifact):
 
 ```text
-<dataDir>/runtimes/deepseek-harness/0.2.2-rc.5/<artifact-sha256>/node_modules/@deepseek-ai/dsh/lib/bin.js
+<dataDir>/runtimes/deepseek-harness/0.3.0-rc.5/<artifact-sha256>/node_modules/@deepseek-ai/dsh/lib/bin.js
 ```
 
 `<dataDir>` comes from the running environment. `<artifact-sha256>` comes from the current signed combination. The UI should consume the Host install plan. The Web does not assemble the path itself. Full coordinates are in ../evidence/current-combinations.json.
@@ -29,7 +29,7 @@ Example path shape (`<artifact-sha256>` comes from the signed artifact):
 | State | Runtime path | Runtime version | Proxy version | Action or note |
 | --- | --- | --- | --- | --- |
 | Nothing prepared | Install location: the planned location returned by the Host | Not installed | Not installed | Install the full integration |
-| Source Proxy present, no Runtime | Install location: the planned location returned by the Host | Not installed | 0.3.1, labeled as a development source | Source on disk is not an active certified combination |
+| Source Proxy present, no Runtime | Install location: the planned location returned by the Host | Not installed | 0.8.2, labeled as a development source | Source on disk is not an active certified combination |
 | Prepared, user configuration unfinished | Path checked by the Host | Host's current value | Host's current value | Configuration and sign-in are a separate checkpoint. Do not report Ready |
 | Update in progress | Keep the old active path | Keep the old current version | Keep the old current version | Target changes and progress appear in the action area |
 | Verification failed | A known path may be used for diagnosis, but it is not marked executable | Do not pretend it is compatible | Current known value | State the failure. Do not overwrite current state with latest |

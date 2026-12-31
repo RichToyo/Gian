@@ -7,6 +7,25 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.7] - 2026-12-31
+
+### Added
+
+- System and IM notifications overhaul with a unified Dock unread badge, per-conversation mute controls, and quiet completion for spawned child sessions while preserving approval alerts.
+- Quick first reply model and thinking selection for Claude Code, Codex, Antigravity, and Kimi. Quick first reply appears when the full answer takes longer (typically about 3.4-5.2 s on Claude Code and 6-9 s on Codex; Antigravity cold-start latency currently exceeds the 10 s window in 0.8.7).
+
+### Changed
+
+- Minimalist Personal Assistant context harness that sends role, instructions, and memory context once per session and omits redundant context on unchanged turns.
+- Faster macOS screenshot capture using native capture without a PNG disk round-trip, revealing the active display under the pointer immediately.
+- Faster macOS arm64 release packaging with improved workflow caching and draft asset uploads.
+
+### Fixed
+
+- Bot thinking options now match the selected model and are preserved across non-default models without silent drops, and Antigravity host-only skills rejection and sanitized Quick first reply failure diagnostics are fixed.
+- Fixed Agent Browser page opening, hidden-page clicks and key events, and idle helper cleanup after 10 minutes.
+- Left ordinary words after `token` readable in approval prompts, indexed `user.steer` turns in session search with accurate nested fork anchor turn IDs, and fixed Browser tab-hover briefly hiding the page.
+
 ## [0.8.6] - 2026-12-30
 
 ### Added

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AttentionBurstCoalescer,
   type AttentionMessage,
+  type MessageAttentionMessage,
 } from '@gian/shared';
 import {
   DEFAULT_DEVICE_NOTIFICATION_PREFS,
@@ -268,6 +269,31 @@ describe('maybeNotifyForAttention', () => {
     const visible = [{ kind: 'conversation' as const, channelId: 'build', threadRootId: 'question' }];
     expect(maybeNotifyForAttention(thread('question'), { visible })).toBe(false);
     expect(maybeNotifyForAttention(thread('other'), { visible })).toBe(true);
+  });
+
+  const said = (id: string, rootId: string | null = null, extra: Partial<MessageAttentionMessage> = {}): MessageAttentionMessage => ({
+    type: 'attention', id, kind: 'message', event: 'direct_message', timestamp: 1, title: 'Inbox', body: `Words of ${id}`, conversation: 'Inbox chat',
+    target: { type: 'channel_entry', channel_id: 'inbox-dm', epoch: 'e', root_id: rootId, entry_id: id }, inbox_ref: { id: 'im:inbox-dm', generation: 1 }, ...extra });
+
+  it('says a message in its own words, and joined ones by their conversation (v0.8.7)', () => {
+    saveDeviceNotificationPrefs({ desktop: true, sound: true });
+    const localizeEvent = vi.fn(() => 'Turn complete');
+    const now = () => 1_000;
+    expect(maybeNotifyForAttention(said('m1'), { visible: [], localizeEvent, now })).toBe(true);
+    expect(maybeNotifyForAttention(said('m2'), { visible: [], localizeEvent, now })).toBe(true);
+    expect(FakeNotification.instances.map(item => [item.title, item.options!.body, item.options!.tag, item.options!.silent]))
+      .toEqual([['Inbox', 'Words of m1', 'm1', false], ['Inbox chat', '2 new messages', 'm1', true]]);
+    expect(localizeEvent).not.toHaveBeenCalled();
+  });
+
+  it('is quiet about a message that shows in a window with the focus only', () => {
+    const visible = [{ kind: 'conversation' as const, channelId: 'inbox-dm', threadRootId: null }];
+    focusWindow(true);
+    expect(maybeNotifyForAttention(said('m1'), { visible })).toBe(false);
+    // Its thread doesn't show.
+    expect(maybeNotifyForAttention(said('m2', 'm1'), { visible })).toBe(true);
+    focusWindow(false);
+    expect(maybeNotifyForAttention(said('m3'), { visible })).toBe(true);
   });
 
   it('leaves signed desktop delivery to Electron main to avoid duplicates', () => {

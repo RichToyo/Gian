@@ -50,6 +50,20 @@ export const runMarkChannelRead = define(
   input => markPaChannelRead(input.channelId, input.body),
 );
 
+/** The replies in all threads of a conversation. */
+export const runMarkThreadsRead = define(
+  'conversation.readThreads',
+  (input: { channelId: string }) => `conversation-read-threads:${input.channelId}`,
+  input => imRequest(`conversations/${encodeURIComponent(input.channelId)}/threads/read-all`, 'POST', {}),
+);
+
+/** Which messages of a conversation notify; null: as the settings say. */
+export const runSetNotificationLevel = define(
+  'conversation.notifications',
+  (input: { channelId: string; level: 'all' | 'mentions' | 'none' | null }) => `conversation-notifications:${input.channelId}:${input.level ?? ''}`,
+  input => imRequest(`conversations/${encodeURIComponent(input.channelId)}/notifications`, 'PUT', { level: input.level }),
+);
+
 export const runSetFollowedThread = define(
   'conversation.follow',
   (input: { idempotency_key: string }) => `conversation-follow:${input.idempotency_key}`,

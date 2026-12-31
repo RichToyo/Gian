@@ -5,6 +5,10 @@
  *
  * - Channels: directory entries of kind `group`, with unread, Needs you,
  *   owner mentions and an unsent-draft marker.
+ * - Since v0.8.7 the Host says how many unread messages are addressed to the
+ *   owner (`badge`). That is a row's number, and their sum is the IM's number
+ *   on the rail and its part of the number on the Dock. Other news only makes
+ *   the row bold, and a muted row stays calm.
  * - DMs: every DM in the directory (a remote bot's carries its host), then
  *   each local bot that has no DM yet (opening it makes one). Each row has
  *   a presence: working, waiting (needs the owner), idle, paused, or
@@ -31,6 +35,9 @@ export interface ImChannelRow {
   unread: number;
   needsYou: number;
   mentions: number;
+  /** Unread messages addressed to the owner; null when the Host doesn't say. */
+  badge: number | null;
+  muted: boolean;
   draft: boolean;
 }
 
@@ -40,6 +47,7 @@ export interface ImDmRow {
   title: string;
   /** The DM; null for a local bot without one yet. */
   channelId: string | null;
+  entry: ConversationDirectoryEntry | null;
   /** The DM's bot (as a member), when there is one. */
   member: Pick<ConversationActor, 'id' | 'name' | 'remote'> | null;
   /** This Gian's bot behind the row; null for a remote bot. */
@@ -50,6 +58,8 @@ export interface ImDmRow {
   unread: number;
   needsYou: number;
   mentions: number;
+  badge: number | null;
+  muted: boolean;
   draft: boolean;
   /** True for the system Gian Security notice DM (no bot peer or presence dot). */
   security?: boolean;
@@ -92,18 +102,28 @@ export function remotePresence(remote: NonNullable<ConversationActor['remote']>,
   return entry?.busy ? 'working' : 'idle';
 }
 
+/** What a conversation's row says about its messages. On the screen its own
+ *  messages are being read, its threads aren't. */
+export function newsOf(entry: ConversationDirectoryEntry, shown: boolean): { unread: number; badge: number | null; muted: boolean } {
+  const muted = entry.notificationLevel === 'none';
+  const badge = entry.badge === undefined ? null : shown ? entry.threadBadge ?? 0 : entry.badge;
+  return { unread: shown || muted ? 0 : entry.unread, badge, muted };
+}
+
 export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
   const drafts = input.drafts ?? new Set<string>();
   const mentions = input.mentions ?? new Map<string, number>();
   const waitsOf = (bot: BotView) => input.waits?.get(bot.id) ?? botWaiting(bot);
   const open = (channelId: string) => input.shown?.has(channelId) ?? false;
+  // The Host's number has the mentions in it.
+  const mentionsIn = (entry: ConversationDirectoryEntry) => (entry.badge === undefined ? mentions.get(entry.channelId) ?? 0 : 0);
   const channels: ImChannelRow[] = input.directory.filter(entry => entry.kind === 'group').map(entry => ({
     kind: 'channel' as const,
     key: `channel:${entry.channelId}`,
     entry,
-    unread: open(entry.channelId) ? 0 : entry.unread,
+    ...newsOf(entry, open(entry.channelId)),
     needsYou: entry.needsYou,
-    mentions: mentions.get(entry.channelId) ?? 0,
+    mentions: mentionsIn(entry),
     draft: drafts.has(entry.channelId),
   }));
   const live = input.bots.filter(bot => !bot.deletedAt);
@@ -120,13 +140,14 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
       key: `channel:${entry.channelId}`,
       title: bot?.name ?? member?.name ?? entry.title,
       channelId: entry.channelId,
+      entry,
       member: member ? { id: member.id, name: member.name, ...(remote ? { remote } : {}) } : null,
       bot,
       host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
       presence: remote ? remotePresence(remote, entry) : bot ? localPresence(bot, entry, waitsOf(bot)) : (entry.busy ? 'working' : 'idle'),
-      unread: open(entry.channelId) ? 0 : entry.unread,
+      ...newsOf(entry, open(entry.channelId)),
       needsYou: conversationWaiting(entry, bot ? waitsOf(bot) : 0),
-      mentions: mentions.get(entry.channelId) ?? 0,
+      mentions: mentionsIn(entry),
       draft: drafts.has(entry.channelId),
       ...(security ? { security: true } : {}),
     };
@@ -136,6 +157,7 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
     key: `bot:${bot.id}`,
     title: bot.name,
     channelId: null,
+    entry: null,
     member: null,
     bot,
     host: null,
@@ -143,6 +165,8 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
     unread: 0,
     needsYou: waitsOf(bot),
     mentions: 0,
+    badge: null,
+    muted: false,
     draft: false,
   }));
   return { channels, dms: [...dms, ...without] };
@@ -156,22 +180,25 @@ export type ImSidebarRow = ImChannelRow | ImDmRow;
 export type RowIndicator =
   | { kind: 'mention'; n: number }
   | { kind: 'needs'; n: number }
+  | { kind: 'badge'; n: number }
   | { kind: 'unread'; n: number }
   | { kind: 'draft' };
 
-/** Priority: needs you > mention > unread count > draft; null when quiet. What
+/** Priority: needs you > the messages for the owner (older Hosts: mention >
+ *  unread count) > draft; null when quiet. What
  *  waits comes first (v0.8.5), for the row "Needs you" leads to it. */
 export function rowIndicator(row: ImSidebarRow): RowIndicator | null {
   if (row.needsYou > 0) return { kind: 'needs', n: row.needsYou };
+  if (row.badge !== null && row.badge > 0) return { kind: 'badge', n: row.badge };
   if (row.mentions > 0) return { kind: 'mention', n: row.mentions };
-  if (row.unread > 0) return { kind: 'unread', n: row.unread };
+  if (row.badge === null && row.unread > 0) return { kind: 'unread', n: row.unread };
   if (row.draft) return { kind: 'draft' };
   return null;
 }
 
 /** Unread (semibold name): new messages or an open mention of the owner. */
 export function isUnreadRow(row: ImSidebarRow): boolean {
-  return row.unread > 0 || row.mentions > 0;
+  return row.unread > 0 || row.mentions > 0 || (row.badge ?? 0) > 0;
 }
 
 /** Wants the owner's eye: unread, mentioned or waiting on the owner. These

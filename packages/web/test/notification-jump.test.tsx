@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
+import { __resetFeedback } from '../src/feedback.js';
 import { surfaceShowsAttention } from '../src/notifications.js';
 import { useSlackBridgeApp } from '../src/settings/slack-bridge/app-bridge.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
@@ -92,18 +93,21 @@ interface BootOptions {
   archivedWorker?: boolean;
   /** Who hears from the desktop app that its new Host answers. */
   hostReady?: Set<() => void>;
+  /** The click that started the app. */
+  early?: GianDesktopNavigationTarget;
 }
 let reviewDmMade = false;
 /** Whether the Worker's request has reached the owner (else the assistant has it). */
 let ownerAsked = true;
 const ensureCalls: string[] = [];
 
-async function boot({ native = false, layout, workerRequest = false, botsWait = false, archivedWorker = false, hostReady }: BootOptions = {}) {
+async function boot({ native = false, layout, workerRequest = false, botsWait = false, archivedWorker = false, hostReady, early }: BootOptions = {}) {
   reviewDmMade = false;
   ownerAsked = true;
   ensureCalls.length = 0;
   if (layout) localStorage.setItem('gian.ide.layout.v1', JSON.stringify(layout));
   const navigation = installNavigation();
+  if (early) navigation.api.ready = async () => early as never;
   const notifications = installNotifications();
   window.gianDesktop = { navigation: navigation.api, ...(hostReady ? { onHostReady: listener => { hostReady.add(listener); return () => { hostReady.delete(listener); }; } } : {}), ...(native ? { notifications: notifications.api as never } : {}) };
   const host = fixtureHost({ followed: true });
@@ -160,7 +164,7 @@ async function boot({ native = false, layout, workerRequest = false, botsWait = 
       return json([sessionContractFixture({ id: 'worker-old', name: 'Old check', workspace_id: workspace.id, executor: 'claude', archived: 1, created_by_session_id: 'inbox-session' }),
         sessionContractFixture({ id: 'chat-old', name: 'Old chat', workspace_id: workspace.id, executor: 'claude', archived: 1 })]);
     }
-    if (url === '/api/pa/channels' && reviewDmMade) {
+    if (url === '/api/pa/channels?notifications=1' && reviewDmMade) {
       // The Host's reconcile loop has listed Review's new DM.
       const directory = await (await host.fn(input, init)).json() as { items: Array<Record<string, unknown>> };
       const inbox = directory.items.find(item => item.channelId === 'inbox-dm')!;
@@ -337,6 +341,56 @@ describe('clicking a notification about one conversation entry (R-UI4)', () => {
     const conversation = await screen.findByTestId('conversation-build');
     await within(conversation).findByTestId('main-composer');
     expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
+  });
+
+  const message = (rootId: string | null, entryId: string, channelId = 'build'): GianDesktopNavigationTarget => ({ type: 'message', inboxRef: { id: `im:${channelId}`, generation: 1 },
+    target: { type: 'channel_entry', channel_id: channelId, epoch: 'epoch-1', root_id: rootId, entry_id: entryId } });
+
+  it('v0.8.7: a message opens its conversation at the message, a reply its thread', async () => {
+    const { navigation } = await boot();
+    act(() => navigation.push(message(null, 'question')));
+    await waitFor(() => expect(frontTab()).toBe('conversation:build'));
+    const conversation = await screen.findByTestId('conversation-build');
+    await waitFor(() => expect(within(conversation).getByTestId('timeline').querySelector('[data-entry-id="question"]')).toHaveAttribute('data-focused', 'true'));
+    act(() => navigation.push(message('question', 'private-thread')));
+    const pane = await within(conversation).findByTestId('thread-pane');
+    await waitFor(() => expect(pane.querySelector('[data-entry-id="private-thread"]')).toHaveAttribute('data-focused', 'true'));
+    await waitFor(() => expect(navigation.acks).toHaveLength(2));
+  });
+
+  it('v0.8.7: a message of a conversation that is gone says so, once, and the page stays where it is', async () => {
+    const { navigation } = await boot();
+    act(() => navigation.push(turnCompleted('chat-1')));
+    await waitFor(() => expect(frontTab()).toBe('chat:chat-1'));
+    act(() => navigation.push(message(null, 'm1', 'gone')));
+    expect(await screen.findByText('That conversation is no longer here.')).toBeInTheDocument();
+    expect(frontTab()).toBe('chat:chat-1');
+    await waitFor(() => expect(navigation.acks).toHaveLength(2));
+    act(() => __resetFeedback());
+  });
+
+  it('v0.8.7: a click that comes before the page has its conversations waits for them', async () => {
+    const early = message(null, 'question');
+    const { navigation } = await boot({ early });
+    await waitFor(() => expect(frontTab()).toBe('conversation:build'));
+    await waitFor(() => expect(navigation.acks).toEqual([early]));
+  });
+
+  it.each([['another notification', false], ['the owner, to another page,', true]])('v0.8.7: %s goes elsewhere while the click still waits: the page stays there', async (_who, byHand) => {
+    const { navigation } = await boot();
+    let answer!: () => void;
+    const held = new Promise<void>(done => { answer = done; });
+    const before = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => { if (String(input) === '/api/pa/channels?notifications=1') await held; return before(input, init); });
+    act(() => navigation.push(message(null, 'm1', 'gone')));
+    if (byHand) await userEvent.click(screen.getByTestId('topbar-scope-agents'));
+    else act(() => navigation.push(turnCompleted('chat-1')));
+    const there = byHand ? undefined : 'chat:chat-1';
+    await waitFor(() => expect(frontTab() ?? undefined).toBe(there));
+    await act(async () => { answer(); await new Promise(done => { setTimeout(done, 50); }); });
+    expect(frontTab() ?? undefined).toBe(there);
+    expect(screen.queryByText('That conversation is no longer here.')).toBeNull();
+    vi.unstubAllGlobals();
   });
 
   it('the bot’s own approval opens its DM at its decision; when no message holds it, on to the tab Tasks of its page, where its buttons are (v0.8.5)', async () => {

@@ -201,6 +201,7 @@ func (r *Runtime) RegisterRoutesWithOptions(mux *http.ServeMux, opts im.HTTPOpti
 	mux.HandleFunc("GET /api/im/conversations/{id}/threads/{rootId}/read", guard(r.handleGetThreadReadCursor))
 	mux.HandleFunc("POST /api/im/conversations/{id}/threads/{rootId}/read", guard(r.handleMarkThreadRead))
 	mux.HandleFunc("POST /api/im/conversations/{id}/threads/read-all", guard(r.handleMarkAllThreadsRead))
+	mux.HandleFunc("PUT /api/im/conversations/{id}/notifications", guard(r.handleSetNotificationLevel))
 	mux.HandleFunc("GET /api/im/conversations/{id}/threads/follows", guard(r.handleListThreadFollows))
 	mux.HandleFunc("POST /api/im/conversations/{id}/threads/{rootId}/follow", guard(r.handleSetThreadFollow))
 
@@ -2676,6 +2677,27 @@ func (r *Runtime) handleMarkAllThreadsRead(w http.ResponseWriter, req *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "seq": seq})
 }
 
+// handleSetNotificationLevel stores which messages of a conversation notify the owner: "all",
+// "mentions", "none", or null for what the settings say.
+func (r *Runtime) handleSetNotificationLevel(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Level *string `json:"level"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil || body.Level != nil && !validLevel(*body.Level) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	level := ""
+	if body.Level != nil {
+		level = *body.Level
+	}
+	if err := r.SetNotificationLevel(req.Context(), req.PathValue("id"), level); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"level": body.Level})
+}
+
 func (r *Runtime) handleListThreadFollows(w http.ResponseWriter, req *http.Request) {
 	snap := r.snapshot()
 	follows, err := snap.client.ListThreadFollows(req.Context(), req.PathValue("id"), snap.owner.ID)
@@ -2714,6 +2736,7 @@ func (r *Runtime) handleSetThreadFollow(w http.ResponseWriter, req *http.Request
 	if snap.state != nil {
 		_ = snap.state.SetThreadUnfollowed(req.Context(), convID, rootID, !*body.Following)
 	}
+	r.attention.forget(convID)
 	r.emitChanged("message", convID)
 	follows, err := snap.client.ListThreadFollows(req.Context(), convID, snap.owner.ID)
 	if err != nil {

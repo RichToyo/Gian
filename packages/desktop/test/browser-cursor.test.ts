@@ -178,7 +178,7 @@ test('legacy-cdp uses input geometry and removes the overlay before bounded AX s
         case 'DOM.getBoxModel': return { model: { border: [20, 10, 100, 10, 100, 40, 20, 40] } };
         case 'Runtime.callFunctionOn': return { result: { value: { x: 60, y: 25, width: 80, height: 30 } } };
         case 'Input.dispatchMouseEvent': mouse.push([args.x, args.y]); break;
-        case 'Runtime.evaluate': return { result: { value: !!p.host } };
+        case 'Runtime.evaluate': return { result: { value: !String(args.expression).includes('visibilityState') && !!p.host } };
       }
     },
   } });
@@ -206,6 +206,7 @@ test('legacy-cdp uses input geometry and removes the overlay before bounded AX s
 
 test('agent-browser batches remove the cursor before snapshot and evaluate steps', async t => {
   const p = page(t);
+  Object.assign(p.contents, { debugger: { isAttached: () => true, sendCommand: async () => ({ result: { value: true } }) } });
   const observed: string[] = [];
   const driver = new AgentBrowserDriver({
     cdpEndpoint: () => 'ws://localhost', artifactDirectory: '', env: { GIAN_AGENT_BROWSER_BIN: 'agent-browser' },
@@ -267,4 +268,108 @@ test('an expired agent-browser batch aborts its CLI and cannot issue another ste
   pending.resolve({ code: 0, stdout: '{}', stderr: '' });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['scroll']);
+});
+
+test('legacy-cdp clicks once and says so only when the element got it', async t => {
+  const p = page(t);
+  let over: string = '', drops = false, count = 0, url = 'https://example.test/', release = Promise.resolve();
+  const mouse: string[] = [];
+  Object.assign(p.contents, {
+    getURL: () => url,
+    mainFrame: { framesInSubtree: [{ processId: 1, frameToken: 'main', executeJavaScript: async (code: string) => [1, code.includes('mousedown') ? 0 : count] }] },
+    debugger: {
+      attach() {}, detach() {}, isAttached: () => false,
+      async sendCommand(method: string, args: Record<string, unknown>) {
+        switch (method) {
+          case 'Accessibility.getFullAXTree': return { nodes: [{ nodeId: '1', role: { value: 'button' }, name: { value: 'Save' }, backendDOMNodeId: 9 }] };
+          case 'Runtime.evaluate': return { result: { value: true } };
+          case 'DOM.resolveNode': return { object: { objectId: 'obj' } };
+          case 'DOM.getBoxModel': return { model: { border: [20, 10, 100, 10, 100, 40, 20, 40] } };
+          case 'Runtime.callFunctionOn': return { result: { value: args.returnByValue ? over : undefined } };
+          case 'Input.dispatchMouseEvent':
+            mouse.push(String(args.type));
+            if (args.type === 'mouseMoved') return new Promise(() => {}); // As good as no answer in a hidden page.
+            if (args.type === 'mousePressed' && !drops) count += 1;
+            if (args.type === 'mouseReleased') await release;
+        }
+        return {};
+      },
+    },
+  });
+  const service = new BrowserAutomationService(controllerFor(p.contents));
+  const { snapshot_id } = await service.call('browser.snapshot', tab, actor);
+  const click = () => service.call('browser.click', { ...tab, ref: '@e1', snapshot_id }, actor);
+  /** Lets the short pauses between two looks at the page pass. */
+  const through = async <T>(operation: Promise<T>) => {
+    let done = false;
+    void operation.catch(() => {}).finally(() => { done = true; });
+    for (let round = 0; !done && round < 200; round += 1) { await new Promise(resolve => setImmediate(resolve)); t.mock.timers.tick(20); }
+    assert.ok(done, 'the call has to answer');
+    return operation;
+  };
+
+  assert.equal((await through(click())).clicked, true);
+  assert.deepEqual(mouse.splice(0), ['mouseMoved', 'mousePressed', 'mouseReleased']);
+
+  over = '<div id="cookies">';
+  await assert.rejects(through(click()), { code: 'PRECONDITION_FAILED', message: /covers the element: <div id="cookies">\. Nothing was clicked/ });
+  assert.deepEqual(mouse.splice(0), ['mouseMoved']);
+
+  over = 'disabled';
+  await assert.rejects(through(click()), { code: 'PRECONDITION_FAILED', message: 'The element is disabled. Nothing was clicked.' });
+  assert.deepEqual(mouse.splice(0), ['mouseMoved']);
+
+  over = '';
+  drops = true;
+  await assert.rejects(through(click()), { code: 'PRECONDITION_FAILED', message: /did not receive the click/ });
+  assert.deepEqual(mouse.splice(0), ['mouseMoved', 'mousePressed', 'mouseReleased'], 'never a second press, and no button stays pressed');
+
+  drops = false;
+  release = new Promise(() => {}); // The page has opened a dialog.
+  assert.equal((await through(click())).clicked, true);
+
+  url = '';
+  await assert.rejects(service.call('browser.press', { ...tab, key: 'a' }, actor), { code: 'PRECONDITION_FAILED', message: /Open a page/ });
+});
+
+test('legacy-cdp scrolls a page on a hidden panel without a wheel event, which it would never answer', async t => {
+  const p = page(t);
+  const sent: string[] = [];
+  Object.assign(p.contents, { debugger: {
+    attach() {}, detach() {}, isAttached: () => false,
+    async sendCommand(method: string, args: Record<string, unknown>) {
+      sent.push(method === 'Runtime.evaluate' ? String(args.expression) : method);
+      return { result: { value: true } };
+    },
+  } });
+  await new BrowserAutomationService(controllerFor(p.contents)).call('browser.scroll', { ...tab, delta_y: 42 }, actor);
+  assert.deepEqual(sent.slice(-2), ['document.visibilityState === "hidden"', 'window.scrollBy({"left":0,"top":42,"behavior":"instant"})']);
+  assert.equal(sent.includes('Input.dispatchMouseEvent'), false);
+});
+
+test('agent-browser gets a page that can take input, and an empty tab says so at once', async t => {
+  const p = page(t);
+  const steps: string[] = [];
+  let url = 'https://example.test/';
+  Object.assign(p.contents, {
+    getURL: () => url,
+    debugger: {
+      isAttached: () => true,
+      sendCommand: async (method: string) => { steps.push(method); return { result: { value: false } }; },
+    },
+  });
+  const driver = new AgentBrowserDriver({
+    cdpEndpoint: () => 'ws://localhost', artifactDirectory: '', env: { GIAN_AGENT_BROWSER_BIN: 'agent-browser' },
+    execute: async (_, args) => {
+      if (args[0] === '--version') return { code: 0, stdout: '0.45.1', stderr: '' };
+      steps.push(args[6]!);
+      return { code: 0, stdout: '{"data":{}}', stderr: '' };
+    },
+  });
+  const service = new BrowserAutomationService(controllerFor(p.contents), driver);
+  await service.call('browser.press', { ...tab, key: 'a' }, actor);
+  assert.deepEqual(steps.splice(0), ['Runtime.evaluate', 'Page.captureScreenshot', 'press', 'get']);
+  url = '';
+  await assert.rejects(service.call('browser.press', { ...tab, key: 'a' }, actor), { code: 'PRECONDITION_FAILED', message: /Open a page/ });
+  assert.deepEqual(steps, []);
 });

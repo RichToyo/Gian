@@ -68,11 +68,11 @@ func TestConcurrentJournalSyncRecordsCompletionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	concurrentWrites(t, 12, func(int) error { return engine.SyncJournal(ctx, bot.ID) })
-	primer, err := pa.MemoryPrimer(dir, bot.ID, time.Now())
+	journal, err := os.ReadFile(filepath.Join(dir, "bots", bot.ID, "memory", "journal", time.Now().Format(time.DateOnly)+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(primer, "unique result"); n != 1 {
+	if n := strings.Count(string(journal), "unique result"); n != 1 {
 		t.Fatalf("completion recorded %d times", n)
 	}
 }

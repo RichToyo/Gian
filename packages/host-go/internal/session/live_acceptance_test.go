@@ -173,3 +173,215 @@ func TestZCodeLegacyForkUsesStoredAssistant(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedForkAtGrandparentMessageRemapsTurnIDs(t *testing.T) {
+	ctx := t.Context()
+	f := liveFixture(t, map[string]string{"GIAN_TEST_PROXY_DISABLE_CAPS": ""})
+
+	// 1. Session A: two completed turns via the real proxy subprocess.
+	f.create("sess-a")
+	turnA1 := f.send("sess-a", "grandparent-1")
+	f.terminal("sess-a", turnA1, "completed")
+	turnA2 := f.send("sess-a", "grandparent-2")
+	f.terminal("sess-a", turnA2, "completed")
+
+	// Give Turn 1 a distinct provider source_turn_id to verify provider lineage preservation
+	// alongside Turn 2 whose source_turn_id equals turnA2.
+	if _, err := f.db.Writer().ExecContext(ctx, `UPDATE turns SET source_turn_id = 'native-a1' WHERE session_id = 'sess-a' AND id = ?`, turnA1); err != nil {
+		t.Fatalf("update turnA1 source_turn_id: %v", err)
+	}
+	if _, err := f.db.Writer().ExecContext(ctx, `
+		UPDATE events SET data = ? WHERE session_id = 'sess-a' AND turn_id = ? AND type = 'state.turn-completed'
+	`, `{"turnId":"`+turnA1+`","sourceTurnId":"native-a1","status":"completed"}`, turnA1); err != nil {
+		t.Fatalf("update turnA1 state.turn-completed: %v", err)
+	}
+
+	// 2. Fork Session A -> Session B at head (copies Turn 1 and Turn 2).
+	sessB, _, err := f.ForkSession(ctx, ForkSessionInput{
+		SourceSessionID: "sess-a",
+		NewSessionID:    "sess-b",
+		Name:            "Session B",
+		Anchor:          ForkAnchorInput{Type: "head"},
+	})
+	if err != nil {
+		t.Fatalf("fork A->B: %v", err)
+	}
+
+	findTurnCompleted := func(sessionID string, turnNumber int) EventRecord {
+		t.Helper()
+		evs, _, err := f.events.ListEvents(ctx, sessionID, ListEventsOptions{Limit: 200})
+		if err != nil {
+			t.Fatalf("ListEvents(%s): %v", sessionID, err)
+		}
+		for _, ev := range evs {
+			if ev.Type == "state.turn-completed" && ev.TurnNumber == turnNumber {
+				return ev
+			}
+		}
+		t.Fatalf("session %s missing state.turn-completed for turn %d", sessionID, turnNumber)
+		return EventRecord{}
+	}
+
+	var turnB1, srcB1, turnB2, srcB2 string
+	if err := f.db.Reader().QueryRowContext(ctx, `SELECT id, source_turn_id FROM turns WHERE session_id = ? AND turn_number = 1`, sessB.ID).Scan(&turnB1, &srcB1); err != nil {
+		t.Fatalf("query sess-b turn 1: %v", err)
+	}
+	if err := f.db.Reader().QueryRowContext(ctx, `SELECT id, source_turn_id FROM turns WHERE session_id = ? AND turn_number = 2`, sessB.ID).Scan(&turnB2, &srcB2); err != nil {
+		t.Fatalf("query sess-b turn 2: %v", err)
+	}
+	if turnB1 == turnA1 || turnB2 == turnA2 {
+		t.Fatalf("expected forked turns to allocate distinct turn IDs: B1=%s A1=%s B2=%s A2=%s", turnB1, turnA1, turnB2, turnA2)
+	}
+	if srcB1 != "native-a1" || srcB2 != turnA2 {
+		t.Fatalf("sess-b source_turn_id lineage mismatch: srcB1=%q (want native-a1), srcB2=%q (want %q)", srcB1, srcB2, turnA2)
+	}
+
+	// Verify raw persisted data (preserveEnvelope: true) already has remapped turnId/call_id in SQLite
+	// while preserving sourceTurnId verbatim (including when sourceTurnId == turnA2!).
+	rawEvsB, _, err := f.events.ListEvents(ctx, sessB.ID, ListEventsOptions{preserveEnvelope: true, Limit: 200})
+	if err != nil {
+		t.Fatalf("ListEvents(raw sess-b): %v", err)
+	}
+	checkedStarted1, checkedCompleted1, checkedCompleted2 := false, false, false
+	for _, ev := range rawEvsB {
+		switch {
+		case ev.TurnNumber == 1 && ev.Type == "state.turn-started":
+			checkedStarted1 = true
+			if got, _ := ev.Data["turnId"].(string); got != turnB1 {
+				t.Fatalf("persisted state.turn-started data.turnId = %q, want %q (stale parent=%q)", got, turnB1, turnA1)
+			}
+			if ev.CallID != turnB1 {
+				t.Fatalf("persisted state.turn-started call_id = %q, want %q", ev.CallID, turnB1)
+			}
+		case ev.TurnNumber == 1 && ev.Type == "state.turn-completed":
+			checkedCompleted1 = true
+			if got, _ := ev.Data["turnId"].(string); got != turnB1 {
+				t.Fatalf("persisted state.turn-completed data.turnId = %q, want %q (stale parent=%q)", got, turnB1, turnA1)
+			}
+			if gotSrc, _ := ev.Data["sourceTurnId"].(string); gotSrc != "native-a1" {
+				t.Fatalf("persisted state.turn-completed data.sourceTurnId = %q, want native-a1", gotSrc)
+			}
+			if ev.CallID != turnB1 {
+				t.Fatalf("persisted state.turn-completed call_id = %q, want %q", ev.CallID, turnB1)
+			}
+		case ev.TurnNumber == 2 && ev.Type == "state.turn-completed":
+			checkedCompleted2 = true
+			if got, _ := ev.Data["turnId"].(string); got != turnB2 {
+				t.Fatalf("persisted turn 2 state.turn-completed data.turnId = %q, want %q", got, turnB2)
+			}
+			if gotSrc, _ := ev.Data["sourceTurnId"].(string); gotSrc != turnA2 {
+				t.Fatalf("persisted turn 2 state.turn-completed data.sourceTurnId = %q, want %q", gotSrc, turnA2)
+			}
+		}
+	}
+	if !checkedStarted1 || !checkedCompleted1 || !checkedCompleted2 {
+		t.Fatalf("missing turn lifecycle events on sess-b: started1=%v completed1=%v completed2=%v", checkedStarted1, checkedCompleted1, checkedCompleted2)
+	}
+
+	// Verify Session A's original state.turn-completed was NOT mutated.
+	evA1 := findTurnCompleted("sess-a", 1)
+	if got, _ := evA1.Data["turnId"].(string); got != turnA1 {
+		t.Fatalf("sess-a turn 1 data.turnId mutated to %q, want %q", got, turnA1)
+	}
+	evA2 := findTurnCompleted("sess-a", 2)
+	if got, _ := evA2.Data["turnId"].(string); got != turnA2 {
+		t.Fatalf("sess-a turn 2 data.turnId = %q, want %q", got, turnA2)
+	}
+
+	// Add a new turn (Turn 3) inside Session B before nested-forking at grandparent Turn 1.
+	turnB3 := f.send(sessB.ID, "parent-3")
+	f.terminal(sessB.ID, turnB3, "completed")
+
+	// 3. Nested fork: Session B -> Session C anchored at grandparent Session A's Turn 1
+	//    using the exact turnId & sourceTurnId advertised by Session B's state.turn-completed event.
+	evB1 := findTurnCompleted(sessB.ID, 1)
+	anchorTurnID, _ := evB1.Data["turnId"].(string)
+	anchorSourceTurnID, _ := evB1.Data["sourceTurnId"].(string)
+	if anchorTurnID != turnB1 || anchorSourceTurnID != "native-a1" {
+		t.Fatalf("sess-b turn 1 anchor = (%q, %q), want (%q, %q)", anchorTurnID, anchorSourceTurnID, turnB1, "native-a1")
+	}
+
+	sessC, originC, err := f.ForkSession(ctx, ForkSessionInput{
+		SourceSessionID: sessB.ID,
+		NewSessionID:    "sess-c",
+		Name:            "Session C",
+		Anchor: ForkAnchorInput{
+			Type:         "turn",
+			TurnID:       anchorTurnID,
+			SourceTurnID: anchorSourceTurnID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("nested fork B->C at grandparent turn failed: %v", err)
+	}
+	if originC["session_id"] != sessB.ID || originC["source_turn_id"] != "native-a1" {
+		t.Fatalf("unexpected sess-c fork origin: %+v", originC)
+	}
+
+	var turnCountC int
+	if err := f.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM turns WHERE session_id = ?`, sessC.ID).Scan(&turnCountC); err != nil || turnCountC != 1 {
+		t.Fatalf("sess-c expected exactly 1 turn (Turn 1 only), got count=%d err=%v", turnCountC, err)
+	}
+	var turnC1, srcC1 string
+	if err := f.db.Reader().QueryRowContext(ctx, `SELECT id, source_turn_id FROM turns WHERE session_id = ? AND turn_number = 1`, sessC.ID).Scan(&turnC1, &srcC1); err != nil {
+		t.Fatalf("query sess-c turn 1: %v", err)
+	}
+	if turnC1 == turnB1 || turnC1 == turnA1 || srcC1 != "native-a1" {
+		t.Fatalf("sess-c turn 1 = (id=%q, src=%q), want distinct id and src=native-a1", turnC1, srcC1)
+	}
+	evC1 := findTurnCompleted(sessC.ID, 1)
+	if got, _ := evC1.Data["turnId"].(string); got != turnC1 {
+		t.Fatalf("sess-c turn 1 data.turnId = %q, want %q", got, turnC1)
+	}
+	if gotSrc, _ := evC1.Data["sourceTurnId"].(string); gotSrc != "native-a1" {
+		t.Fatalf("sess-c turn 1 data.sourceTurnId = %q, want native-a1", gotSrc)
+	}
+
+	// 4. Backward compatibility: simulate a pre-fix forked session with stale ancestor data.turnId
+	//    in SQLite, verify wire hydration heals data.turnId AND a subsequent fork heals persisted data.
+	if _, err := f.db.Writer().ExecContext(ctx, `
+		UPDATE events SET data = ? WHERE session_id = ? AND turn_id = ? AND type = 'state.turn-completed'
+	`, `{"turnId":"`+turnA1+`","sourceTurnId":"native-a1","status":"completed"}`, sessC.ID, turnC1); err != nil {
+		t.Fatalf("inject legacy stale turnId: %v", err)
+	}
+	healedWire := findTurnCompleted(sessC.ID, 1)
+	if got, _ := healedWire.Data["turnId"].(string); got != turnC1 {
+		t.Fatalf("wire hydration did not heal legacy stale turnId: got %q, want %q", got, turnC1)
+	}
+	sessD, _, err := f.ForkSession(ctx, ForkSessionInput{
+		SourceSessionID: sessC.ID,
+		NewSessionID:    "sess-d",
+		Name:            "Session D",
+		Anchor: ForkAnchorInput{
+			Type:         "turn",
+			TurnID:       healedWire.Data["turnId"].(string),
+			SourceTurnID: healedWire.Data["sourceTurnId"].(string),
+		},
+	})
+	if err != nil {
+		t.Fatalf("nested fork C->D from healed legacy anchor failed: %v", err)
+	}
+	var turnD1 string
+	if err := f.db.Reader().QueryRowContext(ctx, `SELECT id FROM turns WHERE session_id = ? AND turn_number = 1`, sessD.ID).Scan(&turnD1); err != nil {
+		t.Fatalf("query sess-d turn 1: %v", err)
+	}
+	rawEvsD, _, err := f.events.ListEvents(ctx, sessD.ID, ListEventsOptions{preserveEnvelope: true, Limit: 200})
+	if err != nil {
+		t.Fatalf("ListEvents(raw sess-d): %v", err)
+	}
+	healedPersisted := false
+	for _, ev := range rawEvsD {
+		if ev.Type == "state.turn-completed" && ev.TurnNumber == 1 {
+			healedPersisted = true
+			if got, _ := ev.Data["turnId"].(string); got != turnD1 {
+				t.Fatalf("sess-d persisted data.turnId = %q, want %q", got, turnD1)
+			}
+			if gotSrc, _ := ev.Data["sourceTurnId"].(string); gotSrc != "native-a1" {
+				t.Fatalf("sess-d persisted data.sourceTurnId = %q, want native-a1", gotSrc)
+			}
+		}
+	}
+	if !healedPersisted {
+		t.Fatal("sess-d missing state.turn-completed event")
+	}
+}

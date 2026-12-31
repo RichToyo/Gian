@@ -471,8 +471,6 @@ const (
 // Everything older ends without a word, so an old database wakes nobody.
 func (e *Engine) RecoverAfterStart(ctx context.Context) (StartRecovery, error) {
 	var sum StartRecovery
-	// Install the live delivery policy once, before any senders start.
-	e.enableNativeRenewal(ctx)
 	cut, err := session.InterruptedTurns(ctx, e.db)
 	if err != nil {
 		return sum, err

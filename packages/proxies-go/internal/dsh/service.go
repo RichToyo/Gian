@@ -117,6 +117,7 @@ type InteractionState struct {
 // ActivityState tracks one activity on a turn.
 type ActivityState struct {
 	ID             string
+	Name           string
 	Status         string
 	EnteredRunning bool
 }
@@ -1844,10 +1845,11 @@ func (s *DshProxyService) onToolCallLocked(sess *AttachedSession, data map[strin
 	if _, exists := turn.Activities[callID]; !exists {
 		turn.ActivityOrder = append(turn.ActivityOrder, callID)
 	}
-	turn.Activities[callID] = &ActivityState{ID: callID, Status: "running", EnteredRunning: true}
+	turn.Activities[callID] = &ActivityState{ID: callID, Name: name, Status: "running", EnteredRunning: true}
+	safeArgs := proxysdk.RedactToolText(argsStr)
 	presData := proxysdk.BoundPresentationData("tool", map[string]any{
 		"name":  name,
-		"input": boundActivityString(argsStr),
+		"input": boundActivityString(safeArgs),
 	}, proxysdk.MaxActivityJSONBytes)
 	sess.Sequence++
 	return []EmittedEvent{{
@@ -1893,19 +1895,31 @@ func (s *DshProxyService) onToolResultLocked(sess *AttachedSession, data map[str
 			status = "failed"
 		}
 	}
+	toolName := ""
 	if callID != "" {
 		if act := turn.Activities[callID]; act != nil {
 			act.Status = status
+			toolName = act.Name
 		}
 	}
-	contentVal, _ := boundActivityPayload(message["content"])
+	if toolName == "" {
+		toolName, _ = message["name"].(string)
+	}
+	if toolName == "" {
+		toolName, _ = data["name"].(string)
+	}
+	if toolName == "" {
+		toolName = activityID
+	}
+	safeContent := proxysdk.RedactToolValue(message["content"])
+	contentVal, _ := boundActivityPayload(safeContent)
 	outputBytes, _ := proxysdk.MarshalCompactJSON(contentVal)
 	if contentVal == nil {
 		outputBytes = []byte(`""`)
 	}
 	outputStr := boundActivityString(string(outputBytes))
 	presData := proxysdk.BoundPresentationData("tool", map[string]any{
-		"name":   activityID,
+		"name":   toolName,
 		"output": outputStr,
 	}, proxysdk.MaxActivityJSONBytes)
 	detailsVal := proxysdk.BoundJSONField(map[string]any{
@@ -1925,8 +1939,8 @@ func (s *DshProxyService) onToolResultLocked(sess *AttachedSession, data map[str
 			"emittedAt":    NowISO(),
 			"data": map[string]any{
 				"activityId": activityID,
-				"kind":       activityID,
-				"title":      activityID,
+				"kind":       toolName,
+				"title":      toolName,
 				"status":     status,
 				"presentation": map[string]any{
 					"type": "tool",
@@ -1962,7 +1976,7 @@ func (s *DshProxyService) onToolResultLocked(sess *AttachedSession, data map[str
 					"emittedAt":    NowISO(),
 					"data": map[string]any{
 						"diffId":    diffID,
-						"diff":      UnifiedDiff(file),
+						"diff":      proxysdk.RedactToolText(UnifiedDiff(file)),
 						"truncated": false,
 						"files": []map[string]any{
 							{"path": file.Path, "status": DiffStatusFor(file)},
@@ -2327,13 +2341,13 @@ func (s *DshProxyService) onInteractionRequestedLocked(sess *AttachedSession, no
 		"actions":       actions,
 	}
 	if title, ok := params["title"].(string); ok {
-		payload["title"] = title
+		payload["title"] = proxysdk.RedactToolText(title)
 	}
 	if desc, ok := params["description"].(string); ok {
-		payload["description"] = desc
+		payload["description"] = proxysdk.RedactToolText(desc)
 	}
 	if ctxMap, ok := params["context"].(map[string]any); ok && ctxMap != nil {
-		payload["context"] = ctxMap
+		payload["context"] = proxysdk.RedactToolValue(ctxMap)
 	}
 
 	return []EmittedEvent{{

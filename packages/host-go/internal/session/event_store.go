@@ -155,6 +155,26 @@ func hydrateEventRecordForWire(rec EventRecord) EventRecord {
 			}
 		}
 	}
+	if (rec.Type == "state.turn-started" || rec.Type == "state.turn-completed") && rec.TurnID != "" {
+		if existing, _ := rec.Data["turnId"].(string); existing != rec.TurnID {
+			cloned := make(map[string]any, len(rec.Data)+1)
+			for k, v := range rec.Data {
+				cloned[k] = v
+			}
+			cloned["turnId"] = rec.TurnID
+			rec.Data = cloned
+		}
+		if rec.Display != nil && (rec.Display.Type == "state.turn-started" || rec.Display.Type == "state.turn-completed") {
+			if existing, _ := rec.Display.Data["turnId"].(string); existing != rec.TurnID {
+				cloned := make(map[string]any, len(rec.Display.Data)+1)
+				for k, v := range rec.Display.Data {
+					cloned[k] = v
+				}
+				cloned["turnId"] = rec.TurnID
+				rec.Display = &EventDisplay{Type: rec.Display.Type, Data: cloned}
+			}
+		}
+	}
 	if rec.Display == nil && isCanonicalDisplayEventType(rec.Type) {
 		rec.Display = &EventDisplay{
 			Type: rec.Type,
