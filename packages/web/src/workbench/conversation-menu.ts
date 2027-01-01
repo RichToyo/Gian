@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { SessionMenuActions } from '../presentation/chat-chrome.js';
 import { type MenuEntry } from '../ui/index.js';
+import { ONE_PANE } from './this-window.js';
 
 /** Actions of the conversation menu beyond the session menu's own. */
 export interface ConversationMenuExtras {
@@ -115,7 +116,7 @@ export function conversationMenuEntries(
   if (extras.onPinSummary && !bot) {
     entries.push({
       id: 'pin-summary',
-      label: t(extras.otherSide === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
+      label: t(ONE_PANE ? 'convMenu.pinSummary' : extras.otherSide === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
       icon: Pin,
       onSelect: extras.onPinSummary,
     });

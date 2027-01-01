@@ -49,12 +49,21 @@ const nineSay = (box, words) => async page => {
   await page.keyboard.press('Enter');
   await page.waitForTimeout(1500);
 };
+/** Opens the tasks of `&botwork=all` whose Workers have something to say. */
+const WORKERS = ['ask', 'long'].map(id => clickFirst(`[data-testid="botpane-job-${id}"] .ui-open`));
 const nineSignsIn = async page => {
   await page.evaluate(() => { window.nineSignsIn(); window.dispatchEvent(new Event('focus')); });
   await page.waitForTimeout(900);
 };
 const SB_CHANNELS = click('sb-part-channels');
 const SB_SURFACE = 'Settings › Slack Bridge';
+// v0.8.8 (`&delegation=`).
+const DG_SURFACE = 'Settings › Delegation';
+const DG = [settings('delegation'), waitFor('delegation-agent-ag-atlas')];
+const DG_ROUTES = [...DG, scrollTo('delegation-routes'), waitFor('delegation-route-open-ag-atlas')];
+const DG_DIALOG = [...DG, click('delegation-open-ag-atlas'), waitFor('delegation-dialog')];
+const DG_SAVE = [...DG_DIALOG, fill('delegation-weight', '3'), click('delegation-save'), pause(300)];
+const toEnd = selector => page => page.locator(selector).first().evaluate(box => { box.scrollTop = box.scrollHeight; });
 const sbConnect = [SB, SB_PAGE, SB_BOTS, click('sb-bot-connect-bot-03'), click('sb-connect-next'), fill('sb-connect-bot-token', 'xoxb-EXAMPLE-0000-0000'), fill('sb-connect-app-token', 'xapp-EXAMPLE-0000-0000')];
 // v0.8.2 WS-6a: theme skins (acceptance/skins-seed.ts). `&glass=mac` plays the
 // macOS app, so Settings › Appearance shows the translucency controls.
@@ -263,8 +272,18 @@ export const SCENES = [
   { id: 's9-bot-sessions', surface: BOTS, query: '&bots6=sessions', steps: [botPage, click('bot-side-tab-sessions'), waitFor('bot-sessions-workers')], note: 'Every session of a bot: its own, its Workers, archived ones, earlier chats.' },
   { id: 's10-dm', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&bots6=work`, steps: [channel('inbox-dm'), click('head-face'), waitFor('bot-profile-inbox')], note: 'A DM is a chat: Messages and Threads, and "Open in Bot" for the rest.' },
   { id: 's10-dm-worker', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&bots6=work`, steps: [channel('inbox-dm'), click('head-workers'), waitFor('tasks-pane')], note: 'The Workers of a conversation, beside the messages.' },
+  // v0.8.8: a Host that counts what Workers do on a task (`&botwork=`, bot-work-seed.ts).
+  { id: 'bot-work', surface: BOTS, query: '&bots6=empty&botwork=all', steps: [botPage, waitFor('botpane-tidy'), ...WORKERS], note: 'v0.8.8: who works on a task, what nobody has worked on, a Worker that waits and one that is silent.' },
+  { id: 'bot-work-clear', surface: BOTS, query: '&bots6=empty&botwork=clear', steps: [botPage, waitFor('botpane-job-none')], note: 'v0.8.8: a day like most, with nothing to tidy up.' },
+  { id: 'bot-work-old', surface: BOTS, query: '&bots6=empty&botwork=old', steps: [botPage, waitFor('botpane-job-run'), ...WORKERS], note: 'The same work on a Host before v0.8.8: as it was.' },
+  { id: 'bot-work-many', surface: BOTS, query: '&bots6=empty&botwork=many', steps: [botPage, waitFor('botpane-tidy')], note: 'v0.8.8: 300 more tasks.' },
+  { id: 'bot-work-unread', surface: BOTS, query: '&bots6=empty&botwork=unread', steps: [botPage, waitFor('botpane-work-unread')], note: 'v0.8.8: the Host can’t say it, so the page doesn’t either.' },
+  { id: 'bot-work-tidy', surface: BOTS, query: '&bots6=empty&botwork=all', steps: [botPage, click('botpane-tidy-open'), waitFor('botpane-tidy-dialog')], note: 'v0.8.8: the tasks it would cancel, by name.' },
+  { id: 'bot-work-left', surface: BOTS, query: '&bots6=empty&botwork=refused', steps: [botPage, click('botpane-tidy-open'), click('botpane-tidy-do'), waitFor('botpane-tidy-left')], note: 'v0.8.8: what stayed, and why.' },
+  { id: 'bot-work-deadlines', surface: BOTS, query: '&bots6=empty&botwork=all', steps: [botPage, click('botpane-earlier-open'), scrollTo('botpane-earlier')], note: 'v0.8.8: what comes, and what a connector took back.' },
   { id: 's6-bot-plugins', surface: BOTS, query: '&bots6=full', steps: [botPage, click('bot-side-tab-plugin'), waitFor('botpane-automations')] },
   { id: 's6-bot-memory', surface: BOTS, query: '&bots6=full', steps: [botPage, click('bot-side-tab-memory'), waitFor('memory-core')] },
+  { id: 'bot-facts', surface: BOTS, query: '&bots6=full&facts=1', steps: [botPage, click('bot-side-tab-memory'), click('bot-fact-open-c3'), waitFor('bot-fact-forget-c3')], note: 'v0.8.8: what the bot keeps as single facts, over its files.' },
   { id: 's6-session-status', surface: 'Session view + composer', query: '&bots6=full', steps: [cartSession, click('session-side-tab-status'), waitFor('cs-changes')] },
   { id: 's6-session-summary', surface: 'Session view + composer', query: '&bots6=full', steps: [cartSession, pinSummary, waitFor('chat-status-panel'), pause(300)] },
   { id: 'ws6b-getting-started', surface: 'Getting Started guide', query: '&agents=seed&guide=1', steps: [scope('bots'), pause(800)], note: 'G-14 on the shared primitives; no 0.8.0 mock (before / after only).' },
@@ -384,6 +403,13 @@ export const SCENES = [
   { id: 'settings-connectors-builtin', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('[data-testid="conn8-row-gian-builtin"]')], note: 'WS-3c: Gian Built-in MCP (always on).' },
   { id: 'settings-connectors-filter', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:build monitor"]'), waitFor('conn8-inbound')], note: 'WS-3c: the Inbound filter on the title row; an inbound connector with its connected bot and the flattened configuration card.' },
   { id: 'settings-connectors-empty', surface: 'Settings › Connectors & MCP', query: '', steps: [settings('connectors')], note: 'WS-3c: nothing registered yet (built-ins only).' },
+  // v0.8.8: a Host that ends connectors by itself (`&connectors=ends`).
+  { id: 'connectors-ends', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:build monitor"]'), waitFor('conn8-inbound')], note: 'v0.8.8: what is left of one with an end, beside one without.' },
+  { id: 'connectors-ended', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:load test"]'), waitFor('conn8-inbound')], note: 'v0.8.8: ended by time and by number: why, and a new one in its place.' },
+  { id: 'connectors-ended-send', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:release"]'), click('conn8-tab-send'), waitFor('conn8-send-over')] },
+  { id: 'connectors-again', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:load test"]'), clickFirst('[data-testid="conn8-again"]'), waitFor('conn8-add-ends')], note: 'v0.8.8: a new one with the same ends.' },
+  { id: 'connectors-again-wrong', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:load test"]'), clickFirst('[data-testid="conn8-again"]'), fill('conn8-add-time', '4000'), fill('conn8-add-events', 'many'), click('conn8-add-next')], note: 'v0.8.8: ends the Host doesn’t take.' },
+  { id: 'connectors-again-done', surface: 'Connectors', query: '&connectors=ends', steps: [scope('connectors'), click('[data-testid="conn8-row-inbound:load test"]'), clickFirst('[data-testid="conn8-again"]'), click('conn8-add-next'), waitFor('conn8-finished')] },
   { id: 'connectors-agents', surface: 'Connectors', query: '&connectors=agents', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: one switch for each agent and server.' },
   { id: 'connectors-agents-off', surface: 'Connectors', query: '&connectors=agents-off', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: servers that are off or don’t work.' },
   { id: 'connectors-agents-old', surface: 'Connectors', query: '&connectors=agents-old', steps: [scope('connectors'), click('conn8-row-agents')], note: 'v0.8.6: bots had switches of their own.' },
@@ -392,12 +418,36 @@ export const SCENES = [
   { id: 'settings-files', surface: 'Settings › General › Workbench', query: '', steps: [settings('files')], mockup: 'settings-shell#files', note: 'FilesGitPage (WS-3b): Files, Diffs, History, Side Chat.' },
   { id: 'settings-browser', surface: 'Settings › General › Browser & Terminal', query: '', steps: [settings('browser')], note: 'BrowserPage (WS-3b); clearing Browser data is desktop-only.' },
   { id: 'settings-terminal', surface: 'Settings › General › Browser & Terminal', query: '', steps: [settings('terminal')], note: 'TerminalPage (WS-3b); Reset defaults in the header.' },
+  { id: 'settings-bot-activity', surface: 'Settings › Agents', query: '&botwork=all', steps: [settings('bot-activity'), waitFor('tool-activity-all')], note: 'v0.8.8: how Gian’s own tools work for the bots.' },
+  { id: 'settings-bot-activity-none', surface: 'Settings › Agents', query: '&botwork=all&calls=none', steps: [settings('bot-activity'), waitFor('tool-activity-none')] },
   { id: 'settings-openwith', surface: 'Settings › General › Open with', query: '', steps: [settings('openwith')], note: 'OpenWithPage (WS-3b).' },
   { id: 'settings-archive', surface: 'Settings › General › Archive', query: '', steps: [settings('archive')], note: 'ArchivePage (WS-3b): list rows grouped by Repo.' },
   { id: 'settings-updates', surface: 'Settings › General › Notifications & Updates', query: '', steps: [settings('updates')], note: 'UpdatesPage (WS-3b); automatic updates are desktop-only.' },
 
   // Agents (v0.8.2 WS-4a): `&agents=seed` + the fixture Proxies seed (harness/acceptance/proxies-seed.ts):
   // `&proxies=<scenario>` sets the Claude Code proxy state, `&agentstate=v3|v6` the Codex runtime, `&launch=off` V15.
+  // v0.8.8: how the bots pick an agent (delegation-seed.ts).
+  { id: 'delegation', surface: DG_SURFACE, query: '&delegation=all', steps: DG, note: 'Every field of Atlas, Cedar off with a reason, Grove off without one, Inlet turned off in Agents.' },
+  { id: 'delegation-defaults', surface: DG_SURFACE, query: '&delegation=defaults', steps: DG },
+  { id: 'delegation-one', surface: DG_SURFACE, query: '&delegation=one', steps: DG },
+  { id: 'delegation-none', surface: DG_SURFACE, query: '&delegation=none', steps: [settings('delegation'), waitFor('delegation-none')] },
+  { id: 'delegation-long', surface: DG_SURFACE, query: '&delegation=long', steps: DG, note: '512 bytes of plan and of reason, and a long name: one line each, whole on hover.' },
+  { id: 'delegation-unknown', surface: DG_SURFACE, query: '&delegation=unknown', steps: DG, note: 'Atlas has a field that this version doesn’t know: it can only be looked at.' },
+  { id: 'delegation-older', surface: DG_SURFACE, query: '&delegation=older', steps: [settings('agents'), pause(600)], note: 'A Host from before it: the page isn’t there.' },
+  { id: 'delegation-broken', surface: DG_SURFACE, query: '&delegation=broken', steps: [settings('delegation'), waitFor('delegation-failed')] },
+  { id: 'delegation-offline', surface: DG_SURFACE, query: '&delegation=offline', steps: [settings('delegation'), waitFor('delegation-failed')] },
+  { id: 'delegation-routes', surface: DG_SURFACE, query: '&delegation=all', steps: [...DG_ROUTES, click('delegation-route-open-ag-atlas'), toEnd('.ui-page-body, .set-main > *')], note: 'Who would get standard work, and why Atlas is first.' },
+  { id: 'delegation-nobody', surface: DG_SURFACE, query: '&delegation=nobody', steps: [...DG, scrollTo('delegation-routes'), waitFor('delegation-routes-nobody')], note: '409 is an answer.' },
+  { id: 'delegation-dialog', surface: DG_SURFACE, query: '&delegation=all', steps: DG_DIALOG },
+  { id: 'delegation-dialog-end', surface: DG_SURFACE, query: '&delegation=all', steps: [...DG_DIALOG, toEnd('.ui-dialog-scroll')] },
+  { id: 'delegation-dialog-off', surface: DG_SURFACE, query: '&delegation=all', steps: [...DG, click('delegation-open-ag-cedar'), waitFor('delegation-dialog')], note: 'Off: the reason has a field.' },
+  { id: 'delegation-dialog-long', surface: DG_SURFACE, query: '&delegation=long', steps: [...DG_DIALOG, toEnd('.ui-dialog-scroll')], note: '32 tags.' },
+  { id: 'delegation-refused', surface: DG_SURFACE, query: '&delegation=refused', steps: DG_SAVE, note: '400: the Host’s no stands at its field.' },
+  { id: 'delegation-gone', surface: DG_SURFACE, query: '&delegation=gone', steps: DG_SAVE, note: '404: the agent was deleted meanwhile.' },
+  { id: 'delegation-save-broken', surface: DG_SURFACE, query: '&delegation=save-broken', steps: DG_SAVE, note: '500: what was typed stays.' },
+  { id: 'delegation-save-offline', surface: DG_SURFACE, query: '&delegation=save-offline', steps: DG_SAVE },
+  { id: 'delegation-reset', surface: DG_SURFACE, query: '&delegation=all', steps: [...DG_DIALOG, click('delegation-reset'), pause(300)] },
+  { id: 'delegation-agent-line', surface: 'Settings › Agents & Usage', query: '&delegation=all', steps: [settings('agents'), click('agent-row-ag-atlas'), click('agent-tab-defaults'), waitFor('agent-delegation')], note: 'The line on an agent’s own page.' },
   { id: 'agents-list', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents')], mockup: 'skins#agents' },
   { id: 'agents-ready', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady], mockup: 'agents#ready', note: 'V1 Ready, managed runtime; the Launch editor with locked and own arguments, environment and preview (WS-4c).' },
   { id: 'agents-tab-defaults', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-tab-defaults')] },

@@ -18,6 +18,7 @@ export interface HostServer {
   id: string; name: string; description?: string; icon?: string; transport: 'stdio' | 'streamable-http' | 'sse';
   command?: string; args: string[]; url?: string; env_keys: string[]; enabled: boolean;
   cwd?: string; env?: Record<string, string>; secret_env_keys?: string[];
+  headers?: Record<string, string>; secret_header_keys?: string[];
 }
 export type HostAnswer = Record<string, unknown>;
 export const HOST_ANSWERS = answers as unknown as Record<string, HostAnswer>;
@@ -61,7 +62,11 @@ export class ConnectorsHost {
   }
   /** It runs commands for agents (`stdioMcpGateway`) and takes their settings. */
   gateway = false;
-  /** The Keychain: "server name" to value. No answer has them. */
+  /** It takes headers for a server at an address, and has a switch for each agent and each of those (`mcpHttpHeaders`, #258). */
+  headers = false;
+  /** Agents get the tools of an SSE server, too (`mcpSseServers`). */
+  sse = false;
+  /** The Keychain: "server name" to value, a header's as "server header:name". No answer has them. */
   keychain = new Map<string, string>();
   /** The folders there are. */
   folders = ['/opt/tools'];
@@ -115,7 +120,7 @@ export class ConnectorsHost {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-    if (path === '/api/capabilities') return ok({ version: '0.8.5', features: { agentLaunch: true, themeSkins: true, ...(this.gateway ? { stdioMcpGateway: true } : {}) } });
+    if (path === '/api/capabilities') return ok({ version: '0.8.5', features: { agentLaunch: true, themeSkins: true, ...(this.gateway ? { stdioMcpGateway: true } : {}), ...(this.headers ? { mcpHttpHeaders: true } : {}), ...(this.sse ? { mcpSseServers: true } : {}) } });
     if (!/^\/api\/(connectors|browser-use|computer-use|mcp\/agent-permissions)(\/|$)|^\/api\/pa\/bots\/[^/]+\/(connectors|mcp-opt-outs)/.test(path)) return null;
     this.requests.push({ method, path, body });
     const planned = this.fail.get(`${method} ${path}`);
@@ -128,7 +133,7 @@ export class ConnectorsHost {
     if (path !== '/api/mcp/agent-permissions') return null;
     if (!this.agents) return { status: 404, body: '404 page not found\n' };
     const sources = [{ id: 'browser', name: 'Browser Use' }, { id: 'computer-use', name: 'Computer Use' },
-      ...this.servers.filter(server => server.transport === 'stdio').sort((a, b) => (a.id < b.id ? -1 : 1))];
+      ...this.servers.filter(server => this.headers || server.transport === 'stdio').sort((a, b) => (a.id < b.id ? -1 : 1))];
     const without = (source: string) => this.agentsWithout[source] ?? [];
     if (method === 'GET') {
       return ok({
@@ -228,6 +233,7 @@ export class ConnectorsHost {
     if (method === 'DELETE') this.servers = this.servers.filter(entry => entry !== server);
     else {
       const next = { ...server, ...body };
+      if (!('secret_header_keys' in body)) delete next.secret_header_keys;
       const refused = this.#settings(next, body);
       if (refused) return refused;
       Object.assign(server, next);
@@ -235,11 +241,42 @@ export class ConnectorsHost {
     return ok(server);
   }
 
+  /** What the Host of #258 checks of an address, and where its secrets go
+   *  (connector/http_config.go `validateHTTP`, `validateHeaderSecrecy`). */
+  #headers(server: HostServer, values: Record<string, string>): Reply | null {
+    delete (server as { secret_headers?: unknown }).secret_headers;
+    const at = (name: string) => `${server.id} header:${name}`;
+    const stored = [...this.keychain.keys()].filter(key => key.startsWith(at(''))).map(key => key.slice(at('').length));
+    if (!this.headers) { delete server.headers; delete server.secret_header_keys; return null; }
+    const names = server.secret_header_keys ?? [...new Set([...stored, ...Object.keys(values)])].sort();
+    const open = server.headers ?? {};
+    if (server.transport === 'stdio') {
+      if (Object.keys(open).length + names.length + Object.keys(values).length > 0) return wrong(400, 'connector: invalid argument: HTTP headers require HTTP or SSE transport');
+    } else {
+      const all = [...Object.keys(open), ...names].map(name => name.toLowerCase());
+      const managed = /^(host|connection|content-length|transfer-encoding|upgrade|te|trailer|accept|content-type|mcp-session-id|mcp-protocol-version)$/;
+      if (new Set(all).size !== all.length || all.length > 128 || all.some(name => !/^[!#$%&'*+.^_`|~0-9a-z-]{1,128}$/.test(name) || managed.test(name))
+        || Object.keys(open).some(name => /authorization|cookie|token|secret|password|api[-_]?key|credential/i.test(name))
+        || names.some(name => !stored.includes(name) && !values[name]) || Object.entries(values).some(([name, value]) => !value || !names.includes(name))) {
+        return wrong(400, 'connector: invalid argument: invalid HTTP configuration; credentials require secret_headers');
+      }
+      const readable = [server.id, server.name, server.description ?? '', server.url ?? '', ...names, ...Object.entries(open).flat()];
+      if (names.some(name => readable.some(text => text.includes(values[name] ?? this.keychain.get(at(name))!)))) return wrong(400, 'connector: invalid argument: secret headers cannot be copied into public fields');
+    }
+    for (const name of stored) if (!names.includes(name)) this.keychain.delete(at(name));
+    for (const [name, value] of Object.entries(values)) this.keychain.set(at(name), value);
+    if (names.length > 0) server.secret_header_keys = names; else delete server.secret_header_keys;
+    if (Object.keys(open).length === 0) delete server.headers;
+    return null;
+  }
+
   /** What the Host of #188 checks of a command, and where its secrets go
    *  (connector/stdio_config.go `validateStdio`). An older one keeps what it knows. */
   #settings(server: HostServer, body: Record<string, unknown>): Reply | null {
     const values = (body.secret_env ?? {}) as Record<string, string>;
     delete (server as { secret_env?: unknown }).secret_env;
+    const refusedHeaders = this.#headers(server, (body.secret_headers ?? {}) as Record<string, string>);
+    if (refusedHeaders) return refusedHeaders;
     if (!this.gateway) {
       delete server.cwd; delete server.env; delete server.secret_env_keys;
       return null;
@@ -253,7 +290,7 @@ export class ConnectorsHost {
     if (Object.keys(env).some(key => /(^|_)(token|secret|password)($|_)/i.test(key) || server.env_keys.includes(key))) return bad('invalid or sensitive plain environment entry; use secret_env for secrets');
     if (secrets.some(key => !known(key) && !values[key])) return bad('new secret keys require secret_env values');
     if (Object.keys(values).some(key => !secrets.includes(key))) return bad('invalid or undeclared secret_env value');
-    for (const at of [...this.keychain.keys()]) if (at.startsWith(`${server.id} `) && !secrets.includes(at.split(' ')[1]!)) this.keychain.delete(at);
+    for (const at of [...this.keychain.keys()]) if (at.startsWith(`${server.id} `) && !at.includes(' header:') && !secrets.includes(at.split(' ')[1]!)) this.keychain.delete(at);
     for (const [key, value] of Object.entries(values)) this.keychain.set(`${server.id} ${key}`, value);
     server.secret_env_keys = secrets;
     return null;

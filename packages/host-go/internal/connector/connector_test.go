@@ -543,8 +543,8 @@ func TestRound2ConnectorProbesP02P16P115P117(t *testing.T) {
 	if r1.err != nil || r1.resp.Duplicate {
 		t.Fatalf("P1-6: request 1 should succeed with duplicate=false, got %+v err=%v", r1.resp, r1.err)
 	}
-	if err2 == nil {
-		t.Fatalf("P1-6: simultaneous identical request 2 MUST fail with conflict instead of deleting live reservation & waking twice, got %+v", resp2)
+	if err2 != nil || !resp2.Duplicate || !resp2.Deduplicated {
+		t.Fatalf("simultaneous retry must deduplicate without replacing the live reservation: %+v, %v", resp2, err2)
 	}
 	if bw.count() != 1 {
 		t.Fatalf("P1-6: expected exactly 1 bot wake for simultaneous identical sends, got %d", bw.count())

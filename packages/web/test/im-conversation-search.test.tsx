@@ -567,9 +567,9 @@ describe('files', () => {
 
   it('say which words of the message they were found by', async () => {
     await open(fakeHost(), { tab: 'files', type: 'review' });
-    const row = await screen.findByTestId('history-file-m4:f2');
-    expect(row).toHaveTextContent('before the review');
-    expect(within(row).getByTestId('search-hit')).toHaveTextContent('review');
+    // The file is on the list before the words are looked for too, in a row of its own.
+    await waitFor(() => expect(screen.getByTestId('history-file-m4:f2')).toHaveTextContent('before the review'));
+    expect(within(screen.getByTestId('history-file-m4:f2')).getByTestId('search-hit')).toHaveTextContent('review');
   });
 
   it('have a menu: show in the conversation, a tab of its own, download', async () => {
@@ -729,7 +729,8 @@ describe('where the Host has no tabs', () => {
 
   it('says when it shows only the newest', async () => {
     const host = fakeHost({ old: true, messages: lots(OLDER_SEARCH_LIMIT + 5) });
-    await open(host, { type: 'harbour' });
+    const { user } = await open(host);
+    await enter(user, 'harbour');
     await waitFor(() => expect(results()).toHaveLength(OLDER_SEARCH_LIMIT));
     expect(screen.getByTestId('search-newest-note')).toHaveTextContent('Showing only the 100 newest matches.');
   });

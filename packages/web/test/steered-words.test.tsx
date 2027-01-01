@@ -13,6 +13,7 @@ import { loadEvents } from '../src/api.js';
 import { SessionRow } from '../src/botsv8/SessionRow.js';
 import { useTranscriptHydration } from '../src/controllers/use-transcript-hydration.js';
 import { agentLook } from '../src/transcript/authors.js';
+import { clearSessionOutbox, keepSent, outboxOf } from '../src/session-outbox.js';
 import { applyEnvelope, createOptimisticEcho } from '../src/transcript/apply.js';
 import { transcriptItemIdentity } from '../src/transcript/identity.js';
 import { translationKey } from '../src/transcript/message-acts.js';
@@ -111,6 +112,20 @@ describe('a steered turn in an open session', () => {
     await waitFor(() => expect(said(result.current.items)).toEqual(ALL.slice(0, 4)));
     act(() => result.current.send(live.slice(second)));
     expect(said(result.current.items)).toEqual(ALL);
+  });
+
+  it('knows by the page, the first and an older one, that words have arrived', async () => {
+    for (const id of ['new', 'old', 'nowhere']) keepSent({ id, session: sessionId, text: id, at: 1, by: 'gone', state: 'unsure', draft: { text: id, document: { version: 1, segments: [] }, attachments: [], contextItems: [] } });
+    const has = (index: number, send_id: string) => ({ ...page[index]!, data: { ...page[index]!.data, send_id } });
+    vi.mocked(loadEvents).mockResolvedValueOnce({ events: [has(second, 'new')], nextCursor: 3, hasMore: true }).mockResolvedValueOnce(answer([has(first, 'old')]));
+    const { result } = renderHook(() => {
+      const [items, setItems] = useState<Record<string, TranscriptItem[]>>({});
+      return useTranscriptHydration({ activeSessionId: sessionId, connectionReady: true, itemsBySession: items, setItemsBySession: setItems, setPlanStateBySession: () => {}, sessions: [{ id: sessionId, executor: 'codex' }] as Session[] });
+    });
+    await waitFor(() => expect(outboxOf(sessionId).map(item => item.id)).toEqual(['old', 'nowhere']));
+    await act(async () => { result.current.loadOlder(sessionId, 'codex'); });
+    expect(outboxOf(sessionId).map(item => item.id)).toEqual(['nowhere']);
+    clearSessionOutbox();
   });
 
   it('takes the order of the page, with what is newer behind it and a note where it stood', async () => {

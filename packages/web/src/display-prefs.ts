@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { desktopBridge } from './desktop-bridge.js';
+import { SMALL } from './workbench/this-window.js';
 
 /** Client-only display preferences (localStorage-backed, no server round-trip).
  *  These belong to the current device rather than a project/Host config. */
@@ -96,7 +97,9 @@ export function useZoomPercent(): number {
 /**
  * Mount once at App scope. Electron owns the real page zoom; browser-only
  * development uses CSS zoom so the Appearance control remains previewable.
- * Native Cmd +/- changes are mirrored back into the same local preference.
+ * There every window has the same one: Electron sets it in all of them and
+ * tells their pages. A page only says what somebody chose on it; an echo of
+ * what it was told would undo a newer step.
  */
 export function useAppZoom(): void {
   const percent = useZoomPercent();
@@ -104,20 +107,26 @@ export function useAppZoom(): void {
   useEffect(() => {
     const zoom = desktopBridge()?.zoom;
     if (!zoom) return;
-    return zoom.onChanged(next => { setZoomPercent(next); });
+    let told: number | null = null, asked = 0;
+    const take = (next: number) => { told = normalizeZoomPercent(next); setZoomPercent(told); };
+    const choose = () => {
+      const chosen = getZoomPercent(), mine = ++asked;
+      if (chosen === told) return;
+      told = chosen;
+      void zoom.set(chosen).then(applied => { if (typeof applied === 'number' && mine === asked) take(applied); });
+    };
+    document.documentElement.style.removeProperty('zoom');
+    document.documentElement.style.removeProperty('--gian-browser-viewport-width');
+    document.documentElement.style.removeProperty('--gian-browser-viewport-height');
+    // A small window starts with the zoom of the others.
+    if (!SMALL) choose();
+    window.addEventListener(ZOOM_EVENT, choose);
+    const stop = zoom.onChanged(take);
+    return () => { window.removeEventListener(ZOOM_EVENT, choose); stop(); };
   }, []);
 
   useEffect(() => {
-    const zoom = desktopBridge()?.zoom;
-    if (zoom) {
-      document.documentElement.style.removeProperty('zoom');
-      document.documentElement.style.removeProperty('--gian-browser-viewport-width');
-      document.documentElement.style.removeProperty('--gian-browser-viewport-height');
-      void zoom.set(percent).then(applied => {
-        if (typeof applied === 'number') setZoomPercent(applied);
-      });
-      return;
-    }
+    if (desktopBridge()?.zoom) return;
     const scale = percent / 100;
     document.documentElement.style.zoom = String(scale);
     // CSS `zoom` enlarges a 100vw/100vh child beyond the physical viewport.

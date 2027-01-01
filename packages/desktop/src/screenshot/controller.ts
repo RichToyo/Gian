@@ -120,8 +120,10 @@ export interface ScreenshotControllerDependencies {
   createPinWindow(options: BrowserWindowConstructorOptions): ScreenshotPinWindow;
   getScreenPermissionStatus(): ScreenPermissionStatus;
   showScreenPermissionHelp(): Promise<void>;
+  /** Which of Gian's windows was used last. */
+  windowInFront(): string | null;
   /** Hide Gian and return an opaque token used to restore its exact prior state. */
-  prepareMainWindow(): Promise<unknown>;
+  prepareMainWindow(windowId: string | null): Promise<unknown>;
   restoreMainWindow(token: unknown, outcome: 'cancel' | 'success' | 'clipboard'): Promise<void>;
   waitForDesktopToSettle(token: unknown): Promise<void>;
   watchDisplayChanges(listener: () => void): () => void;
@@ -131,9 +133,9 @@ export interface ScreenshotControllerDependencies {
   now(): Date;
   /** Synchronously publish the exact final PNG to the operating system. */
   writePngToClipboard(bytes: Uint8Array): { toJPEG(quality: number): Uint8Array } | null;
-  onImCancelled?(): void;
-  onCaptured(capture: GianScreenshotCapture): Promise<void> | void;
-  onError(error: GianScreenshotErrorCode): Promise<void> | void;
+  onImCancelled?(windowId: string | null): void;
+  onCaptured(capture: GianScreenshotCapture, windowId: string | null): Promise<void> | void;
+  onError(error: GianScreenshotErrorCode, windowId: string | null): Promise<void> | void;
   /** One line per capture that was shown, for the local log. */
   onTiming?(line: string): void;
 }
@@ -158,6 +160,8 @@ interface ActiveCapture {
   abort: AbortController;
   /** A save dialog is open or a pin is being drawn. Nothing else may finish. */
   saving?: boolean;
+  /** Gian's window that it is for. Null: there is none. */
+  windowId: string | null;
   target: GianScreenshotTarget | null;
   /** Who took the pictures and how, for the timing line. */
   way: string;
@@ -336,7 +340,7 @@ function screenshotFilename(now: Date, mime: GianScreenshotCapture['mime']): str
 
 export class ScreenshotController {
   private shortcut: string;
-  private target: GianScreenshotTarget | null = null;
+  private readonly targets = new Map<string, GianScreenshotTarget>();
   private active: ActiveCapture | null = null;
   private readonly overlays = new Map<number, ReusableOverlay>();
   readonly pins: ScreenshotPins;
@@ -372,7 +376,7 @@ export class ScreenshotController {
     } catch {
       this.shortcutRegistered = false;
     }
-    if (!this.shortcutRegistered) this.reportError('shortcut-unavailable');
+    if (!this.shortcutRegistered) this.reportError('shortcut-unavailable', this.dependencies.windowInFront());
     return this.shortcutRegistered;
   }
 
@@ -391,14 +395,17 @@ export class ScreenshotController {
     return this.registerShortcut();
   }
 
-  setTarget(target: GianScreenshotTarget | null): void {
-    this.target = target ? cloneTarget(target) : null;
+  /** What is open in a window: a picture for that window goes there. */
+  setTarget(windowId: string, target: GianScreenshotTarget | null): void {
+    if (target) this.targets.set(windowId, cloneTarget(target));
+    else this.targets.delete(windowId);
   }
 
-  invalidateTarget(): void {
-    this.target = null;
+  /** The window's page is gone, also for a capture that runs for it. */
+  invalidateTarget(windowId: string): void {
+    this.targets.delete(windowId);
     const capture = this.active;
-    if (capture && !capture.cleaned && !capture.finishing) {
+    if (capture && capture.windowId === windowId && !capture.cleaned && !capture.finishing) {
       capture.target = null;
     }
   }
@@ -428,14 +435,17 @@ export class ScreenshotController {
     };
   }
 
-  async start(target = this.target): Promise<GianScreenshotStartResult> {
+  /** @param windowId the window it is for: the one that asks, else the one used last. */
+  async start(target?: GianScreenshotTarget, windowId = this.dependencies.windowInFront()): Promise<GianScreenshotStartResult> {
     if (this.disposed) return { ok: false, error: 'capture-failed' };
     if (this.active) {
-      this.reportError('busy');
+      this.reportError('busy', windowId);
       return { ok: false, error: 'busy' };
     }
+    target ??= this.targets.get(windowId ?? '');
     const capture: ActiveCapture = {
       id: this.dependencies.randomId(),
+      windowId,
       abort: new AbortController(),
       target: target ? cloneTarget(target) : null,
       way: 'desktopCapturer',
@@ -455,7 +465,7 @@ export class ScreenshotController {
       if (this.warmUpPromise) await this.warmUpPromise.catch(() => undefined);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       marks.ready = performance.now();
-      capture.restoreToken = await this.dependencies.prepareMainWindow();
+      capture.restoreToken = await this.dependencies.prepareMainWindow(windowId);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       await this.dependencies.waitForDesktopToSettle(capture.restoreToken);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
@@ -538,7 +548,7 @@ export class ScreenshotController {
           : 'capture-failed';
       await this.cleanupCapture(capture, 'cancel');
       if (error === 'permission-denied') await this.dependencies.showScreenPermissionHelp();
-      this.reportError(error);
+      this.reportError(error, windowId);
       return { ok: false, error };
     }
   }
@@ -753,7 +763,7 @@ export class ScreenshotController {
         mime = 'image/jpeg';
         if (!bytes.byteLength || bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
           await this.cleanupCapture(capture, 'cancel');
-          this.reportError('attachment-too-large');
+          this.reportError('attachment-too-large', capture.windowId);
           return true;
         }
       }
@@ -770,7 +780,7 @@ export class ScreenshotController {
         filename: screenshotFilename(this.dependencies.now(), mime),
         mime,
         bytes,
-      });
+      }, capture.windowId);
     }
     return true;
   }
@@ -807,7 +817,7 @@ export class ScreenshotController {
     capture.abortCode = error;
     capture.finishing = true;
     await this.cleanupCapture(capture, 'cancel');
-    this.reportError(error);
+    this.reportError(error, capture.windowId);
   }
 
   /** Resolves when the overlay has drawn, when it is overdue or when the
@@ -861,7 +871,7 @@ export class ScreenshotController {
       await this.dependencies.restoreMainWindow(capture.restoreToken, outcome);
     } finally {
       if (this.active === capture) this.active = null;
-      if (outcome !== 'success' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.();
+      if (outcome !== 'success' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.(capture.windowId);
     }
   }
 
@@ -881,9 +891,9 @@ export class ScreenshotController {
     }));
   }
 
-  private reportError(error: GianScreenshotErrorCode): void {
+  private reportError(error: GianScreenshotErrorCode, windowId: string | null): void {
     try {
-      void this.dependencies.onError(error);
+      void this.dependencies.onError(error, windowId);
     } catch {
       // Screenshot error reporting must never destabilize the Desktop shell.
     }

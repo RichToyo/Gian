@@ -68,7 +68,7 @@ func (f typedPAFixture) call(t *testing.T, id any, name string, args any) mcp.To
 
 func TestPATypedToolDiscovery(t *testing.T) {
 	f := newTypedPAFixture(t)
-	names := []string{"im_send", "im_read", "im_find", "worker_routes", "worker_delegate", "worker_status", "worker_control", "work_manage", "owner_ask", "timer_set", "schedule_manage", "memory_list", "memory_read", "memory_write", "gian_pa_call"}
+	names := []string{"im_send", "im_read", "im_find", "worker_routes", "worker_delegate", "worker_status", "worker_control", "work_manage", "owner_ask", "timer_set", "schedule_manage", "memory_list", "memory_read", "memory_write", "memory_claim_record", "memory_claim_search", "memory_claim_forget", "gian_pa_call"}
 	rec := postMCP(t, f.mux, f.token, "127.0.0.1:8990", "", paArgs{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	var reply struct {
 		Result struct {
@@ -99,7 +99,7 @@ func TestPATypedToolDiscovery(t *testing.T) {
 		if def.Annotations == nil {
 			t.Fatalf("%s has no annotations on the wire", def.Name)
 		}
-		readOnly := slices.Contains([]string{"im_read", "im_find", "worker_routes", "worker_status", "memory_list", "memory_read"}, def.Name)
+		readOnly := slices.Contains([]string{"im_read", "im_find", "worker_routes", "worker_status", "memory_list", "memory_read", "memory_claim_search"}, def.Name)
 		for key, want := range map[string]bool{
 			"readOnlyHint": readOnly, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true,
 		} {

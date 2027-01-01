@@ -888,6 +888,7 @@ func newM4M5Runtime(
 			}()
 		})
 	}
+	rt.startLifecycleMaintenance(bgCtx)
 	rt.bgWG.Add(2)
 	go func() {
 		defer rt.bgWG.Done()
@@ -1277,6 +1278,20 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 			return "", fmt.Errorf("pa engine unavailable")
 		}
 		ctx = pa.WithBotWakeDisplay(ctx, botID, scheduleDisplayText(sched, trigKind))
+		if sched.IsolatedSession {
+			deliv, err := a.pa.SendBotMaintenanceMessage(ctx, botID, pa.BotMessageRequest{
+				QuietCompletion: true,
+				Text:            sched.Prompt,
+				TurnSource:      "schedule",
+				SourceLabel:     sched.Name,
+				DeliveryID:      run.DeliveryID,
+				TriggerKind:     trigKind,
+			})
+			if err != nil {
+				return "", err
+			}
+			return deliv.DeliveryID, nil
+		}
 		deliv, err := a.pa.SendBotMessage(ctx, botID, pa.BotMessageRequest{
 			QuietCompletion: true,
 			Text:            sched.Prompt,
@@ -1522,6 +1537,7 @@ func (d *sessionManagerPADriver) CreateSession(ctx context.Context, req pa.Creat
 		ThinkingEffort:     optStrPtr(req.ThinkingEffort),
 		SessionConfig:      req.SessionConfig,
 		TurnConfig:         req.TurnConfig,
+		Hidden:             req.Hidden,
 		QuietForOwner:      req.QuietForOwner,
 		Origin:             "pa-driver",
 		CreatedByActorKind: optStrPtr(actorKind),

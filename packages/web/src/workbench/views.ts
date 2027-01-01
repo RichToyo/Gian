@@ -6,7 +6,8 @@
  * Settings lies over the other three as well, and has a page of its own over it.
  *
  * Which view something belongs to depends on the thing alone (`viewOf`), so
- * opening it goes there from anywhere, and a tab never changes its view.
+ * opening it goes there from anywhere, and a tab never changes its view. A small
+ * window (this-window.ts) has one view, for tabs of every kind.
  */
 import {
   activeTab,
@@ -31,6 +32,7 @@ import {
   type TabRef,
   type WorkbenchState,
 } from './model.js';
+import { SMALL } from './this-window.js';
 
 export type ViewId = 'im' | 'bots' | 'files';
 export const VIEWS: readonly ViewId[] = ['im', 'bots', 'files'];
@@ -41,10 +43,12 @@ export type ListPage = (typeof LIST_PAGES)[number];
 export const isListPage = (kind: string | undefined): kind is ListPage => LIST_PAGES.includes(kind as ListPage);
 
 export function viewOf(ref: TabRef): ViewId {
+  if (SMALL) return 'bots';
   switch (ref.kind) {
     case 'conversation':
     case 'im': return 'im';
     case 'file':
+    case 'attachment':
     case 'doc': return 'files';
     // Sessions, bots and what belongs to them.
     case 'chat':
@@ -55,6 +59,9 @@ export function viewOf(ref: TabRef): ViewId {
     case 'sidechat': return 'bots';
   }
 }
+
+/** Where the conversations are, and where the sessions are. */
+export const IM_VIEW: ViewId = SMALL ? 'bots' : 'im';
 
 export interface Screens {
   views: Readonly<Record<ViewId, WorkbenchState>>;

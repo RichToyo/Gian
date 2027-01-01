@@ -61,3 +61,19 @@
 /* ---------- Archive: search and the two filters over the list ---------- */
 .set-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: var(--section-below); }
 .set-search-grow { flex: 1 1 200px; }
+
+/* ---------- Delegation ---------- */
+/* The switches end where those of every page do. */
+.dlg-agent > .ui-open-control { padding-right: 8px; }
+/* Numbers of two or three digits. */
+.ui-field > .dlg-number { width: 96px; }
+.dlg-checks { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.dlg-checks > .ui-check-row > .ui-check-words { flex: none; }
+/* What is asked, before the answer. */
+.dlg-failed { margin-bottom: 16px; }
+.dlg-ask { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 24px; align-items: start; margin: 8px 0 12px; }
+/* The answer to the question before, while the next one is on its way. */
+.dlg-routes.is-old { opacity: 0.6; }
+.ui-alert + .dlg-routes { margin-top: 8px; }
+.dlg-reasons { margin: 0; padding-left: 16px; color: var(--text-2); font-size: var(--fs-small); line-height: 1.5; }
+@container ui-page (max-width: 480px) { .dlg-ask { grid-template-columns: minmax(0, 1fr); } }

@@ -6,16 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pafront"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/parequest"
@@ -416,7 +412,7 @@ func sanitizeFrontError(err error, userText string) string {
 	return out
 }
 
-func (f *paFront) logFailure(r parequest.Request, provider, stage string, err error, userText string) {
+func (f *paFront) logFailure(r parequest.Request, provider, stage string, err error, _ string) {
 	if err == nil {
 		return
 	}
@@ -424,12 +420,27 @@ func (f *paFront) logFailure(r parequest.Request, provider, stage string, err er
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// Proxy diagnostics can contain arbitrary prompt or reply fragments, even
+	// when credential patterns are redacted. Log only fixed failure summaries.
+	summary := "front stage failed"
+	switch stage {
+	case "front_token":
+		summary = "front token generation failed"
+	case "initialize":
+		summary = "front initialization failed"
+	case "session_create":
+		summary = "host_only launch failed"
+	case "capability":
+		summary = "front capability denied"
+	case "timeout":
+		summary = "front deadline exceeded"
+	}
 	logger.Warn("pa front turn failed",
 		"bot_id", r.BotID,
 		"request_id", r.ID,
 		"provider", provider,
 		"stage", stage,
-		"error", sanitizeFrontError(err, userText),
+		"error", summary,
 	)
 }
 
@@ -454,100 +465,50 @@ func frontSessionProof(s proxy.WireSession, sid, stream, tier string) bool {
 func (f *paFront) sameAgent(ctx context.Context, botID string, cfg pa.FrontSettings) bool {
 	b, err := f.engine.GetBot(ctx, botID)
 	return err == nil && b.AgentID == cfg.AgentID && b.Front.Provider == cfg.Provider &&
-		b.Front.AgentReady
+		b.Front.AgentReady && b.Front.CanProbe() && sameFrontConfig(b.Front, cfg)
 }
 
-func (f *paFront) turn(ctx context.Context, r parequest.Request, text string, g pafront.Grant, cfg pa.FrontSettings) error {
+func (f *paFront) turn(ctx context.Context, r parequest.Request, text string, g pafront.Grant, cfg pa.FrontSettings) (turnErr error) {
+	start := time.Now()
+	timing := frontTiming{stage: "spec"}
+	defer func() { f.logTiming(r, cfg.Provider, timing, start, turnErr) }()
 	if !cfg.CanProbe() || f.sessions == nil || !f.sameAgent(ctx, r.BotID, cfg) {
 		f.logFailure(r, cfg.Provider, "spec", pafront.ErrIneligible, text)
 		return pafront.ErrIneligible
 	}
-	tokenFn := f.frontToken
-	if tokenFn == nil {
-		tokenFn = mcp.FrontToken
-	}
-	token, err := tokenFn()
-	if err != nil || token == "" {
-		logErr := err
-		if logErr == nil {
-			logErr = errors.New("empty front token")
-		}
-		f.logFailure(r, cfg.Provider, "front_token", logErr, text)
-		return logErr
-	}
-	bearer := "Bearer " + token
-	dir, err := os.MkdirTemp("", "gian-pa-front-")
-	if err != nil {
-		f.logFailure(r, cfg.Provider, "spec", err, text)
-		return err
-	}
-	defer os.RemoveAll(dir)
-	spec, err := f.sessions.IsolatedProxySpec(ctx, cfg.AgentID, cfg.Provider, dir)
-	if err != nil {
-		f.logFailure(r, cfg.Provider, "spec", err, text)
-		return err
-	}
-	spec.EnvOptions.PluginDataDir = dir
 	parentCtx := ctx
-	ctx, cancel := context.WithCancel(parentCtx)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sid, tid := uuid.NewString(), uuid.NewString()
-	var cancelReason atomic.Pointer[string]
-	setCancelReason := func(reason string) {
-		if reason != "" {
-			cancelReason.CompareAndSwap(nil, &reason)
+	var slot *frontSlot
+	var release func()
+	if f.pool != nil {
+		slot, release = f.pool.claim(ctx, cfg)
+		if slot != nil {
+			timing.warmHit = true
 		}
 	}
-	spec.OnSessionFault = func(fault proxy.SessionFault) {
-		if fault.Err != nil {
-			setCancelReason("session fault: " + fault.Err.Error())
-		} else {
-			setCancelReason("session fault")
+	var err error
+	if slot == nil {
+		slot, timing.stage, err = f.prepareSlot(ctx, ctx, cfg, &timing)
+		if err != nil {
+			f.logFailure(r, cfg.Provider, timing.stage, err, text)
+			if timing.stage == "initialize" || timing.stage == "session_create" || timing.stage == "capability" {
+				return pafront.ErrDenied
+			}
+			return err
 		}
-		cancel()
+		release = slot.close
 	}
-	spec.OnNotification = func(n *proxy.Notification) {
-		if n.SessionID == sid && n.TurnID == tid && (n.Method == proxy.NotifyTurnCompleted || n.Method == proxy.NotifyTurnFailed) {
-			setCancelReason(fmt.Sprintf("turn ended with %s before ack", n.Method))
-			cancel()
-		}
+	defer func() { cancel(); release() }()
+	if f.pool != nil {
+		// Replenishment is independent of this turn and never waits on the hot path.
+		defer f.pool.request(cfg, true)
 	}
-	client, err := proxy.Spawn(ctx, spec)
-	if err != nil {
-		f.logFailure(r, cfg.Provider, "spawn", err, text)
-		return err
-	}
-	defer client.Close(ctx)
 	defer g.HandoffToS2(ctx)
-	info, err := client.Initialize(ctx)
-	if err != nil || info.Plugin.ID != cfg.Provider {
-		logErr := err
-		if logErr == nil {
-			logErr = fmt.Errorf("unexpected proxy plugin id %q (want %q)", info.Plugin.ID, cfg.Provider)
-		}
-		f.logFailure(r, cfg.Provider, "initialize", logErr, text)
-		return pafront.ErrDenied
-	}
-	capability := proxy.InspectFront(cfg.Provider, info.Capabilities)
-	f.engine.RecordFrontCapability(cfg.AgentID, cfg.Provider, capability)
-	if !capability.Eligible {
-		f.logFailure(r, cfg.Provider, "capability",
-			fmt.Errorf("front capability ineligible (enforcement=%q): %w", capability.Enforcement, pafront.ErrDenied), text)
-		return pafront.ErrDenied
-	}
-
-	// A fresh loopback capability lives for this turn only. Neither the ordinary
-	// PA issuer nor a model-supplied request/session identifier participates.
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		f.logFailure(r, cfg.Provider, "session_create", err, text)
-		return err
-	}
-	host := listener.Addr().String()
+	tid := uuid.NewString()
 	admitted := make(chan struct{})
-	var used atomic.Bool
 	finished := make(chan error, 1)
-	var stream string
+	var used atomic.Bool
 	call := func(name string, args json.RawMessage) (raw json.RawMessage, err error) {
 		if !used.CompareAndSwap(false, true) {
 			return nil, pafront.ErrDenied
@@ -558,41 +519,47 @@ func (f *paFront) turn(ctx context.Context, r parequest.Request, text string, g 
 			return nil, pafront.ErrLate
 		}
 		defer func() { finished <- err }()
-		snapshot, err := client.SessionGet(ctx, sid)
-		if err != nil || !frontSessionProof(snapshot.Session, sid, stream, capability.Enforcement) ||
+		snapshot, err := slot.client.SessionGet(ctx, slot.sid)
+		if err != nil || !frontSessionProof(snapshot.Session, slot.sid, slot.session.StreamID, slot.enforcement) ||
 			!f.sameAgent(ctx, r.BotID, cfg) || ctx.Err() != nil {
 			return nil, pafront.ErrDenied
 		}
 		return g.Call(ctx, name, args)
 	}
-	server := &http.Server{Handler: mcp.FrontHandler(host, bearer, call), ReadTimeout: parequest.FrontLimit, MaxHeaderBytes: 16384}
-	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
-	service := proxy.HostServiceDescriptor{ID: "gian", Protocol: "mcp", Transport: proxy.HostServiceTransport{
-		Type: "streamable-http", URL: "http://" + host + "/internal/mcp", Headers: map[string]string{"Authorization": bearer}}}
-	created, err := client.SessionCreate(ctx, proxy.SessionCreateParams{ToolProfile: hostOnly, SessionID: sid,
-		Workspace: proxy.WorkspaceSpec{CWD: dir, Roots: []string{dir}}, HostServices: []proxy.HostServiceDescriptor{service}})
-	if err != nil || created.Session.ToolProfile != hostOnly || created.Session.ID != sid || created.Session.StreamID == "" {
-		logErr := err
-		if logErr == nil {
-			logErr = fmt.Errorf("invalid front session response (profile=%q stream_present=%t): %w",
-				created.Session.ToolProfile, created.Session.StreamID != "", pafront.ErrDenied)
+	notify := func(n *proxy.Notification) {
+		if n.SessionID == slot.sid && n.TurnID == tid && (n.Method == proxy.NotifyTurnCompleted || n.Method == proxy.NotifyTurnFailed) {
+			cancel()
 		}
-		f.logFailure(r, cfg.Provider, "session_create", logErr, text)
-		return pafront.ErrDenied
 	}
-	stream = created.Session.StreamID
-	liveOpts, resolvedForModel := resolveFrontTurnOptions(ctx, client, cfg, created.Session, f.sessions)
-	config := buildFrontTurnConfig(cfg.Provider, cfg, liveOpts, resolvedForModel)
+	if !slot.attach(call, notify) {
+		release()
+		timing.warmHit = false
+		slot, timing.stage, err = f.prepareSlot(ctx, ctx, cfg, &timing)
+		if err != nil {
+			release = func() {}
+			f.logFailure(r, cfg.Provider, timing.stage, err, text)
+			if timing.stage == "initialize" || timing.stage == "session_create" || timing.stage == "capability" {
+				return pafront.ErrDenied
+			}
+			return err
+		}
+		release = slot.close
+		if !slot.attach(call, notify) {
+			return pafront.ErrDenied
+		}
+	}
+	stop := context.AfterFunc(slot.ctx, cancel)
+	defer stop()
 	if !f.sameAgent(ctx, r.BotID, cfg) {
 		f.logFailure(r, cfg.Provider, "enforcement_update", pafront.ErrIneligible, text)
 		return pafront.ErrIneligible
 	}
+	timing.stage = "enforcement_update"
 	// Record the isolated negotiation on this request only. Do not attribute
 	// a later agent's capabilities to earlier acks.
 	result, err := f.db.Writer().ExecContext(ctx, `UPDATE pa_requests SET enforcement = ?
 		WHERE id = ? AND bot_id = ? AND epoch = ? AND ack_state = 'open'`,
-		capability.Enforcement, r.ID, r.BotID, r.Epoch)
+		slot.enforcement, r.ID, r.BotID, r.Epoch)
 	if err != nil {
 		f.logFailure(r, cfg.Provider, "enforcement_update", err, text)
 		return err
@@ -613,27 +580,35 @@ func (f *paFront) turn(ctx context.Context, r parequest.Request, text string, g 
 		return err
 	}
 	prompt := ackSystemPrompt + "\n" + ownerPromptMarker + " " + string(message)
-	_, err = client.TurnStart(ctx, proxy.TurnStartParams{SessionID: sid, StreamID: stream, TurnID: tid,
-		Config: config, Input: []proxy.InputItem{{Type: "text", Text: prompt}}})
+	timing.stage = "turn_start"
+	turnStart := time.Now()
+	_, err = slot.client.TurnStart(ctx, proxy.TurnStartParams{SessionID: slot.sid, StreamID: slot.session.StreamID, TurnID: tid,
+		Config: slot.config, Input: []proxy.InputItem{{Type: "text", Text: prompt}}})
+	timing.turnStart = time.Since(turnStart)
 	if err != nil {
 		f.logFailure(r, cfg.Provider, "turn_start", err, text)
 		return err
 	}
 	close(admitted)
+	timing.stage = "ack"
+	ackStart := time.Now()
+	defer func() { timing.ack = time.Since(ackStart) }()
 	select {
 	case err = <-finished:
 		flush, stop := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer stop()
-		_ = server.Shutdown(flush)
+		_ = slot.server.Shutdown(flush)
 		if err != nil {
 			stage := "wait"
 			if errors.Is(err, context.DeadlineExceeded) {
 				stage = "timeout"
 			}
+			timing.stage = stage
 			f.logFailure(r, cfg.Provider, stage, err, text)
 		}
 		return err
-	case <-client.WaitDone():
+	case <-slot.client.WaitDone():
+		timing.stage = "wait"
 		f.logFailure(r, cfg.Provider, "wait", fmt.Errorf("proxy exited before ack: %w", pafront.ErrLate), text)
 		return pafront.ErrLate
 	case <-ctx.Done():
@@ -642,9 +617,8 @@ func (f *paFront) turn(ctx context.Context, r parequest.Request, text string, g 
 		logErr := err
 		if errors.Is(parentCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 			stage = "timeout"
-		} else if reason := cancelReason.Load(); reason != nil && *reason != "" {
-			logErr = fmt.Errorf("%s: %w", *reason, err)
 		}
+		timing.stage = stage
 		f.logFailure(r, cfg.Provider, stage, logErr, text)
 		return err
 	}

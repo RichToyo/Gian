@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -83,8 +85,24 @@ func (s *Server) stdioTools(ctx context.Context, a Actor) []connector.StdioTool 
 	for range min(4, len(ids)) {
 		wg.Go(func() {
 			for i := range jobs {
-				if ctx.Err() == nil {
-					results[i], _ = s.conn.StdioTools(ctx, a.SessionID, ids[i])
+				start := time.Now()
+				err := ctx.Err()
+				if err == nil {
+					results[i], err = s.conn.StdioTools(ctx, a.SessionID, ids[i])
+				}
+				if err != nil {
+					category := "connector_failed"
+					switch {
+					case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+						category = "timeout"
+					case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+						category = "canceled"
+					}
+					logger := s.dispatcher.logger
+					if logger == nil {
+						logger = slog.Default()
+					}
+					logger.Warn("stdio discovery failed", "connector_id", ids[i], "category", category, "elapsed_ms", time.Since(start).Milliseconds())
 				}
 			}
 		})

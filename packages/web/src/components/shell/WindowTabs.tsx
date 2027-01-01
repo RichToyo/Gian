@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useT } from '../../i18n/index.js';
 import type { Pane, Tab } from '../../workbench/model.js';
 import { useScreen } from '../../workbench/on-screen.js';
@@ -15,7 +15,7 @@ export const tabPanelId = (tab: Tab): string => `tab-page-${encodeURIComponent(t
  * when a tab opens or closes; with no tab it has only the +. A tab goes to the
  * other pane too, and a row of a list can be dropped between two tabs.
  */
-export function WindowTabs({ pane, other, drag, describe, tabMenu, stripMenu, onActivate, onClose, onNewTab, onTabPointerDown }: {
+export function WindowTabs({ pane, other, drag, describe, tabMenu, stripMenu, onActivate, onClose, onNewTab, rowEnd, onTabPointerDown }: {
   pane: Pane;
   /** The pane behind this one, where the window has room for one. */
   other?: Pane;
@@ -25,7 +25,10 @@ export function WindowTabs({ pane, other, drag, describe, tabMenu, stripMenu, on
   stripMenu: (pane: Pane) => MenuEntry[];
   onActivate: (tab: Tab) => void;
   onClose: (tab: Tab) => void;
-  onNewTab: () => void;
+  /** Without it the row has no +: a small window. */
+  onNewTab?: () => void;
+  /** At the end of the row. */
+  rowEnd?: ReactNode;
   onTabPointerDown: (event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => void;
 }) {
   const t = useT();
@@ -49,7 +52,8 @@ export function WindowTabs({ pane, other, drag, describe, tabMenu, stripMenu, on
       dropAt={dropAt}
       tabMenu={id => tabMenu(tabOf(id), pane)}
       rowMenu={() => stripMenu(pane)}
-      add={{ label: t('tabs.new'), command: 'tab.new', testId: 'tab-new', onClick: onNewTab }}
+      add={onNewTab && { label: t('tabs.new'), command: 'tab.new', testId: 'tab-new', onClick: onNewTab }}
+      actions={rowEnd}
       onActivate={id => onActivate(tabOf(id))}
       onClose={id => onClose(tabOf(id))}
       onTabPointerDown={(event, id) => onTabPointerDown(event, tabOf(id), pane)}

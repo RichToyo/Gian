@@ -4,7 +4,6 @@ import { createRequire, Module } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { WebContents } from 'electron';
 import { MAX_LOCAL_PATHS, pickProgram, readLocalPaths } from '../src/local-files.js';
 
 test('picked files and folders come back as absolute paths: nothing read, nothing capped', () => {
@@ -35,13 +34,11 @@ test('picked files and folders come back as absolute paths: nothing read, nothin
   }
 });
 
-const sender = { mainFrame: {} } as WebContents;
-const event = { sender, senderFrame: sender.mainFrame };
-const trusted = (contents: WebContents) => contents === sender;
+const stillThere = () => true;
 
 test('program picker accepts extensionless binaries and app bundles without filters', async () => {
   for (const path of ['/usr/bin/example', '/Applications/Example.app']) {
-    const selected = await pickProgram(event, undefined, trusted, async options => {
+    const selected = await pickProgram(undefined, stillThere, async options => {
       assert.deepEqual(options, { title: 'Choose a program', properties: ['openFile', 'showHiddenFiles'] });
       return { canceled: false, filePaths: [path] };
     });
@@ -51,26 +48,26 @@ test('program picker accepts extensionless binaries and app bundles without filt
 
 test('program picker returns null on cancellation or empty selection', async () => {
   for (const result of [{ canceled: true, filePaths: ['/ignored'] }, { canceled: false, filePaths: [] }]) {
-    assert.equal(await pickProgram(event, {}, trusted, async () => result), null);
+    assert.equal(await pickProgram({}, stillThere, async () => result), null);
   }
 });
 
 test('program picker propagates native dialog failures instead of reporting cancellation', async () => {
-  await assert.rejects(pickProgram(event, {}, trusted, async () => {
+  await assert.rejects(pickProgram({}, stillThere, async () => {
     throw new Error('Panel unavailable');
   }), /Panel unavailable/);
 });
 
 test('program picker resolves existing absolute hints and ignores invalid or missing paths', async () => {
   const options = { title: '  Select agent  ', defaultPath: '  ' + process.execPath + '  ' };
-  const selected = await pickProgram(event, options, trusted, async settings => {
+  const selected = await pickProgram(options, stillThere, async settings => {
     assert.equal(settings.defaultPath, process.execPath);
     assert.equal(settings.title, 'Select agent');
     return { canceled: false, filePaths: [process.execPath] };
   });
   assert.equal(selected, process.execPath);
   for (const defaultPath of [process.execPath + '/missing', 'relative', '/bad\0path', 42]) {
-    const result = await pickProgram(event, { defaultPath, title: 'bad\ntext' }, trusted, async settings => {
+    const result = await pickProgram({ defaultPath, title: 'bad\ntext' }, stillThere, async settings => {
       assert.equal('defaultPath' in settings, false);
       assert.equal(settings.title, 'Choose a program');
       return { canceled: false, filePaths: [process.execPath] };
@@ -79,15 +76,9 @@ test('program picker resolves existing absolute hints and ignores invalid or mis
   }
 });
 
-test('program picker denies other windows, subframes and detached frames before opening a dialog', async () => {
-  const other = { mainFrame: {} } as WebContents;
-  for (const caller of [
-    { sender: other, senderFrame: other.mainFrame },
-    { sender, senderFrame: other.mainFrame },
-    { sender, senderFrame: null },
-  ]) {
-    assert.equal(await pickProgram(caller, {}, trusted, async () => assert.fail('Unexpected dialog')), null);
-  }
+// Who may ask is decided before (gian-windows.test.ts); the page can go while the path is looked at.
+test('program picker opens no panel for a page that is gone', async () => {
+  assert.equal(await pickProgram({ defaultPath: process.execPath }, () => false, async () => assert.fail('Unexpected dialog')), null);
 });
 
 test('the preload exposes the frozen files bridge and forwards program picker options', async () => {

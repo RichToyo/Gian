@@ -46,7 +46,8 @@ export type ScheduleTrigger =
 
 export type ScheduleCreatorKind = 'internal_session';
 
-export type ScheduleExecutionMode = 'bound_session' | 'fork';
+/** `isolated_session` (v0.8.8): in a session of its own, beside the bot's conversation. */
+export type ScheduleExecutionMode = 'bound_session' | 'fork' | 'isolated_session';
 
 export interface ScheduleForkAnchor {
   turn_id: string;
@@ -79,6 +80,8 @@ export interface Schedule {
   updated_at: string;
   archived_at: string | null;
   revision: number;
+  /** Its runs have a session of their own, not the bot's conversation (v0.8.8). */
+  isolated_session?: boolean;
 }
 
 export type ScheduleRunStatus =
@@ -298,6 +301,7 @@ const SCHEDULE_KEYS = new Set([
   'workspace_name', 'prompt', 'trigger', 'timezone', 'overlap_policy',
   'misfire_policy', 'next_run_at', 'last_run_at', 'creator_kind',
   'creator_actor_id', 'created_at', 'updated_at', 'archived_at', 'revision',
+  'isolated_session',
 ]);
 
 const SCHEDULE_RUN_KEYS = new Set([
@@ -343,7 +347,8 @@ export function isSchedule(value: unknown): value is Schedule {
     && typeof value.created_at === 'string'
     && typeof value.updated_at === 'string'
     && (value.archived_at === null || typeof value.archived_at === 'string')
-    && Number.isSafeInteger(value.revision);
+    && Number.isSafeInteger(value.revision)
+    && (value.isolated_session === undefined || typeof value.isolated_session === 'boolean');
 }
 
 export function isScheduleRun(value: unknown): value is ScheduleRun {
@@ -357,7 +362,8 @@ export function isScheduleRun(value: unknown): value is ScheduleRun {
         'interrupted', 'skipped_overlap', 'missed', 'unknown'].includes(value.status))
     && (value.execution_mode === null
       || value.execution_mode === 'bound_session'
-      || value.execution_mode === 'fork')
+      || value.execution_mode === 'fork'
+      || value.execution_mode === 'isolated_session')
     && (value.target_session_id === null || typeof value.target_session_id === 'string')
     && (value.fork_anchor === null || isScheduleForkAnchor(value.fork_anchor))
     && (value.turn_id === null || typeof value.turn_id === 'string')

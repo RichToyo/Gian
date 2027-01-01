@@ -62,4 +62,8 @@ button.conn-perm-server:focus-visible { outline: 2px solid var(--focus-ring); ou
 .conn-bot-pick > .ui-check { margin-top: 0; }
 .conn-bot-words { display: flex; align-items: center; gap: 8px; }
 .conn-bot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Where it ends by itself: a number, and of what. */
+.conn-end { display: flex; align-items: center; gap: 8px; }
+.conn-end > .ui-input, .conn-end-events { box-sizing: border-box; flex: none; width: 128px; }
+.conn-end > .ui-select { flex: none; width: 128px; }
 @media (max-width: 480px) { .conn-kinds { grid-template-columns: 1fr; } }

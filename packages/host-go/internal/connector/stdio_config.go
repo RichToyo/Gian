@@ -22,9 +22,11 @@ type StdioSecrets interface {
 }
 
 type stdioConfig struct {
-	Cwd        string            `json:"cwd,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	SecretRefs map[string]string `json:"secret_refs,omitempty"`
+	Cwd              string            `json:"cwd,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	SecretRefs       map[string]string `json:"secret_refs,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	SecretHeaderRefs map[string]string `json:"secret_header_refs,omitempty"`
 }
 
 var sensitiveEnv = regexp.MustCompile(`(?i)(^|_)(token|secret|password|passwd|api_?key|private_?key|credentials?)($|_)`)
@@ -98,18 +100,22 @@ var errKeychain = probeFailure{reason: "secret_unavailable", text: "connector se
 // Rotate by reference, not in place. A failed SQLite write can discard
 // the staged items without ever reading the old values into the API.
 func (p *stdioPool) stageSecrets(ctx context.Context, c ExternalConnector, values map[string]string) (map[string]string, error) {
+	return p.stageSecretValues(ctx, c.SecretEnvKeys, c.secretRefs, values)
+}
+
+func (p *stdioPool) stageSecretValues(ctx context.Context, keys []string, old, values map[string]string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
-	refs := make(map[string]string, len(c.SecretEnvKeys))
-	for _, key := range c.SecretEnvKeys {
+	refs := make(map[string]string, len(keys))
+	for _, key := range keys {
 		value, changed := values[key]
 		if !changed {
-			refs[key] = c.secretRefs[key]
+			refs[key] = old[key]
 			continue
 		}
 		ref := "mcp:" + uuid.NewString()
 		if p.secrets == nil || p.secrets.Set(ctx, ref, key, value) != nil {
-			p.retireSecrets(refs, c.secretRefs)
+			p.retireSecrets(refs, old)
 			return nil, errKeychain
 		}
 		refs[key] = ref

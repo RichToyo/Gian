@@ -364,6 +364,8 @@ func (s *Service) handlePostEvents(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrUnauthorized):
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid connector token"})
+		case errors.Is(err, ErrExpired):
+			writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 		case errors.Is(err, ErrInvalidArgument):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		case errors.Is(err, ErrConflict):

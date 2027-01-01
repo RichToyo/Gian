@@ -9,6 +9,7 @@ import { chromium } from '@playwright/test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -45,7 +46,7 @@ const server = await createServer({ root: join(here, '..'), configFile: join(her
   server: { port: 0, strictPort: false, proxy: {} } });
 await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await startBrowser(() => chromium.launch({ channel: 'chrome', headless: true }));
 await mkdir(out, { recursive: true });
 const errors = [];
 

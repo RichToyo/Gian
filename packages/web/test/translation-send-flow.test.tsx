@@ -9,6 +9,7 @@ import { TranslationSendRow } from '../src/translation/TranslationControls.js';
 import { SEND_TRANSLATE_TIMEOUT_MS } from '../src/translation/send-timeout.js';
 import { loadTranslationState, translateText, cancelTranslation } from '../src/operations/translation.js';
 import { getSnapshot, __resetFeedback } from '../src/feedback.js';
+import { browserLocks } from './other-window.js';
 
 vi.mock('../src/operations/translation.js', () => ({
   loadTranslationState: vi.fn(), translateText: vi.fn(), cancelTranslation: vi.fn(async () => {}),
@@ -171,6 +172,32 @@ describe('translated send state machine', () => {
     await act(async () => {});
     expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
     expect(getSnapshot().toasts).toHaveLength(0);
+  });
+
+  it('leaves a send alone that another window is at, and restores it once that window is gone', async () => {
+    vi.mocked(loadTranslationState).mockResolvedValue(configured);
+    const locks = browserLocks();
+    try {
+      const sending = (text: string) => localStorage.setItem(PENDING_KEY, JSON.stringify({ text, at: Date.now(), by: 'another-window' }));
+      let hold = navigator.locks.request('gian.page:another-window', () => new Promise(() => {}));
+      sending('on its way');
+      const first = renderHook(() => useTranslation('s1'));
+      await act(async () => {});
+      expect([draftText(), localStorage.getItem(PENDING_KEY)]).toEqual([null, expect.stringContaining('on its way')]);
+      // It went out there: nothing comes back when that window is closed later.
+      localStorage.removeItem(PENDING_KEY);
+      await act(async () => { locks.close('another-window'); await hold; });
+      expect(draftText()).toBeNull();
+      first.unmount();
+
+      hold = navigator.locks.request('gian.page:another-window', () => new Promise(() => {}));
+      sending('lost with its window');
+      renderHook(() => useTranslation('s1'));
+      await act(async () => {});
+      expect(draftText()).toBeNull();
+      await act(async () => { locks.close('another-window'); await hold; });
+      expect([draftText(), localStorage.getItem(PENDING_KEY)]).toEqual(['lost with its window', null]);
+    } finally { locks.remove(); }
   });
 
   it('unmount with an in-flight send rejects the promise but keeps the durable record', async () => {

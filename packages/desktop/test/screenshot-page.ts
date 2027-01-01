@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { extname } from 'node:path';
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, errors, type Browser, type Page } from 'playwright';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 
 export type Pixel = [number, number, number];
 export type Bitmap = { width: number; height: number; at(x: number, y: number): Pixel };
@@ -15,12 +16,15 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 
-/** The installed Chrome, or Playwright's own Chromium. Null if there is neither. */
+/** The installed Chrome, or Playwright's own Chromium. Null if there is neither; one that hangs is a failure. */
 export async function launchBrowser(): Promise<Browser | null> {
   for (const channel of ['chrome', undefined]) {
     try {
-      return await chromium.launch({ channel, headless: true });
-    } catch { /* Try the next one. */ }
+      return await startBrowser(() => chromium.launch({ channel, headless: true }));
+    } catch (error) {
+      if (error instanceof errors.TimeoutError) throw error;
+      // Try the next one.
+    }
   }
   return null;
 }

@@ -18,8 +18,10 @@ type StdioTool struct {
 	original    string
 }
 
+// StdioPrefix reserves space for provider MCP namespaces. The complete public
+// name is at most 48 ASCII bytes, including both identity digests.
 func StdioPrefix(id string) string {
-	return "stdio_" + sha256Hex(id)[:16] + "_"
+	return "stdio_" + sha256Hex(id)[:12] + "_"
 }
 
 var unsafeToolChars = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
@@ -33,7 +35,7 @@ func (p *stdioProcess) publicTools(id string) []StdioTool {
 			continue
 		}
 		label := unsafeToolChars.ReplaceAllString(tool.Name, "_")
-		name := prefix + label[:min(28, len(label))] + "_" + sha256Hex(tool.Name)[:12]
+		name := prefix + label[:min(16, len(label))] + "_" + sha256Hex(tool.Name)[:12]
 		if seen[name] {
 			continue
 		}

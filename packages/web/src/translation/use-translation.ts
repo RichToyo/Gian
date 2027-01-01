@@ -6,6 +6,7 @@ import { useT } from '../i18n/index.js';
 import { injectComposerDraft } from '../components/Composer.js';
 import { toast } from '../feedback.js';
 import { SEND_TRANSLATE_TIMEOUT_MS, withSendTimeout } from './send-timeout.js';
+import { THIS_PAGE, whenGone } from '../other-pages.js';
 
 export interface ReadingTranslation { pending: boolean; record?: TranslationRecord; error?: string }
 /** Resolved once a translated send may dispatch: the TranslationRecord whose
@@ -22,10 +23,11 @@ interface SendRequest {
 
 /** Durability for the composed text while a translated send is gated: the
  *  record survives session switches and crashes so a later mount can restore
- *  it into the composer draft (restore-exactly-once, then the key is gone). */
+ *  it into the composer draft (restore-exactly-once, then the key is gone).
+ *  While the window that sends it (`by`) is there, the others leave it alone. */
 const PENDING_SEND_KEY_PREFIX = 'gian.translation.pending-send.v1.';
 const pendingSendKey = (sessionId: string) => `${PENDING_SEND_KEY_PREFIX}${sessionId}`;
-interface PendingSendRecord { text: string; document?: ComposerDocument; at: number }
+interface PendingSendRecord { text: string; document?: ComposerDocument; at: number; by: string }
 function writePendingSend(sessionId: string, record: PendingSendRecord): void {
   try { localStorage.setItem(pendingSendKey(sessionId), JSON.stringify(record)); } catch { /* ephemeral */ }
 }
@@ -38,7 +40,7 @@ function readPendingSend(sessionId: string): PendingSendRecord | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingSendRecord>;
     return typeof parsed.text === 'string' && parsed.text
-      ? { text: parsed.text, document: parsed.document, at: typeof parsed.at === 'number' ? parsed.at : 0 }
+      ? { text: parsed.text, document: parsed.document, at: typeof parsed.at === 'number' ? parsed.at : 0, by: typeof parsed.by === 'string' ? parsed.by : THIS_PAGE }
       : null;
   } catch { return null; }
 }
@@ -93,12 +95,16 @@ export function useTranslation(sessionId: string) {
     // Crash / session-switch recovery: a send gated on a translation that
     // never settled left its composed text behind. Hand it back to the
     // composer exactly once (the key is removed before any later mount).
-    const pendingSend = readPendingSend(sessionId);
-    if (pendingSend) {
+    const restore = () => {
+      const pendingSend = readPendingSend(sessionId);
+      if (!pendingSend || sendRef.current) return;
+      clearPendingSend(sessionId);
       injectComposerDraft(sessionId, pendingSend.text);
       toast({ kind: 'info', message: t('translation.draftRestored') });
-      clearPendingSend(sessionId);
-    }
+    };
+    const sender = readPendingSend(sessionId)?.by ?? THIS_PAGE;
+    let forget = () => {};
+    if (sender === THIS_PAGE) restore(); else forget = whenGone(sender, restore);
     void refresh();
     // Host-pushed canonical changes (any view's toggle, automatic progress,
     // a settled record, a Settings save). This is what keeps a page whose
@@ -113,6 +119,7 @@ export function useTranslation(sessionId: string) {
     window.addEventListener('focus', refresh);
     return () => {
       alive.current = false;
+      forget();
       window.removeEventListener('gian:translation-updated', onHostUpdate);
       window.removeEventListener('gian:translation-settings', refresh);
       window.removeEventListener('focus', refresh);
@@ -209,7 +216,7 @@ export function useTranslation(sessionId: string) {
       sendRef.current = { text, document, resolve, reject };
       // Durability first: if this tab dies or the session unmounts before the
       // send resolves, the text is recoverable on the next mount.
-      writePendingSend(sessionId, { text, document, at: Date.now() });
+      writePendingSend(sessionId, { text, document, at: Date.now(), by: THIS_PAGE });
       void retrySend();
     });
   }

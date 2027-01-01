@@ -44,7 +44,7 @@ const PAGE_LIMIT = 50;
 const REFRESH_MS = 300;
 
 const holds = (page: Page, id: string) => page.items.some(item => item.id === id);
-const isNotFound = (error: unknown) => error instanceof Error && error.message.includes('(404)');
+export const isNotFound = (error: unknown) => error instanceof Error && error.message.includes('(404)');
 
 function joined<P extends Page>(parts: ReadonlyArray<Part<P>>): P {
   const last = parts[parts.length - 1]!.page;

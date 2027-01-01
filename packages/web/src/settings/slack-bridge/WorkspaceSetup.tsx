@@ -32,7 +32,7 @@ import { errorText, fmt, type Translate } from './copy.js';
 import { ClearDialog, MemberDialog } from './CredentialDialogs.js';
 import { detailLeadKey, rowErrorLeadKey } from './error-copy.js';
 import { BotState, CheckList, failureCauses, Note, sharedChecks } from './parts.js';
-import { keepAppUpdate, PHASE_LOOK, readAppUpdate, SETUP_THINGS, tokensBehind, workspaceSetup, type AppUpdate, type SetupThing, type SetupToken, type ThingState, type WorkspaceSetup } from './setup-model.js';
+import { keepAppUpdate, onAppUpdate, PHASE_LOOK, readAppUpdate, SETUP_THINGS, tokensBehind, workspaceSetup, type AppUpdate, type SetupThing, type SetupToken, type ThingState, type WorkspaceSetup } from './setup-model.js';
 import { formatSince, maskedDisplay, normalizeState, sharedConfigured, slackLink } from './status-model.js';
 import { whyKey, WorkspaceTokensDialog } from './WorkspaceTokensDialog.js';
 
@@ -53,6 +53,7 @@ export function useWorkspaceSetup(status: SlackBridgeStatus, pair: SlackConfigTo
   const [tried, setTried] = useState<Tried | null>(null);
   const [update, setKept] = useState<AppUpdate | null>(readAppUpdate);
   const setUpdate = useCallback((next: AppUpdate | null) => { keepAppUpdate(next); setKept(next); }, []);
+  useEffect(() => onAppUpdate(() => setKept(readAppUpdate())), []);
   const [link, setLink] = useState<AppUpdate | null>(null);
   // A Host that remembers it has the only word, also when it is over there.
   const remembers = status.primaryManifestAudit?.reinstallPending !== undefined;

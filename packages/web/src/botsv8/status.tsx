@@ -1,8 +1,8 @@
 /**
  * The state of a Worker, a session or a bot at the end of its row (v0.8.5). In
  * a bot's Tasks a dot with its word in the tooltip, and the word itself only
- * where the Worker needs somebody or failed, so that names keep the row. In the
- * sidebar always one sign: a number where something waits for the owner, a dot
+ * where the Worker needs somebody, failed or was stopped, so that names keep
+ * the row. In the sidebar always one sign: a number where something waits for the owner, a dot
  * for every other state.
  */
 import { useT } from '../i18n/index.js';
@@ -10,10 +10,12 @@ import { workStatus, type WorkWord } from '../presentation/work-status.js';
 import { Count, Status, tip, type StatusState } from '../ui/index.js';
 import { relTime } from '../views/session-list-status.js';
 
-/** What needs somebody says its word, everything else is a dot. */
+const SAYS_ITS_WORD: ReadonlySet<StatusState> = new Set(['needs', 'decide', 'failed', 'stopped']);
+
+/** What needs somebody, or ended otherwise than done, says its word; everything else is a dot. */
 export function WorkerStatus({ state }: { state: WorkWord }) {
   const status = workStatus(state);
-  return <Status state={status} as={status === 'needs' || status === 'failed' || status === 'decide' ? 'word' : 'dot'} />;
+  return <Status state={status} as={SAYS_ITS_WORD.has(status) ? 'word' : 'dot'} />;
 }
 
 /** `why`: in other words than the state's own. */

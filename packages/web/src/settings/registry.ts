@@ -24,8 +24,10 @@
  *             `useSettingsHost()` (host.tsx).
  * - `capability` (optional) a Host feature the item needs. While the Host
  *             does not report it, the item is left out of the sidebar and
- *             search, and a deep link to it opens General (0.8.3: Slack
- *             Bridge, gated on `features.slackBridge`).
+ *             search, and a deep link to it opens General (Slack Bridge,
+ *             gated on `features.slackBridge`; Delegation, on
+ *             `features.routingProfiles`; Bot activity, on
+ *             `features.paLifecycleV2`).
  *
  * To add or port a page (WS-3b/3c/3d/4a/6a): put the component in its own
  * file under `pages/`, then change that item's `page` here. One line.
@@ -35,6 +37,7 @@
  */
 import type { ComponentType } from 'react';
 import {
+  Activity,
   Archive,
   Bell,
   Bot,
@@ -51,14 +54,17 @@ import {
   SlidersHorizontal,
   SquareTerminal,
   User,
+  Split,
   Waypoints,
   type LucideIcon,
 } from 'lucide-react';
 import type { SystemConfig } from '@gian/shared';
 import { AgentsPage } from './pages/AgentsPage.js';
 import { ArchivePage } from './pages/ArchivePage.js';
+import { BotActivityPage } from './pages/BotActivityPage.js';
 import { BrowserPage } from './pages/BrowserPage.js';
 import { ChatPage } from './pages/ChatPage.js';
+import { DelegationPage } from './pages/DelegationPage.js';
 import { FilesGitPage } from './pages/FilesGitPage.js';
 import { GeneralPage } from './pages/GeneralPage.js';
 import { NotificationsPage } from './pages/NotificationsPage.js';
@@ -83,8 +89,10 @@ export type SettingsItemKey =
   | 'translation'
   | 'slack-bridge'
   | 'agents'
+  | 'delegation'
   | 'automations'
   | 'connectors'
+  | 'bot-activity'
   | 'files'
   | 'browser'
   | 'terminal'
@@ -97,7 +105,7 @@ export type SettingsGroupKey = 'app' | 'conversations' | 'agents' | 'workbench' 
 export type SettingsHeaderKind = 'form' | 'own';
 
 /** A Host feature an item needs (`features.<name>` on `/api/capabilities`). */
-export type SettingsCapability = 'slackBridge';
+export type SettingsCapability = 'slackBridge' | 'routingProfiles' | 'paLifecycleV2';
 
 /** What every Settings page receives. */
 export interface SettingsPageProps {
@@ -141,8 +149,10 @@ export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
   { key: 'translation', group: 'conversations', labelKey: 'settings8.nav.translation', descriptionKey: 'settings8.desc.translation', icon: Languages, header: 'form', page: TranslationPage },
   { key: 'slack-bridge', group: 'conversations', labelKey: 'settings8.nav.slackBridge', descriptionKey: 'slackBridge.subtitle', icon: Waypoints, header: 'own', page: SlackBridgePage, capability: 'slackBridge' },
   { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'own', page: AgentsPage },
+  { key: 'delegation', group: 'agents', labelKey: 'settings8.nav.delegation', descriptionKey: 'settings8.desc.delegation', icon: Split, header: 'form', page: DelegationPage, capability: 'routingProfiles' },
   { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'own', page: AutomationsSettingsItem },
   { key: 'connectors', group: 'agents', labelKey: 'settings8.nav.connectors', descriptionKey: 'settings8.desc.connectors', icon: Plug, header: 'own', page: ConnectorsSettingsItem },
+  { key: 'bot-activity', group: 'agents', labelKey: 'settings8.nav.botActivity', descriptionKey: 'settings8.desc.botActivity', icon: Activity, header: 'form', page: BotActivityPage, capability: 'paLifecycleV2' },
   { key: 'files', group: 'workbench', labelKey: 'settings8.nav.files', descriptionKey: 'settings8.desc.files', icon: GitBranch, header: 'form', page: FilesGitPage },
   { key: 'browser', group: 'workbench', labelKey: 'settings8.nav.browser', descriptionKey: 'settings8.desc.browser', icon: Globe, header: 'form', page: BrowserPage },
   { key: 'terminal', group: 'workbench', labelKey: 'settings8.nav.terminal', descriptionKey: 'settings8.desc.terminal', icon: SquareTerminal, header: 'form', page: TerminalPage },

@@ -179,9 +179,7 @@ export function parseExternalWebUrl(candidate: unknown): string | null {
   return parsed.href;
 }
 
-export interface OpenExternalLinkDeps<Sender> {
-  /** True only for the main Gian window's renderer. */
-  isTrustedSender: (sender: Sender) => boolean;
+export interface OpenExternalLinkDeps {
   /** shell.openExternal in production. */
   openExternal: (url: string) => Promise<void>;
   onError?: (error: unknown) => void;
@@ -189,9 +187,8 @@ export interface OpenExternalLinkDeps<Sender> {
 
 /** The `desktop:open-external-url` IPC handler: true when the URL was
  *  handed to the OS, false when it was refused or the OS call failed. */
-export function createOpenExternalLinkHandler<Sender>(deps: OpenExternalLinkDeps<Sender>) {
-  return async (event: { sender: Sender }, candidate: unknown): Promise<boolean> => {
-    if (!deps.isTrustedSender(event.sender)) return false;
+export function createOpenExternalLinkHandler(deps: OpenExternalLinkDeps) {
+  return async (candidate: unknown): Promise<boolean> => {
     const url = parseExternalWebUrl(candidate);
     if (!url) return false;
     try {

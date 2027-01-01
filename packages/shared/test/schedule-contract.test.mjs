@@ -91,6 +91,12 @@ test('runs carry execution mode, fork anchor, and bounded summary only', () => {
   assert.equal(isScheduleRun({ ...VALID_RUN, lease_token: 'secret' }), false);
 });
 
+test('a schedule whose runs have a session of their own says so', () => {
+  assert.equal(isSchedule({ ...VALID_SCHEDULE, isolated_session: true }), true);
+  assert.equal(isSchedule({ ...VALID_SCHEDULE, isolated_session: 'yes' }), false);
+  assert.equal(isScheduleRun({ ...VALID_RUN, execution_mode: 'isolated_session' }), true);
+});
+
 test('confirmations expose the decision payload without internals', () => {
   const confirmation = {
     id: 'conf-1',

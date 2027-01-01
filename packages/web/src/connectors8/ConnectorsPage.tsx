@@ -12,7 +12,7 @@ import { AddConnector } from './AddConnector.js';
 import { useAgentPermissions, useOldSwitches, type AgentPermissions, type OldSwitch } from './agent-permissions.js';
 import { AgentOverview, ServerAgents } from './AgentSwitches.js';
 import { ComputerUsePanel, useComputerUse } from './computer-use-card.js';
-import { EntryIcon, HealthStatus, agoWords, errorWords, say } from './connector-parts.js';
+import { EntryIcon, HealthStatus, agoWords, changeWords, say } from './connector-parts.js';
 import {
   BROWSER_USE_ID, COMPUTER_USE_ID, checkConnector, coverage, isMcpOn, refreshRegistry, removeMcpServer, setBrowserUseEnabled,
   setMcpEnabled, testConnector, useBotMcpOptOuts, useBrowserUseStatus, useConnectors, useMcpOptOuts, useMcpRegistry, type ConnectorEntry,
@@ -21,6 +21,7 @@ import { EditConnector } from './EditConnector.js';
 import { InboundPart, lifeWords, useNewToken, type InboundTab } from './InboundSections.js';
 import { lastEvent, refreshInbound, useInbound, useNow, type Inbound } from './inbound.js';
 import { McpPart, useFirstLook, type McpTab } from './McpSections.js';
+import { liveLinks } from './connector-ends.js';
 
 type T = ReturnType<typeof useT>;
 type Filter = 'all' | 'inbound' | 'mcp' | 'builtin';
@@ -49,11 +50,12 @@ const kindWords = ({ group, caps }: ConnectorEntry, t: T): string[] => [
 function EntryRow({ entry, now, selected, onSelect }: { entry: ConnectorEntry; now: number; selected: boolean; onSelect: () => void }) {
   const t = useT();
   const event = lastEvent(entry.inbound);
+  const live = liveLinks(entry.inbound).length;
   const unused = notTaken(entry) && idle(entry);
   const health = entry.id === COMPUTER_USE_ID ? computerLabel(entry, t) : unused ? t('conn8.notTaken') : entry.caps.mcp ? t(`conn8.health.${entry.health.state}`) : null;
   const more = [
     health, ...kindWords(entry, t),
-    entry.inbound.length > 0 ? say(t, entry.inbound.length === 1 ? 'conn8.oneBot' : 'conn8.nBots', { n: entry.inbound.length }) : null,
+    entry.inbound.length === 0 ? null : live === 0 ? t('conn8.over') : say(t, live === 1 ? 'conn8.oneBot' : 'conn8.nBots', { n: live }),
     entry.caps.inbound ? (event === null ? t('conn8.noEvent') : agoWords(event, now, t)) : null,
   ].filter(Boolean).join(' · ');
   return (
@@ -62,7 +64,8 @@ function EntryRow({ entry, now, selected, onSelect }: { entry: ConnectorEntry; n
       end={entry.id === COMPUTER_USE_ID
         ? <Status as="dot" state={entry.emergencyStopped ? 'failed' : entry.enabled ? 'ready' : 'off'}>{health}</Status>
         : unused ? <Status as="dot" state="off">{health}</Status>
-          : entry.caps.mcp ? <HealthStatus health={entry.health} as="dot" /> : undefined}
+          : entry.caps.mcp ? <HealthStatus health={entry.health} as="dot" />
+            : live === 0 ? <Status as="dot" state="off">{t('conn8.over')}</Status> : undefined}
     />
   );
 }
@@ -90,7 +93,7 @@ function agentsWords({ agents, servers, isOn }: AgentPermissions, t: T): string 
   return [say(t, agents.length === 1 ? 'conn8.oneAgent' : 'conn8.nAgents', { n: agents.length }), off > 0 ? say(t, 'conn8.nOff', { n: off }) : null].filter(Boolean).join(' · ');
 }
 
-type Opened = { what: 'add'; to?: { entry: ConnectorEntry; kind: 'bots' | 'server' } } | { what: 'edit'; entry: ConnectorEntry };
+type Opened = { what: 'add'; to?: { entry: ConnectorEntry; kind: 'bots' | 'server'; again?: ConnectorEntry['inbound'][number] } } | { what: 'edit'; entry: ConnectorEntry };
 
 export type ConnectorTab = InboundTab | McpTab;
 
@@ -116,14 +119,15 @@ function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked,
   const token = useNewToken();
   useFirstLook(entry);
   const { caps, enabled } = entry;
+  const live = liveLinks(entry.inbound);
   const registered = entry.group === 'registered';
-  const failed = (failure: unknown) => toast({ kind: 'error', title: t('conn8.change.failed'), message: errorWords(failure) });
+  const failed = (failure: unknown) => toast({ kind: 'error', title: t('conn8.change.failed'), message: changeWords(failure, t) });
 
   const remove = async () => {
-    const many = entry.inbound.length;
+    const many = live.length;
     if (!await confirm({
       title: say(t, caps.mcp && caps.inbound ? 'conn8.delete.server' : 'conn8.delete.title', { name: entry.name }),
-      message: caps.mcp ? t(caps.inbound ? 'conn8.delete.both' : 'conn8.delete.message') : say(t, many === 1 ? 'conn8.delete.events' : 'conn8.delete.eventsMany', { n: many }),
+      message: caps.mcp ? t(many > 0 ? 'conn8.delete.both' : 'conn8.delete.message') : many === 0 ? t('conn8.takeOff.message') : say(t, many === 1 ? 'conn8.delete.events' : 'conn8.delete.eventsMany', { n: many }),
       confirmLabel: t('conn8.delete.do'), danger: true,
     })) return;
     try {
@@ -136,7 +140,7 @@ function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked,
     ...(caps.mcp ? [{ id: 'check', label: t('conn8.checkHealth'), disabled: registered && !enabled, onSelect: () => void checkConnector(entry.id) }] : []),
     ...(registered ? [
       ...(caps.mcp ? [{ id: 'test', label: t('conn8.test'), disabled: !enabled, onSelect: () => void testConnector(entry.id) }] : []),
-      { id: 'edit', label: t('conn8.edit'), onSelect: () => onOpen({ what: 'edit', entry }) },
+      ...(caps.mcp || live.length > 0 ? [{ id: 'edit', label: t('conn8.edit'), onSelect: () => onOpen({ what: 'edit', entry }) }] : []),
       ...(caps.mcp ? [{ id: 'toggle', label: t(enabled ? 'conn8.disable' : 'conn8.enable'), onSelect: () => { void setMcpEnabled(entry.id, !enabled).catch(failed); } }]
         : [{ id: 'server', label: t('conn8.addServer'), onSelect: () => onOpen({ what: 'add', to: { entry, kind: 'server' } }) }]),
       ...(caps.inbound ? [] : [{ id: 'bots', label: t('conn8.addEvents'), onSelect: () => onOpen({ what: 'add', to: { entry, kind: 'bots' } }) }]),
@@ -156,7 +160,7 @@ function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked,
     <div className="page-entry" data-testid="conn8-detail" data-entry={entry.id}>
       <ContentHead back={back} mark={<EntryIcon entry={entry} />} title={entry.name} menu={menu} titleTestId="conn8-title-menu">
         {caps.mcp && <Status state={on ? 'ready' : 'off'} as="chip" data-testid="conn8-status">{state}</Status>}
-        <span className="content-head-about" data-testid="conn8-about">{[...kindWords(entry, t), ...(caps.inbound ? [lifeWords(entry.inbound, now, t)] : [])].join(' · ')}</span>
+        <span className="content-head-about" data-testid="conn8-about">{[...kindWords(entry, t), ...(caps.inbound ? [...(live.length === 0 ? [t('conn8.over')] : []), lifeWords(entry.inbound, now, t)] : [])].join(' · ')}</span>
       </ContentHead>
       {parts.length > 0 && <ContentTabs label={say(t, 'conn8.tabs.label', { name: entry.name })} active={part!} onSelect={onTab} items={parts} />}
       <PageBody key={part} label={entry.name}>
@@ -164,7 +168,8 @@ function EntryDetail({ entry, tab, onTab, back, bots, sessions, inbound, marked,
         {entry.id === COMPUTER_USE_ID && <ComputerUsePanel model={computer} agents={permissions.host === 'has-it' && <ServerAgents entry={entry} permissions={permissions} computer={computer.state} old={old} />} />}
         {(part === 'bots' || part === 'events' || part === 'send') && (
           <InboundPart part={part} entry={entry} bots={bots} inbound={inbound} marked={marked} onOpenBot={onOpenBot} onNewToken={link => void token.ask(link)}
-                       onAddBot={() => onOpen({ what: 'add', to: { entry, kind: 'bots' } })} />
+                       onAddBot={() => onOpen({ what: 'add', to: { entry, kind: 'bots' } })}
+                       onAgain={again => onOpen({ what: 'add', to: { entry, kind: 'bots', again } })} />
         )}
         {(part === 'server' || part === 'agents' || part === 'tools') && <McpPart part={part} entry={entry} bots={bots} sessions={sessions} permissions={permissions} old={old} />}
       </PageBody>

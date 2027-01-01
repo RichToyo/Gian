@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/auth"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
@@ -125,6 +126,12 @@ func loadConfigStrict(lookup func(string) (string, bool)) (config.Config, error)
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case agentlaunch.RuntimeLaunchMode:
+			if len(os.Args) > 2 {
+				_ = agentlaunch.ExecRuntime(os.Args[2], os.Args[3:])
+			}
+			_, _ = fmt.Fprintln(os.Stderr, "Agent runtime launch failed")
+			os.Exit(1)
 		case "-h", "--help", "help":
 			_, _ = fmt.Fprintln(os.Stdout, "Usage: gian-host [--pa-request-path=false] | gian-host import-legacy [flags]")
 			_, _ = fmt.Fprintln(os.Stdout, "Configuration is loaded from GIAN_* environment variables (e.g. GIAN_DATA_DIR, GIAN_HOST, GIAN_PORT).")
@@ -132,7 +139,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.7"
+				ver = "0.8.8"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -807,4 +808,349 @@ func toStringSlice(v any) []string {
 		}
 	}
 	return out
+}
+
+func TestWSSendWholeLargeFrameDeliveryAndNormalSendEviction(t *testing.T) {
+	largeBody := strings.Repeat("A", 1536*1024) // 1.5 MiB (> 1 MiB incremental cap)
+
+	hub := ws.NewHub(ws.HubOptions{
+		MaxBufferedBytes: ws.MaxBufferedBytes,
+		WriteTimeout:     5 * time.Second,
+	})
+	hub.RegisterCommand("test:send_whole", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+		client.SendWhole(ws.OutboundMessage{
+			Type: "test:whole_payload",
+			Payload: map[string]any{
+				"type": "test:whole_payload",
+				"data": largeBody,
+			},
+		})
+		return nil, nil
+	})
+	hub.RegisterCommand("test:send_normal", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+		client.Send(ws.OutboundMessage{
+			Type: "test:normal_payload",
+			Payload: map[string]any{
+				"type": "test:normal_payload",
+				"data": largeBody,
+			},
+		})
+		return nil, nil
+	})
+
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	defer func() { _ = hub.Close(context.Background()) }()
+
+	// 1. Healthy client requesting >1 MiB frames via SendWhole receives them intact without eviction.
+	conn := dialWS(t, srv)
+	_ = conn.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+	if authOK := readJSONMap(t, conn); authOK["type"] != "auth_ok" {
+		t.Fatalf("expected auth_ok, got %v", authOK)
+	}
+
+	// Send 7 sequential 1.5 MiB frames (> 10 MiB total, exceeding the 8 MiB per-client
+	// queued ceiling) to prove wholeBufferedBytes drains cleanly as frames are written.
+	for i := range 7 {
+		if err := conn.WriteJSON(map[string]any{"type": "test:send_whole"}); err != nil {
+			t.Fatalf("write test:send_whole #%d: %v", i, err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read whole frame #%d: %v", i, err)
+		}
+		if int64(len(raw)) <= ws.MaxBufferedBytes {
+			t.Fatalf("expected frame #%d > 1 MiB, got %d bytes", i, len(raw))
+		}
+		var frame struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("unmarshal whole frame #%d: %v", i, err)
+		}
+		if frame.Type != "test:whole_payload" || frame.Data != largeBody {
+			t.Fatalf("whole frame #%d corrupted: type=%q dataLen=%d want=%d", i, frame.Type, len(frame.Data), len(largeBody))
+		}
+	}
+
+	// Connection must remain healthy for subsequent incremental traffic.
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("write ping after SendWhole: %v", err)
+	}
+	if pong := readJSONMap(t, conn); pong["type"] != "pong" {
+		t.Fatalf("expected pong after SendWhole, got %v", pong)
+	}
+
+	// 2. Normal Send exceeding 1 MiB MUST still evict the client with 1013.
+	evictedConn := dialWS(t, srv)
+	_ = evictedConn.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+	if authOK := readJSONMap(t, evictedConn); authOK["type"] != "auth_ok" {
+		t.Fatalf("expected auth_ok, got %v", authOK)
+	}
+	if err := evictedConn.WriteJSON(map[string]any{"type": "test:send_normal"}); err != nil {
+		t.Fatalf("write test:send_normal: %v", err)
+	}
+	_ = evictedConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := evictedConn.ReadMessage()
+	if !websocket.IsCloseError(err, ws.CloseTryAgainLater) {
+		t.Fatalf("expected close 1013 for normal Send > 1 MiB, got %v", err)
+	}
+}
+
+func TestWSSendWholeBoundedMemoryAndSlowClientProtection(t *testing.T) {
+	t.Run("byte_ceiling_evicts_stalled_whole_flood", func(t *testing.T) {
+		stalledCh := make(chan *ws.Client, 1)
+		hub := ws.NewHub(ws.HubOptions{
+			MaxBufferedBytes:      ws.MaxBufferedBytes,
+			MaxWholeBufferedBytes: ws.MaxWholeBufferedBytes,
+			WriteTimeout:          2 * time.Second,
+		})
+		hub.RegisterCommand("test:capture", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+			select {
+			case stalledCh <- client:
+			default:
+			}
+			return nil, nil
+		})
+		srv := httptest.NewServer(hub)
+		defer srv.Close()
+		defer func() { _ = hub.Close(context.Background()) }()
+
+		healthy := dialWS(t, srv)
+		_ = healthy.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+		_ = readJSONMap(t, healthy) // auth_ok
+
+		stalled := dialWS(t, srv)
+		_ = stalled.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+		_ = readJSONMap(t, stalled) // auth_ok
+		_ = stalled.WriteJSON(map[string]any{"type": "test:capture"})
+
+		var stalledClient *ws.Client
+		select {
+		case stalledClient = <-stalledCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stalled client capture")
+		}
+
+		// Stop reading on stalled socket and flood 1.5 MiB SendWhole frames until evicted.
+		payload := ws.OutboundMessage{
+			Type: "term:replay",
+			Payload: map[string]any{
+				"type": "term:replay",
+				"data": strings.Repeat("B", 1536*1024),
+			},
+		}
+		evicted := false
+		for range 40 {
+			stalledClient.SendWhole(payload)
+			if hub.ClientCount() == 1 {
+				evicted = true
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !evicted {
+			t.Fatalf("expected stalled client to be evicted by MaxWholeBufferedBytes, remaining=%d", hub.ClientCount())
+		}
+
+		var saw1013 bool
+		for range 64 {
+			_ = stalled.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _, err := stalled.ReadMessage()
+			if err != nil {
+				if websocket.IsCloseError(err, ws.CloseTryAgainLater) {
+					saw1013 = true
+				}
+				break
+			}
+		}
+		if !saw1013 {
+			t.Fatal("expected stalled SendWhole flood client to receive close 1013")
+		}
+
+		// Healthy client remains completely unaffected.
+		if err := healthy.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+			t.Fatalf("healthy ping failed: %v", err)
+		}
+		if pong := readJSONMap(t, healthy); pong["type"] != "pong" {
+			t.Fatalf("expected healthy pong, got %v", pong)
+		}
+	})
+
+	t.Run("frame_count_ceiling_evicts_stalled_small_whole_flood", func(t *testing.T) {
+		stalledCh := make(chan *ws.Client, 1)
+		hub := ws.NewHub(ws.HubOptions{
+			MaxBufferedBytes:       ws.MaxBufferedBytes,
+			MaxWholeBufferedBytes:  64 * 1024 * 1024, // high byte ceiling so frame-count cap triggers first
+			MaxWholeBufferedFrames: 8,
+			WriteTimeout:           2 * time.Second,
+		})
+		hub.RegisterCommand("test:capture", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+			select {
+			case stalledCh <- client:
+			default:
+			}
+			return nil, nil
+		})
+		srv := httptest.NewServer(hub)
+		defer srv.Close()
+		defer func() { _ = hub.Close(context.Background()) }()
+
+		stalled := dialWS(t, srv)
+		_ = stalled.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+		_ = readJSONMap(t, stalled) // auth_ok
+		_ = stalled.WriteJSON(map[string]any{"type": "test:capture"})
+
+		var stalledClient *ws.Client
+		select {
+		case stalledClient = <-stalledCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stalled client capture")
+		}
+
+		// Each 256 KiB frame is far below the 64 MiB byte ceiling, so eviction must
+		// come from MaxWholeBufferedFrames once the socket stops draining.
+		payload := ws.OutboundMessage{
+			Type: "term:replay",
+			Payload: map[string]any{
+				"type": "term:replay",
+				"data": strings.Repeat("C", 256*1024),
+			},
+		}
+		evicted := false
+		for range 80 {
+			stalledClient.SendWhole(payload)
+			if hub.ClientCount() == 0 {
+				evicted = true
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !evicted {
+			t.Fatalf("expected stalled client to be evicted by MaxWholeBufferedFrames, remaining=%d", hub.ClientCount())
+		}
+
+		var saw1013 bool
+		for range 128 {
+			_ = stalled.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _, err := stalled.ReadMessage()
+			if err != nil {
+				if websocket.IsCloseError(err, ws.CloseTryAgainLater) {
+					saw1013 = true
+				}
+				break
+			}
+		}
+		if !saw1013 {
+			t.Fatal("expected stalled client evicted by frame ceiling to receive close 1013")
+		}
+	})
+
+	t.Run("single_oversized_whole_frame_evicts_cleanly", func(t *testing.T) {
+		hub := ws.NewHub(ws.HubOptions{
+			MaxBufferedBytes:      ws.MaxBufferedBytes,
+			MaxWholeBufferedBytes: 2 * 1024 * 1024,
+		})
+		hub.RegisterCommand("test:huge", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+			client.SendWhole(ws.OutboundMessage{
+				Type: "term:replay",
+				Payload: map[string]any{
+					"type": "term:replay",
+					"data": strings.Repeat("D", 2560*1024), // 2.5 MiB > 2 MiB ceiling
+				},
+			})
+			return nil, nil
+		})
+		srv := httptest.NewServer(hub)
+		defer srv.Close()
+		defer func() { _ = hub.Close(context.Background()) }()
+
+		conn := dialWS(t, srv)
+		_ = conn.WriteJSON(map[string]any{"type": "auth", "token": "dev-token"})
+		_ = readJSONMap(t, conn) // auth_ok
+		_ = conn.WriteJSON(map[string]any{"type": "test:huge"})
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err := conn.ReadMessage()
+		if !websocket.IsCloseError(err, ws.CloseTryAgainLater) {
+			t.Fatalf("expected close 1013 for single SendWhole exceeding MaxWholeBufferedBytes, got %v", err)
+		}
+	})
+}
+
+func TestWSSendWholeClosedClientAndConcurrentRaceSafety(t *testing.T) {
+	clientCh := make(chan *ws.Client, 1)
+	hub := ws.NewHub(ws.HubOptions{
+		ValidateToken: func(token string, _ ws.ClientMode) (string, bool) {
+			return "owner", token == "race-whole-tok"
+		},
+	})
+	hub.RegisterCommand("test:capture", false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
+		select {
+		case clientCh <- client:
+		default:
+		}
+		return nil, nil
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	defer func() { _ = hub.Close(context.Background()) }()
+
+	conn := dialWS(t, srv)
+	_ = conn.WriteJSON(map[string]any{"type": "auth", "token": "race-whole-tok"})
+	_ = readJSONMap(t, conn) // auth_ok
+	_ = conn.WriteJSON(map[string]any{"type": "test:capture"})
+
+	var client *ws.Client
+	select {
+	case client = <-clientCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for client capture")
+	}
+
+	// Drain socket concurrently until closed so writes make progress during the race.
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	wholeMsg := ws.OutboundMessage{
+		Type:    "term:replay",
+		Payload: map[string]any{"type": "term:replay", "data": strings.Repeat("Z", 64*1024)},
+	}
+	normalMsg := ws.OutboundMessage{
+		Type:    "session:updated",
+		Payload: map[string]any{"type": "session:updated", "seq": 1},
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				client.SendWhole(wholeMsg)
+				client.Send(normalMsg)
+				hub.Broadcast(normalMsg)
+			}
+		}()
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	hub.RevokeToken("race-whole-tok")
+	wg.Wait()
+	<-drainDone
+
+	// Post-close SendWhole and nil-receiver SendWhole must never panic or block.
+	client.SendWhole(wholeMsg)
+	var nilClient *ws.Client
+	nilClient.SendWhole(wholeMsg)
 }

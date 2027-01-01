@@ -287,6 +287,10 @@ export interface Session {
   workspace_id: string | null;
   /** Host attention policy, including the bots-off exception for assigned Workers. */
   quiet_for_owner?: boolean;
+  /** A session the Host keeps for itself, such as a bot's nightly memory review
+   *  (v0.8.8); absent when it is not. Who shows it: `isHidden` in
+   *  messages-badge.ts. The TypeScript Host sends its column, 0 or 1. */
+  hidden?: boolean | 0 | 1;
   /** Stable Tool actor that directly created this Session. Null/absent for
    * UI, forked, legacy, and unauthenticated local creation. */
   created_by_actor_kind?: 'internal_session' | 'external_controller' | null;

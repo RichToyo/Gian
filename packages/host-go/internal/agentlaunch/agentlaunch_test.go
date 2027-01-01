@@ -120,7 +120,7 @@ func TestValidateLaunchConfig_ClaudeAndCodex(t *testing.T) {
 	}
 
 	// Unsupported provider rejects custom args/env
-	unsup := ValidateLaunchConfig("kimi", []string{"--debug"}, nil, nil)
+	unsup := ValidateLaunchConfig("unknown-provider", []string{"--debug"}, nil, nil)
 	if unsup.Valid || len(unsup.Errors) == 0 || unsup.Errors[0].Code != "UNSUPPORTED_PROVIDER" {
 		t.Fatalf("expected UNSUPPORTED_PROVIDER, got %+v", unsup)
 	}
@@ -429,12 +429,12 @@ func TestBuildLaunchSpec_PreviewAndSpawnParityAndRedaction(t *testing.T) {
 	secretVal := "sk-live-never-reveal-this"
 
 	preview := BuildLaunchSpec(LaunchBuildInput{
-		PluginID:   "claude",
-		BinaryPath: "/usr/local/bin/claude",
-		AgentHome:  "/tmp/gian-home/claude",
-		UserHome:   "/tmp/user-home",
-		Defaults:   storage.AgentProxyDefaultsWire{Model: "opus", Thinking: "high", Mode: "default"},
-		Launch:     launch,
+		PluginID:      "claude",
+		BinaryPath:    "/usr/local/bin/claude",
+		AgentHome:     "/tmp/gian-home/claude",
+		UserHome:      "/tmp/user-home",
+		Defaults:      storage.AgentProxyDefaultsWire{Model: "opus", Thinking: "high", Mode: "default"},
+		Launch:        launch,
 		RedactSecrets: true,
 	})
 	if !preview.Valid || !preview.Supported {

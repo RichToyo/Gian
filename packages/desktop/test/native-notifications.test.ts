@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { describe, it } from 'node:test';
 import type { AttentionMessage } from '@gian/shared';
 import type { ScheduleConfirmationAttentionMessage } from '../../shared/src/attention.js';
 import {
@@ -1538,7 +1538,7 @@ test('R-UI4: desktop main IPC set-context forwards visibleSurfaces and suppresse
   const mainSource = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
   assert.match(
     mainSource,
-    /ipcMain\.handle\('desktop:notifications:set-context'[\s\S]*?notificationService\?\.setContext\(desktopNotificationContextFromIpc\(record\)\)/,
+    /gianIpc\.handle\('desktop:notifications:set-context'[\s\S]*?notificationService\?\.setContext\(desktopNotificationContextFromIpc\(record\), gian\.id\)/,
   );
 
   const forwarded = desktopNotificationContextFromIpc({
@@ -2209,4 +2209,90 @@ test('coalesces sequential channel_entry notifications per conversation/thread/s
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// v0.8.8: several windows. Only the one with the focus shows the owner anything.
+describe('several windows', () => {
+  const shows = (sessionId: string) => ({ visibleSessionId: null, visibleSurfaces: [{ kind: 'session', sessionId }] });
+  const about = (sessionId: string, id = `about ${sessionId}`): AttentionMessage => ({ ...attention, id, session_id: sessionId } as AttentionMessage);
+  /** None of them has the focus, and no page has spoken yet. */
+  function open(...ids: string[]) {
+    const { service, shown } = fixture(undefined, false);
+    for (const id of ids) service.resetContext(id);
+    return { service, shown: () => shown.length };
+  }
+
+  it('keep quiet about what the window with the focus shows, and only about that', () => {
+    const { service, shown } = open('a', 'b');
+    service.setContext(shows('one'), 'a');
+    service.setContext(shows('two'), 'b');
+    service.setWindowFocused(true, 'b');
+    assert.equal(service.handleAttention(about('two')), false);
+    assert.equal(service.handleAttention(about('one')), true, 'it is in a window behind');
+    service.setWindowFocused(false, 'b');
+    service.setWindowFocused(true, 'a');
+    assert.equal(service.handleAttention(about('one', 'one again')), false);
+    assert.equal(service.handleAttention(about('two', 'two again')), true);
+    service.setWindowFocused(false, 'a');
+    assert.equal(service.handleAttention(about('one', 'while away')), true);
+    assert.equal(shown(), 3);
+  });
+
+  it('wait for the page of the window with the focus, not for another one', () => {
+    const { service, shown } = open('a', 'b');
+    service.setContext(shows('one'), 'a');
+    service.setWindowFocused(true, 'b');
+    assert.equal(service.handleAttention(about('two')), false);
+    assert.equal(service.handleAttention(about('three')), false);
+    assert.equal(shown(), 0, 'b may be showing it');
+    service.setContext(shows('two'), 'b');
+    assert.equal(shown(), 1, 'three');
+    service.resetContext('a');
+    assert.equal(service.handleAttention(about('four')), true, 'a loads its page again, behind b');
+  });
+
+  it('go on when the focus moves to a window that has spoken', () => {
+    const { service, shown } = open('a', 'b');
+    service.setContext(shows('one'), 'a');
+    service.setWindowFocused(true, 'b');
+    service.handleAttention(about('one'));
+    service.handleAttention(about('two'));
+    assert.equal(shown(), 0);
+    service.setWindowFocused(false, 'b');
+    service.setWindowFocused(true, 'a');
+    assert.equal(shown(), 2, 'nobody had the focus in between, so nobody saw either');
+  });
+
+  it('forget a window that closes', () => {
+    const { service, shown } = open('a', 'b');
+    service.setContext(shows('one'), 'a');
+    service.setContext(shows('two'), 'b');
+    service.setWindowFocused(true, 'b');
+    service.forgetWindow('b');
+    assert.equal(service.handleAttention(about('two')), true);
+    service.forgetWindow('a');
+    assert.equal(service.handleAttention(about('one')), true, 'the app lives on without a window');
+    assert.equal(shown(), 2);
+  });
+
+  it('let nothing wait for a window that closes before its page has spoken', () => {
+    const { service, shown } = open('a');
+    assert.equal(service.handleAttention(about('one')), false);
+    service.forgetWindow('a');
+    assert.equal(shown(), 1);
+    service.resetContext('b');
+    assert.equal(service.handleAttention(about('two')), false, 'the next window waits again');
+    service.setContext(shows('two'), 'b');
+    assert.equal(shown(), 2, 'it is behind other apps');
+  });
+
+  it('wait until the first page of the app has spoken', () => {
+    const { service, shown } = open();
+    assert.equal(service.handleAttention(about('one')), false, 'there is no window yet');
+    service.resetContext('a');
+    service.resetContext('b');
+    assert.equal(shown(), 0);
+    service.setContext(shows('one'), 'a');
+    assert.equal(shown(), 1);
+  });
 });

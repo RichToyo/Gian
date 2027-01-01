@@ -3,8 +3,11 @@ package session
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
@@ -12,35 +15,62 @@ import (
 // ExternalMCPServices returns the enabled registry entries that agents can take
 // as additive HostServices.
 // The mandatory Gian service is supplied separately and can never be replaced here.
-func ExternalMCPServices(ctx context.Context, m *Manager, _ storage.Session) ([]proxy.HostServiceDescriptor, error) {
+func ExternalMCPServices(ctx context.Context, m *Manager, sess storage.Session) ([]proxy.HostServiceDescriptor, error) {
 	if m == nil || m.db == nil {
 		return nil, nil
 	}
-	rows, err := m.db.Reader().QueryContext(ctx, `SELECT id,transport,url FROM mcp_servers WHERE enabled=1 ORDER BY id`)
+	excluded, err := m.db.SessionMCPOptOuts(ctx, sess.ID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := m.db.Reader().QueryContext(ctx, `SELECT id,name,transport,url,stdio_json FROM mcp_servers WHERE enabled=1 ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var services []proxy.HostServiceDescriptor
 	for rows.Next() {
-		var id, transport, url string
-		if err := rows.Scan(&id, &transport, &url); err != nil {
+		var id, name, transport, url, config string
+		if err := rows.Scan(&id, &name, &transport, &url, &config); err != nil {
 			return nil, err
 		}
-		if id == "gian" || id == "gian-builtin" {
+		if id == "gian" || id == "gian-builtin" || excluded[id] {
 			continue
 		}
-		// The proxies take streamable HTTP only and refuse the whole session over
-		// anything else: one registered command, or an SSE server, would keep every
-		// agent from starting. Those stay in the registry, where they can be tested.
+		// Agent proxies only support streamable HTTP and reject the whole session
+		// if given an SSE or stdio descriptor. Keep SSE and stdio servers in the
+		// registry for Host probes/tools, and omit them from direct Agent session
+		// attachment.
 		kind := strings.ToLower(strings.TrimSpace(transport))
+		if kind == "sse" {
+			slog.Info("session: skipping SSE external MCP server for agent session",
+				"session_id", sess.ID,
+				"server_id", id,
+				"server_name", name,
+				"transport", kind,
+			)
+			continue
+		}
 		if kind != "http" && kind != "streamable-http" {
 			continue
 		}
 		if strings.TrimSpace(url) == "" {
 			return nil, fmt.Errorf("session: MCP %q has no URL", id)
 		}
-		d := proxy.HostServiceDescriptor{ID: id, Protocol: "mcp", Transport: proxy.HostServiceTransport{Type: "streamable-http", URL: url}}
+		headers, err := connector.ResolveHTTPHeaders(ctx, config, agentlaunch.NewKeychainSecretStore(m.dataDir))
+		if err != nil {
+			// Fail closed for this server only: never downgrade to unauthenticated
+			// or partial headers, and isolate the failure so other healthy external
+			// MCP servers still attach and the Agent session starts normally.
+			slog.Warn("session: skipping external MCP server with unavailable secret headers",
+				"session_id", sess.ID,
+				"server_id", id,
+				"server_name", name,
+				"reason", "secret_headers_unavailable",
+			)
+			continue
+		}
+		d := proxy.HostServiceDescriptor{ID: id, Protocol: "mcp", Transport: proxy.HostServiceTransport{Type: "streamable-http", URL: url, Headers: headers}}
 		services = append(services, d)
 	}
 	return services, rows.Err()

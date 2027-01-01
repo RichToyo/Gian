@@ -470,11 +470,10 @@ export class NativeNotificationService {
   private readonly maxRememberedIds: number;
   private readonly maxActiveNotifications: number;
   private preferences: DesktopNotificationPreferences;
-  private context: DesktopNotificationContext = {
-    windowFocused: false,
-    visibleSessionId: null,
-  };
-  private hasRendererContext = false;
+  /** What each of Gian's windows shows. `known`: its page has said it. */
+  private readonly windows = new Map<string, DesktopNotificationContext & { known: boolean }>();
+  /** There was a window, so that nothing waits any more when the last one is gone. */
+  private hadWindow = false;
   private lastError: DesktopNotificationState['lastError'] = null;
   private registryError: DesktopNotificationState['registryError'] = null;
   private attentionLocale: DesktopAttentionLocale | null = null;
@@ -555,11 +554,19 @@ export class NativeNotificationService {
     return this.getState();
   }
 
-  resetContext(): void {
-    this.hasRendererContext = false;
+  /** Another page comes into the window, or its first one: it hasn't said yet what it shows. */
+  resetContext(windowId: string): void {
+    this.windows.set(windowId, { ...this.contextOf(windowId), known: false });
   }
 
-  setContext(value: unknown): void {
+  /** The window is closed: it shows nothing any more. */
+  forgetWindow(windowId: string): void {
+    this.hadWindow ||= this.windows.has(windowId);
+    this.windows.delete(windowId);
+    this.flushPendingAttention();
+  }
+
+  setContext(value: unknown, windowId: string): void {
     // The renderer reports only what is currently visible. Window focus is
     // owned by the main process (setWindowFocused) — a renderer-reported
     // focus flag would be dead state overwritten at the IPC boundary.
@@ -585,23 +592,42 @@ export class NativeNotificationService {
     const visibleSurfaces = hasSurfaces
       ? sanitizeVisibleSurfaces(candidate.visibleSurfaces as unknown[])
       : undefined;
-    this.context = {
-      windowFocused: this.context.windowFocused,
+    this.windows.set(windowId, {
+      windowFocused: this.contextOf(windowId).windowFocused,
       visibleSessionId: typeof candidate.visibleSessionId === 'string'
         ? candidate.visibleSessionId.slice(0, 512)
         : null,
       ...(visibleSurfaces !== undefined ? { visibleSurfaces } : {}),
-    };
+      known: true,
+    });
     if (candidate.locale === 'zh-CN' || candidate.locale === 'en') {
       this.rememberAttentionLocale('en');
     }
-    this.hasRendererContext = true;
     this.flushPendingAttention();
   }
 
-  setWindowFocused(focused: boolean): void {
-    if (this.context.windowFocused === focused) return;
-    this.context = { ...this.context, windowFocused: focused };
+  setWindowFocused(focused: boolean, windowId: string): void {
+    const context = this.contextOf(windowId);
+    if (context.windowFocused === focused) return;
+    this.windows.set(windowId, { ...context, windowFocused: focused });
+    this.flushPendingAttention();
+  }
+
+  private contextOf(windowId: string): DesktopNotificationContext & { known: boolean } {
+    return this.windows.get(windowId) ?? { windowFocused: false, visibleSessionId: null, known: false };
+  }
+
+  /**
+   * Whether it can be told now if the owner sees what a message is about. Only
+   * the window with the focus can show it to them, so only that one is waited
+   * for. While none has it, one page that has spoken is enough: the app's first
+   * page may be about to get the focus.
+   */
+  private windowsKnown(): boolean {
+    if (this.windows.size === 0) return this.hadWindow;
+    const all = [...this.windows.values()];
+    const focused = all.filter(context => context.windowFocused);
+    return (focused.length > 0 ? focused : all).some(context => context.known);
   }
 
   subscribe(listener: (state: DesktopNotificationState) => void): () => void {
@@ -623,7 +649,7 @@ export class NativeNotificationService {
     // A newly created renderer has not supplied visibility context yet. Keep
     // the low-frequency signal bounded until it does, so an active Session is
     // never notified merely because IPC initialization lost a race.
-    if (!this.hasRendererContext) {
+    if (!this.windowsKnown()) {
       this.pendingAttention.set(message.id, message);
       if (!placeRefOf(message)) this.trackShownRef(message, 0, false);
       while (this.pendingAttention.size > this.maxRememberedIds) {
@@ -723,7 +749,7 @@ export class NativeNotificationService {
       this.forgetShownNotification(message.id);
       return false;
     }
-    if (attentionMatchesVisibleSurface(message, this.context)) {
+    if ([...this.windows.values()].some(context => attentionMatchesVisibleSurface(message, context))) {
       this.forgetShownNotification(message.id);
       return false;
     }
@@ -848,6 +874,7 @@ export class NativeNotificationService {
   }
 
   private flushPendingAttention(): void {
+    if (!this.windowsKnown()) return;
     const messages = [...this.pendingAttention.values()];
     this.pendingAttention.clear();
     // Consent/preferences may have changed while renderer context was not

@@ -12,6 +12,7 @@ import { createServer } from 'vite';
 import { chromium } from '@playwright/test';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 process.env.GIAN_HOST_PORT = '9';
@@ -20,7 +21,7 @@ const server = await createServer({ root: join(here, '..'), configFile: join(her
   server: { port: 0, strictPort: false, proxy: {} } });
 await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await startBrowser(() => chromium.launch({ channel: 'chrome', headless: true }));
 const cases = [
   { name: 'dm', scope: '.cv-col', thread: false },
   { name: 'dm thread (sidebar)', scope: '[data-testid="thread-pane"]', thread: true },

@@ -240,6 +240,7 @@ export class MenubarController {
         webPreferences: { preload: this.options.preloadPath, session: this.partition, contextIsolation: true,
           sandbox: true, nodeIntegration: false, webSecurity: true, enablePreferredSizeMode: true, devTools: !app.isPackaged } });
       this.panel = panel;
+      panel.excludedFromShownWindowsMenu = true;
       this.panelMaxHeight = 0;
       this.panelLimitStyle = null;
       panel.webContents.on('dom-ready', () => { this.panelMaxHeight = 0; this.positionPanel(); });

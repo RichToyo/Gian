@@ -21,6 +21,7 @@ import {
   serializeWorkbench,
   setSplit,
   splitTab,
+  takeOut,
   tabKey,
   type TabRef,
   type WorkbenchState,
@@ -295,6 +296,21 @@ describe('workbench model: a closed tab comes back', () => {
   });
 });
 
+describe('workbench model: a tab goes into another window (v0.8.8)', () => {
+  it('is gone, its neighbour is in front, and it doesn\'t come back with Reopen', () => {
+    const state = closeTab(opened('a', 'b', 'c'), 'chat:a');
+    const left = takeOut(state, 'chat:c');
+    expect([ids(left), focusedPane(left).activeTabId]).toEqual([['chat:b'], 'chat:b']);
+    expect(ids(reopenTab(left, () => true))).toEqual(['chat:a', 'chat:b']);
+    expect(takeOut(left, 'chat:never')).toBe(left);
+  });
+
+  it('the last one leaves what closing it leaves', () => {
+    const { closed: _closed, ...after } = closeTab(opened('a'), 'chat:a');
+    expect(takeOut(opened('a'), 'chat:a')).toEqual(after);
+  });
+});
+
 describe('workbench model: reorder, move, split', () => {
   it('reorders within a pane', () => {
     let state = openTab(initialWorkbench(), chat('a'));
@@ -378,6 +394,18 @@ describe('workbench model: persistence', () => {
     expect(restored.focusedPaneId).toBe(state.focusedPaneId);
     expect(restored.split).toBe(0.6);
     expect(restored.panes[0]!.activeTabId).toBe('bot:b');
+  });
+
+  it('a sent file comes back; one that was only picked, and the line a file opened at, do not', () => {
+    let state = openTab(initialWorkbench(), { kind: 'attachment', key: 'k1', name: 'notes.md', url: '/api/notes.md', size: 4 });
+    state = openTab(state, { kind: 'attachment', key: 'k2', name: 'new.png', url: 'blob:x' });
+    state = openTab(state, { kind: 'file', workingTreeId: 't', path: 'a.ts', line: 12 });
+    const stored = JSON.parse(JSON.stringify(serializeWorkbench(state))) as { panes: Array<{ tabs: unknown[] }> };
+    expect(deserializeWorkbench(stored).panes[0]!.tabs.map(tab => tab.ref)).toEqual([
+      { kind: 'attachment', key: 'k1', name: 'notes.md', url: '/api/notes.md', size: 4 }, { kind: 'file', workingTreeId: 't', path: 'a.ts' },
+    ]);
+    stored.panes[0]!.tabs.unshift({ ref: { kind: 'attachment', key: 'k3', name: 'x', url: 'https://example.test/x' } });
+    expect(deserializeWorkbench(stored).panes[0]!.tabs).toHaveLength(2);
   });
 
   it('keeps files by path and drops what cannot come back', () => {

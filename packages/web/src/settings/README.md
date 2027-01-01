@@ -9,8 +9,10 @@ The Settings full view (`SettingsView.tsx`, `SettingsNav`) is UI-only. It uses t
 | Appearance (mode, one theme for both modes, saved themes, sidebar translucency) | `settings.save` (`PATCH /api/settings`) with `appearance_mode`, `app_theme`, `saved_themes` (a patch by id; null deletes one), `custom_theme` and `rail_scrims` for a theme that is tried out, `window_gradient`, `sidebar_translucency`, `frame_opacity` (null clears a key; a theme that locks translucency never sends the last two). `theme_shown` tells the Host once which of two old picks was on screen; `theme_note: null` closes the note about it. The Host writes `skin_light` / `skin_dark` from `app_theme` for older clients |
 | Chat (I7 translation pair, `botExchangeCap`) and the other pages ported from the 0.7.7 `SettingsBody` (WS-3b) | `settings.save` operation (`PATCH /api/settings`), translation and group-settings routes, unchanged |
 | Avatar popover › Appearance | `settings.save` with `{ appearance_mode }`; the theme row opens Settings › Appearance |
+| Delegation (v0.8.8, only with `features.routingProfiles`): one agent's profile, and who would get a task | `GET /api/pa/routing-profiles`, `PUT` / `DELETE /api/pa/routing-profiles/{agentId}` (`delegation.save` reads the list first and sends the whole profile, `delegation.reset`), `GET /api/pa/routes` for the preview |
 | Avatar popover › Agent usage, Settings › Agents & Usage | `GET /api/agents/official-quota` (`loadOfficialQuota`), the AgentsView settings layout |
 | Default Workspace (read) | `SystemConfig.workspace_root` |
+| Bot activity (v0.8.8, only with `features.paLifecycleV2`): how Gian's own tools work for the bots, all together | `GET /api/pa/telemetry?days=1..90` |
 
 ## Stubbed (local only, `prefs-adapter.ts`)
 

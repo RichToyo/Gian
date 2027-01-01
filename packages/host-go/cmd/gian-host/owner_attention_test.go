@@ -44,7 +44,9 @@ func TestADesktopHearsAboutMessagesAndSessions(t *testing.T) {
 	if err := conn.WriteJSON(chatJSON{"type": "auth", "token": "dev-token", "client": "attention"}); err != nil {
 		t.Fatal(err)
 	}
-	// until reads frames up to one that fits.
+	// until reads frames up to one that fits. The number is told on its own, a moment after what it
+	// counts, and may overtake it: until keeps the numbers that it passes over.
+	var passed []any
 	until := func(what string, fits func(chatJSON) bool) chatJSON {
 		t.Helper()
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -56,11 +58,24 @@ func TestADesktopHearsAboutMessagesAndSessions(t *testing.T) {
 			if fits(frame) {
 				return frame
 			}
+			if frame["type"] == "attention:badge" {
+				passed = append(passed, frame["count"])
+			}
 		}
 	}
-	number := func(n int) {
+	// number waits until the last number told is n. Those before it lie between n and the number before.
+	dock := 0.0
+	number := func(n float64) {
 		t.Helper()
-		until("the number", func(f chatJSON) bool { return f["type"] == "attention:badge" && f["count"] == float64(n) })
+		if len(passed) == 0 || passed[len(passed)-1] != n {
+			until("the number", func(f chatJSON) bool { return f["type"] == "attention:badge" && f["count"] == n })
+		}
+		for _, told := range passed {
+			if told.(float64) < min(dock, n) || told.(float64) > max(dock, n) {
+				t.Errorf("the numbers told between %v and %v: %v", dock, n, passed)
+			}
+		}
+		dock, passed = n, nil
 	}
 	over := func(ref string) {
 		t.Helper()
@@ -168,12 +183,12 @@ func TestADesktopHearsAboutMessagesAndSessions(t *testing.T) {
 	})
 	stop()
 
-	// A session that ended, then is archived or deleted without having been read.
+	// Two sessions ended; one is archived, then the other deleted, without having been read. The Host
+	// takes back what it knew as unread, and it looks for that before every number it tells: a session
+	// is known for certain once another number has followed its own.
 	ws1 := "ws-1"
-	for _, end := range []func(string) error{
-		func(id string) error { _, err := h.m2.Sessions.ArchiveSession(ctx, id, true, 0); return err },
-		func(id string) error { return h.m2.Sessions.DeleteSession(ctx, id, nil) },
-	} {
+	var ended []string
+	for range 2 {
 		s, err := h.m2.Sessions.CreateSession(ctx, session.CreateSessionInput{WorkspaceID: &ws1, Executor: "claude"})
 		if err != nil {
 			t.Fatal(err)
@@ -181,18 +196,22 @@ func TestADesktopHearsAboutMessagesAndSessions(t *testing.T) {
 		if _, err := h.db.Writer().ExecContext(ctx, `UPDATE sessions SET status = 'done', unread = 1 WHERE id = ?`, s.ID); err != nil {
 			t.Fatal(err)
 		}
-		h.m45.attention.sessions.RefreshBadge(ctx)
-		number(1)
-		h.bus.Publish(busSession("session:updated", s.ID)) // now it is known as unread
-		time.Sleep(2 * badgeDelay)
-		if err := end(s.ID); err != nil {
+		h.bus.Publish(busSession("session:updated", s.ID))
+		ended = append(ended, s.ID)
+		number(float64(len(ended)))
+	}
+	for i, end := range []func(string) error{
+		func(id string) error { _, err := h.m2.Sessions.ArchiveSession(ctx, id, true, 0); return err },
+		func(id string) error { return h.m2.Sessions.DeleteSession(ctx, id, nil) },
+	} {
+		if err := end(ended[i]); err != nil {
 			t.Fatal(err)
 		}
-		over(ws.SessionRefID(s.ID))
-		number(0)
+		over(ws.SessionRefID(ended[i]))
+		number(float64(1 - i))
 
 		items, inbox := h.m45.attention.lookup(ctx, h.m45.IMV2, []ws.AttentionInboxRef{
-			{ID: ws.SessionRefID(s.ID), Generation: 1}, {ID: "approval:1", Generation: 1}, {ID: ws.MessageRefID(dm.ID, ""), Generation: int(msg.Seq)}})
+			{ID: ws.SessionRefID(ended[i]), Generation: 1}, {ID: "approval:1", Generation: 1}, {ID: ws.MessageRefID(dm.ID, ""), Generation: int(msg.Seq)}})
 		if len(items) != 2 || !items[0].Read || !items[1].Read || len(inbox) != 1 || inbox[0].ID != "approval:1" {
 			t.Errorf("a desktop that was away hears %+v, and the inbox is asked for %+v", items, inbox)
 		}

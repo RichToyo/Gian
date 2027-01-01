@@ -51,8 +51,8 @@ func TestPAWireNamesAndAnnotations(t *testing.T) {
 		}
 		tools = append(tools, def)
 	}
-	if len(tools) != 15 {
-		t.Fatalf("expected 14 typed tools and one fallback, got %d", len(tools))
+	if len(tools) != 18 {
+		t.Fatalf("expected 17 typed tools and one fallback, got %d", len(tools))
 	}
 	for _, tool := range tools {
 		raw, err := json.Marshal(tool)

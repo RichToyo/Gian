@@ -258,7 +258,7 @@ export function FileEditorTab({
                 path={path}
                 modelKey={(workingTreeId ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}
                 readOnly={workingTreeId === null}
-                value={load.base}
+                value={shown}
                 revision={load.revision}
                 onChange={onChange}
                 onSave={() => { void save(); }}

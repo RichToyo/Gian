@@ -165,8 +165,8 @@ describe('one file for them', () => {
     const slack = rulesOf(read('styles/skins/slack.css')).find(rule => rule.selector === 'body[data-skin^="slack-"] .ide-sidebar')!.body;
     expect(slack).toContain('--sb-after: var(--slk-side-muted);');
     expect(files(/\.css$/).filter(file => /--sb-after:/.test(plain(read(file))))).toEqual(['styles/ide-shell.css', 'styles/skins/slack.css']);
-    // The list that stands on a page of Settings is on the page's ground, with the page's colours.
-    expect(rulesOf(read('styles/ide-shell.css')).find(rule => /--sb-after:/.test(rule.body))!.selector).toBe('.page-ld-list');
+    // The list that stands on a page of Settings, and the tree in a small window's Panel 2, are on the page's ground, with the page's colours.
+    expect(rulesOf(read('styles/ide-shell.css')).find(rule => /--sb-after:/.test(rule.body))!.selector).toBe('.page-ld-list, .p2-files');
   });
 
   it('no page has a row of its own: another stylesheet says where the tree puts one, and nothing about its look', () => {

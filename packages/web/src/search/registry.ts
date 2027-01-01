@@ -10,8 +10,10 @@
  * the shared dispatcher actually executes are listed.
  */
 import { SKIN_CATALOG } from '@gian/shared';
+import type { SettingsCapability } from '../settings/registry.js';
 import { APP_COMMANDS, type AppCommand } from '../shortcut-prefs.js';
 import type { NavKey } from '../settings/aliases.js';
+import { placeOfCommand } from '../workbench/this-window.js';
 import { SLACK_PRESETS } from '../theme-engine/slack-themes.js';
 
 export interface SearchPaletteContext {
@@ -43,8 +45,8 @@ export interface SettingSearchEntry {
   /** Extra manual aliases (either language), matched case-insensitively. */
   aliases: string[];
   /** A Host feature the entry needs; left out of search while it is not
-   *  available (0.8.3: Slack Bridge, `features.slackBridge`). */
-  capability?: 'slackBridge';
+   *  available (`features.slackBridge`, `features.routingProfiles`, `features.paLifecycleV2`). */
+  capability?: SettingsCapability;
 }
 
 const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
@@ -57,10 +59,12 @@ const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'terminal', navKey: 'terminal', titleKey: 'settings.section.terminal', aliases: ['shell'] },
   { id: 'openwith', navKey: 'openwith', titleKey: 'settings.section.openwith', aliases: ['open with', 'editors'] },
   { id: 'archive', navKey: 'archive', titleKey: 'settings.section.archive', aliases: [] },
+  { id: 'botActivity', navKey: 'botActivity', titleKey: 'settings8.nav.botActivity', aliases: ['tool calls', 'telemetry', 'how long tools take', 'refused'], capability: 'paLifecycleV2' },
   { id: 'notifications', navKey: 'notifications', titleKey: 'settings.section.notifications', aliases: ['alerts'] },
   { id: 'updates', navKey: 'updates', titleKey: 'settings.section.updates', aliases: ['upgrade'] },
   { id: 'account', navKey: 'account', titleKey: 'settings.section.account', aliases: ['sign in', 'login'] },
   { id: 'slackBridge', navKey: 'slackBridge', titleKey: 'settings8.nav.slackBridge', aliases: ['slack', 'bridge', 'slack app'], capability: 'slackBridge' },
+  { id: 'delegation', navKey: 'delegation', titleKey: 'settings8.nav.delegation', aliases: ['delegate', 'weight', 'quota', 'effort', 'plan', 'routing', 'worker', 'hand over work', 'specialties', 'difficulty', 'pick an agent'], capability: 'routingProfiles' },
 ];
 
 /** Control-level entries: every `control` is a real `settings-control-*`
@@ -81,6 +85,7 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'appearance.zoom', navKey: 'appearance', control: 'appearance.zoom', titleKey: 'settings.appearance.zoom', aliases: ['zoom', 'scale'] },
   // Run bots lives in the Agents page header since 0.8.2 (was chat.bots).
   { id: 'agents.bots', navKey: 'executors', control: 'agents.bots', titleKey: 'agents.page.runBots', aliases: ['bots', 'assistants', 'run bots'] },
+  { id: 'delegation.routes', navKey: 'delegation', control: 'delegation.routes', titleKey: 'delegation.routes.title', aliases: ['preview', 'recommended agent', 'which agent'], capability: 'routingProfiles' },
   { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size', 'chat font', 'text size'] },
   { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family', 'chat font'] },
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
@@ -102,7 +107,7 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingSearchEntry[] = [
 ];
 
 /** The entries search offers, given which Host features are available. */
-export function availableSettingEntries(available: { slackBridge: boolean }): SettingSearchEntry[] {
+export function availableSettingEntries(available: Partial<Record<SettingsCapability, boolean>>): SettingSearchEntry[] {
   return SETTINGS_SEARCH_REGISTRY.filter(entry => !entry.capability || available[entry.capability]);
 }
 
@@ -171,7 +176,7 @@ const COMMAND_ALIASES: Partial<Record<AppCommand, string[]>> = {
  *  (App.handleKeymapCommand) — commands only handled inside the keydown
  *  path are wired there too. */
 export const COMMANDS_SEARCH_REGISTRY: readonly CommandSearchEntry[] = APP_COMMANDS
-  .filter(command => command !== 'app.quickSwitcher')
+  .filter(command => command !== 'app.quickSwitcher' && placeOfCommand(command) !== 'none')
   .map(command => ({
     command,
     titleKey: `settings.keymap.command.${command}`,

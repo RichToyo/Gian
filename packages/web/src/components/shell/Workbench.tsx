@@ -1,10 +1,13 @@
 import {
   useContext,
+  useEffect,
   useRef,
+  useState,
   memo,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import type { GianTabPlaces } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
 import { TabIdContext, TabInFrontContext, useStayingTabs } from '../../workbench/dirty-tabs.js';
 import {
@@ -17,6 +20,9 @@ import {
   type Tab,
   type WorkbenchState,
 } from '../../workbench/model.js';
+import { receiveGuests } from '../../workbench/guest-tab.js';
+import { receiveFirstPress, rowsOf, tabAt, tabPlaces } from '../../workbench/first-press.js';
+import { ONE_PANE, windowDrag } from '../../workbench/this-window.js';
 import { MAGNET } from '../../workbench/detents.js';
 import { fitSplit } from '../../workbench/fit.js';
 import { windowWidth } from '../../workbench/use-ide-layout.js';
@@ -24,7 +30,9 @@ import { useSash } from '../../workbench/use-sash.js';
 import { useScrollMemory } from '../../workbench/scroll-memory.js';
 import { type MenuEntry } from '../../ui/index.js';
 import { ToastHost } from '../ToastHost.js';
-import { measureTabs, useTabDrag, type DropTarget, type DragState } from './useTabDrag.js';
+import { viewOf, type ViewId } from '../../workbench/views.js';
+import { subscribeWindowInUse, windowInUse } from '../../window-focus.js';
+import { measureTabs, useTabDrag, type Beyond, type DropTarget, type DragState, type TabPress } from './useTabDrag.js';
 import { TabGhost, type TabFace } from './TabRow.js';
 import { WindowTabs, tabPanelId } from './WindowTabs.js';
 
@@ -42,7 +50,9 @@ interface WorkbenchProps {
   /** Close one tab (App runs its side effects, then updates the model). */
   onClose: (tab: Tab) => void;
   /** The + of the row, and a double click on its empty part. */
-  onNewTab: (pane: Pane) => void;
+  onNewTab?: (pane: Pane) => void;
+  /** At the end of the row. */
+  rowEnd?: ReactNode;
   /** The panes show app toasts (false while Panel 2 covers them). */
   toasts?: boolean;
   /** False while another view or a page is on screen: then only the pages that
@@ -53,29 +63,42 @@ interface WorkbenchProps {
   alone?: boolean;
   /** The width of the main area (workbench/fit.ts). */
   main?: number;
+  /** Which of the main window's views this is. A small window has one for every tab. */
+  view?: ViewId;
+  /** Where a tab goes beyond the window's edge. */
+  beyond?: (tab: Tab) => Beyond | undefined;
 }
 
 /**
  * One view's tabs in the main area: one or two panes, each with its row of tabs,
  * also while nothing is open in it.
  * Tabs drag to reorder (the others slide aside to open a gap), to the other
- * pane (move), or onto the right part of a single pane (split).
+ * pane (move), or onto the right part of a single pane (split). In the desktop
+ * app they drag into other windows too, and out into one of their own (v0.8.8).
  */
 export function Workbench(props: WorkbenchProps) {
-  const { state, update, alone = false, main = windowWidth() } = props;
+  const { state, update, alone = false, main = windowWidth(), onScreen = true, view, beyond } = props;
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { drag, ghost, start, suppressClick } = useTabDrag();
+  const { drag: own, ghost, start, stop, suppressClick } = useTabDrag();
+  const guest = useGuest(rootRef, onScreen, view);
+  const drag = own ?? guest;
 
-  const startDrag = (event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => {
+  const startDrag = (event: TabPress, tab: Tab, pane: Pane) => {
     const root = rootRef.current;
     if (!root) return;
     start(event, tab.id, root, () => measurePanes(root, tab.id, pane.id), over => {
       if (over.kind === 'strip') update(s => moveTab(s, tab.id, over.paneId, over.index));
       else if (over.kind === 'pane') update(s => moveTab(s, tab.id, over.paneId));
       else update(s => moveTabToNewPane(s, tab.id, over.side));
-    });
+    }, beyond?.(tab));
   };
+  useFirstPress(rootRef, onScreen, !drag, press => {
+    for (const pane of state.panes) {
+      const tab = pane.tabs.find(({ id }) => id === press.currentTarget.dataset.tabId);
+      if (tab) startDrag(press, tab, pane);
+    }
+  });
 
   // The share somebody gave the first pane, as far as both have their least.
   const split = fitSplit(state.split, main);
@@ -97,6 +120,8 @@ export function Workbench(props: WorkbenchProps) {
   });
 
   const draggedTab = drag ? state.panes.flatMap(pane => pane.tabs).find(tab => tab.id === drag.id) : undefined;
+  // Closed while somebody has hold of it.
+  useEffect(() => { if (own && !draggedTab) stop(); });
 
   return (
     <div className="wb-main" ref={rootRef} data-testid="workbench" data-panes={alone ? 1 : state.panes.length}>
@@ -118,14 +143,102 @@ export function Workbench(props: WorkbenchProps) {
         />
       ))}
       {drag && draggedTab && (
-        <TabGhost ghost={ghost} width={drag.width} face={props.describe(draggedTab)} />
+        <TabGhost ghost={ghost} width={drag.width} away={drag.away} face={props.describe(draggedTab)} />
       )}
     </div>
   );
 }
 
+/** A tab of another window that is over this one: where it would go, and the gap for it. */
+function useGuest(root: { readonly current: HTMLElement | null }, onScreen: boolean, view?: ViewId): DragState | null {
+  const [guest, setGuest] = useState<DragState | null>(null);
+  useEffect(() => {
+    if (!onScreen) return;
+    const stop = receiveGuests(given => {
+      const over = given && root.current ? measurePanes(root.current, '', '')(given.x, given.y) : null;
+      if (over?.kind !== 'strip') { setGuest(null); return null; }
+      // It goes to the end of its own view.
+      if (view && viewOf(given!.ref) !== view) over.index = root.current!.querySelectorAll(`:scope > [data-pane-id="${over.paneId}"] > .pane-card > .wtabs > .wtabs-list > [data-tab-id]`).length;
+      const { width } = given!;
+      setGuest(was => (was?.over?.kind === 'strip' && was.over.paneId === over.paneId && was.over.index === over.index ? was : { id: '', width, over }));
+      return { paneId: over.paneId, index: over.index };
+    });
+    return () => { stop(); setGuest(null); };
+  }, [root, onScreen, view]);
+  return guest;
+}
+
+const NOWHERE: GianTabPlaces = { width: 0, height: 0, tabs: [] };
+/** A tab can be dragged with the press that brings the window to the front (first-press.ts). `free`: no tab is dragged now. */
+function useFirstPress(root: { readonly current: HTMLElement | null }, onScreen: boolean, free: boolean, begin: (press: TabPress) => void) {
+  const now = useRef({ free, begin });
+  now.current = { free, begin };
+  const look = useRef(() => {});
+  useEffect(() => {
+    const rows = root.current;
+    if (!onScreen || !windowDrag || !rows) return;
+    let timer: number | undefined, said = '', disarm = () => {};
+    const report = () => {
+      timer = undefined;
+      if (windowInUse()) return;
+      // While a tab is dragged over them the others step aside.
+      const places = now.current.free ? tabPlaces(rows) : NOWHERE, words = JSON.stringify(places);
+      if (words !== said) windowDrag!.places(places);
+      said = words;
+    };
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { look.current(); }), sized = new WeakSet<Element>();
+    look.current = () => {
+      // What it said is from before somebody turned to the window.
+      if (windowInUse()) { said = ''; return; }
+      for (const row of rowsOf(rows)) if (!sized.has(row)) { sized.add(row); sizes?.observe(row); }
+      timer ??= window.setTimeout(report, 100);
+    };
+    const changed = () => { look.current(); };
+    const layers = new MutationObserver(changed);
+    layers.observe(document.body, { childList: true });
+    rows.addEventListener('scroll', changed, true);
+    window.addEventListener('resize', changed);
+    const stopFocus = subscribeWindowInUse(changed);
+    const stopPress = receiveFirstPress(at => {
+      disarm();
+      const tab = at && now.current.free ? tabAt(rows, at) : null;
+      if (!at || !tab) return false;
+      const move = ({ buttons, pointerId }: PointerEvent) => {
+        disarm();
+        if (buttons !== 1 || !now.current.free) return;
+        // No press of this page's holds it: else nothing of it is heard outside.
+        try { tab.setPointerCapture?.(pointerId); } catch { /* It was let go already. */ }
+        now.current.begin({ button: 0, currentTarget: tab, clientX: at.x, clientY: at.y, pointerId });
+      };
+      const off = disarm = () => {
+        window.removeEventListener('pointermove', move, true);
+        for (const other of ['pointerdown', 'pointerup']) window.removeEventListener(other, off, true);
+      };
+      window.addEventListener('pointermove', move, true);
+      for (const other of ['pointerdown', 'pointerup']) window.addEventListener(other, off, true);
+      return true;
+    });
+    return () => {
+      window.clearTimeout(timer);
+      disarm();
+      stopPress();
+      stopFocus();
+      sizes?.disconnect();
+      layers.disconnect();
+      rows.removeEventListener('scroll', changed, true);
+      window.removeEventListener('resize', changed);
+      look.current = () => {};
+      // Another page comes in the place of the rows.
+      if (said !== '') windowDrag!.places(NOWHERE);
+    };
+  }, [root, onScreen]);
+  // Another tab, another name, a gap for one that is dragged.
+  useEffect(() => { look.current(); });
+}
+
 function measurePanes(root: HTMLElement, id: string, from: string) {
-  const panes = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-pane-id]'), pane => {
+  // One behind the other pane has no row.
+  const panes = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-pane-id]:not([hidden])'), pane => {
     const strip = pane.querySelector<HTMLElement>(':scope > .pane-card > .wtabs')!;
     const tabs = strip.querySelector<HTMLElement>(':scope > .wtabs-list')!;
     return {
@@ -133,7 +246,7 @@ function measurePanes(root: HTMLElement, id: string, from: string) {
       rect: pane.getBoundingClientRect(),
       bar: strip.getBoundingClientRect(),
       indexAt: measureTabs(tabs, id),
-      canSplit: tabs.children.length > 1,
+      canSplit: !ONE_PANE && tabs.children.length > 1,
     };
   });
   return (x: number, y: number): DropTarget | null => {
@@ -194,6 +307,7 @@ function PaneView({
   stripMenu,
   onClose,
   onNewTab,
+  rowEnd,
   onTabPointerDown,
   suppressClickRef,
   toasts = true,
@@ -238,7 +352,8 @@ function PaneView({
               stripMenu={stripMenu}
               onActivate={tab => { if (!suppressClickRef.current) update(s => activateTab(s, tab.id)); }}
               onClose={onClose}
-              onNewTab={() => onNewTab(pane)}
+              onNewTab={onNewTab && (() => onNewTab(pane))}
+              rowEnd={rowEnd}
               onTabPointerDown={onTabPointerDown}
             />
           )}

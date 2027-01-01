@@ -217,6 +217,9 @@ describe('asked for from elsewhere', () => {
 
 describe('what the timeline says about time and news', () => {
   const DAY = 86_400_000;
+  // On another day three days ago may be last year, and says so.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 16, 12) }); });
+  afterEach(() => { vi.useRealTimers(); });
   /** Three days, two messages each; the last is unread. */
   function days(first = 3) {
     const adapter = fixtureConversations();
@@ -235,7 +238,7 @@ describe('what the timeline says about time and news', () => {
     await mount('build', days().adapter);
     const boxes = [...screen.getByTestId('timeline').querySelectorAll('.cv-daybox')];
     expect(boxes.map(box => [box.querySelector('.cv-day')!.textContent, [...box.querySelectorAll('[data-entry-id]')].map(row => (row as HTMLElement).dataset.entryId)])).toEqual([
-      [expect.stringMatching(/\w+, \w+ \d+/), ['m0', 'm1']], ['Yesterday', ['m2', 'm3']], ['Today', ['m4', 'm5']],
+      ['Sunday, December 13', ['m0', 'm1']], ['Yesterday', ['m2', 'm3']], ['Today', ['m4', 'm5']],
     ]);
     expect(screen.getAllByRole('separator', { name: 'Today' })).toHaveLength(1);
     const line = screen.getByRole('separator', { name: 'New' });

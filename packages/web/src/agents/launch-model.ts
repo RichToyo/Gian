@@ -514,9 +514,9 @@ export function hostIssues(
         ? { kind: 'arg', index: issue.index }
         : { kind: 'args' };
     }
-    const token = issue.code === 'LOCKED_ARG' && typeof issue.index === 'number' && draft.args[issue.index] !== undefined
-      ? flagName(draft.args[issue.index]!)
-      : issue.token;
+    // The Host names a locked `--flag=value` whole, and an empty `--flag=` not at all.
+    const arg = typeof issue.index === 'number' ? draft.args[issue.index] : undefined;
+    const token = (issue.code === 'LOCKED_ARG' || issue.code === 'MISSING_ARG_VALUE') && arg !== undefined ? flagName(arg) : issue.token;
     return {
       code: issue.code,
       severity: issue.severity === 'warning' ? 'warning' : 'error',
@@ -555,6 +555,12 @@ export function chipIssues(issues: readonly LaunchIssue[], chip: ArgChip): Launc
 
 export function rowIssues(issues: readonly LaunchIssue[], rowId: string): LaunchIssue[] {
   return issues.filter(issue => issue.target.kind === 'env' && issue.target.rowId === rowId);
+}
+
+/** The arguments in use that name a program the owner chose (`programArgs`), each once. */
+export function programFlags(args: readonly string[], catalog: ProviderLaunchCatalog | null): string[] {
+  const known = officialAgent(catalog?.pluginId)?.programArgs ?? [];
+  return [...new Set(groupArgs(args, catalog).map(chip => flagName(chip.tokens[0]!)).filter(flag => known.includes(flag)))];
 }
 
 export const hasBlockingIssue = (issues: readonly LaunchIssue[]) => issues.some(issue => issue.severity === 'error');

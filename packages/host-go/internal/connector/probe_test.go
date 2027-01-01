@@ -414,7 +414,7 @@ func TestProbeFailurePrivacy(t *testing.T) {
 // Every reason is our own words: what the server, the command or the transport
 // says stays out of the answer.
 func TestProbeSaysWhy(t *testing.T) {
-	svc, _, _, _, _, _, _ := setupConnectorEnv(t)
+	svc, _, _, db, _, _, _ := setupConnectorEnv(t)
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -449,9 +449,19 @@ func TestProbeSaysWhy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.c.Name, tc.c.Enabled = "Fixture", true
+			legacyURL := ""
+			if name == "address" {
+				legacyURL = tc.c.URL
+				tc.c.URL = page.URL
+			}
 			c, err := svc.CreateExternalConnector(t.Context(), tc.c)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if legacyURL != "" {
+				if _, err := db.Writer().Exec("UPDATE mcp_servers SET url=? WHERE id=?", legacyURL, c.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var res connector.ConnectorTestResult
 			raw := managementJSON(t, mux, "POST", "/api/connectors/"+c.ID+"/test", "", 200, &res)

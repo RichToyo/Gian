@@ -441,6 +441,7 @@
         "packages/desktop/test/browser-extension.test.ts",
         "packages/desktop/test/browser-input.test.ts",
         "packages/desktop/test/browser-layout.test.ts",
+        "packages/desktop/test/browser-move.test.ts",
         "packages/desktop/test/browser-permissions.test.ts",
         "packages/desktop/test/browser-popup.test.ts",
         "packages/desktop/test/browser-project.test.ts",
@@ -479,7 +480,14 @@
         "packages/desktop/test/renderer-font.test.ts",
         "packages/desktop/test/renderer-look.test.ts",
         "packages/desktop/test/titlebar.test.ts",
+        "packages/desktop/test/gian-windows.test.ts",
         "packages/desktop/test/window-lifecycle.test.ts",
+        "packages/desktop/test/window-places.test.ts",
+        "packages/desktop/test/window-terminals.test.ts",
+        "packages/desktop/test/tab-drag.test.ts",
+        "packages/desktop/test/tab-picture.test.ts",
+        "packages/desktop/test/window-title.test.ts",
+        "packages/desktop/test/windows-away.test.ts",
         "packages/desktop/test/zoom.test.ts"
       ],
       "module": "desktop",
@@ -526,6 +534,7 @@
       "id": "desktop-integration",
       "patterns": [
         "packages/desktop/test/haptics.test.ts",
+        "packages/desktop/test/first-press.test.ts",
         "packages/desktop/test/github-auth.test.ts",
         "packages/desktop/test/agent-browser-driver.test.ts",
         "packages/desktop/test/browser-use-broker.test.ts",
@@ -1152,6 +1161,7 @@
         "scripts/e2e-janitor.test.mjs",
         "scripts/render-daemon-unit.test.mjs",
         "scripts/run-logged-command.test.mjs",
+        "scripts/start-browser.test.mjs",
         "scripts/verification-isolation.test.mjs",
         "scripts/dev-process-group.test.mjs"
       ],

@@ -96,15 +96,20 @@ export function useImTranslation({ extras, channelId, preferences, enabled }: {
   useEffect(() => {
     if (!served) return;
     const controller = new AbortController();
-    const version = ++toggleVersion.current;
+    const read = () => {
+      const version = ++toggleVersion.current;
+      void extras.translationState?.(channelId, controller.signal).then(state => {
+        if (!controller.signal.aborted && version === toggleVersion.current) showSendOn(state.enabled === true);
+      }, () => undefined);
+      void extras.originals(channelId, controller.signal).then(list => {
+        if (!controller.signal.aborted) setOriginals(new Map(list.map(item => [item.entryId, item])));
+      }, () => undefined);
+    };
     showSendOn(false);
-    void extras.translationState?.(channelId, controller.signal).then(state => {
-      if (!controller.signal.aborted && version === toggleVersion.current) showSendOn(state.enabled === true);
-    }, () => undefined);
-    void extras.originals(channelId, controller.signal).then(list => {
-      if (!controller.signal.aborted) setOriginals(new Map(list.map(item => [item.entryId, item])));
-    }, () => undefined);
-    return () => controller.abort();
+    read();
+    // Switched, or sent translated, in another window.
+    window.addEventListener('focus', read);
+    return () => { controller.abort(); window.removeEventListener('focus', read); };
   }, [extras, channelId, served]);
 
   const put = useCallback((entryId: string, next: Reading) => setReadings(current => new Map(current).set(entryId, next)), []);

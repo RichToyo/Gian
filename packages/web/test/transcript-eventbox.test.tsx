@@ -208,6 +208,44 @@ describe('turn work boundary: live steps and terminal handoff', () => {
     expect(screen.getAllByRole('alert').map(card => card.textContent)).toContainEqual(expect.stringMatching(/stopped/i));
   });
 
+  // A notice with a bar stays where it came: the card, outside the steps, while the turn runs and after it.
+  const limit = { code: 'CLAUDE_USAGE_LIMIT', title: 'Close to a usage limit', message: 'You have used 82% of your weekly limit.' };
+  it.each([
+    ['amber: a limit is near', { variant: 'notice', severity: 'warning', ...limit }, 'warning', /82% of your weekly limit/],
+    ['red: a limit is used up', { variant: 'notice', severity: 'error', ...limit, message: 'Your 5-hour limit is used up.' }, 'danger', /limit is used up/],
+    ['red: auto mode stopped', { variant: 'circuit-breaker', trigger: 'consecutive' }, 'danger', /3 consecutive denials/],
+  ])('keeps a notice with a bar in sight, over several turns (%s)', (_what, is, tone, words) => {
+    const notice = { kind: 'auto-notice', id: 'an-1', consecutive: 3, total: 5, ts: 1_500, turn: 1, ...is } as TranscriptItem;
+    const bar = () => screen.getByText(words).closest('.cv-decision');
+    const turn = [userMsg(), tool(), notice, assistantMsg({ id: 'a-1', text: 'The answer.', ts: 3_000 })];
+    const view = renderTranscript(turn);
+    const seen = (running: boolean) => {
+      expect(bar()).toHaveAttribute('data-tone', tone);
+      expect(bar()).toHaveAttribute('role', tone === 'danger' ? 'alert' : 'status');
+      expect(workOf(view.container)).toHaveAttribute('data-state', running ? 'working' : 'worked');
+      expect(workOf(view.container)).toHaveTextContent('1 step');
+      expect(workOf(view.container)).not.toHaveTextContent(words);
+      expect(bar()!.compareDocumentPosition(screen.getByText('The answer.')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    };
+    seen(true);
+    const over = [...turn, turnEnd({ ts: 4_000 })];
+    view.rerender(<Transcript items={over} pending={false} onApprove={vi.fn()} />);
+    seen(false);
+    // Opened, the steps hold the tool and no notice.
+    expect(within(openWork(view.container)).getByTestId('activity-fold')).toHaveTextContent(/^Called a tool/);
+    expect(workOf(view.container)).not.toHaveTextContent(/notice/);
+    view.rerender(<Transcript items={[...over, userMsg({ id: 'u-2', text: 'And then?', ts: 5_000, turn: 2 }), assistantMsg({ id: 'a-2', text: 'Nothing.', ts: 6_000, turn: 2 }), turnEnd({ id: 'te-2', ts: 7_000, turn: 2 })]} pending={false} onApprove={vi.fn()} />);
+    expect(screen.getAllByText(words)).toHaveLength(1);
+    expect(bar()!.compareDocumentPosition(screen.getByText('And then?')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a turn with nothing but such a notice has no steps', () => {
+    const view = renderTranscript([userMsg(), { kind: 'auto-notice', id: 'an-1', variant: 'notice', severity: 'warning', ...limit, consecutive: 0, total: 0, ts: 1_500, turn: 1 } as TranscriptItem,
+      assistantMsg({ text: 'The answer.', ts: 3_000 }), turnEnd({ ts: 4_000 })], false);
+    expect(screen.getByRole('status')).toHaveTextContent('82%');
+    expect(view.container.querySelector('[data-testid="turn-work"]')).toBeNull();
+  });
+
   it('puts every live process message above the steps', () => {
     const view = renderTranscript([
       userMsg(), tool({ ts: 1_000 }), assistantMsg({ id: 'a-mid', text: 'mid-turn note', ts: 2_000 }),

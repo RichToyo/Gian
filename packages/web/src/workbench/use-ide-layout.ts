@@ -2,9 +2,11 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { getV08Prefs, type StartView } from '../settings/prefs-adapter.js';
 import { RIGHT_PANEL_WIDTH, ROOMY, fitWindow, type Fit, type Wanted } from './fit.js';
 import { SIDEBAR_WIDTH, defaultSidebarWidth } from './frame.js';
-import { activeTab, isPage, type OpenOptions, type PageRef, type TabRef, type WorkbenchState } from './model.js';
-import { openHow, type OpenHow } from './open-gesture.js';
+import { activeTab, deserializeWorkbench, findTab, isPage, openTab, pruneTabs, serializeWorkbench, tabKey, type OpenOptions, type PageRef, type TabRef, type WorkbenchState } from './model.js';
+import type { RowPlace } from './guest-tab.js';
+import { droppedAt, openHow, type OpenHow } from './open-gesture.js';
 import { pageZoom } from '../ui/place.js';
+import { SMALL, askMain, smallLayoutKey, windowWith } from './this-window.js';
 import {
   changeView,
   changeViews,
@@ -21,14 +23,17 @@ import {
   type PageKind,
   type Screens,
   type ViewId,
+  viewOf,
 } from './views.js';
 
 /** What the sidebar of an older version could show of Files. */
 const OLD_FILES_LISTS: readonly unknown[] = ['files', 'changes', 'history'];
 /** Panel 2's modes (Rev 5): picked by the top bar's [Browser] [Terminal]
- *  [Preview] buttons. Each mode keeps its own tabs; none are shared. */
-export type RightPanelView = 'browser' | 'terminal' | 'preview';
-export const PANEL2_MODES: readonly RightPanelView[] = ['browser', 'terminal', 'preview'];
+ *  [Preview] buttons. Each mode keeps its own tabs; none are shared. A small
+ *  window has Files there, which is a view in the main one, and no Preview:
+ *  what would open there is a tab of its own. */
+export type RightPanelView = 'browser' | 'terminal' | 'preview' | 'files';
+export const PANEL2_MODES: readonly RightPanelView[] = SMALL ? ['browser', 'terminal', 'files'] : ['browser', 'terminal', 'preview'];
 
 /** A top-bar mode button (R5-D1): pressing the open mode collapses Panel 2;
  *  any other mode switches to it without collapsing first. */
@@ -80,6 +85,13 @@ export function initialIdeLayout(): IdeLayout {
   };
 }
 
+function readRight(right: Record<string, unknown>): IdeLayout['right'] {
+  return {
+    view: PANEL2_MODES.includes(right.view as RightPanelView) ? right.view as RightPanelView : null,
+    width: clamp(right.width, RIGHT_PANEL_WIDTH),
+  };
+}
+
 /** Parse a stored layout, keeping whatever parts are valid. Older versions
  *  stored one row of tabs and which list the sidebar showed. */
 export function parseIdeLayout(raw: unknown): IdeLayout {
@@ -94,10 +106,7 @@ export function parseIdeLayout(raw: unknown): IdeLayout {
       collapsed: sidebar.collapsed === true,
       width: readSidebarWidth(sidebar),
     },
-    right: {
-      view: PANEL2_MODES.includes(right.view as RightPanelView) ? right.view as RightPanelView : null,
-      width: clamp(right.width, RIGHT_PANEL_WIDTH),
-    },
+    right: readRight(right),
   };
 }
 
@@ -122,7 +131,32 @@ export function applyStartView(layout: IdeLayout, startView: StartView): IdeLayo
   return { ...showView(layout, startView), sidebar: { ...layout.sidebar, collapsed: false } };
 }
 
+/** The tabs of a small window and its Panel 2; its key says which one. What is a tab in another window by now is not one here too. */
+function readSmallWindow(): IdeLayout {
+  const layout = initialIdeLayout();
+  let bots = layout.views.bots, { right } = layout;
+  try {
+    const stored = JSON.parse(localStorage.getItem(smallLayoutKey!) ?? 'null') as { right?: Record<string, unknown> } | null;
+    bots = pruneTabs(deserializeWorkbench(stored), tab => !windowWith(tab.id));
+    right = readRight(stored?.right ?? {});
+  } catch { /* It starts empty. */ }
+  return { ...layout, view: 'bots', views: { ...layout.views, bots }, right };
+}
+/** Whether a small window has anything of what it showed before. */
+export const smallHasTabs = (): boolean => readSmallWindow().views.bots.panes.some(pane => pane.tabs.length > 0);
+
+function storeLayout(layout: IdeLayout): void {
+  try {
+    const tabs = layout.views.bots.panes.flatMap(pane => pane.tabs);
+    // `keys`: for the main window, which starts before this one (`comesWith`).
+    if (smallLayoutKey && tabs.length > 0) localStorage.setItem(smallLayoutKey, JSON.stringify({ ...serializeWorkbench(layout.views.bots), keys: tabs.map(({ id }) => id), right: layout.right }));
+    else if (smallLayoutKey) localStorage.removeItem(smallLayoutKey);
+    else localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify(serializeIdeLayout(layout)));
+  } catch { /* storage full or disabled: the layout just won't persist */ }
+}
+
 function readStoredLayout(): IdeLayout {
+  if (SMALL) return readSmallWindow();
   let layout: IdeLayout;
   try {
     const raw = localStorage.getItem(IDE_LAYOUT_STORAGE_KEY);
@@ -143,8 +177,16 @@ export interface IdeLayoutController {
   updateViews: (update: (state: WorkbenchState) => WorkbenchState) => void;
   /** Shows something in its own tab in its view, in front or behind as the
    *  click asks for (open-gesture.ts), or as a page. The one way anything opens
-   *  in the main pane. */
+   *  in the main pane. What is a tab of another window shows there (question
+   *  154, `onElsewhere`), or comes here if it was dropped on the row; and a
+   *  small window has its pages in the main one. */
   open: (ref: TabRef | PageRef, options?: OpenOptions, how?: OpenHow) => void;
+  /** The other window that has this tab. */
+  elsewhere: (ref: TabRef) => string | null;
+  /** A tab from another window: it is here now. `at` counts in the view on the screen, in another one it goes to the end. */
+  take: (ref: TabRef, at?: RowPlace) => void;
+  /** Stores the layout now, not in a moment. */
+  store: () => void;
   /** Opens the last closed tab of the view that is there. */
   reopen: (exists: (ref: TabRef) => boolean) => void;
   /** The rail: the view with the tab that was in front there, and its list;
@@ -180,18 +222,20 @@ export interface IdeLayoutController {
 
 /** The views, the sidebar and the right panel, persisted across restarts.
  *  `onWaiting`: a click opened `ref` behind, in a view that is not on screen.
- *  `hasSidePane`: a session shows its Status, Files or Git beside it. */
-export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (sessionId: string) => boolean): IdeLayoutController {
+ *  `hasSidePane`: a session shows its Status, Files or Git beside it.
+ *  `onElsewhere`: `ref` is a tab of that window, which shows it, or gives it
+ *  away if it was dropped `at` a place here. */
+export function useIdeLayout(
+  onWaiting?: (ref: TabRef) => void,
+  hasSidePane?: (sessionId: string) => boolean,
+  onElsewhere?: (window: string, ref: TabRef, at?: RowPlace) => void,
+): IdeLayoutController {
   const [layout, setLayout] = useState<IdeLayout>(readStoredLayout);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify(serializeIdeLayout(layout)));
-      } catch { /* storage full or disabled: the layout just won't persist */ }
-    }, 150);
+    const timer = window.setTimeout(() => storeLayout(layout), 150);
     return () => window.clearTimeout(timer);
   }, [layout]);
 
@@ -208,6 +252,7 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (s
   const wantedOf = (layout: IdeLayout): Wanted => {
     const shown = panesOnScreen(layout);
     return {
+      small: SMALL,
       window: windowWidth(),
       sidebar: layout.sidebar.width,
       panel2: layout.right.view === null ? null : layout.right.width,
@@ -244,6 +289,7 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (s
   }, []);
   const isOver = () => fitRef.current.sidebar === 'over' || fullRef.current;
   const setSidebarOpen = useCallback((open: boolean) => {
+    if (SMALL) return;
     if (isOver()) { setOverOpen(open); return; }
     setLayout(previous => previous.sidebar.collapsed === !open ? previous : { ...previous, sidebar: { ...previous.sidebar, collapsed: !open } });
   }, []);
@@ -262,18 +308,36 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (s
   /** A field of a page that saves when you leave it does so before the page goes. */
   const leaveField = () => { if (layoutRef.current.over.length > 0) (document.activeElement as HTMLElement | null)?.blur?.(); };
   const go = useCallback((update: (layout: IdeLayout) => IdeLayout) => { leaveField(); change(update); }, [change]);
-  const waiting = useRef(onWaiting);
-  waiting.current = onWaiting;
+  const told = useRef({ onWaiting, onElsewhere });
+  told.current = { onWaiting, onElsewhere };
+  const elsewhere = useCallback((ref: TabRef) => (findTab(layoutRef.current.views[viewOf(ref)], tabKey(ref)) ? null : windowWith(tabKey(ref))), []);
   const open = useCallback((ref: TabRef | PageRef, options: OpenOptions = {}, how: OpenHow = openHow()) => {
+    if (SMALL && isPage(ref)) { askMain('page', ref); return; }
+    const there = isPage(ref) ? null : elsewhere(ref);
+    if (there) {
+      // Nobody asked for one that comes by itself: it stays behind there.
+      if (!how.byItself) told.current.onElsewhere?.(there, ref as TabRef, droppedAt(how));
+      return;
+    }
     // One that waits stands behind the tab they look at, also where a plain
     // click opens it beside that; a dropped one stands where it was dropped.
     const { target: _target, relativeTo: _relativeTo, ...rest } = options;
-    if (how.background && !how.byItself && !isPage(ref) && isElsewhere(layoutRef.current, ref)) waiting.current?.(ref);
+    if (how.background && !how.byItself && !isPage(ref) && isElsewhere(layoutRef.current, ref)) told.current.onWaiting?.(ref);
     go(layout => openRef(layout, ref, how.background || how.target ? { ...rest, ...how } : options));
     if (!how.background || isPage(ref)) toFront();
+  }, [elsewhere, go, toFront]);
+  const take = useCallback((ref: TabRef, at?: RowPlace) => {
+    go(layout => {
+      const view = viewOf(ref);
+      if (at && isElsewhere(layout, ref)) return showView(changeView(layout, view, tabs => openTab(tabs, ref, { index: Infinity })), view);
+      return openRef(layout, ref, at ? { target: { paneId: at.paneId }, index: at.index } : {});
+    });
+    toFront();
   }, [go, toFront]);
+  const store = useCallback(() => storeLayout(layoutRef.current), []);
   const reopen = useCallback((exists: (ref: TabRef) => boolean) => { go(layout => reopenIn(layout, exists)); toFront(); }, [go, toFront]);
   const toView = useCallback((view: ViewId, { quiet = false }: { quiet?: boolean } = {}) => {
+    if (SMALL) { askMain('view', view); return; }
     const over = isOver();
     go(layout => {
       const next = showView(layout, view);
@@ -281,7 +345,11 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (s
     });
     setOverOpen(over && !quiet);
   }, [go]);
-  const toPage = useCallback((page: Parameters<IdeLayoutController['showPage']>[0]) => { go(layout => showPage(layout, page)); toFront(); }, [go, toFront]);
+  const toPage = useCallback((page: Parameters<IdeLayoutController['showPage']>[0]) => {
+    if (SMALL) { askMain('page', page); return; }
+    go(layout => showPage(layout, page));
+    toFront();
+  }, [go, toFront]);
   const fromPage = useCallback(() => { go(leavePage); toFront(); }, [go, toFront]);
   const setSidebarWidth = useCallback((width: number) => {
     const px = Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, Math.round(width)));
@@ -305,6 +373,9 @@ export function useIdeLayout(onWaiting?: (ref: TabRef) => void, hasSidePane?: (s
     updateWorkbench,
     updateViews,
     open,
+    elsewhere,
+    take,
+    store,
     reopen,
     showView: toView,
     showPage: toPage,

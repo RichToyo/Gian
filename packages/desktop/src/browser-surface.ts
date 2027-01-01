@@ -3,17 +3,20 @@ import type { GianBrowserBounds } from '@gian/shared';
 
 interface BrowserSurface {
   view: WebContentsView | null;
-  attached: boolean;
+  /** The window the page lies in while it is on screen. */
+  parent: BrowserWindow | null;
   bounds: GianBrowserBounds;
 }
 
-export function setBrowserSurfaceVisible(window: BrowserWindow, tab: BrowserSurface, visible: boolean): void {
-  const view = tab.view;
+/** Shows the page in this window, or nowhere. From one window it goes straight
+ *  to the next: taken out first it would be on no screen for a moment. */
+export function placeBrowserSurface(tab: BrowserSurface, window: BrowserWindow | null): void {
+  const { view, parent } = tab;
   if (!view) return;
-  if (visible) {
-    if (!tab.attached) {
+  if (window) {
+    if (parent !== window) {
       window.contentView.addChildView(view);
-      tab.attached = true;
+      tab.parent = window;
     }
     view.setBounds(tab.bounds);
     view.setVisible(true);
@@ -22,10 +25,17 @@ export function setBrowserSurfaceVisible(window: BrowserWindow, tab: BrowserSurf
 
   // On macOS hiding alone can leave a stale surface intercepting input.
   view.setVisible(false);
-  if (tab.attached && !window.isDestroyed()) {
-    window.contentView.removeChildView(view);
-    tab.attached = false;
-  }
+  if (parent && !parent.isDestroyed()) parent.contentView.removeChildView(view);
+  tab.parent = null;
+}
+
+/** What a page asks for (a file, where to save one, an answer) opens over the
+ *  window it was in last, also while it isn't on screen. */
+export function makeBrowserSurfaceOwn(tab: BrowserSurface, window: BrowserWindow): void {
+  if (!tab.view || tab.parent) return;
+  tab.view.setVisible(false);
+  window.contentView.addChildView(tab.view);
+  window.contentView.removeChildView(tab.view);
 }
 
 // Start copying before the next layout IPC detaches the view. Completion

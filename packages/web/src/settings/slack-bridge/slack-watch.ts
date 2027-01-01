@@ -11,6 +11,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import { loadSlackBridgeStatus, type SlackBridgeStatus, type SlackManagementWarning } from '../../api.js';
+import { onStored } from '../../other-pages.js';
 import { refreshSlackBridgeCapability, slackBridgeCapability } from './capability.js';
 import { isSettled } from './slack-words.js';
 import { managesSlack, ownSlackApp } from './status-model.js';
@@ -40,6 +41,8 @@ function set(next: SlackWatch): void {
   watch = next;
   listeners.forEach(listener => listener());
 }
+// Put away in another window.
+onStored(SEEN_KEY, () => { seen = undefined; if (watch.kind === 'ready') set({ ...watch }); });
 
 async function ask(): Promise<SlackWatch> {
   const known = slackBridgeCapability();

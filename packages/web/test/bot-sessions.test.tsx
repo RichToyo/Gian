@@ -132,6 +132,7 @@ describe('the list', () => {
     list();
     expect(open('asks')).toHaveTextContent('Work of asksNeeds you1h');
     expect(open('ends')).toHaveTextContent(/^Work of ends1h$/);
+    expect(open('stopped')).toHaveTextContent(/^Work of stoppedStopped55m$/);
     expect(open('ends')).toHaveAttribute('data-tip', 'Work of ends\nDone · Codex · GPT-5.1 Codex · high · 18m\nShip the beta');
     expect(open('runs')).toHaveAttribute('data-tip', 'Work of runs\nRunning · Codex · GPT-5.1 Codex · high · 23m');
     expect(open('ends').querySelector('img, .agent-logo, [class*="logo"]')).not.toBeNull();

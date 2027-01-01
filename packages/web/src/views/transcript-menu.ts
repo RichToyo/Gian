@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { Copy, ExternalLink, GitFork, Languages, MessagesSquare, Columns2, Quote } from 'lucide-react';
 import { type MenuEntry } from '../ui/index.js';
+import { ONE_PANE } from '../workbench/this-window.js';
 
 export interface MessageActsInput {
   /** What Copy, Quote and "Ask in a side chat" act on: the selected text
@@ -75,12 +76,12 @@ export function workerLineMenuEntries(input: {
 }, t: (key: string) => string): MenuEntry[] {
   return [
     { kind: 'header', id: 'head', label: input.title },
-    {
+    ...(ONE_PANE ? [] : [{
       id: 'open-beside',
       label: t(input.side === 'left' ? 'rowMenu.openLeft' : 'rowMenu.openRight'),
       icon: Columns2,
       onSelect: input.onOpenBeside,
-    },
+    }]),
     { id: 'open-here', label: t('rowMenu.newTab'), icon: ExternalLink, onSelect: input.onOpenHere },
   ];
 }

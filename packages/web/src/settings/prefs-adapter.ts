@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { Accent } from '@gian/shared';
+import { onStored } from '../other-pages.js';
 
 /**
  * Thin adapter for the 0.8 Settings values the Host does not store yet
@@ -53,6 +54,10 @@ function read(): V08Prefs {
 
 let current: V08Prefs = read();
 const listeners = new Set<() => void>();
+onStored(STORAGE_KEY, () => {
+  current = read();
+  for (const listener of listeners) listener();
+});
 
 export function getV08Prefs(): V08Prefs {
   return current;

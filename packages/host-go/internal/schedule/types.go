@@ -78,6 +78,7 @@ type Schedule struct {
 	Timezone            string          `json:"timezone"`
 	OverlapPolicy       string          `json:"overlap_policy"`
 	MisfirePolicy       string          `json:"misfire_policy"`
+	IsolatedSession     bool            `json:"isolated_session,omitempty"`
 	Status              string          `json:"status"`
 	StatusReason        *string         `json:"status_reason"`
 	CreatedBy           string          `json:"created_by"`
@@ -128,6 +129,7 @@ type ScheduleConfirmationPayload struct {
 	TriggerSummary  string                             `json:"trigger_summary"`
 	Timezone        string                             `json:"timezone"`
 	MisfirePolicy   string                             `json:"misfire_policy"`
+	IsolatedSession bool                               `json:"isolated_session,omitempty"`
 	NextOccurrences []string                           `json:"next_occurrences"`
 	ControlSession  ScheduleConfirmationControlSession `json:"control_session"`
 	RiskNote        string                             `json:"risk_note"`
@@ -159,6 +161,7 @@ type CreateScheduleRequest struct {
 	Timezone         string          `json:"timezone"`
 	MisfirePolicy    string          `json:"misfire_policy,omitempty"`
 	MisfirePolicyAlt string          `json:"misfirePolicy,omitempty"`
+	IsolatedSession  bool            `json:"isolated_session,omitempty"`
 	IdempotencyKey   string          `json:"idempotency_key,omitempty"`
 }
 
@@ -184,6 +187,7 @@ type ProposeScheduleRequest struct {
 	Trigger               ScheduleTrigger      `json:"trigger"`
 	Timezone              string               `json:"timezone"`
 	MisfirePolicy         string               `json:"misfire_policy,omitempty"`
+	IsolatedSession       bool                 `json:"isolated_session,omitempty"`
 	ConfirmationTimeoutMs int64                `json:"confirmation_timeout_ms,omitempty"`
 	OriginLedger          *OriginLedgerBinding `json:"-"`
 }
@@ -196,6 +200,7 @@ type UpdateScheduleRequest struct {
 	Trigger          *ScheduleTrigger `json:"trigger,omitempty"`
 	Timezone         *string          `json:"timezone,omitempty"`
 	MisfirePolicy    *string          `json:"misfire_policy,omitempty"`
+	IsolatedSession  *bool            `json:"isolated_session,omitempty"`
 	IdempotencyKey   string           `json:"idempotency_key,omitempty"`
 }
 

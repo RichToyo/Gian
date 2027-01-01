@@ -4,7 +4,6 @@
  * the packaged app. Without it (`pnpm dev`, another system, a file that does
  * not load) nothing happens, and the log says so once.
  */
-import type { IpcMain, IpcMainEvent } from 'electron';
 import { createRequire } from 'node:module';
 
 export const HAPTICS_ADDON = 'haptics.node';
@@ -33,9 +32,4 @@ export function createAlignmentTap(path: string, {
     });
   };
   return Object.assign(() => { prepare(); orNone(() => align?.()); }, { prepare });
-}
-
-/** One way, from the main window's page only. */
-export function listenForAlignment(ipc: Pick<IpcMain, 'on'>, isTrustedSender: (sender: IpcMainEvent['sender']) => boolean, tap: () => void): void {
-  ipc.on(ALIGN_CHANNEL, event => { if (isTrustedSender(event.sender)) tap(); });
 }

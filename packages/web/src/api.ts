@@ -7,6 +7,7 @@ import type {
   Executor,
   ProductExecutor,
   HostCapabilitiesResponse,
+  HostFeatures,
   ProxyCatalogEntry,
   ProxyCatalogItem,
   ProxyCatalogList,
@@ -36,6 +37,18 @@ import type { LoginChoice } from './agents/official-agents.js';
 import { agoOf } from './utils/host-time.js';
 
 export type { ProxyStatusEvent, SlackBridgeStatusEvent, SlackConnectionState } from '@gian/shared';
+
+/** How much this page has sent to the Host that isn't answered yet: a small window waits for it before it goes. */
+export const sentOnTheWay = (): number => onTheWay;
+let onTheWay = 0;
+const fetch: typeof globalThis.fetch = (...request) => {
+  const answer = globalThis.fetch(...request);
+  if ((request[1]?.method ?? 'GET') === 'GET') return answer;
+  onTheWay += 1;
+  const over = () => { onTheWay -= 1; };
+  void Promise.resolve(answer).then(over, over);
+  return answer;
+};
 
 export interface TreeEntry {
   name: string;
@@ -1399,6 +1412,25 @@ export function parseProxyStatusEvent(raw: unknown): ProxyStatusEvent | null {
   return event;
 }
 
+/** What the Host goes through to reach the internet: no address, no port, no name. */
+export interface ProxyStatus {
+  enabled: boolean;
+  source: 'environment' | 'system' | 'none';
+  kinds: Record<'http' | 'https' | 'socks' | 'pac', boolean>;
+}
+
+/** `GET /api/settings/proxy-status`, only with `features.systemProxyStatus`. Null when it can't be read. */
+export async function loadProxyStatus(): Promise<ProxyStatus | null> {
+  try {
+    const response = await fetch('/api/settings/proxy-status', { cache: 'no-store' });
+    const body = response.ok ? await response.json() as Partial<ProxyStatus> | null : null;
+    const known = typeof body?.enabled === 'boolean' && !!body.kinds && ['environment', 'system', 'none'].includes(body.source ?? '');
+    return known ? body as ProxyStatus : null;
+  } catch {
+    return null;
+  }
+}
+
 let lastCapabilities: HostCapabilitiesResponse | null = null;
 
 /** What `loadHostCapabilities` read last, for a page to start from. */
@@ -1415,6 +1447,30 @@ export async function loadHostCapabilities(): Promise<HostCapabilitiesResponse |
   } catch {
     return null;
   }
+}
+
+interface CapabilitiesAnswer { status: number; ok: boolean; features: Record<string, unknown> | undefined }
+let asking: Promise<CapabilitiesAnswer> | null = null;
+/** The same question for the gates of Settings: they come at the same moment,
+ *  so they share one request. Throws when no answer came. */
+function askCapabilities(signal?: AbortSignal): Promise<CapabilitiesAnswer> {
+  const ask = async (): Promise<CapabilitiesAnswer> => {
+    const response = await fetch('/api/capabilities', { cache: 'no-store', credentials: 'same-origin', ...(signal ? { signal } : {}) });
+    const body = await response.json().catch(() => null) as { features?: Record<string, unknown> } | null;
+    return { status: response.status, ok: response.ok, features: body?.features };
+  };
+  return signal ? ask() : asking ??= ask().finally(() => { asking = null; });
+}
+
+/** A request that failed, for a caller that has to tell a 404 from the rest. */
+const failedWith = (status: number) => Object.assign(new Error(`Request failed (${status})`), { status });
+
+/** One of `features`, for a gate of Settings. A Host from before the question
+ *  doesn't have it either; when no usable answer came, it throws. */
+export async function hostHasFeature(name: keyof HostFeatures): Promise<boolean> {
+  const answer = await askCapabilities();
+  if (!answer.ok && answer.status !== 404) throw failedWith(answer.status);
+  return answer.ok && answer.features?.[name] === true;
 }
 
 /** `GET /api/agents/{id}/impact` (BE-2 B6): the sessions a runtime change stops. */
@@ -2528,7 +2584,7 @@ type BotConnector = import('./bots/bots-client.js').BotConnector;
 export async function loadPaResource<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (!path.startsWith('/api/pa/')) throw new Error('Only bot and assistant reads go through this transport.');
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.ok) throw failedWith(response.status);
   return await response.json() as T;
 }
 
@@ -2646,7 +2702,7 @@ export function answerPaDecision(occurrenceId: string, envelope: unknown): Promi
 type IssuedBotConnector = { binding: BotConnector; token?: string } & Pick<BotConnector, 'send_command' | 'curl_command'>;
 
 export function createPaBotConnector(
-  botId: string, input: { name: string; wake: boolean; description?: string; icon?: string },
+  botId: string, input: { name: string; wake: boolean; description?: string; icon?: string; ttl_seconds?: number; max_events?: number },
 ): Promise<IssuedBotConnector> {
   return paWrite(`${paBotPath(botId)}/connectors`, 'POST', input);
 }
@@ -2669,10 +2725,107 @@ export function savePaBotMemoryFile(botId: string, path: string, content: string
   return paWrite(`${paBotPath(botId)}/memory/file`, 'PUT', { path, content });
 }
 
-/** Stops a pre-0.7 assistant job and its Workers. */
-export function cancelPaJobRequest(jobId: string): Promise<{ stopErrors?: string[] }> {
-  return paWrite(`/api/pa/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
+/** One dated statement a bot keeps beside its memory files (v0.8.8). The page calls it a fact. */
+export interface MemoryClaim {
+  /** Of a forgotten one only this, `status`, `forgotten_at` and `updated_at` say something. */
+  id: string;
+  subject: string;
+  /** `global`, or what it counts for: `project:<name>`, `channel:<id>`, `person:<id>`. */
+  scope: string;
+  kind: string;
+  content: string;
+  status: string;
+  /** UTC, with nine digits after the second. */
+  effective_at: string;
+  known_at: string;
+  updated_at: string;
+  forgotten_at?: string;
+  supersedes_claim_id?: string;
+  source_msg_id?: string;
+  source_session_id?: string;
+  source_path?: string;
+  /** 0 to 1. */
+  confidence: number;
 }
+export type MemoryClaimStatus = 'active' | 'superseded' | 'forgotten';
+export interface MemoryClaimQuery { status: MemoryClaimStatus; q?: string; kind?: string; scope?: string; subject?: string; /** `next_cursor` of the page before, for the same question. */ cursor?: string }
+export interface MemoryClaimPage {
+  claims: MemoryClaim[];
+  /** Of all that match, not only of this page. */
+  total: number;
+  /** Only while there is another page. */
+  next_cursor?: string;
+}
+export interface MemoryClaimInput {
+  subject: string;
+  scope: string;
+  kind: string;
+  content: string;
+  /** Left out: now. */
+  effective_at?: string;
+  /** Takes the place of this one, which has to be active still (else 409). */
+  supersedes_claim_id?: string;
+}
+export interface ForgottenClaims {
+  forgotten_claim_ids: string[];
+  forgotten_count: number;
+  affected_refs: { source_paths: string[]; source_msg_ids: string[]; source_session_ids: string[] };
+}
+
+/** So many the Host sends at most in one page. */
+export const MEMORY_CLAIMS_MAX = 100;
+
+/** A refused or failed request about facts. `status` 0: the Host was not reached. */
+export class MemoryClaimError extends Error {
+  constructor(readonly status: number, /** The Host's own words. */ readonly said = '') {
+    super(said || `Request failed (${status || 'network'})`);
+    this.name = 'MemoryClaimError';
+  }
+}
+
+async function claimsAnswer<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await hostFetch(path, init).catch((failure: unknown) => {
+    throw (failure as { name?: string } | null)?.name === 'AbortError' ? failure : new MemoryClaimError(0);
+  });
+  const body = await response.json().catch(() => null) as (T & { error?: unknown }) | null;
+  if (!response.ok || !body) throw new MemoryClaimError(response.status, typeof body?.error === 'string' ? body.error : '');
+  return body;
+}
+const claimsPath = (botId: string) => `${paBotPath(botId)}/claims`;
+
+/** A page of the facts of one status, newest first; with words, the best match first. */
+export async function loadMemoryClaims(botId: string, query: MemoryClaimQuery, signal?: AbortSignal): Promise<MemoryClaimPage> {
+  const params = new URLSearchParams({ status: query.status, limit: String(MEMORY_CLAIMS_MAX) });
+  for (const key of ['q', 'kind', 'scope', 'subject', 'cursor'] as const) if (query[key]) params.set(key, query[key]);
+  return claimsAnswer(`${claimsPath(botId)}?${params}`, signal ? { signal } : {});
+}
+
+const claimsPost = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+/** Nothing of the answer is handed on: what ran is remembered as long as the
+ *  page is open, and the words of a fact that is forgotten later may not be. */
+export async function savePaBotFact(botId: string, fact: MemoryClaimInput): Promise<void> {
+  await claimsAnswer<unknown>(claimsPath(botId), claimsPost(fact));
+}
+
+/** Forgets it and all its earlier and later versions, and erases their words. */
+export function forgetPaBotFact(botId: string, factId: string): Promise<ForgottenClaims> {
+  return claimsAnswer(`${claimsPath(botId)}/${encodeURIComponent(factId)}/forget`, claimsPost({}));
+}
+
+/** Stops a pre-0.7 assistant job and its Workers. */
+export async function cancelPaJobRequest(jobId: string, onlyIfOld = false): Promise<PaJobCancelled> {
+  const path = `/api/pa/jobs/${encodeURIComponent(jobId)}/cancel`;
+  if (!onlyIfOld) return paWrite(path, 'POST', {});
+  const response = await hostFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stale_only: true }) });
+  const answer = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+  if (response.status === 409 && answer?.code === 'stale_only_conflict') return { stays: true };
+  if (!response.ok || !answer) throw new Error(typeof answer?.error === 'string' ? answer.error : `Request failed (${response.status})`);
+  return answer as PaJobCancelled;
+}
+/** `stays`: only with `onlyIfOld` (v0.8.8, needs `paLifecycleV2`), which never
+ *  stops a Worker: somebody has worked on it since, so nothing was done. */
+export interface PaJobCancelled { stopErrors?: string[]; stays?: boolean }
 
 /** What the Host says about a registered MCP server (docs/connectors-custom-api.md). */
 export interface ConnectorHealthApiResponse {
@@ -2736,6 +2889,89 @@ export async function imRequest<T>(path: string, method = 'GET', body?: unknown,
 
 export async function hostFetch(path: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+}
+
+// ── Delegation (v0.8.8): how the bots pick an agent ─────────────────────
+// Only on a Host with `features.routingProfiles`.
+
+/** One agent's profile, with the defaults where nothing is saved. */
+export interface RoutingProfile {
+  agentId: string;
+  planLabel: string;
+  poolWeight: number;
+  pacingMode: string;
+  specialties: string[];
+  /** Empty: all of them. */
+  allowedDifficulties: string[];
+  /** Empty: no limit. */
+  maxEffort: string;
+  paDelegationEnabled: boolean;
+  exclusionReason: string;
+  /** 0 to 1; 0 is off. */
+  lowWaterRatio: number;
+  /** UTC without a zone; empty for an agent on defaults. */
+  updatedAt: string;
+}
+/** What a save sends, always all of it: a field that is left out goes back to its default. */
+export type RoutingProfileFields = Omit<RoutingProfile, 'agentId' | 'updatedAt'>;
+
+/** One agent in the Host's order for a task: those that may have it, then the excluded ones. */
+export interface RouteCandidate {
+  agentId: string;
+  agentName: string;
+  model: string;
+  effort: string;
+  recommendedEffort: string;
+  recommended: boolean;
+  excluded: boolean;
+  excludedReason: string;
+  warnings: string[];
+  reasons: string[];
+  profile: RoutingProfile;
+  quota: { state: string; remainingRatio: number | null };
+}
+
+/** A refused or failed request. `status` 0: the Host was not reached. */
+export class RoutingRequestError extends Error {
+  constructor(readonly status: number, /** The Host's own words. */ readonly said = '') {
+    super(said || `Request failed (${status || 'network'})`);
+    this.name = 'RoutingRequestError';
+  }
+}
+
+async function routingAnswer<T>(request: Promise<Response>): Promise<T> {
+  const response = await request.catch((failure: unknown) => {
+    throw (failure as { name?: string } | null)?.name === 'AbortError' ? failure : new RoutingRequestError(0);
+  });
+  if (response.status === 204) return undefined as T;
+  const body = await response.json().catch(() => null) as (T & { error?: unknown }) | null;
+  if (!response.ok || !body) throw new RoutingRequestError(response.status, typeof body?.error === 'string' ? body.error : '');
+  return body;
+}
+
+export const loadRoutingAvailability = (): Promise<boolean> => hostHasFeature('routingProfiles');
+
+const routingProfilePath = (agentId: string) => `/api/pa/routing-profiles/${encodeURIComponent(agentId)}`;
+
+/** Every agent, in the Host's order, also those that are off. */
+export async function loadRoutingProfiles(): Promise<RoutingProfile[]> {
+  return (await routingAnswer<{ profiles: RoutingProfile[] }>(hostFetch('/api/pa/routing-profiles'))).profiles;
+}
+
+export async function saveRoutingProfile(agentId: string, fields: RoutingProfileFields): Promise<RoutingProfile> {
+  const body = { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) };
+  return (await routingAnswer<{ profile: RoutingProfile }>(hostFetch(routingProfilePath(agentId), body))).profile;
+}
+
+/** Back to the defaults, also when nothing was saved. */
+export function resetRoutingProfile(agentId: string): Promise<void> {
+  return routingAnswer(hostFetch(routingProfilePath(agentId), { method: 'DELETE' }));
+}
+
+/** Who would get a task now. It starts nothing. */
+export async function loadRoutes(difficulty: string, tags: readonly string[], signal?: AbortSignal): Promise<RouteCandidate[]> {
+  const query = new URLSearchParams({ difficulty, ...(tags.length > 0 && { tags: tags.join(',') }) });
+  return (await routingAnswer<{ candidates: RouteCandidate[] }>(hostFetch(`/api/pa/routes?${query}`, signal ? { signal } : {}))).candidates;
 }
 
 // ── Slack Bridge (v0.8.2, extended in v0.8.3) ───────────────────────────
@@ -3079,19 +3315,15 @@ function withoutEmptyTokens<T extends object>(body: T, keys: readonly string[]):
  *  comes from `features.slackBridgeStatus.reason` when the Host sends one; a
  *  Host without the route (404, an older Host) reads as `unsupported`. */
 export async function loadSlackBridgeAvailability(signal?: AbortSignal): Promise<SlackBridgeAvailability> {
-  let response: Response;
-  try {
-    response = await fetch('/api/capabilities', { cache: 'no-store', credentials: 'same-origin', ...(signal ? { signal } : {}) });
-  } catch (error) {
+  const answer = await askCapabilities(signal).catch((error: unknown) => {
     if ((error as { name?: string })?.name === 'AbortError') throw error;
     throw new SlackBridgeRequestError(0, 'NETWORK', '');
-  }
-  if (response.status === 404) return { available: false, reason: 'unsupported' };
-  if (!response.ok) throw new SlackBridgeRequestError(response.status, `HTTP_${response.status}`, '');
-  type Capabilities = { features?: { slackBridge?: unknown; slackBridgeStatus?: { available?: unknown; reason?: unknown } } };
-  const body = await response.json().then(value => value as Capabilities | null, () => null);
-  if (body?.features?.slackBridge === true) return { available: true };
-  const reason = body?.features?.slackBridgeStatus?.reason;
+  });
+  if (answer.status === 404) return { available: false, reason: 'unsupported' };
+  if (!answer.ok) throw new SlackBridgeRequestError(answer.status, `HTTP_${answer.status}`, '');
+  const features = answer.features as { slackBridge?: unknown; slackBridgeStatus?: { available?: unknown; reason?: unknown } } | undefined;
+  if (features?.slackBridge === true) return { available: true };
+  const reason = features?.slackBridgeStatus?.reason;
   return { available: false, reason: typeof reason === 'string' && reason ? reason : 'unsupported' };
 }
 

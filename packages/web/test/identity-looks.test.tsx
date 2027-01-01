@@ -119,8 +119,8 @@ describe('the Upload | Letter picker and its crop modal (PRD §8)', () => {
     fireEvent.change(within(crop).getByTestId('avatar-crop-zoom'), { target: { value: '2' } });
     expect(stage).toHaveAttribute('data-zoom', '2.00');
     fireEvent.click(within(crop).getByTestId('avatar-crop-use'));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image', color: 'teal' })));
-    expect(screen.queryByTestId('avatar-crop')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('avatar-crop')).toBeNull());
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image', color: 'teal' }));
     expect(screen.getByTestId('avatar-choose')).toHaveTextContent('Replace…');
     expect(screen.getAllByTestId('identity-face')[0]).toHaveAttribute('data-look', 'image');
   });
@@ -134,7 +134,8 @@ describe('the Upload | Letter picker and its crop modal (PRD §8)', () => {
     ));
     fireEvent.click(screen.getByTestId('avatar-mode-upload'));
     fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [pngFile()] } });
-    await screen.findByTestId('avatar-crop');
+    // It takes keys from the moment it has the focus, a little after it is there.
+    await waitFor(() => expect(screen.getByTestId('avatar-crop-stage')).toHaveFocus());
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('avatar-crop')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();

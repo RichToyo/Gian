@@ -152,6 +152,13 @@ export async function cancelPaJob(jobId: string): Promise<{ stopErrors: string[]
   return { stopErrors: Array.isArray(result.stopErrors) ? result.stopErrors : [] };
 }
 
+/** Closes a task only while nobody works on it and nothing has happened for a
+ *  while (v0.8.8): it never stops a Worker. False: somebody has begun since,
+ *  and it stays as it is. */
+export async function cancelOldPaJob(jobId: string): Promise<boolean> {
+  return (await runCancelPaJob({ jobId, onlyIfOld: true })).stays !== true;
+}
+
 export interface PaConnectorBinding {
   id: string;
   name: string;

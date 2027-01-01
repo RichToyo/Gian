@@ -585,7 +585,7 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				writeMu.Lock()
 				defer writeMu.Unlock()
 				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
-					"code": code, "message": msg, "data": map[string]any{"domainCode": string(proxy.DomainRuntimeError), "retryable": false}}})
+					"code": code, "message": msg, "data": map[string]any{"domainCode": string(proxy.DomainConfigValueInvalid), "retryable": false}}})
 			}) {
 				continue
 			}
@@ -677,6 +677,18 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		case "turn.steer":
 			var p proxy.TurnSteerParams
 			_ = json.Unmarshal(req.Params, &p)
+			if reliabilitySteer(p, req.ID, reply, func(code proxy.DomainCode) {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_ = w.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": proxy.RPCDomainError, "message": "Stand-in agent rejected the input.", "data": map[string]any{"domainCode": code}}})
+			}, func() {
+				if cur := activeBySession[p.SessionID]; cur != nil {
+					notifyTurn("turn.completed", cur.sessionID, cur.streamID, cur.turnID, map[string]any{"stopReason": "completed"})
+					delete(activeBySession, p.SessionID)
+				}
+			}) {
+				continue
+			}
 			if cur := activeBySession[p.SessionID]; cur != nil && cur.missSteer {
 				notifyTurn("turn.completed", cur.sessionID, cur.streamID, cur.turnID, map[string]any{
 					"stopReason": "completed",
@@ -730,6 +742,10 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			if rejFile := os.Getenv("GIAN_TEST_REJECT_INTERACTION_FILE"); rejFile != "" {
 				if _, statErr := os.Stat(rejFile); statErr == nil {
 					_ = os.Remove(rejFile)
+					code := proxy.DomainCode(os.Getenv("GIAN_TEST_REJECT_INTERACTION_CODE"))
+					if code == "" {
+						code = proxy.DomainConflict
+					}
 					writeMu.Lock()
 					_ = w.WriteFrame(map[string]any{
 						"jsonrpc": "2.0",
@@ -737,7 +753,7 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 						"error": map[string]any{
 							"code":    -32000,
 							"message": "definitive test rejection",
-							"data":    map[string]any{"domainCode": string(proxy.DomainConflict)},
+							"data":    map[string]any{"domainCode": string(code)},
 						},
 					})
 					writeMu.Unlock()

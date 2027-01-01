@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import type { Session } from '@gian/shared';
+import { isListed, type Session } from '@gian/shared';
 import { agentName, officialAgent } from '../agents/official-agents.js';
-import { hostFetch, type ConnectorHealthApiResponse, type ConnectorTestApiResponse } from '../api.js';
+import { hostFetch, loadHostCapabilities, type ConnectorHealthApiResponse, type ConnectorTestApiResponse } from '../api.js';
 import type { BotConnector, BotView } from '../bots/bots-client.js';
 import { refreshBots } from '../bots/bots-store.js';
 import { runCheckConnectorHealth, runSetConnectorOptOut, runTestConnector } from '../operations/connectors.js';
-import { useHostFeatures } from '../utils/host-features.js';
+import { takesHeaders, takesSse, useHostFeatures } from '../utils/host-features.js';
 import { installRuns, type ComputerUseConnector } from './computer-use-api.js';
 
 /**
@@ -52,6 +52,11 @@ export interface McpConfig {
   env?: Record<string, string>;
   /** and the names of those whose values are in the Keychain. */
   secretKeys?: string[];
+  /** What only a Host with `mcpHttpHeaders` takes for an address: the headers
+   *  it sends along, for everybody to read, */
+  headers?: Record<string, string>;
+  /** and the names of the secret ones. */
+  secretHeaders?: string[];
 }
 
 export interface McpTool { name: string; description?: string }
@@ -81,8 +86,9 @@ export interface ConnectorEntry {
   /** null: nobody has asked it for them. */
   tools: McpTool[] | null;
   inbound: InboundLink[];
-  /** Whether agents get this MCP server: one at an address (`streamable-http`),
-   *  and a command where the Host runs it for them (`stdioMcpGateway`). */
+  /** Whether agents get this MCP server: one at an address (`streamable-http`,
+   *  and SSE with `mcpSseServers`), and a command where the Host runs it for
+   *  them (`stdioMcpGateway`). */
   mounted: boolean;
 }
 
@@ -155,9 +161,12 @@ export interface RegistryRecord {
 }
 
 interface HostConnector {
-  id: string; name: string; description?: string; icon?: string; transport: McpTransport;
+  id: string; name: string; description?: string; icon?: string;
+  /** `http`: how it was written before; the Host reads it as `streamable-http`. */
+  transport: McpTransport | 'http';
   command?: string; args?: string[]; url?: string; env_keys?: string[]; enabled: boolean;
   cwd?: string; env?: Record<string, string>; secret_env_keys?: string[];
+  headers?: Record<string, string>; secret_header_keys?: string[];
 }
 
 interface Registry {
@@ -175,8 +184,9 @@ let registryRead = 0;
 const fromHost = (record: HostConnector): RegistryRecord => ({
   id: record.id, name: record.name, description: record.description, icon: record.icon, enabled: record.enabled,
   mcp: {
-    transport: record.transport, command: record.command, args: record.args ?? [], url: record.url, envKeys: record.env_keys ?? [],
+    transport: record.transport === 'http' ? 'streamable-http' : record.transport, command: record.command, args: record.args ?? [], url: record.url, envKeys: record.env_keys ?? [],
     ...(record.cwd ? { cwd: record.cwd } : {}), ...(record.env ? { env: record.env } : {}), ...(record.secret_env_keys ? { secretKeys: record.secret_env_keys } : {}),
+    ...(record.headers ? { headers: record.headers } : {}), ...(record.secret_header_keys ? { secretHeaders: record.secret_header_keys } : {}),
   },
 });
 
@@ -224,24 +234,40 @@ const toHost = ({ name, description, icon, mcp }: McpInput) => ({
   command: mcp.transport === 'stdio' ? mcp.command ?? '' : '', args: mcp.transport === 'stdio' ? mcp.args ?? [] : [],
   url: mcp.transport === 'stdio' ? '' : mcp.url ?? '', env_keys: mcp.envKeys,
   ...(mcp.cwd === undefined ? {} : { cwd: mcp.cwd }), ...(mcp.env ? { env: mcp.env } : {}), ...(mcp.secretKeys ? { secret_env_keys: mcp.secretKeys } : {}),
+  ...(mcp.headers ? { headers: mcp.headers } : {}), ...(mcp.secretHeaders ? { secret_header_keys: mcp.secretHeaders } : {}),
 });
 
 /** Values for the Keychain, by name. They go to the Host once: neither the
  *  registry here nor an answer of the Host has them. */
-export type Secrets = Record<string, string>;
-const withSecrets = (input: McpInput, secrets: Secrets) => ({ ...toHost(input), ...(Object.keys(secrets).length > 0 ? { secret_env: secrets } : {}) });
+export interface Secrets { env?: Record<string, string>; headers?: Record<string, string> }
+const some = (values: object | undefined): boolean => Object.keys(values ?? {}).length > 0;
+const withSecrets = (input: McpInput, { env, headers }: Secrets) => ({ ...toHost(input), ...(some(env) ? { secret_env: env } : {}), ...(some(headers) ? { secret_headers: headers } : {}) });
+
+/** The Host doesn't say that it takes headers. */
+export class HeadersNotTaken extends Error {}
+/** Asked right before headers are sent: the Host may be another one by now, and
+ *  an older one would save the server without them and say nothing. */
+async function mayTakeHeaders({ mcp }: McpInput, secrets: Secrets): Promise<void> {
+  if ((some(mcp.headers) || some(secrets.headers)) && !takesHeaders((await loadHostCapabilities())?.features ?? {})) throw new HeadersNotTaken('headers not taken');
+}
 
 const one = (id: string) => `/api/connectors/${encodeURIComponent(id)}`;
 
 export async function addMcpServer(input: McpInput, secrets: Secrets = {}): Promise<RegistryRecord> {
+  await mayTakeHeaders(input, secrets);
   const saved: { record?: RegistryRecord } = {};
   await mutate(null, async () => { saved.record = fromHost(await hostRequest<HostConnector>('/api/connectors', 'POST', withSecrets(input, secrets))); });
   return saved.record!;
 }
 
-export function updateMcpServer(id: string, input: McpInput, secrets: Secrets = {}): Promise<void> {
-  return mutate(registry.get().records.map(record => (record.id === id ? { ...record, ...input } : record)),
-    () => hostRequest(one(id), 'PATCH', withSecrets(input, secrets)));
+/** `sameHeaders`: nobody changed them here, so they aren't sent, and what another
+ *  window made of them stays. The Host replaces all of them otherwise. */
+export async function updateMcpServer(id: string, input: McpInput, secrets: Secrets = {}, sameHeaders = false): Promise<void> {
+  const { headers: _headers, secretHeaders: _names, ...rest } = input.mcp;
+  const sent = sameHeaders ? { ...input, mcp: rest } : input;
+  await mayTakeHeaders(sent, secrets);
+  await mutate(registry.get().records.map(record => (record.id === id ? { ...record, ...input } : record)),
+    () => hostRequest(one(id), 'PATCH', withSecrets(sent, secrets)));
 }
 
 export function setMcpEnabled(id: string, enabled: boolean): Promise<void> {
@@ -456,6 +482,8 @@ export function buildConnectors(
   records: readonly RegistryRecord[], links: readonly InboundLink[], computer?: ComputerUseConnector | null,
   /** Agents can use a command, too (`stdioMcpGateway`). */
   commands = false,
+  /** And an SSE server (`mcpSseServers`). */
+  sse = false,
 ): ConnectorEntry[] {
   const registered = new Map<string, ConnectorEntry>();
   const entries: ConnectorEntry[] = records.map(record => {
@@ -466,7 +494,7 @@ export function buildConnectors(
       health: known?.running ? { ...known.health, state: 'checking', checkedAt: known.health?.checkedAt ?? null }
         : !record.enabled ? { state: 'disabled', checkedAt: null } : known?.health ?? NOT_CHECKED,
       launch: known?.launch, tools: known?.tools ?? null,
-      mounted: record.enabled && (record.mcp.transport === 'streamable-http' || (commands && record.mcp.transport === 'stdio')),
+      mounted: record.enabled && (record.mcp.transport === 'streamable-http' || (record.mcp.transport === 'stdio' ? commands : sse)),
     };
   });
   for (const entry of entries) if (!registered.has(nameKey(entry.name))) registered.set(nameKey(entry.name), entry);
@@ -495,16 +523,18 @@ export function useConnectors(links: readonly InboundLink[], computer?: Computer
   const known = useStore(probes);
   useBrowserUseStatus();
   const browser = useStore(browserUse);
-  const commands = useHostFeatures().stdioMcpGateway === true;
+  const features = useHostFeatures();
+  const commands = features.stdioMcpGateway === true;
+  const sse = takesSse(features);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => buildConnectors(records, links, computer, commands), [records, builtin, at, failed, known, browser, links, computer, commands]);
+  return useMemo(() => buildConnectors(records, links, computer, commands, sse), [records, builtin, at, failed, known, browser, links, computer, commands, sse]);
 }
 
 /** Who gets MCP servers, and how many bots have switched one off. */
 export function coverage(entries: readonly ConnectorEntry[], bots: readonly BotView[], sessions: readonly Session[]) {
   const activeBots = bots.filter(bot => !bot.pausedAt && !bot.deletedAt);
   const botSessions = new Set(bots.map(bot => bot.sessionId).filter(Boolean));
-  const open = sessions.filter(session => session.archived === 0 && session.type !== 'manager' && !botSessions.has(session.id));
+  const open = sessions.filter(session => isListed(session) && !botSessions.has(session.id));
   const cant = (session: Session) => officialAgent(session.proxy_plugin_id ?? session.executor)?.noHostTools === true;
   const coding = open.filter(session => !cant(session));
   const without = [...new Set(open.filter(cant).map(session => agentName(session.proxy_plugin_id ?? session.executor)))];

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { SystemConfig } from '@gian/shared';
 import { useT } from '../i18n/index.js';
@@ -8,6 +8,9 @@ import { SettingsHostProvider, type SettingsHost } from './host.js';
 import { ownerWhere, useOwnerName } from './pages/ProfilePage.js';
 import type { AppIdentity } from '../controllers/use-app-auth.js';
 import { useV08Prefs } from './prefs-adapter.js';
+import { useBotActivityCapability } from './bot-activity/capability.js';
+import { useDelegationCapability } from './delegation/capability.js';
+import type { Gate } from './gate.js';
 import { useSlackBridgeCapability } from './slack-bridge/capability.js';
 import {
   SETTINGS_GROUPS,
@@ -38,7 +41,7 @@ export function SettingsNav({ active, onSelect, identity = null }: {
   const prefs = useV08Prefs();
   const name = useOwnerName();
   const navRef = useRef<HTMLElement>(null);
-  // Gated items (0.8.3: Slack Bridge) appear once the Host reports them.
+  // Gated items (Slack Bridge, Delegation, Bot activity) appear once the Host reports them.
   const available = useAvailableCapabilities();
 
   // Below ~890 px the list scrolls: keep the active item in view.
@@ -73,13 +76,20 @@ export function SettingsNav({ active, onSelect, identity = null }: {
   );
 }
 
+/** What is known of the Host features that gated items need. `wanted` says
+ *  which of them are read when nothing is known yet. */
+function useSettingsGates(wanted: (capability: SettingsCapability) => boolean = () => true): Record<SettingsCapability, Gate> {
+  const slackBridge = useSlackBridgeCapability(wanted('slackBridge'));
+  const routingProfiles = useDelegationCapability(wanted('routingProfiles'));
+  const paLifecycleV2 = useBotActivityCapability(wanted('paLifecycleV2'));
+  return useMemo(() => ({ slackBridge, routingProfiles, paLifecycleV2 }), [slackBridge, routingProfiles, paLifecycleV2]);
+}
+
 /** The Host features gated Settings items need, as far as they are known. */
 function useAvailableCapabilities(): ReadonlySet<SettingsCapability> {
-  const slackBridge = useSlackBridgeCapability();
-  return slackBridge === 'available' ? SLACK_ONLY : NONE;
+  const gates = useSettingsGates();
+  return useMemo(() => new Set((Object.keys(gates) as SettingsCapability[]).filter(capability => gates[capability] === 'available')), [gates]);
 }
-const NONE: ReadonlySet<SettingsCapability> = new Set();
-const SLACK_ONLY: ReadonlySet<SettingsCapability> = new Set(['slackBridge']);
 
 const HeaderActionsSlot = createContext<HTMLElement | null>(null);
 
@@ -109,9 +119,10 @@ export interface SettingsViewProps {
  */
 export function SettingsView({ location, config, patch, onNavigate, host }: SettingsViewProps) {
   const t = useT();
-  const slackBridge = useSlackBridgeCapability(settingsItem(location.section).capability === 'slackBridge');
+  const { capability: needs } = settingsItem(location.section);
+  const gates = useSettingsGates(capability => capability === needs);
   // A deep link to a gated item the Host does not offer opens General.
-  const blocked = settingsItem(location.section).capability === 'slackBridge' && slackBridge === 'unavailable';
+  const blocked = needs !== undefined && gates[needs] === 'unavailable';
   useEffect(() => {
     if (blocked) onNavigate({ section: 'general' });
     // Only when the gate closes; `onNavigate` may change on each render.

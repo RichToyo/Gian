@@ -1,6 +1,6 @@
 // Back and Forward over every kind of place (v0.8.4): the pure rules.
 import { describe, expect, it } from 'vitest';
-import { NAV_LIMIT, arrive, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, placeKey, type NavLocation, type NavPlace, type NavState } from '../src/nav/nav-model.js';
+import { NAV_LIMIT, arrive, bringVisits, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, placeKey, tabOf, visitsOf, type NavLocation, type NavPlace, type NavState } from '../src/nav/nav-model.js';
 import type { PreviewRef } from '../src/panels8/preview-model.js';
 import type { ViewId } from '../src/workbench/views.js';
 
@@ -299,6 +299,27 @@ it('Clear keeps only what is on screen', () => {
   const nav = app().visit(PLACES.channel!, PLACES.session!);
   expect(clearNav(nav.state)).toMatchObject({ entries: [PLACES.session], index: 0, pending: null });
   expect(clearNav(initialNav())).toMatchObject({ entries: [], index: -1 });
+});
+
+describe('a tab that goes into another window takes its visits along (v0.8.8)', () => {
+  const HERE = 'conversation:build';
+  const old = () => app().visit(PLACES.dm!, PLACES.channel!, PLACES.session!, PLACES.thread!, PLACES.later!).state;
+
+  it('its own ones, in their order, up to where it was', () => {
+    expect(PLACES.thread && [tabOf(PLACES.thread.place), tabOf(PLACES.settings!.place), tabOf(EMPTY.place), tabOf(PLACES.memory!.place)]).toEqual([HERE, null, null, 'memory:ada:MEMORY.md']);
+    expect(visitsOf(old(), HERE)).toMatchObject({ entries: [PLACES.channel, PLACES.thread], index: 1 });
+    expect(visitsOf(old(), 'chat:s1')).toMatchObject({ entries: [PLACES.session], index: 0 });
+    expect(visitsOf(old(), 'chat:never')).toEqual({ entries: [], index: 0 });
+  });
+
+  it('there they come last: Back leads through them, then to what was there', () => {
+    const nav = app().visit(PLACES.later!);
+    const there = bringVisits(nav.state, visitsOf(old(), HERE));
+    expect(there).toMatchObject({ entries: [PLACES.later, PLACES.channel, PLACES.thread], index: 2, pending: null });
+    // An empty window has no place of its own, and nothing comes from a tab without visits.
+    expect(bringVisits(app().visit(EMPTY).state, visitsOf(old(), HERE)).entries).toMatchObject([PLACES.channel, PLACES.thread]);
+    expect(bringVisits(there, { entries: [], index: 0 })).toBe(there);
+  });
 });
 
 describe('one history for the window, in the order things were seen', () => {

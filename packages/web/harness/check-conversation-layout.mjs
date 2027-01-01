@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = process.argv[2] ? resolve(process.argv[2]) : null;
@@ -45,7 +46,7 @@ const server = await createServer({ root: join(here, '..'), configFile: join(her
   server: { port: 0, strictPort: false, proxy: {} } });
 await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await startBrowser(() => chromium.launch({ channel: 'chrome', headless: true }));
 const errors = [];
 const report = {};
 if (out) await mkdir(out, { recursive: true });

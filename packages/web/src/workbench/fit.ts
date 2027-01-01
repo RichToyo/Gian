@@ -22,6 +22,9 @@
  * | split      | 300 for a pane  | 300 for the other                    | half, a third at each side  |
  * | Panel 2    | 300             | the main pane keeps 300 (each of two)| half, 410                   |
  *
+ * A small window (v0.8.8) has no rail, sidebar, edge or gutter: only Panel 2,
+ * which covers the tab in front where that would get less than its 300.
+ *
  * A stop without room beside it goes (detents.ts). A width from before that is
  * outside is shown at the limit and kept: more room brings it back.
  */
@@ -58,13 +61,16 @@ export interface Wanted {
   panes: number;
   /** A session in front shows its own side pane. */
   sidePane: boolean;
+  /** The window has tabs and Panel 2, and nothing else. */
+  small?: boolean;
 }
 
 /** All that isn't the rail and the edge. */
-const room = ({ window }: Wanted): number => window - RAIL_WIDTH - FRAME_EDGE;
+const room = ({ window, small }: Wanted): number => (small ? window : window - RAIL_WIDTH - FRAME_EDGE);
+const gutter = ({ small }: Wanted): number => (small ? 0 : FRAME_GUTTER);
 /** Panel 2 with its gutter, at its usual width or the narrower one it has. */
-const panel2Usual = ({ panel2 }: Wanted): number => (panel2 === null ? 0 : FRAME_GUTTER + Math.min(panel2, RIGHT_PANEL_WIDTH.initial));
-const panel2Least = ({ panel2 }: Wanted): number => (panel2 === null ? 0 : FRAME_GUTTER + RIGHT_PANEL_WIDTH.min);
+const panel2Usual = (wanted: Wanted): number => (wanted.panel2 === null ? 0 : gutter(wanted) + Math.min(wanted.panel2, RIGHT_PANEL_WIDTH.initial));
+const panel2Least = (wanted: Wanted): number => (wanted.panel2 === null ? 0 : gutter(wanted) + RIGHT_PANEL_WIDTH.min);
 const mainLeast = ({ panes }: Wanted, fit: Fit): number => (fit.panes === 'all' ? panes : 1) * PANE_MIN;
 
 export function fitWindow(wanted: Wanted, was: Fit = ROOMY): Fit {
@@ -78,7 +84,7 @@ export function fitWindow(wanted: Wanted, was: Fit = ROOMY): Fit {
   const usual = Math.min(wanted.sidebar ?? Infinity, defaultSidebarWidth(wanted.window));
   const wants = Math.max(mainLeast(wanted, next), wanted.sidePane && wanted.panel2 !== null ? RIGHT_PANE_BESIDE : 0);
   const over = slack(was.sidebar === 'over');
-  if (wanted.window < SIDEBAR_BESIDE + over || room(wanted) - panel2Usual(wanted) - usual < wants + over) next.sidebar = 'over';
+  if (!wanted.small && (wanted.window < SIDEBAR_BESIDE + over || room(wanted) - panel2Usual(wanted) - usual < wants + over)) next.sidebar = 'over';
   return next.sidebar === was.sidebar && next.panel2 === was.panel2 && next.panes === was.panes ? was : next;
 }
 
@@ -92,9 +98,9 @@ export function fitWidths(wanted: Wanted, fit: Fit, sidebarOpen: boolean): { sid
   const most = (other: number) => Math.min(SIDEBAR_WIDTH.max, room(wanted) - other - least, Math.floor((room(wanted) - other) / 2));
   const sidebar = between(SIDEBAR_WIDTH.min, sidebarWidth(wanted.sidebar, wanted.window), most(panel2Usual(wanted)));
   const beside = sidebarOpen && fit.sidebar === 'beside' ? sidebar : 0;
-  const panel2Max = between(RIGHT_PANEL_WIDTH.min, room(wanted) - FRAME_GUTTER - beside - Math.max(least, beside), RIGHT_PANEL_WIDTH.max);
+  const panel2Max = between(RIGHT_PANEL_WIDTH.min, room(wanted) - gutter(wanted) - beside - Math.max(least, beside), RIGHT_PANEL_WIDTH.max);
   const panel2 = Math.min(wanted.panel2 ?? RIGHT_PANEL_WIDTH.initial, panel2Max);
-  const taken = wanted.panel2 === null ? 0 : FRAME_GUTTER + panel2;
+  const taken = wanted.panel2 === null ? 0 : gutter(wanted) + panel2;
   return {
     sidebar,
     sidebarMax: Math.max(SIDEBAR_WIDTH.min, most(taken)),

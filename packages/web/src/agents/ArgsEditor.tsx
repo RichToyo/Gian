@@ -3,6 +3,7 @@ import { Lock, Plus, X } from 'lucide-react';
 import type { AgentLaunchPreview, ProviderLaunchCatalog } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { Button, cx, named, Row, Section, Status, TextArea, tip } from '../ui/index.js';
+import { agentName } from './official-agents.js';
 import { fill } from './ProxyProgress.js';
 import {
   chipIssues,
@@ -13,6 +14,7 @@ import {
   lockedChips,
   moveChip,
   parseArgsText,
+  programFlags,
   quotesBalanced,
   removeChip,
   type ArgChip,
@@ -39,7 +41,7 @@ export interface ArgsEditorProps {
 }
 
 /** One issue as a sentence (the Web's copy, never the Host's string unless it has no code). */
-export function argIssueText(t: (key: string) => string, issue: LaunchIssue, chipNumber: number, providerLabel: string): string {
+export function argIssueText(t: (key: string) => string, issue: LaunchIssue, chipNumber: number, providerLabel: string, args: readonly string[] = []): string {
   const n = chipNumber;
   switch (issue.code) {
     case 'LOCKED_ARG': return fill(t('agents.launch.error.lockedArg'), { flag: issue.token ?? '' });
@@ -49,7 +51,11 @@ export function argIssueText(t: (key: string) => string, issue: LaunchIssue, chi
     case 'EMPTY_ARG': return fill(t('agents.launch.error.emptyArg'), { n });
     case 'ARG_TOO_LONG': return fill(t('agents.launch.error.argTooLong'), { n });
     case 'TOO_MANY_ARGS': return t('agents.launch.error.tooManyArgs');
-    case 'MISSING_ARG_VALUE': return fill(t('agents.launch.error.missingValue'), { flag: issue.token ?? '' });
+    case 'MISSING_ARG_VALUE': {
+      // A Host may take what starts with a dash for the next flag, not for the value (v0.8.8).
+      const dash = issue.target.kind === 'arg' && args[issue.target.index] === issue.token && args[issue.target.index + 1]?.startsWith('-');
+      return fill(t(dash ? 'agents.launch.error.dashValue' : 'agents.launch.error.missingValue'), { flag: issue.token ?? '' });
+    }
     case 'DUPLICATE_ARG': return fill(t('agents.launch.warn.duplicateArg'), { flag: issue.token ?? '' });
     case 'UNKNOWN_FLAG': return fill(t('agents.launch.warn.unknownFlag'), { flag: issue.token ?? '', provider: providerLabel });
     default: return issue.message ?? issue.code;
@@ -87,6 +93,7 @@ export function ArgsEditor({
   const chips = groupArgs(args, catalog);
   const savedLabels = groupArgs(savedArgs, catalog).map(chipLabel);
   const locked = lockedChips(catalog, preview);
+  const programs = programFlags(args, catalog);
   const argIssues = issues.filter(issue => issue.target.kind === 'arg' || issue.target.kind === 'args');
   const visibleIssues = argIssues.filter(issue => !(issue.code === 'UNKNOWN_FLAG' && issue.token && keptFlags.has(issue.token)));
   const chipNumber = (issue: LaunchIssue) => {
@@ -324,14 +331,19 @@ export function ArgsEditor({
             ))}
           </div>
         )}
+        {!textMode && programs.length > 0 && (
+          <p className="ui-row-help" data-testid="agent-args-program">
+            {fill(t(programs.length === 1 ? 'agents.launch.args.program.one' : 'agents.launch.args.program.many'), { flags: programs.join(', '), agent: agentName(catalog!.pluginId) })}
+          </p>
+        )}
         {!textMode && visibleIssues.length > 0 && (
           <div className="agent-issues" data-testid="agent-args-errors" role={visibleIssues.some(issue => issue.severity === 'error') ? 'alert' : undefined}>
             {visibleIssues.map((issue, index) => (
               <span key={`${issue.code}:${index}`} className="agent-issue" data-code={issue.code}>
                 <Status state={issue.severity === 'error' ? 'failed' : 'setup'}>
                   {issue.token && (issue.code === 'LOCKED_ARG' || issue.code === 'MISSING_ARG_VALUE' || issue.code === 'UNKNOWN_FLAG' || issue.code === 'DUPLICATE_ARG')
-                    ? withMonoFlag(argIssueText(t, issue, chipNumber(issue), providerLabel), issue.token)
-                    : argIssueText(t, issue, chipNumber(issue), providerLabel)}
+                    ? withMonoFlag(argIssueText(t, issue, chipNumber(issue), providerLabel, args), issue.token)
+                    : argIssueText(t, issue, chipNumber(issue), providerLabel, args)}
                 </Status>
                 {issue.code === 'UNKNOWN_FLAG' && issue.token && editable && (
                   <>

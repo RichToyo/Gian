@@ -38,6 +38,8 @@ import type { DiffItem } from '../types.js';
 import { longestRootMatch } from '../utils/paths.js';
 import { resolveFilePanelRoute } from '../presentation/file-panel.js';
 import { desktopBridge } from '../desktop-bridge.js';
+import { HERE, SMALL } from '../workbench/this-window.js';
+import { browserHere, useBrowserHere } from '../browser-here.js';
 import {
   DEFAULT_BROWSER_TAB_NAME,
   findBlankBrowserTab,
@@ -445,15 +447,32 @@ export function useWorkbench({
   const addTerminalTabRef = useRef<() => void>(() => undefined);
   const createAndRevealBrowserTabRef = useRef<(onCreated?: (browser: GianBrowserApi, tabId: string) => void) => void>(() => undefined);
   const browserTabsRevisionRef = useRef(-1);
+  const browser = useBrowserHere();
+  // It is here once its tabs are known, too: until then its place looks as before.
+  const [browserKnown, setBrowserKnown] = useState(() => !!browserHere());
+  const browserElsewhere = !!desktopBridge()?.browser && !(browser && browserKnown);
+  /** What waits for the Browser to come to this window. */
+  const waitingForBrowserRef = useRef<Array<() => void>>([]);
+  /** It went to another window at once: the note in its place says so. */
+  const browserDidNotCome = () => { if (waitingForBrowserRef.current.splice(0).length > 0) onShowBrowserPanel?.(); };
   useEffect(() => {
-    const browser = desktopBridge()?.browser;
-    if (!browser) return;
+    if (!browser) {
+      // Its tabs went with it.
+      browserTabUrlsRef.current = new Map();
+      setBrowserKnown(false);
+      setWbTabs(previous => previous.some(tab => tab.kind === 'browser') ? previous.filter(tab => tab.kind !== 'browser') : previous);
+      return;
+    }
     let active = true;
+    let arriving = !browserKnown;
+    browserTabsRevisionRef.current = -1;
     const synchronize = (registry: GianBrowserTabsSnapshot) => {
       if (!active || registry.revision <= browserTabsRevisionRef.current) return;
       browserTabsRevisionRef.current = registry.revision;
       const snapshots = registry.tabs;
       const ids = new Set(snapshots.map(snapshot => snapshot.id));
+      const front = arriving ? registry.front : null;
+      arriving = false;
       browserTabUrlsRef.current = new Map(
         snapshots.map(snapshot => [snapshot.id, snapshot.state.url]),
       );
@@ -475,9 +494,12 @@ export function useWorkbench({
       });
       setActiveTabsByOwner(previous => {
         const global = { ...(previous[GLOBAL_TAB_OWNER] ?? {}) };
-        if (!global.browser || !ids.has(global.browser)) global.browser = snapshots[0]?.id ?? null;
+        // It comes with the tab that was in front in the other window.
+        if (front && ids.has(front)) global.browser = front;
+        else if (!global.browser || !ids.has(global.browser)) global.browser = snapshots[0]?.id ?? null;
         return { ...previous, [GLOBAL_TAB_OWNER]: global };
       });
+      setBrowserKnown(true);
       if (snapshots.length === 0) {
         setForeground(current => current.kind === 'global' && current.rail === 'browser'
           ? { kind: 'none' }
@@ -499,18 +521,36 @@ export function useWorkbench({
     void browser.listTabs().then(synchronize, () => {});
     return () => {
       active = false;
+      browserDidNotCome();
       unsubscribe();
       unsubscribePresentation();
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browser]);
+  // It has come, and what is called now knows its tabs.
+  useEffect(() => {
+    if (browserElsewhere) return;
+    for (const run of waitingForBrowserRef.current.splice(0)) run();
+  }, [browserElsewhere]);
+
+  /** Does it with the Browser in this window: brings it here first when another
+   *  one has it. False when there is none to bring. */
+  function withBrowser(run: () => void): boolean {
+    const desktop = desktopBridge()?.browser;
+    if (!desktop) return false;
+    if (!browserElsewhere) { run(); return true; }
+    if (!desktop.bring) return false;
+    waitingForBrowserRef.current.push(run);
+    void desktop.bring().then(came => { if (!came || !browserHere()) browserDidNotCome(); }, browserDidNotCome);
+    return true;
+  }
 
   useEffect(() => {
-    const browser = desktopBridge()?.browser;
     if (!browser) return;
     return browser.subscribe((tabId, state) => {
       browserTabUrlsRef.current.set(tabId, state.url);
     });
-  }, []);
+  }, [browser]);
 
   // ─── Sheet (Workbench) actions ──────────────────────────────────────────
   // V2's openFileInSheet from design/gian-design-v2/js/app.jsx: single-click
@@ -595,6 +635,36 @@ export function useWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRail, wbTabs, activeSession, workingTrees]);
 
+  /** The tab without what is in it: a terminal's shell goes on, and may be another window's now. */
+  function letTabGo(id: string): void {
+    const tab = wbTabs.find(t => t.id === id);
+    const closingSelfContainedRail = tab ? selfContainedGlobalRailForGroup(tab.group) : null;
+    if (tab && closingSelfContainedRail
+      && !wbTabs.some(candidate => candidate.id !== id && candidate.group === tab.group)) {
+      // Closing a global rail's final tab closes that foreground too.
+      // Otherwise the Dock remains visually active with no Sheet body,
+      // and the next click merely dismisses that ghost state instead of
+      // opening a fresh Terminal/Browser (Issue #46).
+      setForeground(current => current.kind === 'global' && current.rail === closingSelfContainedRail
+        ? { kind: 'none' }
+        : current);
+    }
+    setWbTabs(prev => {
+      const closing = prev.find(t => t.id === id);
+      const next = prev.filter(t => t.id !== id);
+      if (closing) {
+        setActiveTabByGroup(a => {
+          if (a[closing.group] !== id) return a;
+          const sib = next.find(t =>
+            t.group === closing.group
+            && (!isSessionGroup(closing.group) || t.sessionId === closing.sessionId));
+          return { ...a, [closing.group]: sib ? sib.id : null };
+        });
+      }
+      return next;
+    });
+  }
+
   const sheetActions = useMemo(() => {
     function syncFilesInspectorToTab(tab: SheetTab | undefined): void {
       if (tab?.group !== 'files' || tab.kind !== 'file') return;
@@ -627,31 +697,7 @@ export function useWorkbench({
           if (sibling) syncFilesInspectorToTab(sibling);
           else setFilesInspectorSuppressed(false);
         }
-        const closingSelfContainedRail = tab ? selfContainedGlobalRailForGroup(tab.group) : null;
-        if (tab && closingSelfContainedRail
-          && !wbTabs.some(candidate => candidate.id !== id && candidate.group === tab.group)) {
-          // Closing a global rail's final tab closes that foreground too.
-          // Otherwise the Dock remains visually active with no Sheet body,
-          // and the next click merely dismisses that ghost state instead of
-          // opening a fresh Terminal/Browser (Issue #46).
-          setForeground(current => current.kind === 'global' && current.rail === closingSelfContainedRail
-            ? { kind: 'none' }
-            : current);
-        }
-        setWbTabs(prev => {
-          const closing = prev.find(t => t.id === id);
-          const next = prev.filter(t => t.id !== id);
-          if (closing) {
-            setActiveTabByGroup(a => {
-              if (a[closing.group] !== id) return a;
-              const sib = next.find(t =>
-                t.group === closing.group
-                && (!isSessionGroup(closing.group) || t.sessionId === closing.sessionId));
-              return { ...a, [closing.group]: sib ? sib.id : null };
-            });
-          }
-          return next;
-        });
+        letTabGo(id);
       },
       pinTab: (id: string) =>
         setWbTabs(prev => prev.map(t => t.id === id ? { ...t, preview: false } : t)),
@@ -1297,10 +1343,11 @@ export function useWorkbench({
   function createAndRevealBrowserTab(
     onCreated?: (browser: GianBrowserApi, tabId: string) => void,
   ): void {
-    const browser = desktopBridge()?.browser;
+    const browser = browserHere();
     if (!browser) return;
     void browser.createTab({ sourceSessionId: activeSessionId, activate: true }).then(snapshot => {
-      if (!snapshot) return;
+      // Made while the Browser went to another window: it is there.
+      if (!snapshot || !browserHere()) return;
       setWbTabs(previous => previous.some(tab => tab.id === snapshot.id)
         ? previous
         : [...previous, browserSheetTab(
@@ -1326,14 +1373,21 @@ export function useWorkbench({
     const profile = terminalLaunchProfile();
     const base = terminalLaunchLabel(profile, terminalSystemShell);
     return {
-      id: `tab-term-${Date.now()}-${terminalTabSequence}`,
+      id: ['tab-term', Date.now(), terminalTabSequence, ...(SMALL ? [HERE] : [])].join('-'),
       group: 'term',
       name: existingCount === 0 ? base : `${base} #${existingCount + 1}`,
       kind: 'term',
       icoKind: 'term',
       ico: '$',
       terminalProfile: profile,
+      ...(activeSessionId ? { ofSession: activeSessionId } : {}),
     };
+  }
+
+  /** Terminals that come from another window, or come back. */
+  function addTerminals(tabs: SheetTab[], front: string | null): void {
+    setWbTabs(previous => [...previous, ...tabs.filter(({ id }) => !previous.some(tab => tab.id === id))]);
+    setActiveTabByGroup(active => (front || !active.term ? { ...active, term: front ?? tabs[0]!.id } : active));
   }
 
   /** Open a workspace's detail as a Workbench tab (zone 3). The list lives in
@@ -1372,8 +1426,12 @@ export function useWorkbench({
   }
 
   function openBrowserPreview(target: GianBrowserProjectTarget): void {
-    const browser = desktopBridge()?.browser;
+    const browser = browserElsewhere ? undefined : browserHere();
     if (!browser) {
+      if (desktopBridge()?.browser) {
+        if (!withBrowser(() => browserActionsRef.current.openBrowserPreview(target))) onShowBrowserPanel?.();
+        return;
+      }
       const url = 'absolutePath' in target
         ? `/api/files/raw?path=${encodeURIComponent(target.absolutePath)}`
         : `/api/working_trees/${encodeURIComponent(target.workingTreeId)}/raw?path=${encodeURIComponent(target.path)}`;
@@ -1408,6 +1466,7 @@ export function useWorkbench({
    *  blank-tab reuse. Returns false off-Electron so the link behavior falls
    *  back to a plain `_blank` window. */
   function openUrlInBrowser(url: string): boolean {
+    if (browserElsewhere) return withBrowser(() => { browserActionsRef.current.openUrlInBrowser(url); });
     return createBrowserUrlOpener({
       tabs: wbTabs,
       urls: browserTabUrlsRef.current,
@@ -1422,6 +1481,10 @@ export function useWorkbench({
       }),
     })(url);
   }
+
+  // What waited for the Browser runs with the tabs of the render it has come in.
+  const browserActionsRef = useRef({ openBrowserPreview, openUrlInBrowser });
+  browserActionsRef.current = { openBrowserPreview, openUrlInBrowser };
 
   function openConversationUrl(url: string, alternate = false): void {
     const link = classifyLink(url);
@@ -1468,11 +1531,16 @@ export function useWorkbench({
     revalidateHistoryTabs,
     openChatPanel,
     addTerminalTab,
+    addTerminals,
+    letTabGo,
     addBrowserTab,
     openWorkspaceInSheet,
     openProjectInBrowser,
     openUrlInBrowser,
+    openBrowserPreview,
     showBrowserTab,
+    browserElsewhere,
+    withBrowser,
     openConversationUrl,
   };
 }

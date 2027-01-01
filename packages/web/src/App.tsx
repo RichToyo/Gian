@@ -3,6 +3,7 @@ import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, Se
 import {
   Brain,
   CalendarClock,
+  AppWindow,
   Columns2,
   Cpu,
   MessagesSquare,
@@ -13,7 +14,7 @@ import {
   Plus,
   SquarePen,
 } from 'lucide-react';
-import { CHAT_FONT_BASE_PX, CHAT_FONT_FAMILY_STACKS, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_TOOL_PREFERENCES, isScheduleConfirmationAttentionMessage } from '@gian/shared';
+import { CHAT_FONT_BASE_PX, CHAT_FONT_FAMILY_STACKS, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_TOOL_PREFERENCES, isHidden, isScheduleConfirmationAttentionMessage } from '@gian/shared';
 import { LocaleProvider } from './i18n/index.js';
 import { EN } from './i18n/en.js';
 import type { WsState } from './ws.js';
@@ -29,7 +30,9 @@ import {
   loadWorkspaces,
   loadInboxItem,
   makeWsUrl,
+  sentOnTheWay,
 } from './api.js';
+import { outboxBusy } from './im-composer/outbox.js';
 import { injectComposerDraft } from './components/Composer.js';
 import { createSessionCanon, sortSessionsForRail } from './session-routing.js';
 import { GitHistoryRequestError, loadGitHistoryCommitReachability } from './api.js';
@@ -69,14 +72,14 @@ import { canQuickLook, prefersQuickLook } from './presentation/quick-look.js';
 import { toolPreferences } from './settings/pages/tool-preferences.js';
 import { Inspector } from './components/Inspector.js';
 import { sideChatCloseConfirmMessage } from './presentation/sidechat.js';
-import { Topbar } from './components/Topbar.js';
+import { PanelModes, Topbar } from './components/Topbar.js';
 import type { Mode } from './components/Topbar.js';
 import { Toaster } from './components/Toaster.js';
 import { confirm as confirmDialog, dismissToast, getSnapshot as getFeedbackSnapshot, subscribe as subscribeFeedback, toast } from './feedback.js';
 import { connectSlackBridgeApp, showBridgeSetting } from './settings/slack-bridge/app-bridge.js';
 import { elementIsLayoutHidden } from './components/sheet-model.js';
 import type { SheetGroup, SheetTab } from './components/sheet-model.js';
-import { BrowserPanel } from './components/BrowserPanel.js';
+import { BrowserPanel, HANDOVER_LIMIT } from './components/BrowserPanel.js';
 import type { NavKey } from './settings/aliases.js';
 import { makeWorkbenchWire } from './components/terminal-wire.js';
 import { TerminalTab } from './components/TerminalTab.js';
@@ -125,7 +128,7 @@ import { useAppShortcuts } from './controllers/use-app-shortcuts.js';
 import { useSessionSelection } from './controllers/use-session-selection.js';
 import { useNavigation } from './nav/use-navigation.js';
 import { describePlace, locationOf, openLocation, openRecent, originName, placeExists, placeGone, placeOf, useConversationIds, type PlaceActions, type PlaceFacts, type PlaceWords } from './nav/places.js';
-import { placeKey, type NavLocation } from './nav/nav-model.js';
+import { placeKey, tabOf, type NavLocation } from './nav/nav-model.js';
 import { recentKey, recentPlaces, recentTargets, type RecentTarget } from './nav/recent-places.js';
 import { useWorkingTrees } from './controllers/use-working-trees.js';
 import { sessionActionControlState } from './components/action-gating.js';
@@ -139,6 +142,9 @@ import {
   peekForkNavigationSequence,
   retireForkNavigationIntent,
 } from './presentation/fork-navigation.js';
+import { useTerminals, type TerminalMoves } from './controllers/use-terminals.js';
+import { longestRootMatch } from './utils/paths.js';
+import { useWindows, type Asked, type NewSessionStart } from './controllers/use-windows.js';
 import { nextPanel2View, useIdeLayout, type RightPanelView } from './workbench/use-ide-layout.js';
 import { IdeShell } from './workbench/IdeShell.js';
 import {
@@ -166,7 +172,11 @@ import {
   type Tab,
   type TabRef,
 } from './workbench/model.js';
-import { pageOf, panesOnScreen, tabOnScreen, viewOf, workbenchOf, type ViewId } from './workbench/views.js';
+import { IM_VIEW, pageOf, panesOnScreen, tabOnScreen, viewOf, workbenchOf, type ViewId } from './workbench/views.js';
+import type { RowPlace } from './workbench/guest-tab.js';
+import { HAS_WINDOWS, ONE_PANE, SMALL, askMain, askWindow, comesWith, knowsWindows, onOthers, otherWindows, placeOfCommand, windowWith } from './workbench/this-window.js';
+import { SmallShell, WindowReport } from './workbench/SmallShell.js';
+import { BrowserElsewhere } from './components/shell/BrowserElsewhere.js';
 import { canMarkUnread, sessionTabDot } from './workbench/tab-status.js';
 import { conversationMenuEntries } from './workbench/conversation-menu.js';
 import { useBots, putBot, invalidateBot, invalidateAllBots } from './bots/bots-store.js';
@@ -174,7 +184,7 @@ import { ensureBotConversation, pauseBot, type BotView } from './bots/bots-clien
 import { BOT_MEMORY_CORE, BotMemoryTab } from './bots/BotMemoryTab.js';
 import { isTabDirty, saveDirtyTab, setTabDirty, tabStays, useDirtyTabs } from './workbench/dirty-tabs.js';
 import { keepState } from './workbench/kept-state.js';
-import { openHow, watchOpenGestures, type OpenHow } from './workbench/open-gesture.js';
+import { droppedAt, openHow, watchOpenGestures, type OpenHow } from './workbench/open-gesture.js';
 import { forgetScroll } from './workbench/scroll-memory.js';
 import { ShowsSession, onScreen } from './workbench/on-screen.js';
 import { ScreenReports } from './controllers/screen-reports.js';
@@ -194,6 +204,7 @@ import type { TabFace } from './components/shell/TabRow.js';
 import { MessageFilesProvider } from './panels8/MessageFiles.js';
 import { previewKind } from './panels8/shared-file.js';
 import { FilesActions, FilesView, showInFiles } from './files/FilesView.js';
+import { filesTree } from './files/files-tree.js';
 import type { AgentTab } from './agents/AgentDetail.js';
 import type { AgentsSelection } from './agents/AgentsList.js';
 import { AgentsPageChromeProvider } from './agents/agents-page-context.js';
@@ -223,6 +234,7 @@ import type { ChatPanelRequest } from './presentation/chat-panel.js';
 import { useAppZoom } from './display-prefs.js';
 import { setKeymapPreferences, comboMatches, FIXED_KEYS, type AppCommand } from './shortcut-prefs.js';
 import { createOperationDispatcher, type OperationDispatcher } from './operations/dispatcher.js';
+import { steerAnsweredLate, wireSteerPlace } from './operations/steer.js';
 import { wireBotOperations } from './operations/bots.js';
 import {
   desktopBridge,
@@ -230,6 +242,7 @@ import {
 } from './desktop-bridge.js';
 import { resolveSessionNavigation, settingsLinkForDesktopTarget, subscribeDesktopNavigation } from './desktop-navigation.js';
 import { botsWaiting } from './conversations/waiting.js';
+import { findMessage } from './conversations/find-message.js';
 import { channelEntryOf, conversationListed, createImReady, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
 import { peekSessionReveal, requestSessionReveal, retireSessionReveal, subscribeSessionReveal } from './presentation/session-reveal.js';
 import type {
@@ -487,7 +500,10 @@ function AppContent() {
   // bumps navSeq so it shows even when the target did not change.
   const noteWaitingRef = useRef<(ref: TabRef) => void>(() => undefined);
   const sideOfSession = useSessionSides();
-  const ide = useIdeLayout(ref => noteWaitingRef.current(ref), sessionId => sideOfSession(sessionId) !== null);
+  const showThereRef = useRef<(...there: [window: string, ref: TabRef, at?: RowPlace]) => void>(() => undefined);
+  /** What was asked for in the tab that opens next, for the window that has it (use-windows.ts). */
+  const askedRef = useRef<Asked>({});
+  const ide = useIdeLayout(ref => noteWaitingRef.current(ref), sessionId => sideOfSession(sessionId) !== null, (...there) => showThereRef.current(...there));
   useEffect(() => watchOpenGestures(window), []);
   const openSlackSetupRef = useRef<() => void>(() => undefined);
   useEffect(() => connectSlackBridgeApp({
@@ -543,6 +559,7 @@ function AppContent() {
   /** Settings where it was left, or at a link into it. */
   const openSettings = useCallback((link?: string | SettingsLinkTarget, then?: () => void): SettingsLinkTarget | null => {
     const target = typeof link === 'string' ? resolveSettingsLink(link) : link ?? null;
+    if (SMALL) { askMain('settings', typeof link === 'string' ? link : link?.section); return target; }
     const go = () => {
       cancelNavigationIntentRef.current();
       if (target && target.section !== settingsSectionRef.current) {
@@ -563,6 +580,7 @@ function AppContent() {
   }, [ide.showPage, moveInPage]);
   /** An Agent's page, at the part that says how to sign in to it. */
   const openSignIn = useCallback((agentId: string) => {
+    if (SMALL) { askMain('signIn', agentId); return; }
     const open = () => openSettings('agents', () => {
       setAgentFocus(null);
       keepState<AgentsSelection>('agents', { kind: 'agent', id: agentId });
@@ -615,9 +633,14 @@ function AppContent() {
     getScheduleConfirmationsSnapshot,
     getScheduleConfirmationsSnapshot,
   );
-  const hasPendingScheduleConfirmation = pendingScheduleConfirmations(
-    scheduleConfirmationState,
-  ).length > 0;
+  // The window that has the session asks.
+  useSyncExternalStore(onOthers, otherWindows);
+  const confirmsHere = (sessionId: string) => {
+    const tab = tabKey({ kind: 'chat', sessionId });
+    return SMALL ? findTab(ide.layout.views[IM_VIEW], tab) !== null : windowWith(tab) === null;
+  };
+  const hasPendingScheduleConfirmation = pendingScheduleConfirmations(scheduleConfirmationState)
+    .some(({ id, control_session_id }) => id === scheduleConfirmationState.focus?.id || confirmsHere(control_session_id));
   const [runner, setRunner] = useState<RunnerInfo | null>(null);
   const pendingFirstMessageRef = useRef<PendingFirstMessageValue>(null);
   // New-session → New Repo dialog round trip (issue #57 v2, dialog since
@@ -642,6 +665,15 @@ function AppContent() {
     sessionId: string;
     runId: string;
   } | null>(null);
+  /** New Session with what it starts with, in the window that has it. */
+  const startSession = (start: NewSessionStart) => {
+    if (ide.elsewhere({ kind: 'new-chat' })) askedRef.current = { start };
+    else {
+      if (start.workspaceId !== undefined) setNewSessionForWs(start.workspaceId);
+      if (start.text !== undefined) { setNewSessionPrefill(start.text); setNewSessionAgent(start.agentId ?? null); }
+    }
+    ide.open({ kind: 'new-chat' }, {}, {});
+  };
   const workspaceIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     workspaceIdsRef.current = new Set(workspaces.map(w => w.id));
@@ -657,10 +689,9 @@ function AppContent() {
       } catch { /* best-effort */ }
       if (!flagged) return;
       const created = list.find(w => !workspaceIdsRef.current.has(w.id) && w.name !== '__gian_root__');
-      ide.open({ kind: 'new-chat' }, {}, {});
       // '' still reopens the page (no preselect) when the new row could not
       // be identified — the view falls back to the remembered/first choice.
-      setNewSessionForWs(created?.id ?? '');
+      startSession({ workspaceId: created?.id ?? '' });
     });
   }
   // Streamed plan text plus its turn-end lifecycle. Keeping completion beside
@@ -733,6 +764,7 @@ function AppContent() {
       },
       onUnresolved: entityKey => unresolvedReloadRef.current(entityKey),
       onFailed: run => failedReloadRef.current(run),
+      onLate: steerAnsweredLate,
     }),
     [operationStore, ws],
   );
@@ -744,6 +776,13 @@ function AppContent() {
     return () => ops.dispose();
   }, [ops]);
   useEffect(() => wireBotOperations(ops, invalidateAllBots), [ops]);
+  useEffect(() => {
+    wireSteerPlace({
+      nameOf: sessionId => sessionsRef.current.find(session => session.id === sessionId)?.name || EN['coding.session.untitled']!,
+      open: sessionId => placeActionsRef.current?.openSession(sessionId),
+    });
+    return () => wireSteerPlace(null);
+  }, []);
   // Late-bound dispatch for useAppAuth (see the declaration above).
   useEffect(() => { opsDispatchRef.current = ops.dispatch; }, [ops]);
 
@@ -929,6 +968,20 @@ function AppContent() {
     ide.open({ kind: 'conversation', channelId: entry.channel_id });
     return 'settled';
   };
+  /** A message somebody noted without its conversation: the source of a bot's fact (v0.8.8). */
+  const openNotedMessage = async (botId: string, entryId: string) => {
+    const { current: generation } = navigationGenerationRef;
+    const runtime = await imReady.wait();
+    const found = runtime && await findMessage(runtime.store, botId, entryId).catch(() => undefined);
+    if (generation !== navigationGenerationRef.current) return;
+    if (!runtime || !found) {
+      toast({ kind: 'warning', message: appT(found === undefined ? 'bots8.facts.source.failed' : 'bots8.facts.source.noMessage') });
+      return;
+    }
+    if (found.reply) toast({ kind: 'info', message: appT('bots8.facts.source.inThread') });
+    else requestChannelEntry(runtime, { type: 'channel_entry', channel_id: found.channelId, epoch: found.epoch, root_id: null, entry_id: entryId });
+    ide.open({ kind: 'conversation', channelId: found.channelId });
+  };
   // Until the Host names the entry: a bot-session notification lands in the
   // DM at its newest bot message, or (an approval, a question) its decision.
   const botsRef = useRef(bots);
@@ -948,6 +1001,13 @@ function AppContent() {
       const front = tabOnScreen(ide.layoutRef.current)?.ref;
       if (front?.kind === 'conversation' && front.channelId === channelId) openInBot(botId, { tab: 'task', card: true });
     });
+  };
+  /** The DM at what the notification is about, in the window that has it. */
+  const landInDmRef = useRef<typeof botLandingRef.current>(() => {});
+  landInDmRef.current = (channelId, kind) => {
+    const dm = { kind: 'conversation', channelId } as const;
+    if (ide.elsewhere(dm)) askedRef.current = { landing: kind }; else botLandingRef.current(channelId, kind);
+    ide.open(dm);
   };
   // Each pane's front tab: not the tabs of another view, nor those under a page.
   const { views, view: viewId, over: pagesOver } = ide.layout;
@@ -1343,8 +1403,12 @@ function AppContent() {
     openCommitInSheet,
     revalidateHistoryTabs,
     addTerminalTab,
+    addTerminals,
+    letTabGo,
     addBrowserTab,
     showBrowserTab,
+    browserElsewhere,
+    withBrowser,
   } = useWorkbench({
     authStatus: runtimeAuthStatus,
     dispatch: ops.dispatch,
@@ -1923,17 +1987,30 @@ function AppContent() {
       trackNavigationDelivery(pending, delivery);
     });
   }, [claimNavigationIntent, continueSessionRequest, rememberExplicitListMode, trackNavigationDelivery]);
-  const openExistingSession = useCallback((request: Parameters<typeof goToSession>[0]) => {
+  /** `focus`: the message or the request in it that it opens at. */
+  const openExistingSession = useCallback(({ unavailable, ...at }: Parameters<typeof goToSession>[0], focus?: Omit<MessageFocus, 'nonce'>) => {
     const { background, ...how } = openHow();
-    const { sessionId } = request;
+    const { sessionId } = at;
+    const request: Parameters<typeof goToSession>[0] = unavailable ? { ...at, unavailable } : at;
+    // Set after the claim in `goToSession`, which retires any older one.
+    const showFocus = () => { if (focus) setMessageFocus({ sessionId, nonce: Date.now(), ...focus }); };
+    const there = ide.elsewhere({ kind: 'chat', sessionId });
+    if (there) {
+      const place = droppedAt();
+      if (place) { showThereRef.current(there, { kind: 'chat', sessionId }, place); return; }
+      void askWindow(there, 'session', [at, focus]).then(shown => { if (shown === null && !windowWith(tabKey({ kind: 'chat', sessionId }))) goToSession(request); });
+      return;
+    }
     // A tab behind the one in front needs no navigation. A place in the
     // session, and one that still has to load, only show in front.
     if (background && !request.focusRunId && !request.unavailable && navigationSession(sessionId)) {
       placeActionsRef.current?.open({ kind: 'chat', sessionId });
+      showFocus();
       return;
     }
     if (how.target) setOpenIntent({ options: how, match: ref => ref.kind === 'chat' && ref.sessionId === sessionId });
     goToSession(request);
+    showFocus();
   }, [goToSession, ide, navigationSession, setOpenIntent]);
 
   const openScheduledTurn = useCallback((sessionId: string, runId: string) => {
@@ -2004,8 +2081,7 @@ function AppContent() {
       setReadOnlySession(null);
       if (!channelId) { openExistingSession({ sessionId: assistant, allowArchivedReadOnly: true }); return; }
       cancelNavigationIntent();
-      botLandingRef.current(channelId, 'approval');
-      ide.open({ kind: 'conversation', channelId });
+      landInDmRef.current(channelId, 'approval');
     };
     const dm = notificationDmRef.current(assistant);
     if (dm && typeof dm !== 'string') void dm.then(land); else land(dm);
@@ -2040,8 +2116,7 @@ function AppContent() {
       const openDm = (channelId: string): DesktopNavigationDelivery => {
         if (isCurrent && !isCurrent()) return 'dropped';
         cancelNavigationIntent();
-        botLandingRef.current(channelId, target.kind);
-        ide.open({ kind: 'conversation', channelId });
+        landInDmRef.current(channelId, target.kind);
         return 'settled';
       };
       if (typeof dm === 'string') return openDm(dm);
@@ -2107,6 +2182,11 @@ function AppContent() {
       return 'settled';
     }
     const interactionId = requestOf(target);
+    const there = ide.elsewhere({ kind: 'chat', sessionId: target.sessionId });
+    if (there) {
+      void askWindow(there, 'session', [{ sessionId: target.sessionId, allowArchivedReadOnly: true }, interactionId ? { interactionId } : undefined]);
+      return 'settled';
+    }
     const request = claimNavigationIntent({
       sessionId: target.sessionId,
       requestedListMode: null,
@@ -2141,23 +2221,15 @@ function AppContent() {
           const land = (channelId: string | null) => {
             if (!channelId) { openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: true }); return; }
             cancelNavigationIntent();
-            botLandingRef.current(channelId, target.interaction_id ? 'approval' : 'turn-completed');
-            ide.open({ kind: 'conversation', channelId });
+            landInDmRef.current(channelId, target.interaction_id ? 'approval' : 'turn-completed');
           };
           if (typeof dm === 'string') land(dm); else void dm.then(land);
           return;
         }
-        // The navigation claim retires any older focus; the exact
-        // turn/interaction focus is set after the claim so it survives it.
-        openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: true });
-        if (target.interaction_id || target.turn !== null) {
-          setMessageFocus({
-            sessionId: target.session_id,
-            nonce: Date.now(),
-            ...(target.interaction_id ? { interactionId: target.interaction_id } : {}),
-            ...(target.turn !== null ? { turn: target.turn } : {}),
-          });
-        }
+        openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: true }, target.interaction_id || target.turn !== null ? {
+          ...(target.interaction_id ? { interactionId: target.interaction_id } : {}),
+          ...(target.turn !== null ? { turn: target.turn } : {}),
+        } : undefined);
         return;
       }
       case 'system_repair':
@@ -2213,20 +2285,13 @@ function AppContent() {
     setPaletteOpen(false);
     switch (target.type) {
       case 'session':
-        // The navigation claim retires any older focus; the exact target
-        // focus is set after the claim so it survives it.
-        openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: target.archived });
-        if (target.message_id) {
-          setMessageFocus({
-            sessionId: target.session_id,
-            messageId: target.message_id,
-            nonce: Date.now(),
-            ...(target.turn_id ? { turnId: target.turn_id } : {}),
-            ...(target.turn !== undefined ? { turn: target.turn } : {}),
-            ...(target.text_revision ? { textRevision: target.text_revision } : {}),
-            documentId: result.id,
-          });
-        }
+        openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: target.archived }, target.message_id ? {
+          messageId: target.message_id,
+          ...(target.turn_id ? { turnId: target.turn_id } : {}),
+          ...(target.turn !== undefined ? { turn: target.turn } : {}),
+          ...(target.text_revision ? { textRevision: target.text_revision } : {}),
+          documentId: result.id,
+        } : undefined);
         return;
       case 'workspace':
         // A repo opens as a tab in the focused pane.
@@ -2269,6 +2334,7 @@ function AppContent() {
         return;
       }
       case 'agent':
+        if (SMALL) { askMain('found', result); return; }
         openSettings('agents', () => setAgentFocus({ id: target.agent_id, nonce: Date.now() }));
         return;
       case 'schedule':
@@ -2302,6 +2368,7 @@ function AppContent() {
     // has no anchor; it must still clear a font-size timer.
     retireSettingsScrollRef.current();
     setPaletteOpen(false);
+    if (SMALL) { askMain('setting', key, anchorId); return; }
     const link = resolveSettingsLink(key);
     // Opening the page retires older surface and navigation commands, so the
     // scroll of this one starts after it.
@@ -2761,6 +2828,8 @@ function AppContent() {
 
   const openInPreview = useCallback((ref: PreviewRef, pin: boolean) => {
     const { background, target } = openHow();
+    // A small window has no Preview: a tab of its own.
+    if (SMALL) { ide.open(ref.kind === 'split' ? ref.tab : ref); return; }
     // A file dropped on the window's tabs is one of them.
     if (target && ref.kind === 'file') {
       ide.open({ kind: 'file', workingTreeId: ref.workingTreeId, path: ref.path });
@@ -2899,8 +2968,7 @@ function AppContent() {
   const newSessionIn = (folder: string) => {
     const workspace = displayWorkspaces.find(candidate => trimSlash(candidate.path) === folder);
     if (!workspace) { setWsDialog({ kind: 'create', path: folder, session: true }); return; }
-    ide.open({ kind: 'new-chat' }, {}, {});
-    setNewSessionForWs(workspace.id);
+    startSession({ workspaceId: workspace.id });
   };
 
   /** Open a session, also in the other pane or at one of its requests. */
@@ -2913,9 +2981,7 @@ function AppContent() {
       sessionId,
       ...(allowArchivedReadOnly ? { allowArchivedReadOnly: true } : {}),
       ...(at ? { unavailable: () => { setReadOnlySession(null); at.unavailable(); return true; } } : {}),
-    });
-    // After the claim above, which retires any older focus.
-    if (at) setMessageFocus({ sessionId, interactionId: at.interactionId, nonce: Date.now() });
+    }, at && { interactionId: at.interactionId });
   }, [openExistingSession, setOpenIntent]);
 
   /** A Side Chat as its own tab, opposite its conversation. */
@@ -3060,13 +3126,13 @@ function AppContent() {
   const conversationsLoading = imProbe === 'pending' || (!!hostConversations && !hostConversations.store.getSnapshot().directoryLoaded);
 
   // Conversations of the stored layout that were deleted or left since.
-  const restoredTabs = useRef(views.im.panes.flatMap(pane => pane.tabs.map(tab => tab.id)));
+  const restoredTabs = useRef(views[IM_VIEW].panes.flatMap(pane => pane.tabs.map(tab => tab.id)));
   useEffect(() => {
     if (conversationsLoading || restoredTabs.current.length === 0) return;
     const restored = restoredTabs.current;
     restoredTabs.current = [];
     ide.updateWorkbench(state => pruneTabs(state, ({ id, ref }) => ref.kind !== 'conversation' || !restored.includes(id)
-      || !placeGone(placeFacts, { place: { kind: 'conversation', channelId: ref.channelId, rootId: null } })), 'im');
+      || !placeGone(placeFacts, { place: { kind: 'conversation', channelId: ref.channelId, rootId: null } })), IM_VIEW);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationsLoading]);
 
@@ -3075,11 +3141,18 @@ function AppContent() {
   // views say what to pick. `starting`: what was open still loads.
   const [startView] = useState(ide.layout.view);
   const anyTabOpen = hasTab(viewId);
-  const vacant = !anyTabOpen && !wb.emptied && !shownPage && viewId === startView && runtimeAuthStatus === 'authenticated';
+  // What is open in another window by now isn't a tab here too (this window was closed for a while).
+  const [knowsOthers, setKnowsOthers] = useState(!HAS_WINDOWS);
+  useEffect(() => {
+    if (HAS_WINDOWS && !SMALL) void knowsWindows.then(() => { ide.updateViews(state => pruneTabs(state, tab => !windowWith(tab.id) && !comesWith(tab.id))); setKnowsOthers(true); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const vacant = !anyTabOpen && !wb.emptied && !shownPage && viewId === startView && runtimeAuthStatus === 'authenticated' && knowsOthers;
   // Each is tried once: one that closes again by itself makes room for the next.
   const tried = useRef(new Set<string>());
   const last = !vacant ? undefined : recentPlaces().flatMap(({ target }) => ('place' in target ? [target.place] : [])).find(place => {
-    if (placeGone(placeFacts, { place }) || tried.current.has(placeKey(place))) return false;
+    const tab = tabOf(place);
+    if (placeGone(placeFacts, { place }) || tried.current.has(placeKey(place)) || (tab && (windowWith(tab) || comesWith(tab)))) return false;
     if (startView !== 'bots') return startView === 'im' && place.kind === 'conversation' && imProbe !== 'unavailable';
     if (place.kind === 'session') return sessionCanonRef.current.facts.get(place.sessionId)?.disposition !== 'archived' && !dmBotOf({ kind: 'chat', sessionId: place.sessionId });
     return place.kind === 'bot';
@@ -3146,6 +3219,7 @@ function AppContent() {
   /** ⌘T, the + of the tabs, a double click in their row, and their menus. In
    *  Bots that is a new session; in IM and Files you pick what it shows. */
   const openNewTab = useCallback((paneId?: string) => {
+    if (SMALL) { askMain('command', 'tab.new'); return; }
     const view = ide.layoutRef.current.view;
     if (view === 'bots') {
       openNewChatTab(paneId ? { target: { paneId } } : {});
@@ -3162,7 +3236,7 @@ function AppContent() {
   /** Whether a closed tab can come back. */
   const canReopen = (ref: TabRef): boolean => ref.kind === 'new-chat'
     || (!(ref.kind === 'chat' && sessionCanonRef.current.facts.get(ref.sessionId)?.disposition === 'archived') && placeExists(placeFacts, { place: placeOf(ref) }));
-  const reopenTab = () => ide.reopen(canReopen);
+  const reopenTab = () => { if (SMALL) askMain('command', 'tab.reopen'); else ide.reopen(canReopen); };
   noteWaitingRef.current = ref => {
     toast({
       message: appT('tabs.openedIn').replace('{view}', appT(VIEW_LABEL[viewOf(ref)])),
@@ -3170,18 +3244,28 @@ function AppContent() {
     });
   };
 
+  /** A tool of Panel 2 on the screen, at the tab used last, or at a new one when
+   *  it has none (R5-D2). Preview shows its own empty state. */
+  const showTool = (view: RightPanelView) => {
+    ide.setRightView(view);
+    if (view !== 'preview') activateRail(view);
+  };
+  const terminalsRef = useRef<TerminalMoves | null>(null);
+  const showToolRef = useRef(showTool);
+  showToolRef.current = showTool;
   const toggleRight = useCallback((view: RightPanelView) => {
     retireSettingsScrollRef.current();
     if (nextPanel2View(ide.layoutRef.current.right.view, view) === null) {
       ide.setRightView(null);
       return;
     }
-    ide.setRightView(view);
-    // Browser and Terminal reopen their last-used tab, or open a new one
-    // when they have none (R5-D2). Preview has no tab infrastructure yet
-    // (M9): it shows its own empty state.
-    if (view !== 'preview') activateRail(view);
-  }, [activateRail, ide]);
+    // Somebody opens the Browser: it comes to this window.
+    if (view === 'browser' && browserElsewhere && withBrowser(() => pressModeRef.current(view))) return;
+    if (view === 'files') { openFilesRef.current(); return; }
+    // And the terminals of the session in front.
+    if (view === 'terminal' && terminalsRef.current?.fetch(activeSessionIdRef.current, () => showToolRef.current(view))) return;
+    showToolRef.current(view);
+  }, [browserElsewhere, ide, withBrowser]);
 
   /** The buttons and keys of the modes. While an agent works in a Browser that
    *  isn't on screen, the Browser's leads to the tab an agent used last. It
@@ -3192,6 +3276,20 @@ function AppContent() {
     if (agentTab) showBrowserTab(agentTab);
     else toggleRight(view);
   }, [ide, showBrowserTab, toggleRight]);
+  const pressModeRef = useRef(pressMode);
+  pressModeRef.current = pressMode;
+
+  /** Files: the view, or in a small window Panel 2. There it begins in the folder of the session or the file in front. */
+  const openFiles = () => {
+    if (!SMALL) { ide.showView('files'); return; }
+    const front = activeTab(focusedPane(ide.layoutRef.current.views.bots))?.ref;
+    const session = front?.kind === 'chat' ? findSession(front.sessionId) : undefined, here = workingTrees.filter(({ id }) => !id.startsWith('remote:'));
+    const tree = session ? here.find(({ id }) => id === viewedWorkingTreeId(session)) : front?.kind === 'file' ? longestRootMatch(here, pathOfFile(front)) : undefined;
+    filesTree.startIn(tree?.path ?? null);
+    ide.setRightView('files');
+  };
+  const openFilesRef = useRef(openFiles);
+  openFilesRef.current = openFiles;
 
   // ⌘-toggle of Panel 2 (layout.togglePanel2) reopens the mode used last
   // (Terminal at first).
@@ -3211,7 +3309,7 @@ function AppContent() {
   }, [openInPreview]);
   const splitFocusedTab = useCallback(() => {
     const tab = tabOnScreen(ide.layoutRef.current);
-    if (!tab) return;
+    if (!tab || ONE_PANE) return;
     if (workbenchOf(ide.layoutRef.current).panes.length === 2) ide.updateWorkbench(state => splitTab(state, tab.id));
     else splitRightTab(tab);
   }, [ide, splitRightTab]);
@@ -3237,6 +3335,8 @@ function AppContent() {
   showGitBesideRef.current = showGitBeside;
 
   const handleKeymapCommand = useCallback((command: AppCommand) => {
+    const at = placeOfCommand(command);
+    if (at !== 'here') { if (at === 'main') askMain('command', command); return; }
     if (command === 'app.settings') {
       openSettings();
       return;
@@ -3258,7 +3358,7 @@ function AppContent() {
       return;
     }
     if (command === 'tool.files') {
-      ide.showView('files');
+      if (SMALL) pressMode('files'); else openFilesRef.current();
       return;
     }
     if (command === 'tool.diffs' || command === 'tool.history') {
@@ -3293,13 +3393,14 @@ function AppContent() {
       return;
     }
     if (command === 'session.previous' || command === 'session.next') {
-      if (displaySessions.length === 0) return;
-      const current = displaySessions.findIndex(session => session.id === activeSessionId);
+      const round = displaySessions.filter(session => !isHidden(session));
+      if (round.length === 0) return;
+      const current = round.findIndex(session => session.id === activeSessionId);
       const delta = command === 'session.previous' ? -1 : 1;
       const next = current < 0
         ? 0
-        : (current + delta + displaySessions.length) % displaySessions.length;
-      openExistingSession({ sessionId: displaySessions[next]!.id });
+        : (current + delta + round.length) % round.length;
+      openExistingSession({ sessionId: round[next]!.id });
       return;
     }
     if (command === 'workbench.previousTab' || command === 'workbench.nextTab') {
@@ -3370,6 +3471,32 @@ function AppContent() {
     onReopenTab: reopenTab,
   });
 
+  const terminals = useTerminals({ tabs: allWbTabs, front: activeTabByGroup.term ?? null, shown: rightView === 'terminal', add: addTerminals, forget: letTabGo });
+  terminalsRef.current = terminals;
+  const { openInNewWindow, beyond, showThere } = useWindows({
+    ide, nav, terminals, conversations: hostConversations, t: appT, asked: askedRef,
+    documents: {
+      find: id => allWbTabs.find(tab => tab.id === id),
+      add: document => setWbTabs(previous => [...previous.filter(tab => tab.id !== document.id), document]),
+      close: id => sheetActions.closeTab(id),
+    },
+    plans: { of: sessionId => planStateBySession[sessionId], set: (sessionId, plan) => setPlanStateBySession(previous => ({ [sessionId]: plan, ...previous })) },
+    showTerminal: () => showToolRef.current('terminal'),
+    isArchived: sessionId => sessionCanonRef.current.facts.get(sessionId)?.disposition === 'archived' || findSession(sessionId)?.archived === 1,
+    isStarting: tab => creatingSession && pendingNewChatRef.current?.tabId === tab.id,
+    readArchived: sessionId => goToSession({ sessionId, allowArchivedReadOnly: true }),
+    openSession: openExistingSession,
+    land: (channelId, kind) => botLandingRef.current(channelId, kind),
+    startSession, openSettings, openSignIn, openPage,
+    openSetting: (key, anchorId) => openSettingsSection(key as NavKey | SettingsItemKey, anchorId),
+    openFound: openSearchTarget,
+    command: handleKeymapCommand,
+    tabCommand: action => tabCommandRef.current(action),
+    closeTabs: closeTabsWithEffects,
+    busy: () => operationStore.getPendingRuns().length > 0 || sentOnTheWay() > 0 || outboxBusy(),
+  });
+  showThereRef.current = showThere;
+
   // ⌘\ opens the focused tab in the other pane; the mouse's back/forward
   // buttons walk history.
   useEffect(() => {
@@ -3425,16 +3552,21 @@ function AppContent() {
   );
 
   // The right panel: reopened after a restart with a fresh terminal or
-  // browser tab; closing a tool's last tab closes the panel.
+  // browser tab, unless the window gets its own terminals back; closing a
+  // tool's last tab closes the panel.
   const rightRestoredRef = useRef(false);
   useEffect(() => {
     if (rightRestoredRef.current || runtimeAuthStatus !== 'authenticated') return;
-    rightRestoredRef.current = true;
     const view = ide.layoutRef.current.right.view;
+    // The new terminal of a small window is its session's, and begins in that one's folder.
+    const front = activeTab(focusedPane(ide.layoutRef.current.views.bots))?.ref.kind;
+    if (view === 'terminal' && !terminals.back) return;
+    if (SMALL && view === 'terminal' && front === 'chat' && !(activeSession && workingTrees.length > 0)) return;
+    rightRestoredRef.current = true;
     if (view === 'browser' && !window.gianDesktop?.browser) ide.setRightView(null);
-    else if (view && view !== 'preview') activateRail(view);
+    else if (view === 'browser' || view === 'terminal') activateRail(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtimeAuthStatus]);
+  }, [runtimeAuthStatus, terminals.back, SMALL && !!activeSession && workingTrees.length > 0]);
   // Only a mode's own last tab closing collapses Panel 2: switching to a
   // mode with fewer tabs (Preview has none yet) must not.
   const toolGroup = rightView === 'terminal' ? 'term' : rightView === 'browser' ? 'browser' : null;
@@ -3443,8 +3575,27 @@ function AppContent() {
   useEffect(() => {
     const previous = toolTabCountRef.current;
     toolTabCountRef.current = { view: rightView, count: toolTabCount };
-    if (toolGroup && previous.view === rightView && previous.count > 0 && toolTabCount === 0) ide.setRightView(null);
-  }, [ide, rightView, toolGroup, toolTabCount]);
+    // The tabs of a Browser that went to another window aren't closed.
+    if (toolGroup && previous.view === rightView && previous.count > 0 && toolTabCount === 0 && !(toolGroup === 'browser' && browserElsewhere)) ide.setRightView(null);
+  }, [browserElsewhere, ide, rightView, toolGroup, toolTabCount]);
+  // The Browser comes to this window while its place is open: as with the
+  // button, there is a tab. The note stays over it until the page is there, so
+  // the place is never empty.
+  const browserPlaceEmpty = rightView === 'browser' && browserElsewhere;
+  const [browserLanding, setBrowserLanding] = useState(false);
+  const browserLanded = useCallback(() => { setBrowserLanding(false); }, []);
+  const browserWasElsewhere = useRef(browserPlaceEmpty);
+  useLayoutEffect(() => {
+    const came = browserWasElsewhere.current && !browserPlaceEmpty && rightView === 'browser';
+    browserWasElsewhere.current = browserPlaceEmpty;
+    if (browserPlaceEmpty) setBrowserLanding(true);
+    else if (rightView !== 'browser') setBrowserLanding(false);
+    if (!came) return;
+    if (toolTabCount === 0) addBrowserTab();
+    const limit = setTimeout(browserLanded, 3 * HANDOVER_LIMIT);
+    return () => { clearTimeout(limit); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browserPlaceEmpty, rightView]);
 
   if (authStatus === 'checking') {
     return (
@@ -3676,6 +3827,8 @@ function AppContent() {
           tooltip: pathOfFile(ref),
         };
       }
+      case 'attachment':
+        return { title: ref.name, icon: <DocIcon kind={ATTACHMENT_ICON[previewKind(ref.name, ref.type ?? '')]} size={16} /> };
       case 'conversation':
       case 'im':
         return describeHostTab(hostConversations, ref, bots ?? [], appT, conversationsLoading && ref.kind === 'conversation'
@@ -3709,20 +3862,24 @@ function AppContent() {
     const absolute = pathOfFile(ref);
     const file = ref.workingTreeId === null ? { absolutePath: ref.path } : { workingTreeId: ref.workingTreeId, path: ref.path };
     return [
-      { id: 'show-in-files', label: appT('files.showInFiles'), onSelect: () => { ide.showView('files'); showInFiles(absolute, appT); } },
+      { id: 'show-in-files', label: appT('files.showInFiles'), onSelect: () => { openFiles(); showInFiles(absolute, appT); } },
       { id: 'copy-path', label: appT('sheet.copyPath'), onSelect: () => { try { void navigator.clipboard?.writeText(absolute); } catch { /* clipboard blocked */ } } },
       { id: 'open-external', label: appT('editor.openExternal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'default' } }) },
       { id: 'reveal', label: appT('coding.sidebar.ws.reveal'), onSelect: () => ops.dispatch('files.openExternal', { ...file, target: { kind: 'builtin', builtin: 'finder' } }) },
     ];
   };
+  /** What a small window leaves to the main one. */
+  const stripEntries = (pane: Pane): MenuEntry[] => (SMALL ? [] : [
+    { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: 'tab.new', onSelect: () => openNewTab(pane.id) },
+    reopenEntry(),
+    { kind: 'separator', id: 'sep-new' },
+  ]);
   const tabMenu = (tab: Tab, pane: Pane): MenuEntry[] => {
     const index = pane.tabs.findIndex(candidate => candidate.id === tab.id);
     const side = otherPaneSide(wb, pane.id);
     const move = (to: number) => () => ide.updateWorkbench(state => moveTab(state, tab.id, pane.id, to));
     const entries: MenuEntry[] = [
-      { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: 'tab.new', onSelect: () => openNewTab(pane.id) },
-      reopenEntry(),
-      { kind: 'separator', id: 'sep-new' },
+      ...stripEntries(pane),
       { id: 'close', label: appT('tabs.close'), shortcut: 'workbench.closeTab', onSelect: () => closeTabWithEffects(tab) },
       { id: 'close-others', label: appT('tabs.closeOthers'), disabled: pane.tabs.length < 2, onSelect: () => closeTabsWithEffects(pane.tabs.filter(candidate => candidate.id !== tab.id)) },
       { id: 'close-right', label: appT('tabs.closeRight'), disabled: index === pane.tabs.length - 1, onSelect: () => closeTabsWithEffects(pane.tabs.slice(index + 1)) },
@@ -3733,7 +3890,7 @@ function AppContent() {
       { id: 'move-back', label: appT('tabs.moveBack'), disabled: index === 0, onSelect: move(index - 1) },
       { id: 'move-on', label: appT('tabs.moveOn'), disabled: index === pane.tabs.length - 1, onSelect: move(index + 1) },
     );
-    entries.push(wb.panes.length === 2 ? {
+    if (!ONE_PANE) entries.push(wb.panes.length === 2 ? {
       id: 'split',
       label: appT(side === 'left' ? 'tabs.moveLeft' : 'tabs.moveRight'),
       icon: Columns2,
@@ -3746,6 +3903,8 @@ function AppContent() {
       shortcut: 'tab.split',
       onSelect: () => splitRightTab(tab),
     });
+    // Alone in a small window it has that already.
+    if (HAS_WINDOWS && !(SMALL && pane.tabs.length === 1)) entries.push({ id: 'new-window', label: appT('tabs.newWindow'), icon: AppWindow, onSelect: () => { void openInNewWindow(tab); } });
     if (tab.ref.kind === 'file') entries.push({ kind: 'separator', id: 'sep-file' }, ...fileEntries(tab.ref));
     if (tab.ref.kind === 'chat') {
       const session = findSession(tab.ref.sessionId);
@@ -3756,7 +3915,7 @@ function AppContent() {
         }
         if (!botBySession.has(session.id)) entries.push({
           id: 'pin-summary',
-          label: appT(side === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
+          label: appT(ONE_PANE ? 'convMenu.pinSummary' : side === 'left' ? 'convMenu.pinSummaryLeft' : 'convMenu.pinSummaryRight'),
           onSelect: () => openPanelTab(session.id, { kind: 'summary' }, pane.id),
         });
       }
@@ -3764,9 +3923,7 @@ function AppContent() {
     return entries;
   };
   const stripMenu = (pane: Pane): MenuEntry[] => [
-    { id: 'new-tab', label: appT('tabs.new'), icon: Plus, shortcut: 'tab.new', onSelect: () => openNewTab(pane.id) },
-    reopenEntry(),
-    { kind: 'separator', id: 'sep' },
+    ...stripEntries(pane),
     { id: 'close-all', label: appT('tabs.closeAll'), disabled: pane.tabs.length === 0, onSelect: () => closeTabsWithEffects(pane.tabs) },
   ];
 
@@ -3818,12 +3975,7 @@ function AppContent() {
           onOpenAgents={() => openSettings('agents')}
           signedOutWays={{
             signIn: openSignIn,
-            newSession: (from, text) => {
-              ide.open({ kind: 'new-chat' }, {}, {});
-              setNewSessionForWs(from.workspace_id);
-              setNewSessionPrefill(text);
-              setNewSessionAgent(from.agent_id ?? null);
-            },
+            newSession: (from, text) => startSession({ workspaceId: from.workspace_id, text, agentId: from.agent_id ?? null }),
           }}
           onLoadOlder={() => loadOlder(session.id, session.executor)}
           onRetryHistory={() => retryHistory(session.id, session.executor)}
@@ -4016,6 +4168,7 @@ function AppContent() {
       kind: 'memory', botId: bot.id, path: path || BOT_MEMORY_CORE, ...(mode ? { mode } : {}),
     }, { target: 'other', relativeTo: pane.id }),
     openSession: sessionId => openChatTab(sessionId, { allowArchivedReadOnly: true }),
+    openMessage: entryId => { void openNotedMessage(bot.id, entryId); },
     editInstructions: () => setInstructionsBot(bot),
     rename: () => setRenameBot(bot),
     pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
@@ -4062,7 +4215,7 @@ function AppContent() {
   );
 
   const conversationNote = (
-    <div className="pane-note" data-testid="conversation-unavailable"><p>{appT(imProbe === 'pending' ? 'sheet.loading' : 'ide.chat.unavailable')}</p></div>
+    <div className="pane-note" data-testid="conversation-unavailable" aria-busy={imProbe === 'pending'}><p>{appT(imProbe === 'pending' ? 'sheet.loading' : 'ide.chat.unavailable')}</p></div>
   );
   /** A request of a Host that names no place for it, answered on the page that shows it. */
   const resolveDecision: AnswerActions['onResolve'] = action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
@@ -4074,7 +4227,7 @@ function AppContent() {
         const session = findSession(ref.sessionId);
         if (!session) {
           return (
-            <div className="pane-note" data-testid="chat-unavailable">
+            <div className="pane-note" data-testid="chat-unavailable" aria-busy={!sessionSnapshotReadyRef.current}>
               <p>{appT(sessionSnapshotReadyRef.current ? 'ide.chat.unavailable' : 'sheet.loading')}</p>
               {sessionSnapshotReadyRef.current && (
                 <Button size="sm" onClick={() => openChatTab(ref.sessionId, { allowArchivedReadOnly: true })}>
@@ -4090,7 +4243,7 @@ function AppContent() {
       }
       case 'panel': {
         const session = findSession(ref.sessionId);
-        if (!session) return <div className="pane-note"><p>{appT('chatPanel.unavailable')}</p></div>;
+        if (!session) return <div className="pane-note" aria-busy={!sessionSnapshotReadyRef.current}><p>{appT(sessionSnapshotReadyRef.current ? 'chatPanel.unavailable' : 'sheet.loading')}</p></div>;
         return (
           <LinkBehaviorProvider openFileInSheet={(path, permanent, line) => openPathInPreview(null, path, permanent, line)}
                                 openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}>
@@ -4154,7 +4307,7 @@ function AppContent() {
             rootPath={workingTrees.find(tree => tree.id === ref.workingTreeId)?.path}
             workingTreeId={ref.workingTreeId}
             path={ref.path}
-            line={null}
+            line={ref.line ?? null}
             lineNonce={0}
             externalEditors={displayConfig?.external_editors ?? []}
             openApps={displayConfig?.open_apps}
@@ -4163,6 +4316,8 @@ function AppContent() {
             onConfigureEditors={() => openSettingsSection('openwith')}
           />
         );
+      case 'attachment':
+        return <AttachmentPreviewView key={tab.id} name={ref.name} url={ref.url} {...(ref.type ? { type: ref.type } : {})} {...(ref.size !== undefined && { size: ref.size })} />;
       case 'conversation':
         return hostConversations ? (
           <HostConversationTab
@@ -4223,6 +4378,8 @@ function AppContent() {
           />
         );
       case 'new-chat':
+        // It starts with the folder and the words of last time: not before the folders are there.
+        if (workspaces.length === 0 && !sessionSnapshotReadyRef.current) return <div className="pane-note" aria-busy><p>{appT('sheet.loading')}</p></div>;
         return (
           <CodingView
             workspaces={displayWorkspaces}
@@ -4308,7 +4465,7 @@ function AppContent() {
         );
       case 'agents':
         return (
-          <AgentsPageChromeProvider value={{ config: displayConfig, openUpdates: () => openSettings('updates') }}>
+          <AgentsPageChromeProvider value={{ config: displayConfig, openUpdates: () => openSettings('updates'), openDelegation: () => openSettings('delegation') }}>
             {renderAgents({ keeps: 'agents-page' })}
           </AgentsPageChromeProvider>
         );
@@ -4343,7 +4500,7 @@ function AppContent() {
   };
 
   const recentChats = displaySessions
-    .filter(session => session.archived === 0)
+    .filter(session => session.archived === 0 && !isHidden(session))
     .slice()
     .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
     .slice(0, 5);
@@ -4433,21 +4590,26 @@ function AppContent() {
   );
   const fileTools = displayConfig?.tools?.files ?? DEFAULT_TOOL_PREFERENCES.files;
   const showSettingsOfFiles = () => navigateSettings({ section: 'files' });
-  const frontOfFiles = activeTab(focusedPane(views.files))?.ref;
+  const frontOfFiles = activeTab(focusedPane(SMALL ? views.bots : views.files))?.ref;
   const frontFile = frontOfFiles?.kind === 'file' ? pathOfFile(frontOfFiles) : null;
+  const filesView = (
+    <FilesView
+      nav={filesNav}
+      options={{ hidden: fileTools.show_hidden_files, ignored: fileTools.show_ignored_files, reveal: fileTools.reveal_active_file, openOn: fileTools.open_on }}
+      front={frontFile}
+      onOpenFile={openFromFiles}
+      onNewSession={newSessionIn}
+    />
+  );
+  const filesActions = (
+    <FilesActions front={frontFile} hidden={fileTools.show_hidden_files} onSettings={showSettingsOfFiles}
+                  onHidden={show_hidden_files => { if (displayConfig) toolPreferences(displayConfig, patchSettings).update('files', { show_hidden_files }); }} />
+  );
   const inSettings = shownPage?.kind === 'settings';
   const sidebar = inSettings ? (
     <SettingsNav active={settingsLocation.section} onSelect={openSettings} identity={identity} />
   )
-    : viewId === 'im' ? messagesList : viewId === 'bots' ? botsList : (
-      <FilesView
-        nav={filesNav}
-        options={{ hidden: fileTools.show_hidden_files, ignored: fileTools.show_ignored_files, reveal: fileTools.reveal_active_file, openOn: fileTools.open_on }}
-        front={frontFile}
-        onOpenFile={openFromFiles}
-        onNewSession={newSessionIn}
-      />
-    );
+    : viewId === 'im' ? messagesList : viewId === 'bots' ? botsList : filesView;
 
   /** A tab of Preview looks like the same thing in the window's tabs. */
   const previewFace = ({ ref }: PreviewTab): TabFace => {
@@ -4557,7 +4719,9 @@ function AppContent() {
                 tabId={sheetTab.id}
                 contextTargetSessionId={sessionViewActive ? activeSessionId : null}
                 onTitleChange={(name) => sheetActions.setTabName(sheetTab.id, name)}
+                onPlaced={browserLanded}
                 visible={rightView === 'browser'
+                  && !browserElsewhere
                   && activeTabByGroup.browser === sheetTab.id
                   && !zoomImage
                   && !hasPendingScheduleConfirmation
@@ -4572,7 +4736,7 @@ function AppContent() {
                   <Terminal
                     instanceKey={`term:${sheetTab.id}`}
                     preferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
-                    wire={makeWorkbenchWire(ws, sheetTab.id, sheetTab.terminalProfile ?? {}, ops.dispatch)}
+                    wire={makeWorkbenchWire(ws, sheetTab.id, sheetTab.terminalProfile ?? {}, sheetTab.came ? undefined : ops.dispatch)}
                     onOpenLink={desktopBridge()?.browser ? openConversationUrl : undefined}
                   />
                 </Suspense>
@@ -4582,6 +4746,13 @@ function AppContent() {
           return null;
         }}
       />
+      {rightView === 'browser' && (browserPlaceEmpty || browserLanding) && <BrowserElsewhere landing={!browserPlaceEmpty} onBring={() => { withBrowser(() => {}); }} />}
+      {rightView === 'files' && (
+        <div className="p2-files" data-testid="panel2-files">
+          <div className="side-top"><h2 className="side-title">{appT('ide.view.files')}</h2>{filesActions}</div>
+          {filesView}
+        </div>
+      )}
       {(rightView === 'preview' || previewUnsaved) && (
         <PreviewPanel
           hidden={rightView !== 'preview'}
@@ -4607,6 +4778,9 @@ function AppContent() {
     go: leavePage,
     to: under ? describe({ kind: under } as PageRef).title : [appT(VIEW_LABEL[viewId]), ...(underTab ? [describeTab(underTab).title] : [])].join(' · '),
   } : null;
+  const workbench = { describe: describeTab, renderTab, renderEmpty, tabMenu, stripMenu, onClose: closeTabWithEffects, beyond };
+  const focusWorkbench = () => { activeSurfaceRef.current = 'workbench'; };
+  const focusRightPanel = () => { activeSurfaceRef.current = ide.layoutRef.current.right.view === 'preview' ? 'preview' : 'tools'; };
   const railItem: RailItem = shownPage?.kind ?? viewId;
   const chips = (
     <>
@@ -4633,7 +4807,7 @@ function AppContent() {
     >
     <ChatRowActionsContext.Provider value={chatRowActions}>
     <div
-      className="app ide-app"
+      className={`app ide-app${SMALL ? ' small-window' : ''}`}
       data-testid="app-shell"
       data-mode={mode}
       data-session-id={selectedSessionId ?? ''}
@@ -4641,7 +4815,9 @@ function AppContent() {
       data-schedule-focus={focusScheduleRun ? `${focusScheduleRun.sessionId}:${focusScheduleRun.runId}` : ''}
       data-connection={wsState === 'open' && authed ? 'ready' : wsState}
     >
-      <Topbar
+      {terminals.back && <WindowReport tabs={Object.values(views).flatMap(state => state.panes.flatMap(pane => pane.tabs.map(tab => tab.id)))}
+                    name={shownPage || !underTab ? sideTitle : describeTab(underTab).title} terminals={terminals.all} />}
+      {!SMALL && <Topbar
         onOpenSearch={() => setPaletteOpen(true)}
         canGoBack={canGoBack}
         canGoForward={canGoForward}
@@ -4664,7 +4840,7 @@ function AppContent() {
         onSelectPanel2={pressMode}
         agentName={browserOwners.label}
         browserAvailable={!!window.gianDesktop?.browser}
-      />
+      />}
       <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />
       {unsavedClose && (
         <UnsavedChangesDialog
@@ -4748,7 +4924,7 @@ function AppContent() {
           const { title, icon } = describe({ kind: 'conversation', channelId: entry.channelId });
           return { id: entry.channelId, title, icon };
         }) ?? []}
-        conversationsFirst={viewId === 'im'}
+        conversationsFirst={viewId === 'im' || underTab?.ref.kind === 'conversation'}
         onOpenConversation={channelId => { setPaletteOpen(false); ide.open({ kind: 'conversation', channelId }); }}
         onOpenMessage={hostConversations ? hit => {
           setPaletteOpen(false);
@@ -4760,7 +4936,12 @@ function AppContent() {
       <MessageFilesProvider>
       <ScreenReports sessions={sessionById} ops={ops} ready={wsState === 'open' && authed} locale={locale} />
       <GroupSlotsProvider runtime={groupRuntime}>
-      <IdeShell
+      {SMALL ? <SmallShell ide={ide} workbench={workbench} rightPanel={rightPanel} onFocusWorkbench={focusWorkbench} onFocusRightPanel={focusRightPanel} rowEnd={(
+        <>
+          <HostStatusChip wsState={wsState} wsAttempt={wsAttempt} authed={authed} runner={runner} onRetry={() => ws.connect()} />
+          <PanelModes view={rightView} onSelect={pressMode} agentName={browserOwners.label} browserAvailable={!!window.gianDesktop?.browser} />
+        </>
+      )} /> : <IdeShell
         ide={ide}
         rail={(
           <SideRail
@@ -4786,31 +4967,18 @@ function AppContent() {
         sideTitle={sideTitle}
         sideActions={viewId === 'bots' && !shownPage
           ? <BotsNewButton onNewSession={() => handleKeymapCommand('session.new')} />
-          : viewId === 'files' && !shownPage
-            ? <FilesActions front={frontFile} hidden={fileTools.show_hidden_files} onSettings={showSettingsOfFiles}
-                            onHidden={show_hidden_files => { if (displayConfig) toolPreferences(displayConfig, patchSettings).update('files', { show_hidden_files }); }} />
-            : null}
-        onFocusWorkbench={() => { activeSurfaceRef.current = 'workbench'; }}
-        onFocusRightPanel={() => {
-          activeSurfaceRef.current = ide.layoutRef.current.right.view === 'preview' ? 'preview' : 'tools';
-        }}
+          : viewId === 'files' && !shownPage ? filesActions : null}
+        onFocusWorkbench={focusWorkbench}
+        onFocusRightPanel={focusRightPanel}
         back={settingsBack}
         page={{ render: renderPage, place: ref => (ref.kind === 'settings' ? `settings:${settingsLocation.section}` : tabKey(ref)) }}
-        workbench={{
-          describe: describeTab,
-          renderTab,
-          renderEmpty,
-          tabMenu,
-          stripMenu,
-          onClose: closeTabWithEffects,
-          onNewTab: pane => openNewTab(pane.id),
-        }}
+        workbench={{ ...workbench, onNewTab: pane => openNewTab(pane.id) }}
         rightPanel={rightPanel}
-      />
+      />}
       </GroupSlotsProvider>
       </MessageFilesProvider>
       </PreviewRouteContext.Provider>
-      <ScheduleConfirmationHost />
+      <ScheduleConfirmationHost here={confirmsHere} />
       <Toaster />
     </div>
     </ChatRowActionsContext.Provider>

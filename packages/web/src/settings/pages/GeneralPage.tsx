@@ -4,6 +4,7 @@ import { useT } from '../../i18n/index.js';
 import { Button, IconButton, Input, Row, Section, Segmented, Select, tip } from '../../ui/index.js';
 import { canPickFolder, pickFolder } from '../../utils/pick-folder.js';
 import { updateV08Prefs, useV08Prefs, type StartView } from '../prefs-adapter.js';
+import { ProxyLine } from '../ProxyLine.js';
 import type { SettingsPageProps } from '../registry.js';
 
 /** Locales the app ships. The Language row shows once there are two (Q5). */
@@ -43,7 +44,7 @@ function PathField({ label, initial, onDone }: { label: string; initial: string;
  * Settings › General (v0.8.2, mockups/settings-shell.html `general`):
  * Default Workspace and pinned folders (the start folder for Panel 2's Open
  * File and IM Terminal tabs, and entries in a session's folder switcher),
- * and Open at launch. Every other page is its own sidebar item, so there is
+ * Open at launch, and which proxy Gian goes through (v0.8.8, to read). Every other page is its own sidebar item, so there is
  * no More section; the Language row is hidden while English is the only
  * locale (Q5).
  */
@@ -156,6 +157,8 @@ export function GeneralPage({ config }: SettingsPageProps) {
           />
         )}
       </Section>
+
+      <ProxyLine />
     </div>
   );
 }

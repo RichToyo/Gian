@@ -14,6 +14,15 @@
   user-select: none;
 }
 
+/* A small window's row of tabs is its title bar (v0.8.8). */
+.small-window .wb-main .wtabs {
+  --tb-lights: 82px;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.wtabs [role="tab"],
+.wtabs button,
 .topbar button,
 .topbar a,
 .topbar input,

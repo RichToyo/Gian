@@ -10,6 +10,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { DraftComposer } from '../src/im-composer/DraftComposer.js';
 import { NO_PARTS } from '../src/im-composer/model.js';
 import { clearScopeMemory, countDrafts, discardDraft, draftsOnHost, loadHostDrafts, readDraft, writeDraft } from '../src/conversations/scope-memory.js';
+import { writtenElsewhere } from './other-window.js';
 import { mockFetch } from './setup.js';
 
 /** The Host's drafts as `im.CheckDraft` keeps them: no draft is 0, and the count goes on after one was removed. */
@@ -299,18 +300,17 @@ describe('a draft that another window changes while this one is open', () => {
     const host = draftHost();
     await open(host);
     box();
-    const copy = (newValue: string | null) => fireEvent(window, new StorageEvent('storage', { key: 'gian.im.draft.v1.build', newValue }));
-    host.put('build', 'from the other window');
+    const copy = (draft: object | null) => writtenElsewhere('gian.im.draft.v1.build', draft);
     const before = host.reads();
-    // Not told yet, and what is no draft: nothing to look for.
-    copy(JSON.stringify({ text: 'from the other', synced: false }));
-    fireEvent(window, new StorageEvent('storage', { key: 'gian.theme', newValue: null }));
-    fireEvent(window, new StorageEvent('storage', { key: null, newValue: null }));
+    // Not told yet (v0.8.8): the words are here, and the Host isn't asked, it would have older ones.
+    copy({ text: 'from the other', synced: false, known: '', by: 'another' });
+    writtenElsewhere('gian.theme', null);
     await after(0);
-    expect([typed(), host.reads()]).toEqual(['', before]);
-    copy(JSON.stringify({ text: 'from the other window', synced: true }));
+    expect([typed(), host.reads()]).toEqual(['from the other', before]);
+    host.put('build', 'from the other window');
+    copy({ text: 'from the other window', synced: true, known: 'from the other window', by: 'another' });
     await after(0);
-    expect([typed(), countDrafts()]).toEqual(['from the other window', 1]);
+    expect([typed(), countDrafts(), host.reads()]).toEqual(['from the other window', 1, before + 1]);
     host.put('build', '');
     copy(null);
     await after(0);

@@ -54,6 +54,25 @@ describe('device zoom preference', () => {
     expect(document.documentElement.style.getPropertyValue('--gian-browser-viewport-height')).toBe('');
     act(() => { notify?.(130); });
     await waitFor(() => expect(getZoomPercent()).toBe(130));
-    await waitFor(() => expect(set).toHaveBeenCalledWith(130));
+    // Not said again: by then there may be a newer step, in this window or another.
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it('one zoom in all windows (v0.8.8): a late answer doesn\'t undo a newer step', async () => {
+    let notify!: (percent: number) => void;
+    const answers: Array<(percent: number) => void> = [];
+    const set = vi.fn((_percent: number) => new Promise<number>(resolve => { answers.push(resolve); }));
+    window.gianDesktop = { zoom: { get: vi.fn(async () => 100), set, onChanged: listener => { notify = listener; return () => {}; } } };
+    renderHook(() => useAppZoom());
+    act(() => { setZoomPercent(110); });
+    act(() => { setZoomPercent(120); });
+    expect(set.mock.calls.map(([percent]) => percent)).toEqual([100, 110, 120]);
+    // The first answers come now, and a step from another window after them.
+    await act(async () => { answers[0]!(100); answers[1]!(110); });
+    expect(getZoomPercent()).toBe(120);
+    act(() => { notify(130); });
+    await act(async () => { answers[2]!(120); });
+    expect(getZoomPercent()).toBe(130);
+    expect(set).toHaveBeenCalledTimes(3);
   });
 });

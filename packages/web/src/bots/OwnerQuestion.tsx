@@ -6,6 +6,7 @@ import { useWatchedQuestion } from '../conversations/questions.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { Button, Input } from '../ui/index.js';
+import { useCarried } from '../workbench/carry.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { answerBotAsk } from './bots-client.js';
 import { patchBotActivity, refreshBot, refreshBotActivity } from './bots-store.js';
@@ -69,7 +70,7 @@ export function OwnerQuestion({ id, card = false, kind, about, children, options
   testId: string;
 }) {
   const t = useT();
-  const [words, setWords] = useState('');
+  const [words, setWords] = useCarried(`ask:${id}:${card}`, '');
   const buttons = useWatchedQuestion(id, !locked, card);
   const busy = Boolean(answer?.sent);
   const head = kind ?? t('bot.ask.head');
@@ -95,7 +96,7 @@ export function OwnerQuestion({ id, card = false, kind, about, children, options
           {open && <Button variant="secondary" onClick={open.go}>{open.label}</Button>}
         </div>}
         {answer && <form className="bot-ask-answer" onSubmit={event => { event.preventDefault(); answer.send(words); }}>
-          {words.trim() && <HoldTab />}
+          {words.trim() && <HoldTab carried />}
           <Input value={words} placeholder={t('bot.ask.placeholder')} aria-label={t('bot.ask.placeholder')} disabled={busy} onChange={event => setWords(event.target.value)} />
           <Button type="submit" variant={options.length > 0 ? 'secondary' : 'primary'} disabled={busy || !words.trim()} data-testid="bot-ask-send">{t('bot.ask.answer')}</Button>
         </form>}

@@ -287,32 +287,39 @@ type PASettings struct {
 
 // Job is a bot-managed work item opened via pa.work and closed via pa.finish.
 type Job struct {
-	ID        string `json:"id"`
-	BotID     string `json:"botId"`
-	Title     string `json:"title"`
-	Goal      string `json:"goal"`
-	Status    string `json:"status"`
-	Outcome   string `json:"outcome,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	ActiveWorkers    int     `json:"activeWorkers"`
+	CompletedWorkers int     `json:"completedWorkers"`
+	FailedWorkers    int     `json:"failedWorkers"`
+	LastWorkerAt     *string `json:"lastWorkerAt"`
+	StaleCandidate   bool    `json:"staleCandidate"`
+	ID               string  `json:"id"`
+	BotID            string  `json:"botId"`
+	Title            string  `json:"title"`
+	Goal             string  `json:"goal"`
+	Status           string  `json:"status"`
+	Outcome          string  `json:"outcome,omitempty"`
+	Summary          string  `json:"summary,omitempty"`
+	CreatedAt        string  `json:"createdAt"`
+	UpdatedAt        string  `json:"updatedAt"`
 }
 
 // Assignment tracks a supervised worker session delegated by a bot.
 type Assignment struct {
-	ID        string `json:"id"`
-	BotID     string `json:"botId"`
-	JobID     string `json:"jobId,omitempty"`
-	SessionID string `json:"sessionId"`
-	RootID    string `json:"rootId,omitempty"`
-	Title     string `json:"title"`
-	Spec      string `json:"spec"`
-	Status    string `json:"status"`
-	AgentID   string `json:"agentId,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Effort    string `json:"effort,omitempty"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	LastActivityAt        *string `json:"lastActivityAt"`
+	HasPendingInteraction bool    `json:"hasPendingInteraction"`
+	ID                    string  `json:"id"`
+	BotID                 string  `json:"botId"`
+	JobID                 string  `json:"jobId,omitempty"`
+	SessionID             string  `json:"sessionId"`
+	RootID                string  `json:"rootId,omitempty"`
+	Title                 string  `json:"title"`
+	Spec                  string  `json:"spec"`
+	Status                string  `json:"status"`
+	AgentID               string  `json:"agentId,omitempty"`
+	Model                 string  `json:"model,omitempty"`
+	Effort                string  `json:"effort,omitempty"`
+	CreatedAt             string  `json:"createdAt"`
+	UpdatedAt             string  `json:"updatedAt"`
 	// WaitingForDecision says why the message of an open assignment was set aside. It stays in
 	// the Worker's queue until somebody sends or removes it.
 	WaitingForDecision string `json:"waitingForDecision,omitempty"`
@@ -374,6 +381,7 @@ type UpdateBotRequest struct {
 
 // RouteRequest mirrors pa.routes parameters.
 type RouteRequest struct {
+	Tags                 []string `json:"tags,omitempty"`
 	Difficulty           string   `json:"difficulty"`
 	AgentID              string   `json:"agent_id,omitempty"`
 	Model                string   `json:"model,omitempty"`
@@ -385,16 +393,24 @@ type RouteRequest struct {
 
 // RouteCandidate is a ranked routing option returned by pa.routes.
 type RouteCandidate struct {
-	AgentID               string     `json:"agentId"`
-	AgentName             string     `json:"agentName"`
-	Model                 string     `json:"model"`
-	Effort                string     `json:"effort"`
-	Capabilities          []string   `json:"capabilities"`
-	ActiveSessions        int        `json:"activeSessions"`
-	ActiveAccountSessions int        `json:"activeAccountSessions"`
-	QuotaStatus           string     `json:"quotaStatus"`
-	Quota                 RouteQuota `json:"quota"`
-	Reasons               []string   `json:"reasons"`
+	Rank                  int                         `json:"rank"`
+	Score                 float64                     `json:"score"`
+	Recommended           bool                        `json:"recommended"`
+	RecommendedEffort     string                      `json:"recommendedEffort"`
+	Profile               storage.AgentRoutingProfile `json:"profile"`
+	Warnings              []string                    `json:"warnings"`
+	Excluded              bool                        `json:"excluded"`
+	ExcludedReason        string                      `json:"excludedReason"`
+	AgentID               string                      `json:"agentId"`
+	AgentName             string                      `json:"agentName"`
+	Model                 string                      `json:"model"`
+	Effort                string                      `json:"effort"`
+	Capabilities          []string                    `json:"capabilities"`
+	ActiveSessions        int                         `json:"activeSessions"`
+	ActiveAccountSessions int                         `json:"activeAccountSessions"`
+	QuotaStatus           string                      `json:"quotaStatus"`
+	Quota                 RouteQuota                  `json:"quota"`
+	Reasons               []string                    `json:"reasons"`
 }
 
 // DelegateRequest mirrors pa.delegate parameters.
@@ -466,11 +482,13 @@ type AskResult struct {
 
 // DeadlineRequest mirrors pa.deadline parameters.
 type DeadlineRequest struct {
-	DueAt        string      `json:"due_at"`
-	Note         string      `json:"note"`
-	AssignmentID string      `json:"assignment_id,omitempty"`
-	JobID        string      `json:"job_id,omitempty"`
-	CallerOrigin *TurnOrigin `json:"-"`
+	CancelOnConnectorBindingID string      `json:"cancel_on_connector_binding_id,omitempty"`
+	CancelOnEventKind          string      `json:"cancel_on_event_kind,omitempty"`
+	DueAt                      string      `json:"due_at"`
+	Note                       string      `json:"note"`
+	AssignmentID               string      `json:"assignment_id,omitempty"`
+	JobID                      string      `json:"job_id,omitempty"`
+	CallerOrigin               *TurnOrigin `json:"-"`
 }
 
 // DeadlineResult is returned by pa.deadline.

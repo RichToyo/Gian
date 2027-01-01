@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
+import { onStored } from '../other-pages.js';
 
 /** Whether the getting-started guide is hidden on this Mac (per profile). */
 const HIDDEN_KEY = 'gian.gettingStarted.hidden';
 const CHANGED_EVENT = 'gian:getting-started-changed';
 /** App listens: open the main page where the guide lives. */
 export const SHOW_GETTING_STARTED_EVENT = 'gian:show-getting-started';
+
+onStored(HIDDEN_KEY, () => { window.dispatchEvent(new CustomEvent(CHANGED_EVENT)); });
 
 export function isGettingStartedHidden(): boolean {
   try {

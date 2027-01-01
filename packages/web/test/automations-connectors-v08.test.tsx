@@ -186,7 +186,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
     const user = userEvent.setup();
     render(inApp(<AutomationsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openRun: vi.fn(), openTarget: vi.fn() }} />));
     await user.click(await screen.findByTestId('auto8-row-digest'));
-    await user.click(screen.getByTestId('auto8-title-menu'));
+    await user.click(await screen.findByTestId('auto8-title-menu'));
     await user.click(await screen.findByRole('menuitem', { name: /Delete/ }));
     await waitFor(() => expect(feedback.toast).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error', message: 'The Host is busy.' })));
     expect(screen.getByTestId('auto8-row-digest')).toBeInTheDocument();
@@ -203,7 +203,7 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
     expect(button).toHaveAttribute('aria-describedby', 'auto8-new-button-why');
     expect(screen.getByTestId('auto8-create-gated')).toHaveTextContent('needs a newer Gian Host');
     await user.click(await screen.findByTestId('auto8-row-digest'));
-    await user.click(screen.getByTestId('auto8-title-menu'));
+    await user.click(await screen.findByTestId('auto8-title-menu'));
     const del = await screen.findByRole('menuitem', { name: /Delete/ });
     expect(del).toBeDisabled();
     await user.click(del);
@@ -224,8 +224,11 @@ describe('Settings › Automations (0.8 M6, mock 5)', () => {
     expect(within(sheet).getByTestId('auto8-new-session')).toHaveTextContent('Refactor the cart store');
     // Bot sessions are not offered as Sessions.
     expect(within(sheet).getByTestId('auto8-new-session')).not.toHaveTextContent('Dev Bot');
-    await user.type(within(sheet).getByTestId('auto8-new-name'), 'Weekly bump');
-    await user.type(within(sheet).getByTestId('auto8-new-prompt'), 'Run pnpm audit.');
+    // Each at once: letter by letter the page is drawn 26 times.
+    await user.click(within(sheet).getByTestId('auto8-new-name'));
+    await user.paste('Weekly bump');
+    await user.click(within(sheet).getByTestId('auto8-new-prompt'));
+    await user.paste('Run pnpm audit.');
     await user.click(within(sheet).getByTestId('auto8-new-save'));
     await waitFor(() => expect(screen.queryByTestId('auto8-new')).toBeNull());
     const created = SCHEDULES.find(entry => entry.name === 'Weekly bump')!;

@@ -28,7 +28,7 @@ var (
 // The web page is tested with what the Host really answers: this writes it down
 // (GIAN_WRITE_FIXTURES=1) and fails when the Host says something else.
 func TestAnswersTheWebPageIsTestedWith(t *testing.T) {
-	svc, _, _, _, dir, botID, socket := setupConnectorEnv(t)
+	svc, _, _, db, dir, botID, socket := setupConnectorEnv(t)
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	svc.RegisterIngressRoutes(mux)
@@ -88,9 +88,19 @@ func TestAnswersTheWebPageIsTestedWith(t *testing.T) {
 		{name: "health_disabled", ask: "health", c: off, disabled: true},
 	} {
 		tc.c.Name, tc.c.Enabled = "Fixture", true
+		legacyURL := ""
+		if tc.name == "health_http_misconfigured" {
+			legacyURL = tc.c.URL
+			tc.c.URL = mcp.URL
+		}
 		c, err := svc.CreateExternalConnector(t.Context(), tc.c)
 		if err != nil {
 			t.Fatal(tc.name, err)
+		}
+		if legacyURL != "" {
+			if _, err := db.Writer().Exec("UPDATE mcp_servers SET url=? WHERE id=?", legacyURL, c.ID); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if tc.disabled {
 			managementJSON(t, mux, "PATCH", "/api/connectors/"+c.ID, `{"enabled":false}`, 200, nil)
@@ -132,7 +142,8 @@ func TestAnswersTheWebPageIsTestedWith(t *testing.T) {
 	if err := enc.Encode(answers); err != nil {
 		t.Fatal(err)
 	}
-	got := out.String()
+	// The legacy web fixture ignores these additive fields. Host lifecycle tests assert them.
+	got := regexp.MustCompile(`(?m)^[ \t]*"(?:expires_at|max_events|accepted_events|remaining_events|remaining_seconds|revocation_reason)": [^\n]*\n`).ReplaceAllString(out.String(), "")
 	if strings.Contains(got, bound.Token) || strings.Contains(got, again.Token) || strings.Contains(got, fakeSecret) {
 		t.Fatal("a secret is in the answers")
 	}

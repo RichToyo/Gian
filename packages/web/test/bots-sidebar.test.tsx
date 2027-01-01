@@ -137,10 +137,11 @@ beforeEach(() => {
   __resetSessionRevealForTest();
   mockFetch(async () => new Response(JSON.stringify({ schedules: [] })));
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('All (PRD §5.2)', () => {
   it('shows a chat under its repo as one line: Agent logo, title, state, age; "Agent · branch" is in the tooltip', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 4, 8) });
     unfold('repo:ws-1');
     renderList({ sessions: [session({ id: 'a', name: 'Fix login', branch: 'fix/login', status: 'error' })] });
     const row = screen.getByTestId('session-row-a');
@@ -149,7 +150,7 @@ describe('All (PRD §5.2)', () => {
     expect(more(row)).toBe('Failed · Codex · fix/login');
     expect(within(row).getByRole('img', { name: 'Failed' })).toBe(screen.getByTestId('session-state-a'));
     expect(row.querySelector('.side-ic > *')).not.toBeNull();
-    expect(row.querySelector('.side-end')).toHaveTextContent(/^\d+[mhdw]$/);
+    expect(row.querySelector('.side-end')).toHaveTextContent(/^3d$/);
   });
 
   it('lists the Bots group, then one folder per repo, each folded by default; the fold state is kept', () => {

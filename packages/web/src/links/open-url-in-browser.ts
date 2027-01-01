@@ -6,12 +6,12 @@
  * only when every existing Browser tab shows other content.
  *
  * React-free so the workbench can wire its state in per render. Returns
- * false when no desktop Browser bridge exists (plain browser-hosted web) so
- * the caller falls back to a `_blank` window.
+ * false when this window has no Browser (plain browser-hosted web, or it is in
+ * another window) so the caller falls back to a `_blank` window.
  */
 
 import type { GianBrowserApi } from '@gian/shared';
-import { desktopBridge } from '../desktop-bridge.js';
+import { browserHere } from '../browser-here.js';
 import { findBlankBrowserTab, type BrowserTabLike } from '../presentation/browser-tabs.js';
 
 export function createBrowserUrlOpener(deps: {
@@ -27,7 +27,7 @@ export function createBrowserUrlOpener(deps: {
   createBrowserTab: (onCreated: (browser: GianBrowserApi, tabId: string) => void) => void;
 }): (url: string) => boolean {
   return (url) => {
-    const browser = desktopBridge()?.browser;
+    const browser = browserHere();
     if (!browser) return false;
     for (const tab of deps.tabs) {
       if (tab.kind !== 'browser') continue;

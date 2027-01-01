@@ -475,12 +475,27 @@ func TestCapabilitiesAndHealthSlackBridgeFeatureFlag(t *testing.T) {
 			if hRec.Code != http.StatusOK {
 				t.Fatalf("GET /health: %d %s", hRec.Code, hRec.Body.String())
 			}
+			if strings.Contains(hRec.Body.String(), "mcpSseServers") {
+				t.Fatalf("/health must not expose mcpSseServers: %s", hRec.Body.String())
+			}
 			var health httpapi.HealthPayload
 			if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
 				t.Fatalf("decode /health: %v", err)
 			}
 			if !health.Features.AgentSwitch {
 				t.Fatal("missing next-turn agent switch capability")
+			}
+			if !health.Features.RoutingProfiles {
+				t.Fatal("missing routingProfiles capability on /health")
+			}
+			if !health.Features.MCPHTTPHeaders {
+				t.Fatal("missing mcpHttpHeaders capability on /health")
+			}
+			if !health.Features.SystemProxyStatus {
+				t.Fatal("missing systemProxyStatus capability on /health")
+			}
+			if !health.Features.MemoryClaims {
+				t.Fatal("missing memoryClaims capability on /health")
 			}
 			if health.Features.SlackBridge != tc.wantBool ||
 				health.Features.SlackBridgeStatus.Available != tc.wantBool ||
@@ -498,11 +513,18 @@ func TestCapabilitiesAndHealthSlackBridgeFeatureFlag(t *testing.T) {
 			if cRec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("expected Cache-Control: no-store on /api/capabilities, got %q", cRec.Header().Get("Cache-Control"))
 			}
+			if strings.Contains(cRec.Body.String(), "mcpSseServers") {
+				t.Fatalf("/api/capabilities must not expose mcpSseServers: %s", cRec.Body.String())
+			}
 			var caps httpapi.CapabilitiesPayload
 			if err := json.Unmarshal(cRec.Body.Bytes(), &caps); err != nil {
 				t.Fatalf("decode /api/capabilities: %v", err)
 			}
 			if caps.Version != "0.8.2" ||
+				!caps.Features.RoutingProfiles ||
+				!caps.Features.MCPHTTPHeaders ||
+				!caps.Features.SystemProxyStatus ||
+				!caps.Features.MemoryClaims ||
 				caps.Features.SlackBridge != tc.wantBool ||
 				caps.Features.SlackBridgeStatus.Available != tc.wantBool ||
 				caps.Features.SlackBridgeStatus.Reason != tc.wantReason {

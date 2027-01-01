@@ -163,6 +163,14 @@ export interface BotConnector {
   /** Each reads one event from stdin and the token from its file. */
   send_command?: string;
   curl_command?: string;
+  /** Where it ends by itself (v0.8.8), if it does, and how far it is. */
+  expires_at?: string | null;
+  max_events?: number | null;
+  accepted_events?: number;
+  remaining_events?: number | null;
+  /** It ended: nothing starts it again. `revocation_reason` says by what. */
+  revoked_at?: string | null;
+  revocation_reason?: 'ttl_expired' | 'max_events_reached' | (string & {});
 }
 
 export interface BotConnectorList {
@@ -362,7 +370,7 @@ export async function loadBotConnectors(botId: string, signal?: AbortSignal): Pr
 
 /** The token is given out here, once: whoever shows it is the only one who has it. */
 export async function createBotConnector(
-  botId: string, input: BotConnectorChange & { name: string; wake: boolean },
+  botId: string, input: BotConnectorChange & { name: string; wake: boolean; ttl_seconds?: number; max_events?: number },
 ): Promise<{ binding: BotConnector; token: string | null }> {
   const { binding, token } = await runCreateBotConnector({ botId, ...input });
   return { binding, token: token.take() };

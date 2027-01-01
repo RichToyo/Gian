@@ -1,4 +1,4 @@
-import type { PaBotActivityView, PaNeedsYouItem, Session } from '@gian/shared';
+import { isHidden, type PaBotActivityView, type PaNeedsYouItem, type Session } from '@gian/shared';
 import type { BotDetail, BotView, BotWorker } from '../bots/bots-client.js';
 import { isBotChildSession, workerState } from '../conversations/sidebar-model.js';
 import type { WorkWord } from '../presentation/work-status.js';
@@ -8,6 +8,8 @@ import { parseHostTimestampMs } from '../views/session-list-status.js';
  * The sessions of a bot for its tab "Sessions" (v0.8.5): every Worker once, also
  * when it was given work several times, then what is archived, then its chats
  * from before 0.7. Its own session is not among them: that one is its messages.
+ * Nor is one that the Host keeps for itself, unless somebody has to do
+ * something in it.
  */
 export interface BotSessionRow {
   sessionId: string;
@@ -94,6 +96,7 @@ export function botSessionList({ bot, workers, sessions, history, waiting }: {
       state: sessionWord(worker, session, waiting.has(sessionId)),
       at: time(session?.updated_at) ?? time(worker?.updatedAt),
     };
+    if (session && isHidden(session) && rank(row) > 0) continue;
     // Before the app has its list, nothing says that a session is not in it.
     const archived = session ? session.archived !== 0 : sessions.length > 0 && !(worker && activeWorker(worker));
     list[archived ? 'archived' : 'workers'].push(row);

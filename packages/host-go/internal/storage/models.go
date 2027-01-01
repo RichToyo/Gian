@@ -663,6 +663,7 @@ type SessionWire struct {
 	WorkspaceID         *string                           `json:"workspace_id"`
 	AgentID             *string                           `json:"agent_id,omitempty"`
 	QuietForOwner       bool                              `json:"quiet_for_owner"`
+	Hidden              bool                              `json:"hidden,omitempty"`
 	CreatedByActorKind  *string                           `json:"created_by_actor_kind,omitempty"`
 	CreatedByActorID    *string                           `json:"created_by_actor_id,omitempty"`
 	CreatedBySessionID  *string                           `json:"created_by_session_id,omitempty"`
@@ -801,6 +802,7 @@ func (s Session) ToWire() SessionWire {
 		WorkspaceID:        s.WorkspaceID,
 		AgentID:            s.AgentID,
 		QuietForOwner:      s.QuietForOwner,
+		Hidden:             s.Hidden,
 		CreatedByActorKind: actorKind,
 		CreatedByActorID:   s.CreatedByActorID,
 		CreatedBySessionID: createdBySessionID,

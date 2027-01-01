@@ -10,8 +10,10 @@ import type {
   ThinkingEffort,
 } from '@gian/shared';
 import type { ComposerAttachmentPayload } from '../attachments.js';
+import type { ComposerDraft } from '../components/Composer.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { dispatchMessageSend } from '../operations/message.js';
+import { steer } from '../operations/steer.js';
 // Side effects: register the Queue/Approval definitions this controller
 // dispatches (message.js registers its own via the import above).
 import '../operations/queue.js';
@@ -61,6 +63,7 @@ export interface SessionCommands {
     attachments?: ComposerAttachmentPayload[],
     contextItems?: MessageContextItem[],
     composerDocument?: ComposerDocument,
+    draft?: ComposerDraft,
   ) => void;
   onSetMode: (sessionId: string, approvalMode: ApprovalMode) => void;
   onSetModel: (sessionId: string, model: string) => void;
@@ -147,14 +150,14 @@ export function useSessionCommands({
       onQueueUpdate: (sessionId, queueId, text) => ops.dispatch('queue.update', { sessionId, queueId, text }),
       onQueueClear: sessionId => ops.dispatch('queue.clear', { sessionId }),
       onQueueSendNow: sessionId => ops.dispatch('queue.sendNow', { sessionId }),
-      onSteer: (sessionId, text, attachments = [], contextItems = [], composerDocument) =>
-        ops.dispatch('message.steer', {
+      onSteer: (sessionId, text, attachments = [], contextItems = [], composerDocument, draft) =>
+        steer(ops, {
           sessionId,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(contextItems.length > 0 ? { contextItems } : {}),
           ...(composerDocument ? { composerDocument } : {}),
-        }),
+        }, draft),
       // Session-domain commands dispatch through the operation layer: the
       // optimistic ones render via overlays (canonical session state is never
       // patched locally anymore), the pending ones get their duplicate guard

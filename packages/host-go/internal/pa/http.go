@@ -27,10 +27,11 @@ const maxHTTPBodyBytes = 1 << 20
 // jailed memory, and contract A12 channel/thread/background routes under both
 // /api/pa/bots/* and /api/bots/* (01-ui-desktop-contract.md A12, PR #21, P1-21).
 func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
-	// PA Global Settings
+	// PA Global Settings & Route Preview
 	mux.HandleFunc("GET /api/pa/telemetry", e.handleToolTelemetry)
 	mux.HandleFunc("GET /api/pa/settings", e.handleGetSettings)
 	mux.HandleFunc("PUT /api/pa/settings", e.handlePutSettings)
+	mux.HandleFunc("GET /api/pa/routes", e.handlePreviewRoutes)
 
 	// Register canonical /api/pa/bots/* AND /api/bots/* parity routes (P1-21).
 	for _, prefix := range []string{"/api/pa/bots", "/api/bots"} {
@@ -48,6 +49,7 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+prefix+"/{id}/events", e.handleBotEvents)
 		mux.HandleFunc("POST "+prefix+"/{id}/asks/{askId}/answer", e.handleAnswerAsk)
 		mux.HandleFunc("POST "+prefix+"/{id}/work", e.handleOpenWork)
+		e.registerLifecycleRoutes(mux, prefix)
 		mux.HandleFunc("GET "+prefix+"/{id}/activity", e.handleBotActivity)
 		mux.HandleFunc("GET "+prefix+"/{id}/tasks", e.handleListTasks)
 		mux.HandleFunc("GET "+prefix+"/{id}/tasks/{taskId}", e.handleGetTask)
@@ -72,14 +74,7 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+prefix+"/{id}/entries/{entryId}/attachments/{ref}", e.handleBotEntryAttachment)
 	}
 
-	mux.HandleFunc("POST /api/pa/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		job, stopErrors, err := e.CancelJob(r.Context(), r.PathValue("id"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"job": job, "stopErrors": stopErrors})
-	})
+	mux.HandleFunc("POST /api/pa/jobs/{id}/cancel", e.handleCancelJob)
 
 	// Legacy read compatibility for /api/pa/jobs (01-ui-desktop-contract.md Section 2.4)
 	mux.HandleFunc("GET /api/pa/jobs", func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +83,109 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 
 	// Conversation directory & followed-threads routes (@gian/shared conversationRoutes).
 	e.registerConversationDirectoryRoutes(mux)
+}
+
+func parseSingleQueryParam(values map[string][]string, key string) (string, bool, error) {
+	raw, ok := values[key]
+	if !ok {
+		return "", false, nil
+	}
+	if len(raw) != 1 {
+		return "", true, fmt.Errorf("duplicate %s query parameter", key)
+	}
+	return raw[0], true, nil
+}
+
+func parseCSVQueryParam(values map[string][]string, key string) []string {
+	var out []string
+	for _, raw := range values[key] {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		for _, part := range strings.Split(raw, ",") {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func (e *Engine) handlePreviewRoutes(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	invalid := func(msg string) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "code": "invalid_argument"})
+	}
+
+	difficulty, hasDifficulty, err := parseSingleQueryParam(q, "difficulty")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	if !hasDifficulty {
+		difficulty = "standard"
+	}
+
+	agentID, _, err := parseSingleQueryParam(q, "agent_id")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	model, _, err := parseSingleQueryParam(q, "model")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	effort, _, err := parseSingleQueryParam(q, "effort")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	deadlineAt, _, err := parseSingleQueryParam(q, "deadline_at")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	estimatedRaw, hasEstimated, err := parseSingleQueryParam(q, "estimated_minutes")
+	if err != nil {
+		invalid(err.Error())
+		return
+	}
+	estimatedMinutes := 0
+	if hasEstimated && strings.TrimSpace(estimatedRaw) != "" {
+		n, pErr := strconv.Atoi(strings.TrimSpace(estimatedRaw))
+		if pErr != nil || n < 1 {
+			invalid("estimated_minutes must be a positive integer")
+			return
+		}
+		estimatedMinutes = n
+	}
+
+	req := RouteRequest{
+		Difficulty:           difficulty,
+		Tags:                 parseCSVQueryParam(q, "tags"),
+		AgentID:              agentID,
+		Model:                model,
+		Effort:               effort,
+		RequiredCapabilities: parseCSVQueryParam(q, "required_capabilities"),
+		DeadlineAt:           deadlineAt,
+		EstimatedMinutes:     estimatedMinutes,
+	}
+
+	candidates, err := e.PreviewRoutes(r.Context(), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidArgument), errors.Is(err, storage.ErrInvalid):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": "invalid_argument"})
+		case errors.Is(err, ErrNotFound), errors.Is(err, storage.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error(), "code": "not_found"})
+		case errors.Is(err, ErrAgentNotReady):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "agent_not_ready"})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"candidates": candidates})
 }
 
 func (e *Engine) handleToolTelemetry(w http.ResponseWriter, r *http.Request) {

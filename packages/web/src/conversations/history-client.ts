@@ -12,6 +12,7 @@
  * further than here.
  */
 import { hostFetch } from '../api.js';
+import { carries } from '../workbench/carry.js';
 
 export const HISTORY_TABS = ['all', 'messages', 'files', 'links', 'images'] as const;
 export type HistoryTab = (typeof HISTORY_TABS)[number];
@@ -120,6 +121,10 @@ export async function readSenders(channelId: string, signal: AbortSignal): Promi
  *  on with it, once. In memory only. */
 export interface KeptSearch { query: string; tab: HistoryTab; from: HistorySender | null; opened: boolean }
 const kept = new Map<string, KeptSearch>();
+carries<KeptSearch>('search', {
+  pack: ref => (ref.kind === 'conversation' ? kept.get(ref.channelId) : undefined),
+  unpack: (search, ref) => { if (ref.kind === 'conversation') kept.set(ref.channelId, search); },
+});
 export const readKeptSearch = (channelId: string): KeptSearch | null => kept.get(channelId) ?? null;
 let forgotten = 0;
 /** An open panel uses up what was kept, and keeps its own search when it goes

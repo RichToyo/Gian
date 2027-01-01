@@ -4,9 +4,10 @@
  * keys) opens the right new item: in the registry, in the Settings view,
  * from search results and desktop targets, and in the running App.
  */
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RoutingProfile } from '../src/api.js';
 import { App } from '../src/App.js';
 import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
@@ -23,6 +24,8 @@ import {
   type SettingsItemKey,
 } from '../src/settings/registry.js';
 import { SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
+import { resetBotActivityCapability } from '../src/settings/bot-activity/capability.js';
+import { resetDelegationCapability } from '../src/settings/delegation/capability.js';
 import { resetSlackBridgeCapability } from '../src/settings/slack-bridge/capability.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
@@ -58,10 +61,14 @@ const ALIAS_TABLE: ReadonlyArray<[old: string, item: SettingsItemKey, section: s
   ['custom', 'connectors', null],
   // v0.8.3 WS-4: the Slack Bridge search key (shown behind features.slackBridge).
   ['slackBridge', 'slack-bridge', null],
+  // v0.8.8: shown behind features.routingProfiles.
+  ['delegation', 'delegation', 'delegation'],
+  // v0.8.8: shown behind features.paLifecycleV2.
+  ['botActivity', 'bot-activity', 'botActivity'],
 ];
 
-// The Slack Bridge gate is module state: start every test from "unknown".
-afterEach(() => resetSlackBridgeCapability());
+// The gates are module state: start every test from "unknown".
+afterEach(() => { resetSlackBridgeCapability(); resetDelegationCapability(); resetBotActivityCapability(); });
 
 /** The 0.8.1 sidebar keys still open the same place. */
 const V081_SECTIONS: ReadonlyArray<SettingsItemKey> = ['general', 'appearance', 'chat', 'agents', 'automations', 'connectors', 'profile'];
@@ -88,10 +95,10 @@ function shownSections(): string[] {
 }
 
 describe('Settings registry', () => {
-  it('has the 17 keys once each, in five groups (4 · 3 · 3 · 4 · 2) plus the profile row', () => {
+  it('has the 19 keys once each, in five groups (4 · 3 · 5 · 4 · 2) plus the profile row', () => {
     const keys = SETTINGS_ITEMS.map(item => item.key);
-    expect(keys).toHaveLength(17);
-    expect(new Set(keys).size).toBe(17);
+    expect(keys).toHaveLength(19);
+    expect(new Set(keys).size).toBe(19);
     // v0.8.4 WS-A: no Company IM item.
     expect(keys).not.toContain('company-im');
     expect([...keys].sort()).toEqual([...SETTINGS_ITEM_KEYS].sort());
@@ -99,7 +106,7 @@ describe('Settings registry', () => {
     expect(SETTINGS_GROUPS.map(group => settingsGroupItems(group.key).map(item => item.key))).toEqual([
       ['general', 'appearance', 'notifications', 'shortcuts'],
       ['chat', 'translation', 'slack-bridge'],
-      ['agents', 'automations', 'connectors'],
+      ['agents', 'delegation', 'automations', 'connectors', 'bot-activity'],
       ['files', 'browser', 'terminal', 'openwith'],
       ['archive', 'updates'],
     ]);
@@ -107,8 +114,8 @@ describe('Settings registry', () => {
       expect(item.page, item.key).toBeTypeOf('function');
       expect(['form', 'own'], item.key).toContain(item.header);
     }
-    // Only Slack Bridge needs a Host feature (0.8.3: features.slackBridge).
-    expect(SETTINGS_ITEMS.filter(item => item.capability).map(item => [item.key, item.capability])).toEqual([['slack-bridge', 'slackBridge']]);
+    // What needs a Host feature (`features.<name>`).
+    expect(SETTINGS_ITEMS.filter(item => item.capability).map(item => [item.key, item.capability])).toEqual([['slack-bridge', 'slackBridge'], ['delegation', 'routingProfiles'], ['bot-activity', 'paLifecycleV2']]);
   });
 });
 
@@ -119,6 +126,8 @@ describe('Settings alias table', () => {
 
   it.each(ALIAS_TABLE)('%s opens %s', (old, item, section) => {
     if (item === 'slack-bridge') resetSlackBridgeCapability('available');
+    if (item === 'delegation') resetDelegationCapability('available');
+    if (item === 'bot-activity') resetBotActivityCapability('available');
     const link = resolveSettingsLink(old);
     expect(link.section).toBe(item);
     renderAt(link.section);
@@ -155,11 +164,13 @@ describe('Settings alias table', () => {
   it('routes every Settings search result to an item that shows it', () => {
     for (const entry of SETTINGS_SEARCH_REGISTRY) {
       const link = resolveSettingsLink(entry.navKey);
-      if (entry.capability) resetSlackBridgeCapability('available');
+      if (entry.capability === 'slackBridge') resetSlackBridgeCapability('available');
+      if (entry.capability === 'routingProfiles') resetDelegationCapability('available');
+      if (entry.capability === 'paLifecycleV2') resetBotActivityCapability('available');
       const { unmount } = renderAt(link.section);
       // Slack Bridge anchors are drawn once the page has read the status
       // (slack-bridge-v083.test.tsx checks them); the item opens here.
-      if (entry.capability) expect(screen.getByTestId('settings-page'), entry.id).toHaveAttribute('data-section', 'slack-bridge');
+      if (entry.capability === 'slackBridge') expect(screen.getByTestId('settings-page'), entry.id).toHaveAttribute('data-section', 'slack-bridge');
       else if (entry.navKey === 'account') expect(screen.getByTestId('settings8-account'), entry.id).toBeInTheDocument();
       // Agents has no section anchor: Run bots (WS-7) scrolls to its control
       // in the page header (agents-page.test.tsx checks the anchor).
@@ -191,6 +202,11 @@ const agent: UserAgentStatus = {
   officialInstallUrl: 'https://example.invalid/claude',
 };
 
+const routing: RoutingProfile = {
+  agentId: agent.id, planLabel: '', poolWeight: 1, pacingMode: 'auto', specialties: [], allowedDifficulties: [], maxEffort: '',
+  paDelegationEnabled: true, exclusionReason: '', lowWaterRatio: 0.15, updatedAt: '',
+};
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 async function boot() {
@@ -210,6 +226,8 @@ async function boot() {
   sync.sessions = [sessionContractFixture({ id: 'chat-1', name: 'Plain chat', workspace_id: workspace.id, executor: 'claude' })];
   mockFetch(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === '/api/pa/routing-profiles') return json({ profiles: [routing] });
+    if (url.startsWith('/api/pa/telemetry')) return json({ total_calls: 0, per_tool: null });
     if (url.startsWith('/api/pa/')) return fixture.fn(input, init);
     if (url === '/api/auth/me') return json({ user: 'fixture-user' });
     if (url === '/api/auth/ws-token') return json({ token: 'fixture-token' });
@@ -220,8 +238,8 @@ async function boot() {
     if (url === '/api/sessions') return json(sync.sessions);
     if (url === '/api/tasks') return json([]);
     if (url === '/api/working_trees') return json([]);
-    // Slack Bridge is gated on features.slackBridge (0.8.3); this Host has it.
-    if (url === '/api/capabilities') return json({ features: { slackBridge: true }, slackBridgeStatus: { available: true } });
+    // Slack Bridge, Delegation and Bot activity are gated on a feature; this Host has them all.
+    if (url === '/api/capabilities') return json({ features: { slackBridge: true, routingProfiles: true, paLifecycleV2: true }, slackBridgeStatus: { available: true } });
     if (url.startsWith('/api/slack-bridge/')) return json({ error: 'Slack Bridge status is not part of this fixture', code: 'INTERNAL' }, 500);
     return json({ error: `Unexpected fixture request: ${url}` }, 404);
   });
@@ -254,5 +272,15 @@ describe('old Settings keys in the App', () => {
       await waitFor(() => expect(screen.getByTestId('settings-page'), old).toHaveAttribute('data-section', item));
       expect(screen.getByTestId(`settings8-nav-${item}`), old).toHaveAttribute('aria-current', 'page');
     }
+  }, 30_000);
+
+  it('an agent’s page in the main window leads to Delegation as well', async () => {
+    await boot();
+    fireEvent.click(screen.getByTestId('topbar-scope-agents'));
+    fireEvent.click(await screen.findByTestId(`agent-row-${agent.id}`, {}, { timeout: 5000 }));
+    fireEvent.click(await screen.findByTestId('agent-tab-defaults'));
+    fireEvent.click(await screen.findByTestId('agent-delegation-open'));
+    await waitFor(() => expect(screen.getByTestId('settings-page')).toHaveAttribute('data-section', 'delegation'));
+    expect(await screen.findByTestId(`delegation-agent-${agent.id}`)).toBeInTheDocument();
   }, 30_000);
 });

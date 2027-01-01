@@ -201,7 +201,7 @@ describe('WS-002: reconnect and state_sync queue contract', () => {
       signal: null,
     });
     expect(onReplay).toHaveBeenCalledTimes(1);
-    expect(Array.from(onReplay.mock.calls[0]![0][0] as Uint8Array)).toEqual(
+    expect(Array.from(onReplay.mock.calls[0]![0] as Uint8Array)).toEqual(
       Array.from(new TextEncoder().encode('missed output')),
     );
     expect(onReplay.mock.calls[0]![1]).toEqual({ alive: false, code: 7, signal: null });

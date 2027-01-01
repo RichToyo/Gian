@@ -61,7 +61,7 @@ describe('the edges of the panes', () => {
   });
 
   it('only the two boxes have corners', () => {
-    const rounded = rules.flatMap(({ selectors, body }) => /border(?:-\w+)*-radius\s*:\s*(?!0)/.test(body) ? selectors : [])
+    const rounded = rules.flatMap(({ selectors, body }) => /border(?:-\w+)*-radius\s*:(?!\s*0)/.test(body) ? selectors : [])
       .filter(selector => /\.(ide-sidebar|win|win-panes|win-main|pane-card|set-main|rpanel|pane)$/.test(selector));
     expect(rounded).toEqual(['.win-main', '.rpanel > .pane-card']);
   });

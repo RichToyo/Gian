@@ -43,7 +43,7 @@ export function SendEvents({ links, limits = LIMITS, onNewToken }: {
         <>
           <p className="conn-line">{t(`conn8.send.${kind}.line`)}</p>
           <CodeBlock text={event} label={t('conn8.send.event')} testId="conn8-snippet" />
-          <p className="conn-line">{t('conn8.send.beat.line')}</p>
+          <p className="conn-line">{link.binding.max_events ? say(t, 'conn8.send.beat.counts', { n: link.binding.max_events.toLocaleString('en-US') }) : t('conn8.send.beat.line')}</p>
           <CodeBlock text={beat} label={t('conn8.send.beat')} testId="conn8-snippet-beat" />
         </>
       )}

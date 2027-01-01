@@ -15,7 +15,7 @@ import { buttonClass } from './button-class.js';
 import { DayLine, dayBoxes, NewLine, NoteRow, RowBar } from './message-row.js';
 import { ActsTime, RowActs, rowOf, type RenderRowActs, type RowTarget } from './row-acts.js';
 import { transcriptRows, type TranscriptRow } from './transcript-rows.js';
-import { TURN_WORK_KINDS, isTurnWorkItem } from './event-feed.js';
+import { isTurnWorkItem } from './event-feed.js';
 import { activeActivityLabel, activitySummary, ActivityFold, latestThought, ThinkingLine, segmentTurnWork } from './turn-activity.js';
 import { transcriptItemIdentity } from './identity.js';
 
@@ -40,6 +40,7 @@ import { transcriptItemIdentity } from './identity.js';
  * - tool / command / diff / file-read / file-search / web-search / reasoning
  *   / agent-spawn / auto-notice / compaction rows and RESOLVED approvals
  *   fold (resolved approvals render as `.approval-line` rows in the body);
+ * - a notice with a red or an amber bar stays where it came (`noticeBar`);
  * - PENDING approvals/questions stay inline after the boundary;
  * - user/assistant messages, status and errors remain outside details;
  * - a turn with no process events gets no work boundary, unless it was
@@ -154,12 +155,11 @@ export function groupIntoBlocks(all: TranscriptItem[], live: boolean): Renderabl
       }
       return;
     }
-    if (TURN_WORK_KINDS.has(it.kind)) {
+    if (isTurnWorkItem(it)) {
       pushTo(foldablesByTurn, it.turn, it);
       skip.add(it);
-    } else if (it.kind === 'approval') {
-      if (it.status === 'pending') pushTo(pendingByTurn, it.turn, it);
-      else pushTo(foldablesByTurn, it.turn, it); // resolved → `.approval-line`
+    } else if (it.kind === 'approval') { // still waiting
+      pushTo(pendingByTurn, it.turn, it);
       skip.add(it);
     }
   });

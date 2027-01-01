@@ -314,8 +314,8 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 
 	agyItem := findItem(listResp.Catalog.Items, "io.gian.antigravity")
-	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.8.3" {
-		t.Fatalf("expected antigravity bundled version 0.8.3, got %+v", agyItem)
+	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.8.5" {
+		t.Fatalf("expected antigravity bundled version 0.8.5, got %+v", agyItem)
 	}
 	extraItem := findItem(listResp.Catalog.Items, "io.example.extra")
 	if extraItem == nil || extraItem.Installation.State != "not_installed" || !slices.Contains(extraItem.AvailableActions, "install_proxy") {

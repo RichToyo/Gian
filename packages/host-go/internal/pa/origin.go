@@ -48,6 +48,15 @@ func BindReservedTurnOrigin(ctx context.Context, tx *sql.Tx, sessionID, turnID s
 	if errors.Is(err, sql.ErrNoRows) && trusted == nil {
 		return nil // Ordinary session queue.
 	}
+	maintenance := false
+	if errors.Is(err, sql.ErrNoRows) {
+		// A bot's maintenance session is no pa_bots.session_id: its bot is the one that names it.
+		err = tx.QueryRowContext(ctx, `
+			SELECT b.id FROM pa_bots b JOIN config c ON c.key = ? || b.id
+			WHERE trim(c.value) = ? AND b.deleted_at IS NULL
+		`, maintenanceSessionKeyPrefix, sessionID).Scan(&botID)
+		maintenance = err == nil
+	}
 	if err != nil {
 		return err
 	}
@@ -61,6 +70,11 @@ func BindReservedTurnOrigin(ctx context.Context, tx *sql.Tx, sessionID, turnID s
 	}
 	if !ok || (origin.TurnID != "" && origin.TurnID != turnID) {
 		return fmt.Errorf("%w: missing or stale PA dispatch origin", ErrPermissionDenied)
+	}
+	if maintenance {
+		// Read from the turn itself (verifiedMaintenanceTurnOrigin). The bot's active origin is
+		// of its own conversation, which may be in a turn right now.
+		return nil
 	}
 	origin.TurnID = turnID
 	value, err := json.Marshal(origin)

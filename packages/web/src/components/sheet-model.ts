@@ -97,6 +97,10 @@ export interface SheetTab {
   /** Captured when a Workbench terminal tab is created. Visual preferences
    *  stay live, but shell/cwd changes apply only to future PTYs. */
   terminalProfile?: TerminalLaunchProfile;
+  /** Terminal: the session that was in front when it was started. */
+  ofSession?: string;
+  /** Terminal: it came from another window, its shell runs already. */
+  came?: true;
 }
 
 export interface SheetActions {

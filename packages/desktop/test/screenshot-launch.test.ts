@@ -76,6 +76,7 @@ function setup(t: TestContext, overrides: Partial<ScreenshotControllerDependenci
     createPinWindow: () => assert.fail('Unexpected pin'),
     getScreenPermissionStatus: () => 'granted',
     showScreenPermissionHelp: async () => {},
+    windowInFront: () => null,
     prepareMainWindow: async () => null,
     restoreMainWindow: async (_token, outcome) => { log.push(`restore ${outcome}`); },
     waitForDesktopToSettle: async () => {},

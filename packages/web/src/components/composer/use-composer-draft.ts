@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
 import { composerDocumentUserText, type ComposerDocument, type FolderContextItem, type MessageContextItem } from '@gian/shared';
 import { useLatestState } from '../../utils/use-latest-state.js';
 import type { InlineComposerEditorHandle } from './InlineComposerEditor.js';
@@ -51,30 +51,56 @@ export function useComposerDraft(initial: ComposerDocument): ComposerDraft {
   return { editorRef, document, text: composerDocumentUserText(document), latest, record, replace };
 }
 
+const same = (some: readonly unknown[], others: readonly unknown[]): boolean =>
+  some.every((part, index) => part === others[index] || JSON.stringify(part) === JSON.stringify(others[index]));
+
+export interface StoredDraft<Parts> {
+  /** Stores an edit that React has not rendered yet. */
+  now(): void;
+  /** Stores what is in the box, whether or not it changed. */
+  again(): void;
+  /** These parts are the stored ones: nothing to store before they change, or somebody changes something else (`mine`).
+   *  What a window read is maybe not the newest any more when it would write it. */
+  took(parts: Parts): void;
+  mine(): void;
+}
+
 /**
  * Stores a draft after every render that changed one of its `parts` or `deps`.
  * An edit React never got to render is stored when the composer goes away (a
- * switch to another session, a closed tab), or when the returned function asks.
+ * switch to another session, a closed tab), or when `now` asks. `kept`: the
+ * draft it begins with is the stored one.
  */
 export function useStoredDraft<Parts extends readonly unknown[]>(
   parts: Parts,
   latest: () => Parts,
   store: (parts: Parts) => void,
   deps: readonly unknown[],
-): () => void {
+  kept = false,
+): StoredDraft<Parts> {
   const stored = useRef(parts);
-  const storeNewer = useRef(() => {});
-  storeNewer.current = () => {
+  const taken = useRef(kept ? parts : null);
+  const storeAll = useRef((_always: boolean) => {});
+  storeAll.current = always => {
     const newest = latest();
-    if (newest.every((part, index) => part === stored.current[index])) return;
+    if (!always && (newest.every((part, index) => part === stored.current[index]) || (taken.current && same(newest, taken.current)))) return;
+    taken.current = null;
     stored.current = newest;
     store(newest);
   };
   useEffect(() => {
+    // Also a render that comes behind what was taken since: it would store older words.
+    if (taken.current && (same(parts, taken.current) || same(latest(), taken.current))) return;
+    taken.current = null;
     stored.current = parts;
     store(parts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...parts, ...deps]);
-  useEffect(() => () => storeNewer.current(), []);
-  return useCallback(() => storeNewer.current(), []);
+  useEffect(() => () => storeAll.current(false), []);
+  return useMemo(() => ({
+    now: () => storeAll.current(false),
+    again: () => storeAll.current(true),
+    took: next => { taken.current = next; },
+    mine: () => { taken.current = null; },
+  }), []);
 }

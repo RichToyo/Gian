@@ -13,6 +13,7 @@ import { useT } from '../i18n/index.js';
 import { useRowMenu, type MenuEntry } from '../ui/index.js';
 import { newTabEntry } from '../workbench/new-tab-entry.js';
 import { canMarkUnread } from '../workbench/tab-status.js';
+import { ONE_PANE } from '../workbench/this-window.js';
 
 /** What a conversation row can ask the workbench for (App provides it). */
 export interface ChatRowActions {
@@ -45,13 +46,13 @@ export function chatRowMenuEntries(
     entries.push(
       { id: 'open', label: t('rowMenu.open'), onSelect: () => actions.open(session.id, {}) },
       newTabEntry(t, () => actions.open(session.id, {})),
-      {
+      ...(ONE_PANE ? [] : [{
         id: 'open-split',
         label: t(actions.splitSide() === 'left' ? 'rowMenu.openLeft' : 'rowMenu.openRight'),
         icon: Columns2,
-        shortcut: 'tab.split',
+        shortcut: 'tab.split' as const,
         onSelect: () => actions.open(session.id, { split: true }),
-      },
+      }]),
       { kind: 'separator', id: 'sep-open' },
     );
   }

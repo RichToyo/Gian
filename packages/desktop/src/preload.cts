@@ -22,6 +22,9 @@ import type {
   GianScreenshotErrorCode,
   GianScreenshotPreferences,
   GianScreenshotTarget,
+  GianTabDragApi,
+  GianWindowInfo,
+  GianWindowsApi,
 } from '@gian/shared';
 
 const appVariant = process.argv.includes('--gian-desktop-variant=development')
@@ -35,6 +38,8 @@ const pathForFile = (file: File): string => {
 const versionArgument = process.argv.find(argument =>
   argument.startsWith('--gian-desktop-version='));
 const appVersion = versionArgument?.slice('--gian-desktop-version='.length) || undefined;
+const dragStep = (step: string, value?: unknown) => ipcRenderer.invoke('desktop:windows:drag', step, value);
+const windowId = process.argv.find(argument => argument.startsWith('--gian-window-id='))?.slice('--gian-window-id='.length) ?? '';
 
 // 12 or 24 hours, as the Mac is set. The same in menubar-preload.cts and preload.cts:
 // a sandboxed preload can't share a file.
@@ -63,6 +68,33 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('desktop:window-focus', handler);
       return () => ipcRenderer.removeListener('desktop:window-focus', handler);
     },
+    // The other windows (v0.8.8): what their pages ask of this one, and this one of them.
+    windows: Object.freeze({
+      id: windowId,
+      small: process.argv.includes('--gian-window-small'),
+      ask: (to, what, args, how) => ipcRenderer.invoke('desktop:windows:ask', to, what, args, how),
+      listen: asked => {
+        ipcRenderer.on('desktop:windows:asked', (_event, id: number, what: string, args: unknown[]) => { asked(id, what, args); });
+        return ipcRenderer.invoke('desktop:windows:listen') as ReturnType<GianWindowsApi['listen']>;
+      },
+      answer: (id, value) => { ipcRenderer.send('desktop:windows:answer', id, value); },
+      onChanged: listener => {
+        const handler = (_event: Electron.IpcRendererEvent, windows: GianWindowInfo[]) => listener(windows);
+        ipcRenderer.on('desktop:windows:changed', handler);
+        return () => ipcRenderer.removeListener('desktop:windows:changed', handler);
+      },
+      report: (tabs, name, terminals) => { ipcRenderer.send('desktop:windows:report', tabs, name, terminals); },
+      close: (busy = false) => { ipcRenderer.send('desktop:windows:close', busy); },
+      drag: Object.freeze({
+        start: held => dragStep('start', held),
+        picture: part => dragStep('picture', part),
+        sign: () => { void dragStep('sign'); },
+        back: () => { void dragStep('back'); },
+        drop: () => dragStep('drop'),
+        end: moved => { void dragStep('end', moved); },
+        places: report => { void dragStep('places', report); },
+      } satisfies GianTabDragApi),
+    } satisfies GianWindowsApi),
     retryConnection: () => ipcRenderer.invoke('desktop:retry-connection'),
     // The local starting page listens while the Host is not listening yet.
     startup: Object.freeze({
@@ -165,6 +197,18 @@ contextBridge.exposeInMainWorld(
       },
     }),
     browser: Object.freeze({
+      /** Whether this window has the Browser. Another one has it if not. */
+      here: () => ipcRenderer.sendSync('desktop:browser:here') === true,
+      onHere: (listener: (here: boolean) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, here: unknown) => listener(here === true);
+        ipcRenderer.on('desktop:browser:here', handler);
+        return () => ipcRenderer.removeListener('desktop:browser:here', handler);
+      },
+      /** The Browser comes to this window. */
+      bring: () => ipcRenderer.invoke('desktop:browser:bring'),
+      /** The page that lies over this window's note may go. */
+      left: () => ipcRenderer.send('desktop:browser:left'),
+      getFind: (tabId: string) => ipcRenderer.invoke('desktop:browser:get-find', tabId),
       createTab: (input?: GianBrowserCreateTabInput) =>
         ipcRenderer.invoke('desktop:browser:create-tab', input),
       listTabs: () => ipcRenderer.invoke('desktop:browser:list-tabs'),

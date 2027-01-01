@@ -21,6 +21,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/search"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/systemproxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/translate"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/workspace"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
@@ -56,6 +57,8 @@ type ServerDeps struct {
 	Translate       *translate.Service
 	// Optional capability advertisement for the embedded Local Slack Bridge (v0.8.2).
 	SlackBridgeCapability *SlackBridgeCapability
+	// Optional zero-secret system proxy status reader (defaults to systemproxy.CurrentStatus).
+	ProxyStatus func(ctx context.Context) systemproxy.Status
 }
 
 // SlackBridgeCapability describes whether the embedded Local Slack Bridge is available on this host.
@@ -66,10 +69,15 @@ type SlackBridgeCapability struct {
 
 // HostFeatures advertises optional host capabilities on /health and /api/capabilities.
 type HostFeatures struct {
+	PALifecycleV2     bool                  `json:"paLifecycleV2"`
 	AgentSwitch       bool                  `json:"agentSwitch"`
 	StdioMCPGateway   bool                  `json:"stdioMcpGateway"`
 	AgentLaunch       bool                  `json:"agentLaunch"`
 	ThemeSkins        bool                  `json:"themeSkins"`
+	RoutingProfiles   bool                  `json:"routingProfiles"`
+	MCPHTTPHeaders    bool                  `json:"mcpHttpHeaders"`
+	SystemProxyStatus bool                  `json:"systemProxyStatus"`
+	MemoryClaims      bool                  `json:"memoryClaims"`
 	SlackBridge       bool                  `json:"slackBridge"`
 	SlackBridgeStatus SlackBridgeCapability `json:"slackBridgeStatus"`
 }
@@ -105,10 +113,15 @@ func resolveHostFeatures(deps ServerDeps) HostFeatures {
 		}
 	}
 	return HostFeatures{
+		PALifecycleV2:     true,
 		AgentSwitch:       true,
 		StdioMCPGateway:   deps.RegisterExtraRoutes != nil && config.IsLoopbackHost(deps.Config.Host),
 		AgentLaunch:       true,
 		ThemeSkins:        true,
+		RoutingProfiles:   true,
+		MCPHTTPHeaders:    true,
+		SystemProxyStatus: true,
+		MemoryClaims:      true,
 		SlackBridge:       sbCap.Available,
 		SlackBridgeStatus: sbCap,
 	}
@@ -186,6 +199,7 @@ func NewHandler(deps ServerDeps) *Server {
 
 	apiMux := http.NewServeMux()
 	registerCoreRoutes(apiMux, deps)
+	registerRoutingProfileRoutes(apiMux, deps)
 	registerLocalFSRoutes(apiMux, deps.Config, expectedOrigin)
 	if deps.RegisterIMRoutes != nil {
 		deps.RegisterIMRoutes(apiMux)
@@ -216,6 +230,7 @@ func NewHandler(deps ServerDeps) *Server {
 	// 5. Explicit HTTP/WS routes
 	var h http.Handler = apiMux
 	h = requireAuth(deps.Config.AuthRequired, deps.ValidateToken, h)
+	h = requireSendStatusAuth(deps.ValidateToken, deps.Config.DesktopToken, h)
 	staticHandler, rootCloser := staticFilesMiddleware(deps.Config.WebDist, h)
 	if rootCloser != nil {
 		closers = append(closers, rootCloser)
@@ -534,6 +549,16 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 		})
 	})
 
+	proxyStatusReader := deps.ProxyStatus
+	if proxyStatusReader == nil {
+		proxyStatusReader = systemproxy.CurrentStatus
+	}
+	mux.HandleFunc("GET /api/settings/proxy-status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		status := sanitizeProxyStatus(proxyStatusReader(r.Context()))
+		writeJSON(w, http.StatusOK, status)
+	})
+
 	// Clean disabled/not-enrolled responses matching @gian/shared RemoteSettingsSnapshot contract.
 	mux.HandleFunc("GET /api/remote/environments", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -631,6 +656,9 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 		mux.Handle("GET /ws", deps.WSHub)
 	}
 
+	// PA structured memory claims routes (v0.8.8)
+	registerMemoryClaimRoutes(mux, deps)
+
 	// Explicit JSON 404 for unmatched /internal/* paths (never SPA fallback; P1-1).
 	mux.HandleFunc("/internal", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -638,6 +666,30 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 	mux.HandleFunc("/internal/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 	})
+}
+
+func sanitizeProxyStatus(in systemproxy.Status) systemproxy.Status {
+	source := systemproxy.StatusSourceNone
+	switch in.Source {
+	case systemproxy.StatusSourceEnvironment, systemproxy.StatusSourceSystem:
+		source = in.Source
+	}
+	kinds := systemproxy.StatusKinds{
+		HTTP:  in.Kinds.HTTP,
+		HTTPS: in.Kinds.HTTPS,
+		SOCKS: in.Kinds.SOCKS,
+		PAC:   in.Kinds.PAC,
+	}
+	enabled := in.Enabled && source != systemproxy.StatusSourceNone
+	if !enabled {
+		source = systemproxy.StatusSourceNone
+		kinds = systemproxy.StatusKinds{}
+	}
+	return systemproxy.Status{
+		Enabled: enabled,
+		Source:  source,
+		Kinds:   kinds,
+	}
 }
 
 // registerCompanyIMRoutes registers explicit Company IM routes (zero blanket /api/im/*

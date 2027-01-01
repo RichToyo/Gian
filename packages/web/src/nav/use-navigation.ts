@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { arrive, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, sameLocation, type NavLocation, type NavState } from './nav-model.js';
+import { arrive, bringVisits, clearNav, depart, initialNav, lead, nextEntry, openedByItself, originEntry, sameLocation, visitsOf, type NavLocation, type NavState, type Visits } from './nav-model.js';
 import { recentKey, recentTargets, touch, updateRecent, type RecentPlace, type RecentTarget } from './recent-places.js';
 
 /**
@@ -100,6 +100,10 @@ export function useNavigation({ location, exists, open, describe }: {
     updateRecent(list => (list.length > 0 ? [] : list));
   }, [commit]);
 
+  /** What a tab takes along into another window, and what one brings here. */
+  const visits = useCallback((tab: string): Visits => visitsOf(stateRef.current, tab), []);
+  const bring = useCallback((of: Visits) => commit(bringVisits(stateRef.current, of)), [commit]);
+
   // A target that turned out to be gone is not on its way any more.
   const lost = state.pending !== null && !exists(state.entries[state.pending]!);
   useEffect(() => {
@@ -121,5 +125,7 @@ export function useNavigation({ location, exists, open, describe }: {
     closed,
     led,
     opened,
-  }), [state, exists, go, back, clear, intent, closed, led, opened]);
+    visits,
+    bring,
+  }), [state, exists, go, back, clear, intent, closed, led, opened, visits, bring]);
 }

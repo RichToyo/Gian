@@ -1,0 +1,1574 @@
+{
+ "jobs_empty": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/jobs",
+  "status": 200,
+  "body": {
+   "jobs": [],
+   "stale_after_seconds": 86400
+  }
+ },
+ "workers_empty": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/workers",
+  "status": 200,
+  "body": {
+   "activeWorkers": 0,
+   "workers": []
+  }
+ },
+ "deadlines_empty": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/deadlines",
+  "status": 200,
+  "body": {
+   "deadlines": [],
+   "pendingDeadlines": 0
+  }
+ },
+ "telemetry_empty": {
+  "method": "GET",
+  "path": "/api/pa/telemetry?days=7",
+  "status": 200,
+  "body": {
+   "days": 7,
+   "from": "{-10080}",
+   "to": "{0}",
+   "total_calls": 0,
+   "success_count": 0,
+   "first_call_count": 0,
+   "first_call_success_count": 0,
+   "first_call_success_rate": 0,
+   "schema_failure_count": 0,
+   "schema_failure_rate": 0,
+   "permission_denied_count": 0,
+   "execution_error_count": 0,
+   "auto_idempotency_count": 0,
+   "auto_idempotency_rate": 0,
+   "avg_latency_ms": 0,
+   "p50_latency_ms": 0,
+   "p95_latency_ms": 0,
+   "per_tool": {}
+  }
+ },
+ "jobs_no_bot": {
+  "method": "GET",
+  "path": "/api/pa/bots/none/jobs",
+  "status": 404,
+  "body": {
+   "error": "pa: not found"
+  }
+ },
+ "jobs": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/jobs",
+  "status": 200,
+  "body": {
+   "jobs": [
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 0,
+     "failedWorkers": 0,
+     "lastWorkerAt": null,
+     "staleCandidate": false,
+     "id": "none",
+     "botId": "b1",
+     "title": "Write the changelog",
+     "goal": "What “Write the changelog” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-6}",
+     "updatedAt": "{-6}"
+    },
+    {
+     "activeWorkers": 1,
+     "completedWorkers": 0,
+     "failedWorkers": 0,
+     "lastWorkerAt": "{-25}",
+     "staleCandidate": false,
+     "id": "ask",
+     "botId": "b1",
+     "title": "Choose the colors",
+     "goal": "What “Choose the colors” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-55}",
+     "updatedAt": "{-20}"
+    },
+    {
+     "activeWorkers": 1,
+     "completedWorkers": 0,
+     "failedWorkers": 0,
+     "lastWorkerAt": "{-42}",
+     "staleCandidate": false,
+     "id": "long",
+     "botId": "b1",
+     "title": "Read the long build log",
+     "goal": "What “Read the long build log” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-90}",
+     "updatedAt": "{-80}"
+    },
+    {
+     "activeWorkers": 1,
+     "completedWorkers": 2,
+     "failedWorkers": 1,
+     "lastWorkerAt": "{-2}",
+     "staleCandidate": false,
+     "id": "run",
+     "botId": "b1",
+     "title": "Get the release out",
+     "goal": "What “Get the release out” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-130}",
+     "updatedAt": "{-2}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 1,
+     "failedWorkers": 0,
+     "lastWorkerAt": "{-180}",
+     "staleCandidate": false,
+     "id": "wait",
+     "botId": "b1",
+     "title": "Wait for the review",
+     "goal": "What “Wait for the review” is about, in one made-up sentence.",
+     "status": "waiting",
+     "createdAt": "{-400}",
+     "updatedAt": "{-180}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 1,
+     "failedWorkers": 0,
+     "lastWorkerAt": "{-700}",
+     "staleCandidate": false,
+     "id": "done",
+     "botId": "b1",
+     "title": "Sort the demo pictures",
+     "goal": "What “Sort the demo pictures” is about, in one made-up sentence.",
+     "status": "done",
+     "outcome": "completed",
+     "summary": "Sorted into four folders.",
+     "createdAt": "{-900}",
+     "updatedAt": "{-700}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 0,
+     "failedWorkers": 0,
+     "lastWorkerAt": null,
+     "staleCandidate": true,
+     "id": "old2",
+     "botId": "b1",
+     "title": "Look at the slow query",
+     "goal": "What “Look at the slow query” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-1700}",
+     "updatedAt": "{-1700}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 0,
+     "failedWorkers": 0,
+     "lastWorkerAt": null,
+     "staleCandidate": false,
+     "id": "gone",
+     "botId": "b1",
+     "title": "Try the beta of the tester",
+     "goal": "What “Try the beta of the tester” is about, in one made-up sentence.",
+     "status": "cancelled",
+     "outcome": "cancelled",
+     "createdAt": "{-3000}",
+     "updatedAt": "{-2500}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 1,
+     "failedWorkers": 0,
+     "lastWorkerAt": "{-4400}",
+     "staleCandidate": true,
+     "id": "old1",
+     "botId": "b1",
+     "title": "Try the new parser",
+     "goal": "What “Try the new parser” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-6000}",
+     "updatedAt": "{-4400}"
+    },
+    {
+     "activeWorkers": 0,
+     "completedWorkers": 0,
+     "failedWorkers": 1,
+     "lastWorkerAt": "{-8700}",
+     "staleCandidate": true,
+     "id": "old3",
+     "botId": "b1",
+     "title": "Rename the seed files",
+     "goal": "What “Rename the seed files” is about, in one made-up sentence.",
+     "status": "open",
+     "createdAt": "{-9000}",
+     "updatedAt": "{-8700}"
+    }
+   ],
+   "stale_after_seconds": 86400
+  }
+ },
+ "workers": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/workers",
+  "status": 200,
+  "body": {
+   "activeWorkers": 4,
+   "workers": [
+    {
+     "lastActivityAt": "{-1}",
+     "hasPendingInteraction": false,
+     "id": "alone-1",
+     "botId": "b1",
+     "sessionId": "s-alone-1",
+     "title": "List the unused flags",
+     "spec": "",
+     "status": "running",
+     "agentId": "ag-seed",
+     "createdAt": "{-8}",
+     "updatedAt": "{-8}"
+    },
+    {
+     "lastActivityAt": "{-2}",
+     "hasPendingInteraction": false,
+     "id": "run-1",
+     "botId": "b1",
+     "jobId": "run",
+     "sessionId": "s-run-1",
+     "title": "Fix the checkout test",
+     "spec": "",
+     "status": "running",
+     "agentId": "ag-seed",
+     "createdAt": "{-40}",
+     "updatedAt": "{-40}"
+    },
+    {
+     "lastActivityAt": "{-25}",
+     "hasPendingInteraction": true,
+     "id": "ask-1",
+     "botId": "b1",
+     "jobId": "ask",
+     "sessionId": "s-ask-1",
+     "title": "Draw three palettes",
+     "spec": "",
+     "status": "running",
+     "agentId": "ag-seed",
+     "createdAt": "{-50}",
+     "updatedAt": "{-50}"
+    },
+    {
+     "lastActivityAt": "{-42}",
+     "hasPendingInteraction": false,
+     "id": "long-1",
+     "botId": "b1",
+     "jobId": "long",
+     "sessionId": "s-long-1",
+     "title": "Find the first error",
+     "spec": "",
+     "status": "running",
+     "agentId": "ag-seed",
+     "createdAt": "{-85}",
+     "updatedAt": "{-85}"
+    }
+   ]
+  }
+ },
+ "deadlines": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/deadlines",
+  "status": 200,
+  "body": {
+   "deadlines": [
+    {
+     "cancel_on_connector_binding_id": "c-backup",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{300}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "See whether the backup is there",
+     "status": "active",
+     "timer_id": "d-any"
+    },
+    {
+     "cancel_on_connector_binding_id": "c-build",
+     "cancel_on_event_kind": "build.done",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{45}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Look at the build again",
+     "status": "active",
+     "timer_id": "d-build"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{700}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Is the parser ready?",
+     "status": "active",
+     "timer_id": "d-job"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{2600}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Clean up the branches",
+     "status": "paused",
+     "timer_id": "d-pause"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{1500}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Remind the owner of the review",
+     "status": "active",
+     "timer_id": "d-plain"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{-2000}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Send the weekly summary",
+     "status": "completed",
+     "timer_id": "d-past"
+    }
+   ],
+   "pendingDeadlines": 5
+  }
+ },
+ "settings": {
+  "method": "GET",
+  "path": "/api/pa/settings",
+  "status": 200,
+  "body": {
+   "workerStallMinutes": 15,
+   "pa_front_mode": "off",
+   "quickReplies": false,
+   "requestPathEnabled": true
+  }
+ },
+ "detail_workers": [
+  {
+   "id": "alone-1",
+   "sessionId": "s-alone-1",
+   "title": "List the unused flags",
+   "status": "active",
+   "createdAt": "{-8}",
+   "updatedAt": "{-8}",
+   "lastActivityAt": "{-1}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "run-1",
+   "jobId": "run",
+   "sessionId": "s-run-1",
+   "title": "Fix the checkout test",
+   "status": "active",
+   "createdAt": "{-40}",
+   "updatedAt": "{-40}",
+   "lastActivityAt": "{-2}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "ask-1",
+   "jobId": "ask",
+   "sessionId": "s-ask-1",
+   "title": "Draw three palettes",
+   "status": "active",
+   "createdAt": "{-50}",
+   "updatedAt": "{-50}",
+   "lastActivityAt": "{-25}",
+   "hasPendingInteraction": true
+  },
+  {
+   "id": "run-5",
+   "jobId": "run",
+   "sessionId": "s-run-5",
+   "title": "Try the smaller icons",
+   "status": "stopped",
+   "createdAt": "{-70}",
+   "updatedAt": "{-65}",
+   "lastActivityAt": "{-65}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "run-4",
+   "jobId": "run",
+   "sessionId": "s-run-4",
+   "title": "Build for Windows",
+   "status": "failed",
+   "createdAt": "{-80}",
+   "updatedAt": "{-30}",
+   "lastActivityAt": "{-30}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "long-1",
+   "jobId": "long",
+   "sessionId": "s-long-1",
+   "title": "Find the first error",
+   "status": "active",
+   "createdAt": "{-85}",
+   "updatedAt": "{-85}",
+   "lastActivityAt": "{-42}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "run-3",
+   "jobId": "run",
+   "sessionId": "s-run-3",
+   "title": "Update the lockfile",
+   "status": "completed",
+   "createdAt": "{-90}",
+   "updatedAt": "{-50}",
+   "lastActivityAt": "{-50}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "run-2",
+   "jobId": "run",
+   "sessionId": "s-run-2",
+   "title": "Write the release notes",
+   "status": "completed",
+   "createdAt": "{-100}",
+   "updatedAt": "{-60}",
+   "lastActivityAt": "{-60}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "wait-2",
+   "jobId": "wait",
+   "sessionId": "s-wait",
+   "title": "Ask for a review again",
+   "status": "completed",
+   "createdAt": "{-370}",
+   "updatedAt": "{-180}",
+   "lastActivityAt": "{-180}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "wait-1",
+   "jobId": "wait",
+   "sessionId": "s-wait",
+   "title": "Ask for a review",
+   "status": "failed",
+   "createdAt": "{-390}",
+   "updatedAt": "{-380}",
+   "lastActivityAt": "{-380}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "done-1",
+   "jobId": "done",
+   "sessionId": "s-done-1",
+   "title": "Sort them",
+   "status": "completed",
+   "createdAt": "{-890}",
+   "updatedAt": "{-700}",
+   "lastActivityAt": "{-700}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "old1-1",
+   "jobId": "old1",
+   "sessionId": "s-old1-1",
+   "title": "Read the old parser",
+   "status": "completed",
+   "createdAt": "{-5900}",
+   "updatedAt": "{-4400}",
+   "lastActivityAt": "{-4400}",
+   "hasPendingInteraction": false
+  },
+  {
+   "id": "old3-1",
+   "jobId": "old3",
+   "sessionId": "s-old3-1",
+   "title": "Rename them",
+   "status": "failed",
+   "createdAt": "{-8900}",
+   "updatedAt": "{-8700}",
+   "lastActivityAt": "{-8700}",
+   "hasPendingInteraction": false
+  }
+ ],
+ "deadlines_after_build": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/deadlines",
+  "status": 200,
+  "body": {
+   "deadlines": [
+    {
+     "cancel_on_connector_binding_id": "c-backup",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{300}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "See whether the backup is there",
+     "status": "active",
+     "timer_id": "d-any"
+    },
+    {
+     "cancel_on_connector_binding_id": "c-build",
+     "cancel_on_event_kind": "build.done",
+     "cancelled_at": "{0}",
+     "cancelled_by_event_id": "n2",
+     "metadata": {
+      "at": "{45}",
+      "cancelled_at": "{0}",
+      "cancelled_by_binding_id": "c-build",
+      "cancelled_by_event_id": "n2",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Look at the build again",
+     "status": "archived",
+     "timer_id": "d-build"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{700}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Is the parser ready?",
+     "status": "active",
+     "timer_id": "d-job"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{2600}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Clean up the branches",
+     "status": "paused",
+     "timer_id": "d-pause"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{1500}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Remind the owner of the review",
+     "status": "active",
+     "timer_id": "d-plain"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{-2000}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Send the weekly summary",
+     "status": "completed",
+     "timer_id": "d-past"
+    }
+   ],
+   "pendingDeadlines": 4
+  }
+ },
+ "cancel_old_running": {
+  "method": "POST",
+  "path": "/api/pa/jobs/run/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 409,
+  "body": {
+   "code": "stale_only_conflict",
+   "error": "pa: conflict: stale cleanup requires an old live work item with zero active Workers"
+  }
+ },
+ "cancel_old_fresh": {
+  "method": "POST",
+  "path": "/api/pa/jobs/none/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 409,
+  "body": {
+   "code": "stale_only_conflict",
+   "error": "pa: conflict: stale cleanup requires an old live work item with zero active Workers"
+  }
+ },
+ "cancel_old": {
+  "method": "POST",
+  "path": "/api/pa/jobs/old1/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 200,
+  "body": {
+   "job": {
+    "activeWorkers": 0,
+    "completedWorkers": 0,
+    "failedWorkers": 0,
+    "lastWorkerAt": null,
+    "staleCandidate": false,
+    "id": "old1",
+    "botId": "b1",
+    "title": "Try the new parser",
+    "goal": "What “Try the new parser” is about, in one made-up sentence.",
+    "status": "cancelled",
+    "outcome": "cancelled",
+    "createdAt": "{-6000}",
+    "updatedAt": "{0}"
+   },
+   "stopErrors": []
+  }
+ },
+ "cancel_old_again": {
+  "method": "POST",
+  "path": "/api/pa/jobs/old1/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 200,
+  "body": {
+   "job": {
+    "activeWorkers": 0,
+    "completedWorkers": 0,
+    "failedWorkers": 0,
+    "lastWorkerAt": null,
+    "staleCandidate": false,
+    "id": "old1",
+    "botId": "b1",
+    "title": "Try the new parser",
+    "goal": "What “Try the new parser” is about, in one made-up sentence.",
+    "status": "cancelled",
+    "outcome": "cancelled",
+    "createdAt": "{-6000}",
+    "updatedAt": "{0}"
+   },
+   "stopErrors": []
+  }
+ },
+ "cancel_old_done": {
+  "method": "POST",
+  "path": "/api/pa/jobs/done/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 409,
+  "body": {
+   "code": "stale_only_conflict",
+   "error": "pa: conflict: stale cleanup requires an old live work item with zero active Workers"
+  }
+ },
+ "cancel_old_unknown": {
+  "method": "POST",
+  "path": "/api/pa/jobs/nothing/cancel",
+  "sent": {
+   "stale_only": true
+  },
+  "status": 404,
+  "body": {
+   "error": "pa: not found"
+  }
+ },
+ "cancel_plain": {
+  "method": "POST",
+  "path": "/api/pa/jobs/none/cancel",
+  "sent": {},
+  "status": 200,
+  "body": {
+   "job": {
+    "activeWorkers": 0,
+    "completedWorkers": 0,
+    "failedWorkers": 0,
+    "lastWorkerAt": null,
+    "staleCandidate": false,
+    "id": "none",
+    "botId": "b1",
+    "title": "Write the changelog",
+    "goal": "What “Write the changelog” is about, in one made-up sentence.",
+    "status": "cancelled",
+    "outcome": "cancelled",
+    "createdAt": "{-6}",
+    "updatedAt": "{0}"
+   },
+   "stopErrors": []
+  }
+ },
+ "cancel_plain_done": {
+  "method": "POST",
+  "path": "/api/pa/jobs/done/cancel",
+  "sent": {},
+  "status": 409,
+  "body": {
+   "error": "pa: conflict: cannot cancel work item in state done"
+  }
+ },
+ "deadlines_after_cancel": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/deadlines",
+  "status": 200,
+  "body": {
+   "deadlines": [
+    {
+     "cancel_on_connector_binding_id": "c-backup",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{300}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "See whether the backup is there",
+     "status": "active",
+     "timer_id": "d-any"
+    },
+    {
+     "cancel_on_connector_binding_id": "c-build",
+     "cancel_on_event_kind": "build.done",
+     "cancelled_at": "{0}",
+     "cancelled_by_event_id": "n2",
+     "metadata": {
+      "at": "{45}",
+      "cancelled_at": "{0}",
+      "cancelled_by_binding_id": "c-build",
+      "cancelled_by_event_id": "n2",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Look at the build again",
+     "status": "archived",
+     "timer_id": "d-build"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{700}",
+      "created_by": "b1",
+      "kind": "once",
+      "status_reason": null
+     },
+     "note": "Is the parser ready?",
+     "status": "archived",
+     "timer_id": "d-job"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{2600}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Clean up the branches",
+     "status": "paused",
+     "timer_id": "d-pause"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{1500}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Remind the owner of the review",
+     "status": "active",
+     "timer_id": "d-plain"
+    },
+    {
+     "cancel_on_connector_binding_id": "",
+     "cancel_on_event_kind": "",
+     "cancelled_at": "",
+     "cancelled_by_event_id": "",
+     "metadata": {
+      "at": "{-2000}",
+      "created_by": "b1",
+      "kind": "once"
+     },
+     "note": "Send the weekly summary",
+     "status": "completed",
+     "timer_id": "d-past"
+    }
+   ],
+   "pendingDeadlines": 3
+  }
+ },
+ "bound_both": {
+  "sent": {
+   "name": "Both ends",
+   "wake": false,
+   "ttl_seconds": 86400,
+   "max_events": 3
+  },
+  "status": 201,
+  "body": {
+   "binding": {
+    "expires_at": "{1440}",
+    "max_events": 3,
+    "accepted_events": 0,
+    "remaining_events": 3,
+    "remaining_seconds": 86399,
+    "id": "c-bound_both",
+    "bot_id": "b1",
+    "name": "Both ends",
+    "description": "",
+    "lastHeartbeatAt": null,
+    "lastSeenAt": null,
+    "lastEventAt": null,
+    "recentEvents": [],
+    "wake": false,
+    "credential_version": "c-bound_both-v",
+    "created_at": "{0}",
+    "updated_at": "{0}"
+   },
+   "token": "pa1_made-up"
+  }
+ },
+ "bound_number": {
+  "sent": {
+   "name": "Three events",
+   "wake": false,
+   "max_events": 3
+  },
+  "status": 201,
+  "body": {
+   "binding": {
+    "expires_at": null,
+    "max_events": 3,
+    "accepted_events": 0,
+    "remaining_events": 3,
+    "remaining_seconds": null,
+    "id": "c-bound_number",
+    "bot_id": "b1",
+    "name": "Three events",
+    "description": "",
+    "lastHeartbeatAt": null,
+    "lastSeenAt": null,
+    "lastEventAt": null,
+    "recentEvents": [],
+    "wake": false,
+    "credential_version": "c-bound_number-v",
+    "created_at": "{0}",
+    "updated_at": "{0}"
+   },
+   "token": "pa1_made-up"
+  }
+ },
+ "bound_time": {
+  "sent": {
+   "name": "Two seconds",
+   "wake": false,
+   "ttl_seconds": 2
+  },
+  "status": 201,
+  "body": {
+   "binding": {
+    "expires_at": "{0}",
+    "max_events": null,
+    "accepted_events": 0,
+    "remaining_events": null,
+    "remaining_seconds": 1,
+    "id": "c-bound_time",
+    "bot_id": "b1",
+    "name": "Two seconds",
+    "description": "",
+    "lastHeartbeatAt": null,
+    "lastSeenAt": null,
+    "lastEventAt": null,
+    "recentEvents": [],
+    "wake": false,
+    "credential_version": "c-bound_time-v",
+    "created_at": "{0}",
+    "updated_at": "{0}"
+   },
+   "token": "pa1_made-up"
+  }
+ },
+ "bound_none": {
+  "sent": {
+   "name": "No end",
+   "wake": false
+  },
+  "status": 201,
+  "body": {
+   "binding": {
+    "expires_at": null,
+    "max_events": null,
+    "accepted_events": 0,
+    "remaining_events": null,
+    "remaining_seconds": null,
+    "id": "c-bound_none",
+    "bot_id": "b1",
+    "name": "No end",
+    "description": "",
+    "lastHeartbeatAt": null,
+    "lastSeenAt": null,
+    "lastEventAt": null,
+    "recentEvents": [],
+    "wake": false,
+    "credential_version": "c-bound_none-v",
+    "created_at": "{0}",
+    "updated_at": "{0}"
+   },
+   "token": "pa1_made-up"
+  }
+ },
+ "connectors": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/connectors",
+  "status": 200,
+  "body": {
+   "bindings": [
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 2,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-build",
+     "bot_id": "b1",
+     "name": "Build monitor",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": "{0}",
+     "lastEventAt": "{0}",
+     "recentEvents": [
+      {
+       "time": "{0}",
+       "kind": "build.done",
+       "result": "listed"
+      },
+      {
+       "time": "{0}",
+       "kind": "build.started",
+       "result": "listed"
+      }
+     ],
+     "wake": false,
+     "credential_version": "c-build-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-backup",
+     "bot_id": "b1",
+     "name": "Backup script",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-backup-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": "{1440}",
+     "max_events": 3,
+     "accepted_events": 0,
+     "remaining_events": 3,
+     "remaining_seconds": 86396,
+     "id": "c-bound_both",
+     "bot_id": "b1",
+     "name": "Both ends",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_both-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": 3,
+     "accepted_events": 3,
+     "remaining_events": 0,
+     "remaining_seconds": null,
+     "revocation_reason": "max_events_reached",
+     "id": "c-bound_number",
+     "bot_id": "b1",
+     "name": "Three events",
+     "description": "",
+     "lastHeartbeatAt": "{0}",
+     "lastSeenAt": "{0}",
+     "lastEventAt": "{0}",
+     "recentEvents": [
+      {
+       "time": "{0}",
+       "kind": "build.done",
+       "result": "listed"
+      },
+      {
+       "time": "{0}",
+       "kind": "build.done",
+       "result": "listed"
+      },
+      {
+       "time": "{0}",
+       "kind": "heartbeat",
+       "result": "repeated",
+       "count": 1
+      },
+      {
+       "time": "{0}",
+       "kind": "heartbeat",
+       "result": "ok"
+      }
+     ],
+     "wake": false,
+     "credential_version": "c-bound_number-v",
+     "revoked_at": "{0}",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": "{0}",
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": 0,
+     "revocation_reason": "ttl_expired",
+     "id": "c-bound_time",
+     "bot_id": "b1",
+     "name": "Two seconds",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_time-v",
+     "revoked_at": "{0}",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-bound_none",
+     "bot_id": "b1",
+     "name": "No end",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_none-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    }
+   ],
+   "limits": {
+    "connectors": 64,
+    "connectors_per_bot": 8,
+    "data_bytes": 12000,
+    "event_bytes": 16384,
+    "events_per_minute": 12
+   },
+   "usage": {
+    "connectors": 4,
+    "events_last_minute": 4
+   }
+  }
+ },
+ "over_wake": {
+  "method": "PATCH",
+  "path": "/api/pa/bots/b1/connectors/c-bound_number",
+  "sent": {
+   "wake": true
+  },
+  "status": 409,
+  "body": {
+   "error": "connector: conflict: connector \"c-bound_number\" is revoked"
+  }
+ },
+ "over_rename": {
+  "method": "PATCH",
+  "path": "/api/pa/bots/b1/connectors/c-bound_number",
+  "sent": {
+   "name": "Another"
+  },
+  "status": 409,
+  "body": {
+   "error": "connector: conflict: connector \"c-bound_number\" is revoked"
+  }
+ },
+ "over_rotate": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors/c-bound_number/rotate",
+  "sent": {},
+  "status": 409,
+  "body": {
+   "error": "connector: conflict: connector \"c-bound_number\" is revoked"
+  }
+ },
+ "again": {
+  "status": 201,
+  "body": {
+   "binding": {
+    "expires_at": null,
+    "max_events": 5,
+    "accepted_events": 0,
+    "remaining_events": 5,
+    "remaining_seconds": null,
+    "id": "c-again",
+    "bot_id": "b1",
+    "name": "Three events",
+    "description": "",
+    "lastHeartbeatAt": null,
+    "lastSeenAt": null,
+    "lastEventAt": null,
+    "recentEvents": [],
+    "wake": false,
+    "credential_version": "c-again-v",
+    "created_at": "{0}",
+    "updated_at": "{0}"
+   },
+   "token": "pa1_made-up"
+  }
+ },
+ "over_revoke": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors/c-bound_number/revoke",
+  "sent": {},
+  "status": 200,
+  "body": {
+   "revoked": true
+  }
+ },
+ "connectors_after": {
+  "method": "GET",
+  "path": "/api/pa/bots/b1/connectors",
+  "status": 200,
+  "body": {
+   "bindings": [
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 2,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-build",
+     "bot_id": "b1",
+     "name": "Build monitor",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": "{0}",
+     "lastEventAt": "{0}",
+     "recentEvents": [
+      {
+       "time": "{0}",
+       "kind": "build.done",
+       "result": "listed"
+      },
+      {
+       "time": "{0}",
+       "kind": "build.started",
+       "result": "listed"
+      }
+     ],
+     "wake": false,
+     "credential_version": "c-build-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-backup",
+     "bot_id": "b1",
+     "name": "Backup script",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-backup-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": "{1440}",
+     "max_events": 3,
+     "accepted_events": 0,
+     "remaining_events": 3,
+     "remaining_seconds": 86396,
+     "id": "c-bound_both",
+     "bot_id": "b1",
+     "name": "Both ends",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_both-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": "{0}",
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": 0,
+     "revocation_reason": "ttl_expired",
+     "id": "c-bound_time",
+     "bot_id": "b1",
+     "name": "Two seconds",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_time-v",
+     "revoked_at": "{0}",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": null,
+     "accepted_events": 0,
+     "remaining_events": null,
+     "remaining_seconds": null,
+     "id": "c-bound_none",
+     "bot_id": "b1",
+     "name": "No end",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-bound_none-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    },
+    {
+     "expires_at": null,
+     "max_events": 5,
+     "accepted_events": 0,
+     "remaining_events": 5,
+     "remaining_seconds": null,
+     "id": "c-again",
+     "bot_id": "b1",
+     "name": "Three events",
+     "description": "",
+     "lastHeartbeatAt": null,
+     "lastSeenAt": null,
+     "lastEventAt": null,
+     "recentEvents": [],
+     "wake": false,
+     "credential_version": "c-again-v",
+     "created_at": "{0}",
+     "updated_at": "{0}"
+    }
+   ],
+   "limits": {
+    "connectors": 64,
+    "connectors_per_bot": 8,
+    "data_bytes": 12000,
+    "event_bytes": 16384,
+    "events_per_minute": 12
+   },
+   "usage": {
+    "connectors": 5,
+    "events_last_minute": 4
+   }
+  }
+ },
+ "bad_zero_seconds": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad zero_seconds",
+   "wake": false,
+   "ttl_seconds": 0
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: ttl_seconds must be positive and at most ten years"
+  }
+ },
+ "bad_too_long": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad too_long",
+   "wake": false,
+   "ttl_seconds": 315360001
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: ttl_seconds must be positive and at most ten years"
+  }
+ },
+ "bad_zero_events": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad zero_events",
+   "wake": false,
+   "max_events": 0
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: max_events must be between 1 and 2147483647"
+  }
+ },
+ "bad_too_many": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad too_many",
+   "wake": false,
+   "max_events": 2147483648
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: max_events must be between 1 and 2147483647"
+  }
+ },
+ "bad_half": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad half",
+   "wake": false,
+   "max_events": 1.5
+  },
+  "status": 400,
+  "body": {
+   "error": "invalid JSON body"
+  }
+ },
+ "bad_both_times": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad both_times",
+   "wake": false,
+   "ttl_seconds": 5,
+   "expires_at": "2031-01-01T00:00:00Z"
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: ttl_seconds and expires_at are mutually exclusive"
+  }
+ },
+ "bad_past": {
+  "method": "POST",
+  "path": "/api/pa/bots/b1/connectors",
+  "sent": {
+   "name": "Bad past",
+   "wake": false,
+   "expires_at": "2020-01-01T00:00:00Z"
+  },
+  "status": 400,
+  "body": {
+   "error": "connector: invalid argument: expires_at must be a future RFC3339 timestamp"
+  }
+ },
+ "telemetry": {
+  "method": "GET",
+  "path": "/api/pa/telemetry?days=7",
+  "status": 200,
+  "body": {
+   "days": 7,
+   "from": "{-10080}",
+   "to": "{0}",
+   "total_calls": 9,
+   "success_count": 5,
+   "first_call_count": 6,
+   "first_call_success_count": 3,
+   "first_call_success_rate": 0.5,
+   "schema_failure_count": 2,
+   "schema_failure_rate": 0.2222222222222222,
+   "permission_denied_count": 1,
+   "execution_error_count": 1,
+   "auto_idempotency_count": 0,
+   "auto_idempotency_rate": 0,
+   "avg_latency_ms": 415.77777777777777,
+   "p50_latency_ms": 9,
+   "p95_latency_ms": 2300,
+   "per_tool": {
+    "browser.open": {
+     "total_calls": 1,
+     "success_count": 0,
+     "first_call_count": 1,
+     "first_call_success_count": 0,
+     "first_call_success_rate": 0,
+     "schema_failure_count": 0,
+     "schema_failure_rate": 0,
+     "permission_denied_count": 1,
+     "execution_error_count": 0,
+     "auto_idempotency_count": 0,
+     "auto_idempotency_rate": 0,
+     "avg_latency_ms": 1,
+     "p50_latency_ms": 1,
+     "p95_latency_ms": 1
+    },
+    "im_send": {
+     "total_calls": 4,
+     "success_count": 3,
+     "first_call_count": 2,
+     "first_call_success_count": 2,
+     "first_call_success_rate": 1,
+     "schema_failure_count": 1,
+     "schema_failure_rate": 0.25,
+     "permission_denied_count": 0,
+     "execution_error_count": 0,
+     "auto_idempotency_count": 0,
+     "auto_idempotency_rate": 0,
+     "avg_latency_ms": 10.25,
+     "p50_latency_ms": 9,
+     "p95_latency_ms": 18
+    },
+    "memory_write": {
+     "total_calls": 1,
+     "success_count": 1,
+     "first_call_count": 1,
+     "first_call_success_count": 1,
+     "first_call_success_rate": 1,
+     "schema_failure_count": 0,
+     "schema_failure_rate": 0,
+     "permission_denied_count": 0,
+     "execution_error_count": 0,
+     "auto_idempotency_count": 0,
+     "auto_idempotency_rate": 0,
+     "avg_latency_ms": 0,
+     "p50_latency_ms": 0,
+     "p95_latency_ms": 0
+    },
+    "unknown": {
+     "total_calls": 1,
+     "success_count": 0,
+     "first_call_count": 1,
+     "first_call_success_count": 0,
+     "first_call_success_rate": 0,
+     "schema_failure_count": 1,
+     "schema_failure_rate": 1,
+     "permission_denied_count": 0,
+     "execution_error_count": 0,
+     "auto_idempotency_count": 0,
+     "auto_idempotency_rate": 0,
+     "avg_latency_ms": 0,
+     "p50_latency_ms": 0,
+     "p95_latency_ms": 0
+    },
+    "worker_delegate": {
+     "total_calls": 2,
+     "success_count": 1,
+     "first_call_count": 1,
+     "first_call_success_count": 0,
+     "first_call_success_rate": 0,
+     "schema_failure_count": 0,
+     "schema_failure_rate": 0,
+     "permission_denied_count": 0,
+     "execution_error_count": 1,
+     "auto_idempotency_count": 0,
+     "auto_idempotency_rate": 0,
+     "avg_latency_ms": 1850,
+     "p50_latency_ms": 1400,
+     "p95_latency_ms": 2300
+    }
+   }
+  }
+ },
+ "telemetry_too_long": {
+  "method": "GET",
+  "path": "/api/pa/telemetry?days=91",
+  "status": 400,
+  "body": {
+   "error": "days must be an integer from 1 to 90"
+  }
+ },
+ "features": {
+  "paLifecycleV2": true
+ },
+ "older": {
+  "feature": null,
+  "jobs": 404,
+  "workers": 404,
+  "deadlines": 404
+ }
+}

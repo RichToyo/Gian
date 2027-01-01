@@ -16,6 +16,20 @@ export interface EnvEditorProps {
   onChange: (rows: EnvDraftRow[]) => void;
 }
 
+/** What else the rows can be than variables: the headers of a connector. */
+export interface RowKind {
+  /** The word for a name, as a key of i18n. */
+  nameLabel: string;
+  namePlaceholder: string;
+  /** For a secret with this name, instead of "Secret value". */
+  valuePlaceholder: (name: string) => string | undefined;
+  /** A new row with this name starts as a secret, */
+  startsSecret: (name: string) => boolean;
+  /** and with this one it can't be anything else. */
+  alwaysSecret: (name: string) => boolean;
+  words: (t: (key: string) => string, issue: LaunchIssue) => string;
+}
+
 /** One issue of a row as a sentence. */
 export function envIssueText(t: (key: string) => string, issue: LaunchIssue): string {
   const key = issue.key ?? '';
@@ -69,11 +83,11 @@ function SecretInput({ row, label, placeholder, autoFocus, onValue }: {
 
 /**
  * Name / value rows, each with a Secret box and remove: the environment of an
- * agent, and of a connector that is a command. Secret values are write-only:
+ * agent, and of a connector that is a command, or its headers (`kind`). Secret values are write-only:
  * once saved they show as a mask with "Replace…", never a reveal. `add` adds
  * a row and puts the keyboard in it.
  */
-export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onChange, children }: {
+export function EnvRows({ rows, issues, editable, none, valueNeeded = false, kind, onChange, children }: {
   rows: EnvDraftRow[];
   issues: LaunchIssue[];
   editable: boolean;
@@ -81,6 +95,7 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
   none?: ReactNode;
   /** A secret can't be saved without a value ("Not set"). */
   valueNeeded?: boolean;
+  kind?: RowKind;
   onChange: (rows: EnvDraftRow[]) => void;
   /** All of it, with the "Add variable" button where it belongs. */
   children: (rows: ReactNode, add: () => void) => ReactNode;
@@ -98,6 +113,8 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
 
   const update = (id: string, patch: Partial<EnvDraftRow>) => onChange(rows.map(row => (row.id === id ? { ...row, ...patch } : row)));
   const envLevel = issues.filter(issue => issue.target.kind === 'envs');
+  const words = kind?.words ?? envIssueText;
+  const nameLabel = t(kind?.nameLabel ?? 'agents.launch.env.keyLabel');
 
   function add() {
     const row = newEnvRow();
@@ -107,7 +124,9 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
 
   function setKey(row: EnvDraftRow, key: string) {
     const patch: Partial<EnvDraftRow> = { key };
-    if (!row.saved && !touchedSecret.has(row.id)) patch.secret = looksSecret(key);
+    if (kind?.alwaysSecret(key)) patch.secret = true;
+    // A header's value that is covered stays covered while its name is changed.
+    else if (!row.saved && !touchedSecret.has(row.id) && !(kind && row.secret && row.value)) patch.secret = (kind?.startsSecret ?? looksSecret)(key);
     update(row.id, patch);
   }
 
@@ -128,7 +147,7 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
         const own = rowIssues(issues, row.id);
         const bad = own.some(issue => issue.severity === 'error');
         const changed = rowChanged(row);
-        const name = row.key.trim() || t('agents.launch.env.keyLabel');
+        const name = row.key.trim() || nameLabel;
         const keyLocked = !editable || (row.secret && row.stored);
         // Saved as "Not set" (a secret key with no value) and still without one.
         const savedNotSet = row.secret && !row.stored && row.saved?.secret === true && !row.saved.stored;
@@ -145,11 +164,11 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
               code
               ref={node => { if (node) keyRefs.current.set(row.id, node); else keyRefs.current.delete(row.id); }}
               className="agent-env-key"
-              aria-label={t('agents.launch.env.keyLabel')}
+              aria-label={nameLabel}
               aria-invalid={bad || undefined}
               data-testid="agent-env-key"
               value={row.key}
-              placeholder="NAME"
+              placeholder={kind?.namePlaceholder ?? 'NAME'}
               spellCheck={false}
               autoComplete="off"
               readOnly={keyLocked}
@@ -182,7 +201,7 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
                         row={row}
                         label={fill(t('agents.launch.env.valueLabel'), { key: name })}
                         // A secret row without a value saves as "Not set".
-                        placeholder={row.stored || valueNeeded ? undefined : t('agents.launch.env.notSetPlaceholder')}
+                        placeholder={row.stored || valueNeeded ? kind?.valuePlaceholder(row.key) : t('agents.launch.env.notSetPlaceholder')}
                         autoFocus={savedNotSet && row.replace}
                         onValue={value => update(row.id, { value })}
                       />
@@ -214,7 +233,7 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
                 />
               )}
             </span>
-            <Checkbox rowClass="agent-env-secret" checked={row.secret} disabled={!editable} aria-label={fill(t('agents.launch.env.secretLabel'), { key: name })}
+            <Checkbox rowClass="agent-env-secret" checked={row.secret} disabled={!editable || (row.secret && kind?.alwaysSecret(row.key))} aria-label={fill(t('agents.launch.env.secretLabel'), { key: name })}
                       data-testid="agent-env-secret" onCheckedChange={() => toggleSecret(row)}>{t('agents.launch.env.secret')}</Checkbox>
             {editable ? (
               <IconButton
@@ -227,14 +246,14 @@ export function EnvRows({ rows, issues, editable, none, valueNeeded = false, onC
             {own.length > 0 && (
               <div className="agent-env-says">
                 {bad
-                  ? <FieldError data-testid="agent-env-error">{own.map(issue => envIssueText(t, issue)).join(' ')}</FieldError>
-                  : <Status state="setup" data-testid="agent-env-error">{own.map(issue => envIssueText(t, issue)).join(' ')}</Status>}
+                  ? <FieldError data-testid="agent-env-error">{own.map(issue => words(t, issue)).join(' ')}</FieldError>
+                  : <Status state="setup" data-testid="agent-env-error">{own.map(issue => words(t, issue)).join(' ')}</Status>}
               </div>
             )}
           </div>
         );
       })}
-      {envLevel.length > 0 && <FieldError data-testid="agent-env-errors">{envLevel.map(issue => envIssueText(t, issue)).join(' ')}</FieldError>}
+      {envLevel.length > 0 && <FieldError data-testid="agent-env-errors">{envLevel.map(issue => words(t, issue)).join(' ')}</FieldError>}
     </div>,
     add,
   );

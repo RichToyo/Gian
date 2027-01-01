@@ -400,6 +400,13 @@ describe('GettingStarted', () => {
     await waitFor(() => expect(screen.getByRole('progressbar', { name: '3 of 3 steps done' })).toHaveAttribute('aria-valuenow', '100'));
   });
 
+  it('a session that the Host made for itself is no chat of yours', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([agent('kimi', 'Kimi Code', true)]);
+    renderGuide({ workspaces: [workspace], sessions: [{ ...session, hidden: true }] });
+    expect(screen.getByRole('progressbar', { name: '1 of 3 steps done' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: '2 of 3 steps done' })).toBeInTheDocument());
+  });
+
   it('has the same three steps on production, with no GitHub sign-in step (v0.8.4)', async () => {
     vi.mocked(loadAgents).mockResolvedValue([]);
     window.gianDesktop = { appVariant: 'production' } as never;

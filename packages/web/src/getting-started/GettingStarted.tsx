@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type {
-  OfficialQuotaSnapshot,
-  ProxyCatalogItem,
-  ProxyCatalogList,
-  Session,
-  TerminalPreferences,
-  UserAgentStatus,
-  Workspace,
+import {
+  isHidden,
+  type OfficialQuotaSnapshot,
+  type ProxyCatalogItem,
+  type ProxyCatalogList,
+  type Session,
+  type TerminalPreferences,
+  type UserAgentStatus,
+  type Workspace,
 } from '@gian/shared';
 import {
   loadAgentDraftDefaults,
@@ -200,7 +201,7 @@ export function GettingStarted({
   const done: Record<StepId, boolean> = {
     agent: choices.some(choice => stateOf(choice) === 'ready'),
     project: workspaces.length > 0,
-    chat: sessions.length > 0,
+    chat: sessions.some(session => !isHidden(session)),
   };
   const steps: StepId[] = ['agent', 'project', 'chat'];
   const doneCount = steps.filter(step => done[step]).length;

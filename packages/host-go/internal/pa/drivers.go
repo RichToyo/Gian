@@ -27,6 +27,7 @@ type CreateSessionRequest struct {
 	ThinkingEffort     string
 	SessionConfig      map[string]any
 	TurnConfig         map[string]any
+	Hidden             bool
 	QuietForOwner      bool
 	CreatedByActorKind string
 	CreatedByActorID   string
@@ -257,6 +258,7 @@ func (d *SQLiteSessionDriver) buildSessionModel(ctx context.Context, req CreateS
 		Model:              strPtr(req.Model),
 		ThinkingEffort:     strPtr(req.ThinkingEffort),
 		ActiveChannel:      strPtr("web"),
+		Hidden:             req.Hidden,
 		QuietForOwner:      req.QuietForOwner,
 		CreatedByActorKind: strPtr(actorKind),
 		CreatedByActorID:   strPtr(req.CreatedByActorID),
@@ -323,13 +325,13 @@ func (d *SQLiteSessionDriver) CreateSessionTx(ctx context.Context, tx *sql.Tx, r
 		INSERT INTO sessions (
 			id, workspace_id, agent_id, executor, name, status, session_type,
 			approval_mode, model, thinking_effort, active_channel,
-			quiet_for_owner, session_config_json, turn_config_json,
+			hidden, quiet_for_owner, session_config_json, turn_config_json,
 			revision, created_by_actor_kind, created_by_actor_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, nullPtr(sess.WorkspaceID), nullPtr(sess.AgentID), sess.Executor,
 		nullPtr(sess.Name), sess.Status, sess.SessionType, nullPtr(sess.ApprovalMode),
 		nullPtr(sess.Model), nullPtr(sess.ThinkingEffort), nullPtr(sess.ActiveChannel),
-		boolToInt(sess.QuietForOwner), sessCfgJSON, turnCfgJSON,
+		boolToInt(sess.Hidden), boolToInt(sess.QuietForOwner), sessCfgJSON, turnCfgJSON,
 		sess.Revision, nullPtr(sess.CreatedByActorKind), nullPtr(sess.CreatedByActorID))
 	if err != nil {
 		return storage.Session{}, err

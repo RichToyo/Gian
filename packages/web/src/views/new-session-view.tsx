@@ -91,7 +91,9 @@ import {
 } from '../components/composer/draft-document.js';
 import { readStoredDraft, storeDraft } from '../components/composer/draft-store.js';
 import { InlineComposerEditor } from '../components/composer/InlineComposerEditor.js';
+import { joinDocuments, joinThings, useSharedDraft } from '../components/composer/shared-draft.js';
 import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from '../components/composer/use-composer-draft.js';
+import { useSendingElsewhere } from '../other-pages.js';
 import { addSessionReference, takeLongPaste, type MessageThings } from '../components/composer/message-things.js';
 import { SessionReferencePicker } from '../components/composer/session-reference-picker.js';
 import {
@@ -270,6 +272,9 @@ const LEGACY_DRAFT_KEY = 'gian.new-session.draft.v1';
  *  actually left instead of falling back to the last successfully-created
  *  Session's Workspace. */
 const ACTIVE_WORKSPACE_DRAFT_KEY = 'gian.new-session.draft.active-workspace.v1';
+function rememberWorkspace(id: string): void {
+  try { localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, id); } catch { /* best-effort */ }
+}
 /** Set while the New Workspace sheet is open via the new-session page — App
  *  returns to a fresh new-session page (with the created workspace
  *  preselected) when the sheet reports a successful create. */
@@ -437,7 +442,8 @@ export function NewSessionView({
     const owner = draftScope?.kind === 'task'
       ? draftScope
       : workspaceId ? { kind: 'workspace' as const, id: workspaceId } : null;
-    const restored = readNewSessionDraft(owner) ?? takeLegacyNewSessionDraft();
+    const own = readNewSessionDraft(owner);
+    const restored = own ?? takeLegacyNewSessionDraft();
     // One-shot prefill (Timer's New scheduled task CTA): seeds the composer only
     // when the restored draft carries no text of its own.
     const restoredHasText = Boolean(restored?.message?.trim())
@@ -451,7 +457,7 @@ export function NewSessionView({
     if (draftScope?.kind === 'task' && usable(saved?.workspaceId)) {
       workspaceId = saved!.workspaceId!;
     }
-    return { draft: saved, workspaceId, composerDocument: newSessionComposerDocument(saved) };
+    return { draft: saved, workspaceId, composerDocument: newSessionComposerDocument(saved), kept: own !== null && saved === own };
   });
   const [draft, setDraft] = useState<NewSessionDraft | null>(initial.draft);
   const [selectedWs, setSelectedWs] = useState(initial.workspaceId);
@@ -772,15 +778,14 @@ export function NewSessionView({
 
   // Persist continuously, not only during the New Workspace detour. A normal
   // sidebar navigation unmounts this form, so every committed edit must
-  // already be recoverable when the user comes back.
-  useStoredDraft<DraftParts>([composerDocument, contextItems, screenshotAttachments], latestParts, parts => {
+  // already be recoverable when the user comes back. With several windows only
+  // the one where somebody does something: the model another one falls back to
+  // on its own is not a choice.
+  const stored = useStoredDraft<DraftParts>([composerDocument, contextItems, screenshotAttachments], latestParts, parts => {
     const owner = activeDraftScope();
-    if (owner) {
-      writeNewSessionDraft(owner, currentDraft(parts));
-      if (owner.kind === 'workspace') {
-        try { localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, owner.id); } catch { /* best-effort */ }
-      }
-    }
+    if (!owner) return;
+    writeNewSessionDraft(owner, currentDraft(parts));
+    if (owner.kind === 'workspace') rememberWorkspace(owner.id);
   }, [
     selectedWs,
     sessionName,
@@ -793,7 +798,35 @@ export function NewSessionView({
     serviceTier,
     draftScope?.kind,
     draftScope?.id,
-  ]);
+  ], initial.kept);
+  useEffect(() => {
+    if (draftScope?.kind !== 'task' && selectedWs) rememberWorkspace(selectedWs);
+  }, [selectedWs, draftScope?.kind]);
+
+  // The same draft in the other windows.
+  const draftOwner = activeDraftScope();
+  const draftKey = draftOwner ? newSessionDraftStorageKey(draftOwner) : null;
+  const sharedDraft = useSharedDraft<DraftParts>(draftKey, {
+    latest: latestParts,
+    read: () => {
+      const theirs = readNewSessionDraft(draftOwner);
+      return [newSessionComposerDocument(theirs), draftContextItems(theirs?.contextItems), theirs?.screenshotAttachments ?? []];
+    },
+    show: ([document, items, files], changed) => {
+      const theirs = changed ? null : readNewSessionDraft(draftOwner);
+      const coming = inWords(composer.latest(), latestWaiting()).map(({ id }) => id);
+      const next: DraftParts = [joinDocuments(document, { version: 1, segments: composer.latest().segments.filter(segment => segment.type === 'reference' && coming.includes(segment.id)) }, false), items, files];
+      if (!changed) stored.took(next);
+      setContextItems(items);
+      setScreenshotAttachments(files);
+      if (theirs) showChoices(theirs); else if (!changed) setSessionName('');
+      composer.replace(next[0]);
+      if (changed) stored.again();
+    },
+    join: ([document, items, files], there, words) => [joinDocuments(document, there[0], words), joinThings(items, there[1]), joinThings(files, there[2])],
+  });
+  /** A second window makes no second session of the same draft. */
+  const sentElsewhere = useSendingElsewhere(draftKey, creating || preparingAttachments);
 
   // A file that was taken out goes for good when the page does, and undo with it.
   const takenOut = useRef(new Set<string>());
@@ -1045,7 +1078,7 @@ export function NewSessionView({
       // loading the target so neither side can overwrite the other.
       const currentOwner = activeDraftScope();
       if (currentOwner) {
-        writeNewSessionDraft(currentOwner, currentDraft());
+        writeNewSessionDraft(currentOwner, currentDraft(sharedDraft.outgoing()));
       }
       dropTakenOut.current();
       const nextOwner = { kind: 'workspace' as const, id: nextWorkspaceId };
@@ -1062,17 +1095,22 @@ export function NewSessionView({
       const nextDocument = newSessionComposerDocument(nextDraft);
       setDraft(nextDraft);
       setSelectedWs(nextWorkspaceId);
-      setSessionName(nextDraft.sessionName ?? '');
       composer.replace(nextDocument);
-      setAutoTranslate(nextDraft.autoTranslate === true);
       setContextItems(draftContextItems(nextDraft.contextItems));
       setScreenshotAttachments(nextDraft.screenshotAttachments ?? []);
-      setAgentId(nextDraft.agentId ?? null);
-      setModel(nextDraft.model ?? '');
-      setEffort(nextDraft.thinkingEffort ?? null);
-      setMode(nextDraft.approvalMode ?? null);
-      setServiceTier(nextDraft.serviceTier ?? null);
+      showChoices(nextDraft);
     }
+  }
+
+  /** Everything of a draft but its message. */
+  function showChoices(next: NewSessionDraft) {
+    setSessionName(next.sessionName ?? '');
+    setAutoTranslate(next.autoTranslate === true);
+    setAgentId(next.agentId ?? null);
+    setModel(next.model ?? '');
+    setEffort(next.thinkingEffort ?? null);
+    setMode(next.approvalMode ?? null);
+    setServiceTier(next.serviceTier ?? null);
   }
 
   const canCreate = !!selectedWorkspace
@@ -1081,7 +1119,8 @@ export function NewSessionView({
     && !checkingTranslation
     && !preparingAttachments
     && !catalogRefreshing
-    && !createUnknown;
+    && !createUnknown
+    && !sentElsewhere;
   const canSend = canCreate && composerDocument.segments.length > 0 && inWords(composerDocument, waiting).length === 0;
 
   async function translationSetupReady(): Promise<boolean> {
@@ -1487,7 +1526,7 @@ export function NewSessionView({
     });
   } else if (showNativeStatic) options.push({ id: 'mode', leaves: 3, about: about.mode, label: nativeDefaults?.mode.trim() || agentDefault, testId: 'ns-mode-chip', still: true });
 
-  const boxOff = creating || preparingAttachments || createUnknown;
+  const boxOff = creating || preparingAttachments || createUnknown || sentElsewhere;
   const contextFull = inWords(composerDocument, contextItems).length >= MAX_MESSAGE_CONTEXT_ITEMS;
   const adds: AddItem[] = [
     {
@@ -1503,7 +1542,8 @@ export function NewSessionView({
   ];
 
   return (
-    <main className="main" data-composer-pane>
+    <main className="main" data-composer-pane {...sharedDraft.writing} onPointerDownCapture={stored.mine}
+          onKeyDownCapture={() => { stored.mine(); sharedDraft.writing.onKeyDownCapture(); }}>
       <NewSessionHeader onCancel={onCancel} creating={creating} />
       <div className="main-scroll">
         <div className="ns-center">
@@ -1729,7 +1769,7 @@ export function NewSessionView({
                 (option, value) => setCatalogValues(current => ({ ...current, [option.id]: value }))) : null}
               moreHint={turnExtras.length > 0 ? catalogSummary(turnExtras, catalogViewValues) : undefined}
             />
-            <SendGroup label={t('composer.send.button')} ready={canSend} busy={creating || preparingAttachments} testId="ns-send" />
+            <SendGroup label={t('composer.send.button')} ready={canSend} busy={creating || preparingAttachments || sentElsewhere} testId="ns-send" />
           </div>
           {sessionPickerAnchor && (
             <SessionReferencePicker anchor={sessionPickerAnchor} onSelect={choice => { setSessionPickerAnchor(null); addSessionReference(things, choice); }} onClose={() => setSessionPickerAnchor(null)} />

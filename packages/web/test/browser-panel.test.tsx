@@ -643,6 +643,21 @@ describe('BrowserPanel', () => {
     })]);
   });
 
+  const picked = { pageUrl: 'https://example.com/page', pageTitle: 'Example page', tagName: 'button', selector: '#save', role: 'button', name: 'Save', attributes: {}, contentOmitted: false, snippet: '<button id="save">Save</button>' };
+
+  it('takes no element any more once inspecting is off again', async () => {
+    localStorage.clear();
+    renderPanel(true, 'session-inspect-off');
+    await screen.findByDisplayValue('https://example.com/');
+    fireEvent.click(screen.getByRole('button', { name: 'Select element' }));
+    await waitFor(() => expect(browser.setInspectMode).toHaveBeenLastCalledWith(TAB_ID, true));
+    act(() => listener?.(TAB_ID, { ...initialState, inspecting: true }));
+    fireEvent.click(screen.getByRole('button', { name: /select element|cancel/i, pressed: true }));
+    await waitFor(() => expect(browser.setInspectMode).toHaveBeenLastCalledWith(TAB_ID, false));
+    act(() => elementListener?.(TAB_ID, picked));
+    expect(localStorage.getItem('gian.composer.draft.v4.session-inspect-off')).toBeNull();
+  });
+
   it('keeps inspect unavailable without an active Session context target', async () => {
     renderPanel();
     await screen.findByDisplayValue('https://example.com/');
@@ -650,6 +665,7 @@ describe('BrowserPanel', () => {
   });
 
   it('cancels inspection when the active Session context target changes', async () => {
+    localStorage.clear();
     const harness = createOperationHarness();
     const view = render(
       <LocaleProvider locale="en">
@@ -658,6 +674,7 @@ describe('BrowserPanel', () => {
       { wrapper: harness.wrapper },
     );
     await screen.findByDisplayValue('https://example.com/');
+    fireEvent.click(screen.getByRole('button', { name: 'Select element' }));
     act(() => listener?.(TAB_ID, { ...initialState, inspecting: true }));
     view.rerender(
       <LocaleProvider locale="en">
@@ -665,6 +682,8 @@ describe('BrowserPanel', () => {
       </LocaleProvider>,
     );
     await waitFor(() => expect(browser.setInspectMode).toHaveBeenCalledWith(TAB_ID, false));
+    act(() => elementListener?.(TAB_ID, picked));
+    expect(['session-a', 'session-b'].map(id => localStorage.getItem(`gian.composer.draft.v4.${id}`))).toEqual([null, null]);
   });
 
   it('attaches a tab reference chip to the target Session composer from the More menu', async () => {

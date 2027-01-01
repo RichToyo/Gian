@@ -19,6 +19,7 @@ import { formatElapsed, formatBytes, isNativeImageMime } from './utils.js';
 import { MarkdownText, FileLink } from './markdown.js';
 import { AuthorRow } from './authors.js';
 import { buttonClass } from './button-class.js';
+import { noticeBar } from './event-feed.js';
 import { Caret } from './approval-cards.js';
 import { ContextCards } from './context-cards.js';
 import { InlineReferenceDocument } from './inline-reference-document.js';
@@ -857,11 +858,13 @@ export function WebSearchRow({ item }: { item: WebSearchItem }) {
 
 /**
  * What went wrong: the frame of a question with a red bar and nothing to
- * answer. Shared by the failed turn and the auto-mode circuit-breaker.
+ * answer. Shared by the failed turn and the auto-mode circuit-breaker. With
+ * the amber bar of a question: nothing went wrong yet, a limit is near.
  */
-export function MinimalErrorCard({ label, children }: { label: string; children: React.ReactNode }) {
+export function MinimalErrorCard({ label, tone = 'danger', children }: { label: string; tone?: 'danger' | 'warning'; children: React.ReactNode }) {
+  const as = tone === 'danger' ? { 'data-state': 'error', role: 'alert' } : { 'data-state': 'notice', role: 'status' };
   return (
-    <div className="cv-decision" data-tone="danger" data-state="error" role="alert">
+    <div className="cv-decision" data-tone={tone} {...as}>
       <p className="cv-decision-k">{label}</p>
       <div className="cv-ask-why">{children}</div>
     </div>
@@ -894,13 +897,15 @@ export function CompactionRow({ item }: { item: CompactionItem }) {
  *                       `2/3 · 5 total` counters) that folds into the
  *                       turnsum with the other process rows.
  *   circuit-breaker   — the minimal error card (label AUTO-MODE STOPPED).
+ *   notice            — the card with a red or an amber bar, or a row: `noticeBar`.
  */
 export function AutoNoticeCard({ item }: { item: AutoNoticeItem }) {
   const t = useChatUiT();
   if (item.variant === 'notice') {
-    if (item.severity === 'error') {
+    const tone = noticeBar(item);
+    if (tone) {
       return (
-        <MinimalErrorCard label={item.title || item.code || 'Notice'}>
+        <MinimalErrorCard label={item.title || item.code || 'Notice'} tone={tone}>
           {item.message}
         </MinimalErrorCard>
       );

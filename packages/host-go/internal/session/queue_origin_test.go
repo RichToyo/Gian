@@ -169,3 +169,44 @@ func TestComposerMessageInBotChatIsNotStuck(t *testing.T) {
 		return len(e.column(`SELECT text FROM queue_entries WHERE session_id = ?`)) == 0
 	}, "nothing waits")
 }
+
+// The nightly review runs in a session of its own (pa.SendBotMaintenanceMessage). With the real
+// session manager its turn has to start, and the bot's own origin stays that of its conversation.
+func TestMaintenanceSessionTurnBindsWithoutTouchingTheBotsOrigin(t *testing.T) {
+	e := newBotEnv(t)
+	ctx := context.Background()
+	review, err := e.CreateSession(ctx, session.CreateSessionInput{WorkspaceID: e.sess.WorkspaceID, Executor: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() (session.DeliveryReceipt, error) {
+		return e.SendMessage(session.WithPADispatch(ctx, session.PADispatch{SessionID: review.ID, Origin: pa.TurnOrigin{Scope: pa.SearchScopeDM}}),
+			session.SendMessageInput{SessionID: review.ID, Text: "Review the notes.", Busy: "queue"})
+	}
+	if _, err := send(); err == nil {
+		t.Fatal("a session that is no bot's took a bot's origin")
+	}
+	if err := e.db.Settings().SetRaw(ctx, "pa.active_origin.bot", "as it was"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Settings().SetRaw(ctx, "pa.maintenance_session.bot", review.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := send()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.State != "started" || r.TurnID == "" {
+		t.Fatalf("receipt %+v", r)
+	}
+	if raw, _, err := e.db.Settings().GetRaw(ctx, "pa.active_origin.bot"); err != nil || raw != "as it was" {
+		t.Fatalf("the bot's origin is %q, %v", raw, err)
+	}
+	var cfg string
+	if err := e.db.Reader().QueryRowContext(ctx, `SELECT config_json FROM turns WHERE id = ?`, r.TurnID).Scan(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if origin, ok, err := pa.ExtractTurnOriginFromConfigStrict(cfg); err != nil || !ok || origin.Scope != pa.SearchScopeDM {
+		t.Fatalf("the turn's own origin: %+v %v %v", origin, ok, err)
+	}
+}

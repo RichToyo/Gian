@@ -32,6 +32,7 @@ import {
 } from 'lexical';
 import type { ComposerReferenceSegment } from '@gian/shared';
 import { hasUncommittedEdit } from '../../utils/lexical-uncommitted.js';
+import { beforePack } from '../../workbench/carry.js';
 import { $caretOf, $keepCaret, registerBox } from './box-caret.js';
 import { $trailingInlineContainer, type EditorFormat } from './editor-formats.js';
 import { BoundaryFormatPlugin, CommandPlugin, SoftLineElementMarkdownPlugin, type EditorKeys } from './editor-plugins.js';
@@ -45,6 +46,8 @@ export interface RichEditorHandle<Value> {
   rootElement(): HTMLElement | null;
   /** Another draft. `place`: it belongs to another place, and undo ends here. */
   set(value: Value, options?: { place?: boolean }): void;
+  /** Before what is in the box, with a blank line between; the caret stays where it was. Undo ends here, or it would take them away again. */
+  putFirst(value: Value): void;
   /** At the caret, also when the focus is in a menu or a picker. */
   insertText(text: string): void;
   /** `@`, `/` or `:` so that its list opens: at the start of a word. */
@@ -151,8 +154,11 @@ function Bridge<Value>({ handleRef, place, disabled, format, report }: {
   const placeRef = useRef(place);
   placeRef.current = place;
   // Before another place's words come, and before the box goes.
-  useLayoutEffect(() => () => {
-    if (place !== undefined) editor.read('latest', () => $keepCaret(place, hasLiveCaret(editor) ? $caretNow(editor) : left.current));
+  useLayoutEffect(() => {
+    if (place === undefined) return;
+    const keep = () => editor.read('latest', () => $keepCaret(place, hasLiveCaret(editor) ? $caretNow(editor) : left.current));
+    const packs = beforePack(keep);
+    return () => { packs(); keep(); };
   }, [editor, place]);
   const focus = useCallback(() => {
     if (!hasLiveCaret(editor)) {
@@ -215,6 +221,18 @@ function Bridge<Value>({ handleRef, place, disabled, format, report }: {
           if (again || !live) $setSelection(again); else $getRoot().selectEnd();
         }, { discrete: true });
         if (options?.place) editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+      },
+      putFirst: value => {
+        editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+        editor.update(() => {
+          const at = $getSelection()?.clone() ?? null;
+          const here = $getRoot().getTextContent().trim() === '' ? [] : $getRoot().getChildren();
+          format.write(value);
+          $getRoot().append(...here);
+          if (here.length > 0) $setSelection(at);
+          else if (hasLiveCaret(editor)) $getRoot().selectEnd();
+          else $setSelection(null);
+        }, { discrete: true });
       },
       insertText: insert,
       insertSign: sign => {

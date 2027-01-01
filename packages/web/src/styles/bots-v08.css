@@ -17,8 +17,23 @@
 /* What a job is there for, and what came of it. */
 .bt-goal { margin: 0 0 4px; color: var(--text-2); font-size: var(--fs-small); line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bt-sub { margin: 8px 0 0; color: var(--text-2); font-size: var(--fs-small); }
+.bt-falls { display: block; white-space: normal; }
 /* Only the beginning of MEMORY.md. */
 .ui-code.bt-memory { max-height: 220px; overflow: hidden; }
+
+/* ---------- Facts (v0.8.8) ---------- */
+/* One row; in a narrow pane the two lists go under the search. */
+.bt-facts-filter { display: flex; flex-wrap: wrap; gap: 8px; padding-block: 4px 8px; }
+.bt-facts-filter > :first-child { flex: 1 1 180px; min-width: 0; }
+.bt-facts-filter > :not(:first-child) { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.bt-fact-source { display: flex; gap: 8px; padding-bottom: 4px; color: var(--text-2); font-size: var(--fs-small); line-height: var(--button-sm-h); overflow-wrap: anywhere; }
+.bt-fact-source > span { flex: none; }
+.bt-fact-source > div { display: flex; flex-wrap: wrap; gap: 0 12px; min-width: 0; }
+.bt-fact-link { overflow: hidden; max-width: 260px; text-overflow: ellipsis; white-space: nowrap; }
+.bt-fact-form { display: contents; }
+/* A fact in its open row and in a dialog: all of it, with its lines. */
+.bt-fact-words { display: block; margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bt-fact-words.is-earlier { margin-top: 4px; color: var(--text-2); }
 
 /* ============================================================
    v0.8.2 WS-6b: Bots & Sessions chrome on the WS-2 primitives.

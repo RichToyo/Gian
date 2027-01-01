@@ -14,6 +14,7 @@ import type {
 import {
   Composer,
   discardComposerDraft,
+  type ComposerDraft,
 } from '../components/Composer.js';
 import { AuthorRow } from '@gian/chat-ui';
 import { loadAgents } from '../api.js';
@@ -29,6 +30,7 @@ import {
   BotAgentNotice,
   BotMessageStatus,
   BotQuestion,
+  botHas,
   botTranscriptExtras,
   lastSeenAt,
   pendingBotMessages,
@@ -43,6 +45,9 @@ import { NeedsPill, NewPill } from '../conversations/questions.js';
 import { OlderNote } from '../conversations/OlderMessages.js';
 import { Alert, Button, useContextMenu } from '../ui/index.js';
 import { transcriptItemIdentity } from '../transcript/identity.js';
+import { THIS_PAGE } from '../other-pages.js';
+import { changeSent, isMine, keepSent, takeSent, useOutbox } from '../session-outbox.js';
+import { unsureSteers } from './unsure-steer.js';
 import { workerLineMenuEntries } from './transcript-menu.js';
 import { presentAssistantItems, presentBotItems, presentWorkerItems } from '../presentation/assistant-transcript.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
@@ -160,6 +165,7 @@ export interface SessionMainProps extends SessionViewProps {
       contextItems?: MessageContextItem[];
       composerDocument?: ComposerDocument;
     },
+    draft?: ComposerDraft,
   ) => void;
   signedOutWays?: SignedOutWays;
   onSetMode: (mode: ApprovalMode) => void;
@@ -437,20 +443,32 @@ export function SessionMain({
   }) : presented.items), [beganSignedOut, failure, isSignedOut, presented.items]);
 
   // The owner's messages on their way to the bot, then received ("Seen").
-  const [localSends, setLocalSends] = useState<PendingBotMessage[]>([]);
-  const pendingSends = useMemo(() => pendingBotMessages(botDetail, localSends), [botDetail, localSends]);
+  // One that didn't arrive outlasts this page and this window (session-outbox.ts).
+  const outbox = useOutbox(session.id);
+  const [taken, setTaken] = useState<PendingBotMessage[]>([]);
+  const pendingSends = useMemo(() => pendingBotMessages(botDetail, [
+    ...taken,
+    ...outbox.filter(sent => !sent.draft && isMine(sent)).map<PendingBotMessage>(sent => ({
+      key: sent.id, text: sent.text, at: sent.at, fields: sent.fields, state: sent.state === 'sending' ? 'sending' : 'failed',
+      ...(sent.state === 'failed' ? { error: sent.error ?? t('bot.sendInterrupted') } : {}),
+    })),
+  ]), [botDetail, outbox, taken, t]);
+  useEffect(() => {
+    for (const sent of outbox) if (sent.state === 'failed' && botHas(botDetail, sent.id)) takeSent(sent.id);
+  }, [botDetail, outbox]);
   const sendToBot = useCallback(async (text: string, key: string = crypto.randomUUID(), fields?: ComposerSendFields) => {
     if (!bot) return;
-    setLocalSends(previous => [...previous.filter(entry => entry.key !== key), { key, text, at: Date.now(), state: 'sending', ...(fields ? { fields } : {}) }]);
+    const at = Date.now();
+    keepSent({ id: key, session: session.id, text, at, by: THIS_PAGE, state: 'sending', ...(fields ? { fields } : {}) });
     try {
       await sendBotMessage(bot.id, text, key, fields);
-      setLocalSends(previous => previous.map(entry => (entry.key === key ? { ...entry, state: 'sent' } : entry)));
+      setTaken(previous => [...previous.filter(entry => entry.key !== key), { key, text, at, state: 'sent' }]);
+      takeSent(key);
       void refreshBot(bot.id);
     } catch (error) {
-      const message = error instanceof Error ? error.message : t('bot.sendFailed');
-      setLocalSends(previous => previous.map(entry => (entry.key === key ? { ...entry, state: 'failed', error: message } : entry)));
+      changeSent(key, { state: 'failed', error: error instanceof Error ? error.message : t('bot.sendFailed') });
     }
-  }, [bot, t]);
+  }, [bot, session.id, t]);
   // Busy sends also go through the owner endpoint: the bot decides whether to steer or queue.
   function sendOwnerMessage(text: string, options?: Parameters<typeof onSteer>[1]) {
     const key = 'web-' + crypto.randomUUID();
@@ -486,11 +504,11 @@ export function SessionMain({
     retryLabel: t('bot.retry'),
     // One the Host has failed: a new one. One that never came back from here
     // keeps its key: the Host takes it once, even if it had it after all.
-    onRetry: message => { void sendToBot(message.text, localSends.some(entry => entry.key === message.key) ? message.key : crypto.randomUUID(), message.fields); },
+    onRetry: message => { void sendToBot(message.text, outbox.some(sent => sent.id === message.key) ? message.key : crypto.randomUUID(), message.fields); },
     asks: { items: asks, node: (ask, continued) => (
       <BotQuestion botId={bot.id} ask={ask} continued={continued} locked={transcriptReadOnly} workerName={sessionId => workerLookup(sessionId)?.name} onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined} />
     ) },
-  }) : undefined), [askIds, asks, bot, botDetail, directory, localSends, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, transcriptReadOnly, workerLookup]);
+  }) : undefined), [askIds, asks, bot, botDetail, directory, outbox, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, transcriptReadOnly, workerLookup]);
   const details = isSignedOut || beganSignedOut
     ? [...new Set([...failure!.words, ...failure!.sends.flatMap(run => operationStore?.getRun(run)?.error ?? [])])] : [];
   const afterFailure = isSignedOut ? (
@@ -504,7 +522,7 @@ export function SessionMain({
     author: 'agent' as const,
     node: ({ continued }: { continued?: boolean }) => <AuthorRow author="agent" at={failure!.at} continued={continued}>{afterFailure}</AuthorRow>,
   }] : [];
-  const extras = [...botExtras ?? workerExtras ?? [], ...failureExtras];
+  const extras = [...botExtras ?? workerExtras ?? [], ...unsureSteers(outbox, queue, session.executor), ...failureExtras];
   useEffect(() => {
     if (agentDeleted && !running) setAgentRepairDismissed(false);
   }, [agentDeleted, running]);
@@ -605,6 +623,7 @@ export function SessionMain({
       {newLine.above && <div className="cv-pills-top"><NewPill up onGo={newLine.toAbove} /></div>}
       <div
         className="main-scroll cv-scroll cv-rests"
+        aria-busy={hydrated === false || undefined}
         data-asked={hiddenQuestions > 0 || undefined}
         ref={mainScrollRef}
         onContextMenu={onTranscriptContextMenu}

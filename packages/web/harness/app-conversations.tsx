@@ -78,12 +78,16 @@
  * `&members=<n>` / `&longtitle=1` fill #Build's head
  * (acceptance/native-browser-seed.ts); `&browseragents=` puts agents to work in it
  * (acceptance/browser-agents-seed.ts).
+ * v0.8.8: `&botwork=<scene>` gives Inbox's Tasks a Host that counts its work, and
+ * Settings its Bot activity (acceptance/bot-work-seed.ts).
  * v0.8.5: `&talk=all|long` gives the session "Refactor the cart store" one of
  * everything a session shows, twenty times with `long` (acceptance/session-seed.ts).
  * v0.8.6: `&workers=none|running|needs|done` says how the Workers of #Build and
  * of Inbox's DM are doing (acceptance/workers-seed.ts).
  * v0.8.5: `&agentgone=1` gives the session "Refactor the cart store" an agent
  * that has been deleted, so it asks for another one.
+ * v0.8.8: `&facts=1|none` (with `&bots6=full`) plays a Host that keeps a bot's
+ * facts, on the bot's tab Memory (acceptance/facts-seed.ts).
  */
 import './clock.js';
 import { StrictMode } from 'react';
@@ -108,15 +112,18 @@ import { workersSeed } from './acceptance/workers-seed.js';
 import type { Schedule } from '@gian/shared';
 import { OWNER_HOME, fakeLocalFiles, fakeText } from './local-files.js';
 import { agentsSeedResponse } from './acceptance/agents-seed.js';
+import { setUpDelegationSeed } from './acceptance/delegation-seed.js';
 import { nineRefusal, nineTerminal, setUpNineSeed } from './acceptance/nine-seed.js';
 import { applyBotsSeed, botsSeedResponse, botsSeedScenario } from './acceptance/bots-seed.js';
 import { agentsOf } from './acceptance/connector-agents-seed.js';
+import { setUpFactsSeed } from './acceptance/facts-seed.js';
 import { setUpMembersSeed } from './acceptance/members-seed.js';
 import { setUpChannelSlackSeed } from './acceptance/channel-slack-seed.js';
 import { createSlackBridgeFakeHost } from './acceptance/slack-bridge-seed.js';
 import { setUpHistorySeed } from './acceptance/history-demo.js';
 import { headSeed, setUpNativeBrowserSeed } from './acceptance/native-browser-seed.js';
 import { setUpBrowserAgentsSeed } from './acceptance/browser-agents-seed.js';
+import { setUpBotWorkSeed } from './acceptance/bot-work-seed.js';
 import { setUpProxiesSeed } from './acceptance/proxies-seed.js';
 import { bubbleEvents, TALK_NEW, sideTalk, talkEvents } from './acceptance/session-seed.js';
 import { seedSkins } from './acceptance/skins-seed.js';
@@ -544,11 +551,13 @@ if (botSession) {
 }
 // v0.8.2 WS-6b (acceptance/bots-seed.ts).
 const botsSeed = botsSeedScenario(params.get('bots6'));
+const factsSeed = setUpFactsSeed(params.get('facts'));
 if (botsSeed) applyBotsSeed(botsSeed, bots as unknown as Parameters<typeof applyBotsSeed>[1], sync);
 if (params.get('botpane')) localStorage.setItem('gian.pane.width.panel-side-bot', params.get('botpane')!);
 if (params.get('sidebarw')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { width: Number(params.get('sidebarw')) } }));
 setUpNativeBrowserSeed(params);
 setUpBrowserAgentsSeed(params);
+const botWork = setUpBotWorkSeed(params, bots as unknown as Parameters<typeof setUpBotWorkSeed>[1], sync, frame => socket?.tell(frame));
 if (params.get('guide') === '1') localStorage.removeItem('gian.gettingStarted.hidden');
 else localStorage.setItem('gian.gettingStarted.hidden', '1');
 const agentsSeed = params.get('agents');
@@ -562,6 +571,8 @@ const proxiesSeed = setUpProxiesSeed(params, agentsSeed);
 const signedOut = params.get('auth') === 'signedout';
 // `&nine=in|out` (0.8.6): the nine official Agents, as the Host sends them.
 const nineSeed = setUpNineSeed(params.get('nine'), sync.sessions);
+// `&delegation=<scenario>` (v0.8.8): see acceptance/delegation-seed.ts.
+const delegationSeed = setUpDelegationSeed(params.get('delegation'));
 // `&looks=1` (S09): an uploaded image for Inbox, a Letter look for Review, and
 // the owner's profile (name + Letter colour) — one look on every surface.
 if (params.get('looks') === '1') {
@@ -676,16 +687,22 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const answer = slackHost.handle(url, init, new Error().stack);
     if (answer) return answer.then(result => json(result.body, result.status));
   }
+  const counted = await botWork?.respond(url, init);
+  if (counted) return counted;
   const local = localFiles.respond(url, init?.signal);
   if (local) return local.then(({ status, body }) => json(body, status));
   if (url.startsWith('/api/files/content?')) {
     const content = fakeText(localFiles, new URL(url, location.origin).searchParams.get('path') ?? '');
     return content === null ? json({ error: 'not found' }, 404) : json({ content, size: content.length });
   }
+  const delegated = delegationSeed?.respond(url, init);
+  if (delegated) return delegated;
   const nine = nineSeed?.respond(url, init, bots);
   if (nine) return nine;
   const proxied = proxiesSeed?.respond(url, init);
   if (proxied) return proxied;
+  const facts = factsSeed?.respond(url, init);
+  if (facts) return facts;
   // v0.8.4 WS-B1: `&groups=1` plays a Host with group channels (the @ picker
   // and the other group controls show).
   const manyCursor = /^\/api\/pa\/channels\?cursor=many-(\d+)$/.exec(url)?.[1];

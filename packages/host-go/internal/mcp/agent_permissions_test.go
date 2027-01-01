@@ -260,7 +260,7 @@ func TestMCPPermissionAPI(t *testing.T) {
 		}
 		ids = append(ids, src.ID)
 	}
-	if !slices.Equal(ids, []string{"browser", "computer-use", "github", "local"}) {
+	if !slices.Equal(ids, []string{"browser", "computer-use", "github", "local", "remote"}) {
 		t.Fatalf("sources: %v", ids)
 	}
 	const valid = `{"source_id":"browser","agent_id":"agent-claude","enabled":false}`
@@ -269,7 +269,7 @@ func TestMCPPermissionAPI(t *testing.T) {
 		`{"agent_id":"agent-claude","enabled":false}`, `{"source_id":"browser","enabled":false}`, `{"source_id":"browser","agent_id":"agent-claude"}`,
 		strings.Replace(valid, "browser", "", 1), strings.Replace(valid, "agent-claude", " ", 1),
 		strings.Replace(valid, "browser", "browser-use", 1), strings.Replace(valid, "browser", "cua_*", 1),
-		strings.Replace(valid, "browser", "remote", 1), strings.Replace(valid, "browser", "gian", 1),
+		strings.Replace(valid, "browser", "gian", 1),
 		strings.Replace(valid, "agent-claude", "unknown", 1), strings.Replace(valid, "source_id", "SOURCE_ID", 1),
 		strings.Replace(valid, `"browser"`, "123", 1), strings.Replace(valid, `"agent-claude"`, "true", 1),
 		strings.Replace(valid, "false", "null", 1), strings.Replace(valid, "false", "0", 1), strings.Replace(valid, "false", `"false"`, 1),

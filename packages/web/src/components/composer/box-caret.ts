@@ -4,6 +4,7 @@
  * memory only: after a restart the caret stands behind the words.
  */
 import { $createRangeSelection, $getRoot, $getSelection, $isElementNode, $isRangeSelection, type BaseSelection, type LexicalNode, type PointType, type RangeSelection } from 'lexical';
+import { carries } from '../../workbench/carry.js';
 
 /** A point by the way to it from the start of the text: keys of nodes are new in every editor. */
 interface Spot { way: number[]; offset: number; type: 'text' | 'element' }
@@ -11,6 +12,15 @@ interface Caret { words: string; anchor: Spot; focus: Spot }
 
 const MOST = 200;
 const carets = new Map<string, Caret>();
+/** The places a tab's boxes have: a session's id, a conversation's or one of its threads'. */
+carries<Array<[string, Caret]>>('caret', {
+  pack: ref => {
+    const of = ref.kind === 'chat' ? ref.sessionId : ref.kind === 'conversation' ? ref.channelId : null;
+    const mine = [...carets].filter(([place]) => place.split('\u0000')[0] === of);
+    return mine.length > 0 ? mine : undefined;
+  },
+  unpack: kept => { for (const [place, caret] of kept) carets.set(place, caret); },
+});
 
 const spotOf = (point: PointType): Spot => {
   const way: number[] = [];

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Archive, Folder, LayoutList, Pencil, Trash2 } from 'lucide-react';
-import { formatDayTime, type Session, type Workspace } from '@gian/shared';
+import { formatDayTime, isHidden, type Session, type Workspace } from '@gian/shared';
 import { loadClaudeMd, loadSessions } from '../api.js';
 import { RightPane, useRightPaneForm } from '../components/RightPane.js';
 import { confirm, toast } from '../feedback.js';
@@ -83,7 +83,7 @@ export function WorkspacePage({ workspace, ws, onChange, focusTreeId, focusNonce
     // and move to the rail's Unfiled group. Confirm first — the
     // previous 409 blocker doubled as the accidental-delete guard.
     const { id: workspaceId, name } = workspace!;
-    const n = sessions.filter(session => session.workspace_id === workspaceId).length;
+    const n = sessions.filter(session => session.workspace_id === workspaceId && !isHidden(session)).length;
     const message = t(n === 0 ? 'spaces.delete.none' : n === 1 ? 'spaces.delete.one' : 'spaces.delete.many').replace('{n}', String(n));
     if (!(await confirm({ title: t('spaces.delete.title').replace('{name}', name), message, danger: true, confirmLabel: t('common.delete') }))) return;
     setDeleteRunId(dispatch('workspace.delete', { workspaceId }).id);

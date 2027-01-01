@@ -7,6 +7,7 @@ import type { GianWs, WsListener, WsStateListener } from '../src/ws.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { createOperationStore } from '../src/operations/store.js';
 import type { TranscriptItem } from '../src/types.js';
+import { keepSent, outboxOf } from '../src/session-outbox.js';
 import { __resetFeedback, getSnapshot as feedbackSnapshot } from '../src/feedback.js';
 
 vi.mock('../src/api.js', () => ({
@@ -138,6 +139,28 @@ describe('An answer the Host refuses', () => {
     expect(toast).toMatchObject({ kind: 'error', title });
     expect(JSON.stringify(toast)).not.toMatch(/INVALID|RESOLVED|argument|decision/);
     __resetFeedback();
+  });
+
+  it('is told by the box for words sent into a running answer, and in plain words for one from the queue', () => {
+    __resetFeedback();
+    const { ws } = setup();
+    const refused = { code: 'INTERNAL_ERROR', message: 'proxy rpc error -32000 (SESSION_BUSY): busy' };
+    act(() => ws.emit({ type: 'error', session_id: 'session-1', request_id: 'r-1', request_type: 'message:steer', ...refused }));
+    expect(feedbackSnapshot().toasts).toEqual([]);
+    act(() => ws.emit({ type: 'error', session_id: 'session-1', request_id: 'r-2', request_type: 'queue:send_now', ...refused }));
+    act(() => ws.emit({ type: 'error', session_id: 'session-1', request_id: 'r-3', request_type: 'queue:send_now', code: 'INTERNAL_ERROR', message: 'the connector went away' }));
+    expect(feedbackSnapshot().toasts.map(({ kind, title, message }) => [kind, title, message])).toEqual([
+      ['warning', 'The agent can’t take more words right now.', 'The message is still in the queue.'],
+      ['warning', 'Gian doesn’t know whether the agent got the message.', 'The queue shows what became of it.'],
+    ]);
+    __resetFeedback();
+  });
+
+  it('takes words out of the outbox that come live', () => {
+    const { ws } = setup();
+    keepSent({ id: 'send-1', session: 'session-1', text: 'more', at: 1, by: 'gone', state: 'unsure', draft: { text: 'more', document: { version: 1, segments: [] }, attachments: [], contextItems: [] } });
+    act(() => ws.emit({ type: 'event', session_id: 'session-1', turn: 1, call_id: 't', event: 'user.steer', ts: 2, data: { text: 'more', send_id: 'send-1' } } as ServerToClientMessage));
+    expect(outboxOf('session-1')).toEqual([]);
   });
 
   it('leaves every other error in the Host’s own words', () => {

@@ -64,7 +64,7 @@ func (s *Service) probeExternal(ctx context.Context, id string, discover bool) (
 		if !discover {
 			return finish("healthy", "Executable found; MCP not tested")
 		}
-	case "streamable-http", "sse":
+	case "http", "streamable-http", "sse":
 		u, err := url.Parse(c.URL)
 		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			result.Reason = "bad_config"
@@ -91,7 +91,21 @@ func (s *Service) probeExternal(ctx context.Context, id string, discover bool) (
 		}
 		tools, err = s.probeStdio(probeCtx, c)
 	} else {
-		tools, err = probeHTTP(probeCtx, c.URL, discover)
+		var raw string
+		err = s.db.Reader().QueryRowContext(probeCtx, "SELECT stdio_json FROM mcp_servers WHERE id=?", id).Scan(&raw)
+		if err == nil {
+			var headers map[string]string
+			headers, err = ResolveHTTPHeaders(probeCtx, raw, s.stdio.secrets)
+			if err != nil {
+				if errors.Is(err, errKeychain) {
+					err = namedSecretUnavailableFailure(c)
+				}
+			} else if c.Transport == "sse" {
+				tools, err = probeSSE(probeCtx, c.URL, discover, headers)
+			} else {
+				tools, err = probeHTTP(probeCtx, c.URL, discover, headers)
+			}
+		}
 	}
 	// Never surface transport errors, server messages, stderr or launch arguments.
 	if probeCtx.Err() != nil {
@@ -134,6 +148,20 @@ type probeFailure struct {
 }
 
 func (f probeFailure) Error() string { return f.text }
+
+func namedSecretUnavailableFailure(c ExternalConnector) probeFailure {
+	label := strings.TrimSpace(c.Name)
+	if label == "" || label == c.ID {
+		return probeFailure{
+			reason: errKeychain.reason,
+			text:   fmt.Sprintf("connector %q secret headers unavailable in Keychain", c.ID),
+		}
+	}
+	return probeFailure{
+		reason: errKeychain.reason,
+		text:   fmt.Sprintf("connector %q (%s) secret headers unavailable in Keychain", label, c.ID),
+	}
+}
 
 // orElse keeps a reason that is already known.
 func orElse(err error, reason, text string) error {
@@ -219,7 +247,7 @@ func initializeMCP(exchange exchangeFunc, discover bool) ([]mcpTool, error) {
 	raw, err := exchange(probeRequest{"2.0", "health-probe", "initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.7"},
+		"clientInfo":      map[string]string{"name": "gian-host-probe", "version": "0.8.8"},
 	}}, "")
 	var init struct {
 		Version      string                     `json:"protocolVersion"`

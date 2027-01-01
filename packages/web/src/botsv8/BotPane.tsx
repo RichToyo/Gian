@@ -5,14 +5,17 @@ import { formatDayTime, type Schedule, type Session } from '@gian/shared';
 import { loadSchedules } from '../api.js';
 import { botAutomations } from '../automations8/automations-adapter.js';
 import type { BotDetail, BotView } from '../bots/bots-client.js';
+import { useBotLifecycle } from '../bots/bot-lifecycle.js';
 import { refreshBotActivity, useBotActivity } from '../bots/bots-store.js';
 import { usePendingApprovalIds } from '../controllers/pending-approvals.js';
 import { agoWords } from '../connectors8/connector-parts.js';
-import { tookIt, useInbound, useNow } from '../connectors8/inbound.js';
+import { isOver, tookIt, useInbound, useNow } from '../connectors8/inbound.js';
+import { liveLinks, overLinks, overWords } from '../connectors8/connector-ends.js';
 import { useT } from '../i18n/index.js';
 import { kindWords } from '../presentation/assistant-transcript.js';
 import { frequencySummary, scheduleStatusLabelKey, watchWords } from '../presentation/schedule.js';
 import { Button, EmptyLine, PageBody, Row, Section, Status } from '../ui/index.js';
+import { countsWork, useHostFeatures } from '../utils/host-features.js';
 import { BotPaneMemory } from './BotPaneMemory.js';
 import { BotSessions } from './BotSessions.js';
 import { BotTaskDrawer } from './BotTaskDrawer.js';
@@ -49,6 +52,7 @@ export function BotPane({
   onOpenWorker,
   onOpenSession,
   onOpenMemory,
+  onOpenMessage,
   onOpenAutomationsSettings,
   onOpenConnectorsSettings,
 }: {
@@ -62,6 +66,7 @@ export function BotPane({
   onOpenWorker: (sessionId: string, title?: string) => void;
   onOpenSession: (sessionId: string) => void;
   onOpenMemory: (path: string, mode?: 'preview' | 'source') => void;
+  onOpenMessage?: ((entryId: string) => void) | undefined;
   onOpenAutomationsSettings?: () => void;
   onOpenConnectorsSettings?: () => void;
 }) {
@@ -78,6 +83,9 @@ export function BotPane({
   }, [asked, bot.id]);
   const shown = useMemo(() => (tab === 'plugin' ? [bot] : []), [bot, tab]);
   const inbound = useInbound(shown);
+  // With a Host that has it: a deadline that a connector takes back leaves these lists too.
+  const features = useHostFeatures();
+  useBotLifecycle(bot.id, tab === 'plugin' && countsWork(features));
   const { links } = inbound;
   const now = useNow();
   const [schedules, setSchedules] = useState<Schedule[]>([]);
@@ -108,12 +116,18 @@ export function BotPane({
     [activity],
   );
 
+  // The Host has a deadline as a timer and as a schedule with the same ID: it
+  // is listed as the timer. One that was taken back isn't listed as a schedule
+  // until they are read again, either. A paused one is no timer, so it is.
+  const timers = detail?.followups;
+  const wasTimer = useRef(new Set<string>()).current;
+  timers?.forEach(timer => wasTimer.add(timer.id));
   const clock = useClock();
   const compactAutomations = useMemo<CompactAutomation[]>(() => {
     const merged: Schedule[] = [];
-    const seen = new Set<string>();
+    const seen = new Set(timers?.map(timer => timer.id));
     for (const schedule of [...(detail?.automations ?? []), ...schedules]) {
-      if (schedule.status === 'archived' || seen.has(schedule.id)) continue;
+      if (schedule.status === 'archived' || seen.has(schedule.id) || (schedule.status === 'active' && wasTimer.has(schedule.id))) continue;
       seen.add(schedule.id);
       merged.push(schedule);
     }
@@ -133,14 +147,18 @@ export function BotPane({
       status: item.status === 'paused' ? 'paused' : 'active',
       statusLabel: t(item.status === 'paused' ? 'status.paused' : 'bots8.pane.enabled'),
     }));
-  }, [clock, detail?.automations, schedules, watchingAutomations, t]);
+  }, [clock, detail?.automations, timers, schedules, watchingAutomations, t]);
 
   const compactConnectors = useMemo<CompactConnector[]>(() => {
     const seen = new Set<string>();
     const list: CompactConnector[] = [];
-    for (const { binding } of links) {
+    for (const { binding } of [...liveLinks(links), ...overLinks(links)]) {
       seen.add(binding.id);
       seen.add(binding.name.toLowerCase());
+      if (isOver(binding)) {
+        list.push({ id: binding.id, name: binding.name, last: overWords(binding, now, t), statusLabel: t('conn8.over'), active: false });
+        continue;
+      }
       const last = binding.recentEvents?.find(tookIt);
       list.push({
         id: binding.id,
@@ -176,10 +194,10 @@ export function BotPane({
       {tab === 'plugin' && (
         <>
           <Section title={t('bots8.pane.timers')} aside={manage(onOpenAutomationsSettings, 'botpane-automations-settings')} data-testid="botpane-automations">
-            {(detail?.followups ?? []).map(timer => (
+            {timers?.map(timer => (
               <Row key={timer.id} inline className="is-line" leading={<CalendarClock aria-hidden />} label={timer.note} control={<span className="ui-row-help">{timer.dueAt ? formatDayTime(timer.dueAt) : ''}</span>} />
             ))}
-            {compactAutomations.length === 0 && <EmptyLine>{t('bots8.pane.noAutomations')}</EmptyLine>}
+            {!timers?.length && compactAutomations.length === 0 && <EmptyLine>{t('bots8.pane.noAutomations')}</EmptyLine>}
             {compactAutomations.length > 0 && <div role="list">{compactAutomations.map(item => (
               <Row key={item.id} role="listitem" inline className="is-line" data-testid={`botpane-automation-${item.id}`} leading={<CalendarClock aria-hidden />} label={item.name} help={item.schedule}
                    control={<Status state={item.status === 'active' ? 'ready' : 'paused'}>{item.statusLabel}</Status>} />
@@ -195,7 +213,9 @@ export function BotPane({
           </Section>
         </>
       )}
-      {tab === 'memory' && <BotPaneMemory botId={bot.id} updatedAt={activity?.memoryUpdatedAt} onOpen={onOpenMemory} />}
+      {tab === 'memory' && <BotPaneMemory key={bot.id} botId={bot.id} updatedAt={activity?.memoryUpdatedAt} onOpen={onOpenMemory} facts={{
+        changed: activity, ownSessionId: bot.sessionId ?? null, sessions, workers: detail?.workers ?? [], onOpenMessages, onOpenSession, onOpenMessage,
+      }} />}
     </PageBody>
   );
 }

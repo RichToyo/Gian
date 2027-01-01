@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, CalendarClock, History, Play, Plus } from 'lucide-react';
-import type { Schedule, ScheduleMisfirePolicy, ScheduleRun, ScheduleStatus, Session } from '@gian/shared';
+import { isListed, type Schedule, type ScheduleMisfirePolicy, type ScheduleRun, type ScheduleStatus, type Session } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { AgentLogo } from '../components/AgentLogo.js';
@@ -267,7 +267,7 @@ function AutomationDetail({ scheduleId, tab, onTab, back, bots, sessions, links,
               )}
             </Section>
             <Section title={t(target.kind === 'bot' ? 'auto8.target.bot' : 'auto8.target.session')} data-testid="auto8-target">
-              <Row leading={<TargetFace target={target} />} label={targetName(schedule, target, t)} help={t(target.kind === 'bot' ? 'auto8.target.botLine' : 'auto8.target.sessionLine')}
+              <Row leading={<TargetFace target={target} />} label={targetName(schedule, target, t)} help={t(target.kind !== 'bot' ? 'auto8.target.sessionLine' : schedule.isolated_session ? 'auto8.target.botApart' : 'auto8.target.botLine')}
                    control={<Button size="sm" icon={<ArrowUpRight />} data-testid="auto8-open-target" onClick={() => links.openTarget(target)}>{t(target.kind === 'bot' ? 'im.openInBot' : 'auto8.openTarget')}</Button>} />
             </Section>
             {/* Who, only where the Host names the one who made it: its target isn't always. */}
@@ -338,7 +338,7 @@ export function NewAutomationDialog({ bots, sessions, fixedSession, onClose, onC
   const [zone, setZone] = useState(systemTimeZone);
   const [kind, setKind] = useState<'bot' | 'session'>(fixedSession ? 'session' : 'bot');
   const [botId, setBotId] = useState(bots[0]?.id ?? '');
-  const sessionChoices = sessions.filter(session => session.archived === 0 && session.type !== 'manager' && !bots.some(bot => bot.sessionId === session.id));
+  const sessionChoices = sessions.filter(session => isListed(session) && !bots.some(bot => bot.sessionId === session.id));
   const [sessionId, setSessionId] = useState(fixedSession?.id ?? sessionChoices[0]?.id ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);

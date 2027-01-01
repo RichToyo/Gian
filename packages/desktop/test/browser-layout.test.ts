@@ -1,73 +1,15 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { registerHooks } from 'node:module';
 import { before, test } from 'node:test';
-import type { BrowserWindow } from 'electron';
-import type { GianBrowserBounds } from '@gian/shared';
+import { loadBrowserController, startBrowser, TestWindow } from './browser-electron.js';
 
-// Resolve only the controller's Electron import to these in-process doubles.
-let BrowserController: typeof import('../src/browser-controller.js').BrowserController;
-before(async () => {
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier === 'electron' && context.parentURL?.endsWith('/browser-controller.ts')) {
-        return { url: import.meta.url, shortCircuit: true };
-      }
-      return next(specifier, context);
-    },
-  });
-  try {
-    ({ BrowserController } = await import('../src/browser-controller.js'));
-  } finally {
-    hooks.deregister();
-  }
-});
+let BrowserController: Awaited<ReturnType<typeof loadBrowserController>>;
+before(async () => { BrowserController = await loadBrowserController(); });
 
-/** Whatever it is asked for, it does nothing. */
-const quiet = (own: object) => new Proxy(own, { get: (target, key) => (key in target ? Reflect.get(target, key) : () => undefined) });
-export const Menu = {}, clipboard = {}, net = {}, protocol = {};
-const display = { scaleFactor: 2 };
-export const screen = { getDisplayMatching: () => display };
-export const session = {
-  fromPartition: () => quiet({ protocol: quiet({ isProtocolHandled: () => false }), webRequest: quiet({}), extensions: quiet({}) }),
-};
-const views: WebContentsView[] = [];
-export class WebContentsView {
-  bounds: GianBrowserBounds | null = null;
-  shown = false;
-  zooms: number[] = [];
-  webContents = quiet(Object.assign(new EventEmitter(), {
-    getURL: () => 'https://example.com/', getTitle: () => 'Example', isDestroyed: () => false, isLoading: () => false,
-    debugger: quiet(new EventEmitter()), navigationHistory: { canGoBack: () => false, canGoForward: () => false },
-    setZoomFactor: (factor: number) => { this.zooms.push(factor); },
-  }));
-  constructor() { views.push(this); }
-  setBounds(bounds: GianBrowserBounds) { this.bounds = bounds; }
-  setVisible(shown: boolean) { this.shown = shown; }
-  setBackgroundColor() {}
-}
-
-/** A window of 1440 by 860 units, and the app in it at a zoom. */
 function open(zoom: number) {
-  const app = { zoom };
-  views.length = 0;
-  const window = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
-    getBounds: () => ({ x: 0, y: 40, width: 1440, height: 860 }), getContentBounds: () => ({ x: 0, y: 40, width: 1440, height: 860 }),
-    contentView: { addChildView() {}, removeChildView() {} },
-    webContents: { getZoomFactor: () => app.zoom },
-  }) as unknown as BrowserWindow;
-  const nothing = () => {};
-  const controller = new BrowserController({
-    window, hostUrl: 'http://127.0.0.1:1', desktopToken: null,
-    stateStore: { load: () => ({ preferences: { home_page: '', restore_last_page: false }, permissions: [], tabs: [] }), save: nothing } as never,
-    extensionStore: { load: () => ({ version: 1, extensions: [] }), save: nothing } as never,
-    pickExtensionDirectory: async () => null, prepareDownload: nothing, revealPath: nothing, openExternalUrl: async () => {},
-    onTabsChanged: nothing, onState: nothing, onFind: nothing, onFindRequested: nothing, onAddressRequested: nothing, onTabCycleRequested: nothing,
-    onDownloadsChanged: nothing, onPermissionsChanged: nothing, onExtensionsChanged: nothing, onPresentationRequested: nothing, onElement: nothing,
-  });
+  const app = new TestWindow(zoom);
+  const { controller, views } = startBrowser(BrowserController, app);
   const { id } = controller.createTab();
-  return { app, controller, id, page: () => views[0]! };
+  return { app, controller, id, page: () => views[0]!, views };
 }
 
 test('the page lies where the app measured its place, whatever the interface zoom', () => {
@@ -122,7 +64,7 @@ test('the page\'s own zoom is not the app\'s', () => {
 });
 
 test('a tab that was closed has no place, and gets no view', () => {
-  const { controller, id } = open(1.1);
+  const { controller, id, views } = open(1.1);
   controller.closeTab(id);
   assert.equal(controller.setLayout(id, { x: 1, y: 1, width: 1, height: 1 }, false), null);
   assert.equal(views.length, 0);

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { Accent } from '@gian/shared';
+import { onStored } from '../other-pages.js';
 import { AVATAR_COLORS } from '../settings/prefs-adapter.js';
 import { useV08Prefs, type OwnerProfile } from '../settings/prefs-adapter.js';
 
@@ -44,6 +45,7 @@ let looks: Record<string, IdentityLook> = readLooks();
 const listeners = new Set<() => void>();
 function emit() { for (const listener of listeners) listener(); }
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
+onStored(LOOK_KEY, () => { looks = readLooks(); emit(); });
 
 /** A colour that stays the same for one identity (by its id). */
 export function seedColor(seed: string): Accent {

@@ -203,6 +203,7 @@ function setup(tool: Tool, { permission = (): ScreenPermissionStatus => 'granted
     createPinWindow: () => assert.fail('No pin'),
     getScreenPermissionStatus: permission,
     showScreenPermissionHelp: async () => { help++; },
+    windowInFront: () => null,
     prepareMainWindow: async () => null, restoreMainWindow: async () => {}, waitForDesktopToSettle: async () => {},
     watchDisplayChanges: listener => { changed.add(listener); return () => { changed.delete(listener); }; },
     registerGlobalShortcut: () => assert.fail('No shortcut'), unregisterGlobalShortcut: () => {},

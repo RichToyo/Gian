@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLaunchConfig, AgentLaunchPreview, ProviderLaunchCatalog, UserAgentStatus } from '@gian/shared';
@@ -82,6 +82,8 @@ interface Host {
   requests: string[];
   /** GET /launch's runtimeInstalledAt (Host 45cd3f12); null for a custom runtime. */
   installedAt?: string | null;
+  /** A preview of these arguments answers after this. */
+  previewing?: (args: string[]) => Promise<void> | undefined;
   /** A probe answers after this. */
   probing?: Promise<void>;
 }
@@ -152,6 +154,7 @@ function stubHost(host: Host) {
       }
       if (route === 'launch-preview') {
         host.previews.push(String(init?.body ?? ''));
+        await host.previewing?.(body.launch.customArgs);
         return json(preview(host, body));
       }
       if (route === 'check-runtime') return json({ agent: current });
@@ -222,6 +225,49 @@ describe('Agent launch editor (v0.8.2 WS-4c)', () => {
     expect(within(tab).getByTestId('agent-env-gian').textContent).toContain('CLAUDE_CONFIG_DIR=~/.gian/agents/claude');
     expect(within(tab).getByTestId('agent-preview-command').textContent).toContain('LOG_LEVEL=info MY_API_TOKEN=•••• /home/sample');
     expect(screen.queryByTestId('agent-launch-dirty')).toBeNull();
+  });
+
+  it('a Host that is slow with a preview: one question at a time, and an answer about older arguments never counts for the new ones', async () => {
+    const release: Record<string, () => void> = {};
+    let running = 0, most = 0;
+    render({ previewing: args => {
+      if (args.includes('Answer briefly.')) return undefined;
+      most = Math.max(most, running += 1);
+      return new Promise(done => { release[args.join(' ')] = () => { running -= 1; done(); }; });
+    } });
+    const tab = await openEditor();
+    const add = (text: string) => {
+      if (!within(tab).queryByTestId('agent-arg-input')) fireEvent.click(within(tab).getByTestId('agent-arg-add'));
+      fireEvent.change(within(tab).getByTestId('agent-arg-input'), { target: { value: text } });
+      fireEvent.keyDown(within(tab).getByTestId('agent-arg-input'), { key: 'Enter' });
+    };
+    const shown = () => within(tab).getByTestId('agent-preview-command').textContent;
+    fireEvent.click(within(tab).getByTestId('agent-args-reset'));
+    add('--max-turns 1');
+    await waitFor(() => expect(Object.keys(release)).toEqual(['--max-turns 1']));
+    add('--debug');
+    await act(async () => { await new Promise(done => setTimeout(done, 400)); });
+    add('--note one');
+    await act(async () => { await new Promise(done => setTimeout(done, 400)); });
+    expect(Object.keys(release)).toEqual(['--max-turns 1']);
+    // What was typed in between is never asked.
+    await act(async () => { release['--max-turns 1']!(); });
+    await waitFor(() => expect(Object.keys(release)).toEqual(['--max-turns 1', '--max-turns 1 --debug --note one']));
+    expect(shown()).not.toContain('--max-turns 1');
+    await act(async () => { release['--max-turns 1 --debug --note one']!(); });
+    await waitFor(() => expect(shown()).toMatch(/--max-turns 1 --debug --note one$/));
+    expect(most).toBe(1);
+  });
+
+  it('another agent doesn’t wait for the preview of the one before', async () => {
+    const other = agent({ id: 'agent-other', name: 'Other', launch: { ...SAVED_LAUNCH, customArgs: ['--debug'] } });
+    render({ agents: [agent(), other], previewing: args => (args.includes('--debug') ? undefined : new Promise(() => {})) });
+    await screen.findByTestId('agent-launch-tab');
+    await waitFor(() => expect(host.previews).toHaveLength(1));
+    fireEvent.click(screen.getByTestId('agent-row-agent-other'));
+    await waitFor(() => expect(host.previews).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId('agent-preview-card').getAttribute('data-state')).toBe('ready'));
+    expect(screen.getByTestId('agent-preview-command').textContent).toMatch(/--debug/);
   });
 
   it('never lets a saved secret reach the DOM, storage, the console or operation history', async () => {

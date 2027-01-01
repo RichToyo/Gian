@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { loadLocalFolder, loadTree, noLocalFiles } from '../api.js';
+import { carries } from '../workbench/carry.js';
 
 /**
  * Where a Session's File sidebar is looking (Q19, B4.4, mock 8 `pbar`).
@@ -171,6 +172,10 @@ export async function completeFolder(input: string, home: string | null, base: s
 const locations = new Map<string, string>();
 const listeners = new Set<() => void>();
 let revision = 0;
+carries<string>('folder', {
+  pack: ref => (ref.kind === 'chat' ? locations.get(ref.sessionId) : undefined),
+  unpack: (folder, ref) => { if (ref.kind === 'chat') locations.set(ref.sessionId, folder); },
+});
 const RECENT_KEY = 'gian.v08.recentFolders';
 const RECENT_MAX = 6;
 

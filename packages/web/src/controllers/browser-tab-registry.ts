@@ -14,6 +14,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { GianBrowserTabSnapshot, GianBrowserTabsSnapshot } from '@gian/shared';
+import { browserHere, onBrowserHere } from '../browser-here.js';
 import { desktopBridge } from '../desktop-bridge.js';
 
 const EMPTY: ReadonlyMap<string, GianBrowserTabSnapshot> = new Map();
@@ -68,16 +69,28 @@ function apply(snapshot: GianBrowserTabsSnapshot): void {
   for (const listener of listeners) listener();
 }
 
+/** The tabs of the Browser, while it is in this window. */
+function follow(): () => void {
+  const browser = browserHere();
+  if (!browser) return () => undefined;
+  const off = browser.subscribeTabs(apply);
+  void browser.listTabs().then(apply, () => {});
+  return off;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (!unsubscribe) {
-    const browser = desktopBridge()?.browser;
-    if (browser) {
-      unsubscribe = browser.subscribeTabs(apply);
-      void browser.listTabs().then(apply, () => {});
-      window.addEventListener('focus', lookAgain);
-      document.addEventListener('visibilitychange', lookAgain);
-    }
+  if (!unsubscribe && desktopBridge()?.browser) {
+    let off = follow();
+    const offHere = onBrowserHere(() => {
+      off();
+      forget();
+      lookAgain();
+      off = follow();
+    });
+    unsubscribe = () => { off(); offHere(); };
+    window.addEventListener('focus', lookAgain);
+    document.addEventListener('visibilitychange', lookAgain);
   }
   return () => {
     listeners.delete(listener);
@@ -86,13 +99,17 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+function forget(): void {
+  revision = -1;
+  current = EMPTY;
+}
+
 function stop(): void {
   unsubscribe?.();
   unsubscribe = null;
   window.removeEventListener('focus', lookAgain);
   document.removeEventListener('visibilitychange', lookAgain);
-  revision = -1;
-  current = EMPTY;
+  forget();
   lookForAgents();
 }
 

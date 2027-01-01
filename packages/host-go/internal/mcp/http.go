@@ -222,6 +222,8 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch rpcReq.Method {
 	case "initialize":
+		// The Antigravity connector tells sessions apart by these words: see
+		// TestGreetingTellsSessionKinds before changing them.
 		instructions := "Gian Tool MCP Server. Use canonical Gian tools or gian_call to interact with Gian Host."
 		if bot {
 			instructions = paprompt.TypedTools
@@ -242,7 +244,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.7",
+				"version": "0.8.8",
 			},
 			"instructions": instructions,
 		})

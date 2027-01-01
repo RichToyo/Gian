@@ -59,6 +59,7 @@ func (d *ChannelDriver) VerifyBotMessageMembership(ctx context.Context, botID, m
 	if d == nil || d.rt == nil {
 		return errors.New("IM V2 runtime unavailable")
 	}
+	messageID = normalizeEnvelopeMessageID(messageID)
 	actor := d.botActor(ctx, botID)
 	botCtx := sdk.WithAsBot(ctx, actor.ID)
 	convID, err := d.rt.findMessageConversationAs(botCtx, messageID)
@@ -70,7 +71,8 @@ func (d *ChannelDriver) VerifyBotMessageMembership(ctx context.Context, botID, m
 
 // CheckChannelEntryOwnership implements mcp.IMVerifier for IM V2 channel/thread entries.
 func (d *ChannelDriver) CheckChannelEntryOwnership(ctx context.Context, botID, targetID string, live pa.TurnOrigin) (found bool, owns bool, err error) {
-	if d == nil || d.rt == nil || strings.TrimSpace(targetID) == "" {
+	targetID = normalizeEnvelopeMessageID(targetID)
+	if d == nil || d.rt == nil || targetID == "" {
 		return false, false, nil
 	}
 	actor := d.botActor(ctx, botID)
@@ -126,8 +128,10 @@ func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadReque
 		return nil, err
 	}
 	actor := d.botActor(ctx, req.BotID)
-	rootID, cursor := strings.TrimSpace(req.RootID), strings.TrimSpace(req.Cursor)
-	page, start, rootMsg, err := d.readPage(sdk.WithAsBot(ctx, actor.ID), conv.ID, rootID, cursor, strings.TrimSpace(req.Around), req.Limit)
+	rootID := normalizeEnvelopeMessageID(req.RootID)
+	cursor := normalizeEnvelopeMessageID(req.Cursor)
+	around := normalizeEnvelopeMessageID(req.Around)
+	page, start, rootMsg, err := d.readPage(sdk.WithAsBot(ctx, actor.ID), conv.ID, rootID, cursor, around, req.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -290,11 +294,12 @@ func (d *ChannelDriver) enrichReadMessage(ctx context.Context, convID, botMember
 // returning a {"reactions": [...]} envelope (fixing the V1 bare-array/wrong-actor bug).
 func (d *ChannelDriver) ReactEntry(ctx context.Context, req pa.ChannelReactRequest) (any, error) {
 	actor := d.botActor(ctx, req.BotID)
-	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), req.EntryID)
+	entryID := normalizeEnvelopeMessageID(req.EntryID)
+	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), entryID)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
-	reactions, err := d.rt.setReactionAs(ctx, actor, convID, req.EntryID, req.Emoji, req.Present)
+	reactions, err := d.rt.setReactionAs(ctx, actor, convID, entryID, req.Emoji, req.Present)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
@@ -304,11 +309,12 @@ func (d *ChannelDriver) ReactEntry(ctx context.Context, req pa.ChannelReactReque
 // ReplyChannel implements pa.ChannelDriver.
 func (d *ChannelDriver) ReplyChannel(ctx context.Context, req pa.ChannelReplyRequest) (any, error) {
 	actor := d.botActor(ctx, req.BotID)
-	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), req.RootID)
+	rootID := normalizeEnvelopeMessageID(req.RootID)
+	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), rootID)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
-	return d.sendAsBot(ctx, req.BotID, convID, req.Text, req.RootID, req.AlsoSend, req.MentionedBotIDs, nil)
+	return d.sendAsBot(ctx, req.BotID, convID, req.Text, rootID, req.AlsoSend, req.MentionedBotIDs, nil)
 }
 
 // PostChannel implements pa.ChannelDriver.
@@ -356,7 +362,7 @@ func (d *ChannelDriver) sendAsBot(ctx context.Context, botID, convID, text, root
 		}
 		mentions = append(mentions, d.rt.memberForID(id).Actor)
 	}
-	cleanRoot := strings.TrimSpace(rootID)
+	cleanRoot := normalizeEnvelopeMessageID(rootID)
 	actor := d.botActor(ctx, botID)
 	msg, err := d.rt.path.say(sdk.WithAsBot(ctx, actor.ID), botID, contract.SendMessageCmd{
 		ClientMsgID:    uuid.NewString(),
@@ -486,7 +492,7 @@ func (d *ChannelDriver) callSend(ctx context.Context, botID string, params map[s
 	if err != nil {
 		return nil, err
 	}
-	rootID := paramString(params, "root_id")
+	rootID := normalizeEnvelopeMessageID(paramString(params, "root_id"))
 	if paramBool(params, "top_level") && rootID != "" {
 		return nil, fmt.Errorf("%w: top_level cannot be true with root_id", pa.ErrInvalidArgument)
 	}
@@ -529,7 +535,7 @@ func (d *ChannelDriver) callSend(ctx context.Context, botID string, params map[s
 func (d *ChannelDriver) callManageMessage(ctx context.Context, botID string, params map[string]any) (any, error) {
 	actor := d.botActor(ctx, botID)
 	convID := paramString(params, "conversation_id")
-	msgID := paramString(params, "message_id")
+	msgID := normalizeEnvelopeMessageID(paramString(params, "message_id"))
 	if convID == "" {
 		found, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), msgID)
 		if err != nil {
@@ -825,6 +831,22 @@ func mapSDKErrorToPA(err error) error {
 	default:
 		return err
 	}
+}
+
+// normalizeEnvelopeMessageID strips a single accidental leading "msg:" or
+// "root:" IM envelope prefix from a message or thread ID while preserving
+// fail-closed behavior for bare prefixes such as "msg:" or "root:".
+func normalizeEnvelopeMessageID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for _, prefix := range []string{"msg:", "root:"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			if rest := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)); rest != "" {
+				return rest
+			}
+			return trimmed
+		}
+	}
+	return trimmed
 }
 
 func paramString(params map[string]any, key string) string {

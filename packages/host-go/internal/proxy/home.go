@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/systemproxy"
 )
 
 var (
@@ -434,7 +435,14 @@ func BuildProxyChildEnv(baseEnv []string, opts ProxyEnvOptions) ([]string, strin
 		userHome, _ = os.UserHomeDir()
 	}
 
-	overrides := make(map[string]string)
+	proxyBase := append([]string{}, baseEnv...)
+	for k, v := range opts.ExtraOverrides {
+		proxyBase = append(proxyBase, k+"="+v)
+	}
+	overrides := systemproxy.Environment(proxyBase)
+	if overrides == nil {
+		overrides = make(map[string]string)
+	}
 	for k, v := range ProviderRuntimeEnvironment(pluginID) {
 		overrides[k] = v
 	}
@@ -455,7 +463,7 @@ func BuildProxyChildEnv(baseEnv []string, opts ProxyEnvOptions) ([]string, strin
 		}
 	}
 	if upperNP != "" || lowerNP != "" {
-		merged := mergeTwoNoProxy(upperNP, lowerNP)
+		merged := mergeTwoNoProxy(overrides["NO_PROXY"], mergeTwoNoProxy(upperNP, lowerNP))
 		overrides["NO_PROXY"] = merged
 		overrides["no_proxy"] = merged
 	}

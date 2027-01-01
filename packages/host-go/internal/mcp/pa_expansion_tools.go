@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pamemory"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
 
@@ -46,6 +47,10 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 		return d.updatePABot(ctx, reqID, targetID, params), true
 	case "pa.bots.list":
 		return d.listPABots(ctx, reqID), true
+	case "pa.connectors.create":
+		return d.createLifecycleConnector(ctx, reqID, botID, params), true
+	case "pa.deadline":
+		return d.createLifecycleDeadline(ctx, reqID, botID, params, origin), true
 	case "pa.job.cancel":
 		jobID := strParam(params, "job_id")
 		var ownerID string
@@ -59,7 +64,13 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 		if ownerID != botID {
 			return errResult(reqID, ErrCodePermissionDenied, "caller cannot cancel another bot's job"), true
 		}
-		job, stopErrors, err := d.pa.CancelJob(ctx, jobID)
+		var job pa.Job
+		var stopErrors []string
+		if stale, _ := params["stale_only"].(bool); stale {
+			job, stopErrors, err = d.pa.CancelStaleJob(ctx, jobID)
+		} else {
+			job, stopErrors, err = d.pa.CancelJob(ctx, jobID)
+		}
 		if err != nil {
 			return mapPAError(reqID, err), true
 		}
@@ -86,8 +97,112 @@ func (d *Dispatcher) execPAExpansion(ctx context.Context, actor Actor, reqID, me
 			return mapPAError(reqID, err), true
 		}
 		return okResult(reqID, map[string]any{"path": written, "mode": mode}), true
+	case "pa.memory.claims.record":
+		if !d.verifiedPABotTurn(ctx, actor, botID, origin) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.claims.record requires a verified active PA bot turn"), true
+		}
+		return d.execMemoryClaimRecord(ctx, actor, reqID, botID, params), true
+	case "pa.memory.claims.search":
+		if !d.verifiedPABotTurn(ctx, actor, botID, origin) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.claims.search requires a verified active PA bot turn"), true
+		}
+		return d.execMemoryClaimSearch(ctx, reqID, botID, params), true
+	case "pa.memory.claims.forget":
+		if !d.verifiedPABotTurn(ctx, actor, botID, origin) {
+			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.claims.forget requires a verified active PA bot turn"), true
+		}
+		return d.execMemoryClaimForget(ctx, reqID, botID, params), true
 	default:
 		return ToolResult{}, false
+	}
+}
+
+func (d *Dispatcher) memoryClaimsStore() *pamemory.Store {
+	return pamemory.NewStore(d.db, pamemory.WithClock(d.clock), pamemory.WithLogger(d.logger), pamemory.WithBus(d.bus))
+}
+
+func (d *Dispatcher) execMemoryClaimRecord(ctx context.Context, actor Actor, reqID, botID string, params map[string]any) ToolResult {
+	in := pamemory.RecordClaimInput{
+		BotID:             botID,
+		Subject:           strParam(params, "subject"),
+		Scope:             strParam(params, "scope"),
+		Kind:              pamemory.ClaimKind(strParam(params, "kind")),
+		Content:           strParam(params, "content"),
+		EffectiveAt:       strParam(params, "effective_at"),
+		KnownAt:           strParam(params, "known_at"),
+		SupersedesClaimID: strParam(params, "supersedes_claim_id"),
+		SourceMsgID:       strParam(params, "source_msg_id"),
+		SourceSessionID:   strParam(params, "source_session_id"),
+		SourcePath:        strParam(params, "source_path"),
+	}
+	if in.SourceSessionID == "" && actor.SessionID != "" {
+		in.SourceSessionID = actor.SessionID
+	}
+	if rawConf, ok := params["confidence"]; ok && rawConf != nil {
+		switch v := rawConf.(type) {
+		case float64:
+			c := v
+			in.Confidence = &c
+		case int:
+			c := float64(v)
+			in.Confidence = &c
+		case int64:
+			c := float64(v)
+			in.Confidence = &c
+		default:
+			return errResult(reqID, ErrCodeInvalidArgument, "confidence must be a number between 0 and 1")
+		}
+	}
+	res, err := d.memoryClaimsStore().RecordClaim(ctx, in)
+	if err != nil {
+		return mapPAMemoryError(reqID, err)
+	}
+	return okResult(reqID, res)
+}
+
+func (d *Dispatcher) execMemoryClaimSearch(ctx context.Context, reqID, botID string, params map[string]any) ToolResult {
+	includeHistory, _ := params["include_history"].(bool)
+	res, err := d.memoryClaimsStore().SearchClaims(ctx, pamemory.SearchClaimsInput{
+		BotID:          botID,
+		Query:          strParam(params, "query"),
+		Scope:          strParam(params, "scope"),
+		Kind:           pamemory.ClaimKind(strParam(params, "kind")),
+		Subject:        strParam(params, "subject"),
+		Limit:          intParam(params, "limit", 0),
+		IncludeHistory: includeHistory,
+		Cursor:         strParam(params, "cursor"),
+	})
+	if err != nil {
+		return mapPAMemoryError(reqID, err)
+	}
+	return okResult(reqID, res)
+}
+
+func (d *Dispatcher) execMemoryClaimForget(ctx context.Context, reqID, botID string, params map[string]any) ToolResult {
+	res, err := d.memoryClaimsStore().ForgetClaimChain(ctx, pamemory.ForgetClaimInput{
+		BotID:   botID,
+		ClaimID: strParam(params, "claim_id"),
+		Subject: strParam(params, "subject"),
+		Scope:   strParam(params, "scope"),
+	})
+	if err != nil {
+		return mapPAMemoryError(reqID, err)
+	}
+	return okResult(reqID, res)
+}
+
+func mapPAMemoryError(reqID string, err error) ToolResult {
+	switch {
+	case errors.Is(err, pamemory.ErrInvalidArgument):
+		return errResult(reqID, ErrCodeInvalidArgument, err.Error())
+	case errors.Is(err, pamemory.ErrNotFound):
+		return errResult(reqID, ErrCodeNotFound, err.Error())
+	case errors.Is(err, pamemory.ErrConflict):
+		return errResult(reqID, ErrCodeConflict, err.Error())
+	case errors.Is(err, pamemory.ErrPermissionDenied):
+		return errResult(reqID, ErrCodePermissionDenied, err.Error())
+	default:
+		return errResult(reqID, ErrCodeInternalError, "memory claims operation failed")
 	}
 }
 
@@ -99,7 +214,7 @@ func (d *Dispatcher) verifiedPABotTurn(ctx context.Context, actor Actor, botID s
 	if actor.Role != RolePABot || !validPAScope(actor.SearchScope) || !validPAScope(origin.Scope) {
 		return false
 	}
-	verifiedOrigin, verified, err := d.pa.VerifiedActiveOrigin(ctx, botID)
+	verifiedOrigin, verified, err := d.pa.VerifiedSessionTurnOrigin(ctx, botID, actor.SessionID)
 	return err == nil && verified && validPAScope(verifiedOrigin.Scope)
 }
 

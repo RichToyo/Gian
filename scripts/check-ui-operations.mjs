@@ -133,6 +133,9 @@ export const REST_MUTATION_TO_OPERATION = {
   testConnector: ['connector.test'],
   saveMcpAgentPermission: ['connector.setAgentPermission'],
   savePaBotMcpOptOuts: ['connector.setOptOut'],
+  // How the bots pick an agent (v0.8.8): operations/delegation.ts.
+  saveRoutingProfile: ['delegation.save'],
+  resetRoutingProfile: ['delegation.reset'],
   // Bots (0.7): every write under /api/pa (operations/bots.ts).
   createPaBot: ['bot.create'],
   ensurePaBotConversation: ['bot.ensureConversation'],
@@ -148,6 +151,8 @@ export const REST_MUTATION_TO_OPERATION = {
   rotatePaBotConnector: ['bot.rotateConnector'],
   revokePaBotConnector: ['bot.revokeConnector'],
   savePaBotMemoryFile: ['bot.saveMemoryFile'],
+  savePaBotFact: ['bot.saveFact'],
+  forgetPaBotFact: ['bot.forgetFact'],
   cancelPaJobRequest: ['bot.cancelJob'],
   setPaBotReaction: ['bot.channel.react'],
   // Slack Bridge (v0.8.2 WS-3d): every /api/slack-bridge write (operations/slack-bridge.ts).

@@ -55,6 +55,7 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/fork", m.handleForkSession)
 	mux.HandleFunc("POST /api/sessions/{id}/stop", m.handleStopSession)
 	mux.HandleFunc("POST /api/sessions/{id}/messages", m.handleSendMessage)
+	mux.HandleFunc("GET /api/sessions/{id}/sends/{sendId}", m.handleSendStatus)
 	mux.HandleFunc("GET /api/sessions/{id}/interactions", m.handleListInteractions)
 	mux.HandleFunc("POST /api/sessions/{id}/interactions/{interactionId}/respond", m.handleRespondInteraction)
 	mux.HandleFunc("GET /api/sessions/{id}/sidechats", m.handleListSidechats)
@@ -1194,7 +1195,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.7"
+	return "0.8.8"
 }
 
 func managedRuntimeUpdateAvailable(active *catalog.ManagedRuntimeGeneration, latest *catalog.CertifiedRuntimeCombination) bool {
@@ -2985,6 +2986,7 @@ func (m *Manager) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	m.isolatedAgentChange()
 	status := m.agentToWire(r.Context(), updated)
 	writeJSON(w, http.StatusOK, agentMutationResponse{
 		UserAgentStatusWire: status,
@@ -3013,6 +3015,7 @@ func (m *Manager) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	m.isolatedAgentChange()
 	if m.secretStore != nil {
 		launchCfg := agentlaunch.ParsePersistedConfig(existing.LaunchJSON)
 		if len(launchCfg.SecretEnvKeys) > 0 {
@@ -3420,6 +3423,10 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func writeDomainError(w http.ResponseWriter, err error) {
+	if code := connectorErrorCode(err); code != "" {
+		writeJSON(w, connectorErrorStatus(code), map[string]string{"code": code, "error": err.Error()})
+		return
+	}
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, storage.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})

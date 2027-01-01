@@ -8,6 +8,7 @@
  * open twice, opening it again brings its tab to the front. So a tab is found
  * by what it shows (`id`, from `tabKey`).
  */
+import { ONE_PANE } from './this-window.js';
 
 /** What a Summary / side chat / detail tab shows for a conversation. The
  *  panel request is the chat panel's own (presentation/chat-panel.ts); the
@@ -36,8 +37,10 @@ export type TabRef =
    *  Automations · Connectors, with the `.botpane`. */
   | { kind: 'bot'; botId: string }
   /** A file in the editor. `path` is inside its working tree; without one it
-   *  is absolute, and the file is for reading. */
-  | { kind: 'file'; workingTreeId: string | null; path: string }
+   *  is absolute, and the file is for reading. `line`: opened at it. */
+  | { kind: 'file'; workingTreeId: string | null; path: string; line?: number | null }
+  /** A picture or a file sent in a conversation, in a window without Preview. */
+  | { kind: 'attachment'; key: string; name: string; url: string; type?: string; size?: number }
   /** A Side Chat of a conversation, as its own tab. */
   | { kind: 'sidechat'; sideChatId: string; parentSessionId: string }
   /** A channel or DM (0.7.4, only on a Host that serves the channel reads;
@@ -135,6 +138,7 @@ export function tabKey(ref: TabRef | PageRef): string {
     case 'sidechat': return `sidechat:${ref.sideChatId}`;
     case 'conversation': return `conversation:${ref.channelId}`;
     case 'im': return `im:${ref.view}`;
+    case 'attachment': return `attachment:${ref.key}`;
   }
 }
 
@@ -202,8 +206,9 @@ export function otherPaneSide(state: WorkbenchState, paneId: string): 'left' | '
 }
 
 /** Two panes: the pane opposite `paneId`. One pane: a new pane is added on
- *  the right. */
+ *  the right. A window for one pane has no other: it is the same one. */
 export function ensureOtherPane(state: WorkbenchState, paneId: string): { state: WorkbenchState; paneId: string } {
+  if (ONE_PANE) return { state, paneId };
   const existing = otherPaneId(state, paneId);
   if (existing) return { state, paneId: existing };
   const id = nextPaneId(state);
@@ -350,7 +355,14 @@ export function closeTabs(state: WorkbenchState, ids: Iterable<string>): Workben
     return ref ? [{ ref, paneId: pane.id, index }] : [];
   }).reverse());
   const closed = [...(state.closed ?? []).filter(old => !closing.some(({ ref }) => tabKey(ref) === tabKey(old.ref))), ...closing].slice(-CLOSED_LIMIT);
-  return { ...next, closed, ...(next.panes.every(pane => pane.tabs.length === 0) ? { emptied: true as const } : {}) };
+  return { ...next, closed, ...emptied(next) };
+}
+const emptied = (state: WorkbenchState) => (state.panes.every(pane => pane.tabs.length === 0) ? { emptied: true as const } : {});
+
+/** The tab is in another window now: gone as if closed, but not to be opened again here. */
+export function takeOut(state: WorkbenchState, id: string): WorkbenchState {
+  const next = dropTabs(state, new Set([id]));
+  return next === state ? state : { ...next, ...emptied(next) };
 }
 
 /** The tab "Reopen closed tab" opens: the last one closed that isn't open again
@@ -440,7 +452,7 @@ export function splitTab(state: WorkbenchState, id: string): WorkbenchState {
   if (!found) return state;
   if (state.panes.length === 1 && found.pane.tabs.length === 1) return state;
   const { state: withPane, paneId } = ensureOtherPane(state, found.pane.id);
-  return moveTab(withPane, id, paneId);
+  return paneId === found.pane.id ? state : moveTab(withPane, id, paneId);
 }
 
 /** Drop a tab on the right part of a single pane: a new pane on the right. */
@@ -479,6 +491,7 @@ export function isPersistable(ref: TabRef): boolean {
 export function persistedRef(ref: TabRef): TabRef {
   // A document comes back by path; its store id is gone with the session.
   if (ref.kind === 'doc') return { kind: 'doc', docId: null, path: ref.path, ...(ref.name ? { name: ref.name } : {}) };
+  if (ref.kind === 'file') return { kind: 'file', workingTreeId: ref.workingTreeId, path: ref.path };
   return ref;
 }
 
@@ -570,6 +583,8 @@ function validRef(value: unknown): value is TabRef {
   if (!value || typeof value !== 'object') return false;
   const ref = value as Record<string, unknown>;
   switch (ref.kind) {
+    // What was only picked, and not sent yet, is gone with its page.
+    case 'attachment': return typeof ref.key === 'string' && typeof ref.name === 'string' && typeof ref.url === 'string' && ref.url.startsWith('/');
     case 'chat': return typeof ref.sessionId === 'string' && ref.sessionId.length > 0;
     case 'new-chat': return true;
     case 'conversation': return typeof ref.channelId === 'string' && ref.channelId.length > 0;

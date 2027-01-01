@@ -170,6 +170,10 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 			cmd = "agy"
 		case "io.minimax.code":
 			cmd = "mcode"
+		case "works.earendil.pi":
+			cmd = "pi"
+		case "ai.deepseek.harness":
+			cmd = "dsh"
 		default:
 			cmd = canon
 		}
@@ -189,6 +193,31 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 		managedArgs, effectiveArgs = BuildCodexAppServerArgs(customArgs)
 	case "io.gian.antigravity":
 		managedArgs, effectiveArgs = BuildAntigravityACPArgs(customArgs)
+	case "kimi":
+		managedArgs = []ManagedArgToken{{Token: "web"}, {Token: "--json"}, {Token: "--no-open"}, {Token: "--port"}, {Token: "0"}, {Token: "--host"}, {Token: "127.0.0.1"}, {Token: "--log-level"}, {Token: "silent"}}
+		for _, m := range managedArgs {
+			effectiveArgs = append(effectiveArgs, m.Token)
+		}
+		effectiveArgs = append(effectiveArgs, customArgs...)
+	case "grok":
+		managedArgs = []ManagedArgToken{{Token: "agent"}, {Token: "--no-leader"}, {Token: "stdio"}}
+		effectiveArgs = append(effectiveArgs, customArgs...)
+		for _, m := range managedArgs {
+			effectiveArgs = append(effectiveArgs, m.Token)
+		}
+	case "ai.deepseek.harness":
+		managedArgs = []ManagedArgToken{{Token: "--profile"}, {Token: "<managed profile>", Placeholder: true}, {Token: "--patch"}, {Token: "<managed patch>", Placeholder: true}}
+		if isRuntimeScript(cmd) {
+			effectiveArgs = append(effectiveArgs, "--expose-internals", cmd)
+			cmd = proxy.ResolveNodeBinary(os.Getenv)
+		}
+		for _, m := range managedArgs {
+			effectiveArgs = append(effectiveArgs, m.Token)
+		}
+		effectiveArgs = append(effectiveArgs, customArgs...)
+	case "works.earendil.pi":
+		managedArgs = []ManagedArgToken{{Token: "--mode"}, {Token: "rpc"}}
+		effectiveArgs = append([]string{"--mode", "rpc"}, customArgs...)
 	case "com.zhipu.zcode":
 		if in.BinaryPath == "" {
 			cmd = "zcode"
@@ -200,6 +229,7 @@ func BuildLaunchSpec(in LaunchBuildInput) LaunchSpec {
 		for _, token := range effectiveArgs {
 			managedArgs = append(managedArgs, ManagedArgToken{Token: token})
 		}
+		effectiveArgs = append(effectiveArgs, customArgs...)
 	case "io.minimax.code":
 		managedArgs = []ManagedArgToken{{Token: "acp"}}
 		effectiveArgs = append([]string{"acp"}, customArgs...)

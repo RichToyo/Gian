@@ -27,6 +27,7 @@ type MemoryReviewRequest struct {
 	MemoryDir        string
 	Timezone         string
 	ExistingReviewID string
+	IsolatedSession  *bool
 }
 
 func (e *Engine) SetMemoryReviewScheduler(s MemoryReviewScheduler) {
@@ -56,9 +57,11 @@ func (e *Engine) EnsureMemoryReviewSchedule(ctx context.Context, botID string) (
 	if err != nil {
 		return "", err
 	}
+	isolated := e.MemoryReviewIsolatedDefault(ctx)
 	id, err := e.memoryReviewScheduler.EnsureMemoryReview(ctx, MemoryReviewRequest{
 		BotID: botID, SessionID: bot.SessionID, MemoryDir: dir,
 		Timezone: e.clock().Location().String(), ExistingReviewID: existing,
+		IsolatedSession: &isolated,
 	})
 	if err != nil {
 		return "", err

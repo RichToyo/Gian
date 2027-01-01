@@ -49,43 +49,49 @@ func (e *CommandError) Error() string { return e.Message }
 type SubscribeHandler func(ctx context.Context, client *Client, sessionID string)
 
 type registeredCommand struct {
+	control  bool
+	dispatch bool
 	mutating bool
 	handler  CommandHandler
 }
 
 // HubOptions configures the WebSocket Hub with explicit dependency injection.
 type HubOptions struct {
-	ValidateToken    TokenValidator
-	StateSync        StateSyncProvider
-	BadgeCount       BadgeProvider
-	AttentionLookup  AttentionLookupProvider
-	AllowedOrigins   []string
-	Logger           *slog.Logger
-	MaxBufferedBytes int64
-	WriteTimeout     time.Duration
-	HandshakeTimeout time.Duration
-	PingInterval     time.Duration
-	PongWait         time.Duration
-	CheckOrigin      func(r *http.Request) bool
+	ValidateToken          TokenValidator
+	StateSync              StateSyncProvider
+	BadgeCount             BadgeProvider
+	AttentionLookup        AttentionLookupProvider
+	AllowedOrigins         []string
+	Logger                 *slog.Logger
+	MaxBufferedBytes       int64
+	MaxWholeBufferedBytes  int64
+	MaxWholeBufferedFrames int
+	WriteTimeout           time.Duration
+	HandshakeTimeout       time.Duration
+	PingInterval           time.Duration
+	PongWait               time.Duration
+	CheckOrigin            func(r *http.Request) bool
 }
 
 // Hub manages WebSocket connections in dual modes (`full` and `attention`),
 // tracks ALL upgraded sockets (authenticated and unauthenticated) for clean shutdown,
 // enforces trusted origins, absolute pre-auth deadlines, subscribe-and-buffer snapshot
 // consistency, final attention delivery validation, logout token revocation, and
-// separated initial-snapshot vs 1 MiB incremental backpressure accounting.
+// separated initial-snapshot, bounded whole-frame, and 1 MiB incremental backpressure accounting.
 type Hub struct {
-	validateToken    TokenValidator
-	stateSync        StateSyncProvider
-	badgeCount       BadgeProvider
-	attentionLookup  AttentionLookupProvider
-	logger           *slog.Logger
-	maxBufferedBytes int64
-	writeTimeout     time.Duration
-	handshakeTimeout time.Duration
-	pingInterval     time.Duration
-	pongWait         time.Duration
-	upgrader         websocket.Upgrader
+	validateToken          TokenValidator
+	stateSync              StateSyncProvider
+	badgeCount             BadgeProvider
+	attentionLookup        AttentionLookupProvider
+	logger                 *slog.Logger
+	maxBufferedBytes       int64
+	maxWholeBufferedBytes  int64
+	maxWholeBufferedFrames int
+	writeTimeout           time.Duration
+	handshakeTimeout       time.Duration
+	pingInterval           time.Duration
+	pongWait               time.Duration
+	upgrader               websocket.Upgrader
 
 	mu       sync.RWMutex
 	allConns map[*Client]struct{} // ALL upgraded connections (including unauthenticated)
@@ -93,6 +99,12 @@ type Hub struct {
 	commands map[string]registeredCommand
 	followed SubscribeHandler
 	closed   bool
+
+	dispatchCtx      context.Context
+	dispatchCancel   context.CancelFunc
+	dispatchWG       sync.WaitGroup
+	activeDispatches int
+	activeControls   int
 }
 
 // NewHub constructs a clean WebSocket Hub with no global state.
@@ -100,6 +112,17 @@ func NewHub(opts HubOptions) *Hub {
 	maxBuf := opts.MaxBufferedBytes
 	if maxBuf <= 0 {
 		maxBuf = MaxBufferedBytes
+	}
+	maxWholeBuf := opts.MaxWholeBufferedBytes
+	if maxWholeBuf <= 0 {
+		maxWholeBuf = MaxWholeBufferedBytes
+		if maxBuf*8 > maxWholeBuf {
+			maxWholeBuf = maxBuf * 8
+		}
+	}
+	maxWholeFrames := opts.MaxWholeBufferedFrames
+	if maxWholeFrames <= 0 {
+		maxWholeFrames = MaxWholeBufferedFrames
 	}
 	writeTimeout := opts.WriteTimeout
 	if writeTimeout <= 0 {
@@ -148,17 +171,22 @@ func NewHub(opts HubOptions) *Hub {
 		}
 	}
 
+	dispatchCtx, dispatchCancel := context.WithCancel(context.Background())
 	return &Hub{
-		validateToken:    validateToken,
-		stateSync:        opts.StateSync,
-		badgeCount:       badgeCount,
-		attentionLookup:  attentionLookup,
-		logger:           logger,
-		maxBufferedBytes: maxBuf,
-		writeTimeout:     writeTimeout,
-		handshakeTimeout: handshakeTimeout,
-		pingInterval:     pingInterval,
-		pongWait:         pongWait,
+		dispatchCtx:            dispatchCtx,
+		dispatchCancel:         dispatchCancel,
+		validateToken:          validateToken,
+		stateSync:              opts.StateSync,
+		badgeCount:             badgeCount,
+		attentionLookup:        attentionLookup,
+		logger:                 logger,
+		maxBufferedBytes:       maxBuf,
+		maxWholeBufferedBytes:  maxWholeBuf,
+		maxWholeBufferedFrames: maxWholeFrames,
+		writeTimeout:           writeTimeout,
+		handshakeTimeout:       handshakeTimeout,
+		pingInterval:           pingInterval,
+		pongWait:               pongWait,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -347,10 +375,10 @@ func (h *Hub) Broadcast(msg OutboundMessage) {
 	}
 
 	for _, c := range fullTargets {
-		c.enqueue(raw, false)
+		c.enqueue(raw, frameClassIncremental)
 	}
 	for _, c := range attnTargets {
-		c.enqueue(raw, false)
+		c.enqueue(raw, frameClassIncremental)
 	}
 }
 
@@ -416,6 +444,7 @@ func (h *Hub) BroadcastAttentionControl(items []AttentionControlItem) {
 func (h *Hub) Close(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
+	h.dispatchCancel()
 	conns := make([]*Client, 0, len(h.allConns))
 	for c := range h.allConns {
 		conns = append(conns, c)
@@ -439,7 +468,7 @@ func (h *Hub) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return nil
+	return h.waitDispatches(ctx)
 }
 
 // ServeHTTP clears any HTTP server read/write deadlines before upgrading and runs
@@ -514,13 +543,26 @@ func (h *Hub) untrackConn(c *Client) {
 	h.mu.Unlock()
 }
 
+type frameClass uint8
+
+const (
+	frameClassIncremental frameClass = iota
+	frameClassInitial
+	frameClassWhole
+)
+
 type queuedFrame struct {
-	data    []byte
-	initial bool
+	data  []byte
+	class frameClass
 }
 
 // Client represents a single WebSocket connection managed by Hub.
 type Client struct {
+	dispatching    bool // command lifecycle fields are protected by hub.mu
+	controlRunning bool
+	commands       []queuedCommand
+	commandBytes   int
+
 	hub    *Hub
 	conn   *websocket.Conn
 	cancel context.CancelFunc
@@ -537,10 +579,12 @@ type Client struct {
 
 	sendMu                   sync.Mutex
 	buffering                bool // true while building initial state_sync snapshot (P1-3)
-	pendingBroadcasts        [][]byte
+	pendingBroadcasts        []queuedFrame
 	queue                    []queuedFrame
 	initialBufferedBytes     int64 // separate accounting for initial snapshot (P1-6)
 	incrementalBufferedBytes int64 // strictly capped at hub.maxBufferedBytes (1 MiB)
+	wholeBufferedBytes       int64 // strictly capped at hub.maxWholeBufferedBytes (8 MiB)
+	wholeBufferedFrames      int   // strictly capped at hub.maxWholeBufferedFrames (32)
 	closed                   bool
 	closeCode                int
 	closeReason              string
@@ -587,13 +631,36 @@ func (c *Client) Mode() ClientMode {
 	return c.mode
 }
 
-// Send delivers a unicast outbound message to this client, strictly enforcing
-// final attention delivery validation when mode == ModeAttention (P1-4).
+// Send delivers a unicast outbound message to this client under the 1 MiB
+// incremental backlog cap, strictly enforcing final attention delivery validation
+// when mode == ModeAttention (P1-4).
 func (c *Client) Send(msg OutboundMessage) {
-	c.sendInternal(msg, false)
+	c.sendInternal(msg, frameClassIncremental)
 }
 
-func (c *Client) sendInternal(msg OutboundMessage, initial bool) {
+// SendWhole delivers an explicitly requested unicast outbound message (such as a
+// full term:replay snapshot) that may legitimately exceed the 1 MiB incremental
+// backlog cap without evicting a healthy client.
+//
+// Bounded-memory invariant:
+//   - Whole frames are accounted separately from incrementalBufferedBytes so a
+//     single >1 MiB replay neither triggers 1 MiB incremental eviction nor starves
+//     concurrent normal traffic while draining.
+//   - Queued whole frames (including any frame currently in flight inside writeLoop)
+//     are still strictly bounded by both hub.maxWholeBufferedBytes (default 8 MiB)
+//     and hub.maxWholeBufferedFrames (default 32). Exceeding either limit evicts
+//     the slow or abusive client with 1013 (CloseTryAgainLater) and releases its
+//     queue immediately, keeping post-handshake memory per client <= 9 MiB.
+//   - Normal Send and Broadcast traffic keeps the strict 1 MiB incremental cap.
+//   - Final attention delivery validation (P1-4) still applies when mode == ModeAttention.
+func (c *Client) SendWhole(msg OutboundMessage) {
+	c.sendInternal(msg, frameClassWhole)
+}
+
+func (c *Client) sendInternal(msg OutboundMessage, class frameClass) {
+	if c == nil {
+		return
+	}
 	c.modeMu.RLock()
 	mode := c.mode
 	c.modeMu.RUnlock()
@@ -608,7 +675,7 @@ func (c *Client) sendInternal(msg OutboundMessage, initial bool) {
 	if err != nil {
 		return
 	}
-	c.enqueue(raw, initial)
+	c.enqueue(raw, class)
 }
 
 func (c *Client) shouldReceive(msg OutboundMessage) bool {
@@ -637,38 +704,77 @@ func (c *Client) shouldReceive(msg OutboundMessage) bool {
 	return true
 }
 
-func (c *Client) enqueue(data []byte, initial bool) {
+func (c *Client) enqueue(data []byte, class frameClass) {
 	c.sendMu.Lock()
 	if c.closed {
 		c.sendMu.Unlock()
 		return
 	}
-	// While initial snapshot is being assembled, buffer concurrent incremental
-	// broadcasts so they are flushed right after state_sync with zero loss (P1-3).
-	if !initial && c.buffering {
-		if c.incrementalBufferedBytes+int64(len(data)) > c.hub.maxBufferedBytes {
+
+	size := int64(len(data))
+	switch class {
+	case frameClassIncremental:
+		if c.incrementalBufferedBytes+size > c.hub.maxBufferedBytes {
 			c.evictLocked()
 			return
 		}
-		c.pendingBroadcasts = append(c.pendingBroadcasts, data)
-		c.incrementalBufferedBytes += int64(len(data))
+	case frameClassWhole:
+		if c.wholeBufferedFrames >= c.hub.maxWholeBufferedFrames || c.wholeBufferedBytes+size > c.hub.maxWholeBufferedBytes {
+			c.evictLocked()
+			return
+		}
+	}
+
+	frame := queuedFrame{data: data, class: class}
+	// While initial snapshot is being assembled, buffer concurrent incremental
+	// and whole frames so they flush right after state_sync with zero loss (P1-3).
+	if class != frameClassInitial && c.buffering {
+		c.pendingBroadcasts = append(c.pendingBroadcasts, frame)
+		c.addBufferedLocked(class, size)
 		c.sendMu.Unlock()
 		return
 	}
 
-	if !initial && c.incrementalBufferedBytes+int64(len(data)) > c.hub.maxBufferedBytes {
-		c.evictLocked()
-		return
-	}
-
-	c.queue = append(c.queue, queuedFrame{data: data, initial: initial})
-	if initial {
-		c.initialBufferedBytes += int64(len(data))
-	} else {
-		c.incrementalBufferedBytes += int64(len(data))
-	}
+	c.queue = append(c.queue, frame)
+	c.addBufferedLocked(class, size)
 	c.sendMu.Unlock()
 	c.signalWriter()
+}
+
+func (c *Client) addBufferedLocked(class frameClass, size int64) {
+	switch class {
+	case frameClassInitial:
+		c.initialBufferedBytes += size
+	case frameClassWhole:
+		c.wholeBufferedBytes += size
+		c.wholeBufferedFrames++
+	default:
+		c.incrementalBufferedBytes += size
+	}
+}
+
+func (c *Client) subBufferedLocked(class frameClass, size int64) {
+	switch class {
+	case frameClassInitial:
+		c.initialBufferedBytes -= size
+		if c.initialBufferedBytes < 0 {
+			c.initialBufferedBytes = 0
+		}
+	case frameClassWhole:
+		c.wholeBufferedBytes -= size
+		if c.wholeBufferedBytes < 0 {
+			c.wholeBufferedBytes = 0
+		}
+		c.wholeBufferedFrames--
+		if c.wholeBufferedFrames < 0 {
+			c.wholeBufferedFrames = 0
+		}
+	default:
+		c.incrementalBufferedBytes -= size
+		if c.incrementalBufferedBytes < 0 {
+			c.incrementalBufferedBytes = 0
+		}
+	}
 }
 
 // evictLocked marks the slow client evicted with 1013 and releases c.sendMu.
@@ -680,6 +786,8 @@ func (c *Client) evictLocked() {
 	c.pendingBroadcasts = nil
 	c.initialBufferedBytes = 0
 	c.incrementalBufferedBytes = 0
+	c.wholeBufferedBytes = 0
+	c.wholeBufferedFrames = 0
 	c.buffering = false
 	c.sendMu.Unlock()
 
@@ -697,13 +805,11 @@ func (c *Client) commitInitialHandshake(initialFrames [][]byte) {
 		return
 	}
 	for _, frame := range initialFrames {
-		c.queue = append(c.queue, queuedFrame{data: frame, initial: true})
+		c.queue = append(c.queue, queuedFrame{data: frame, class: frameClassInitial})
 		c.initialBufferedBytes += int64(len(frame))
 	}
-	for _, buffered := range c.pendingBroadcasts {
-		// incrementalBufferedBytes already accounts for buffered frames.
-		c.queue = append(c.queue, queuedFrame{data: buffered, initial: false})
-	}
+	// Buffered frames are already accounted in incrementalBufferedBytes / wholeBufferedBytes.
+	c.queue = append(c.queue, c.pendingBroadcasts...)
 	c.pendingBroadcasts = nil
 	c.buffering = false
 	c.sendMu.Unlock()
@@ -724,6 +830,8 @@ func (c *Client) revokeClose(code int, reason string) {
 	c.pendingBroadcasts = nil
 	c.initialBufferedBytes = 0
 	c.incrementalBufferedBytes = 0
+	c.wholeBufferedBytes = 0
+	c.wholeBufferedFrames = 0
 	c.buffering = false
 	c.sendMu.Unlock()
 
@@ -782,23 +890,20 @@ func (c *Client) writeLoop() {
 			frame := c.queue[0]
 			c.queue[0] = queuedFrame{}
 			c.queue = c.queue[1:]
+			if len(c.queue) == 0 {
+				if cap(c.queue) > 64 {
+					c.queue = nil
+				} else {
+					c.queue = c.queue[:0]
+				}
+			}
 			c.sendMu.Unlock()
 
 			_ = c.conn.SetWriteDeadline(time.Now().Add(c.hub.writeTimeout))
 			err := c.conn.WriteMessage(websocket.TextMessage, frame.data)
 
 			c.sendMu.Lock()
-			if frame.initial {
-				c.initialBufferedBytes -= int64(len(frame.data))
-				if c.initialBufferedBytes < 0 {
-					c.initialBufferedBytes = 0
-				}
-			} else {
-				c.incrementalBufferedBytes -= int64(len(frame.data))
-				if c.incrementalBufferedBytes < 0 {
-					c.incrementalBufferedBytes = 0
-				}
-			}
+			c.subBufferedLocked(frame.class, int64(len(frame.data)))
 			if err != nil {
 				c.closed = true
 				c.closeCode = CloseInternalError
@@ -807,6 +912,8 @@ func (c *Client) writeLoop() {
 				c.pendingBroadcasts = nil
 				c.initialBufferedBytes = 0
 				c.incrementalBufferedBytes = 0
+				c.wholeBufferedBytes = 0
+				c.wholeBufferedFrames = 0
 				c.sendMu.Unlock()
 				c.hub.removeClient(c)
 				_ = c.conn.Close()
@@ -1079,12 +1186,14 @@ func (c *Client) handleAttentionInbound(ctx context.Context, raw []byte) bool {
 	return false
 }
 
+type commandEnvelope struct {
+	Type      string `json:"type"`
+	RequestID string `json:"request_id"`
+	SessionID string `json:"session_id"`
+}
+
 func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
-	var envelope struct {
-		Type      string `json:"type"`
-		RequestID string `json:"request_id"`
-		SessionID string `json:"session_id"`
-	}
+	var envelope commandEnvelope
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		c.closeWith(CloseProtocolError, "invalid_json")
 		return false
@@ -1166,6 +1275,22 @@ func (c *Client) handleFullInbound(ctx context.Context, raw []byte) bool {
 		return true
 	}
 
+	var admitted bool
+	if cmd.control {
+		admitted = c.tryControl(ctx, func(runCtx context.Context) { c.runCommand(runCtx, raw, envelope, cmd) })
+	} else {
+		admitted = c.enqueueCommand(ctx, raw, envelope, cmd)
+	}
+	if admitted {
+		return true
+	}
+	cmd.handler = func(context.Context, *Client, json.RawMessage) (any, error) {
+		return nil, &CommandError{Code: "SESSION_BUSY", Message: "The command queue is full. Try again after the pending operation finishes."}
+	}
+	return c.runCommand(ctx, raw, envelope, cmd)
+}
+
+func (c *Client) runCommand(ctx context.Context, raw []byte, envelope commandEnvelope, cmd registeredCommand) bool {
 	result, err := cmd.handler(ctx, c, json.RawMessage(raw))
 	if err != nil {
 		code := "internal_error"

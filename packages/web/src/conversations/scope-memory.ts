@@ -8,9 +8,10 @@
  * - the composer draft, and in a thread the "Also send" box. Where the Host
  *   counts a draft's changes (`revision`), one that was changed in another
  *   window too is not written over: both texts stay until you say (`elsewhere`).
- *   What another window writes comes here too: with the Host's message about it,
- *   and when this window comes back to the front, except into the box somebody
- *   is writing in;
+ *   What another window of this browser writes comes here at once, by the kept
+ *   copy, with its files and all (v0.8.8). What was written in another place
+ *   comes with the Host's message about it, and when this window comes back to
+ *   the front. Neither goes into the box somebody is writing in;
  * - the client key of a send that has not been confirmed. Sending the same
  *   words again reuses it, so the Host answers a retry of a send it already
  *   took with the original receipt instead of posting twice. Editing the
@@ -23,9 +24,11 @@ import { useLatestState } from '../utils/use-latest-state.js';
 import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
 import { imRequest, ImRequestError, peekHostCapabilities } from '../api.js';
 import type { ImDraft } from './im-types.js';
-import { forgetKeptDrafts, keepDraft, keptDrafts, toldElsewhere } from './kept-drafts.js';
+import { forgetKeptDrafts, INTERRUPTED, keepDraft, keptDraft, keptDrafts, onKeptDraft, type KeptDraft } from './kept-drafts.js';
+import { THIS_PAGE, whenGone } from '../other-pages.js';
 import { clearKeptSearches } from './history-client.js';
 import { isAtEnd, roomOf } from '../utils/stay-at-end.js';
+import { carries } from '../workbench/carry.js';
 
 export interface ScopeDraft {
   text: string;
@@ -48,18 +51,27 @@ const drafts = new Map<string, ScopeDraft>();
 const unsynced = new Set<string>();
 /** The Host's words as this browser last knew them. */
 const known = new Map<string, string>();
-for (const [scope, { synced, known: before, ...draft }] of keptDrafts()) {
-  if (draft.text || draft.also || hasParts(draft.parts)) drafts.set(scope, { ...EMPTY, ...draft });
+/** Which page wrote the words here. */
+const authors = new Map<string, string | null>();
+/** Drafts that another window of this browser wrote last (each time a new entry), and whether the Host has them: that window tells it, not this one. */
+const followed = new Map<string, { synced: boolean }>();
+function fromKept(scope: string, { synced: _, known: before, by, ...draft }: KeptDraft): void {
+  if (draft.text || draft.also || hasParts(draft.parts)) drafts.set(scope, { ...EMPTY, ...draft }); else drafts.delete(scope);
   known.set(scope, before);
-  if (!synced) unsynced.add(scope);
+  authors.set(scope, by);
+}
+for (const [scope, kept] of keptDrafts()) {
+  fromKept(scope, kept);
+  if (!kept.synced) unsynced.add(scope);
 }
 const keep = (scope: string, synced: boolean): void => {
   const draft = drafts.get(scope);
   if (synced) known.set(scope, draft?.text ?? '');
-  // Words that are gone from here, but maybe not from the Host yet, are remembered as gone.
-  const gone = !synced && Boolean(known.get(scope));
+  // Words that are gone from here, but maybe not from the Host yet (or on their way there), are remembered as gone.
+  const gone = !synced && (Boolean(known.get(scope)) || telling.has(scope));
   keepDraft(scope, draft && (unsent(draft) || draft.also) || gone
-    ? { text: draft?.text ?? '', also: draft?.also ?? false, parts: draft?.parts ?? NO_PARTS, mentionedBotIds: draft?.mentionedBotIds ?? [], editedAt: draft?.editedAt ?? Date.now(), synced, known: known.get(scope) ?? '' } : null);
+    ? { text: draft?.text ?? '', also: draft?.also ?? false, parts: draft?.parts ?? NO_PARTS, mentionedBotIds: draft?.mentionedBotIds ?? [], editedAt: draft?.editedAt ?? Date.now(), synced, known: known.get(scope) ?? '',
+      by: authors.get(scope) ?? null, key: draft?.key ?? null } : null);
 };
 /** Two drafts of one place that don't know of each other: the older words, then the newer ones. Nothing is dropped. */
 const both = (here: ScopeDraft, body: string, at: number): string => {
@@ -92,6 +104,16 @@ const scrolls = new Map<string, Place>();
  *  forward, and comes back with its sidebar as the owner left it. */
 const panes = new Map<string, NonNullable<RightPane>>();
 
+carries<{ scrolls: Array<[string, Place]>; pane: RightPane }>('conversation', {
+  pack: ref => (ref.kind === 'conversation'
+    ? { scrolls: [...scrolls].filter(([scope]) => scope.split('\u0000')[0] === ref.channelId), pane: readPane(ref.channelId) } : undefined),
+  unpack: (kept, ref) => {
+    if (ref.kind !== 'conversation') return;
+    for (const [scope, place] of kept.scrolls) scrolls.set(scope, place);
+    writePane(ref.channelId, kept.pane);
+  },
+});
+
 export const readPane = (channelId: string): RightPane => panes.get(channelId) ?? null;
 const paneListeners = new Set<() => void>();
 let threadsVersion = 0;
@@ -117,7 +139,7 @@ export function readDraft(scope: string): ScopeDraft {
 
 async function tellHost(scope: string): Promise<void> {
   if (telling.has(scope)) { again.add(scope); return; }
-  if (elsewhere.has(scope)) return;
+  if (elsewhere.has(scope) || followed.has(scope)) return;
   const generation = scopeMemoryGeneration, revision = draftRevisions.get(scope), body = readDraft(scope).text;
   const [channelId, rootId = null] = scope.split('\u0000');
   const expected = countsRevisions() ? hostRevisions.get(scope) ?? 0 : null;
@@ -129,10 +151,12 @@ async function tellHost(scope: string): Promise<void> {
       { conversation_id: channelId, root_id: rootId, body, ...(expected === null ? {} : { expected_revision: expected }) });
     if (generation !== scopeMemoryGeneration) return;
     if (typeof answer?.revision === 'number') { counted = true; hostRevisions.set(scope, revisionOf(answer.drafts, scope)); }
+    // Written on in another window meanwhile: what is kept is newer than this.
+    if (followed.has(scope)) return;
     known.set(scope, body);
     keep(scope, draftRevisions.get(scope) === revision);
   } catch (error) {
-    if (generation !== scopeMemoryGeneration) return;
+    if (generation !== scopeMemoryGeneration || followed.has(scope)) return;
     const now = error instanceof ImRequestError && error.status === 409 ? error.answer as { draft?: ImDraft | null; revision?: number } | null : null;
     if (typeof now?.revision !== 'number' || now.revision === expected) return;
     hostRevisions.set(scope, now.revision);
@@ -173,6 +197,9 @@ function syncDraft(scope: string): void {
 }
 
 export function writeDraft(scope: string, draft: ScopeDraft): void {
+  if (draft.text !== readDraft(scope).text) authors.set(scope, THIS_PAGE);
+  followed.delete(scope);
+  if (scope === writingIn) overtaken = false;
   if (draft.text || draft.also || draft.key || hasParts(draft.parts ?? NO_PARTS)) drafts.set(scope, { ...draft, editedAt: Date.now() });
   else drafts.delete(scope);
   keep(scope, false);
@@ -180,8 +207,13 @@ export function writeDraft(scope: string, draft: ScopeDraft): void {
   draftsChanged();
 }
 
+/** Whether the Host's answer is older than what another window has written since this one asked (`before`), or has not told
+ *  the Host yet: by the kept copy, too, if this window has not heard of it. */
+const olderThanKept = (scope: string, before: ReadonlyMap<string, unknown>): boolean =>
+  followed.get(scope) !== before.get(scope) || followed.get(scope)?.synced === false || keptDraft(scope)?.synced === false;
+
 export async function loadHostDrafts(): Promise<void> {
-  const generation = scopeMemoryGeneration;
+  const generation = scopeMemoryGeneration, before = new Map(followed);
   try {
     const data = await imRequest<{ drafts?: ImDraft[] }>('drafts');
     if (generation !== scopeMemoryGeneration) return;
@@ -194,21 +226,23 @@ export async function loadHostDrafts(): Promise<void> {
       if (draftRevisions.has(scope) || unsynced.has(scope)) {
         // Typed here since, or kept here and never told the Host. The Host's words are what these began
         // with, or an echo of them; or somebody wrote them elsewhere meanwhile: then both stay.
-        const before = known.get(scope) ?? '', text = row.body === before || !row.body ? here.text : both(here, row.body, at);
+        const text = row.body === (known.get(scope) ?? '') || !row.body ? here.text : both(here, row.body, at);
         known.set(scope, row.body);
         elsewhere.delete(scope);
         if (text !== here.text) writeDraft(scope, { ...here, text, key: null });
         continue;
       }
+      if (olderThanKept(scope, before)) continue;
+      const news = row.body !== here.text || row.body !== known.get(scope);
       drafts.set(scope, { ...here, text: row.body, editedAt: at });
-      keep(scope, true);
+      if (news) keep(scope, true);
     }
     for (const scope of unsynced) {
       if (draftRevisions.has(scope)) continue;
       if (readDraft(scope).text || onHost.has(scope)) syncDraft(scope); else keep(scope, true);
     }
     for (const [scope, draft] of [...drafts]) {
-      if (draftRevisions.has(scope) || unsynced.has(scope)) continue;
+      if (draftRevisions.has(scope) || unsynced.has(scope) || olderThanKept(scope, before)) continue;
       // The Host had the words and has them no more: they were sent or thrown away elsewhere.
       if (onHost.has(scope) || !draft.text) continue;
       if (hasParts(draft.parts)) drafts.set(scope, { ...draft, text: '' }); else drafts.delete(scope);
@@ -225,6 +259,9 @@ export const hostDraftsReady = loadHostDrafts();
 let writingIn: string | null = null;
 /** It has other words on the Host: looked at again once nobody writes in it. */
 let missed = false;
+/** Another window has written its draft meanwhile, and these are its words, if they are not from here. */
+let overtaken = false;
+let waiting: KeptDraft | null = null;
 /** For the element around a box: whether somebody writes in it. A box that only has the caret, as every
  *  conversation's has when it opens, still takes the words of another window; one in the background has nobody. */
 export function useWriting(scope: string): { onKeyDownCapture: () => void; onInputCapture: () => void; onBlur: () => void } {
@@ -232,10 +269,19 @@ export function useWriting(scope: string): { onKeyDownCapture: () => void; onInp
   useEffect(() => {
     if (!on) return;
     writingIn = scope;
-    return () => {
+    const done = () => {
       if (writingIn === scope) writingIn = null;
+      if (overtaken || waiting) {
+        // Written in both: what is here is the draft, and the words of the other window come to it.
+        const here = readDraft(scope), other = waiting;
+        overtaken = false;
+        waiting = null;
+        writeDraft(scope, other ? { ...here, text: here.text.trim() ? both(here, other.text, other.editedAt) : other.text, key: null } : here);
+      }
       if (missed) { missed = false; void readElsewhere(); }
     };
+    window.addEventListener('pagehide', done);
+    return () => { window.removeEventListener('pagehide', done); done(); };
   }, [on, scope]);
   return useMemo(() => {
     const begin = () => setOn(true);
@@ -245,7 +291,64 @@ export function useWriting(scope: string): { onKeyDownCapture: () => void; onInp
 
 /** The words here are the Host's as this window last heard them, and nothing is on its way there. */
 const settled = (scope: string): boolean =>
-  readDraft(scope).text === (known.get(scope) ?? '') && !draftSyncTimers.has(scope) && !telling.has(scope) && !elsewhere.has(scope) && !unsynced.has(scope);
+  readDraft(scope).text === (known.get(scope) ?? '') && !draftSyncTimers.has(scope) && !telling.has(scope) && !elsewhere.has(scope) && !unsynced.has(scope) && followed.get(scope)?.synced !== false;
+
+/** The files and pastes of both, each once, as the other window has them; a preview is this window's own. */
+function joined(here: ImParts, there: ImParts, both: boolean): ImParts {
+  const mine = new Map(here.uploads.map(upload => [upload.id, upload]));
+  const add = <Item extends { id: string }>(list: readonly Item[], others: readonly Item[]): Item[] => {
+    const ids = new Set(list.map(item => item.id));
+    return both ? [...list, ...others.filter(item => !ids.has(item.id))] : [...list];
+  };
+  return {
+    uploads: add(there.uploads.map(upload => ({ ...upload, previewUrl: mine.get(upload.id)?.previewUrl ?? upload.previewUrl })), here.uploads),
+    pastes: add(there.pastes, here.pastes),
+    paths: add(there.paths, here.paths),
+  };
+}
+
+/** Another window of this browser wrote this draft, sent it or threw it away: so it is here, too. */
+function takeKept(scope: string): void {
+  const kept = keptDraft(scope), here = readDraft(scope);
+  if (scope === writingIn) {
+    // The words here stay: only files come at once.
+    overtaken = true;
+    if (kept?.text.trim() && kept.by !== THIS_PAGE && !here.text.includes(kept.text)) waiting = kept;
+    if (!kept || !hasParts(kept.parts)) return;
+    drafts.set(scope, { ...here, parts: joined(here.parts, kept.parts, true) });
+    watchUploads(scope);
+    draftsChanged();
+    return;
+  }
+  const shown = kept ? joined(here.parts, kept.parts, false).uploads : [];
+  releasePreviews(here.parts.uploads.filter(upload => !shown.some(other => other.previewUrl === upload.previewUrl)));
+  unsynced.delete(scope);
+  followed.set(scope, { synced: kept?.synced ?? true });
+  // The other window tells the Host: these words there are nobody else's.
+  told.set(scope, kept?.text ?? '');
+  if (kept) fromKept(scope, { ...kept, parts: { ...kept.parts, uploads: shown } });
+  else { drafts.delete(scope); known.delete(scope); authors.delete(scope); }
+  watchUploads(scope);
+  draftsChanged();
+  // How often the Host has counted this draft only the Host says.
+  if (kept?.synced ?? true) void readElsewhere();
+}
+
+/** A file on its way from another window that is gone, or from the app before it closed, won't arrive. */
+const watched = new Set<string>();
+function watchUploads(scope: string): void {
+  for (const { id, state, by = THIS_PAGE } of readDraft(scope).parts.uploads) {
+    if (state !== 'uploading' || by === THIS_PAGE || watched.has(id)) continue;
+    watched.add(id);
+    whenGone(by, () => {
+      watched.delete(id);
+      const here = readDraft(scope);
+      if (!here.parts.uploads.some(upload => upload.id === id && upload.state === 'uploading')) return;
+      drafts.set(scope, { ...here, parts: { ...here.parts, uploads: here.parts.uploads.map(upload => (upload.id === id ? { ...upload, state: 'failed', error: INTERRUPTED } : upload)) } });
+      draftsChanged();
+    });
+  }
+}
 
 /** The Host says that drafts changed (`im:drafts`): here, or in another window, whose words then come here too. */
 export function draftsOnHost(rows: readonly ImDraft[]): void {
@@ -261,15 +364,16 @@ let readAgain = false;
 async function readElsewhere(): Promise<void> {
   if (reading) { readAgain = true; return; }
   reading = true;
-  const generation = scopeMemoryGeneration, revisions = new Map(draftRevisions);
+  const generation = scopeMemoryGeneration, revisions = new Map(draftRevisions), before = new Map(followed);
   const busy = new Set([...draftRevisions.keys(), ...drafts.keys(), ...known.keys()].filter(scope => !settled(scope)));
   try {
     const data = await imRequest<{ drafts?: ImDraft[] }>('drafts');
     if (generation !== scopeMemoryGeneration) return;
     const rows = new Map((data.drafts ?? []).map(row => [scopeKey(row.conversation_id, row.root_id), row]));
     for (const scope of new Set([...rows.keys(), ...known.keys()])) {
-      if (busy.has(scope) || !settled(scope) || draftRevisions.get(scope) !== revisions.get(scope)) continue;
+      if (busy.has(scope) || !settled(scope) || draftRevisions.get(scope) !== revisions.get(scope) || followed.get(scope) !== before.get(scope)) continue;
       const here = readDraft(scope), row = rows.get(scope), text = row?.body ?? '';
+      if (text !== here.text && olderThanKept(scope, before)) continue;
       if (text !== here.text && scope === writingIn) { missed = true; continue; }
       if (typeof row?.revision === 'number') counted = true;
       if (countsRevisions()) hostRevisions.set(scope, row?.revision ?? 0);
@@ -287,10 +391,8 @@ async function readElsewhere(): Promise<void> {
 
 // The Go Host's IM V2 sends no message about drafts yet. What another window of this browser wrote or
 // threw away is known by its copy, and who comes from another place finds what they wrote there by the focus.
-if (typeof window !== 'undefined') {
-  window.addEventListener('focus', () => { void readElsewhere(); });
-  window.addEventListener('storage', event => { if (toldElsewhere(event)) void readElsewhere(); });
-}
+if (typeof window !== 'undefined') window.addEventListener('focus', () => { void readElsewhere(); });
+onKeptDraft(takeKept);
 
 /** Unsent drafts change (the IM sidebar's pencil marker, M1.3 / M4.3). */
 const draftListeners = new Set<() => void>();
@@ -304,6 +406,8 @@ function draftsChanged(): void {
   draftVersion += 1;
   for (const listener of [...draftListeners]) listener();
 }
+// Files that were on their way when the app closed, or are still on theirs from another window.
+for (const scope of drafts.keys()) watchUploads(scope);
 
 /** A scope with words or chips in its composer (not just a box ticked). */
 function unsent(draft: ScopeDraft): boolean { return draft.text.trim().length > 0 || hasParts(draft.parts ?? NO_PARTS); }
@@ -387,9 +491,9 @@ export function clearScopeMemory(): void {
   draftSyncTimers.clear();
   draftRevisions.clear();
   hostRevisions.clear();
-  counted = missed = false;
-  writingIn = null;
-  for (const kept of [elsewhere, told, telling, again]) kept.clear();
+  counted = missed = overtaken = false;
+  writingIn = waiting = null;
+  for (const kept of [elsewhere, told, telling, again, authors, followed, watched]) kept.clear();
   for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
   drafts.clear();
   unsynced.clear();
@@ -402,7 +506,8 @@ export function clearScopeMemory(): void {
 }
 
 let clientKeys = 0;
-export const nextClientKey = (): string => `web-${Date.now().toString(36)}-${(clientKeys += 1).toString(36)}`;
+/** No two windows make the same one. */
+export const nextClientKey = (): string => `web-${Date.now().toString(36)}-${THIS_PAGE.slice(0, 8)}-${(clientKeys += 1).toString(36)}`;
 
 export interface ScopeComposer {
   /** Whose draft this is. */

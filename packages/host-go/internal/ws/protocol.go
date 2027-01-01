@@ -15,6 +15,15 @@ const (
 	// MaxBufferedBytes is the strict 1 MiB incremental outbound send buffer cap per WS client.
 	MaxBufferedBytes = 1024 * 1024
 
+	// MaxWholeBufferedBytes caps queued whole-frame unicast payloads (such as term:replay)
+	// per WS client so explicitly requested >1 MiB frames succeed while stalled or abusive
+	// clients remain strictly memory-bounded.
+	MaxWholeBufferedBytes = 8 * MaxBufferedBytes
+
+	// MaxWholeBufferedFrames caps the number of queued whole-frame unicast payloads per WS
+	// client so rapid small-frame SendWhole floods cannot accumulate unbounded queue entries.
+	MaxWholeBufferedFrames = 32
+
 	// EventSubscriptionSetMax caps secondary followed sessions in events:subscribe_set.
 	EventSubscriptionSetMax = 16
 

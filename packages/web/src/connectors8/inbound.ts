@@ -92,6 +92,9 @@ export function useInbound(bots: readonly BotView[] | null): Inbound {
   }), [bots, now]);
 }
 
+/** It ended by itself (v0.8.8) and is only here to be read. */
+export const isOver = (binding: BotConnector): boolean => Boolean(binding.revoked_at);
+
 // ── Signs of life ──
 
 const ms = (iso: string | null | undefined): number | null => {

@@ -25,7 +25,6 @@ import (
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/writeguard"
 )
 
 const (
@@ -164,9 +163,12 @@ const bindingSelect = `
 
 // ListBindings lists all non-revoked connector bindings for a bot.
 func (s *Service) ListBindings(ctx context.Context, botID string) ([]Binding, error) {
+	if err := s.ExpireBindings(ctx); err != nil {
+		return nil, err
+	}
 	s.flushRefusals(ctx)
 	rows, err := s.db.Reader().QueryContext(ctx, bindingSelect+`
-		WHERE bot_id = ? AND revoked_at IS NULL
+		WHERE bot_id = ? AND (revoked_at IS NULL OR EXISTS (SELECT 1 FROM pa_connector_lifecycle l WHERE l.binding_id=pa_connectors.id AND l.revocation_reason<>''))
 		ORDER BY created_at ASC, id ASC
 	`, botID)
 	if err != nil {
@@ -182,7 +184,18 @@ func (s *Service) ListBindings(ctx context.Context, botID string) ([]Binding, er
 		}
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := s.enrichBinding(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // usage counts what the limits are about: the connectors of all bots, and the
@@ -329,6 +342,13 @@ func (s *Service) CreateBindingByOwner(ctx context.Context, botID string, req Cr
 }
 
 func (s *Service) createBinding(ctx context.Context, botID string, req CreateBindingRequest, byOwner bool) (ProvisionResult, error) {
+	expiry, err := s.bindingBounds(req)
+	if err != nil {
+		return ProvisionResult{}, err
+	}
+	if err := s.ExpireBindings(ctx); err != nil {
+		return ProvisionResult{}, err
+	}
 	name, description, icon := req.Name, req.Description, req.Icon
 	if err := validateBindingText(&name, &description, &icon); err != nil {
 		return ProvisionResult{}, err
@@ -393,11 +413,22 @@ func (s *Service) createBinding(ctx context.Context, botID string, req CreateBin
 	if wake {
 		wakeInt = 1
 	}
-	_, err = s.db.Writer().ExecContext(ctx, `
+	tx, err := s.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return ProvisionResult{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO pa_connectors (
 			id, bot_id, name, description, icon, wake, token_hash, credential_version, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, connectorID, botID, name, description, icon, wakeInt, tokenHash, version, nowStr, nowStr)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO pa_connector_lifecycle(binding_id,expires_at,max_events) VALUES(?,?,?)`, connectorID, expiry, req.MaxEvents)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		removeCredentialFileConfined(s.dataDir, botID, connectorID, version)
 		removeCredentialFileConfined(s.dataDir, botID, connectorID, "send")
@@ -415,6 +446,9 @@ func (s *Service) createBinding(ctx context.Context, botID string, req CreateBin
 		CredentialVersion: version,
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
+	}
+	if err := s.enrichBinding(ctx, &binding); err != nil {
+		return ProvisionResult{}, err
 	}
 	return s.provisionResult(binding, rawToken, sendPath), nil
 }
@@ -486,6 +520,9 @@ func (s *Service) RevokeBindingByOwner(ctx context.Context, botID, bindingID str
 }
 
 func (s *Service) revokeBindingInternal(ctx context.Context, botID, bindingID string, ownerRevoked bool) (bool, error) {
+	if err := s.db.EnsurePALifecycleSchema(ctx); err != nil {
+		return false, err
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -498,20 +535,25 @@ func (s *Service) revokeBindingInternal(ctx context.Context, botID, bindingID st
 			return false, err
 		}
 	}
-	if binding.RevokedAt != "" {
-		return true, nil
-	}
 
-	nowStr := s.nowUTC().Format(time.RFC3339Nano)
-	res, err := s.db.Writer().ExecContext(ctx, `
-		UPDATE pa_connectors SET revoked_at = ?, updated_at = ?
-		WHERE id = ? AND bot_id = ? AND revoked_at IS NULL
-	`, nowStr, nowStr, bindingID, botID)
+	tx, err := s.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE pa_connector_lifecycle SET revocation_reason='' WHERE binding_id=?`, bindingID); err != nil {
+		return false, err
+	}
+	nowStr := s.nowUTC().Format(time.RFC3339Nano)
+	res, err := tx.ExecContext(ctx, `UPDATE pa_connectors SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE id=? AND bot_id=?`, nowStr, nowStr, bindingID, botID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return false, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
 	}
 
 	if binding.CredentialVersion != "" {
@@ -558,9 +600,12 @@ func (s *Service) RevokeAllForBot(ctx context.Context, botID string) error {
 
 // ActiveCredentialVersion returns the active credential_version UUID for a non-revoked connector.
 func (s *Service) ActiveCredentialVersion(ctx context.Context, connectorID string) (string, error) {
+	if err := s.ExpireBindings(ctx); err != nil {
+		return "", err
+	}
 	var version string
 	err := s.db.Reader().QueryRowContext(ctx, `
-		SELECT credential_version FROM pa_connectors WHERE id = ? AND revoked_at IS NULL
+		SELECT credential_version FROM pa_connectors WHERE id = ? AND (revoked_at IS NULL OR EXISTS(SELECT 1 FROM pa_connector_lifecycle l WHERE l.binding_id=pa_connectors.id AND l.revocation_reason<>''))
 	`, connectorID).Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
@@ -571,6 +616,9 @@ func (s *Service) ActiveCredentialVersion(ctx context.Context, connectorID strin
 // AuthenticateBearer validates an Authorization Bearer token (`pa1_<43-char-b64url>`)
 // using SHA-256 lookup and constant-time comparison against active connectors of active bots.
 func (s *Service) AuthenticateBearer(ctx context.Context, authHeader string) (Binding, error) {
+	if err := s.ExpireBindings(ctx); err != nil {
+		return Binding{}, err
+	}
 	if !strings.HasPrefix(authHeader, "Bearer ") {
 		_ = constantTimeHexEqual(dummyTokenHash, dummyTokenHash)
 		return Binding{}, ErrUnauthorized
@@ -590,7 +638,7 @@ func (s *Service) AuthenticateBearer(ctx context.Context, authHeader string) (Bi
 		SELECT c.id, c.bot_id, c.name, c.description, c.wake, c.credential_version, c.revoked_at, c.created_at, c.updated_at, c.token_hash
 		FROM pa_connectors c
 		JOIN pa_bots b ON b.id = c.bot_id AND b.deleted_at IS NULL
-		WHERE c.token_hash = ? AND c.revoked_at IS NULL
+		WHERE c.token_hash = ? AND (c.revoked_at IS NULL OR EXISTS(SELECT 1 FROM pa_connector_lifecycle l WHERE l.binding_id=c.id AND l.revocation_reason<>''))
 	`, gotHash).Scan(
 		&b.ID, &b.BotID, &b.Name, &b.Description, &wake, &b.CredentialVersion,
 		&revoked, &b.CreatedAt, &b.UpdatedAt, &storedHash,
@@ -614,8 +662,9 @@ func (s *Service) AuthenticateBearer(ctx context.Context, authHeader string) (Bi
 
 // IngestEventResponse is returned by POST /integrations/pa/events.
 type IngestEventResponse struct {
-	ID        string `json:"id"`
-	Duplicate bool   `json:"duplicate"`
+	ID           string `json:"id"`
+	Duplicate    bool   `json:"duplicate"`
+	Deduplicated bool   `json:"deduplicated"`
 }
 
 // IngestEvent validates the strict connector event envelope, revalidates the active
@@ -625,7 +674,11 @@ type IngestEventResponse struct {
 //
 // What it did with the event shows on the connector's page, refusals included.
 func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []byte) (IngestEventResponse, error) {
+	if err := s.ExpireBindings(ctx); err != nil {
+		return IngestEventResponse{}, err
+	}
 	resp, kind, err := s.ingestEvent(ctx, binding, rawBody)
+	resp.Deduplicated = resp.Duplicate
 	var refused refusedError
 	switch {
 	case errors.As(err, &refused):
@@ -634,6 +687,9 @@ func (s *Service) IngestEvent(ctx context.Context, binding Binding, rawBody []by
 		s.noteRefusal(ctx, binding, kind, repeated)
 	case !errors.Is(err, ErrUnauthorized):
 		s.changed(binding.BotID)
+		if err == nil {
+			s.deadlineCancelled(ctx, binding, resp.ID)
+		}
 	}
 	return resp, err
 }
@@ -734,13 +790,13 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 		cutoff := nowTime.Add(-time.Minute).Format(fixedUTCFormat)
 		nowStr := nowTime.Format(fixedUTCFormat)
 
-		var activeVer string
+		var activeVer, revoked, reason, expires string
 		err := conn.QueryRowContext(ctx, `
-			SELECT c.credential_version
-			FROM pa_connectors c
+			SELECT c.credential_version, COALESCE(c.revoked_at,''), COALESCE(l.revocation_reason,''), COALESCE(l.expires_at,'')
+			FROM pa_connectors c LEFT JOIN pa_connector_lifecycle l ON l.binding_id=c.id
 			JOIN pa_bots b ON b.id = c.bot_id AND b.deleted_at IS NULL
-			WHERE c.id = ? AND c.revoked_at IS NULL
-		`, binding.ID).Scan(&activeVer)
+			WHERE c.id = ? AND c.bot_id = ?
+		`, binding.ID, binding.BotID).Scan(&activeVer, &revoked, &reason, &expires)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && activeVer != binding.CredentialVersion) {
 			return ErrUnauthorized
 		}
@@ -748,6 +804,21 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 			return err
 		}
 
+		if revoked != "" && reason == "" {
+			return ErrUnauthorized
+		}
+		var receiptHash, receiptOutcome string
+		receiptErr := conn.QueryRowContext(ctx, `SELECT payload_hash,outcome FROM pa_connector_event_receipts WHERE binding_id=? AND event_id=? AND accepted_at IS NOT NULL`, binding.ID, id).Scan(&receiptHash, &receiptOutcome)
+		if receiptErr != nil && !errors.Is(receiptErr, sql.ErrNoRows) {
+			return receiptErr
+		}
+		if receiptErr == nil && (receiptOutcome == "accepted" || receiptOutcome == "heartbeat") {
+			if !constantTimeHexEqual(receiptHash, payloadHash) {
+				return refuse("id_reused", ErrConflict, "event id %q reused with different payload", id)
+			}
+			duplicateResp = true
+			return nil
+		}
 		var existingHash, existingStatus string
 		err = conn.QueryRowContext(ctx, `
 			SELECT payload_hash, status FROM pa_connector_audit WHERE connector_id = ? AND event_id = ?
@@ -763,7 +834,8 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 			}
 			if existingStatus == "pending" {
 				// NEVER delete a live pending reservation — concurrent identical sends MUST NOT wake twice (P1-6)!
-				return refuse("in_progress", ErrConflict, "event id %q is already in progress", id)
+				duplicateResp = true
+				return nil
 			}
 			if existingStatus == "ambiguous" {
 				// P1-4 (R6): Prior wake already committed delivery before post-delivery metadata failure;
@@ -773,6 +845,36 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 			// Only previously 'failed' (pre-delivery) attempts may be retried via CAS transition.
 			retryingFailed = true
 		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		if revoked == "" && expires != "" && expires <= nowStr {
+			if _, err := conn.ExecContext(ctx, `UPDATE pa_connector_lifecycle SET revocation_reason='ttl_expired' WHERE binding_id=?`, binding.ID); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE pa_connectors SET revoked_at=?,updated_at=? WHERE id=? AND revoked_at IS NULL`, nowStr, nowStr, binding.ID); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+				return err
+			}
+			committed = true
+			return fmt.Errorf("%w: ttl_expired", ErrExpired)
+		}
+		if revoked != "" {
+			return fmt.Errorf("%w: %s", ErrExpired, reason)
+		}
+		var slotsFull bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pa_connector_lifecycle l WHERE binding_id=? AND max_events IS NOT NULL AND accepted_events + (SELECT COUNT(*) FROM pa_connector_audit a WHERE a.connector_id=l.binding_id AND a.status='pending') >= max_events)`, binding.ID).Scan(&slotsFull); err != nil {
+			return err
+		}
+		if slotsFull {
+			return fmt.Errorf("%w: bounded connector event is pending", ErrConflict)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO pa_connector_event_receipts(binding_id,event_id,kind,received_at,payload_hash) VALUES(?,?,?,?,?) ON CONFLICT(binding_id,event_id) DO NOTHING`, binding.ID, id, kind, nowStr, payloadHash); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO pa_connector_lifecycle(binding_id) VALUES(?) ON CONFLICT(binding_id) DO NOTHING`, binding.ID); err != nil {
 			return err
 		}
 
@@ -879,9 +981,7 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 			}
 			finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			uRes, uErr := writeguard.Exec(finCtx, &s.writeMu, s.db.Writer(), `
-				UPDATE pa_connector_audit SET status = ? WHERE id = ? AND status = 'pending'
-			`, nextAuditStatus, auditID)
+			uRes, uErr := s.finalizeAttempt(finCtx, auditID, nextAuditStatus)
 			if uErr != nil {
 				return IngestEventResponse{}, kind, fmt.Errorf("waker failed (%v) and audit transition to %s failed: %w", err, nextAuditStatus, uErr)
 			}
@@ -897,9 +997,7 @@ func (s *Service) ingestEvent(ctx context.Context, binding Binding, rawBody []by
 	// was rotated concurrently during wake — preserving accepted evidence prevents duplicate wakes!
 	finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	res, err := writeguard.Exec(finCtx, &s.writeMu, s.db.Writer(), `
-		UPDATE pa_connector_audit SET status = 'accepted' WHERE id = ? AND status = 'pending'
-	`, auditID)
+	res, err := s.finalizeAttempt(finCtx, auditID, "accepted")
 	if err != nil {
 		return IngestEventResponse{}, kind, err
 	}
@@ -980,6 +1078,7 @@ func (s *Service) CreateExternalConnectorWithSecrets(ctx context.Context, in Ext
 		in.ID = uuid.NewString()
 	}
 	in.secretRefs = nil
+	in.secretHeaderRefs = nil
 	return s.saveExternal(ctx, in, true)
 }
 
@@ -999,11 +1098,19 @@ func (s *Service) UpdateExternalConnector(ctx context.Context, id string, patch 
 	if _, ok := patch["secret_env_keys"]; !ok {
 		in.SecretEnvKeys = nil // infer from retained references and new values
 	}
+	if _, ok := patch["headers"]; ok {
+		in.Headers = nil
+	}
+	if _, ok := patch["secret_header_keys"]; !ok {
+		in.SecretHeaderKeys = nil
+	}
 	raw, err := json.Marshal(patch)
 	if err != nil || json.Unmarshal(raw, &in) != nil {
 		return ExternalConnector{}, fmt.Errorf("%w: invalid connector fields", ErrInvalidArgument)
 	}
 	in.ID = id
+	_, switched := patch["enabled"]
+	in.onlySwitched = switched && len(patch) == 1
 	return s.saveExternal(ctx, in, false)
 }
 
@@ -1019,10 +1126,16 @@ func (s *Service) saveExternal(ctx context.Context, in ExternalConnectorInput, c
 	}
 	switch c.Transport {
 	case "stdio":
+		if len(c.Headers)+len(c.SecretHeaderKeys)+len(in.SecretHeaders) != 0 {
+			return ExternalConnector{}, fmt.Errorf("%w: HTTP headers require HTTP or SSE transport", ErrInvalidArgument)
+		}
 		if err := validateStdio(&c, in.SecretEnv); err != nil {
 			return ExternalConnector{}, err
 		}
-	case "streamable-http", "sse":
+	case "http", "streamable-http", "sse":
+		if err := validateHTTP(&c, in.SecretHeaders); err != nil {
+			return ExternalConnector{}, err
+		}
 		if c.URL == "" {
 			return ExternalConnector{}, fmt.Errorf("%w: %s connector requires url", ErrInvalidArgument, c.Transport)
 		}
@@ -1031,6 +1144,12 @@ func (s *Service) saveExternal(ctx context.Context, in ExternalConnectorInput, c
 		}
 	default:
 		return ExternalConnector{}, fmt.Errorf("%w: transport must be stdio, streamable-http, or sse", ErrInvalidArgument)
+	}
+	// A server whose secret is gone can still be switched off.
+	if !in.onlySwitched {
+		if err := s.validateHeaderSecrecy(ctx, c, in.SecretHeaders); err != nil {
+			return ExternalConnector{}, err
+		}
 	}
 	if c.Args == nil {
 		c.Args = []string{}
@@ -1045,7 +1164,12 @@ func (s *Service) saveExternal(ctx context.Context, in ExternalConnectorInput, c
 	if err != nil {
 		return ExternalConnector{}, err
 	}
-	cfg, _ := json.Marshal(stdioConfig{Cwd: c.Cwd, Env: c.Env, SecretRefs: refs})
+	headerRefs, err := s.stdio.stageSecretValues(ctx, c.SecretHeaderKeys, c.secretHeaderRefs, in.SecretHeaders)
+	if err != nil {
+		s.stdio.retireSecrets(refs, c.secretRefs)
+		return ExternalConnector{}, err
+	}
+	cfg, _ := json.Marshal(stdioConfig{Cwd: c.Cwd, Env: c.Env, SecretRefs: refs, Headers: c.Headers, SecretHeaderRefs: headerRefs})
 	var result sql.Result
 	if create {
 		result, err = s.db.Writer().ExecContext(ctx, `
@@ -1066,10 +1190,14 @@ func (s *Service) saveExternal(ctx context.Context, in ExternalConnectorInput, c
 	}
 	if err != nil {
 		s.stdio.retireSecrets(refs, c.secretRefs)
+		s.stdio.retireSecrets(headerRefs, c.secretHeaderRefs)
 		return ExternalConnector{}, err
 	}
 	s.stdio.stopLocked(c.ID)
 	if err := s.stdio.retireSecrets(c.secretRefs, refs); err != nil {
+		return ExternalConnector{}, err
+	}
+	if err := s.stdio.retireSecrets(c.secretHeaderRefs, headerRefs); err != nil {
 		return ExternalConnector{}, err
 	}
 	return s.GetExternalConnector(ctx, c.ID)
@@ -1086,7 +1214,7 @@ func (s *Service) DeleteExternalConnector(ctx context.Context, id string) error 
 		return err
 	}
 	s.stdio.stopLocked(id)
-	return s.stdio.retireSecrets(c.secretRefs, nil)
+	return errors.Join(s.stdio.retireSecrets(c.secretRefs, nil), s.stdio.retireSecrets(c.secretHeaderRefs, nil))
 }
 
 func (s *Service) getBindingLocked(ctx context.Context, botID, bindingID string) (Binding, error) {
@@ -1165,12 +1293,17 @@ func scanExternalConnector(row rowScanner) (ExternalConnector, error) {
 	c.EnvKeys = []string{}
 	_ = json.Unmarshal([]byte(argsJSON), &c.Args)
 	_ = json.Unmarshal([]byte(envJSON), &c.EnvKeys)
-	if c.Transport == "stdio" {
+	{
 		var cfg stdioConfig
 		if json.Unmarshal([]byte(stdioJSON), &cfg) != nil {
-			return ExternalConnector{}, errors.New("invalid stdio configuration")
+			return ExternalConnector{}, errors.New("invalid connector configuration")
 		}
 		c.Cwd, c.Env, c.secretRefs = cfg.Cwd, cfg.Env, cfg.SecretRefs
+		c.Headers, c.secretHeaderRefs = cfg.Headers, cfg.SecretHeaderRefs
+		for key := range c.secretHeaderRefs {
+			c.SecretHeaderKeys = append(c.SecretHeaderKeys, key)
+		}
+		slices.Sort(c.SecretHeaderKeys)
 		for key := range c.secretRefs {
 			c.SecretEnvKeys = append(c.SecretEnvKeys, key)
 		}

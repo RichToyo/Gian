@@ -50,6 +50,11 @@ const inWords = (path: string, home: string | null, t: T) => (path === home ? t(
 /** Shows a file in the tree, or offers to go to its folder. */
 export function showInFiles(path: string, t: T): void {
   filesTree.setQuery('');
+  // The first time since the page was loaded: which folder it shows comes from the Host.
+  if (!filesTree.top()) { void filesTree.start().then(() => { inTree(path, t); }); return; }
+  inTree(path, t);
+}
+function inTree(path: string, t: T): void {
   if (filesTree.reveal(path)) return;
   toast({
     message: t('files.reveal.elsewhere').replace('{name}', nameOf(path)).replace('{folder}', inWords(filesTree.top() ?? '/', filesTree.get().home, t)),

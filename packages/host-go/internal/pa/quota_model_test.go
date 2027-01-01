@@ -74,7 +74,7 @@ func TestOnlyWindowsOfTheAskedModelDecide(t *testing.T) {
 			}
 			q := routes[0].Quota
 			if tc.left < 0 {
-				if q.State != "unknown" || routes[0].QuotaStatus != "unknown" || q.RemainingRatio != nil || !strings.Contains(strings.Join(routes[0].Reasons, " "), "not evidence of free") {
+				if q.State != "unknown" || routes[0].QuotaStatus != "unknown" || q.RemainingRatio != nil || !strings.Contains(strings.Join(routes[0].Reasons, " "), "not treated as unlimited") {
 					t.Fatalf("quota %+v, reasons %q", q, routes[0].Reasons)
 				}
 			} else if q.State != "fresh" || q.RemainingRatio == nil || *q.RemainingRatio < tc.left-1e-9 || *q.RemainingRatio > tc.left+1e-9 {

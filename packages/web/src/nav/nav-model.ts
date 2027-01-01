@@ -235,6 +235,39 @@ export function depart(state: NavState, index: number, gesture: number): NavStat
   return origin && placeKey(outer(origin)) === placeKey(outer(target.place)) ? withOrigin(next, from.botId, undefined) : next;
 }
 
+/** The tab a place is in (`tabKey`); null for a page and for no tab. */
+export function tabOf(place: NavPlace): string | null {
+  switch (place.kind) {
+    case 'im': return tabKey({ kind: 'im', view: place.view });
+    case 'conversation': return tabKey({ kind: 'conversation', channelId: place.channelId });
+    case 'bot': return tabKey({ kind: 'bot', botId: place.botId });
+    case 'session': return tabKey({ kind: 'chat', sessionId: place.sessionId });
+    case 'page': return isPage(place.ref) ? null : tabKey(place.ref);
+    default: return null;
+  }
+}
+/** The visits of one tab, in their order, and which of them is the last. */
+export interface Visits { entries: readonly NavEntry[]; index: number }
+export function visitsOf(state: NavState, tab: string): Visits {
+  const entries: NavEntry[] = [];
+  let index = -1;
+  state.entries.forEach((entry, at) => {
+    if (tabOf(entry.place) !== tab) return;
+    const alone = { ...entry, file: null };
+    if (!sameLocation(entries.at(-1) ?? null, alone)) entries.push(alone);
+    if (at <= state.index) index = entries.length - 1;
+  });
+  return { entries, index: Math.max(0, index) };
+}
+/** The tab comes to another window with its visits: they are the last ones there, with what was forward of them. */
+export function bringVisits(state: NavState, { entries, index }: Visits): NavState {
+  const current = entries[index];
+  if (!current) return state;
+  const before = state.entries.slice(0, state.index + 1).filter(entry => entry.place.kind !== 'empty');
+  const next = { ...state, entries: [...before, ...entries], index: before.length + index, pending: null };
+  return current.place.kind === 'bot' ? withOrigin(next, current.place.botId, current.origin) : next;
+}
+
 /** Forgets every visit; what is on screen stays as the only one. */
 export function clearNav(state: NavState): NavState {
   return { ...state, entries: state.here ? [state.here] : [], index: state.here ? 0 : -1, pending: null };

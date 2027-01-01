@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { ALIGN_CHANNEL, createAlignmentTap, HAPTICS_ADDON, listenForAlignment } from '../src/haptics.js';
+import { createAlignmentTap, HAPTICS_ADDON } from '../src/haptics.js';
 
 const require = createRequire(import.meta.url);
 
@@ -49,16 +49,6 @@ describe('the trackpad tap', () => {
     const { tap, logged, loaded } = made(() => { throw new Error('not here'); }, 'linux');
     tap();
     assert.deepEqual([loaded, logged], [[], []]);
-  });
-
-  it('comes from the main window only', () => {
-    const listeners = new Map<string, (event: { sender: unknown }) => void>();
-    const mine = {}; let taps = 0;
-    listenForAlignment({ on: (channel: string, listener: never) => { listeners.set(channel, listener); } } as never, sender => sender === mine, () => { taps += 1; });
-    listeners.get(ALIGN_CHANNEL)!({ sender: {} });
-    assert.equal(taps, 0);
-    listeners.get(ALIGN_CHANNEL)!({ sender: mine });
-    assert.equal(taps, 1);
   });
 });
 

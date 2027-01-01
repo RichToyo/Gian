@@ -104,6 +104,14 @@ function isWholeSession(update: Partial<Session>): update is Session {
     && update.workspace_id !== undefined;
 }
 
+/** What is known of a session with the news of it. The Host leaves out a mark
+ *  that is false, so the whole conversation without `hidden` takes it away. */
+function withUpdate(session: Session, update: Partial<Session>): Session {
+  const next = { ...session, ...update };
+  if (isWholeSession(update) && update.hidden === undefined) delete next.hidden;
+  return next;
+}
+
 /** Apply a session:updated payload to the active-only client collection. */
 export function applySessionUpdate(
   sessions: Session[],
@@ -115,9 +123,7 @@ export function applySessionUpdate(
 
   const existing = sessions.findIndex(session => session.id === update.id);
   if (existing >= 0) {
-    return sessions.map(session => session.id === update.id
-      ? { ...session, ...update }
-      : session);
+    return sessions.map(session => session.id === update.id ? withUpdate(session, update) : session);
   }
 
   // An unarchive broadcast carries a complete Session because the archived

@@ -132,9 +132,10 @@ test('the local page isn’t loaded in the moment a load fails: the app would go
 test('the app asks for it when a page ends, but not within that event', () => {
   const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
   const gone = main.slice(main.indexOf("window.webContents.on('render-process-gone'"), main.indexOf("window.on('unresponsive'"));
-  assert.match(gone, /setImmediate\(\(\) => \{ recoverPage\(pageRecovery\.crashed\(\)\); \}\);/);
-  assert.equal(main.match(/recoverPage\(pageRecovery\.resume\(\)\);/g)?.length, 2, 'after a cancelled restart and a cancelled quit');
-  assert.match(main, /browserController\?\.hideViews\(\);\n  const loaded = await loadLocalFileSafely\(window, unavailablePage/, 'the browser panel would lie over the button');
+  assert.match(gone, /setImmediate\(\(\) => \{ recoverPage\(gian\.recovery\?\.crashed\(\)\); \}\);/);
+  assert.equal(main.match(/^ +resumePages\(\);/gm)?.length, 2, 'after a cancelled restart and a cancelled quit');
+  assert.match(main, /for \(const gian of windows\.all\(\)\) recoverPage\(gian\.recovery\?\.resume\(\)\);/, 'in every window');
+  assert.match(main, /browserController\?\.hideViews\(\);\n  const loaded = await loadLocalFileSafely\(gian\.window, unavailablePage/, 'the browser panel would lie over the button');
   const page = readFileSync(new URL('../renderer/unavailable.js', import.meta.url), 'utf8');
   assert.match(page, /reason === 'crashed'/);
 });

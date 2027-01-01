@@ -73,13 +73,14 @@ export function SessionSurface({
                 onQueueUpdate={(queueId, text) => commands.onQueueUpdate(session.id, queueId, text)}
                 onQueueClear={() => commands.onQueueClear(session.id)}
                 onQueueSendNow={() => commands.onQueueSendNow(session.id)}
-                onSteer={(text, options) =>
+                onSteer={(text, options, draft) =>
                   commands.onSteer(
                     session.id,
                     text,
                     options?.attachments,
                     options?.contextItems,
                     options?.composerDocument,
+                    draft,
                   )}
                 signedOutWays={signedOutWays}
                 onSetMode={mode => commands.onSetMode(session.id, mode)}

@@ -72,6 +72,9 @@ func TestAckProxy(t *testing.T) {
 			os.Exit(1)
 		}
 		reply := func(result any) { _ = out.WriteFrame(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}) }
+		if control := os.Getenv("GIAN_WARM_POOL_STUB"); control != "" {
+			warmPoolProxyControl(t, control, req.Method, out, sess, transport)
+		}
 		switch req.Method {
 		case "initialize":
 			caps := map[string]int{proxy.CapToolProfile: 1, tier: 1, proxy.CapIntegrationMCPStreamHTTP: 1}

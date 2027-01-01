@@ -73,6 +73,10 @@ export interface OperationDispatcherDeps {
    *  The app uses this only for session metadata, whose contract requires a
    *  fresh canonical Session list after a Host rejection. */
   onFailed?: (run: OperationRun, error: OperationError) => void;
+  /** The Host answers after all, when the run was already given up as unknown
+   *  (`timeoutMs`), or the connection goes and no answer will come any more:
+   *  then without an error. The run stays `timed-out`. */
+  onLate?: (runId: string, ok: boolean, error: OperationError | undefined) => void;
   /** Timer injection for tests. */
   setTimeout?: typeof setTimeout;
   clearTimeout?: typeof clearTimeout;
@@ -83,6 +87,8 @@ export interface OperationDispatcher {
   readonly store: OperationStore;
   /** The run that sent this request to the Host, while it is in flight. */
   runOfRequest(requestId: string | undefined): string | undefined;
+  /** Whether the Host may still answer a run that was given up (`onLate`). */
+  mayAnswerLate(runId: string): boolean;
   /** Reattach transport listeners after a lifecycle cleanup. Idempotent so
    *  React StrictMode can setup -> cleanup -> setup the same dispatcher. */
   connect(): void;
@@ -98,6 +104,8 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
 
   /** request_id → in-flight WS run. */
   const wsRuns = new Map<string, string>();
+  /** request_id → run that was given up, on a socket that may still bring its result. */
+  const givenUp = new Map<string, string>();
   /**
    * Resources owned by one in-flight run. Keeping timer, context and the
    * optional WS correlation together lets every terminal path release them
@@ -123,7 +131,12 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
       deps.transport.onMessage(msg => {
         if (msg.type !== 'operation:result') return;
         const runId = wsRuns.get(msg.request_id);
-        if (!runId) return; // late result for a timed-out run — outcome already unknown
+        if (!runId) {
+          // Late result for a timed-out run: its outcome is already unknown.
+          const late = givenUp.get(msg.request_id);
+          if (late !== undefined && givenUp.delete(msg.request_id)) deps.onLate?.(late, msg.ok, msg.error);
+          return;
+        }
         finish(runId, { type: 'result', ok: msg.ok, error: msg.error });
       }),
     );
@@ -135,6 +148,9 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
         for (const runId of [...wsRuns.values()]) {
           finish(runId, { type: 'unknown' });
         }
+        const waiting = [...givenUp.values()];
+        givenUp.clear();
+        for (const runId of waiting) deps.onLate?.(runId, false, undefined);
       }),
     );
   }
@@ -228,7 +244,10 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
       }
 
       // Unknown-outcome path: timeout is never a failure (proposal §4.3).
-      active.timer = setTimer(() => finish(run.id, { type: 'unknown' }), definition.timeoutMs);
+      active.timer = setTimer(() => {
+        if (active.requestId !== undefined) givenUp.set(active.requestId, run.id);
+        finish(run.id, { type: 'unknown' });
+      }, definition.timeoutMs);
 
       if (definition.buildMessage) {
         // WS executor — request_id correlates the operation:result.
@@ -306,6 +325,7 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
     },
 
     runOfRequest: requestId => (requestId === undefined ? undefined : wsRuns.get(requestId)),
+    mayAnswerLate: runId => [...givenUp.values()].includes(runId),
 
     dispose() {
       for (const dispose of disposers) dispose();
@@ -315,6 +335,7 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps = {}): O
       }
       activeRuns.clear();
       wsRuns.clear();
+      givenUp.clear();
     },
   };
 }

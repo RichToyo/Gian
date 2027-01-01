@@ -13,6 +13,7 @@ import {
   displayTypeForEnvelope,
   type PlanLifecycleState,
 } from '../transcript/apply.js';
+import { sawMessages } from '../operations/steer.js';
 import type { TranscriptItem } from '../types.js';
 import {
   transcriptItemMergeIdentity,
@@ -200,6 +201,7 @@ export function useTranscriptHydration({
       };
     });
     void loadEvents(sessionId).then(page => {
+      sawMessages(sessionId, page.events);
       // A newer navigation intent (return-to-latest, context window, another
       // first page) supersedes this response entirely.
       if (navTokenRef.current.get(sessionId) !== navToken) return;
@@ -332,6 +334,7 @@ export function useTranscriptHydration({
       [sessionId]: { ...previous[sessionId]!, loadingOlder: true, error: null },
     }));
     void loadEvents(sessionId, state.cursor).then(page => {
+      sawMessages(sessionId, page.events);
       // A newer navigation intent (return-to-latest, a fresh window) owns the
       // token; this late page must not prepend into it.
       if (navTokenRef.current.get(sessionId) !== navToken) return;

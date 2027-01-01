@@ -4,6 +4,7 @@ import { formatDayTime, type PaBotActivityView, type PaTaskSummary } from '@gian
 import { cancelPaJob } from '../assistants/pa-client.js';
 import { isTaskOpen, takeTaskFocus, toggleTask, useActivityUi, useFirstOpen } from '../bots/activity-ui.js';
 import { useBotAgents } from '../bots/bots-store.js';
+import { refreshBotLifecycle, useBotLifecycle, type BotLifecycle } from '../bots/bot-lifecycle.js';
 import type { BotDetail, BotWorkItem, BotWorker } from '../bots/bots-client.js';
 import { NeedsYou } from '../bots/OwnerQuestion.js';
 import { confirm, toast } from '../feedback.js';
@@ -12,8 +13,11 @@ import { useOperationDispatch } from '../operations/use-operations.js';
 import { frequencySummary } from '../presentation/schedule.js';
 import { workStatus } from '../presentation/work-status.js';
 import { workerState } from '../conversations/sidebar-model.js';
-import { Button, EmptyLine, EmptyState, OpenRow, Row, Section, Status } from '../ui/index.js';
+import { Alert, Button, EmptyLine, EmptyState, OpenRow, Row, Section, Status } from '../ui/index.js';
+import { countsWork, useHostFeatures } from '../utils/host-features.js';
 import { activeWorker, sessionsWaiting, waitingWith } from './bot-sessions.js';
+import { EarlierDeadlines, useDeadlineWords } from './task-deadlines.js';
+import { cancelOldTask, onePerWorker, TidyUp, workerSign, workWords } from './task-work.js';
 import { WorkerStatus } from './status.js';
 
 interface DrawerJob {
@@ -100,10 +104,13 @@ interface WorkerContext {
   now: number;
   openWorkerId: string | null;
   onOpenWorker: (sessionId: string) => void;
+  botId: string;
+  /** What the Host counts; null: it doesn't. */
+  lifecycle: BotLifecycle | null;
 }
 
 /** A Worker of a job, or one without a job: a click opens its conversation. */
-function WorkerRow({ worker, agents, waitingSessions, now, openWorkerId, onOpenWorker }: { worker: BotWorker } & WorkerContext) {
+function WorkerRow({ worker, agents, waitingSessions, now, openWorkerId, onOpenWorker, lifecycle }: { worker: BotWorker } & WorkerContext) {
   const t = useT();
   const dispatch = useOperationDispatch();
   // Set aside: nothing runs, somebody has to send or remove its message.
@@ -112,6 +119,8 @@ function WorkerRow({ worker, agents, waitingSessions, now, openWorkerId, onOpenW
   const state = worker.status === 'pending' || (worker.status === 'active' && waitingSessions.has(worker.sessionId))
     ? 'needs' as const
     : worker.status === 'active' ? 'working' as const : workerState(worker.status === 'completed' ? 'done' : worker.status);
+  // One that waits for the owner says so already.
+  const sign = setAside || state === 'needs' ? null : workerSign(worker, lifecycle, now, t);
   const facts = [
     agents.find(agent => agent.id === worker.agentId)?.name, worker.model ?? worker.modelId, worker.effort,
     formatDrawerDuration(worker.createdAt, running ? now : worker.updatedAt),
@@ -122,10 +131,12 @@ function WorkerRow({ worker, agents, waitingSessions, now, openWorkerId, onOpenW
       label={worker.title}
       help={<>
         <span>{facts}</span>
+        {sign && <span className="is-report" data-testid="botpane-worker-sign" data-sign={sign.state}>{sign.words}</span>}
         {setAside && <span className="is-report" data-testid="botpane-worker-set-aside">{t('chatStatus.worker.setAsideNow')}</span>}
         {worker.report && <span className="is-report">{worker.report}</span>}
       </>}
-      end={<WorkerStatus state={setAside ? 'set-aside' : state} />}
+      end={sign && sign.state !== 'active' ? <Status state="waiting">{sign.state === 'silent' ? t('bots8.work.silent') : undefined}</Status>
+        : <WorkerStatus state={setAside ? 'set-aside' : state} />}
       current={openWorkerId === worker.sessionId}
       onOpen={() => onOpenWorker(worker.sessionId)}
       control={running && !setAside && (
@@ -159,19 +170,30 @@ function OpenJob({ job, asked, open, onToggle, needs, workers, context }: JobRow
   const [cancelling, setCancelling] = useState(false);
   const doneCount = workers.filter(worker => worker.status === 'completed').length;
   const runningCount = workers.filter(activeWorker).length;
+  const { botId, lifecycle, now } = context;
+  // A task the Host has not counted yet says nothing about its Workers.
+  const item = lifecycle?.work?.get(job.id);
   const count = workers.length > 0
     ? t('bots8.pane.workerProgress').replace('{done}', String(doneCount)).replace('{total}', String(workers.length))
     : t('bots8.pane.noWorkersShort');
+  const age = formatDrawerDuration(job.createdAt, now);
+  const help = lifecycle
+    ? [...(item ? workWords(item, lifecycle.workers?.values() ?? [], now, t) : []), t('bots8.work.openFor').replace('{time}', age)]
+    : [count, runningCount > 0 ? t('bots8.pane.runningCount').replace('{n}', String(runningCount)) : null, age].filter(Boolean);
   const cancel = async () => {
+    // What was asked is what is done, whatever changes while the question is there.
+    const old = item?.old ? item : null;
     const accepted = await confirm({
       title: t('bots8.pane.cancelJob'),
-      message: t('bots8.pane.cancelConfirm').replace('{title}', job.title),
+      message: t(old ? 'bots8.work.cancelOld' : 'bots8.pane.cancelConfirm').replace('{title}', job.title),
       confirmLabel: t('bots8.pane.cancelJob'),
+      ...(old && { cancelLabel: t('bots8.work.keep') }),
       danger: true,
     });
     if (!accepted) return;
     setCancelling(true);
     try {
+      if (old) { await cancelOldTask(botId, old, t); return; }
       const result = await cancelPaJob(job.id);
       if (result.stopErrors.length > 0) toast({ kind: 'warning', message: result.stopErrors.join('; ') });
     } catch (error) {
@@ -180,12 +202,12 @@ function OpenJob({ job, asked, open, onToggle, needs, workers, context }: JobRow
       setCancelling(false);
     }
   };
-  // What waits says so even while the job is closed over it.
-  const state = needs ? 'needs' : workers.some(worker => worker.waitingForDecision) ? 'set-aside' : 'working';
+  // What waits says so even while the job is closed over it. Open with no Worker on it, as the Host counts them, is no work going on.
+  const state = needs ? 'needs' : workers.some(worker => worker.waitingForDecision) ? 'set-aside' : item?.running === 0 ? 'open' : item && job.status === 'waiting' ? 'waiting' : 'working';
   return (
     <OpenRow
       ref={row} data-testid={`botpane-job-${job.id}`} label={job.title} open={open} onOpen={onToggle}
-      help={[count, runningCount > 0 ? t('bots8.pane.runningCount').replace('{n}', String(runningCount)) : null, formatDrawerDuration(job.createdAt, context.now)].filter(Boolean).join(' · ')}
+      help={lifecycle ? <span className="is-report">{help.join(' · ')}</span> : help.join(' · ')}
       end={<WorkerStatus state={state} />}
       control={<Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>{t('bots8.pane.cancel')}</Button>}
     >
@@ -244,7 +266,10 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
 }) {
   const t = useT();
   const agents = useBotAgents();
-  const workers = useMemo(() => detail?.workers ?? [], [detail?.workers]);
+  // With a Host that counts the work, its numbers are the only ones.
+  const lifecycle = useBotLifecycle(botId, countsWork(useHostFeatures()));
+  const counts = lifecycle !== null;
+  const workers = useMemo(() => (counts ? onePerWorker(detail?.workers ?? []) : detail?.workers ?? []), [counts, detail?.workers]);
   const workItems = useMemo(() => detail?.workItems ?? [], [detail?.workItems]);
   const openJobs = useMemo(() => mergeJobs(
     workItems.filter(job => job.status === 'open').map(fromWorkItem),
@@ -264,7 +289,9 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
   const hasAttention = needs.length + pendingWorkers.length + failedWorkers.length > 0;
   const hasRunning = openJobs.length > 0 || standalone.length > 0;
   const now = useDrawerClock(hasRunning);
-  const deadlines = (detail?.followups ?? []).filter(timer => timer.status === 'scheduled');
+  const dueWords = useDeadlineWords(detail?.bot, lifecycle?.deadlines ?? null);
+  const deadlines = lifecycle?.deadlines ? dueWords.coming
+    : (detail?.followups ?? []).filter(timer => timer.status === 'scheduled').map(timer => ({ id: timer.id, name: timer.note, help: '', at: timer.dueAt }));
   const schedules = (detail?.automations ?? []).filter(schedule => schedule.status === 'active');
   const [allComing, setAllComing] = useState(false);
   const [allDone, setAllDone] = useState(false);
@@ -278,7 +305,7 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
     setWanted(task);
     if (completedJobs.findIndex(job => job.id === task.taskId) >= FIRST) setAllDone(true);
   }, [ui.focus, botId, completedJobs]);
-  const context: WorkerContext = { agents, waitingSessions, now, openWorkerId, onOpenWorker };
+  const context: WorkerContext = { agents, waitingSessions, now, openWorkerId, onOpenWorker, botId, lifecycle };
   const jobProps = (job: DrawerJob): JobRowProps & { key: string } => ({
     key: job.id, job, context, workers: workers.filter(worker => worker.jobId === job.id),
     asked: wanted?.taskId === job.id ? wanted.nonce : 0,
@@ -290,11 +317,14 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
   const quiet = !hasAttention && !hasRunning;
   const count = (n: number) => <span>{n}</span>;
   const coming = [
-    ...deadlines.map(timer => ({ id: timer.id, name: timer.note, help: '', at: dayTime(timer.dueAt) })),
+    ...deadlines.map(timer => ({ ...timer, at: dayTime(timer.at) })),
     ...schedules.map(schedule => ({ id: schedule.id, name: schedule.name, help: frequencySummary(schedule.trigger, t), at: dayTime(schedule.next_run_at) })),
   ];
   return (
     <>
+      {(['work', 'workers', 'deadlines'] as const).some(part => lifecycle?.failed.has(part)) && (
+        <Alert tone="warning" small data-testid="botpane-work-unread" action={<Button size="sm" onClick={() => void refreshBotLifecycle(botId)}>{t('common.retry')}</Button>}>{t('bots8.work.unread')}</Alert>
+      )}
       {hasAttention && (
         <Section title={t('bots8.pane.attention')} aside={count(needs.length + pendingWorkers.length + failedWorkers.length)} data-testid="botpane-attention">
           {needs.map(item => <NeedsYou key={item.id} botId={botId} item={item} worker={workers.find(worker => worker.sessionId === item.sessionId)?.title} onOpen={() => { if (item.sessionId) onOpenSession(item.sessionId); }} />)}
@@ -313,6 +343,7 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
                     title={t('bots8.drawer.empty.title')} description={t('bots8.drawer.empty.body')} />
       ) : hasRunning && (
         <Section title={t('bots8.pane.current')} aside={count(openJobs.length + standalone.length)} data-testid="botpane-current">
+          {lifecycle && <TidyUp botId={botId} lifecycle={lifecycle} now={now} />}
           {openJobs.map(job => {
             const { key, ...props } = jobProps(job);
             return <OpenJob key={key} {...props} needs={needs.some(item => item.taskId === job.id) || props.workers.some(worker => worker.status === 'pending' || waitingSessions.has(worker.sessionId))} />;
@@ -326,13 +357,14 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
         </Section>
       )}
 
-      {coming.length > 0 && (
+      {coming.length + dueWords.earlier.length > 0 && (
         <Section title={t('bots8.pane.schedules')} aside={count(coming.length)} data-testid="botpane-schedules">
           {(allComing ? coming : coming.slice(0, FIRST)).map(item => (
             <Row key={item.id} inline className="is-line" leading={<CalendarClock aria-hidden />} label={item.name} help={item.help}
                  control={item.at ? <span className="ui-row-help">{item.at}</span> : undefined} />
           ))}
           <ShowAll n={coming.length} all={allComing} onToggle={() => setAllComing(value => !value)} />
+          <EarlierDeadlines items={dueWords.earlier} />
         </Section>
       )}
 

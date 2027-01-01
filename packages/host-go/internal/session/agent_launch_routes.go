@@ -456,6 +456,7 @@ func (m *Manager) handlePutAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	m.isolatedAgentChange()
 	status := m.agentToWire(r.Context(), updated)
 	writeJSON(w, http.StatusOK, agentMutationResponse{
 		UserAgentStatusWire: status,

@@ -128,7 +128,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		return map[string]any{"session_id": sess.ID, "origin": originObj}, nil
 	})
 
-	hub.RegisterCommand("session:stop", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
+	hub.RegisterControlCommand("session:stop", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var in struct {
 			SessionID        string `json:"session_id"`
 			ExpectedRevision *int   `json:"expected_session_revision"`
@@ -403,7 +403,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		return err
 	}
 
-	hub.RegisterCommand("message:send", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
+	hub.RegisterDispatchCommand("message:send", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var in SendMessageInput
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
@@ -414,7 +414,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		return nil, nil
 	})
 
-	hub.RegisterCommand("message:steer", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
+	hub.RegisterDispatchCommand("message:steer", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var in SendMessageInput
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
@@ -462,6 +462,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 	// ---- Queue ----
 	hub.RegisterCommand("queue:add", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var in struct {
+			SendID           string            `json:"send_id"`
 			SessionID        string            `json:"session_id"`
 			Text             string            `json:"text"`
 			Items            []proxy.InputItem `json:"items"`
@@ -472,7 +473,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, _, _, err := m.AddQueue(WithOwnerComposer(ctx), in.SessionID, in.Text, in.Items, in.ContextItems, in.ComposerDocument, in.TranslationID); err != nil {
+		if _, _, _, err := m.addQueueWithSendID(WithOwnerComposer(ctx), in.SessionID, in.Text, in.Items, in.ContextItems, in.ComposerDocument, in.TranslationID, in.SendID); err != nil {
 			return nil, mapWSError(err)
 		}
 		m.queueHasNews(in.SessionID, false) // the turn may have ended while the owner was typing
@@ -524,7 +525,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		return nil, nil
 	})
 
-	hub.RegisterCommand("queue:send_now", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
+	hub.RegisterDispatchCommand("queue:send_now", true, func(ctx context.Context, _ *ws.Client, raw json.RawMessage) (any, error) {
 		var in struct {
 			SessionID             string `json:"session_id"`
 			ExpectedQueueRevision *int   `json:"expected_queue_revision"`
@@ -621,6 +622,9 @@ func wsErr(code string, err error) *ws.CommandError {
 }
 
 func mapWSError(err error) *ws.CommandError {
+	if code := connectorErrorCode(err); code != "" {
+		return wsErr(code, err)
+	}
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, storage.ErrNotFound):
 		return wsErr("NOT_FOUND", err)

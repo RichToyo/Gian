@@ -10,6 +10,7 @@ import { cancelPaJob } from '../src/assistants/pa-client.js';
 import { createOperationDispatcher } from '../src/operations/dispatcher.js';
 import { registry } from '../src/operations/registry.js';
 import { wireBotOperations } from '../src/operations/bots.js';
+import '../src/operations/facts.js';
 import { OPERATION_POLICIES } from '../src/operations/types.js';
 import { answeredAsk } from './go-host.js';
 import { mockFetch } from './setup.js';

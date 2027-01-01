@@ -26,6 +26,8 @@ export interface BotPageActions {
   openDm(): void;
   openMemory(path: string, mode?: 'preview' | 'source'): void;
   openSession(sessionId: string): void;
+  /** A message with this bot, wherever it is (a fact's source). */
+  openMessage?(entryId: string): void;
   editInstructions(): void;
   rename?(): void;
   copyLink?(): void;

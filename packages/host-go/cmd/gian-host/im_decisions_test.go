@@ -100,6 +100,12 @@ func TestHostIMDecisions(t *testing.T) {
 			get := func(path string) chatJSON { return request(path, nil, 200) }
 			base := "channels/" + channel
 			botPath := "bots/" + bot.ID
+			unreadMessages := func() (n int) {
+				for _, c := range h.m45.IMV2.UnreadForOwner(ctx) {
+					n += c.Count()
+				}
+				return n
+			}
 			count := func(want float64) {
 				t.Helper()
 				directory := get("channels")["items"].([]any)
@@ -119,14 +125,19 @@ func TestHostIMDecisions(t *testing.T) {
 					t.Fatalf("needsYou=%v openAsks=%v activity=%v want %v", needs, open, activity, want)
 				}
 				// The number on the Dock has the bot once, however much it asks, and nothing of its own unread words.
-				waiting, unread := 0, 0
-				for _, c := range h.m45.IMV2.UnreadForOwner(ctx) {
-					unread += c.Count()
-				}
+				waiting := 0
 				if want > 0 {
 					waiting = 1
 				}
-				if got, err := h.db.MessagesBadgeCount(ctx); err != nil || got != waiting+unread {
+				unread := unreadMessages()
+				got, err := h.db.MessagesBadgeCount(ctx)
+				// The bot's reply may come in meanwhile, and nobody reads it here: the number belongs to
+				// what was unread before it only if that is still so after it.
+				for after := unreadMessages(); after != unread; after = unreadMessages() {
+					unread = after
+					got, err = h.db.MessagesBadgeCount(ctx)
+				}
+				if err != nil || got != waiting+unread {
 					t.Fatalf("the Dock says %d, %v; want %d waiting and %d unread", got, err, waiting, unread)
 				}
 			}

@@ -57,14 +57,16 @@ const approvalContext = 256 // bytes before a scheme that say where it stands
 
 var (
 	approvalWord = regexp.MustCompile(`^\(?([A-Za-z]+(?:['’][A-Za-z]{1,2})?)[.:!?)\]'*…\\` + "`" + `]*$`)
-	// Behind "=", ":", a dash, or in a header or user argument stands a value, whatever it looks like.
-	valuePlace  = regexp.MustCompile(`[:=]\s*["'\\` + "`" + `(]*$|(?:^|[\s"'])-[\w-]*$`)
+	// Behind "=", ":", a flag, or in a header or user argument stands a value, whatever it looks like.
+	valuePlace  = regexp.MustCompile(`[:=]\s*["'\\` + "`" + `(]*$`)
+	flagPlace   = regexp.MustCompile(`(?:^|[\s"'])-[\w-]*$`)
 	headerPlace = regexp.MustCompile(`(?:^|\s)(?:-\w*[HuU]|--(?:proxy-)?(?:header|user))[\s=]*\\*(?:"[^"]*|'[^']*|[^\s"']*)$`)
 	// Not a header's name, but the subject of a commit: "fix(web): token refresh".
 	commitPlace = regexp.MustCompile(`(?i)(?:^|[\s"'])(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|tests?)(?:\([^()"']*\))?!?:\s*$`)
 )
 
-// redactApprovalSchemes hides what follows "bearer", "basic" and "token", except ordinary words.
+// redactApprovalSchemes hides what follows "bearer", "basic" and "token", except ordinary words, shell signs
+// and plain paths (approval_signs.go).
 func redactApprovalSchemes(s string) string {
 	var out strings.Builder
 	for pos := 0; ; {
@@ -75,22 +77,23 @@ func redactApprovalSchemes(s string) string {
 		}
 		start, name, end := pos+m[0], pos+m[3], pos+m[1]
 		value := strings.TrimLeft(s[name:end], " \t\n\f\r")
-		out.WriteString(s[pos:name])
-		if !ordinaryAfterScheme(s[max(0, start-approvalContext):start], value) {
-			out.WriteString(" [REDACTED]")
+		keep := readableAfterScheme(s[max(0, start-approvalContext):start], value)
+		if keep == 0 {
+			out.WriteString(s[pos:name] + " [REDACTED]")
 			pos = end
 			continue
 		}
 		// Go on with the word itself, it can announce a credential: "the bearer token abc".
+		out.WriteString(s[pos : end-len(value)])
 		pos = end - len(value)
-		out.WriteString(s[name:pos])
+		if keep < len(value) {
+			out.WriteString(value[:keep] + "[REDACTED]")
+			pos = end
+		}
 	}
 }
 
-func ordinaryAfterScheme(before, value string) bool {
+func isOrdinaryWord(value string) bool {
 	m := approvalWord.FindStringSubmatch(value)
-	if m == nil || headerPlace.MatchString(before) || valuePlace.MatchString(before) && !commitPlace.MatchString(before) {
-		return false
-	}
-	return ordinaryWords[strings.ToLower(strings.ReplaceAll(m[1], "’", "'"))]
+	return m != nil && ordinaryWords[strings.ToLower(strings.ReplaceAll(m[1], "’", "'"))]
 }

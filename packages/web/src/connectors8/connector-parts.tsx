@@ -15,6 +15,9 @@ export const say = (t: T, key: string, values: Record<string, string | number> =
 
 export const errorWords = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
+/** Why a connector couldn't be changed: a Keychain that didn't answer in plain words, anything else as the Host said it. */
+export const changeWords = (failure: unknown, t: T): string => (/\bsecret unavailable\b/.test(errorWords(failure)) ? t('conn8.why.secret_unavailable') : errorWords(failure));
+
 /** "2 min ago", from less than a minute on in seconds. */
 export function agoWords(at: number, now: number, t: T): string {
   const seconds = Math.max(0, Math.floor((now - at) / 1000));
@@ -74,11 +77,18 @@ export function HealthStatus({ health, as = 'word' }: { health: ConnectorHealth;
 
 const REASONS = new Set(['not_found', 'no_start', 'secret_unavailable', 'exited', 'timeout', 'refused', 'no_host', 'certificate', 'no_connection', 'not_mcp', 'version', 'tools']);
 
+/** What to say when a server wants a sign-in: this Host sends no headers
+ *  (`none`), none is set, or the ones that are set didn't do. */
+export type SignIn = 'none' | 'add' | 'check';
+export const signIn = ({ mcp }: ConnectorEntry, headers: boolean): SignIn =>
+  (!headers ? 'none' : Object.keys(mcp?.headers ?? {}).length + (mcp?.secretHeaders ?? []).length > 0 ? 'check' : 'add');
+const SIGN_IN: Record<SignIn, string> = { none: 'conn8.why.signIn', add: 'conn8.why.signInAdd', check: 'conn8.why.signInCheck' };
+
 /** Why it does not work and what to do. Without a code, what the Host said. */
-export function healthReason(health: ConnectorHealth, t: T): string | null {
+export function healthReason(health: ConnectorHealth, t: T, sign: SignIn = 'none'): string | null {
   const { state, reason, detail, exitCode, httpStatus } = health;
   if (state !== 'unreachable' && state !== 'misconfigured') return null;
-  if (reason === 'http_status') return say(t, httpStatus === 401 || httpStatus === 403 ? 'conn8.why.signIn' : 'conn8.why.http_status', { n: httpStatus ?? '' });
+  if (reason === 'http_status') return say(t, httpStatus === 401 || httpStatus === 403 ? SIGN_IN[sign] : 'conn8.why.http_status', { n: httpStatus ?? '' });
   if (reason === 'exited' && exitCode !== undefined) return say(t, 'conn8.why.exitedWith', { n: exitCode });
   if (reason && REASONS.has(reason)) return t(`conn8.why.${reason}`);
   return detail || t('conn8.why.unknown');

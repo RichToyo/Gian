@@ -1,22 +1,18 @@
 import { realpathSync, statSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
-import type { IpcMainInvokeEvent, OpenDialogOptions, OpenDialogReturnValue, WebContents } from 'electron';
+import type { OpenDialogOptions, OpenDialogReturnValue } from 'electron';
 import { mimeForPickedFile } from './resource-picker.js';
 
 /** At most this many paths from one native dialog. */
 export const MAX_LOCAL_PATHS = 64;
 
+/** `stillThere`: whether the page that asked is there when the panel can open. */
 export async function pickProgram(
-  event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
   options: unknown,
-  isMainWindowSender: (sender: WebContents) => boolean,
+  stillThere: () => boolean,
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
 ): Promise<string | null> {
-  const trusted = () => isMainWindowSender(event.sender)
-    && !!event.senderFrame && event.senderFrame === event.sender.mainFrame;
-  if (!trusted()) return null;
-
   const input = options && typeof options === 'object' ? options : {};
   const title = 'title' in input && typeof input.title === 'string' ? input.title.trim() : '';
   const path = 'defaultPath' in input && typeof input.defaultPath === 'string' ? input.defaultPath.trim() : '';
@@ -32,7 +28,7 @@ export async function pickProgram(
     } catch {
       // A stale program path must not prevent the panel from opening.
     }
-    if (!trusted()) return null;
+    if (!stillThere()) return null;
   }
   const result = await showOpenDialog(dialog);
   return result.canceled ? null : result.filePaths[0] ?? null;

@@ -2221,7 +2221,7 @@
   {
     "name": "pa.routes",
     "kind": "read",
-    "signature": "pa.routes {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer}",
+    "signature": "pa.routes {difficulty*=simple|standard|complex, agent_id, model, effort, tags:string[], required_capabilities:string[], deadline_at, estimated_minutes:integer}",
     "description": "Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.",
     "inputSchema": {
       "type": "object",
@@ -2249,6 +2249,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Exact advertised reasoning effort to lock."
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": "Optional specialty tags. Matches boost ranking; unmatched agents remain eligible. Tags are trimmed and normalized to lowercase."
         },
         "required_capabilities": {
           "type": "array",
@@ -2320,7 +2326,7 @@
   {
     "name": "pa.delegate",
     "kind": "write",
-    "signature": "pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}",
+    "signature": "pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, tags:string[], required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}",
     "description": "Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and Worker to that thread instead of creating a placeholder post. Workers on Gian-tool-capable proxies have Computer Use and Browser Use tools available by default (subject to global switches and bot browser opt-outs); include \"cua\" or \"browser\" in required_capabilities as a routing hint to select a Gian-tool-capable agent.",
     "inputSchema": {
       "type": "object",
@@ -2348,6 +2354,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Exact advertised reasoning effort to lock."
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": "Optional specialty tags. Matches boost ranking; unmatched agents remain eligible. Tags are trimmed and normalized to lowercase."
         },
         "required_capabilities": {
           "type": "array",
@@ -2499,6 +2511,23 @@
           "type": "boolean",
           "description": "Wake this bot on new facts. Default false."
         },
+        "ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 315360000,
+          "description": "Lifetime in seconds, mutually exclusive with expires_at."
+        },
+        "expires_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Future RFC3339 expiry, mutually exclusive with ttl_seconds."
+        },
+        "max_events": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "Automatically revoke after this many accepted events, including heartbeats."
+        },
         "idempotency_key": {
           "type": "string",
           "minLength": 1,
@@ -2612,6 +2641,16 @@
           "type": "string",
           "minLength": 1,
           "description": "Optional work item of this bot"
+        },
+        "cancel_on_connector_binding_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Cancel this deadline on an accepted event from this bot-owned binding."
+        },
+        "cancel_on_event_kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$",
+          "description": "Optional unprefixed event kind filter; requires a connector binding."
         },
         "idempotency_key": {
           "type": "string",
@@ -3124,6 +3163,10 @@
         "job_id": {
           "type": "string",
           "minLength": 1
+        },
+        "stale_only": {
+          "type": "boolean",
+          "description": "Only cancel a stale live job with zero active Workers. Default false explicitly cancels work and stops linked running turns."
         },
         "idempotency_key": {
           "type": "string",
@@ -4036,6 +4079,206 @@
       },
       "required": [
         "action",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.claims.record",
+    "kind": "write",
+    "signature": "pa.memory.claims.record (write) {subject*, kind*=fact|preference|rule|decision|status|correction, content*, scope, effective_at, known_at, supersedes_claim_id, source_msg_id, source_session_id, source_path, confidence}",
+    "description": "Record a structured active memory claim for the calling PA bot, optionally superseding an existing active claim atomically.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Normalized subject key or topic for the claim."
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Claim scope such as global, project:<slug>, channel:<id>, or person:<id>. Defaults to global."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "fact",
+            "preference",
+            "rule",
+            "decision",
+            "status",
+            "correction"
+          ],
+          "description": "Structured category of the memory claim."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "Concise canonical statement of the claim."
+        },
+        "effective_at": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional RFC3339 timestamp when the claim took effect. Defaults to now."
+        },
+        "known_at": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional RFC3339 timestamp when the bot learned the claim. Defaults to now."
+        },
+        "supersedes_claim_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional active claim ID to supersede atomically inside the same transaction."
+        },
+        "source_msg_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional originating IM or session message ID."
+        },
+        "source_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional originating session ID."
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional relative memory file pointer such as MEMORY.md or notes/topic.md."
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Confidence score in [0, 1]. Defaults to 1.0."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "subject",
+        "kind",
+        "content",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.claims.search",
+    "kind": "read",
+    "signature": "pa.memory.claims.search {query, scope, kind=fact|preference|rule|decision|status|correction, subject, limit, include_history}",
+    "description": "Search structured memory claims for the calling PA bot via FTS5. Returns only active claims by default.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional full-text query supporting English and CJK terms."
+        },
+        "scope": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional exact scope filter."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "fact",
+            "preference",
+            "rule",
+            "decision",
+            "status",
+            "correction"
+          ],
+          "description": "Optional claim kind filter."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional exact subject filter."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum number of claims to return (1-100, default 20)."
+        },
+        "include_history": {
+          "type": "boolean",
+          "description": "When true, includes superseded and forgotten claims for audit inspection. Defaults to false (active only)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.claims.forget",
+    "kind": "write",
+    "signature": "pa.memory.claims.forget (write) {claim_id, subject, scope}",
+    "description": "Actively forget a memory claim and its entire bidirectional supersession lineage so no superseded or forgotten version can resurface.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "claim_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Claim ID to forget along with all connected ancestors and descendants."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Subject to forget when claim_id is omitted (must be paired with scope)."
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Scope to forget when claim_id is omitted (must be paired with subject)."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
         "idempotency_key"
       ],
       "additionalProperties": false

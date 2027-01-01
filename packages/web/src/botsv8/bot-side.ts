@@ -9,7 +9,8 @@
  * A bot nobody has touched shows `task` (the sidebar starts open).
  */
 import { useSyncExternalStore } from 'react';
-import { setBotWorker } from './bot-worker.js';
+import { carries } from '../workbench/carry.js';
+import { botWorker, setBotWorker } from './bot-worker.js';
 
 export type BotSideTab = 'task' | 'sessions' | 'plugin' | 'memory' | 'settings';
 export type BotViewTab = Exclude<BotSideTab, 'settings'>;
@@ -75,6 +76,17 @@ export function setBotPlace(botId: string, { tab, card }: BotPlace): void {
   if (tab) { setBotWorker(botId, null); setBotSide(botId, tab); }
   if (card) { cardsAsked.add(botId); emit(); }
 }
+/** What was asked of a bot's page that is in another window: it isn't for this one. */
+export function takeBotPlace(botId: string): BotPlace & { worker: string | null } {
+  const tab = sides.get(botId), worker = botWorker(botId);
+  sides.delete(botId);
+  setBotWorker(botId, null);
+  return { ...(tab ? { tab } : {}), ...(cardsAsked.delete(botId) ? { card: true } : {}), worker };
+}
+carries<BotSideTab | null>('bot', {
+  pack: ref => (ref.kind === 'bot' ? botSide(ref.botId) : undefined),
+  unpack: (side, ref) => { if (ref.kind === 'bot') setBotSide(ref.botId, side); },
+});
 /** Its page has taken the request. */
 export const botCardTaken = (botId: string): void => { if (cardsAsked.delete(botId)) emit(); };
 export function useBotCardAsked(botId: string): boolean {

@@ -98,7 +98,7 @@ func TestPAContextTerminalWork(t *testing.T) {
 			if _, err := e.Delegate(ctx, bot.ID, pa.DelegateRequest{RouteRequest: pa.RouteRequest{Difficulty: "simple", AgentID: "agent-claude"}, JobID: job.ID, Title: "Worker", Spec: "Review", Reason: "Check"}); !errors.Is(err, pa.ErrConflict) {
 				t.Errorf("late delegation: %v", err)
 			}
-			if _, _, err := e.CancelJob(ctx, job.ID); !errors.Is(err, pa.ErrConflict) {
+			if _, _, err := e.CancelJob(ctx, job.ID); (action == "finish" && !errors.Is(err, pa.ErrConflict)) || (action == "cancel" && err != nil) {
 				t.Errorf("cancel terminal job: %v", err)
 			}
 		})

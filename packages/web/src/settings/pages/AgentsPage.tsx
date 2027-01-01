@@ -6,5 +6,5 @@ import type { SettingsPageProps } from '../registry.js';
  *  and dialogs), its list in a column of the page. */
 export function AgentsPage({ config, navigate }: SettingsPageProps) {
   const host = useSettingsHost();
-  return <AgentsPageChromeProvider value={{ config, openUpdates: () => navigate('updates') }}>{host.renderAgents()}</AgentsPageChromeProvider>;
+  return <AgentsPageChromeProvider value={{ config, openUpdates: () => navigate('updates'), openDelegation: () => navigate('delegation') }}>{host.renderAgents()}</AgentsPageChromeProvider>;
 }

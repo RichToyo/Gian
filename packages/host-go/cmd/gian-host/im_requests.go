@@ -28,7 +28,7 @@ type imRequestFlow struct {
 	quota    func(context.Context) (session.OfficialQuotaSnapshot, error)
 	logger   *slog.Logger
 	requests *imv2.Requests
-	front *paFront
+	front    *paFront
 
 	unsub []func()
 	wg    sync.WaitGroup
@@ -66,6 +66,9 @@ func (f *imRequestFlow) use(rt *imv2.Runtime) {
 }
 
 func (f *imRequestFlow) start(ctx context.Context, evBus *bus.Bus) {
+	if f.front != nil && f.sessions != nil {
+		f.front.startWarmPool(ctx)
+	}
 	if err := f.requests.Recover(ctx); err != nil {
 		f.logger.Warn("im requests: not read at the start", "error", err)
 	}
@@ -95,10 +98,18 @@ func (f *imRequestFlow) activity(ctx context.Context, sessionID string, turn int
 	}
 }
 
-func (f *imRequestFlow) stopping() { f.requests.Closing() }
+func (f *imRequestFlow) stopping() {
+	f.requests.Closing()
+	if f.front != nil {
+		f.front.Close()
+	}
+}
 
 // close leaves the posting to the messenger, which closes right after this.
 func (f *imRequestFlow) close(ctx context.Context) error {
+	if f.front != nil {
+		f.front.Close()
+	}
 	for _, unsub := range f.unsub {
 		unsub()
 	}

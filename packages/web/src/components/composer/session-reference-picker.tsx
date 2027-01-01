@@ -1,8 +1,8 @@
-/** "Reference conversation" of a composer's "+": every session the Host knows,
+/** "Reference conversation" of a composer's "+": every session the Host lists,
  *  the newest first, in the shared menu with its field to look for one. */
 import { useEffect, useState } from 'react';
 import { MessageSquare } from 'lucide-react';
-import type { Session, Workspace } from '@gian/shared';
+import { isHidden, type Session, type Workspace } from '@gian/shared';
 import { loadSessions, loadWorkspaces } from '../../api.js';
 import { useT } from '../../i18n/index.js';
 import { Menu, type MenuEntry } from '../../ui/index.js';
@@ -36,7 +36,7 @@ export function SessionReferencePicker({ anchor, excludeSessionId, onSelect, onC
     return () => { alive = false; };
   }, []);
 
-  const sessions = (known?.sessions ?? []).filter(session => session.id !== excludeSessionId).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const sessions = (known?.sessions ?? []).filter(session => session.id !== excludeSessionId && !isHidden(session)).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   const entries: MenuEntry[] = [
     { kind: 'header', id: 'title', label: t('composer.sessionPicker.title') },
     ...(sessions.length === 0 ? [{ kind: 'note' as const, id: 'none', label: t(known ? 'composer.sessionPicker.empty' : 'composer.sessionPicker.loading') }] : []),

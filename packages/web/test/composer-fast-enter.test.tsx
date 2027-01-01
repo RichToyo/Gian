@@ -94,14 +94,14 @@ describe.each([['rendered late', true], ['not even committed by the editor', fal
   it.each([['Cmd', { metaKey: true }], ['Ctrl', { ctrlKey: true }]])('steers the active turn with %s+Enter', async (_key, modifier) => {
     const { box, onSteer, onQueueAdd } = await open(busy);
     last(box, () => press(box, 'Enter', modifier));
-    expect(onSteer.mock.calls).toEqual([['Include the earlier result', undefined]]);
+    expect(onSteer.mock.calls).toEqual([['Include the earlier result', undefined, expect.objectContaining({ text: 'Include the earlier result' })]]);
     expect(onQueueAdd).not.toHaveBeenCalled();
   });
 
   it('is enough for a message of one letter with Cmd+Enter', async () => {
     const { box, onSteer } = await open(busy);
     typeAndThen(box, 'y', () => press(box, 'Enter', { metaKey: true }), { committed });
-    expect(onSteer.mock.calls).toEqual([['y', undefined]]);
+    expect(onSteer.mock.calls).toEqual([['y', undefined, expect.objectContaining({ text: 'y' })]]);
   });
 
   it('is sent once when Enter comes twice', async () => {

@@ -17,6 +17,7 @@ import type {
 } from '@gian/shared';
 
 export {
+  isHidden,
   isInLater,
   isListed,
   isNeedsYou,

@@ -1,0 +1,1291 @@
+{
+ "features": {
+  "memoryClaims": true
+ },
+ "noBot": {
+  "status": 404,
+  "body": {
+   "error": "bot not found"
+  }
+ },
+ "steps": [
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release day",
+    "scope": "project:demo-app",
+    "kind": "decision",
+    "content": "The demo app ships on Thursdays.",
+    "effective_at": "2026-10-05T09:30:00Z",
+    "source_path": "notes/release.md",
+    "confidence": 0.7
+   },
+   "status": 201,
+   "body": {
+    "claim": {
+     "id": "c1",
+     "bot_id": "b1",
+     "subject": "Release day",
+     "scope": "project:demo-app",
+     "kind": "decision",
+     "content": "The demo app ships on Thursdays.",
+     "status": "active",
+     "effective_at": "2026-10-05T09:30:00.000000000Z",
+     "known_at": "now",
+     "source_path": "notes/release.md",
+     "confidence": 0.7,
+     "created_at": "now",
+     "updated_at": "now"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release day",
+    "scope": "project:demo-app",
+    "kind": "decision",
+    "content": "The demo app ships on Fridays.",
+    "effective_at": "2026-11-02T09:30:00Z",
+    "source_msg_id": "msg:m1",
+    "source_session_id": "s1",
+    "supersedes_claim_id": "c1"
+   },
+   "status": 201,
+   "body": {
+    "claim": {
+     "id": "c2",
+     "bot_id": "b1",
+     "subject": "Release day",
+     "scope": "project:demo-app",
+     "kind": "decision",
+     "content": "The demo app ships on Fridays.",
+     "status": "active",
+     "effective_at": "2026-11-02T09:30:00.000000000Z",
+     "known_at": "now",
+     "supersedes_claim_id": "c1",
+     "source_msg_id": "msg:m1",
+     "source_session_id": "s1",
+     "confidence": 1,
+     "created_at": "now",
+     "updated_at": "now"
+    },
+    "superseded_claim_id": "c1"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release week",
+    "scope": "",
+    "kind": "rule",
+    "content": "  The demo app ships\nevery second Friday.  ",
+    "effective_at": "2026-12-01T09:30:00+02:00",
+    "supersedes_claim_id": "c2"
+   },
+   "status": 201,
+   "body": {
+    "claim": {
+     "id": "c3",
+     "bot_id": "b1",
+     "subject": "Release week",
+     "scope": "global",
+     "kind": "rule",
+     "content": "The demo app ships\nevery second Friday.",
+     "status": "active",
+     "effective_at": "2026-12-01T07:30:00.000000000Z",
+     "known_at": "now",
+     "supersedes_claim_id": "c2",
+     "confidence": 1,
+     "created_at": "now",
+     "updated_at": "now"
+    },
+    "superseded_claim_id": "c2"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Language",
+    "scope": "global",
+    "kind": "preference",
+    "content": "Answers are in plain English.",
+    "effective_at": "2026-12-10T08:00:00Z"
+   },
+   "status": 201,
+   "body": {
+    "claim": {
+     "id": "c4",
+     "bot_id": "b1",
+     "subject": "Language",
+     "scope": "global",
+     "kind": "preference",
+     "content": "Answers are in plain English.",
+     "status": "active",
+     "effective_at": "2026-12-10T08:00:00.000000000Z",
+     "known_at": "now",
+     "confidence": 1,
+     "created_at": "now",
+     "updated_at": "now"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Late one",
+    "scope": "global",
+    "kind": "fact",
+    "content": "A fact from now."
+   },
+   "status": 201,
+   "body": {
+    "claim": {
+     "id": "c5",
+     "bot_id": "b1",
+     "subject": "Late one",
+     "scope": "global",
+     "kind": "fact",
+     "content": "A fact from now.",
+     "status": "active",
+     "effective_at": "now",
+     "known_at": "now",
+     "confidence": 1,
+     "created_at": "now",
+     "updated_at": "now"
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?limit=100",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?limit=100&include_history=true",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 2
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=forgotten&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&kind=rule",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&scope=project%3Ademo-app",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=100&subject=Release+day&scope=project%3Ademo-app",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 2
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&q=frid",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&q=friday",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&q=PLAIN+english",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&q=plain+friday",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100&q=%22",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=100&q=fridays",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=2",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 3,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=2&cursor={cursor}",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?include_history=true&limit=2",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?include_history=true&limit=2&cursor={cursor}",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?include_history=true&limit=2&cursor={cursor}",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?include_history=true&limit=3",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?include_history=true&limit=3&cursor={cursor}",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 5
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=1&kind=rule",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Release week",
+      "scope": "global",
+      "kind": "rule",
+      "content": "The demo app ships\nevery second Friday.",
+      "status": "active",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=1&scope=project%3Ademo-app",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Fridays.",
+      "status": "superseded",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "source_msg_id": "msg:m1",
+      "source_session_id": "s1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 2,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=1&scope=project%3Ademo-app&cursor={cursor}",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Release day",
+      "scope": "project:demo-app",
+      "kind": "decision",
+      "content": "The demo app ships on Thursdays.",
+      "status": "superseded",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "source_path": "notes/release.md",
+      "confidence": 0.7,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 2
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=1",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 3,
+    "next_cursor": "{cursor}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=1&kind=fact&cursor={cursor}",
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "cursor does not match active filters"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=1&cursor=nothing",
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "invalid cursor"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release day",
+    "scope": "project:demo-app",
+    "kind": "decision",
+    "content": "Too late.",
+    "supersedes_claim_id": "c1"
+   },
+   "status": 409,
+   "body": {
+    "code": "conflict",
+    "error": "claim \"c1\" is already superseded"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release day",
+    "scope": "project:demo-app",
+    "kind": "decision",
+    "content": "Unknown.",
+    "supersedes_claim_id": "none"
+   },
+   "status": 404,
+   "body": {
+    "code": "not_found",
+    "error": "superseded claim \"none\" not found"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/{c1}/forget",
+   "sent": {},
+   "status": 200,
+   "body": {
+    "forgotten_claim_ids": [
+     "c1",
+     "c2",
+     "c3"
+    ],
+    "forgotten_count": 3,
+    "affected_refs": {
+     "source_paths": [
+      "notes/release.md"
+     ],
+     "source_msg_ids": [
+      "msg:m1"
+     ],
+     "source_session_ids": [
+      "s1"
+     ]
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/{c3}/forget",
+   "sent": {},
+   "status": 200,
+   "body": {
+    "forgotten_claim_ids": [
+     "c1",
+     "c2",
+     "c3"
+    ],
+    "forgotten_count": 3,
+    "affected_refs": {
+     "source_paths": [],
+     "source_msg_ids": [],
+     "source_session_ids": []
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/none/forget",
+   "sent": {},
+   "status": 404,
+   "body": {
+    "code": "not_found",
+    "error": "claim \"none\" not found"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "Release day",
+    "scope": "project:demo-app",
+    "kind": "decision",
+    "content": "Too late again.",
+    "supersedes_claim_id": "c3"
+   },
+   "status": 409,
+   "body": {
+    "code": "conflict",
+    "error": "cannot supersede forgotten claim \"c3\""
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c5",
+      "bot_id": "b1",
+      "subject": "Late one",
+      "scope": "global",
+      "kind": "fact",
+      "content": "A fact from now.",
+      "status": "active",
+      "effective_at": "now",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     },
+     {
+      "id": "c4",
+      "bot_id": "b1",
+      "subject": "Language",
+      "scope": "global",
+      "kind": "preference",
+      "content": "Answers are in plain English.",
+      "status": "active",
+      "effective_at": "2026-12-10T08:00:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now"
+     }
+    ],
+    "total": 2
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=superseded&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=forgotten&limit=100",
+   "status": 200,
+   "body": {
+    "claims": [
+     {
+      "id": "c3",
+      "bot_id": "b1",
+      "subject": "Forgotten",
+      "scope": "global",
+      "kind": "fact",
+      "content": "[Forgotten]",
+      "status": "forgotten",
+      "effective_at": "2026-12-01T07:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c2",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now",
+      "forgotten_at": "now"
+     },
+     {
+      "id": "c2",
+      "bot_id": "b1",
+      "subject": "Forgotten",
+      "scope": "global",
+      "kind": "fact",
+      "content": "[Forgotten]",
+      "status": "forgotten",
+      "effective_at": "2026-11-02T09:30:00.000000000Z",
+      "known_at": "now",
+      "supersedes_claim_id": "c1",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now",
+      "forgotten_at": "now"
+     },
+     {
+      "id": "c1",
+      "bot_id": "b1",
+      "subject": "Forgotten",
+      "scope": "global",
+      "kind": "fact",
+      "content": "[Forgotten]",
+      "status": "forgotten",
+      "effective_at": "2026-10-05T09:30:00.000000000Z",
+      "known_at": "now",
+      "confidence": 1,
+      "created_at": "now",
+      "updated_at": "now",
+      "forgotten_at": "now"
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=forgotten&limit=100&q=forgotten",
+   "status": 200,
+   "body": {
+    "claims": [],
+    "total": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": " ",
+    "scope": "",
+    "kind": "fact",
+    "content": "x"
+   },
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "subject must be 1..256 characters"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "x",
+    "scope": "",
+    "kind": "fact",
+    "content": " "
+   },
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "content must be 1..8192 characters"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "scope": "",
+    "kind": "fact",
+    "content": "x"
+   },
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "subject must be 1..256 characters"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "x",
+    "scope": "",
+    "kind": "guess",
+    "content": "x"
+   },
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "kind must be one of fact, preference, rule, decision, status, correction"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "",
+   "sent": {
+    "subject": "x",
+    "scope": "",
+    "kind": "fact",
+    "content": "x",
+    "effective_at": "soon"
+   },
+   "status": 400,
+   "body": {
+    "code": "invalid_argument",
+    "error": "timestamp \"soon\" must be RFC3339"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "?status=active&limit=101",
+   "status": 400,
+   "body": {
+    "error": "limit must be an integer between 1 and 100"
+   }
+  }
+ ],
+ "older": {
+  "features": {
+   "memoryClaims": null
+  },
+  "claims": {
+   "status": 404,
+   "body": "404 page not found\n"
+  }
+ }
+}

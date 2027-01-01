@@ -26,6 +26,7 @@ export interface BadgeSession {
   status: string;
   unread: number;
   quiet_for_owner?: boolean;
+  hidden?: boolean | 0 | 1;
   created_by_actor_kind?: string | null;
 }
 
@@ -62,10 +63,18 @@ export interface MessagesCounts {
   needsYou: number;
 }
 
+/** A session the Host keeps for itself (`hidden`), such as a bot's nightly
+ *  memory review: no list shows it and nothing counts it. While it waits for
+ *  the owner it is shown like any other. This is the one place that decides;
+ *  what opens a session by its ID never asks. */
+export function isHidden(session: { hidden?: boolean | 0 | 1; status?: string }): boolean {
+  return !!session.hidden && session.status !== 'pending';
+}
+
 /** A conversation the list shows at all: not archived, not a Task's
- *  manager (those live in the task itself). */
-export function isListed(session: Pick<BadgeSession, 'archived' | 'type'>): boolean {
-  return session.archived === 0 && session.type !== 'manager';
+ *  manager (those live in the task itself), not hidden. */
+export function isListed(session: Pick<BadgeSession, 'archived' | 'type' | 'status' | 'hidden'>): boolean {
+  return session.archived === 0 && session.type !== 'manager' && !isHidden(session);
 }
 
 // Older Hosts omit the attention policy and only expose creator provenance.
@@ -79,9 +88,9 @@ export function isUnreadDone(session: BadgeSession): boolean {
 
 /** In Later: set aside by the owner. Only Done conversations can be there;
  *  the Host takes one out as soon as it leaves Done. */
-export function isInLater(session: { status: string; later_at?: string | null; archived?: number; type?: string }): boolean {
+export function isInLater(session: { status: string; later_at?: string | null; archived?: number; type?: string; hidden?: boolean | 0 | 1 }): boolean {
   return session.status === 'done' && !!session.later_at
-    && (session.archived ?? 0) === 0 && session.type !== 'manager';
+    && (session.archived ?? 0) === 0 && session.type !== 'manager' && !isHidden(session);
 }
 
 export function isNeedsYou(session: BadgeSession): boolean {

@@ -162,7 +162,8 @@ describe('the page Drafts', () => {
     const before = { ...localStorage };
     const { user } = await bootApp();
     act(() => { writeDraft(scopeKey('build', null), words('in a channel')); });
-    expect(screen.getByTestId('im-drafts-count')).toHaveTextContent(/^1$/);
+    // The app has only just come up: the sidebar may not listen for drafts yet, and looks again when it does.
+    expect(await screen.findByTestId('im-drafts-count')).toHaveTextContent(/^1$/);
     await user.click(screen.getByTestId('im-drafts-entry'));
     expect(within(screen.getByTestId('im-drafts')).getAllByRole('article').map(row => row.dataset.testid)).toEqual(['draft-build:']);
     expect(screen.getByTestId('im-drafts')).not.toHaveTextContent(/in a session|to a bot|in a side chat|in a new session/);

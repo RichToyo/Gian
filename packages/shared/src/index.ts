@@ -5,6 +5,7 @@ export * from './official-catalog-source.js';
 export * from './proxy-catalog-projection.js';
 export * from './model.js';
 export * from './clock.js';
+export * from './windows.js';
 export * from './skins.js';
 export * from './inbox.js';
 export {

@@ -8,6 +8,7 @@ import (
 
 // Domain sentinel errors returned by the Connector subsystem.
 var (
+	ErrExpired          = errors.New("connector: binding expired")
 	ErrNotFound         = errors.New("connector: not found")
 	ErrInvalidArgument  = errors.New("connector: invalid argument")
 	ErrUnauthorized     = errors.New("connector: unauthorized")
@@ -33,6 +34,12 @@ const (
 
 // Binding represents a local inbound connector credential bound to a PA bot.
 type Binding struct {
+	ExpiresAt         *string        `json:"expires_at"`
+	MaxEvents         *int           `json:"max_events"`
+	AcceptedEvents    int            `json:"accepted_events"`
+	RemainingEvents   *int           `json:"remaining_events"`
+	RemainingSeconds  *int64         `json:"remaining_seconds"`
+	RevocationReason  string         `json:"revocation_reason,omitempty"`
 	ID                string         `json:"id"`
 	BotID             string         `json:"bot_id"`
 	Name              string         `json:"name"`
@@ -65,6 +72,9 @@ type EventSummary struct {
 // CreateBindingRequest configures a new inbound connector for a bot.
 // Wake defaults to false matching TS (P1-9).
 type CreateBindingRequest struct {
+	TTLSeconds  *int64 `json:"ttl_seconds,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	MaxEvents   *int   `json:"max_events,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Icon        string `json:"icon,omitempty"`
@@ -135,28 +145,34 @@ type RPCHandler interface {
 // ExternalConnector represents an external MCP/connector registry entry (PR #24)
 // backed by the mcp_servers SQLite table. Env is public configuration.
 type ExternalConnector struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Description   string            `json:"description,omitempty"`
-	Icon          string            `json:"icon,omitempty"`
-	Transport     string            `json:"transport"` // "stdio" | "streamable-http" | "sse"
-	Command       string            `json:"command,omitempty"`
-	Args          []string          `json:"args"`
-	URL           string            `json:"url,omitempty"`
-	EnvKeys       []string          `json:"env_keys"`
-	Cwd           string            `json:"cwd,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	SecretEnvKeys []string          `json:"secret_env_keys,omitempty"`
-	secretRefs    map[string]string
-	Enabled       bool   `json:"enabled"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Description      string            `json:"description,omitempty"`
+	Icon             string            `json:"icon,omitempty"`
+	Transport        string            `json:"transport"` // "stdio" | "streamable-http" | "sse"
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args"`
+	URL              string            `json:"url,omitempty"`
+	EnvKeys          []string          `json:"env_keys"`
+	Cwd              string            `json:"cwd,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	SecretEnvKeys    []string          `json:"secret_env_keys,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	SecretHeaderKeys []string          `json:"secret_header_keys,omitempty"`
+	secretHeaderRefs map[string]string
+	secretRefs       map[string]string
+	Enabled          bool   `json:"enabled"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 // ExternalConnectorInput is never used as a response or persisted.
 type ExternalConnectorInput struct {
 	ExternalConnector
-	SecretEnv map[string]string `json:"secret_env,omitempty"`
+	SecretEnv     map[string]string `json:"secret_env,omitempty"`
+	SecretHeaders map[string]string `json:"secret_headers,omitempty"`
+	// onlySwitched: nothing but enabled changes, so no field can reveal a secret.
+	onlySwitched bool
 }
 
 // ConnectorHealth is returned by POST /api/connectors/{id}/health.

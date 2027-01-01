@@ -7,16 +7,18 @@
  * the agents, with their folder, variables and secrets. `=agents` is a Host with
  * a switch for each agent (v0.8.6), and with `-off` some servers don't work or are
  * off, `-old` its bots had switches before, `-many` more agents and servers,
- * `-none` no agent, `-failed` can't say it, `-loading` doesn't answer. `window.connectorsHost` is there for scripts:
+ * `-none` no agent, `-failed` can't say it, `-loading` doesn't answer. `=ends` is one
+ * that ends connectors by itself (v0.8.8). `window.connectorsHost` is there for scripts:
  * its `event()` reaches the page over the socket, like a real one.
  */
 import { ConnectorsHost, HOST_ANSWERS, iso } from '../../test/fixtures/connectors-host.js';
+import { EndingHost } from '../../test/fixtures/connector-ends-host.js';
 
 const s = 1000;
 const min = 60 * s;
 
 export function seedConnectors(variant: string | null, tell: (frame: unknown) => void): ConnectorsHost {
-  const host = new ConnectorsHost();
+  const host = variant === 'ends' ? new EndingHost() : new ConnectorsHost();
   const isAgents = /^agents(-|$)/.test(variant ?? '');
   host.dir = '/data/gian';
   host.onChanged = botId => tell({ type: 'connectors:changed', bot_id: botId });
@@ -38,6 +40,7 @@ export function seedConnectors(variant: string | null, tell: (frame: unknown) =>
   });
   host.bind('review', 'Build monitor', { ...build, wake: false, lastEventAt: iso(2 * min), recentEvents: [event(2 * min, 'build.done', 'listed'), event(41 * min, 'build.done', 'listed')] });
   host.bind('inbox', 'Backup script', { description: 'Says whether last night’s backup worked', icon: 'db' });
+  if (host instanceof EndingHost) seedEnds(host);
   const driver = /^driver-(\w+)$/.exec(variant ?? '')?.[1];
   if (driver) {
     const at = { target_version: '0.9.2', total_bytes: 48_200_000 };
@@ -69,6 +72,21 @@ export function seedConnectors(variant: string | null, tell: (frame: unknown) =>
   };
   if (isAgents) seedAgents(host, variant!);
   return host;
+}
+
+/** Connectors with an end: far from it, close to it, and past it. */
+function seedEnds(host: EndingHost): void {
+  const hour = 60 * min;
+  const event = (ago: number, kind: string, result = 'ok') => ({ time: iso(ago), kind, result });
+  const [inbox] = host.bindings;
+  Object.assign(inbox!, { created_at: iso(19 * hour), expires_at: iso(-53 * hour), max_events: 500, accepted_events: 62 });
+  const load = { description: 'Watches the test of the new server for a day', icon: 'pulse' };
+  host.ending('inbox', 'Load test', {
+    ...load, created_at: iso(26 * hour), expires_at: iso(2 * hour), max_events: 40, accepted_events: 31, revoked_at: iso(2 * hour), revocation_reason: 'ttl_expired',
+    lastEventAt: iso(3 * hour), recentEvents: [event(3 * hour, 'load.high'), event(5 * hour, 'load.normal'), event(9 * hour, 'load.high')],
+  });
+  host.ending('review', 'Load test', { ...load, created_at: iso(26 * hour), max_events: 40, accepted_events: 40, revoked_at: iso(4 * hour), revocation_reason: 'max_events_reached', lastEventAt: iso(4 * hour), recentEvents: [event(4 * hour, 'load.high')] });
+  host.ending('inbox', 'Release', { description: 'Says when the release is out, once', icon: 'bell', max_events: 1, accepted_events: 1, revoked_at: iso(40 * min), revocation_reason: 'max_events_reached', lastEventAt: iso(40 * min), recentEvents: [event(40 * min, 'release.out')] });
 }
 
 /** Its agents are those of `&agents=seed`, and its bots run on two of them. */

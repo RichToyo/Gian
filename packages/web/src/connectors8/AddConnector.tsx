@@ -6,16 +6,18 @@ import { createBotConnector, type BotConnector, type BotView } from '../bots/bot
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, Checkbox, Dialog, Field, Input, Row, Segmented, Status, Switch, TextArea } from '../ui/index.js';
-import { useHostFeatures } from '../utils/host-features.js';
+import { takesHeaders, useHostFeatures } from '../utils/host-features.js';
 import { canPickFolder, pickFolder } from '../utils/pick-folder.js';
 import { HoldTab, TabInFrontContext } from '../workbench/dirty-tabs.js';
-import { EntryIcon, HealthStatus, IconPicker, TokenField, errorWords, healthReason, say, usualIcon } from './connector-parts.js';
+import { EntryIcon, HealthStatus, IconPicker, TokenField, errorWords, healthReason, say, signIn, usualIcon } from './connector-parts.js';
 import {
-  addMcpServer, checkConnector, inboundId, isBuiltinName, joinCommand, nameKey, splitCommand, testConnector, useProbe,
+  HeadersNotTaken, addMcpServer, checkConnector, inboundId, isBuiltinName, joinCommand, nameKey, splitCommand, testConnector, useProbe,
   type ConnectorEntry, type McpConfig, type McpTransport, type Secrets,
 } from './connectors-adapter.js';
+import { HEADER_ROWS, filled, headerIssues, managedRows, readHeaders } from './headers.js';
 import { LIMITS, refreshInbound, type Inbound } from './inbound.js';
 import { SendEvents } from './SendEvents.js';
+import { EndFields, leftWords, liveLinks, useEnds } from './connector-ends.js';
 
 type T = ReturnType<typeof useT>;
 
@@ -35,7 +37,7 @@ export function nameProblem(name: string, caps: ConnectorEntry['caps'], entries:
   if (!other) return null;
   if (own) return say(t, 'conn8.add.nameTaken', { name: other.name });
   if (caps.mcp && other.caps.mcp) return say(t, 'conn8.add.nameServer', { name: other.name });
-  if (caps.inbound && other.caps.inbound) return say(t, 'conn8.add.nameEvents', { name: other.name });
+  if (caps.inbound && liveLinks(other.inbound).length > 0) return say(t, 'conn8.add.nameEvents', { name: other.name });
   return null;
 }
 
@@ -60,22 +62,32 @@ export function AboutFields({ value, usual, error, hint, onChange }: {
   );
 }
 
-export interface ServerDraft { transport: McpTransport; command: string; url: string; env: string; cwd: string; vars: EnvDraftRow[] }
+export interface ServerDraft {
+  transport: McpTransport; command: string; url: string; env: string; cwd: string; vars: EnvDraftRow[]; headers: EnvDraftRow[];
+  /** The kind its address has, for the way back from a command. */
+  address: Exclude<McpTransport, 'stdio'>;
+}
 /** At an address: that is what agents can use with every Host. */
-export const emptyServer: ServerDraft = { transport: 'streamable-http', command: '', url: '', env: '', cwd: '', vars: [] };
+export const emptyServer: ServerDraft = { transport: 'streamable-http', command: '', url: '', env: '', cwd: '', vars: [], headers: [], address: 'streamable-http' };
+const rowsOf = (open: Record<string, string> = {}, secret: string[] = []) => draftFromConfig({ supported: true, env: [], customArgs: [], customEnv: open, secretEnvKeys: secret }).env;
 export const serverDraft = (mcp: McpConfig): ServerDraft => ({
   transport: mcp.transport, command: mcp.command ? joinCommand(mcp.command, mcp.args) : '', url: mcp.url ?? '', env: mcp.envKeys.join('\n'),
-  cwd: mcp.cwd ?? '', vars: draftFromConfig({ supported: true, env: [], customArgs: [], customEnv: mcp.env ?? {}, secretEnvKeys: mcp.secretKeys ?? [] }).env,
+  cwd: mcp.cwd ?? '', vars: rowsOf(mcp.env, mcp.secretKeys), headers: rowsOf(mcp.headers, mcp.secretHeaders), address: mcp.transport === 'sse' ? 'sse' : 'streamable-http',
 });
 
-/** `vars` says at the row what is wrong with it (`issues`). */
-export interface ServerProblem { field: 'target' | 'env' | 'cwd' | 'vars'; text: string; issues?: LaunchIssue[] }
+/** `vars` and `headers` say at the row what is wrong with it (`issues`). */
+export interface ServerProblem { field: 'target' | 'env' | 'cwd' | 'vars' | 'headers'; text: string; issues?: LaunchIssue[] }
+/** What this Host runs and takes of a server's settings (`HostFeatures`). */
+export interface Takes { commands: boolean; headers: boolean }
+export function useTakes(): Takes {
+  const features = useHostFeatures();
+  return { commands: features.stdioMcpGateway === true, headers: takesHeaders(features) };
+}
 /** What the Host takes only as a secret (connector/stdio_config.go `sensitiveEnv`). */
 const SENSITIVE = /(^|_)(token|secret|password|passwd|api_?key|private_?key|credentials?)($|_)/i;
 
-/** The settings of a server, or what is wrong with what was typed. `commands`:
- *  this Host runs a command for agents and takes all of its settings. */
-export function readServer(draft: ServerDraft, t: T, commands: boolean): { mcp: McpConfig; secrets: Secrets } | { problem: ServerProblem } {
+/** The settings of a server, or what is wrong with what was typed. */
+export function readServer(draft: ServerDraft, t: T, { commands, headers }: Takes): { mcp: McpConfig; secrets: Secrets } | { problem: ServerProblem } {
   const wrong = (field: ServerProblem['field'], text: string, issues?: LaunchIssue[]) => ({ problem: { field, text, ...(issues ? { issues } : {}) } });
   const envKeys = [...new Set(draft.env.split(/[\s,]+/).map(word => word.split('=')[0]!).filter(Boolean))];
   let mcp: McpConfig;
@@ -98,6 +110,16 @@ export function readServer(draft: ServerDraft, t: T, commands: boolean): { mcp: 
   const secrets: Secrets = {};
   // A server that becomes one at an address leaves none of this behind.
   if (commands) Object.assign(mcp, { cwd: '', env: {}, secretKeys: [] });
+  // And one that becomes a command, no header.
+  if (headers) Object.assign(mcp, { headers: {}, secretHeaders: [] });
+  if (headers && mcp.transport !== 'stdio') {
+    const rows = filled(draft.headers);
+    const issues = headerIssues(rows);
+    if (issues.length > 0) return wrong('headers', '', issues);
+    const { values, ...public_ } = readHeaders(rows);
+    Object.assign(mcp, public_);
+    secrets.headers = values;
+  }
   if (commands && mcp.transport === 'stdio') {
     const cwd = draft.cwd.trim();
     if (cwd && !cwd.startsWith('/')) return wrong('cwd', t('conn8.add.cwdPath'));
@@ -112,7 +134,7 @@ export function readServer(draft: ServerDraft, t: T, commands: boolean): { mcp: 
     if (issues.length > 0) return wrong('vars', '', issues);
     const twice = envKeys.find(key => vars.some(row => row.key === key));
     if (twice) return wrong('env', say(t, 'conn8.add.envTwice', { name: twice }));
-    for (const row of vars) if (row.secret && row.value) secrets[row.key] = row.value;
+    secrets.env = Object.fromEntries(vars.filter(row => row.secret && row.value).map(row => [row.key, row.value]));
     Object.assign(mcp, {
       cwd, env: Object.fromEntries(vars.filter(row => !row.secret).map(row => [row.key, row.value])), secretKeys: vars.filter(row => row.secret).map(row => row.key),
     });
@@ -124,15 +146,23 @@ export function readServer(draft: ServerDraft, t: T, commands: boolean): { mcp: 
 /** What the Host said about these settings, at the field it is about. */
 export function serverRefusal(failure: unknown, t: T): ServerProblem {
   const text = errorWords(failure);
-  return /\bcwd must be\b/.test(text) ? { field: 'cwd', text: t('conn8.add.cwdMissing') }
-    : { field: 'target', text: /\bsecret unavailable\b/.test(text) ? t('conn8.add.secretNotKept') : text };
+  if (failure instanceof HeadersNotTaken) return { field: 'headers', text: t('conn8.header.notTaken') };
+  if (/\bcwd must be\b/.test(text)) return { field: 'cwd', text: t('conn8.add.cwdMissing') };
+  if (/\bsecret headers cannot be copied\b/.test(text)) return { field: 'headers', text: t('conn8.header.copied') };
+  if (/\binvalid HTTP configuration\b/.test(text)) return { field: 'headers', text: t('conn8.header.refused') };
+  return { field: 'target', text: /\bsecret unavailable\b/.test(text) ? t('conn8.add.secretNotKept') : cleanupFailed(failure) ? t('conn8.edit.cleanup') : text };
 }
 
-export function ServerFields({ value, problem, commands, onChange, focus }: {
-  value: ServerDraft; problem: ServerProblem | null; commands: boolean; onChange: (value: ServerDraft) => void; focus?: boolean;
+/** The Host has the new settings, and the Keychain still has the old secret. */
+export const cleanupFailed = (failure: unknown): boolean => /\bsecret cleanup failed\b/.test(errorWords(failure));
+
+export function ServerFields({ value, problem, takes, onChange, focus }: {
+  value: ServerDraft; problem: ServerProblem | null; takes: Takes; onChange: (value: ServerDraft) => void; focus?: boolean;
 }) {
   const t = useT();
+  const { commands } = takes;
   const command = value.transport === 'stdio';
+  const said = problem?.issues ?? [];
   const pick = async () => {
     const cwd = await pickFolder().catch(() => null);
     if (cwd) onChange({ ...value, cwd });
@@ -143,7 +173,7 @@ export function ServerFields({ value, problem, commands, onChange, focus }: {
       <Field group label={t('conn8.add.where')}>
         <Segmented<'stdio' | 'http'> label={t('conn8.add.where')} value={command ? 'stdio' : 'http'} testIdPrefix="conn8-add-transport"
                                      options={[{ value: 'http', label: t('conn8.config.url') }, { value: 'stdio', label: t('conn8.config.command') }]}
-                                     onValueChange={kind => onChange({ ...value, transport: kind === 'stdio' ? 'stdio' : 'streamable-http' })} />
+                                     onValueChange={kind => onChange({ ...value, transport: kind === 'stdio' ? 'stdio' : value.address })} />
         <div role="status" data-testid="conn8-add-not-yet">{command && !commands && <Status state="setup">{t('conn8.agents.command')}</Status>}</div>
       </Field>
       <Field label={t(command ? 'conn8.config.command' : 'conn8.config.url')} error={wrong('target')} errorTestId="conn8-add-error"
@@ -153,6 +183,17 @@ export function ServerFields({ value, problem, commands, onChange, focus }: {
                placeholder={command ? '/opt/tools/search-mcp --stdio' : 'https://tools.example.test/mcp'}
                onChange={event => onChange(command ? { ...value, command: event.target.value } : { ...value, url: event.target.value })} />
       </Field>
+      {!command && takes.headers && (
+        <EnvRows rows={value.headers} kind={HEADER_ROWS} issues={[...said, ...managedRows(value.headers).filter(({ target }) => !said.some(issue => JSON.stringify(issue.target) === JSON.stringify(target)))]}
+                 editable valueNeeded onChange={headers => onChange({ ...value, headers })}>
+          {(rows, add) => (
+            <Field group label={t('conn8.config.headers')} help={t('conn8.header.hint')} error={wrong('headers')} errorTestId="conn8-add-error" data-testid="conn8-add-headers">
+              {rows}
+              <span><Button size="sm" icon={<Plus />} data-testid="conn8-add-header" onClick={add}>{t('conn8.header.add')}</Button></span>
+            </Field>
+          )}
+        </EnvRows>
+      )}
       {command && commands && (
         <>
           <Field label={t('conn8.add.cwd')} error={wrong('cwd')} errorTestId="conn8-add-error" help={t('conn8.add.cwdHint')}>
@@ -160,7 +201,7 @@ export function ServerFields({ value, problem, commands, onChange, focus }: {
                    onChange={event => onChange({ ...value, cwd: event.target.value })}
                    end={canPickFolder() ? <Button size="sm" data-testid="conn8-add-cwd-pick" onClick={() => void pick()}>{t('conn8.add.cwdPick')}</Button> : undefined} />
           </Field>
-          <EnvRows rows={value.vars} issues={problem?.issues ?? []} editable valueNeeded onChange={vars => onChange({ ...value, vars })}>
+          <EnvRows rows={value.vars} issues={said} editable valueNeeded onChange={vars => onChange({ ...value, vars })}>
             {(rows, add) => (
               <Field group label={t('conn8.config.env')} help={t('conn8.add.varsHint')}>
                 {rows}
@@ -194,7 +235,8 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
   bots: readonly BotView[];
   entries: readonly ConnectorEntry[];
   inbound: Inbound;
-  to?: { entry: ConnectorEntry; kind: 'bots' | 'server' };
+  /** `again`: a bot's own that ended, to set up once more as it was. */
+  to?: { entry: ConnectorEntry; kind: 'bots' | 'server'; again?: ConnectorEntry['inbound'][number] };
   /** It is there, under this ID in the list. */
   onAdded: (id: string, name: string) => void;
   onClose: () => void;
@@ -204,23 +246,27 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
   const [about, setAbout] = useState<About>({ name: to?.entry.name ?? '', description: to?.entry.description ?? '', icon: to?.entry.icon ?? '' });
   const [caps, setCaps] = useState({ inbound: to ? to.kind === 'bots' : true, mcp: to?.kind === 'server' });
   const [server, setServer] = useState(emptyServer);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
-  const [wake, setWake] = useState(true);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(to?.again ? [to.again.bot.id] : []));
+  const [wake, setWake] = useState(to?.again?.binding.wake ?? true);
   const [step, setStep] = useState<Step>(to?.kind ?? 'about');
   const [problem, setProblem] = useState<{ step: Step; text: string; field?: ServerProblem['field']; issues?: LaunchIssue[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const commands = useHostFeatures().stdioMcpGateway === true;
+  const takes = useTakes();
   const [recordId, setRecordId] = useState<string | null>(null);
   const [issued, setIssued] = useState<Issued[]>([]);
   const body = useRef<HTMLDivElement>(null);
+  const ends = useEnds(to?.again?.binding);
 
   const steps = useMemo<Step[]>(() => [
     ...(to ? [] : ['about' as const]), ...(caps.mcp ? ['server' as const] : []), ...(caps.inbound || !caps.mcp ? ['bots' as const] : []), 'done',
   ], [to, caps]);
   const at = steps.indexOf(step);
   const last = steps[at + 1] === 'done';
-  const typed = (!to && (!!about.name.trim() || !!about.description.trim())) || !!server.command || !!server.url || !!server.env || !!server.cwd || server.vars.length > 0 || picked.size > 0;
+  const typed = (!to && (!!about.name.trim() || !!about.description.trim())) || !!server.command || !!server.url || !!server.env || !!server.cwd || server.vars.length > 0 || server.headers.length > 0 || picked.size > 0;
   const done = step === 'done';
+  // Set up again, it starts with that bot: nobody typed anything yet.
+  const asOffered = !!to?.again && picked.size === 1 && picked.has(to.again.bot.id);
+  const touched = ends.changed || (typed && !asOffered);
   const name = about.name.trim();
   const joins = !to && entries.find(entry => entry.group === 'registered' && nameKey(entry.name) === nameKey(name));
 
@@ -238,7 +284,7 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
     const made: Issued[] = [];
     for (const bot of chosen) {
       try {
-        made.push({ bot, ...await createBotConnector(bot.id, { name, wake, description: about.description.trim(), icon: about.icon }) });
+        made.push({ bot, ...await createBotConnector(bot.id, { name, wake, description: about.description.trim(), icon: about.icon, ...ends.value }) });
       } catch (failure) {
         made.push({ bot, error: errorWords(failure) });
       }
@@ -253,7 +299,7 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
     try {
       let id: string | null = null;
       if (caps.mcp) {
-        const read = readServer(server, t, commands);
+        const read = readServer(server, t, takes);
         if ('problem' in read) { setProblem({ step: 'server', ...read.problem }); setStep('server'); return; }
         try {
           id = (await addMcpServer({ name, description: about.description.trim(), icon: about.icon, mcp: read.mcp }, read.secrets)).id;
@@ -288,10 +334,11 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
       if (text) { setProblem({ step: 'about', text, ...(wrong ? {} : { field: 'target' }) }); return; }
     }
     if (step === 'server') {
-      const read = readServer(server, t, commands);
+      const read = readServer(server, t, takes);
       if ('problem' in read) { setProblem({ step, ...read.problem }); return; }
     }
     if (step === 'bots' && picked.size === 0) { setProblem({ step, text: t('conn8.add.botRequired') }); return; }
+    if (step === 'bots' && !ends.check()) return;
     if (last) void add(); else setStep(steps[at + 1]!);
   };
   const retry = async () => {
@@ -302,20 +349,20 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
   };
 
   const wrongHere = problem?.step === step ? problem : null;
-  const title = to ? say(t, to.kind === 'bots' ? 'conn8.add.toBots' : 'conn8.add.toServer', { name: to.entry.name }) : t('conn8.add.title');
+  const title = to ? say(t, to.again ? 'conn8.again.title' : to.kind === 'bots' ? 'conn8.add.toBots' : 'conn8.add.toServer', { name: to.entry.name }) : t('conn8.add.title');
   return (
     <>
-      {(typed || done) && <HoldTab />}
+      {(touched || done) && <HoldTab />}
       <Dialog
         open={inFront} onClose={onClose} onSubmit={next} busy={busy} title={title} data-testid="conn8-add" data-step={step}
         // Its tokens are shown once, so only its own buttons close it then.
-        stays={done} unsaved={typed && !done}
+        stays={done} unsaved={touched && !done}
         footer={(
           <>
             {!done && at > 0 && <Button data-testid="conn8-add-back" onClick={() => { setProblem(null); setStep(steps[at - 1]!); }}>{t('conn8.add.back')}</Button>}
             {!done && at === 0 && <Button onClick={onClose}>{t('common.cancel')}</Button>}
             <Button variant="primary" type="submit" busy={busy} data-testid="conn8-add-next">
-              {t(done ? 'conn8.add.done' : busy ? 'conn8.add.busy' : last ? (to?.kind === 'bots' ? 'conn8.inbound.addBot' : 'conn8.add.save') : 'conn8.add.next')}
+              {t(done ? 'conn8.add.done' : busy ? 'conn8.add.busy' : last ? (to?.again ? 'conn8.again.do' : to?.kind === 'bots' ? 'conn8.inbound.addBot' : 'conn8.add.save') : 'conn8.add.next')}
             </Button>
           </>
         )}
@@ -342,12 +389,15 @@ export function AddConnector({ bots, entries, inbound, to, onAdded, onClose }: {
             </>
           )}
           {step === 'server' && (
-            <ServerFields value={server} focus commands={commands} problem={wrongHere?.field ? { ...wrongHere, field: wrongHere.field } : null}
+            <ServerFields value={server} focus takes={takes} problem={wrongHere?.field ? { ...wrongHere, field: wrongHere.field } : null}
                           onChange={value => { setServer(value); setProblem(null); }} />
           )}
           {step === 'bots' && (
-            <PickBots bots={bots} inbound={inbound} taken={to?.entry} picked={picked} onPick={next => { setPicked(next); setProblem(null); }}
-                      wake={wake} onWake={setWake} error={wrongHere?.text ?? null} />
+            <>
+              <PickBots bots={bots} inbound={inbound} taken={to?.entry} picked={picked} onPick={next => { setPicked(next); setProblem(null); }}
+                        wake={wake} onWake={setWake} error={wrongHere?.text ?? null} />
+              <EndFields ends={ends} several={picked.size > 1} />
+            </>
           )}
           {done && (
             <Finished name={name} issued={issued} serverId={recordId} entries={entries} busy={busy} onRetry={() => void retry()} />
@@ -364,7 +414,7 @@ function PickBots({ bots, inbound, taken, picked, onPick, wake, onWake, error }:
 }) {
   const t = useT();
   const id = useId();
-  const free = bots.filter(bot => !taken?.inbound.some(link => link.bot.id === bot.id));
+  const free = bots.filter(bot => !taken || !liveLinks(taken.inbound).some(link => link.bot.id === bot.id));
   const counts = free.map(bot => inbound.of(bot.id));
   const limits = counts.find(one => one?.limits)?.limits ?? LIMITS;
   const total = counts.find(one => one?.usage)?.usage?.connectors ?? inbound.links.length;
@@ -376,7 +426,7 @@ function PickBots({ bots, inbound, taken, picked, onPick, wake, onWake, error }:
              help={full && free.length > picked.size && <span data-testid="conn8-add-room">{say(t, room === 0 ? 'conn8.add.noRoom' : 'conn8.add.room', { n: room, max: limits.connectors })}</span>}>
         {free.length === 0 && <p className="conn-line">{t(bots.length === 0 ? 'conn8.add.noBots' : 'conn8.add.allBots')}</p>}
         {free.map((bot, index) => {
-          const used = counts[index]?.bindings.length ?? 0;
+          const used = liveLinks(inbound.links.filter(link => link.bot.id === bot.id)).length;
           const none = used >= limits.connectors_per_bot;
           return (
             <Checkbox key={bot.id} rowClass="conn-bot-pick" checked={picked.has(bot.id)} disabled={none || (full && !picked.has(bot.id))}
@@ -407,8 +457,8 @@ export function Tokens({ issued }: { issued: ReadonlyArray<{ bot: BotView; bindi
   return (
     <>
       <div>
-        {issued.map(({ bot, token }) => (
-          <Row key={bot.id} leading={<span aria-hidden><BotAvatar bot={bot} size={20} /></span>} label={bot.name}
+        {issued.map(({ bot, binding, token }) => (
+          <Row key={bot.id} leading={<span aria-hidden><BotAvatar bot={bot} size={20} /></span>} label={bot.name} help={leftWords(binding, Date.now(), t)}
                control={token ? <TokenField token={token} label={say(t, 'conn8.token.of', { bot: bot.name })} testId={`conn8-token-${bot.id}`} />
                  : <span className="ui-row-value">{t('conn8.token.none')}</span>} />
         ))}
@@ -445,7 +495,7 @@ function Finished({ name, issued, serverId, entries, busy, onRetry }: {
 function ServerResult({ entry }: { entry: ConnectorEntry }) {
   const t = useT();
   const { running, tested, failed } = useProbe(entry.id);
-  const why = failed ?? healthReason(entry.health, t);
+  const why = failed ?? healthReason(entry.health, t, signIn(entry, useTakes().headers));
   return (
     <Row
       data-testid="conn8-add-server" leading={<EntryIcon entry={entry} />} label={<HealthStatus health={entry.health} />}

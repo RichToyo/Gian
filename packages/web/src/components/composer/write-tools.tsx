@@ -2,6 +2,7 @@
 import { useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { AtSign, ChevronDown, Languages, Plus, SendHorizontal, Square, Type } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
+import { onStored } from '../../other-pages.js';
 import { IconButton, Spinner, useMenuButton, type MenuItem } from '../../ui/index.js';
 
 // ── The formatting row, shown or not: one choice for all places, and it stays ──
@@ -23,6 +24,7 @@ export function useFormatting(): boolean {
 }
 /** Another window's choice, and tests. */
 export function forgetFormatting(): void { shown = null; for (const listener of [...listeners]) listener(); }
+onStored(FORMAT_KEY, forgetFormatting);
 
 /** What the tools need of a text box. */
 export interface WriteBox {

@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startBrowser } from '../../../../scripts/start-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const WEB_DIR = resolve(here, '../..');
@@ -66,8 +67,8 @@ export async function startHarnessServer() {
 
 export async function launchBrowser() {
   const channel = process.env.ACCEPTANCE_BROWSER_CHANNEL ?? 'chrome';
-  if (channel === 'chromium') return chromium.launch();
-  return chromium.launch({ channel }).catch(() => chromium.launch());
+  if (channel === 'chromium') return startBrowser(() => chromium.launch());
+  return startBrowser(() => chromium.launch({ channel }).catch(() => chromium.launch()));
 }
 
 /** `&appicons=1`: the icon every app has then. Without it the Host has none. */

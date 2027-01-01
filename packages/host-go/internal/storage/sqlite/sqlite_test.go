@@ -24,7 +24,7 @@ func strPtr(s string) *string { return &s }
 
 func expectedLogicalTables(t *testing.T) int {
 	t.Helper()
-	return 63 + 2 + 1 + 2 // Through 0011, both connector tables, pa_tool_calls, pa_requests and pa_front.
+	return 63 + 2 + 1 + 2 + 1 // Through 0011, connectors, tool calls, requests, front and routing profiles.
 }
 
 func openTestDB(t *testing.T) (*sqlite.DB, *bytes.Buffer) {

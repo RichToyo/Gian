@@ -82,7 +82,7 @@ func DefaultInternalSessionGrants() []string {
 		if strings.HasPrefix(m, "slack.") {
 			continue
 		}
-		if strings.HasPrefix(m, "pa.connectors.") || strings.HasPrefix(m, "pa.channel.") || strings.HasPrefix(m, "im.") || m == "pa.memory.read" {
+		if strings.HasPrefix(m, "pa.connectors.") || strings.HasPrefix(m, "pa.channel.") || strings.HasPrefix(m, "im.") || m == "pa.memory.read" || strings.HasPrefix(m, "pa.memory.claims.") {
 			continue
 		}
 		if userTaskMethods[m] {
@@ -103,6 +103,9 @@ func PABotToolGrants(channelEpochReady bool) []string {
 		"pa.memory.read",
 		"pa.memory.list",
 		"pa.memory.write",
+		"pa.memory.claims.record",
+		"pa.memory.claims.search",
+		"pa.memory.claims.forget",
 		"pa.bot.update",
 		"pa.bots.list",
 		"pa.job.cancel",

@@ -42,6 +42,8 @@ export { Alert, Banner } from './Notice.js';
 export type { NoticeProps, NoticeTone } from './Notice.js';
 export { Field, FieldError, Input, NameField, SearchInput, TextArea, TimeInput } from './Field.js';
 export type { FieldProps, InputProps, SearchInputProps, TextAreaProps, TimeInputProps } from './Field.js';
+export { TagInput } from './TagInput.js';
+export type { TagInputProps } from './TagInput.js';
 export { LiveInput, ofInputMethod } from './LiveInput.js';
 export type { LiveInputProps } from './LiveInput.js';
 export { Checkbox, Radio } from './Check.js';

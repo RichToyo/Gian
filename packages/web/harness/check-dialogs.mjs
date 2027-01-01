@@ -22,6 +22,8 @@ const says = (path, call, ...rest) => async page => { await page.evaluate(async 
 const scene = (id, rest) => { const known = SCENES.find(one => one.id === id); return { query: known.query, page: known.page, ready: known.ready, viewport: known.viewport, steps: known.steps, ...rest }; };
 const AGENT = [settings('agents'), click('agent-row-ag-codex')];
 const BOT = [botPage, click('bot-title-menu')];
+const FACTS = [botPage, click('bot-side-tab-memory'), waitFor('bot-facts-active')];
+const FACT = [...FACTS, click('bot-fact-open-c3'), click('bot-fact-forget-c3'), waitFor('bot-fact-forget-what')];
 const SLACK = [settings('slack-bridge'), waitFor('slack-bridge-page')];
 const INBOUND = [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:build monitor"]'), waitFor('conn8-inbound'), clickFirst('[data-testid^="conn8-menu-"]')];
 const ONE_PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -40,7 +42,12 @@ const DIALOGS = [
   { id: 'new-bot', steps: [scope('bots'), click('bots8-new'), item('New local bot')], focus: 'Name', enter: '-', type: 'input' },
   { id: 'bot-rename', steps: [...BOT, item('Rename')], focus: 'bot-rename-input', enter: '-', type: '[data-testid="bot-rename-input"]' },
   { id: 'bot-instructions', query: '&im=rich', steps: [botPage, click('bot-title-menu'), item('Bot settings…'), click('gear-edit-instructions')], focus: 'bot-instructions-text', enter: 'a new line', type: 'textarea' },
+  scene('bot-work-tidy', { id: 'bot-tidy', focus: 'Keep them', enter: 'Keep them' }),
   { id: 'bot-delete', steps: [...BOT, item('Delete bot…')], focus: 'Delete bot', enter: 'Delete bot' },
+  { id: 'bot-fact-add', query: '&bots6=full&facts=1', steps: [...FACTS, click('bot-facts-add')], focus: 'bot-fact-content', enter: 'a new line', type: '[data-testid="bot-fact-subject"]' },
+  { id: 'bot-fact-correct', query: '&bots6=full&facts=1', steps: [...FACTS, click('bot-fact-open-c3'), click('bot-fact-correct-c3')], focus: 'bot-fact-content', enter: 'a new line', type: 'textarea' },
+  { id: 'bot-fact-forget', query: '&bots6=full&facts=1', steps: FACT, focus: 'Forget', enter: 'Forget' },
+  { id: 'bot-fact-forgotten', query: '&bots6=full&facts=1', steps: [...FACT, click('bot-fact-forget-ok'), waitFor('bot-fact-forgotten')], focus: 'Done', enter: 'Done' },
   { id: 'channel-new', query: '&im=rich&groups=1', steps: [scope('im'), click('channel-create-row'), click('channel-browse-create')], focus: 'Name', enter: '-', type: 'input' },
   { id: 'channel-browse', query: '&im=rich&groups=1', steps: [scope('im'), click('channel-create-row')], focus: 'Search public channels', enter: '-' },
   scene('im-start-dm', { id: 'start-dm', focus: 'Search bots', enter: '-' }),
@@ -58,6 +65,7 @@ const DIALOGS = [
   { id: 'automation-edit', query: '&automations=1&caps=mock', steps: [settings('automations'), waitFor('auto8-when'), click('auto8-title-menu'), item('Edit…')], focus: 'schedule-field-name', enter: '-', type: '[data-testid="schedule-field-name"]' },
   { id: 'schedule-unasked', steps: [scope('im'), says('/src/controllers/schedule-confirmations.ts', 'upsertScheduleConfirmation', WAITING)], focus: 'the dialog itself', enter: '-', stays: true },
   scene('settings-connectors-add', { id: 'connector-add', focus: 'conn8-add-name', enter: 'Next', type: '[data-testid="conn8-add-name"]', on: [click('conn8-add-next'), waitFor('conn8-add-back')] }),
+  scene('connectors-again', { id: 'connector-again', focus: 'conn8-add-bot-inbox', enter: 'Set up', type: '[data-testid="conn8-add-events"]' }),
   { id: 'connector-edit', query: '&automations=1', steps: [...INBOUND.slice(0, -1), click('conn8-title-menu'), item('Edit…')], focus: 'conn8-add-name', enter: 'Save', type: '[data-testid="conn8-add-name"]' },
   { id: 'connector-token', query: '&automations=1', steps: [...INBOUND, item('New token…'), async page => { await page.locator('.ui-dialog-footer .ui-btn-danger, .ui-dialog-footer .ui-btn-primary').click(); await page.waitForSelector('[data-testid="conn8-new-token"]'); }], focus: 'Done', enter: 'Done', stays: true },
   scene('agents-add-dialog', { id: 'agent-add', focus: 'agent-create-integration', enter: 'Create Agent', before: [text('Use an existing HOME', false)], type: '.ui-dialog-body input.ui-input' }),
@@ -67,6 +75,7 @@ const DIALOGS = [
   scene('agents-px-uninstall', { id: 'proxy-uninstall', focus: 'Uninstall', enter: 'Uninstall' }),
   scene('dialog-delete-agent', { id: 'agent-delete', focus: 'Delete', enter: 'Delete' }),
   { id: 'agent-launch-reset', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-launch-reset')], focus: 'Reset', enter: 'Reset' },
+  scene('delegation-dialog', { id: 'delegation', focus: 'delegation-plan', enter: 'Save', type: '[data-testid="delegation-plan"]' }),
   { id: 'agent-login', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), text('Home & login'), click('agent-login')], focus: 'Terminal input', enter: 'a new line', stays: true },
   scene('nine-login', { id: 'agent-login-account', focus: 'the dialog itself', enter: '-' }),
   { id: 'slack-connect', query: '&slack=connected', steps: [...SLACK, click('sb-part-bots'), click('sb-bot-connect-bot-03')], focus: 'sb-connect-copy', enter: 'sb-connect-copy', before: [click('sb-connect-next')], type: '[data-testid="sb-connect-bot-token"]', on: [click('sb-connect-back')] },

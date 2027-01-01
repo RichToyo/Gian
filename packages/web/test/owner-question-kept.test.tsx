@@ -130,6 +130,9 @@ it('an answer in one line is its words, but never those of a secret field', () =
 });
 
 describe('the time of an answer', () => {
+  // In the year of the answers, which they then leave out.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 28) }); });
+  afterEach(() => { vi.useRealTimers(); });
   const page = (text: string, kind = 'bot') => answeredHere({ items: [{ text, author: { kind } }], root: { text, author: { kind } } });
   const at = new Date(Date.UTC(2026, 11, 26, 9)), pad = (value: number) => String(value).padStart(2, '0');
   const local = `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${pad(at.getHours())}:${pad(at.getMinutes())}`;

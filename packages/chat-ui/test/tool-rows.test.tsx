@@ -17,6 +17,7 @@ import {
   WebSearchRow,
 } from '../src/items.js';
 import { EventLine, eventDetailText } from '../src/event-lines.js';
+import { isTurnWorkItem, noticeBar } from '../src/event-feed.js';
 import { ChatPanelOpenContext, DiffOpenContext } from '../src/contexts.js';
 import { LinkBehaviorContext } from '../src/links/LinkBehaviorContext.js';
 import type { AgentSpawnItem, AutoNoticeItem, CommandItem, DiffItem, ReasoningItem, ToolItem } from '../src/types.js';
@@ -241,6 +242,23 @@ describe('AutoNoticeCard + CompactionRow', () => {
     err.unmount();
     const info = render(<AutoNoticeCard item={{ ...notice, variant: 'notice', severity: 'info', title: 'FYI', message: 'ok' }} />);
     expect(info.container.querySelector('.trow-verb')!.textContent).toBe('FYI');
+  });
+  it('a warning has the amber bar only when it is about a usage limit; every other one stays a row', () => {
+    const warning = (code: string): AutoNoticeItem => ({ ...notice, variant: 'notice', severity: 'warning', code, title: 'Look', message: 'words' });
+    const limit = render(<AutoNoticeCard item={warning('CLAUDE_USAGE_LIMIT')} />);
+    const bar = limit.container.querySelector('.cv-decision')!;
+    expect([bar.getAttribute('data-tone'), bar.getAttribute('role'), bar.textContent]).toEqual(['warning', 'status', 'Lookwords']);
+    limit.unmount();
+    // What the connectors send as a warning today (Codex, Claude Code; Antigravity and DeepSeek Harness without a code of their own).
+    for (const code of ['warning', 'guardianWarning', 'model/rerouted', 'interruptUnconfirmed', 'CLAUDE_AUTO_CLASSIFIER_DENIED', 'notice', 'USAGE_LIMIT_OFF']) {
+      expect(noticeBar(warning(code)), code).toBeNull();
+      expect(isTurnWorkItem(warning(code)), code).toBe(true);
+      const row = render(<AutoNoticeCard item={warning(code)} />);
+      expect(row.container.querySelector('.trow-verb')!.textContent).toBe('Look');
+      row.unmount();
+    }
+    expect(noticeBar({ ...warning('CLAUDE_USAGE_LIMIT'), severity: 'info' })).toBeNull();
+    expect(noticeBar(notice)).toBeNull();
   });
   it('compaction renders the token delta', () => {
     const { container } = render(

@@ -499,8 +499,9 @@ func TestScheduledReviewStartsAfterTheTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nonIsolated := false
 	id, err := (&memoryReviewScheduler{schedules: sched}).EnsureMemoryReview(t.Context(), pa.MemoryReviewRequest{
-		BotID: bot.ID, SessionID: bot.SessionID, MemoryDir: "q-review", Timezone: "UTC"})
+		BotID: bot.ID, SessionID: bot.SessionID, MemoryDir: "q-review", Timezone: "UTC", IsolatedSession: &nonIsolated})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -197,6 +197,22 @@ describe('Composer file attachments', () => {
     expect(screen.getAllByText('paste-1.png')).not.toHaveLength(0);
   });
 
+  it('a file that is up only after the box is gone is in the draft (v0.8.8)', async () => {
+    let up!: (file: Awaited<ReturnType<typeof uploadAttachment>>) => void;
+    vi.mocked(uploadAttachment).mockReturnValue(new Promise(resolve => { up = resolve; }));
+    const first = renderComposer();
+    typeInlineComposer(screen.getByRole('textbox'), 'Look at ');
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['made up'], 'notes.txt', { type: 'text/plain' })] } });
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+    first.unmount();
+    await act(async () => { up({ path: '/tmp/gian/attachments/session-attachment/2faac28b-notes.txt', name: '2faac28b-notes.txt', size: 7, mime: 'text/plain' }); });
+    renderComposer();
+    // Under the name it was picked by, and the box doesn't take the keyboard for it.
+    expect(await within(screen.getByRole('textbox')).findByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByRole('textbox').textContent).toContain('Look at');
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('injects a completed screenshot into the exact mounted Composer and focuses it', async () => {
     renderComposer();
     const textbox = screen.getByRole('textbox');

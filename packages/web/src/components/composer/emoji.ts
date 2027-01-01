@@ -4,6 +4,7 @@
  * with the app. What you used last and your skin tone stay in the browser.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { onStored } from '../../other-pages.js';
 
 export interface Emoji { char: string; name: string; group: string; /** Its light skin tone, where it has tones. */ light: string | null }
 
@@ -110,6 +111,7 @@ export function setEmojiTone(next: number): void {
 }
 /** Another window's choices, and tests. */
 export function forgetEmojiPrefs(): void { used = null; tone = null; tell(); }
+onStored(key => key === USED_KEY || key === TONE_KEY, forgetEmojiPrefs);
 
 const LIGHT = '\u{1F3FB}';
 /** An emoji in a skin tone, everybody in the picture in the same. */

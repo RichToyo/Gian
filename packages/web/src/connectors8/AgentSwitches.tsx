@@ -6,6 +6,7 @@ import { AgentLogo } from '../components/AgentLogo.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { Alert, Button, EmptyLine, Row, Section, Switch, tipIfCut } from '../ui/index.js';
+import { takesSse, useHostFeatures } from '../utils/host-features.js';
 import { oldKey, refreshAgentPermissions, setAgentPermission, tell, toldOf, type AgentPermissions, type OldSwitch } from './agent-permissions.js';
 import type { ComputerUseConnector } from './computer-use-api.js';
 import { EntryIcon, errorWords, say } from './connector-parts.js';
@@ -110,6 +111,10 @@ function useRoom(columns: number): [RefObject<HTMLDivElement | null>, boolean] {
   return [box, width >= NAME_W + columns * SERVER_W];
 }
 
+/** A session gets these when it starts, and keeps them (session/external_mcp.go).
+ *  A command and Gian's own are asked for each time a tool is used. */
+const atAddress = ({ mcp }: ConnectorEntry): boolean => !!mcp && mcp.transport !== 'stdio';
+
 interface Column { id: string; name: string; entry: ConnectorEntry | undefined; trouble: string | null }
 
 /** Every agent with every server. Where there is no room for a table, one agent
@@ -173,6 +178,7 @@ export function AgentOverview({ entries, permissions, computer, old, onOpen }: {
           ))}
         </Section>
       ))}
+      {agents.length > 0 && columns.some(({ entry }) => entry && atAddress(entry)) && <p className="ui-section-foot" data-testid="conn8-perm-next">{t('conn8.perm.nextAll')}</p>}
       {agents.length > 0 && always.length > 0 && <p className="ui-section-foot" data-testid="conn8-perm-always">{say(t, 'conn8.perm.always', { names: listWords(always.map(entry => entry.name), t) })}</p>}
     </div>
   );
@@ -198,12 +204,13 @@ export function ServerAgents({ entry, permissions, computer, old }: { entry: Con
   const id = useId();
   const face = useAgentFaces();
   const { agents, servers, matrix } = permissions;
+  const sse = takesSse(useHostFeatures());
   const listed = servers.some(server => server.id === entry.id);
   const trouble = troubleOf(entry, computer, t);
   const line = entry.alwaysOn ? t('conn8.agents.always')
-    : entry.mcp?.transport === 'sse' ? t('conn8.agents.noneSse')
+    : entry.mcp?.transport === 'sse' && !sse ? t('conn8.agents.noneSse')
       : trouble ? say(t, listed ? 'conn8.perm.idle' : 'conn8.perm.nobody', { why: trouble })
-        : t(listed ? 'conn8.perm.one' : 'conn8.perm.address');
+        : !listed ? t('conn8.perm.address') : atAddress(entry) ? `${t('conn8.perm.one')} ${t('conn8.perm.next')}` : t('conn8.perm.one');
   return (
     <Section title={t('conn8.agents')} data-testid="conn8-mcp-coverage" data-mounted={entry.mounted ? 'yes' : 'no'}
              about={(matrix || entry.alwaysOn) && <span id={id} data-testid="conn8-agents-line">{line}</span>}>

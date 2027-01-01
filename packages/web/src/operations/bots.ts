@@ -205,7 +205,7 @@ export const runSetBotReaction = define(
 /** The token of a new connector comes back in a `Once`: see once.ts. */
 export const runCreateBotConnector = define(
   'bot.createConnector',
-  (input: { botId: string; name: string; wake: boolean; description?: string; icon?: string }) => `bot:${input.botId}:connector:${fingerprint(input.name)}`,
+  (input: { botId: string; name: string; wake: boolean; description?: string; icon?: string; ttl_seconds?: number; max_events?: number }) => `bot:${input.botId}:connector:${fingerprint(input.name)}`,
   async ({ botId, ...input }) => {
     const { binding, token, send_command, curl_command } = await createPaBotConnector(botId, input);
     return { binding: { ...binding, send_command, curl_command }, token: once(token) };
@@ -243,6 +243,7 @@ export const runSaveBotMemoryFile = define(
 
 export const runCancelPaJob = define(
   'bot.cancelJob',
-  (input: { jobId: string }) => `bot-job:${input.jobId}`,
-  input => cancelPaJobRequest(input.jobId),
+  // One that never stops a Worker does not stand in for one that does.
+  (input: { jobId: string; onlyIfOld?: boolean }) => `bot-job:${input.jobId}${input.onlyIfOld ? ':old' : ''}`,
+  input => cancelPaJobRequest(input.jobId, input.onlyIfOld),
 );

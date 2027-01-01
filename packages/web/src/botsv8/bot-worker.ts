@@ -6,6 +6,7 @@
  * can mark the Worker row as the open one.
  */
 import { useContext, useLayoutEffect, useSyncExternalStore } from 'react';
+import { carries } from '../workbench/carry.js';
 import { TabInFrontContext } from '../workbench/dirty-tabs.js';
 
 const open = new Map<string, string>();
@@ -17,6 +18,13 @@ function subscribe(listener: () => void) { listeners.add(listener); return () =>
 
 /** The names of the opened ones, where the row that opened one said it. */
 const titles = new Map<string, string>();
+carries<{ worker: string; title: string | null }>('worker', {
+  pack: ref => {
+    const worker = ref.kind === 'bot' ? botWorker(ref.botId) : null;
+    return worker ? { worker, title: botWorkerTitle(worker) } : undefined;
+  },
+  unpack: ({ worker, title }, ref) => { if (ref.kind === 'bot') setBotWorker(ref.botId, worker, title ?? undefined); },
+});
 export const botWorkerTitle = (sessionId: string): string | null => titles.get(sessionId) ?? null;
 
 /** Shows a Worker on the bot's page (null: what was there before it). */

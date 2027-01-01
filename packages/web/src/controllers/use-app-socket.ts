@@ -41,6 +41,7 @@ import { beginTranslationEcho, dispatchAttachmentUpload, dispatchMessageSend, re
 import { cancelTranslation, setAutoTranslation, translateText } from '../operations/translation.js';
 import { withSendTimeout } from '../translation/send-timeout.js';
 import { sessionEntityKey } from '../operations/session.js';
+import { refusalOf, sawMessages } from '../operations/steer.js';
 import { sidechatEntityKey } from '../operations/sidechat.js';
 import { workspaceEntityKey } from '../operations/workspace.js';
 import { entityFieldKey, type OperationStore } from '../operations/store.js';
@@ -985,6 +986,7 @@ export function useAppSocket(input: UseAppSocketInput): void {
           const session = current.sessionsRef.current
             .find(candidate => candidate.id === message.session_id);
           handleEnvelope(message, session?.executor ?? 'claude');
+          sawMessages(message.session_id, [message]);
           return;
         }
         case 'catalog:changed':
@@ -1042,7 +1044,12 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // Side Chat create owns its correlated failure presentation in the
           // dock/selection controller. Toasting the legacy error envelope as
           // well as the operation result produced two identical errors.
-          if (!(message.request_id && message.request_type === 'sidechat:create')) {
+          // Words for a running answer are back in their box by then, and that
+          // note says why (operations/steer.ts).
+          if (message.request_type === 'queue:send_now') {
+            const { why, sure } = refusalOf(message);
+            toast({ kind: 'warning', title: sure ? why : EN['queue.sendNow.unsure']!, message: EN[sure ? 'queue.sendNow.refused' : 'queue.sendNow.unsure.see']! });
+          } else if (!(message.request_id && (message.request_type === 'sidechat:create' || message.request_type === 'message:steer'))) {
             // A failed Stop names the action; the Host message says what to do.
             const title = message.request_type === 'session:stop' ? EN['composer.stop.failed'] ?? message.code : message.code;
             toast({ kind: 'error', ...(message.request_type === 'approval:resolve' ? refusedAnswer(message.code) : { title, message: message.message }) });

@@ -167,6 +167,10 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
   const [asking, setAsking] = useState(false);
   const [previewState, setPreviewState] = useState<PreviewState>({ kind: 'loading' });
   const [previewKey, setPreviewKey] = useState<string | null>(null);
+  // The question that is on its way. The next one waits for it: the operations
+  // take a second one of the same kind for the first, so a slow Host's answer
+  // about older arguments would count for the new ones.
+  const lastPreview = useRef<Promise<void>>(Promise.resolve());
 
   const proxyGated = gate === 'v16' || gate === 'v17' || gate === 'v18';
   const editable = launchEditable(gate, hostLaunch) && !saving;
@@ -206,7 +210,9 @@ export function AgentLaunchTab(props: AgentLaunchTabProps) {
     let cancelled = false;
     const body = previewBody;
     const timer = window.setTimeout(() => {
-      void waitForRunSettle(store, dispatch('agent.previewLaunch', { agentId: agent.id, draft: body }).id).then(settled => {
+      lastPreview.current = lastPreview.current.then(async () => {
+        if (cancelled) return;
+        const settled = await waitForRunSettle(store, dispatch('agent.previewLaunch', { agentId: agent.id, draft: body }).id);
         if (cancelled) return;
         setPreviewKey(JSON.stringify(body));
         setPreviewState(settled.phase === 'confirmed' && isPreview(settled.result)

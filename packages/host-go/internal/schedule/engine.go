@@ -322,7 +322,11 @@ func (e *Engine) Create(ctx context.Context, req CreateScheduleRequest) (Schedul
 	if creator == "" {
 		creator = "owner"
 	}
-	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: creator})
+	trigJSON, _ := json.Marshal(storedTrigger{
+		ScheduleTrigger: normTrig,
+		CreatedBy:       creator,
+		IsolatedSession: req.IsolatedSession,
+	})
 	nowStr := formatFixedUTC(now)
 
 	_, err = writeguard.Exec(ctx, &e.writeMu, e.db.Writer(), `
@@ -358,6 +362,10 @@ func (e *Engine) IsDeadlineSchedule(ctx context.Context, scheduleID string) (boo
 // schedule and atomically persisting immutable deadline provenance so it can NEVER be
 // mutated into a recurring schedule without owner confirmation (P0-8).
 func (e *Engine) ScheduleOneShotDeadline(ctx context.Context, botID, controlSessionID, dueAt, note, assignmentID, jobID string) (string, string, error) {
+	return e.scheduleDeadline(ctx, botID, controlSessionID, dueAt, note, assignmentID, jobID, "", "")
+}
+
+func (e *Engine) scheduleDeadline(ctx context.Context, botID, controlSessionID, dueAt, note, assignmentID, jobID, bindingID, eventKind string) (string, string, error) {
 	req := CreateScheduleRequest{
 		ControlSessionID: controlSessionID,
 		Target: &ScheduleTarget{
@@ -410,6 +418,9 @@ func (e *Engine) ScheduleOneShotDeadline(ctx context.Context, botID, controlSess
 			INSERT INTO config (key, value, updated_at) VALUES (?, 'true', ?)
 			ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
 		`, deadlineMetaKeyPrefix+id, nowStr)
+	}
+	if err == nil {
+		err = bindConnectorDeadlineTx(ctx, tx, id, botID, jobID, assignmentID, bindingID, eventKind, nowStr)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -506,7 +517,7 @@ func (e *Engine) List(ctx context.Context, filter ListFilter) ([]Schedule, strin
 // Strictly prohibits converting an unconfirmed pa.deadline one-shot timer into a
 // recurring schedule (P0-8).
 func (e *Engine) Update(ctx context.Context, id string, req UpdateScheduleRequest) (Schedule, error) {
-	if req.Name == nil && req.Prompt == nil && req.Trigger == nil && req.Timezone == nil && req.MisfirePolicy == nil {
+	if req.Name == nil && req.Prompt == nil && req.Trigger == nil && req.Timezone == nil && req.MisfirePolicy == nil && req.IsolatedSession == nil {
 		return Schedule{}, fmt.Errorf("%w: supply at least one field to update", ErrInvalidArgument)
 	}
 	curr, err := e.Get(ctx, id)
@@ -564,6 +575,9 @@ func (e *Engine) Update(ctx context.Context, id string, req UpdateScheduleReques
 		}
 		curr.MisfirePolicy = mp
 	}
+	if req.IsolatedSession != nil {
+		curr.IsolatedSession = *req.IsolatedSession
+	}
 
 	nextRunStr := nullStr(curr.NextRunAt)
 	if curr.Status == StatusActive && (recomputeNext || (curr.Trigger.Kind == TriggerKindOnce && !nextRunStr.Valid)) {
@@ -574,7 +588,7 @@ func (e *Engine) Update(ctx context.Context, id string, req UpdateScheduleReques
 	}
 
 	trigJSON, _ := json.Marshal(storedTrigger{
-		ScheduleTrigger: curr.Trigger, CreatedBy: curr.CreatedBy, StatusReason: curr.StatusReason,
+		ScheduleTrigger: curr.Trigger, CreatedBy: curr.CreatedBy, StatusReason: curr.StatusReason, IsolatedSession: curr.IsolatedSession,
 	})
 	nowStr := formatFixedUTC(e.nowUTC())
 
@@ -750,6 +764,7 @@ func (e *Engine) Propose(ctx context.Context, req ProposeScheduleRequest) (Sched
 		TriggerSummary:  describeTrigger(normTrig),
 		Timezone:        tzName,
 		MisfirePolicy:   misfire,
+		IsolatedSession: req.IsolatedSession,
 		NextOccurrences: prev.Occurrences,
 		ControlSession:  ctrlMeta,
 		RiskNote:        confirmationRiskNote,
@@ -1140,7 +1155,11 @@ func (e *Engine) ResolveConfirmation(ctx context.Context, id, decision string, e
 	}
 	targetKind, targetID := resolveTarget(payloadObj.Target, ctrlSessID)
 	schedID := uuid.NewString()
-	trigJSON, _ := json.Marshal(storedTrigger{ScheduleTrigger: normTrig, CreatedBy: ctrlSessID})
+	trigJSON, _ := json.Marshal(storedTrigger{
+		ScheduleTrigger: normTrig,
+		CreatedBy:       ctrlSessID,
+		IsolatedSession: payloadObj.IsolatedSession,
+	})
 
 	// R13-P1-9, R14-P1-8, R15-P1-5 & R16-P1-4: Determine ledger-binding requirement AUTHORITATIVELY
 	// from the immutable primary key prefix (`mcpc-`) and verify BOTH exact confirmation ID binding
@@ -1730,6 +1749,14 @@ func (e *Engine) hydrateRunLegacyMeta(ctx context.Context, r *ScheduleRun) {
 			if r.TurnID == nil && turnID.Valid && strings.TrimSpace(turnID.String) != "" {
 				v := strings.TrimSpace(turnID.String)
 				r.TurnID = &v
+			}
+		}
+	}
+	if strings.TrimSpace(r.ScheduleID) != "" {
+		var trigJSON sql.NullString
+		if qErr := e.db.Reader().QueryRowContext(ctx, `SELECT trigger_json FROM schedules WHERE id = ?`, r.ScheduleID).Scan(&trigJSON); qErr == nil && trigJSON.Valid {
+			if decodeStoredTriggerIsolated(trigJSON.String) {
+				r.ExecutionMode = "isolated_session"
 			}
 		}
 	}
@@ -2371,8 +2398,9 @@ func parseStrictCursor(cursor string) (int, error) {
 // Keep private metadata in the existing JSON column, never in the wire trigger.
 type storedTrigger struct {
 	ScheduleTrigger
-	CreatedBy    string  `json:"created_by,omitempty"`
-	StatusReason *string `json:"status_reason,omitempty"`
+	CreatedBy       string  `json:"created_by,omitempty"`
+	StatusReason    *string `json:"status_reason,omitempty"`
+	IsolatedSession bool    `json:"isolated_session,omitempty"`
 }
 
 const scheduleSelectSQL = `
@@ -2411,6 +2439,7 @@ func scanSchedule(row rowScanner) (Schedule, error) {
 		s.ControlSessionID = controlSess.String
 	}
 	s.Trigger, s.CreatedBy, s.StatusReason = DecodeStoredTrigger(trigJSON.String, legacyJSON.String, s.Status)
+	s.IsolatedSession = decodeStoredTriggerIsolated(trigJSON.String)
 	if nextRun.Valid {
 		s.NextRunAt = storage.NormalizeTimestamp(nextRun.String)
 	}
@@ -2452,6 +2481,14 @@ func DecodeStoredTrigger(raw, legacyJSON, status string) (ScheduleTrigger, strin
 		stored.StatusReason = &reason
 	}
 	return stored.ScheduleTrigger, stored.CreatedBy, stored.StatusReason
+}
+
+func decodeStoredTriggerIsolated(raw string) bool {
+	var stored storedTrigger
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		return false
+	}
+	return stored.IsolatedSession
 }
 
 func scanRun(row rowScanner) (ScheduleRun, error) {

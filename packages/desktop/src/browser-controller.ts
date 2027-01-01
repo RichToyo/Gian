@@ -13,7 +13,7 @@ import {
   type WebContents,
 } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { captureBrowserFrame, setBrowserSurfaceVisible } from './browser-surface.js';
+import { captureBrowserFrame, makeBrowserSurfaceOwn, placeBrowserSurface } from './browser-surface.js';
 import { browserTabCycleDirection, pickBrowserFavicon } from './browser-chrome-signals.js';
 import { basename } from 'node:path';
 import { toAppPixels, toWindowUnits, type AppScale } from './app-pixels.js';
@@ -21,6 +21,7 @@ import type {
   GianBrowserBounds,
   GianBrowserCreateTabInput,
   GianBrowserElementCapture,
+  GianBrowserFind,
   GianBrowserFindOptions,
   GianBrowserFindResult,
   GianBrowserDownload,
@@ -85,6 +86,12 @@ import {
 export const GIAN_BROWSER_SCHEME = 'gian-browser';
 const BROWSER_PARTITION = 'persist:gian-browser';
 const INITIAL_BOUNDS: GianBrowserBounds = { x: 0, y: 0, width: 1280, height: 800 };
+/** A page stays on screen in the window it leaves until the new one has a place
+ *  for it, but no longer than this: that one may not show the Browser at all. */
+const STAYS_AT_MOST = 600;
+/** Without any window a page an agent used is kept for as long as its session
+ *  goes on, up to this long after its last action: agents think in between. */
+const AGENT_PAUSE = 10 * 60_000;
 
 export function registerBrowserScheme(): void {
   protocol.registerSchemesAsPrivileged([{
@@ -101,7 +108,7 @@ export function registerBrowserScheme(): void {
 }
 
 interface BrowserControllerOptions {
-  window: BrowserWindow;
+  window: BrowserWindow | null;
   hostUrl: string;
   desktopToken: string | null;
   stateStore: BrowserStateStore;
@@ -127,7 +134,8 @@ interface BrowserControllerOptions {
 interface BrowserTab {
   id: string;
   view: WebContentsView | null;
-  attached: boolean;
+  /** The window the page lies in while it is on screen. */
+  parent: BrowserWindow | null;
   requestedVisible: boolean;
   bounds: GianBrowserBounds;
   lastError?: string;
@@ -145,6 +153,10 @@ interface BrowserTab {
   findGeneration: number;
   startingFindGeneration: number | null;
   findRequestGenerations: Map<number, number>;
+  /** What is looked for in the page, as long as the row for it is open. */
+  find: GianBrowserFind | null;
+  /** Who worked here last, and when. */
+  agent: { sessionId: string | null; at: number } | null;
 }
 
 interface BrowserProjectRegistration {
@@ -203,6 +215,12 @@ export class BrowserController {
   private preferences: GianBrowserPreferences = { ...DEFAULT_BROWSER_PREFERENCES };
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
+  /** The window that has the Browser. */
+  private window: BrowserWindow | null = null;
+  /** The tab shown last, or asked for since, in whichever window. */
+  private front: string | null = null;
+  private stayTimer: ReturnType<typeof setTimeout> | null = null;
+  private restTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly onWindowVisibility = () => this.applyAllVisibility();
   private readonly onDownload = (
@@ -270,10 +288,7 @@ export class BrowserController {
     this.browserSession = session.fromPartition(BROWSER_PARTITION, { cache: true });
     this.installSessionBoundary();
     this.installProjectProtocol();
-    options.window.on('show', this.onWindowVisibility);
-    options.window.on('hide', this.onWindowVisibility);
-    options.window.on('minimize', this.onWindowVisibility);
-    options.window.on('restore', this.onWindowVisibility);
+    this.belongTo(options.window);
     const persisted = options.stateStore.load();
     this.preferences = persisted.preferences;
     for (const permission of persisted.permissions) {
@@ -291,6 +306,80 @@ export class BrowserController {
     this.extensionReady = this.restoreExtensions();
   }
 
+  private belongTo(window: BrowserWindow | null): void {
+    for (const event of ['show', 'hide', 'minimize', 'restore'] as const) {
+      this.window?.off(event as 'show', this.onWindowVisibility);
+      window?.on(event as 'show', this.onWindowVisibility);
+    }
+    this.window = window;
+  }
+
+  /** Another window has the Browser now, or none is open any more. The pages, the
+   *  tabs, the downloads, the questions and what an agent does go on. */
+  moveTo(window: BrowserWindow | null): void {
+    if (this.destroyed || window === this.window) return;
+    this.belongTo(window);
+    for (const { window: popup } of this.transientPopups.values()) {
+      if (popup.isDestroyed()) continue;
+      if (window) popup.setParentWindow(window);
+      else popup.close();
+    }
+    for (const tab of this.tabs.values()) {
+      // The page of the new window says where it is to lie.
+      tab.requestedVisible = false;
+      if (tab.parent && window && !tab.parent.isDestroyed()) continue;
+      this.applyVisibility(tab);
+      if (window) makeBrowserSurfaceOwn(tab, window);
+    }
+    if (this.stayTimer) clearTimeout(this.stayTimer);
+    this.stayTimer = window && setTimeout(() => {
+      for (const tab of this.tabs.values()) if (tab.parent && tab.parent !== this.window) this.applyVisibility(tab);
+    }, STAYS_AT_MOST);
+    if (this.restTimer) clearInterval(this.restTimer);
+    this.restTimer = window ? null : setInterval(() => this.rest(), 60_000);
+    this.restTimer?.unref();
+    this.rest();
+  }
+
+  /** The window is about to close. A small window that a page opened goes on with
+   *  the Browser: macOS would close it together with its parent. */
+  beforeClose(): void {
+    for (const { window: popup } of this.transientPopups.values()) if (!popup.isDestroyed()) popup.setParentWindow(null);
+  }
+
+  /** This tab wants to be seen: in the window that has the Browser, also in one that gets it just now. */
+  private present(tabId: string): void {
+    this.front = tabId;
+    this.options.onPresentationRequested(tabId);
+  }
+
+  /** Whether a page lies in a window now. */
+  onScreen(): boolean {
+    return [...this.tabs.values()].some(tab => tab.parent);
+  }
+
+  /** Whether its window shows it, also while that one is minimized. */
+  isOpen(): boolean {
+    return [...this.tabs.values()].some(tab => tab.requestedVisible);
+  }
+
+  /** Without any window nobody sees the pages, so they end as they always did with
+   *  the window, and load again where the Browser is opened next. Not those that an
+   *  agent is busy with. */
+  private rest(): void {
+    if (this.window) return;
+    for (const tab of this.tabs.values()) {
+      if (!tab.view || this.domain.getTab(tab.id)?.control === 'controlled') continue;
+      if (tab.agent && Date.now() - tab.agent.at < AGENT_PAUSE) continue;
+      const { url } = this.getState(tab.id);
+      this.destroyView(tab);
+      tab.lastError = undefined;
+      tab.pendingUrl = url || null;
+      tab.navigationCommand = 0;
+      this.emitState(tab);
+    }
+  }
+
   createTab(input: GianBrowserCreateTabInput = {}, origin: 'user' | 'automation' = 'user'): GianBrowserTabSnapshot {
     const metadata = this.domain.createTab(input);
     const tab = this.ensureTab(metadata.id, input.sourceSessionId);
@@ -303,7 +392,7 @@ export class BrowserController {
     this.emitTabs();
     this.persistSoon();
     // A user-created tab can also have sourceSessionId for audit purposes.
-    if (input.activate && origin === 'user') this.options.onPresentationRequested(metadata.id);
+    if (input.activate && origin === 'user') this.present(metadata.id);
     return snapshot;
   }
 
@@ -311,6 +400,7 @@ export class BrowserController {
     return {
       revision: this.tabsRevision,
       tabs: this.domain.listTabs().map(tab => this.tabSnapshot(tab.id)),
+      front: this.front,
     };
   }
 
@@ -467,17 +557,21 @@ export class BrowserController {
   /** Command locks and Electron handles stay in main. */
   acquireControl(tabId: string, ownerId: string, action?: BrowserAgentAction): BrowserControlLease {
     const lease = this.domain.acquireControl(tabId, ownerId);
-    if (action) this.domain.recordAgentAction(lease, action);
+    if (action) this.recordAgentAction(lease, action);
     else this.emitTabs();
     return lease;
   }
 
   recordAgentAction(lease: BrowserControlLease, action: BrowserAgentAction): void {
     this.domain.recordAgentAction(lease, action);
+    const tab = this.tabs.get(lease.tabId);
+    if (tab) tab.agent = { sessionId: action.sessionId, at: Date.now() };
   }
 
   endSession(sessionId: string): void {
     this.domain.endSession(sessionId);
+    for (const tab of this.tabs.values()) if (tab.agent?.sessionId === sessionId) tab.agent = null;
+    this.rest();
   }
 
   releaseControl(lease: Pick<BrowserControlLease, 'id' | 'tabId'>, mode: 'command' | 'teardown' = 'teardown'): boolean {
@@ -511,7 +605,7 @@ export class BrowserController {
     return {
       reference: this.domain.currentPage(tabId),
       contents,
-      backgroundViewport: tab.attached ? undefined
+      backgroundViewport: tab.parent ? undefined
         : tab.bounds.width && tab.bounds.height ? tab.bounds : INITIAL_BOUNDS,
     };
   }
@@ -685,6 +779,7 @@ export class BrowserController {
     const generation = ++tab.findGeneration;
     tab.findRequestGenerations.clear();
     tab.startingFindGeneration = generation;
+    tab.find = { text, result: tab.find?.text === text ? tab.find.result : null };
     try {
       const requestId = contents.findInPage(text, {
         forward: options.forward !== false,
@@ -706,7 +801,12 @@ export class BrowserController {
     tab.startingFindGeneration = null;
     tab.findRequestGenerations.clear();
     contents.stopFindInPage('clearSelection');
+    tab.find = null;
     return true;
+  }
+
+  getFind(tabId: string): GianBrowserFind | null {
+    return this.tabs.get(tabId)?.find ?? null;
   }
 
   openDevTools(tabId: string): boolean {
@@ -722,7 +822,7 @@ export class BrowserController {
     // Layout cleanup is sent asynchronously when BrowserPanel unmounts. A
     // late cleanup for a tab that was just closed must not recreate it.
     const tab = this.tabs.get(tabId);
-    if (!tab) return null;
+    if (!tab || !this.window) return null;
     if (!visible) this.cancelInspect(tab);
     if (visible) {
       // Renderer layout messages are asynchronous and native views always sit
@@ -736,9 +836,9 @@ export class BrowserController {
         this.applyVisibility(sibling);
       }
     }
-    const scale = this.appScale();
+    const scale = appScale(this.window);
     const bounds = toWindowUnits(place, scale);
-    if (!validBounds(bounds, this.options.window)) {
+    if (!validBounds(bounds, this.window)) {
       // Never leave a previously valid native view painted over a new,
       // transiently invalid DOM layout (panel animation/resize/window edge).
       tab.requestedVisible = false;
@@ -749,6 +849,7 @@ export class BrowserController {
     tab.bounds = bounds;
     tab.requestedVisible = visible;
     if (visible) {
+      this.front = tab.id;
       const contents = this.ensureView(tab).webContents;
       const currentUrl = contents.getURL();
       if (tab.pendingUrl
@@ -762,12 +863,6 @@ export class BrowserController {
     return toAppPixels(tab.bounds, scale);
   }
 
-  /** The window's own zoom, asked for each time: what the app thinks it is may be older. */
-  private appScale(): AppScale {
-    const { window } = this.options;
-    return { zoom: window.webContents.getZoomFactor(), density: screen.getDisplayMatching(window.getBounds()).scaleFactor };
-  }
-
   /** The page that places the views is gone: none may lie over what comes instead. */
   hideViews(): void {
     for (const tab of this.tabs.values()) {
@@ -778,9 +873,8 @@ export class BrowserController {
 
   async captureFrame(tabId: string): Promise<string | null> {
     const tab = this.tabs.get(tabId);
-    const { window } = this.options;
-    if (!tab?.view || !tab.attached || window.isDestroyed()) return null;
-    return captureBrowserFrame(tab.view.webContents, tab.bounds.width, this.appScale().density);
+    if (!tab?.view || !tab.parent || tab.parent.isDestroyed()) return null;
+    return captureBrowserFrame(tab.view.webContents, tab.bounds.width, appScale(tab.parent).density);
   }
 
   async openExternal(tabId: string): Promise<boolean> {
@@ -864,10 +958,9 @@ export class BrowserController {
     this.persistTimer = null;
     this.persistNow();
     this.destroyed = true;
-    this.options.window.off('show', this.onWindowVisibility);
-    this.options.window.off('hide', this.onWindowVisibility);
-    this.options.window.off('minimize', this.onWindowVisibility);
-    this.options.window.off('restore', this.onWindowVisibility);
+    this.belongTo(null);
+    if (this.stayTimer) clearTimeout(this.stayTimer);
+    if (this.restTimer) clearInterval(this.restTimer);
     this.browserSession.removeListener('will-download', this.onDownload);
     this.browserSession.setPermissionCheckHandler(null);
     this.browserSession.setPermissionRequestHandler(null);
@@ -934,7 +1027,7 @@ export class BrowserController {
       };
       this.pendingPermissions.set(id, pending);
       this.emitPermissions();
-      if (!this.backgroundAutomation(tabId)) this.options.onPresentationRequested(tabId);
+      if (!this.backgroundAutomation(tabId)) this.present(tabId);
     });
     this.browserSession.on('will-download', this.onDownload);
     this.browserSession.webRequest.onBeforeRequest({ urls: ['file:///*'] }, (_details, callback) => {
@@ -982,7 +1075,7 @@ export class BrowserController {
     const tab: BrowserTab = {
       id: metadata.id,
       view: null,
-      attached: false,
+      parent: null,
       requestedVisible: false,
       bounds: { ...INITIAL_BOUNDS },
       navigationCommand: 0,
@@ -998,6 +1091,8 @@ export class BrowserController {
       findGeneration: 0,
       startingFindGeneration: null,
       findRequestGenerations: new Map(),
+      find: null,
+      agent: null,
     };
     this.tabs.set(metadata.id, tab);
     if (!registered) this.emitTabs();
@@ -1040,13 +1135,13 @@ export class BrowserController {
     contents.on('will-navigate', guardNavigation);
     contents.on('will-redirect', guardNavigation);
     contents.setWindowOpenHandler(details => {
-      const transientPopup = transientBrowserPopupOptions(details);
+      const transientPopup = this.window && transientBrowserPopupOptions(details);
       if (transientPopup && this.reserveTransientPopup(tab.id)) {
         return {
           action: 'allow',
           outlivesOpener: false,
           overrideBrowserWindowOptions: {
-            parent: this.options.window,
+            parent: this.window!,
             modal: false,
             show: false,
             width: transientPopup.width,
@@ -1089,12 +1184,14 @@ export class BrowserController {
       const generation = tab.findRequestGenerations.get(result.requestId)
         ?? tab.startingFindGeneration;
       if (generation === null || generation === undefined || generation !== tab.findGeneration) return;
-      this.options.onFind(tab.id, {
+      const found = {
         requestId: result.requestId,
         activeMatchOrdinal: result.activeMatchOrdinal,
         matches: result.matches,
         finalUpdate: result.finalUpdate,
-      });
+      };
+      if (tab.find) tab.find.result = found;
+      this.options.onFind(tab.id, found);
       if (result.finalUpdate) tab.findRequestGenerations.delete(result.requestId);
     });
     contents.on('context-menu', (_event, params) => {
@@ -1149,7 +1246,7 @@ export class BrowserController {
         label: 'Inspect Element',
         click: withCurrentPage(() => contents.inspectElement(params.x, params.y)),
       }]);
-      Menu.buildFromTemplate(template).popup({ window: this.options.window });
+      Menu.buildFromTemplate(template).popup({ window: tab.parent ?? this.window ?? undefined });
     });
     // The native view swallows renderer keymaps while focused, so page zoom
     // shortcuts must be intercepted per WebContents.
@@ -1330,10 +1427,8 @@ export class BrowserController {
     this.cancelPermissionsForContents(view.webContents);
     this.permissionOnce.delete(view.webContents);
     this.domain.replacePage(tab.id);
-    if (tab.attached && !this.options.window.isDestroyed()) {
-      this.options.window.contentView.removeChildView(view);
-    }
-    tab.attached = false;
+    if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(view);
+    tab.parent = null;
     if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
   }
 
@@ -1359,9 +1454,10 @@ export class BrowserController {
   }
 
   private applyVisibility(tab: BrowserTab): void {
-    const windowVisible = !this.options.window.isDestroyed()
-      && this.options.window.isVisible()
-      && !this.options.window.isMinimized();
+    const windowVisible = !!this.window
+      && !this.window.isDestroyed()
+      && this.window.isVisible()
+      && !this.window.isMinimized();
     const visible = tab.requestedVisible
       && !!tab.view
       && windowVisible
@@ -1371,7 +1467,9 @@ export class BrowserController {
     if (!tab.view) return;
 
     if (!visible) this.cancelInspect(tab);
-    setBrowserSurfaceVisible(this.options.window, tab, visible);
+    const from = tab.parent;
+    placeBrowserSurface(tab, visible ? this.window : null);
+    if (!visible && from && from !== this.window && this.window && !this.window.isDestroyed()) makeBrowserSurfaceOwn(tab, this.window);
   }
 
   private applyAllVisibility(): void {
@@ -1909,6 +2007,10 @@ function normalizeBrowserHomePage(value: string): string | null {
     return null;
   }
 }
+
+/** The window's own zoom, asked for each time: what the app thinks it is may be older. */
+const appScale = (window: BrowserWindow): AppScale =>
+  ({ zoom: window.webContents.getZoomFactor(), density: screen.getDisplayMatching(window.getBounds()).scaleFactor });
 
 function validBounds(bounds: GianBrowserBounds, window: BrowserWindow): boolean {
   if (

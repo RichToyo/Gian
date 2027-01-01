@@ -605,6 +605,23 @@ func (m *Manager) resolveLoginCommand(ctx context.Context, agentID, variant stri
 	return cmd, err
 }
 
+func sendTermReplay(client *ws.Client, termID string, snap ReplaySnapshot) {
+	if client == nil {
+		return
+	}
+	client.SendWhole(ws.OutboundMessage{
+		Type: "term:replay",
+		Payload: map[string]any{
+			"type":    "term:replay",
+			"term_id": termID,
+			"chunks":  snap.Chunks,
+			"alive":   snap.Alive,
+			"code":    snap.Code,
+			"signal":  snap.Signal,
+		},
+	})
+}
+
 // RegisterWSCommands mounts all `term:*` WebSocket commands (`term:spawn`, `term:open`,
 // `term:input`, `term:resize`, `term:replay-request`, `term:close`) onto hub.
 func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
@@ -641,19 +658,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err != nil {
 			return nil, err
 		}
-		if client != nil {
-			client.Send(ws.OutboundMessage{
-				Type: "term:replay",
-				Payload: map[string]any{
-					"type":    "term:replay",
-					"term_id": msg.TermID,
-					"chunks":  snap.Chunks,
-					"alive":   snap.Alive,
-					"code":    snap.Code,
-					"signal":  snap.Signal,
-				},
-			})
-		}
+		sendTermReplay(client, msg.TermID, snap)
 		return map[string]any{
 			"term_id": msg.TermID,
 			"alive":   snap.Alive,
@@ -700,19 +705,7 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 			return nil, &ws.CommandError{Code: "invalid_json", Message: "invalid term:replay-request payload"}
 		}
 		snap := m.Replay(msg.TermID)
-		if client != nil {
-			client.Send(ws.OutboundMessage{
-				Type: "term:replay",
-				Payload: map[string]any{
-					"type":    "term:replay",
-					"term_id": msg.TermID,
-					"chunks":  snap.Chunks,
-					"alive":   snap.Alive,
-					"code":    snap.Code,
-					"signal":  snap.Signal,
-				},
-			})
-		}
+		sendTermReplay(client, msg.TermID, snap)
 		return nil, nil
 	})
 

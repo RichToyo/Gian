@@ -17,6 +17,8 @@ export interface AgentsPageChrome {
   config: SystemConfig | null;
   /** Opens Settings › Updates ("Check for Gian updates", P7). */
   openUpdates?: () => void;
+  /** Opens Settings › Delegation. */
+  openDelegation?: () => void;
 }
 
 const ChromeContext = createContext<AgentsPageChrome | null>(null);

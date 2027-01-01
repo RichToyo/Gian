@@ -11,6 +11,16 @@ export function ofInputMethod(event: KeyboardEvent | ReactKeyboardEvent): boolea
   return ('nativeEvent' in event ? event.nativeEvent : event).isComposing || event.keyCode === 229;
 }
 
+let composesIn: Node | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('compositionstart', event => { composesIn = event.target as Node; }, true);
+  window.addEventListener('compositionend', () => { composesIn = null; }, true);
+}
+/** No input method is in the middle of a word (any more): what changes the text around it would write that word twice. */
+export async function whenComposed(): Promise<void> {
+  while (composesIn?.isConnected) await new Promise(go => { setTimeout(go, 50); });
+}
+
 export interface LiveInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange' | 'title'> {
   value: string;
   /** Every change somebody made. What an input method is still writing is none:

@@ -83,6 +83,8 @@ export type OperationName =
   | 'bot.rotateConnector'
   | 'bot.revokeConnector'
   | 'bot.saveMemoryFile'
+  | 'bot.saveFact'
+  | 'bot.forgetFact'
   | 'bot.cancelJob'
   | 'bot.channel.react'
   | 'conversation.send'
@@ -191,6 +193,9 @@ export type OperationName =
   | 'connector.test'
   | 'connector.setOptOut'
   | 'connector.setAgentPermission'
+  // How the bots pick an agent (v0.8.8): operations/delegation.ts
+  | 'delegation.save'
+  | 'delegation.reset'
   // Slack Bridge (v0.8.2 WS-3d): operations/slack-bridge.ts
   | 'slackBridge.setEnabled'
   | 'slackBridge.saveConfig'
@@ -315,6 +320,8 @@ export const OPERATION_POLICIES = {
   'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',
   'bot.saveMemoryFile': 'pending',
+  'bot.saveFact': 'pending',
+  'bot.forgetFact': 'pending',
   'bot.cancelJob': 'pending',
   'task.reopenSubtask': 'pending',
   'workspace.create': 'pending',
@@ -384,6 +391,8 @@ export const OPERATION_POLICIES = {
   'connector.test': 'pending',
   'connector.setOptOut': 'pending',
   'connector.setAgentPermission': 'pending',
+  'delegation.save': 'pending',
+  'delegation.reset': 'pending',
   // Slack Bridge (v0.8.2 WS-3d): the switch is optimistic, every other
   // write waits for the Host (slack-bridge.md §10).
   'slackBridge.setEnabled': 'optimistic',

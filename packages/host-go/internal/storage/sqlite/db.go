@@ -889,6 +889,8 @@ func configureWriterPragmas(ctx context.Context, writer *sql.DB) error {
 		"PRAGMA foreign_keys = ON;",
 		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA synchronous = NORMAL;",
+		// What is erased (a forgotten memory claim) leaves the file too, not only the row.
+		"PRAGMA secure_delete = ON;",
 	}
 	for _, stmt := range pragmas {
 		if _, err := writer.ExecContext(ctx, stmt); err != nil {

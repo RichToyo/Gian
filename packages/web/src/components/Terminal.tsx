@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal as Xterm } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import type { TerminalPreferences } from '@gian/shared';
@@ -7,7 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { handleUrlClick } from '../links/external-link-click.js';
 import { hex, onInkChange, readInk } from '../theme-engine/ink.js';
-import type { TerminalWire } from './terminal-wire.js';
+import type { DrawnSize, ExitState, TerminalWire } from './terminal-wire.js';
 import {
   applyTerminalPreferences,
   terminalOptionsFromPreferences,
@@ -23,6 +23,24 @@ export interface TerminalProps {
 }
 
 /**
+ * Whether the terminal's own font is there. xterm measures a letter when it opens, and never again:
+ * in the stand-in font, a little wider, the shell hears of a column less than there is room for.
+ */
+function useFont({ fontFamily, fontSize }: { fontFamily: string; fontSize: number }): boolean {
+  const font = `${fontSize}px ${fontFamily}`;
+  const [there, setThere] = useState(() => !document.fonts || document.fonts.check(font, 'W'));
+  useEffect(() => {
+    if (there) return;
+    const go = () => setThere(true);
+    // A font that doesn't come keeps nobody from the terminal.
+    const late = window.setTimeout(go, 1000);
+    document.fonts.load(font, 'W').then(go, go);
+    return () => clearTimeout(late);
+  }, [there, font]);
+  return there;
+}
+
+/**
  * xterm.js panel — channel-agnostic. The owner picks the wire.
  */
 export function Terminal({ wire, instanceKey, preferences, onOpenLink }: TerminalProps) {
@@ -31,9 +49,10 @@ export function Terminal({ wire, instanceKey, preferences, onOpenLink }: Termina
   const refitRef = useRef<(() => void) | null>(null);
   const openLink = useRef(onOpenLink);
   openLink.current = onOpenLink;
+  const font = useFont(terminalOptionsFromPreferences(preferences));
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (!font || !containerRef.current) return;
     const container = containerRef.current;
 
     const term = new Xterm({
@@ -54,12 +73,19 @@ export function Terminal({ wire, instanceKey, preferences, onOpenLink }: Termina
     term.loadAddon(links);
     term.open(container);
     terminalRef.current = term;
-    try { fit.fit(); } catch { /* before layout settles */ }
+    // While what the shell has said so far is drawn again. What a program asked
+    // its terminal in it was answered long ago, and what comes now belongs behind it.
+    let arriving = !wire.spawn;
+    let drawing = false;
+    let behind: (() => void)[] = [];
+    const write = (what: () => void) => { if (arriving) behind.push(what); else what(); };
+    if (!arriving) try { fit.fit(); } catch { /* before layout settles */ }
 
     const stopTheme = onInkChange(() => { term.options.theme = terminalTheme(container); });
 
     const encoder = new TextEncoder();
     const sendInput = (data: string) => {
+      if (arriving) return;
       wire.sendInput(encoder.encode(data));
     };
 
@@ -74,6 +100,8 @@ export function Terminal({ wire, instanceKey, preferences, onOpenLink }: Termina
     let lastCols = 0;
     let lastRows = 0;
     const pushResize = () => {
+      // Out of sight the add-on takes 10 × 5 for the size: the shell would draw its prompt again for that.
+      if (arriving || container.getClientRects().length === 0) return;
       try { fit.fit(); } catch { /* before layout settles */ }
       const { cols, rows } = term;
       if (cols > 0 && rows > 0 && (cols !== lastCols || rows !== lastRows)) {
@@ -88,20 +116,39 @@ export function Terminal({ wire, instanceKey, preferences, onOpenLink }: Termina
     resizeObserver.observe(container);
     window.addEventListener('resize', pushResize);
 
+    /** The replay as it was drawn the first time, one size after the other. */
+    const draw = (said: Uint8Array, state: ExitState, sizes: DrawnSize[]) => {
+      arriving = drawing = true;
+      behind = [];
+      term.reset();
+      let from = 0;
+      const next = () => {
+        const size = sizes.shift();
+        if (size) {
+          term.resize(size.cols, size.rows);
+          term.write(said.subarray(from, size.until), next);
+          from = size.until;
+          return;
+        }
+        if (from < said.length) term.write(said.subarray(from));
+        if (!state.alive) writeExitStatus(term, state.code, state.signal);
+        term.write('', () => {
+          arriving = drawing = false;
+          for (const what of behind.splice(0)) write(what);
+          pushResize();
+        });
+      };
+      next();
+    };
+
     // Listener first, then spawn (if applicable), then replay request —
     // ordering matters: replay-request response races with the first
     // few bytes from a freshly-spawned PTY, so we want our subscriber
     // attached before either arrives.
     const off = wire.subscribe({
-      onChunk: bytes => term.write(bytes),
-      onReplay: (chunks, state) => {
-        term.reset();
-        for (const c of chunks) term.write(c);
-        if (!state.alive) writeExitStatus(term, state.code, state.signal);
-      },
-      onExit: (exitCode, signal) => {
-        writeExitStatus(term, exitCode, signal);
-      },
+      onChunk: bytes => { write(() => term.write(bytes)); },
+      onReplay: (...replay) => { if (drawing) behind = [() => { draw(...replay); }]; else draw(...replay); },
+      onExit: (exitCode, signal) => { write(() => { writeExitStatus(term, exitCode, signal); }); },
     });
 
     // Push initial size up so the spawn (if any) starts at the right
@@ -148,7 +195,7 @@ export function Terminal({ wire, instanceKey, preferences, onOpenLink }: Termina
     // `wire` is recreated on every parent render, so we deliberately
     // ignore it in deps. `instanceKey` signals genuine resource changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [instanceKey]);
+  }, [instanceKey, font]);
 
   useEffect(() => {
     const term = terminalRef.current;

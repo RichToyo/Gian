@@ -7,6 +7,7 @@
  */
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { isAtEnd } from '../utils/stay-at-end.js';
+import { carries } from './carry.js';
 
 const OWN = '.cv-scroll, .cv-thread-body, .monaco-editor *, textarea';
 /** A transcript left at its end follows new messages, so there is no place to keep. */
@@ -17,6 +18,10 @@ const STEADY_FRAMES = 4;
 
 /** Tab id → scrolling element → its place. */
 const places = new Map<string, Map<string, number>>();
+carries<Array<[string, number]>>('scroll', {
+  pack: (_ref, id) => (places.has(id) ? [...places.get(id)!] : undefined),
+  unpack: (kept, _ref, id) => { places.set(id, new Map(kept)); },
+});
 
 /** The page opens at a message instead (search, a link, a notification). */
 export const forgetScroll = (tabId: string): void => { places.delete(tabId); };

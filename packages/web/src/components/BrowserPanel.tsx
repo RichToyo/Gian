@@ -1,4 +1,6 @@
 import { observeBrowserOverlays } from '../controllers/browser-overlays.js';
+import { askForElement, forgetElement } from '../controllers/browser-pick.js';
+import { twoFramesLater } from '../browser-here.js';
 import {
   useCallback,
   useEffect,
@@ -69,7 +71,6 @@ import {
 } from '../operations/browser.js';
 import { useOperationDispatch, useOperationPending } from '../operations/use-operations.js';
 import { dispatchAttachmentUpload } from '../operations/message.js';
-import { injectComposerContextItems } from './Composer.js';
 import {
   attachBrowserPageScreenshot,
   attachBrowserPageSnapshot,
@@ -189,9 +190,6 @@ function BrowserList({ title, action, onClose, children }: { title: string; acti
  *  40 to 120 ms, more only for a page of noise in the whole window at 2x. */
 export const HANDOVER_LIMIT = 130;
 
-/** What was drawn last is on screen by then, and a native view that came back, too. */
-const twoFramesLater = (run: () => void): void => { requestAnimationFrame(() => requestAnimationFrame(run)); };
-
 /** Focus or pointer in the panel's own controls. The page itself is a native
  *  view: its keys never reach this window. */
 const insidePanel = (target: EventTarget | null) => target instanceof Element && !!target.closest('.browser-panel');
@@ -201,11 +199,14 @@ export function BrowserPanel({
   visible,
   contextTargetSessionId = null,
   onTitleChange,
+  onPlaced,
 }: {
   tabId: string;
   visible: boolean;
   contextTargetSessionId?: string | null;
   onTitleChange?: (name: string) => void;
+  /** The page is in its place, or there is none to wait for. */
+  onPlaced?: () => void;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -239,7 +240,8 @@ export function BrowserPanel({
   const contextTargetRef = useRef(contextTargetSessionId);
   contextTargetRef.current = contextTargetSessionId;
   const previousContextTargetRef = useRef(contextTargetSessionId);
-  const inspectTargetRef = useRef<string | null>(null);
+  const onPlacedRef = useRef(onPlaced);
+  onPlacedRef.current = onPlaced;
   // Latest zoom factor this panel acts on. Local zoom actions update it
   // synchronously so back-to-back shortcut presses never compute from React
   // state that the setZoom IPC round-trip has not flushed yet.
@@ -268,22 +270,13 @@ export function BrowserPanel({
     const unsubscribe = browser.subscribe((changedTabId, next) => {
       if (active && changedTabId === tabId) applyState(next);
     });
-    const unsubscribeElement = browser.subscribeElement((changedTabId, capture) => {
-      const sessionId = inspectTargetRef.current;
-      inspectTargetRef.current = null;
-      if (
-        !active
-        || changedTabId !== tabId
-        || !sessionId
-        || contextTargetRef.current !== sessionId
-      ) return;
-      const added = injectComposerContextItems(sessionId, [{
-        type: 'browserElement',
-        id: crypto.randomUUID(),
-        ...capture,
-      }]);
-      if (!added) toast({ kind: 'warning', message: t('composer.context.limitReached') });
-    });
+    // Somebody was looking for words in this page when the Browser came here.
+    void browser.getFind?.(tabId).then(find => {
+      if (!active || !find) return;
+      setFindText(find.text);
+      if (find.result) setFindResult(find.result);
+      setFindOpen(true);
+    }, () => {});
     const unsubscribeFind = browser.subscribeFind((changedTabId, result) => {
       if (active && changedTabId === tabId) setFindResult(result);
     });
@@ -320,7 +313,6 @@ export function BrowserPanel({
     return () => {
       active = false;
       unsubscribe();
-      unsubscribeElement();
       unsubscribeFind();
       unsubscribeFindRequested();
       unsubscribeAddressRequested();
@@ -440,13 +432,15 @@ export function BrowserPanel({
     const changed = previousContextTargetRef.current !== contextTargetSessionId;
     previousContextTargetRef.current = contextTargetSessionId;
     if (!browser || !changed || !state.inspecting) return;
-    inspectTargetRef.current = null;
+    forgetElement();
     void browser.setInspectMode(tabId, false).then(applyState);
   }, [browser, contextTargetSessionId, state.inspecting, tabId, applyState]);
 
   function toggleInspect(): void {
     const enabled = !state.inspecting;
-    inspectTargetRef.current = enabled ? contextTargetSessionId : null;
+    if (enabled && browser && contextTargetSessionId) {
+      askForElement(browser, tabId, contextTargetSessionId, () => toast({ kind: 'warning', message: t('composer.context.limitReached') }));
+    } else forgetElement();
     void browser?.setInspectMode(tabId, enabled).then(applyState);
   }
 
@@ -465,6 +459,7 @@ export function BrowserPanel({
     let gone = false;
     let limit: ReturnType<typeof setTimeout> | undefined;
     let frame = 0;
+    let ended = false;
     setFrozenFrame(null);
     /** The page lies in whole units of the window: at an interface zoom other
      *  than 100% up to a device pixel inside its place. The divider reaches as
@@ -522,8 +517,13 @@ export function BrowserPanel({
         || last.bounds.width !== bounds.width || last.bounds.height !== bounds.height
         || last.density !== density
       ) {
+        const first = !last;
         last = { bounds, density, visible: nativeVisible };
         placed = place(bounds, nativeVisible);
+        if (first && visible) {
+          const there = () => twoFramesLater(() => { if (!ended) onPlacedRef.current?.(); });
+          void placed.then(there, there);
+        }
       }
       if (uncovered) {
         // The picture stays until the page is over it again.
@@ -539,6 +539,7 @@ export function BrowserPanel({
     };
     tick();
     return () => {
+      ended = true;
       generation++;
       clearTimeout(limit);
       overlays?.disconnect();

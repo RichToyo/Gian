@@ -63,7 +63,7 @@ func FrontHandler(host, bearer string, call func(string, json.RawMessage) (json.
 		switch req.Method {
 		case "initialize":
 			writeJSONRPCResult(w, req.ID, map[string]any{"protocolVersion": MCPProtocolVersion,
-				"serverInfo":   map[string]string{"name": pafront.Role, "version": "0.8.7"},
+				"serverInfo":   map[string]string{"name": pafront.Role, "version": "0.8.8"},
 				"capabilities": map[string]any{"tools": map[string]any{}}})
 		case "ping":
 			writeJSONRPCResult(w, req.ID, map[string]any{})

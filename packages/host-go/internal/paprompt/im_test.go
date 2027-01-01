@@ -28,3 +28,10 @@ func TestDelegateExampleUsesWriteEnvelope(t *testing.T) {
 		t.Error("example must use only the top-level key")
 	}
 }
+
+func TestTypedToolsIncludesSilentIgnoreOutOfScopeMemoryRule(t *testing.T) {
+	if !strings.Contains(paprompt.TypedTools, "silently ignore it") ||
+		!strings.Contains(paprompt.TypedTools, "unrelated or out-of-scope project, scenario, or person") {
+		t.Fatalf("TypedTools missing out-of-scope memory silent-ignore guidance: %q", paprompt.TypedTools)
+	}
+}

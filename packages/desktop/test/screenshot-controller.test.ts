@@ -157,6 +157,9 @@ const DISPLAYS: ScreenshotDisplay[] = [
   },
 ];
 
+/** The window that the pictures are for. */
+const WINDOW = 'window-1';
+
 interface Harness {
   controller: ScreenshotController;
   windows: FakeOverlayWindow[];
@@ -225,6 +228,7 @@ function createHarness(
     },
     getScreenPermissionStatus: () => 'granted',
     showScreenPermissionHelp: async () => { permissionHelp.count += 1; },
+    windowInFront: () => WINDOW,
     prepareMainWindow: async () => ({ hidden: true }),
     restoreMainWindow: async (_token, outcome) => { restores.push(outcome); },
     waitForDesktopToSettle: async () => undefined,
@@ -265,7 +269,7 @@ function createHarness(
 }
 
 function setSessionTarget(controller: ScreenshotController, sessionId = 'session-1'): void {
-  controller.setTarget({ kind: 'session', sessionId, label: `Session ${sessionId}` });
+  controller.setTarget(WINDOW, { kind: 'session', sessionId, label: `Session ${sessionId}` });
 }
 
 function nextTurn(): Promise<void> {
@@ -1030,7 +1034,7 @@ describe('screenshot controller lifecycle', () => {
     assert.equal(right.captureId, 'capture-1');
     assert.equal(harness.controller.getOverlayCapture(999), null);
 
-    harness.controller.setTarget({
+    harness.controller.setTarget(WINDOW, {
       kind: 'new-session',
       scope: { kind: 'task', id: 'task-2' },
       label: 'New target',
@@ -1083,6 +1087,64 @@ describe('screenshot controller lifecycle', () => {
     assert.equal(cancelled, 1);
   });
 
+  it('takes the picture for the window used last, or for the one that asks, with what is open there', async () => {
+    let inFront = 'left';
+    const hidden: unknown[] = [], got: unknown[] = [], cancelled: unknown[] = [], errors: unknown[] = [];
+    const { controller, fireDisplayChange } = createHarness({
+      windowInFront: () => inFront,
+      prepareMainWindow: async windowId => { hidden.push(windowId); return null; },
+      onCaptured: ({ target }, windowId) => { got.push([target.kind === 'session' && target.sessionId, windowId]); },
+      onImCancelled: windowId => { cancelled.push(windowId); },
+      onError: (error, windowId) => { errors.push([error, windowId]); },
+    });
+    const session = (sessionId: string) => ({ kind: 'session', sessionId, label: sessionId }) as const;
+    const finish = async () => {
+      const { captureId } = controller.getOverlayCapture(100)!;
+      controller.claimFromOverlay(100, captureId);
+      await controller.completeFromOverlay(100, captureId, PNG_BYTES);
+    };
+    controller.setTarget('left', session('a'));
+    controller.setTarget('right', session('b'));
+    await controller.start();
+    // Another window comes to the front while somebody selects: the picture stays with the first.
+    inFront = 'right';
+    await finish();
+    await controller.start();
+    await controller.start(undefined, 'left');
+    await finish();
+    await controller.start(undefined, 'left');
+    await finish();
+    assert.deepEqual(got, [['a', 'left'], ['b', 'right'], ['a', 'left']]);
+    assert.deepEqual(hidden, ['left', 'right', 'left']);
+    assert.deepEqual(errors, [['busy', 'left']], 'who asks meanwhile hears of it');
+    await controller.start({ kind: 'im', channelId: 'dm', rootId: null }, 'left');
+    await controller.cancelFromOverlay(100);
+    assert.deepEqual(cancelled, ['left']);
+    // Nothing is open there any more, and the picture is not for what another window shows.
+    controller.setTarget('left', null);
+    await controller.start(undefined, 'left');
+    assert.equal(controller.getOverlayCapture(100)?.targetLabel, '');
+    errors.length = 0;
+    fireDisplayChange();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(errors, [['capture-failed', 'left']], 'the window it was for hears that it failed');
+  });
+
+  it('keeps its target when the page of another window goes', async () => {
+    const harness = createHarness();
+    setSessionTarget(harness.controller);
+    harness.controller.setTarget('other', { kind: 'session', sessionId: 'other', label: 'Other' });
+    await harness.controller.start();
+    harness.controller.invalidateTarget('other');
+    harness.controller.setTarget('other', null);
+    const { captureId } = harness.controller.getOverlayCapture(100)!;
+    harness.controller.claimFromOverlay(100, captureId);
+    await harness.controller.completeFromOverlay(100, captureId, PNG_BYTES);
+    assert.equal(harness.captures.length, 1);
+    await harness.controller.start(undefined, 'other');
+    assert.equal(harness.controller.getOverlayCapture(100)!.clipboardOnly, true, 'and that one has none any more');
+  });
+
   it('captures without a conversation target and only writes the final PNG to clipboard', async () => {
     const harness = createHarness();
 
@@ -1109,7 +1171,7 @@ describe('screenshot controller lifecycle', () => {
     const capture = harness.controller.getOverlayCapture(100)!;
     assert.equal(harness.controller.claimFromOverlay(100, capture.captureId), true);
 
-    harness.controller.invalidateTarget();
+    harness.controller.invalidateTarget(WINDOW);
     assert.equal(
       await harness.controller.completeFromOverlay(100, capture.captureId, PNG_BYTES),
       true,

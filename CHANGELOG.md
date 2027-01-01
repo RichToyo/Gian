@@ -7,6 +7,24 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.8] - 2027-01-02
+
+### Added
+
+- Multi-window tear-off tab support with Browser, Files, and Terminal panels, cross-window tab dragging, first-press background tab drag, main window bounds and terminal restoration, and whole-frame large terminal replay.
+- Structured Personal Assistant Memory system with SQLite claims, FTS5 search, full-chain active forgetting (including on-disk WAL, FTS5, and page erasure), isolated hidden maintenance sessions, and the Memory Facts UI.
+- Global Agent Delegation routing profiles, plan weights, quota-aware human-readable route preview, and the Settings > Agents > Delegation UI.
+- Proxy Host foundation with Streamable HTTP MCP custom and Keychain-backed secret headers, per-agent MCP toggles, Custom Launch for all nine agents, and read-only macOS system proxy status.
+- Personal Assistant work-item lifecycle observability, Bot activity telemetry, hollow-dot idle task status, and auto-expiring or max-event connectors with deduplication and auto-canceling deadlines.
+
+### Changed
+
+- Single-use S1 warm standby pool and visible quota and auto-mode notices for clearer session routing feedback.
+
+### Fixed
+
+- Fixed host steer and WebSocket connection reliability, restored rejected-steer text back into the composer, and tightened approval credential redaction to preserve paths while redacting here-strings and backslash continuations.
+
 ## [0.8.7] - 2026-12-31
 
 ### Added

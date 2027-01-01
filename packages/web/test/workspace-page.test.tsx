@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GianWs } from '../src/ws.js';
 import { Toaster } from '../src/components/Toaster.js';
 import { __resetFeedback } from '../src/feedback.js';
@@ -14,7 +14,7 @@ const world = vi.hoisted(() => ({
   claudeMd: '# notes\n',
 }));
 vi.mock('../src/api.js', () => ({
-  loadSessions: vi.fn(async () => [{ id: 's1', workspace_id: 'w1' }, { id: 's2', workspace_id: 'w1' }, { id: 's3', workspace_id: 'other' }] as Session[]),
+  loadSessions: vi.fn(async () => [{ id: 's1', workspace_id: 'w1' }, { id: 's2', workspace_id: 'w1' }, { id: 's3', workspace_id: 'other' }, { id: 's4', workspace_id: 'w1', hidden: true }] as Session[]),
   loadArchivedSessions: vi.fn(async () => [{ id: 'old', workspace_id: 'w1', name: 'An old session', executor: 'codex', branch: 'fix/old', updated_at: '2026-01-05 09:30:00' }] as Session[]),
   loadClaudeMd: vi.fn(async () => world.claudeMd),
   loadRepoInfo: vi.fn(async () => ({ git: { isRepo: true, remote: 'https://git.example.test/demo.git', pendingOp: null } })),
@@ -50,6 +50,7 @@ const row = (branch: string) => screen.getByText(branch).closest<HTMLElement>('.
 
 describe('the page of a workspace', () => {
   beforeEach(() => { vi.clearAllMocks(); __resetFeedback(); world.run = undefined; });
+  afterEach(() => { vi.useRealTimers(); });
 
   it('says what it is: its folder, its remote, and each branch with where it is checked out', async () => {
     await page();
@@ -95,6 +96,7 @@ describe('the page of a workspace', () => {
   });
 
   it('has its archived sessions on the second tab', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 1) }); // in the session's year, which it then leaves out
     await page();
     await userEvent.click(screen.getByRole('button', { name: 'Archived' }));
     const old = await screen.findByTestId('archived-session-old');

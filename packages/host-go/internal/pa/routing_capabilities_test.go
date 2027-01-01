@@ -2,6 +2,7 @@ package pa_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -174,5 +175,110 @@ func TestRoutingLiveModelRoleDefault(t *testing.T) {
 		if err != nil || len(routes) != 1 || routes[0].Model != want {
 			t.Fatalf("model %q: routes %v, error %v", model, routes, err)
 		}
+	}
+}
+
+type errCatalogAdvisor struct {
+	err error
+}
+
+func (a errCatalogAdvisor) RouteQuota(_ context.Context, _ storage.Agent, _ time.Time) (pa.RouteQuota, error) {
+	return pa.RouteQuota{State: "unknown", Windows: []pa.RouteQuotaWindow{}}, nil
+}
+
+func (a errCatalogAdvisor) RouteCatalog(_ context.Context, _ storage.Agent) (pa.RouteCatalog, error) {
+	return pa.RouteCatalog{}, a.err
+}
+
+func TestRoutingLiveCatalogEmptyModelsRejectsExplicitModelLock(t *testing.T) {
+	ctx := context.Background()
+	eng, db, _, _ := setupPATestEnv(t)
+
+	for _, ag := range []storage.Agent{
+		{ID: "agent-pi", Name: "Pi", Executor: "works.earendil.pi", PluginID: "works.earendil.pi", Enabled: true, ConfigJSON: `{}`},
+		{ID: "agent-zcode", Name: "ZCode", Executor: "com.zhipu.zcode", PluginID: "com.zhipu.zcode", Enabled: true, ConfigJSON: `{}`},
+		{ID: "agent-empty-role", Name: "EmptyRole", Executor: "works.earendil.pi", PluginID: "works.earendil.pi", Enabled: true, ConfigJSON: `{}`},
+		{ID: "agent-offline", Name: "Offline", Executor: "works.earendil.pi", PluginID: "works.earendil.pi", Enabled: true, ConfigJSON: `{}`},
+	} {
+		if _, err := db.Agents().Create(ctx, ag); err != nil {
+			t.Fatalf("create %s: %v", ag.ID, err)
+		}
+	}
+
+	bot, err := eng.CreateBot(ctx, pa.CreateBotRequest{Name: "Router", AgentID: "agent-claude", WorkspaceID: "ws-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var emptyModelRole pa.RouteCatalog
+	emptyModelRole.AddConfigOption(proxy.ConfigOption{Role: "model", Choices: []proxy.ConfigChoice{}})
+
+	eng.SetRouteAdvisor(&staticCapabilityAdvisor{
+		catalogs: map[string]pa.RouteCatalog{
+			"agent-pi":         {Capabilities: []string{proxy.CapIntegrationMCPStreamHTTP}, Models: []string{}},
+			"agent-zcode":      {Capabilities: []string{proxy.CapIntegrationMCPStreamHTTP}},
+			"agent-empty-role": emptyModelRole,
+			// agent-offline intentionally omitted so RouteCatalog returns zero RouteCatalog{} (no live snapshot).
+		},
+	})
+
+	// 1. Live catalog present with empty model list MUST reject explicit nonexistent model lock.
+	for _, agentID := range []string{"agent-pi", "agent-zcode", "agent-empty-role"} {
+		routes, err := eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{
+			AgentID:    agentID,
+			Difficulty: "standard",
+			Model:      "nonexistent-model-xyz",
+		})
+		if !errors.Is(err, pa.ErrAgentNotReady) {
+			t.Fatalf("agent %s with empty live model list accepted explicit nonexistent model: routes=%+v err=%v", agentID, routes, err)
+		}
+	}
+
+	// 2. Without explicit model lock, live catalog with empty model list preserves valid default behavior.
+	for _, tc := range []struct {
+		agentID   string
+		wantModel string
+	}{
+		{"agent-pi", "works.earendil.pi-default"},
+		{"agent-zcode", "com.zhipu.zcode-default"},
+		{"agent-empty-role", "works.earendil.pi-default"},
+	} {
+		routes, err := eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{
+			AgentID:    tc.agentID,
+			Difficulty: "standard",
+		})
+		if err != nil || len(routes) != 1 || routes[0].Model != tc.wantModel {
+			t.Fatalf("agent %s without explicit model: routes=%+v err=%v", tc.agentID, routes, err)
+		}
+	}
+
+	// 3. Unavailable live catalog snapshot (zero RouteCatalog{}) preserves valid behavior for explicit model lock.
+	routes, err := eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{
+		AgentID:    "agent-offline",
+		Difficulty: "standard",
+		Model:      "custom-offline-model",
+	})
+	if err != nil || len(routes) != 1 || routes[0].Model != "custom-offline-model" {
+		t.Fatalf("agent-offline with unavailable live catalog: routes=%+v err=%v", routes, err)
+	}
+
+	// 4. Nil RouteAdvisor (no live catalog wired) preserves valid default behavior.
+	eng.SetRouteAdvisor(nil)
+	routes, err = eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{
+		AgentID:    "agent-pi",
+		Difficulty: "standard",
+		Model:      "custom-unwired-model",
+	})
+	if err != nil || len(routes) != 1 || routes[0].Model != "custom-unwired-model" {
+		t.Fatalf("nil advisor with explicit model: routes=%+v err=%v", routes, err)
+	}
+
+	// 5. RouteCatalog error continues to fail closed.
+	eng.SetRouteAdvisor(errCatalogAdvisor{err: errors.New("proxy unreachable")})
+	if routes, err := eng.SelectRoutes(ctx, bot.ID, pa.RouteRequest{
+		AgentID:    "agent-pi",
+		Difficulty: "standard",
+	}); !errors.Is(err, pa.ErrAgentNotReady) {
+		t.Fatalf("catalog error should reject candidate: routes=%+v err=%v", routes, err)
 	}
 }

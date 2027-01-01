@@ -188,7 +188,7 @@ describe('a connector that sends events', () => {
       expect(lines[index]).not.toBe(`x | ${reason} | Refused`);
     });
     expect(new Set(lines).size).toBe(reasons.length);
-    expect(reasons).toHaveLength(13);
+    expect(reasons).toHaveLength(12);
 
     const doc = join(__dirname, '../../../docs/connectors-custom-api.md');
     if (existsSync(doc)) {

@@ -45,8 +45,9 @@ import {
   EMPTY_DOCUMENT,
   legacyDocument,
 } from './composer/draft-document.js';
-import { forgetDraft, readStoredDraft, storeDraft } from './composer/draft-store.js';
+import { forgetDraft, readStoredDraft, storeDraft, wordsCameBack } from './composer/draft-store.js';
 import { InlineComposerEditor } from './composer/InlineComposerEditor.js';
+import { joinDocuments, joinThings, useSharedDraft } from './composer/shared-draft.js';
 import { foldersInWords, inWords, useComposerDraft, useStoredDraft } from './composer/use-composer-draft.js';
 import { addSessionReference, takeLongPaste, type MessageThings } from './composer/message-things.js';
 import { SessionReferencePicker } from './composer/session-reference-picker.js';
@@ -92,6 +93,7 @@ import type { ProxyModel } from './composer/capabilities.js';
 import { FileChip, ImageTile } from '../im-composer/ImChips.js';
 import { Alert, tip } from '../ui/index.js';
 import { cx } from '../ui/cx.js';
+import { whenComposed } from '../ui/LiveInput.js';
 export { ContextUsageIndicator } from './composer/context-usage-indicator.js';
 
 /** v4 adds an ordered text/reference document to v3 resources. */
@@ -113,7 +115,8 @@ export interface DraftAttachment {
   path: string;
 }
 
-interface ComposerDraft {
+/** A session's draft as it is stored. */
+export interface ComposerDraft {
   text: string;
   document: ComposerDocument;
   attachments: DraftAttachment[];
@@ -183,6 +186,10 @@ function readDraft(sessionId: string): ComposerDraft {
     return EMPTY_DRAFT;
   }
 }
+/** Whether an older version's draft is still to be written the new way. */
+function hasOldDraft(sessionId: string): boolean {
+  try { return [v3DraftKey, v2DraftKey, legacyDraftKey].some(keyOf => localStorage.getItem(keyOf(sessionId)) !== null); } catch { return false; }
+}
 function writeDraft(sessionId: string, draft: ComposerDraft): void {
   try {
     if (draft.document.segments.length > 0 || draft.attachments.length > 0 || draft.contextItems.length > 0) {
@@ -246,6 +253,8 @@ export function injectComposerDraft(sessionId: string, text: string): void {
 export function injectComposerAttachment(
   sessionId: string,
   attachment: Pick<UploadedAttachment, 'path' | 'name' | 'mime' | 'size'>,
+  /** The box gets the keyboard with it. */
+  focus = true,
 ): void {
   const existing = currentDraft(sessionId);
   const existingAttachment = existing.attachments.find(item => item.path === attachment.path);
@@ -269,10 +278,10 @@ export function injectComposerAttachment(
       label: nextAttachment.name,
     }),
   });
-  pendingComposerFocusSessionId = sessionId;
+  if (focus) pendingComposerFocusSessionId = sessionId;
   try {
     window.dispatchEvent(new CustomEvent(COMPOSER_INJECT_EVENT, {
-      detail: { sessionId, kind: 'attachment', attachment: nextAttachment },
+      detail: { sessionId, kind: 'attachment', attachment: nextAttachment, focus },
     }));
   } catch {
     // The draft and focus request are consumed when the Composer next mounts.
@@ -347,6 +356,39 @@ export function injectComposerDocumentDraft(
   } catch {
     // The durable draft and focus request are consumed on the next mount.
   }
+}
+
+/** One draft of several, in their order, with a blank line between. */
+export function joinDrafts(drafts: readonly ComposerDraft[]): ComposerDraft {
+  const all: ComposerDocument = {
+    version: 1,
+    segments: drafts.map(draft => draft.document.segments).filter(segments => segments.length > 0)
+      .flatMap((segments, index) => (index > 0 ? [{ type: 'text' as const, text: '\n\n' }, ...segments] : segments)),
+  };
+  const document = normalizeComposerDocument(all) ?? all;
+  return {
+    text: composerDocumentUserText(document),
+    document,
+    attachments: drafts.reduce<DraftAttachment[]>((some, draft) => joinThings(some, draft.attachments), []),
+    contextItems: drafts.reduce<MessageContextItem[]>((some, draft) => joinThings(some, draft.contextItems), []),
+  };
+}
+
+/** Words that were not taken before what has been written since; the same words stand there once. */
+const putBefore = (back: ComposerDraft, now: ComposerDraft): ComposerDraft => (now.text.trim() === back.text.trim() && now.text.trim() !== '' ? now : joinDrafts([back, now]));
+
+/** Words that went out of this session's box and were not taken: back before
+ *  what has been written since. The box on screen keeps its caret and its
+ *  focus. Says whether that box is on screen. `elsewhere`: another window does
+ *  it and stores the draft; only the box here is told. */
+export function returnToComposer(sessionId: string, back: ComposerDraft, elsewhere = false): boolean {
+  const detail: { sessionId: string; kind: 'back'; back: ComposerDraft; elsewhere: boolean; box?: { onScreen: boolean } } = { sessionId, kind: 'back', back, elsewhere };
+  window.dispatchEvent(new CustomEvent(COMPOSER_INJECT_EVENT, { detail }));
+  if (detail.box || elsewhere) return detail.box?.onScreen ?? false;
+  const draft = putBefore(back, readDraft(sessionId));
+  wordsCameBack(draftKey(sessionId), draft.text);
+  writeDraft(sessionId, draft);
+  return false;
 }
 
 /** Delete an unsent draft owned by a newly-created transient route. */
@@ -483,6 +525,8 @@ export function Composer({
       contextItems?: MessageContextItem[];
       composerDocument?: ComposerDocument;
     },
+    /** The draft it was, to put it back when nobody takes it. */
+    draft?: ComposerDraft,
   ) => void;
   onSetMode: (mode: ApprovalMode) => void;
   onSetModel: (model: string) => void;
@@ -562,6 +606,33 @@ export function Composer({
   const latestParts = (): DraftParts => [draft.latest(), latestFiles(), latestContextItems()];
   const shownItems = (): MessageContextItem[] => inWords(draft.latest(), latestContextItems());
   const things: MessageThings = { editor: editorRef, shown: shownItems, add: item => setContextItems(previous => [...previous, item]), clearError: () => setContextError(null) };
+  // Persist the draft on every text / attachment change so refreshes,
+  // accidental closes and session switches don't lose unsent input. The
+  // session-swap render-time block below swaps state to the incoming
+  // session's draft, so this always writes against the current session id.
+  const [draftIsKept] = useState(() => !hasOldDraft(session.id));
+  const stored = useStoredDraft<DraftParts>(
+    [composerDocument, pendingFiles, contextItems],
+    latestParts,
+    parts => writeDraft(session.id, storedDraft(parts)),
+    [session.id],
+    draftIsKept,
+  );
+  /** Words that another window puts back while somebody writes here: they wait until an input method has ended its word, or the box is left. */
+  const comingBack = useRef<ComposerDraft[]>([]);
+  // The same draft in the other windows: what they write comes here.
+  const readParts = (): DraftParts => {
+    const { document, attachments, contextItems: items } = readDraft(session.id);
+    return [document, draftAttachmentsToPending(session.id, attachments), items];
+  };
+  const sharedDraft = useSharedDraft<DraftParts>(draftKey(session.id), {
+    latest: () => comingBack.current.splice(0).reduce<DraftParts>((parts, back) => {
+      const all = putBefore(back, storedDraft(parts));
+      return [all.document, joinThings(draftAttachmentsToPending(session.id, back.attachments), parts[1]), joinThings(back.contextItems, parts[2])];
+    }, latestParts()),
+    read: readParts, show: showDraft,
+    join: ([document, files, items], there, words) => [joinDocuments(document, there[0], words), joinThings(files, there[1]), joinThings(items, there[2])],
+  });
 
   // Session swap: snapshot current draft under the OUTGOING session's key,
   // then load the INCOMING session's draft. We use the React-blessed
@@ -575,13 +646,14 @@ export function Composer({
     // Switching sessions invalidates every in-flight catalog.resolve: the
     // old session's overlay must never bleed into the new session's menu.
     resolveGenerationRef.current += 1;
-    writeDraft(lastSessionRef.current, storedDraft(latestParts()));
+    writeDraft(lastSessionRef.current, storedDraft(sharedDraft.outgoing()));
     for (const f of latestFiles()) URL.revokeObjectURL(f.previewUrl);
-    const incoming = readDraft(session.id);
+    const parts = readParts();
     lastSessionRef.current = session.id;
-    draft.record(incoming.document);
-    setPendingFiles(draftAttachmentsToPending(session.id, incoming.attachments));
-    setContextItems(incoming.contextItems);
+    if (hasOldDraft(session.id)) stored.mine(); else stored.took(parts);
+    draft.record(parts[0]);
+    setPendingFiles(parts[1]);
+    setContextItems(parts[2]);
   }
   // Single-turn bypass: ⚡ button toggles. Cleared automatically after the
   // next send so it never persists across turns.
@@ -933,23 +1005,42 @@ export function Composer({
   const addRef = useRef<HTMLButtonElement>(null);
   const formatting = useFormatting();
 
-  // Persist the draft on every text / attachment change so refreshes,
-  // accidental closes and session switches don't lose unsent input. The
-  // session-swap render-time block above already swaps state to the incoming
-  // session's draft, so this always writes against the current session id.
-  const storeDraftNow = useStoredDraft<DraftParts>(
-    [composerDocument, pendingFiles, contextItems],
-    latestParts,
-    parts => writeDraft(session.id, storedDraft(parts)),
-    [session.id],
-  );
+  /** The draft of another window, or this one with what came from there. */
+  function showDraft([document, files, items]: DraftParts, changed: boolean): void {
+    const here = latestFiles();
+    // A file on its way from this window is known only here.
+    const coming = changed ? [] : inWords(draft.latest(), here).filter(file => file.path === null);
+    const ids = new Set(coming.map(file => file.id));
+    const chips = draft.latest().segments.filter(segment => segment.type === 'reference' && ids.has(segment.id));
+    const next: DraftParts = [
+      joinDocuments(document, { version: 1, segments: chips }, false),
+      joinThings(files.map(file => here.find(own => own.id === file.id && own.path === file.path) ?? file), coming),
+      items,
+    ];
+    for (const file of here) if (!next[1].includes(file)) URL.revokeObjectURL(file.previewUrl);
+    if (!changed) stored.took(next);
+    setPendingFiles(next[1]);
+    setContextItems(next[2]);
+    draft.replace(next[0]);
+    if (changed) stored.again();
+  }
+  /** Words of this draft that were not taken, before what is here now. */
+  function takeBack(back: ComposerDraft): void {
+    stored.now();
+    const here = composerDocumentUserText(draft.latest()).trim();
+    setPendingFiles(previous => joinThings(draftAttachmentsToPending(session.id, back.attachments), previous));
+    setContextItems(previous => joinThings(back.contextItems, previous));
+    if (here === '' || here !== back.text.trim()) editorRef.current?.putFirst(back.document);
+    wordsCameBack(draftKey(session.id), composerDocumentUserText(draft.latest()));
+    stored.now();
+  }
   useEffect(() => {
     const onStore = (event: Event) => {
-      if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === session.id) storeDraftNow();
+      if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === session.id) stored.now();
     };
     window.addEventListener(COMPOSER_STORE_EVENT, onStore);
     return () => window.removeEventListener(COMPOSER_STORE_EVENT, onStore);
-  }, [session.id, storeDraftNow]);
+  }, [session.id, stored]);
 
   // Only session replacement is externally controlled; ordinary edits are
   // owned by Lexical and flow upward through onChange. In the same step as the
@@ -968,11 +1059,25 @@ export function Composer({
     function onInject(e: Event) {
       const detail = (e as CustomEvent).detail as {
         sessionId?: string;
-        kind?: 'text' | 'attachment' | 'context';
+        kind?: 'text' | 'attachment' | 'context' | 'back';
         attachment?: DraftAttachment;
         contextItems?: MessageContextItem[];
+        back?: ComposerDraft;
+        elsewhere?: boolean;
+        focus?: boolean;
+        box?: { onScreen: boolean };
       } | undefined;
       if (detail?.sessionId !== session.id) return;
+      if (detail.kind === 'back' && detail.back) {
+        detail.box = { onScreen: editorRef.current?.rootElement()?.checkVisibility?.() ?? true };
+        if (!detail.elsewhere) takeBack(detail.back);
+        // Another window stores the draft, and it shows here. Not in a box somebody writes in: this one does it itself.
+        else if (sharedDraft.isWriting()) {
+          comingBack.current.push(detail.back);
+          void whenComposed().then(() => { for (const back of comingBack.current.splice(0)) takeBack(back); });
+        }
+        return;
+      }
       if (detail.kind === 'attachment' && detail.attachment) {
         setPendingFiles(previous => {
           if (previous.some(file => file.path === detail.attachment!.path)) return previous;
@@ -1009,6 +1114,7 @@ export function Composer({
         ]);
         draft.replace(incoming.document);
       }
+      if (detail.focus === false) return;
       requestAnimationFrame(() => {
         editorRef.current?.focus();
         if (pendingComposerFocusSessionId === session.id) pendingComposerFocusSessionId = null;
@@ -1192,7 +1298,8 @@ export function Composer({
         : {}),
       ...references,
     };
-    onSteer(text, Object.keys(steerOptions).length > 0 ? steerOptions : undefined);
+    // As it stands in the box: refused, it comes back like that.
+    onSteer(text, Object.keys(steerOptions).length > 0 ? steerOptions : undefined, storedDraft(latestParts()));
     clearDraft();
   }
 
@@ -1491,6 +1598,8 @@ export function Composer({
     }
   }
 
+  const inUse = useRef(true);
+  useEffect(() => { inUse.current = true; return () => { inUse.current = false; }; }, []);
   /** `waiting`: the chip that is in the words for it. */
   function uploadOne(file: File, waiting?: string): void {
     const id = waiting ?? crypto.randomUUID();
@@ -1531,12 +1640,15 @@ export function Composer({
       sessionId: session.id,
       blob: file,
       filename: file.name,
-      onUploaded: result =>
+      onUploaded: result => {
+        // The box is gone by now: the draft gets it, for wherever the box is next.
+        if (!inUse.current) { injectComposerAttachment(session.id, { ...result, name: file.name }, false); return; }
         setPendingFiles(prev =>
           prev.map(f => f.id === id
             ? { ...f, path: result.path, mime: result.mime, size: result.size, sizeLabel: fmtBytes(result.size), uploading: false }
             : f),
-        ),
+        );
+      },
       onFailed: message =>
         setPendingFiles(prev =>
           prev.map(f => f.id === id ? { ...f, uploading: false, error: message } : f),
@@ -1713,6 +1825,7 @@ export function Composer({
 
         <div
           className="composer-text"
+          {...sharedDraft.writing}
           onMouseOver={event => {
             const chip = (event.target as HTMLElement).closest?.('.composer-inline-reference') as HTMLElement | null;
             if (chip?.dataset.referenceId && !(event.relatedTarget instanceof Node && chip.contains(event.relatedTarget))) {

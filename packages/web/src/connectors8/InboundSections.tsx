@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { MoreHorizontal, Plus, RotateCcw } from 'lucide-react';
 import { formatDayTime } from '@gian/shared';
 import { revokeBotConnector, rotateBotConnector, updateBotConnector, type BotConnector, type BotConnectorEvent, type BotView } from '../bots/bots-client.js';
 import { useBotAgentNowName } from '../botsv8/agent-now.js';
@@ -9,6 +9,7 @@ import { useT } from '../i18n/index.js';
 import { Button, cx, Dialog, IconButton, Row, Section, Status, Switch, useMenuButton, type MenuEntry, type StatusState } from '../ui/index.js';
 import { HoldTab, TabInFrontContext } from '../workbench/dirty-tabs.js';
 import { Tokens } from './AddConnector.js';
+import { leftWords, liveLinks, overLinks, overWords } from './connector-ends.js';
 import { agoWords, errorWords, say } from './connector-parts.js';
 import type { ConnectorEntry, InboundLink } from './connectors-adapter.js';
 import { LIMITS, eventRows, lastBeat, lastEvent, refreshInbound, useNow, type Inbound } from './inbound.js';
@@ -25,6 +26,9 @@ export function lifeWords(links: readonly InboundLink[], now: number, t: T): str
     beat === null ? '' : say(t, 'conn8.lastBeat', { ago: agoWords(beat, now, t) }),
   ].filter(Boolean).join(' · ');
 }
+
+/** It may have ended while somebody was about to change it. */
+const whyNot = (failure: unknown, t: T): string => (/\bis revoked$/.test(errorWords(failure)) ? t('conn8.over.meanwhile') : errorWords(failure));
 
 /** From here on somebody should hear about the limit. */
 const nearLimit = (used: number, max: number) => used >= Math.ceil((max * 2) / 3);
@@ -43,7 +47,7 @@ export function useNewToken(): { ask: (link: InboundLink) => Promise<void>; dial
       const issued = await rotateBotConnector(bot.id, binding.id);
       setFresh({ bot, ...issued });
     } catch (failure) {
-      toast({ kind: 'error', title: t('conn8.token.failed'), message: errorWords(failure) });
+      toast({ kind: 'error', title: t('conn8.token.failed'), message: whyNot(failure, t) });
     }
     await refreshInbound(bot.id);
   };
@@ -66,33 +70,102 @@ export function useNewToken(): { ask: (link: InboundLink) => Promise<void>; dial
 export type InboundTab = 'bots' | 'events' | 'send';
 
 /** The events of a connector: whom they reach, what came, and how to send one. */
-export function InboundPart({ part, entry, bots, inbound, marked, onAddBot, onNewToken, onOpenBot }: {
+export function InboundPart({ part, entry, bots, inbound, marked, onAddBot, onAgain, onNewToken, onOpenBot }: {
   part: InboundTab; entry: ConnectorEntry; bots: readonly BotView[]; inbound: Inbound;
   /** The binding somebody came for. */
   marked?: string | null;
   onAddBot: () => void;
+  /** In place of one that ended: a new one for the same bot. */
+  onAgain: (link: InboundLink) => void;
   onNewToken: (link: InboundLink) => void;
   onOpenBot?: (botId: string) => void;
 }) {
   const t = useT();
   const now = useNow();
   if (part === 'events') return <Events links={entry.inbound} now={now} />;
+  const live = liveLinks(entry.inbound);
+  const over = overLinks(entry.inbound);
+  const has = (bot: BotView) => live.some(link => link.bot.id === bot.id);
   if (part === 'send') {
     return (
       <Section title={t('conn8.send')}>
-        <SendEvents links={entry.inbound} limits={inbound.of(entry.inbound[0]?.bot.id ?? '')?.limits} onNewToken={onNewToken} />
+        {live.length === 0 && over[0] && <Row label={t('conn8.over')} help={t('conn8.send.over')} data-testid="conn8-send-over" control={<Again onClick={() => onAgain(over[0]!)} />} />}
+        <SendEvents links={live} limits={inbound.of(entry.inbound[0]?.bot.id ?? '')?.limits} onNewToken={onNewToken} />
       </Section>
     );
   }
-  const others = bots.filter(bot => !entry.inbound.some(link => link.bot.id === bot.id));
+  const others = bots.filter(bot => !has(bot));
   return (
     <Section title={t('conn8.bots')} data-testid="conn8-inbound"
              aside={others.length > 0 && <Button size="sm" icon={<Plus />} data-testid="conn8-add-bot" onClick={onAddBot}>{t('conn8.inbound.addBot')}</Button>}>
-      {entry.inbound.map(link => (
+      {live.map(link => (
         <BotRow key={link.binding.id} link={link} now={now} name={entry.name} usage={inbound.of(link.bot.id)} marked={marked === link.binding.id}
                 onNewToken={() => onNewToken(link)} onOpenBot={onOpenBot} />
       ))}
+      {over.map(link => (
+        <OverRow key={link.binding.id} link={link} now={now} name={entry.name} marked={marked === link.binding.id} onOpenBot={onOpenBot}
+                 {...(!has(link.bot) && { onAgain: () => onAgain(link) })} />
+      ))}
     </Section>
+  );
+}
+
+/** The row somebody came for is on the screen. */
+function useMarked(marked: boolean) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (marked) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [marked]);
+  return row;
+}
+
+const Again = ({ onClick }: { onClick: () => void }) => {
+  const t = useT();
+  return <Button size="sm" icon={<RotateCcw />} data-testid="conn8-again" onClick={onClick}>{t('conn8.again')}</Button>;
+};
+
+/** One that ended: what ended it, what it sent last, and a new one in its place
+ *  (`onAgain`; without it the bot has one again). Nothing starts this one. */
+function OverRow({ link, now, name, marked, onAgain, onOpenBot }: {
+  link: InboundLink; now: number; name: string; marked: boolean; onAgain?: () => void; onOpenBot?: (botId: string) => void;
+}) {
+  const t = useT();
+  const { bot, binding } = link;
+  const agent = useBotAgentNowName(bot);
+  const row = useMarked(marked);
+  const takeOff = async () => {
+    if (!await confirm({ title: say(t, 'conn8.takeOff.title', { bot: bot.name, name }), message: t('conn8.takeOff.message'), confirmLabel: t('conn8.takeOff.do') })) return;
+    try {
+      await revokeBotConnector(bot.id, binding.id);
+    } catch (failure) {
+      toast({ kind: 'error', title: t('conn8.takeOff.failed'), message: errorWords(failure) });
+    }
+    await refreshInbound(bot.id);
+  };
+  const menu = useMenuButton((): MenuEntry[] => [
+    ...(onOpenBot ? [{ id: 'open', label: t('conn8.bot.open'), onSelect: () => onOpenBot(bot.id) }] : []),
+    { id: 'copy-id', label: t('conn8.copyId'), onSelect: () => { void navigator.clipboard?.writeText(binding.id).catch(() => undefined); } },
+    { kind: 'separator', id: 'sep' },
+    { id: 'take-off', label: t('conn8.takeOff'), onSelect: () => void takeOff() },
+  ], { label: say(t, 'conn8.bot.more', { bot: bot.name }) });
+  return (
+    <Row
+      ref={row} className={cx(marked && 'is-marked')} data-testid={`conn8-binding-${binding.id}`} data-marked={marked || undefined} data-over
+      leading={<span aria-hidden><BotAvatar bot={bot} size={20} /></span>}
+      label={<>{bot.name}{agent && <span className="ui-row-help"> · {agent}</span>}</>}
+      help={(
+        <>
+          <div data-testid={`conn8-over-${binding.id}`}>{overWords(binding, now, t)}</div>
+          <div data-testid={`conn8-life-${binding.id}`}>{lifeWords([link], now, t)}</div>
+        </>
+      )}
+      control={(
+        <>
+          <Status state="off">{t('conn8.over')}</Status>
+          {onAgain && <Again onClick={onAgain} />}
+          <IconButton label={say(t, 'conn8.bot.more', { bot: bot.name })} icon={<MoreHorizontal />} data-testid={`conn8-menu-${binding.id}`} {...menu.button} />
+          {menu.menu}
+        </>
+      )}
+    />
   );
 }
 
@@ -104,8 +177,8 @@ function BotRow({ link, now, name, usage, marked, onNewToken, onOpenBot }: {
   const { bot, binding } = link;
   const agent = useBotAgentNowName(bot);
   const [saving, setSaving] = useState<boolean | null>(null);
-  const row = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (marked) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [marked]);
+  const row = useMarked(marked);
+  const left = leftWords(binding, now, t);
   const max = usage?.limits?.events_per_minute ?? LIMITS.events_per_minute;
   const used = usage?.usage?.events_last_minute ?? 0;
 
@@ -114,7 +187,7 @@ function BotRow({ link, now, name, usage, marked, onNewToken, onOpenBot }: {
     try {
       await updateBotConnector(bot.id, binding.id, { wake });
     } catch (failure) {
-      toast({ kind: 'error', title: t('conn8.wake.failed'), message: errorWords(failure) });
+      toast({ kind: 'error', title: t('conn8.wake.failed'), message: whyNot(failure, t) });
     }
     await refreshInbound(bot.id);
     setSaving(null);
@@ -146,6 +219,7 @@ function BotRow({ link, now, name, usage, marked, onNewToken, onOpenBot }: {
       help={(
         <>
           <div data-testid={`conn8-life-${binding.id}`}>{lifeWords([link], now, t)}</div>
+          {left && <div data-testid={`conn8-left-${binding.id}`}>{left}</div>}
           {nearLimit(used, max) && <Status state="setup" data-testid={`conn8-near-${binding.id}`}>{say(t, used >= max ? 'conn8.limit.full' : 'conn8.limit.near', { n: used, max })}</Status>}
         </>
       )}

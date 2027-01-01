@@ -1,6 +1,7 @@
 import type { GianScreenshotCapture } from '@gian/shared';
 import { hostFetch, ImRequestError, imRequest } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
+import { onStored } from '../other-pages.js';
 import { noteReceiptRequests } from './answer-requests.js';
 import { unsupportedLocalImExtras, type ForwardCard, type ForwardInput, type LaterItem,
   type LocalEdit, type LocalImExtras, type LocalMention, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
@@ -10,14 +11,17 @@ import type { ImForwardCard, ImHomeItem, ImLaterItem, ImMember, ImMessage } from
 export { ImRequestError, imRequest };
 
 const translation = (channel: string) => encodeURIComponent(channel) + '/translation/';
+const ORIGINALS = 'gian.im.originals:';
 const cache = new Map<string, Map<string, LocalOriginal>>();
+// Another window sent a translated message: its original is added there, not to an older copy.
+onStored(key => key.startsWith(ORIGINALS), key => { if (key) cache.delete(key.slice(ORIGINALS.length)); else cache.clear(); });
 
 function originals(channel: string) {
   let records = cache.get(channel);
   if (!records) {
     records = new Map<string, LocalOriginal>();
     try {
-      const saved = JSON.parse(localStorage.getItem('gian.im.originals:' + channel) ?? '[]');
+      const saved = JSON.parse(localStorage.getItem(ORIGINALS + channel) ?? '[]');
       for (const item of saved) {
         if (typeof item?.entryId === 'string' && typeof item.original === 'string'
           && typeof item.from === 'string' && typeof item.to === 'string') records.set(item.entryId, item);
@@ -255,7 +259,7 @@ export const hostImExtras: LocalImExtras = {
     const records = originals(channel);
     records.set(original.entryId, original);
     try {
-      localStorage.setItem('gian.im.originals:' + channel, JSON.stringify([...records.values()]));
+      localStorage.setItem(ORIGINALS + channel, JSON.stringify([...records.values()]));
     } catch { /* Keep the in-memory copy. */ }
   },
 };

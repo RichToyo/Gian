@@ -2,7 +2,7 @@
 // message goes to the bot's queue, never through the plain session send;
 // deliveries read as the owner's words and one-line events; its questions
 // are answered from Needs you cards.
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,9 @@ import { clearComposerCapabilityCaches } from '../src/components/composer/capabi
 import { typeInlineComposer } from './inline-composer-test-utils.js';
 import { answeredAsk } from './go-host.js';
 import { mockFetch } from './setup.js';
+import { refreshBot } from '../src/bots/bots-store.js';
+import { clearSessionOutbox } from '../src/session-outbox.js';
+import { browserLocks, writtenElsewhere } from './other-window.js';
 
 vi.mock('../src/api.js', () => {
   const never = () => new Promise<never>(() => {});
@@ -123,7 +126,8 @@ function renderChat(session: Session, items: TranscriptItem[] = []) {
 
 describe('a bot conversation', () => {
   beforeEach(() => {
-  __resetFeedback();
+    __resetFeedback();
+    clearSessionOutbox();
     localStorage.clear();
     clearComposerCapabilityCaches();
   });
@@ -163,6 +167,48 @@ describe('a bot conversation', () => {
     expect(await screen.findByTestId('bot-message-sent')).toBeInTheDocument();
     expect(screen.queryByTestId('bot-message-failed')).toBeNull();
     expect(screen.getAllByText('Ship it today')).toHaveLength(1);
+  });
+
+  it('one that got lost is still there after the conversation was left, and once Gian has it, it is not', async () => {
+    const sent: Array<{ url: string; body: unknown }> = [];
+    const events: unknown[] = [];
+    installBot(sent, { lost: 1, events });
+    const user = userEvent.setup();
+    const chat = () => renderChat(sessionContractFixture({ id: 'bot-chat', status: 'running' }));
+    chat();
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain('/api/pa/bots/bot-1'));
+    typeInlineComposer(screen.getByRole('textbox'), 'Ship it today');
+    // Into the running answer.
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await screen.findByTestId('bot-message-failed');
+    cleanup();
+    chat();
+    expect(await screen.findByTestId('bot-message-failed')).toHaveTextContent('Not delivered');
+    expect(screen.getByText('Ship it today')).toBeInTheDocument();
+    // It had arrived, only the answer to it got lost.
+    events.push(event({ key: `owner:${(sent[0]!.body as { key: string }).key}`, payload: { text: 'Ship it today' } }));
+    await act(() => refreshBot('bot-1'));
+    await waitFor(() => expect(screen.queryByTestId('bot-message-failed')).toBeNull());
+    expect(screen.getAllByText('Ship it today')).toHaveLength(1);
+    expect(Object.keys(localStorage).filter(key => key.startsWith('gian.session.outbox'))).toEqual([]);
+  });
+
+  it('one whose window was closed has failed, and one on its way in another window is that one\'s', async () => {
+    const sent: Array<{ url: string; body: unknown }> = [];
+    installBot(sent);
+    const locks = browserLocks();
+    try {
+      void navigator.locks.request('gian.page:other', () => new Promise(() => {}));
+      renderChat(sessionContractFixture({ id: 'bot-chat', status: 'done' }));
+      writtenElsewhere('gian.session.outbox.v1.web-1', { id: 'web-1', session: 'bot-chat', text: 'From the other window', at: 5, by: 'other', state: 'sending' });
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain('/api/pa/bots/bot-1'));
+      expect(screen.queryByText('From the other window')).toBeNull();
+      act(() => locks.close('other'));
+      const failed = await screen.findByTestId('bot-message-failed');
+      expect(failed).toHaveTextContent('Not delivered · Gian was closed before it was sent.');
+      await userEvent.setup().click(within(failed).getByRole('button', { name: 'Send again' }));
+      await waitFor(() => expect(sent.map(one => (one.body as { key: string }).key)).toEqual(['web-1']));
+    } finally { locks.remove(); }
   });
 
   it('one the Host could not hand over says why and goes out again as a new one; a cancelled one only says so', async () => {

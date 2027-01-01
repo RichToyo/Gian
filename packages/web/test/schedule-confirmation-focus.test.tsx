@@ -49,6 +49,18 @@ describe('schedule confirmation deep-link focus', () => {
     expect(screen.getByTestId('schedule-confirmation-name').textContent).toBe('Alpha schedule');
   });
 
+  it('with several windows each asks only for its own sessions, and a deep link for any (v0.8.8)', () => {
+    seed();
+    upsertScheduleConfirmation({ ...NEWER, control_session_id: 'in-this-window' });
+    const show = () => render(<OperationDispatcherProvider dispatcher={fakeDispatcher()}><ScheduleConfirmationHost here={id => id === 'in-this-window'} /></OperationDispatcherProvider>);
+    const first = show();
+    expect(screen.getByTestId('schedule-confirmation-name').textContent).toBe('Beta schedule');
+    first.unmount();
+    focusScheduleConfirmation('conf-A');
+    show();
+    expect(screen.getByTestId('schedule-confirmation-name').textContent).toBe('Alpha schedule');
+  });
+
   it('a deep link surfaces the exact confirmation and resolves it with the observed ref', async () => {
     seed();
     focusScheduleConfirmation('conf-B', { id: 'inbox-7', generation: 4 });

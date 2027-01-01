@@ -42,7 +42,7 @@ func requireDesktopClient(expectedToken, expectedOrigin string, next http.Handle
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isCompanyIMPath(r.URL.Path) {
+		if isCompanyIMPath(r.URL.Path) || isSendStatusPath(r.URL.Path) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		supplied := r.Header.Get(DesktopTokenHeader)
@@ -251,7 +251,7 @@ func requireAuth(authRequired bool, validate SessionTokenValidator, next http.Ha
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isCompanyIMPath(r.URL.Path) {
+		if isCompanyIMPath(r.URL.Path) || isSendStatusPath(r.URL.Path) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if publicAuthPaths[r.URL.Path] {
@@ -266,6 +266,37 @@ func requireAuth(authRequired bool, validate SessionTokenValidator, next http.Ha
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	})
+}
+
+// Delivery queries always need a valid session or configured desktop credential,
+// even on a Host where ordinary loopback session reads allow development access.
+func requireSendStatusAuth(validate SessionTokenValidator, desktopToken string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isSendStatusPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if desktopToken != "" && constantTimeEqual(r.Header.Get(DesktopTokenHeader), desktopToken) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if token := extractSessionToken(r); token != "" && validate != nil {
+			if _, ok := validate(token); ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	})
+}
+
+// Delivery queries use the existing session and desktop authentication machinery.
+// Apply no-store before auth so denied responses cannot be cached either.
+func isSendStatusPath(p string) bool {
+	// URL.Path is decoded before middleware runs. Cover escaped slashes in
+	// either path parameter as well as ordinary IDs.
+	return strings.HasPrefix(p, "/api/sessions/") && strings.Contains(p[len("/api/sessions/"):], "/sends/")
 }
 
 func extractSessionToken(r *http.Request) string {

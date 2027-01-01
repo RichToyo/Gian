@@ -14,16 +14,61 @@ export function isWindowUsable(
   return !isQuitting && Boolean(window) && !window!.isDestroyed();
 }
 
-/** Shows the window only if it has not been destroyed and the app is not quitting. */
+/** Shows the window only if it has not been destroyed and the app is not quitting. `before`: once, right before that. */
 export function showWindowIfAlive(
   window: Pick<DestroyableWindow, 'isDestroyed' | 'isVisible' | 'show'> | null | undefined,
   isQuitting = false,
+  before: () => void = () => {},
 ): boolean {
   if (!isWindowUsable(window, isQuitting)) return false;
   if (!window!.isVisible()) {
+    before();
     window!.show();
   }
   return true;
+}
+
+/**
+ * Out of sight (v0.8.8). A window that is hidden while it is in full screen
+ * leaves an empty black space of macOS behind: it goes back to its size first,
+ * and macOS says when that is done. Closing a window needs nothing of it.
+ */
+export function hideWindow(window: Pick<DestroyableWindow, 'isDestroyed'> & {
+  isFullScreen(): boolean;
+  setFullScreen(full: boolean): void;
+  hide(): void;
+  once(event: 'leave-full-screen', listener: () => void): unknown;
+}): void {
+  if (!window.isFullScreen()) { window.hide(); return; }
+  window.once('leave-full-screen', () => { if (isWindowUsable(window)) window.hide(); });
+  window.setFullScreen(false);
+}
+
+type StackedWindow = Pick<DestroyableWindow, 'isDestroyed' | 'isVisible'> & {
+  isMinimized(): boolean;
+  setOpacity(opacity: number): void;
+  showInactive(): void;
+  moveTop(): void;
+};
+
+/**
+ * Shows windows that only come back (v0.8.7). They take no focus and never lie
+ * over the one in front, not even for a moment. From the last to the first, so
+ * that each of them lies over those that were used before it.
+ * @param windows the one used last first.
+ * @param before for each, before it can be seen.
+ */
+export function showBehind<Window extends StackedWindow>(
+  front: StackedWindow | null | undefined, windows: readonly Window[], before: (window: Window) => void = () => {},
+): void {
+  for (const window of [...windows].reverse()) {
+    if (!isWindowUsable(window) || window.isVisible()) continue;
+    window.setOpacity(0);
+    before(window);
+    window.showInactive();
+    if (isWindowUsable(front) && front!.isVisible() && !front!.isMinimized()) front!.moveTop();
+    window.setOpacity(1);
+  }
 }
 
 /** Loads a URL into window and invokes onUnavailable only when the window is

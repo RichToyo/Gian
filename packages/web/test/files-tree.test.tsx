@@ -396,6 +396,14 @@ describe('the file in front', () => {
     expect(await row('README.md')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('s8-crumbs')).toHaveTextContent('~/Work/shop');
   });
+
+  it('a tab’s menu shows a file, also when Files hasn’t been open yet', async () => {
+    setDisk(fakeLocalFiles(FILES(), HOME));
+    act(() => showInFiles(`${HOME}/Work/shop/README.md`, key => EN[key as keyof typeof EN]));
+    open(null);
+    expect(await row('README.md')).toHaveAttribute('aria-selected', 'true');
+    expect(toasts()).toEqual([]);
+  });
 });
 
 describe('what it can’t read', () => {

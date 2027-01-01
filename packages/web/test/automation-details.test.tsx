@@ -6,9 +6,9 @@
  * the conversation. The older Automations pages had these; every request goes
  * to an in-test fetch router.
  */
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { Schedule, ScheduleRun, Session } from '@gian/shared';
 import type { BotView } from '../src/bots/bots-client.js';
@@ -55,6 +55,7 @@ const openRuns = async () => userEvent.click(await screen.findByTestId('auto8-ta
 const menu = () => screen.getAllByRole('menuitem').map(item => item.textContent);
 
 beforeEach(() => { vi.mocked(feedback.confirm).mockReset().mockResolvedValue(true); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('the runs of an automation', () => {
   it('say why a run did not work, also without a summary, and never a raw key', async () => {
@@ -85,11 +86,17 @@ describe('the runs of an automation', () => {
     expect(screen.getByTestId('auto8-run-clock')).not.toHaveTextContent('by hand');
   });
 
-  it('say when the first comes, while there are none and one is due', async () => {
-    host();
+  // Both in the zone of whoever runs this; the words depend on the day it is.
+  it.each([
+    ['tomorrow', new Date(2026, 11, 14, 8, 0), new Date(2026, 11, 15, 10, 0), 'tomorrow at 10:00'],
+    ['this year', new Date(2026, 11, 28, 22, 30), new Date(2026, 11, 30, 0, 30), 'Wed 30 Dec at 00:30'],
+    ['next year', new Date(2026, 11, 30, 22, 30), new Date(2027, 0, 1, 0, 30), 'Fri 1 Jan 2027 at 00:30'],
+  ])('say when the first comes, while there are none and one is due (%s)', async (_when, now, next, words) => {
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    host({ schedules: [{ ...nightly, next_run_at: next.toISOString() }, sweep] });
     page();
     await openRuns();
-    await waitFor(() => expect(screen.getByTestId('auto8-runs')).toHaveTextContent(/No runs yet\. First run (tomorrow|\w{3} \d+ \w{3}) at \d\d:\d\d/));
+    await waitFor(() => expect(screen.getByTestId('auto8-runs')).toHaveTextContent(`No runs yet. First run ${words}.`));
     await userEvent.click(screen.getByTestId('auto8-row-sweep'));
     // Another one starts at its first part.
     await waitFor(() => expect(screen.getByTestId('auto8-tab-overview')).toHaveAttribute('aria-pressed', 'true'));
@@ -193,6 +200,16 @@ describe('the details of an automation', () => {
     await says('by-s-cart', 'Created by Refactor the cart store on 2 Sep 2025');
     await says('by-owner', 'Created on 2 Sep 2025');
     await says('by-gone', 'Created on 2 Sep 2025');
+  });
+
+  it('says when it runs apart from the bot’s conversation (v0.8.8)', async () => {
+    host({ schedules: [{ ...nightly, isolated_session: true }] });
+    page();
+    expect(await screen.findByTestId('auto8-target')).toHaveTextContent('Runs in a session of its own, not in the bot’s conversation');
+    cleanup();
+    host({ schedules: [{ ...nightly, isolated_session: false }] });
+    page();
+    expect(await screen.findByTestId('auto8-target')).toHaveTextContent('Sends into the bot’s own conversation');
   });
 
   it('name a conversation the list does not have by the title the Host sends', async () => {

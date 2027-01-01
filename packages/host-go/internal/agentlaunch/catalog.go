@@ -225,8 +225,7 @@ var miniMaxCatalog = ProviderLaunchCatalog{
 
 // SupportsLaunchCustomization reports support for agent arguments and environment.
 func SupportsLaunchCustomization(pluginID string) bool {
-	canon := proxy.CanonicalProviderID(pluginID)
-	return canon == "claude" || canon == "codex" || canon == "io.gian.antigravity" || canon == "io.minimax.code"
+	return CatalogForProvider(pluginID).Supported
 }
 
 // CatalogForProvider returns the launch catalog for pluginID. Unsupported providers
@@ -240,15 +239,8 @@ func CatalogForProvider(pluginID string) ProviderLaunchCatalog {
 		return cloneCatalog(codexCatalog)
 	case "io.gian.antigravity":
 		return cloneCatalog(antigravityCatalog)
-	case "com.zhipu.zcode":
-		// The Proxy owns the app-server arguments and the session MCP leases.
-		return ProviderLaunchCatalog{
-			PluginID: canon, DisplayName: "ZCode", Supported: false,
-			VerifiedVersionMin: proxy.ZCodeCLIVersion, VerifiedVersionMax: proxy.ZCodeCLIVersion,
-			LockedArgs: []LockedArgSpec{}, SuggestedArgs: []SuggestedArgSpec{},
-			LockedEnv:    []LockedEnvSpec{{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."}},
-			SuggestedEnv: []SuggestedEnvSpec{},
-		}
+	case "kimi", "grok", "ai.deepseek.harness", "com.zhipu.zcode", "works.earendil.pi":
+		return foundationCatalog(canon)
 	case "io.minimax.code":
 		return cloneCatalog(miniMaxCatalog)
 	default:
@@ -277,6 +269,7 @@ func AllSupportedCatalogs() []ProviderLaunchCatalog {
 		cloneCatalog(codexCatalog),
 		cloneCatalog(antigravityCatalog),
 		cloneCatalog(miniMaxCatalog),
+		foundationCatalog("kimi"), foundationCatalog("grok"), foundationCatalog("ai.deepseek.harness"), foundationCatalog("com.zhipu.zcode"), foundationCatalog("works.earendil.pi"),
 	}
 }
 
@@ -293,4 +286,84 @@ func cloneCatalog(c ProviderLaunchCatalog) ProviderLaunchCatalog {
 	out.LockedEnv = slices.Clone(c.LockedEnv)
 	out.SuggestedEnv = slices.Clone(c.SuggestedEnv)
 	return out
+}
+
+// The same validator and Keychain path apply to every supported provider.
+func foundationCatalog(id string) ProviderLaunchCatalog {
+	c := ProviderLaunchCatalog{PluginID: id, Supported: true, LockedArgs: []LockedArgSpec{}, SuggestedArgs: []SuggestedArgSpec{}, SuggestedEnv: []SuggestedEnvSpec{},
+		LockedEnv: []LockedEnvSpec{{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."}, {Key: "HOME", Reason: "Use the agent home."}, {Key: "PATH", Reason: "Managed by Gian."}}}
+	lock := func(flag string, value bool, aliases ...string) {
+		c.LockedArgs = append(c.LockedArgs, LockedArgSpec{Flag: flag, TakesValue: value, Aliases: aliases, Reason: "Managed by Gian runtime, session, or MCP isolation."})
+	}
+	env := func(key string) {
+		c.LockedEnv = append(c.LockedEnv, LockedEnvSpec{Key: key, Reason: "Managed by Gian."})
+	}
+	suggest := func(flag string, repeat bool, aliases ...string) {
+		c.SuggestedArgs = append(c.SuggestedArgs, SuggestedArgSpec{Flag: flag, TakesValue: true, Repeatable: repeat, Aliases: aliases, ValueHint: "value", Description: "Additional provider CLI configuration."})
+	}
+	lock("--help", false, "-h")
+	lock("--version", false, "-V")
+	lock("--", false)
+	switch id {
+	case "kimi":
+		c.DisplayName = "Kimi Code"
+		env("KIMI_CODE_HOME")
+		env("KIMI_CODE_NO_AUTO_UPDATE")
+		for _, f := range []string{"web", "acp", "login", "logout", "--json", "--no-open", "--print", "--yolo"} {
+			lock(f, false)
+		}
+		for _, f := range []string{"--port", "--host", "--log-level", "--model", "--session", "--work-dir", "--mcp-config", "--mcp-config-file"} {
+			lock(f, true)
+		}
+		suggest("--config-file", false)
+		suggest("--max-steps-per-turn", false)
+	case "grok":
+		c.DisplayName = "Grok Build"
+		env("GROK_HOME")
+		env("GROK_DISABLE_AUTOUPDATER")
+		for _, f := range []string{"agent", "stdio", "login", "logout", "--no-leader", "--yolo"} {
+			lock(f, false)
+		}
+		for _, f := range []string{"--model", "--session", "--mcp-config", "--deny", "--allow", "--allowed-tools", "--disallowed-tools"} {
+			lock(f, true)
+		}
+		suggest("--temperature", false)
+	case "ai.deepseek.harness":
+		c.DisplayName = "DeepSeek DSH"
+		env("DSH_HOME")
+		env("DSH_HOST_ENTRY")
+		env("DSH_TELEMETRY_DISABLED")
+		for _, f := range []string{"--profile", "--patch", "--bridge", "--model", "--session", "--mcp-config"} {
+			lock(f, true)
+		}
+		suggest("--log-level", false)
+	case "com.zhipu.zcode":
+		c.DisplayName = "ZCode"
+		c.VerifiedVersionMin = proxy.ZCodeCLIVersion
+		c.VerifiedVersionMax = proxy.ZCodeCLIVersion
+		for _, f := range []string{"app-server", "--stdio", "login", "logout"} {
+			lock(f, false)
+		}
+		for _, f := range []string{"--surface", "--listen", "--model", "--session", "--mcp-config", "--cwd", "--config"} {
+			lock(f, true)
+		}
+		suggest("--log-level", false)
+	case "works.earendil.pi":
+		c.DisplayName = "Pi"
+		env("PI_CODING_AGENT_DIR")
+		for _, f := range []string{"--mode", "--session", "--session-dir", "--model", "--provider", "--thinking", "--mcp-config"} {
+			lock(f, true)
+		}
+		for _, f := range []string{"--print", "--continue", "--resume", "--no-session"} {
+			lock(f, false)
+		}
+		lock("-p", false)
+		lock("-c", false)
+		lock("-r", true)
+		suggest("--extension", true, "-e")
+		suggest("--skill", true)
+		suggest("--tools", false)
+		suggest("--append-system-prompt", false)
+	}
+	return c
 }

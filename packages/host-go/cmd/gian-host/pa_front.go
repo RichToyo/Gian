@@ -15,6 +15,7 @@ import (
 )
 
 type paFront struct {
+	pool        *frontPool
 	db          *sqlite.DB
 	slack       *slackbridge.Store
 	verifySlack func(context.Context, string, string, time.Duration) (bool, error)
@@ -31,6 +32,9 @@ func (f *paFront) bind(ctx context.Context, bot string) imv2.AckRun {
 	b, err := f.engine.GetBot(ctx, bot)
 	if err != nil || !b.Front.CanProbe() {
 		return nil
+	}
+	if f.pool != nil {
+		f.pool.request(b.Front, true)
 	}
 	if f.run != nil {
 		return f.run

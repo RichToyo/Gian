@@ -10,10 +10,12 @@ import { useT } from '../i18n/index.js';
 import { Alert, Button, EmptyLine, Row, Section, Spinner, Status, Switch } from '../ui/index.js';
 import type { AgentPermissions, OldSwitch } from './agent-permissions.js';
 import { ServerAgents } from './AgentSwitches.js';
-import { HealthStatus, ToolNames, agoWords, errorWords, healthReason, say } from './connector-parts.js';
+import { useTakes } from './AddConnector.js';
+import { HealthStatus, ToolNames, agoWords, errorWords, healthReason, say, signIn } from './connector-parts.js';
 import {
   checkConnector, coverage, isMcpOn, joinCommand, setMcpOn, testConnector, useMcpOptOuts, useProbe, type ConnectorEntry, type McpConfig,
 } from './connectors-adapter.js';
+import { headerWords } from './headers.js';
 import { useNow } from './inbound.js';
 
 const SESSIONS_SHOWN = 6;
@@ -52,7 +54,7 @@ function Health({ entry }: { entry: ConnectorEntry }) {
   const command = entry.mcp?.transport === 'stdio';
   // That it works doesn't mean agents get it.
   const notYet = entry.mounted ? null : command ? 'conn8.agents.notCommand' : entry.mcp?.transport === 'sse' ? 'conn8.agents.notSse' : null;
-  const why = healthReason(health, t);
+  const why = healthReason(health, t, signIn(entry, useTakes().headers));
   const checked = [
     health.checkedAt !== null ? say(t, 'conn8.checked', { ago: agoWords(health.checkedAt, now, t) }) : null,
     health.durationMs !== undefined ? say(t, 'conn8.took', { n: health.durationMs }) : null,
@@ -150,12 +152,15 @@ function Configuration({ entry, mcp }: { entry: ConnectorEntry; mcp: McpConfig }
     ...(mcp.secretKeys ?? []).map(key => [key, ` (${t('conn8.env.secret')})`]),
     ...mcp.envKeys.map(key => [key, said(key)]),
   ];
+  const headers = [...headerWords(mcp.headers).map(line => [line, '']), ...(mcp.secretHeaders ?? []).map(name => [name, ` (${t('conn8.env.secret')})`])];
+  const list = (words: string[][]) => words.map(([name, state], index) => <span key={name}>{index > 0 && ' · '}<code className="mono">{name}</code>{state}</span>);
   return (
     <Section title={t('conn8.config')} data-testid="conn8-config">
       <Row inline label={t('conn8.config.transport')} control={<span className="ui-row-value">{t(`conn8.transport.${mcp.transport}`)}</span>} />
       <Row label={t(command ? 'conn8.config.command' : 'conn8.config.url')} help={<code className="mono">{command ? joinCommand(mcp.command, mcp.args) : mcp.url}</code>} />
       {mcp.cwd && <Row label={t('conn8.config.cwd')} help={<code className="mono">{mcp.cwd}</code>} />}
-      {vars.length > 0 && <Row label={t('conn8.config.env')} help={vars.map(([name, state], index) => <span key={name}>{index > 0 && ' · '}<code className="mono">{name}</code>{state}</span>)} />}
+      {vars.length > 0 && <Row label={t('conn8.config.env')} help={list(vars)} />}
+      {headers.length > 0 && <Row label={t('conn8.config.headers')} help={list(headers)} data-testid="conn8-config-headers" />}
     </Section>
   );
 }

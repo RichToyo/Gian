@@ -40,6 +40,9 @@ var paTools = []paTool{
 	{"memory_list", "List this bot's memory files, optionally under a relative prefix.", []paAction{{"", "pa.memory.list"}}},
 	{"memory_read", "Read this bot's memory starting at line 1 by default. Follow next for more.", []paAction{{"", "pa.memory.read"}}},
 	{"memory_write", "Write a memory file. Mode defaults to overwrite. Use append to add a note.", []paAction{{"", "pa.memory.write"}}},
+	{"memory_claim_record", "Record a structured memory claim, optionally superseding an existing active claim atomically.", []paAction{{"", "pa.memory.claims.record"}}},
+	{"memory_claim_search", "Search this bot's structured memory claims via FTS5. Returns only active claims by default.", []paAction{{"", "pa.memory.claims.search"}}},
+	{"memory_claim_forget", "Actively forget a memory claim and its entire supersession lineage by claim_id or subject and scope.", []paAction{{"", "pa.memory.claims.forget"}}},
 }
 
 func lookupPATool(name string) (paTool, bool) {

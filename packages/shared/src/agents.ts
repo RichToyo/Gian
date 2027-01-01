@@ -218,11 +218,25 @@ export interface AgentImpactResult {
 /** A Host that can't do one of the optional ones doesn't name it. */
 export interface HostFeatures {
   agentLaunch: boolean;
+  /** An MCP server at an address takes headers, public and secret ones (v0.8.8). */
+  mcpHttpHeaders?: boolean;
+  /** Agents get the tools of an SSE server, too. */
+  mcpSseServers?: boolean;
+  /** Which kind of proxy the Host goes through can be asked for (`/api/settings/proxy-status`). */
+  systemProxyStatus?: boolean;
   themeSkins: boolean;
+  /** It counts a bot's Workers by task and says which tasks are old, tidies
+   *  those up without stopping anybody, keeps the deadlines that are over, and
+   *  ends a connector by itself (v0.8.8). */
+  paLifecycleV2?: boolean;
   /** A bot's agent can be changed (`agentId` of `PATCH /api/pa/bots/{id}`). */
   agentSwitch?: boolean;
+  /** A bot's facts can be read, corrected and forgotten (`/api/pa/bots/{id}/claims`, v0.8.8). */
+  memoryClaims?: boolean;
   /** Agents can use a connector that is a command on this Mac. */
   stdioMcpGateway?: boolean;
+  /** How the bots pick an agent can be set and looked at (`/api/pa/routing-profiles`, `/api/pa/routes`). */
+  routingProfiles?: boolean;
 }
 
 export interface HostCapabilitiesResponse {

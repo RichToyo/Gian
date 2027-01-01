@@ -367,10 +367,9 @@ for (const [reason, url] of [
   test('the external link IPC refuses ' + reason, async () => {
     let opened = 0;
     const handler = createOpenExternalLinkHandler({
-      isTrustedSender: () => true,
       openExternal: async () => { opened++; },
     });
-    assert.equal(await handler({ sender: 'main' }, url), false);
+    assert.equal(await handler(url), false);
     assert.equal(opened, 0);
   });
 }
@@ -414,37 +413,33 @@ test('non-string and oversized input is refused', () => {
   assert.equal(parseExternalWebUrl(long), null);
 });
 
-test('the IPC handler opens an allowed URL for the main window only', async () => {
+// Who may ask is decided before (gian-windows.test.ts).
+test('the IPC handler opens an allowed URL', async () => {
   const opened: string[] = [];
-  const main = { id: 'main' };
-  const handler = createOpenExternalLinkHandler<object>({
-    isTrustedSender: sender => sender === main,
+  const handler = createOpenExternalLinkHandler({
     openExternal: async url => { opened.push(url); },
   });
-  assert.equal(await handler({ sender: main }, 'https://example.com/a'), true);
-  assert.equal(await handler({ sender: { id: 'other' } }, 'https://example.com/b'), false);
+  assert.equal(await handler('https://example.com/a'), true);
   assert.deepEqual(opened, ['https://example.com/a']);
 });
 
 test('the IPC handler never hands a refused scheme to the OS', async () => {
   const opened: string[] = [];
-  const handler = createOpenExternalLinkHandler<string>({
-    isTrustedSender: () => true,
+  const handler = createOpenExternalLinkHandler({
     openExternal: async url => { opened.push(url); },
   });
   for (const candidate of ['mailto:dev@example.com', 'file:///etc/passwd', 'javascript:alert(1)', 'data:,x', 'gian://x', '/a', 7]) {
-    assert.equal(await handler({ sender: 'main' }, candidate), false);
+    assert.equal(await handler(candidate), false);
   }
   assert.deepEqual(opened, []);
 });
 
 test('an OS failure reports false instead of throwing', async () => {
   const errors: unknown[] = [];
-  const handler = createOpenExternalLinkHandler<string>({
-    isTrustedSender: () => true,
+  const handler = createOpenExternalLinkHandler({
     openExternal: async () => { throw new Error('no default browser'); },
     onError: error => { errors.push(error); },
   });
-  assert.equal(await handler({ sender: 'main' }, 'https://example.com'), false);
+  assert.equal(await handler('https://example.com'), false);
   assert.equal(errors.length, 1);
 });

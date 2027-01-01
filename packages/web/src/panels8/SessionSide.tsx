@@ -2,10 +2,12 @@ import { useState, type KeyboardEvent as ReactKeyboardEvent, useSyncExternalStor
 import { Activity, FolderOpen, GitBranch, House, MessageCircle } from 'lucide-react';
 import { ConversationPage } from '../components/ConversationPage.js';
 import { SessionHead, type HeadOf } from '../components/SessionHead.js';
+import { botWorker } from '../botsv8/bot-worker.js';
 import { useT } from '../i18n/index.js';
 import { FolderBar, FolderListing, type FolderNav, type FolderOverlay } from './FolderBar.js';
 import { homeOf, setSessionFolder, useSessionFolder } from './folder-nav.js';
 import { ContentTabs, Segmented, cx, tip } from '../ui/index.js';
+import { carries } from '../workbench/carry.js';
 import '../styles/panels-v08.css';
 import { comboMatches, FIXED_KEYS } from '../shortcut-prefs.js';
 
@@ -20,6 +22,14 @@ export type SessionGitSubtab = 'diff' | 'history';
 const sides = new Map<string, SessionSideKind>();
 const gitSubtabs = new Map<string, SessionGitSubtab>();
 const listeners = new Set<() => void>();
+/** A session's own tab, and the Worker open on its bot's page. */
+carries<{ of: string; side: SessionSideKind | null; git: SessionGitSubtab }>('side', {
+  pack: ref => {
+    const of = ref.kind === 'chat' ? ref.sessionId : ref.kind === 'bot' ? botWorker(ref.botId) : null;
+    return of === null || !sides.has(of) ? undefined : { of, side: sessionSide(of), git: sessionGitSubtab(of) };
+  },
+  unpack: ({ of, side, git }) => { setSessionSide(of, side); setSessionGitSubtab(of, git); },
+});
 let revision = 0;
 
 export function sessionSide(sessionId: string): SessionSideKind | null {

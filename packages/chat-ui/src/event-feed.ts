@@ -1,4 +1,4 @@
-import type { TranscriptItem } from './types.js';
+import type { AutoNoticeItem, TranscriptItem } from './types.js';
 
 /**
  * Turn work boundary / detail-feed projection: process events stay behind one
@@ -20,18 +20,25 @@ export const TURN_WORK_KINDS: ReadonlySet<TranscriptItem['kind']> = new Set([
   'compaction',
 ]);
 
+/** The bar of a notice that stays in sight: red for an error and for a stopped
+ *  auto mode, amber for a warning about a limit of the agent's plan (the
+ *  connectors' codes for it end in USAGE_LIMIT). Any other notice is a row
+ *  among the turn's work. */
+export function noticeBar(item: AutoNoticeItem): 'danger' | 'warning' | null {
+  if (item.variant === 'circuit-breaker') return 'danger';
+  if (item.variant !== 'notice') return null;
+  if (item.severity === 'error') return 'danger';
+  return item.severity === 'warning' && /USAGE_LIMIT$/.test(item.code ?? '') ? 'warning' : null;
+}
+
 /** Detail-eligible: every process kind plus RESOLVED approvals. Two classes
  *  stay out:
  *  - a PENDING approval is the interactive surface and never enters the
  *    details until `interaction.resolved` flips its status in place;
- *  - an error-level auto-notice (circuit-breaker / severity error) is a
- *    danger signal, not process noise — it stays inline as the minimal
- *    error card, exactly like an `error` item. */
+ *  - a notice with a bar of its own (`noticeBar`) is no process noise: it
+ *    stays inline, also when the turn is over, exactly like an `error` item. */
 export function isTurnWorkItem(item: TranscriptItem): boolean {
-  if (item.kind === 'auto-notice') {
-    return item.variant === 'classifier-denied'
-      || (item.variant === 'notice' && item.severity !== 'error');
-  }
+  if (item.kind === 'auto-notice') return noticeBar(item) === null;
   if (TURN_WORK_KINDS.has(item.kind)) return true;
   return item.kind === 'approval' && item.status !== 'pending';
 }

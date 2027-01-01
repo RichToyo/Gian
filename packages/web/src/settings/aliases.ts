@@ -9,6 +9,7 @@ export type NavKey =
   | 'appearance'
   | 'keymap'
   | 'executors'
+  | 'botActivity'
   | 'chat'
   | 'translation'
   | 'files'
@@ -19,7 +20,8 @@ export type NavKey =
   | 'notifications'
   | 'updates'
   | 'account'
-  | 'slackBridge';
+  | 'slackBridge'
+  | 'delegation';
 
 /**
  * Old Settings deep links (v0.8.2 WS-3a, ia-removal-map.md §2.3). Every key
@@ -50,6 +52,8 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey,
   appearance: { section: 'appearance', anchor: 'settings-section-appearance' },
   keymap: { section: 'shortcuts', anchor: 'settings-section-keymap' },
   executors: { section: 'agents' },
+  // v0.8.8: only with features.paLifecycleV2.
+  botActivity: { section: 'bot-activity', anchor: false },
   chat: { section: 'chat', anchor: 'settings-section-chat' },
   translation: { section: 'translation', anchor: 'settings-section-translation' },
   files: { section: 'files', anchor: 'settings-section-files' },
@@ -62,6 +66,8 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | RetiredSettingsKey,
   account: { section: 'profile', anchor: 'settings-section-account' },
   // v0.8.3 WS-4: Slack Bridge search entries (gated on features.slackBridge).
   slackBridge: { section: 'slack-bridge' },
+  // v0.8.8: how the bots pick an agent (gated on features.routingProfiles).
+  delegation: { section: 'delegation', anchor: 'settings-section-delegation' },
   remote: { section: 'general', anchor: false, notice: 'remote-removed' },
   custom: { section: 'connectors' },
   // v0.8.4: Company IM and Sign in with GitHub were removed. Saved links,
@@ -87,8 +93,10 @@ const ITEM_KEYS: Readonly<Record<SettingsItemKey, true>> = {
   translation: true,
   'slack-bridge': true,
   agents: true,
+  delegation: true,
   automations: true,
   connectors: true,
+  'bot-activity': true,
   files: true,
   browser: true,
   terminal: true,

@@ -103,7 +103,7 @@ describe('the capability gate (features.slackBridge)', () => {
     const ids = (available: boolean) => availableSettingEntries({ slackBridge: available }).map(entry => entry.id).filter(id => id.startsWith('slackBridge'));
     expect(ids(false)).toEqual([]);
     expect(ids(true)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.workspace', 'slackBridge.ownerToken', 'slackBridge.appManagement', 'slackBridge.member', 'slackBridge.autoChannels']);
-    expect(availableSettingEntries({ slackBridge: false })).toHaveLength(SETTINGS_SEARCH_REGISTRY.length - 7);
+    expect(availableSettingEntries({ slackBridge: false, routingProfiles: true, paLifecycleV2: true })).toHaveLength(SETTINGS_SEARCH_REGISTRY.length - 7);
   });
 
   it('renders every Slack Bridge search anchor on the page', async () => {
@@ -111,8 +111,11 @@ describe('the capability gate (features.slackBridge)', () => {
     await page();
     for (const entry of SETTINGS_SEARCH_REGISTRY.filter(item => item.capability === 'slackBridge')) {
       const anchor = settingAnchorId(entry);
-      act(() => showBridgeSetting(anchor ?? ''));
-      expect(anchor && document.getElementById(anchor), entry.id).not.toBeNull();
+      // The page hears of it once it listens, a moment after it is on screen: until then, again.
+      await waitFor(() => {
+        showBridgeSetting(anchor ?? '');
+        expect(anchor && document.getElementById(anchor), entry.id).not.toBeNull();
+      });
     }
   });
 });

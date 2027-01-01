@@ -20,6 +20,10 @@ func (s *memoryReviewScheduler) EnsureMemoryReview(ctx context.Context, req pa.M
 			return req.ExistingReviewID, nil
 		}
 	}
+	isolated := true
+	if req.IsolatedSession != nil {
+		isolated = *req.IsolatedSession
+	}
 	created, err := s.schedules.Create(ctx, schedule.CreateScheduleRequest{
 		ControlSessionID: req.SessionID,
 		Target:           &schedule.ScheduleTarget{Kind: "bot", BotID: req.BotID},
@@ -29,9 +33,10 @@ func (s *memoryReviewScheduler) EnsureMemoryReview(ctx context.Context, req pa.M
 			"Read the journal days since your last review (journal/YYYY-MM-DD.md) and distill durable facts, decisions and the owner's preferences into MEMORY.md. Keep MEMORY.md small: remove facts that are out of date or no longer useful, and move detail into notes/.",
 			"This review itself is not journal material: do not record it, and do not start Workers for it.",
 		}, "\n"),
-		Trigger:       schedule.ScheduleTrigger{Kind: "cron", Expression: "0 3 * * *"},
-		Timezone:      req.Timezone,
-		MisfirePolicy: "skip",
+		Trigger:         schedule.ScheduleTrigger{Kind: "cron", Expression: "0 3 * * *"},
+		Timezone:        req.Timezone,
+		MisfirePolicy:   "skip",
+		IsolatedSession: isolated,
 	})
 	if err != nil {
 		return "", err
@@ -68,7 +73,7 @@ func (a *sessionRouteAdvisor) RouteQuota(ctx context.Context, agent storage.Agen
 			if w.UsedRatio == nil || (w.ResetAt != nil && *w.ResetAt <= now.UnixMilli()) {
 				continue
 			}
-			window := pa.RouteQuotaWindow{ID: w.ID, Label: w.Label, UsedRatio: w.UsedRatio, ResetAt: w.ResetAt}
+			window := pa.RouteQuotaWindow{ID: w.ID, Label: w.Label, UsedRatio: w.UsedRatio, ResetAt: w.ResetAt, WindowDurationMinutes: w.WindowDurationMinutes}
 			if w.ResetAt != nil {
 				minutes := int(max(0, *w.ResetAt-now.UnixMilli()+59999) / 60000)
 				window.ResetsInMinutes = &minutes
@@ -98,6 +103,9 @@ func (a *sessionRouteAdvisor) RouteCatalog(ctx context.Context, agent storage.Ag
 			}
 		}
 		slices.Sort(catalog.Capabilities)
+	}
+	if options != nil {
+		catalog.Models = []string{}
 	}
 	for _, option := range options {
 		catalog.AddConfigOption(option)

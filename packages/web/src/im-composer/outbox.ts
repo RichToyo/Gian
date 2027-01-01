@@ -17,10 +17,16 @@
  *
  * Module-level (not React state) so a send that finishes after the owner
  * moved to another conversation still settles its own row.
+ *
+ * All windows of Gian have the same outbox (v0.8.8): one that failed is in
+ * each, and once it is sent again, edited or deleted in one, it is gone from
+ * the others. One that is on its way shows only where it was sent; if that
+ * window goes before it arrives, it has failed.
  */
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ScopeSend } from '../conversations/scope-memory.js';
-import { INTERRUPTED, keepUnsent, keptUnsent, restoredParts } from '../conversations/kept-drafts.js';
+import { allUnsent, INTERRUPTED, keepUnsent, keptUnsent, onKeptUnsent, restoredParts } from '../conversations/kept-drafts.js';
+import { THIS_PAGE, whenGone } from '../other-pages.js';
 
 export type OutboxState = 'sending' | 'failed';
 
@@ -34,6 +40,8 @@ export interface OutboxItem {
   error: string | null;
   /** When it was first sent (ms). */
   at: number;
+  /** The window that sends it or did last. */
+  by: string;
 }
 
 const HELD = Symbol('gian.im.outbox.held');
@@ -49,62 +57,78 @@ function held(error: unknown): boolean {
 }
 
 const NONE: readonly OutboxItem[] = [];
-let ids = 0;
-
-/** What had not arrived when the app closed: shown as not sent. Retry is the same send, so one that did arrive is not posted twice. */
-function kept(): Map<string, readonly OutboxItem[]> {
-  const found = new Map<string, readonly OutboxItem[]>();
-  for (const value of keptUnsent()) {
-    const { scope, send, at, error, state } = value as Partial<OutboxItem>;
-    if (typeof scope !== 'string' || typeof send?.text !== 'string' || typeof send.clientKey !== 'string') continue;
-    const item: OutboxItem = {
-      id: `outbox-${(ids += 1)}`, scope, at: Number(at) || 0, state: 'failed', error: state === 'failed' ? error ?? null : INTERRUPTED,
-      send: { text: send.text, also: send.also === true, clientKey: send.clientKey, mentionedBotIds: send.mentionedBotIds ?? [], parts: restoredParts(send.parts) },
-    };
-    found.set(scope, [...(found.get(scope) ?? NONE), item]);
-  }
-  return found;
-}
-const byScope = kept();
+const byScope = new Map<string, readonly OutboxItem[]>();
 const listeners = new Set<() => void>();
 
-function emit(): void {
-  keepUnsent([...byScope.values()].flat());
+function show(scope: string, items: readonly OutboxItem[]): void {
+  if (items.length === 0) byScope.delete(scope); else byScope.set(scope, items);
   for (const listener of [...listeners]) listener();
 }
 
-function put(scope: string, update: (items: readonly OutboxItem[]) => readonly OutboxItem[]): void {
-  const next = update(byScope.get(scope) ?? NONE);
-  if (next.length === 0) byScope.delete(scope); else byScope.set(scope, next);
-  emit();
+/** Adds, changes or takes out one send, here and for the other windows. */
+function put(scope: string, id: string, item: OutboxItem | null): void {
+  keepUnsent(id, item);
+  const others = outboxItems(scope).filter(candidate => candidate.id !== id);
+  show(scope, item ? [...others, item].sort((a, b) => a.at - b.at) : others);
 }
 
 function patch(scope: string, id: string, change: Partial<OutboxItem>): void {
-  put(scope, items => items.map(item => (item.id === id ? { ...item, ...change } : item)));
+  const item = outboxItems(scope).find(candidate => candidate.id === id);
+  if (item) put(scope, id, { ...item, ...change });
 }
+
+/** One that was kept, by another window or before the app closed. Retry is the same send, so one that did arrive is not posted twice. */
+function restore(value: unknown): void {
+  const { scope, send, at, error, state, by } = (value ?? {}) as Partial<OutboxItem>;
+  if (typeof scope !== 'string' || typeof send?.text !== 'string' || typeof send.clientKey !== 'string') return;
+  const id = send.clientKey;
+  const failed = (why: string | null): OutboxItem => ({
+    id, scope, at: Number(at) || 0, state: 'failed', error: why, by: by ?? THIS_PAGE,
+    send: { text: send.text, also: send.also === true, clientKey: id, mentionedBotIds: send.mentionedBotIds ?? [], parts: restoredParts(send.parts) },
+  });
+  // From an older version, which kept them in another place.
+  if (!by) put(scope, id, failed(state === 'failed' ? error ?? null : INTERRUPTED));
+  else if (state === 'failed') show(scope, [...outboxItems(scope).filter(item => item.id !== id), failed(error ?? null)].sort((a, b) => a.at - b.at));
+  else whenGone(by, () => {
+    const now = keptUnsent(id) as Partial<OutboxItem> | null;
+    if (now?.state === 'sending' && now.by === by) put(scope, id, failed(INTERRUPTED));
+  });
+}
+for (const value of allUnsent()) restore(value);
+
+onKeptUnsent(id => {
+  for (const [scope, items] of [...byScope]) {
+    const item = items.find(candidate => candidate.id === id);
+    // What this window is sending is its own affair.
+    if (item?.state === 'sending') return;
+    if (item) show(scope, items.filter(candidate => candidate !== item));
+  }
+  restore(keptUnsent(id));
+});
 
 /** The scope's outbox, oldest first. */
 export function outboxItems(scope: string): readonly OutboxItem[] {
   return byScope.get(scope) ?? NONE;
 }
 
+/** This window still sends one. */
+export const outboxBusy = (): boolean => [...byScope.values()].some(items => items.some(({ state }) => state === 'sending'));
+
 /** Takes one item out (Edit, Delete); returns it, for Undo. */
 export function takeOutboxItem(scope: string, id: string): OutboxItem | null {
   const item = outboxItems(scope).find(candidate => candidate.id === id) ?? null;
-  if (item) put(scope, items => items.filter(candidate => candidate.id !== id));
+  if (item) put(scope, id, null);
   return item;
 }
 
 /** Puts a deleted item back where it was (Undo). */
 export function restoreOutboxItem(item: OutboxItem): void {
-  put(item.scope, items => (items.some(candidate => candidate.id === item.id) ? items
-    : [...items, item].sort((a, b) => a.at - b.at)));
+  put(item.scope, item.id, item);
 }
 
 /** Forget everything (tests, sign-out). */
 export function clearOutbox(): void {
-  byScope.clear();
-  emit();
+  for (const [scope, items] of [...byScope]) for (const item of items) put(scope, item.id, null);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -117,10 +141,10 @@ const reason = (error: unknown) => (error instanceof Error && error.message ? er
 async function attempt(scope: string, id: string, deliver: (input: ScopeSend) => Promise<unknown>, send: ScopeSend): Promise<void> {
   try {
     await deliver(send);
-    put(scope, items => items.filter(item => item.id !== id));
+    put(scope, id, null);
   } catch (error) {
     if (held(error)) {
-      put(scope, items => items.filter(item => item.id !== id));
+      put(scope, id, null);
       throw error;
     }
     patch(scope, id, { state: 'failed', error: reason(error) });
@@ -147,21 +171,20 @@ export function useImOutbox(scope: string, deliver: (input: ScopeSend) => Promis
   useEffect(() => { latest.current = deliver; }, [deliver]);
   const wrapped = useCallback(async (input: ScopeSend) => {
     if (!enabled) { await deliver(input); return; }
-    ids += 1;
-    const id = `outbox-${ids}`;
-    put(scope, current => [...current, { id, scope, send: input, state: 'sending', error: null, at: Date.now() }]);
+    const id = input.clientKey;
+    put(scope, id, { id, scope, send: input, state: 'sending', error: null, at: Date.now(), by: THIS_PAGE });
     await attempt(scope, id, deliver, input);
   }, [scope, deliver, enabled]);
   const retry = useCallback(async (id: string) => {
     const item = outboxItems(scope).find(candidate => candidate.id === id);
     if (!item || item.state === 'sending') return;
-    patch(scope, id, { state: 'sending', error: null });
+    patch(scope, id, { state: 'sending', error: null, by: THIS_PAGE });
     try {
       await attempt(scope, id, input => latest.current(input), item.send);
     } catch {
       // A held error on retry (a translation that failed this time): the send
       // stays failed here; the composer is not refilled behind the owner's back.
-      restoreOutboxItem({ ...item, state: 'failed' });
+      restoreOutboxItem({ ...item, state: 'failed', by: THIS_PAGE });
     }
   }, [scope]);
   const take = useCallback((id: string) => takeOutboxItem(scope, id), [scope]);

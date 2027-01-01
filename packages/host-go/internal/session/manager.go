@@ -47,6 +47,22 @@ func (m *Manager) IsolatedProxySpec(ctx context.Context, agentID, provider, dir 
 	return m.proxySpawner(ctx, storage.Session{Executor: agent.Executor, AgentID: &agentID}, dir)
 }
 
+// OnIsolatedAgentChanged registers a nonblocking isolated-session invalidation hook.
+func (m *Manager) OnIsolatedAgentChanged(fn func()) {
+	m.isolatedChangeMu.Lock()
+	defer m.isolatedChangeMu.Unlock()
+	m.isolatedAgentChanged = append(m.isolatedAgentChanged, fn)
+}
+
+func (m *Manager) isolatedAgentChange() {
+	m.isolatedChangeMu.Lock()
+	hooks := append([]func(){}, m.isolatedAgentChanged...)
+	m.isolatedChangeMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
 // HostServiceLease tracks one issued gian_mcp_v1 Streamable HTTP MCP credential lease for a session.
 type HostServiceLease struct {
 	Descriptor   proxy.HostServiceDescriptor
@@ -195,7 +211,9 @@ type proxyOperationState struct {
 // Manager orchestrates sessions, turns, Event Storage v3, durable queues/steering,
 // interactive approvals + Desktop attention emission, sidechats, tasks, usage, and quotas.
 type Manager struct {
-	lastBadge atomic.Int64 // the number on the Dock that was sent last
+	isolatedChangeMu     sync.Mutex
+	isolatedAgentChanged []func()
+	lastBadge            atomic.Int64 // the number on the Dock that was sent last
 
 	db                      *sqlite.DB
 	bus                     *bus.Bus
@@ -238,6 +256,7 @@ type Manager struct {
 	pendingIDs         map[string]bool                     // reserves in-flight session/sidechat IDs atomically (P0-01, P0-02)
 	creatingSessions   map[string]bool                     // tracks in-flight CreateSession/ForkSession IDs so RecoverSession/mutations cannot hijack or race (P0-01, R10-P0-02, R10-P0-03)
 	timers             map[string]*time.Timer
+	sends              sendTracker
 	queue              queueRunner // continues waiting messages, see queue_runner.go
 	attachOpMu         sync.Mutex
 	attachOps          map[string]*sync.Mutex // serializes per-session proxy attach/recovery ownership (lock order: attachOps -> sessionOps -> agentOps -> supervisor.LockKey -> writeMu -> liveMu) (P1-01)
@@ -1401,6 +1420,7 @@ type CreateSessionInput struct {
 	SessionConfig      map[string]any `json:"session_config,omitempty"`
 	TurnConfig         map[string]any `json:"turn_config,omitempty"`
 	QuietForOwner      bool           `json:"quiet_for_owner,omitempty"`
+	Hidden             bool           `json:"-"`
 	Origin             string         `json:"-"`
 	CreatedByActorKind *string        `json:"-"`
 	CreatedByActorID   *string        `json:"-"`
@@ -1476,6 +1496,7 @@ func (m *Manager) CreateSession(ctx context.Context, in CreateSessionInput) (sto
 		ThinkingEffort:     in.ThinkingEffort,
 		ServiceTier:        in.ServiceTier,
 		NativeSessionID:    in.NativeSessionID,
+		Hidden:             in.Hidden,
 		QuietForOwner:      in.QuietForOwner,
 		CreatedByActorKind: in.CreatedByActorKind,
 		CreatedByActorID:   in.CreatedByActorID,
@@ -4496,7 +4517,32 @@ type SendMessageInput struct {
 	CompactedBeforeTurn bool           `json:"-"`
 }
 
-func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (DeliveryReceipt, error) {
+func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (receipt DeliveryReceipt, err error) {
+	m.liveMu.RLock()
+	if m.closed {
+		m.liveMu.RUnlock()
+		return DeliveryReceipt{}, ErrProxyNotReady
+	}
+	m.bgWG.Add(1)
+	m.liveMu.RUnlock()
+	defer m.bgWG.Done()
+	if in.SendID != "" && !validSendID(in.SendID) {
+		return DeliveryReceipt{}, fmt.Errorf("%w: invalid send_id", ErrInvalidArgument)
+	}
+	if in.SendID != "" && in.DeliveryID == "" {
+		in.DeliveryID = uuid.NewString()
+	}
+	finish := m.sends.begin(in)
+	defer func() { finish(receipt, err) }()
+	if in.Busy == "steer" {
+		var cancel context.CancelFunc
+		ctx, cancel = m.dispatchContext(ctx)
+		defer cancel()
+	}
+	return m.sendMessage(ctx, in)
+}
+
+func (m *Manager) sendMessage(ctx context.Context, in SendMessageInput) (DeliveryReceipt, error) {
 	if in.SessionID == "" {
 		return DeliveryReceipt{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
@@ -4727,7 +4773,9 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 				TurnID:    activeTurnID,
 				Input:     steerInput,
 			}); err != nil {
-				if !isCapabilityNotSupportedErr(err) && (isTurnEndedSteerErr(err) || (isDefinitePreAckError(err) && !m.isTurnStillActive(in.SessionID, activeTurnID))) {
+				// TURN_NOT_FOUND always means this turn ended. Other rejections must
+				// not change meaning depending on notification scheduling.
+				if isTurnEndedSteerErr(err) {
 					return m.queueMissedSteer(ctx, in, items, activeTurnID, steerDeliveryID)
 				}
 				nextState := "ambiguous"
@@ -4758,7 +4806,12 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			if originMeta := m.resolveUserMessageOrigin(ctx, sess, in); originMeta != nil {
 				steerData["origin"] = originMeta
 			}
-			ev, _ := m.events.AppendEvent(ctx, in.SessionID, activeTurnID, activeTurnID, "user.steer", steerData)
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			ev, persistErr := m.events.AppendEvent(persistCtx, in.SessionID, activeTurnID, activeTurnID, "user.steer", steerData)
+			persistCancel()
+			if persistErr != nil {
+				return DeliveryReceipt{DeliveryID: steerDeliveryID, State: "steered", SessionID: in.SessionID, TurnID: activeTurnID, TurnNumber: activeTurnNum}, persistErr
+			}
 			m.emitEventRecord(ev, sess.Executor)
 			m.recordTurnFeedbackBestEffort(ctx, "steer", activeTurnID, in.SessionID)
 			return DeliveryReceipt{
@@ -4899,7 +4952,21 @@ func isDefinitePreAckError(err error) bool {
 		return true
 	}
 	var rpcErr *proxy.RPCError
-	return errors.As(err, &rpcErr)
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	// Only structured rejections with pre-acceptance semantics are safe to retry.
+	// Runtime failures, cancellation and unknown RPC errors may follow delivery.
+	switch rpcErr.DomainCodeValue() {
+	case proxy.DomainSessionBusy, proxy.DomainTurnNotFound,
+		proxy.DomainSessionNotFound, proxy.DomainSessionClosed, proxy.DomainSessionStale,
+		proxy.DomainNativeSessionNotFound, proxy.DomainNotInitialized,
+		proxy.DomainCapabilityNotSupported, proxy.DomainConfigRequired,
+		proxy.DomainConfigValueInvalid, proxy.DomainConfigBindingInvalid,
+		proxy.DomainConflict, proxy.DomainInteractionNotFound, proxy.DomainInteractionActionNotFound:
+		return true
+	}
+	return rpcErr.Code == proxy.RPCInvalidParams || rpcErr.Code == proxy.RPCMethodNotFound
 }
 
 var knownThinkingOptionIDs = []string{
@@ -5519,7 +5586,7 @@ func (m *Manager) checkAndBumpQueueRevisionTx(ctx context.Context, tx *sql.Tx, s
 func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry, int, error) {
 	rows, err := m.db.Reader().QueryContext(ctx, `
 		SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at,
-			`+queueHoldReasonSQL+`
+			`+queueHoldReasonSQL+`, `+queueSendIDSQL+`
 		FROM queue_entries
 		WHERE session_id = ?
 		ORDER BY `+QueueOrderSQL+`, created_at ASC
@@ -5533,7 +5600,7 @@ func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry
 	for rows.Next() {
 		var e QueueEntry
 		var itemsJSON, ctxJSON, compJSON, transID sql.NullString
-		if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &e.HoldReason); err != nil {
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &e.HoldReason, &e.SendID); err != nil {
 			return nil, 0, err
 		}
 		if itemsJSON.Valid {
@@ -5557,13 +5624,20 @@ func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry
 }
 
 func (m *Manager) AddQueue(ctx context.Context, sessionID, text string, items []proxy.InputItem, ctxItems []any, composerDoc map[string]any, translationID string) (QueueEntry, []QueueEntry, int, error) {
+	return m.addQueueWithSendID(ctx, sessionID, text, items, ctxItems, composerDoc, translationID, "")
+}
+
+func (m *Manager) addQueueWithSendID(ctx context.Context, sessionID, text string, items []proxy.InputItem, ctxItems []any, composerDoc map[string]any, translationID, sendID string) (QueueEntry, []QueueEntry, int, error) {
+	if sendID != "" && !validSendID(sendID) {
+		return QueueEntry{}, nil, 0, fmt.Errorf("%w: invalid send_id", ErrInvalidArgument)
+	}
 	// R10-P0-02: Reject queue mutations against any session still in flight during creation/fork!
 	if m.isSessionCreating(sessionID) {
 		return QueueEntry{}, nil, 0, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, sessionID)
 	}
 	unlock := m.lockSessionOp(sessionID)
 	defer unlock()
-	return m.addQueueLocked(ctx, sessionID, text, items, ctxItems, composerDoc, translationID, "", "")
+	return m.addQueueLocked(ctx, sessionID, text, items, ctxItems, composerDoc, translationID, "", sendID)
 }
 
 func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, items []proxy.InputItem, ctxItems []any, composerDoc map[string]any, translationID, deliveryID, sendID string) (QueueEntry, []QueueEntry, int, error) {
@@ -5592,7 +5666,7 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 	if composerOrigin == nil && dispatchContext(ctx, sessionID).Origin == nil && m.needsOrigin(ctx, sessionID) {
 		return QueueEntry{}, nil, 0, errQueueNoOrigin // it could never start
 	}
-	if composerOrigin != nil && deliveryID == "" {
+	if (composerOrigin != nil || sendID != "") && deliveryID == "" {
 		deliveryID = uuid.NewString()
 	}
 
@@ -5890,7 +5964,7 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 			return fmt.Errorf("%w: expected queue revision %d, actual %d", ErrRevisionMismatch, *expectedRev, curRev)
 		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at, `+candidates+`
+			SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at, `+candidates+`, `+queueSendIDSQL+`
 			FROM queue_entries WHERE session_id = ? ORDER BY `+QueueOrderSQL+`
 		`, sessionID)
 		if err != nil {
@@ -5901,7 +5975,7 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 			var e QueueEntry
 			var itemsJSON, ctxJSON, compJSON, transID sql.NullString
 			var candidate bool
-			if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &candidate); err != nil {
+			if err := rows.Scan(&e.ID, &e.SessionID, &e.Position, &e.Text, &itemsJSON, &ctxJSON, &compJSON, &transID, &e.CreatedAt, &e.UpdatedAt, &candidate, &e.SendID); err != nil {
 				_ = rows.Close()
 				_ = tx.Rollback()
 				return err
@@ -6034,6 +6108,7 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 				err = errors.Join(err, syncErr)
 			}
 		}
+		m.publishQueue(context.WithoutCancel(ctx), sessionID)
 		return "", entries, claimedRev, err
 	}
 
@@ -6081,6 +6156,8 @@ func (m *Manager) claimAndDispatchQueue(ctx context.Context, sessionID string, e
 // SendQueueNow transactionally claims/reserves the head queue entry with a stable delivery ID
 // BEFORE provider dispatch (rejecting concurrent claimers on the same head/revision, P1-02, P1-13).
 func (m *Manager) SendQueueNow(ctx context.Context, sessionID string, expectedRev *int) (string, []QueueEntry, int, error) {
+	ctx, cancel := m.dispatchContext(ctx)
+	defer cancel()
 	defer m.lockQueueStart(sessionID)()
 	return m.claimAndDispatchQueue(ctx, sessionID, expectedRev, "steer", uuid.NewString(), true)
 }
@@ -6532,8 +6609,7 @@ func (m *Manager) RespondInteraction(ctx context.Context, in RespondInteractionI
 		// P0-04: Only roll back to pending on a definitive synchronous RPC rejection (proxy explicitly
 		// rejected the request before applying it). For ambiguous delivery errors (timeouts, cancellations,
 		// transport/process drops), DO NOT reopen `pending` or delete the persisted response_id!
-		var rpcErr *proxy.RPCError
-		definitiveReject := err != nil && errors.As(err, &rpcErr) && rpcErr.Code != 0
+		definitiveReject := isDefinitePreAckError(err)
 		if definitiveReject {
 			// P1-05 (Round 9): Execute response deletion and pending restoration in ONE checked atomic
 			// SQL transaction (checking every error and RowsAffected). On rollback failure, keep both

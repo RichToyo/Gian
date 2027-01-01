@@ -1,21 +1,20 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { MainPage } from '../components/shell/MainPage.js';
 import { Workbench } from '../components/shell/Workbench.js';
 import { SIDEBAR_ID } from '../components/shell/SideRail.js';
-import { ToastHost } from '../components/ToastHost.js';
-import { MAGNET, SIDEBAR_MAGNET, halfWidth } from './detents.js';
+import { SIDEBAR_MAGNET, halfWidth } from './detents.js';
 import { TabInFrontContext, useStayingTabs } from './dirty-tabs.js';
-import { RIGHT_PANEL_WIDTH, fitWidths, panel2Stops } from './fit.js';
+import { fitWidths } from './fit.js';
 import { FRAME_GUTTER, RAIL_WIDTH, SIDEBAR_WIDTH, defaultSidebarWidth } from './frame.js';
 import { focusedPane, type PageRef } from './model.js';
+import { PanelTwo } from './PanelTwo.js';
 import type { PageSlots } from './page-slots.js';
-import { windowWidth, type IdeLayoutController, type RightPanelView } from './use-ide-layout.js';
+import { windowWidth, type IdeLayoutController } from './use-ide-layout.js';
 import { useSidebarScroll } from './scroll-memory.js';
 import { useSash } from './use-sash.js';
 import { VIEWS, isListPage, pageOf } from './views.js';
-import { IconButton } from '../ui/index.js';
 import { ofInputMethod } from '../ui/LiveInput.js';
 
 /** Half of what Panel 1 and Panel 2 share, measured where they are. `room` is
@@ -36,7 +35,7 @@ const focusOn = (element: HTMLElement | null | undefined) => {
   element.focus({ preventScroll: true });
 };
 
-type WorkbenchViewProps = Omit<React.ComponentProps<typeof Workbench>, 'state' | 'update' | 'toasts' | 'onScreen' | 'alone'>;
+type WorkbenchViewProps = Omit<React.ComponentProps<typeof Workbench>, 'state' | 'update' | 'toasts' | 'onScreen' | 'alone' | 'view'>;
 
 /**
  * The IDE window body under the top bar (0.8 shell, Rev 2/5; v0.8.4): the
@@ -89,13 +88,9 @@ export function IdeShell({
   const { layout, fit, sidebarOpen } = ide;
   const sideOver = sidebarOpen && ide.sidebarOver;
   const t = useT();
-  const p2Open = !!layout.right.view;
-  // Panel 2 has the main pane's place: over the whole width beside the rail
-  // (Q23), as the button there says, or because the window has room for only one
-  // of them. Escape brings the main pane back, and so does whatever opens in it.
-  // The sidebar comes over it, and goes first.
-  const p2Alone = p2Open && fit.panel2 === 'over';
-  const p2Full = ide.panel2Full || p2Alone;
+  // Panel 2 has the main pane's place, over the whole width beside the rail
+  // (PanelTwo.tsx). The sidebar comes over it.
+  const p2Full = ide.panel2Full || (!!layout.right.view && fit.panel2 === 'over');
   const shownPage = pageOf(layout);
   const staying = useStayingTabs();
   const pages = Object.values({ ...layout.pages, ...(shownPage ? { [shownPage.kind]: shownPage } : {}) }).filter(ref => ref === shownPage || staying.has(ref.kind));
@@ -111,19 +106,9 @@ export function IdeShell({
   }, []);
   const width = fitWidths(ide.wanted(), fit, sidebarOpen);
   const usualSidebar = defaultSidebarWidth(windowWidth());
-  const { setPanel2Full, setRightView, setSidebarOpen } = ide;
-  useEffect(() => {
-    if (!p2Full) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || ofInputMethod(event)) return;
-      if (sideOver) closing.current(); else if (p2Alone) setRightView(null); else setPanel2Full(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [p2Full, p2Alone, sideOver, setPanel2Full, setRightView]);
+  const { setSidebarOpen } = ide;
   const shellRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
-  const panelRef = useRef<HTMLElement>(null);
   const openNow = shownPage ? page.place(shownPage) : focusedPane(layout.views[layout.view]).activeTabId ?? '';
   useSidebarScroll(sideRef, shownPage?.kind ?? layout.view, openNow, sidebarOpen);
 
@@ -160,9 +145,6 @@ export function IdeShell({
     };
   }, [sideOver]);
 
-  /** A pane's width while its edge is on the way to a stop or back: on the pane
-   *  itself, so that nothing else is drawn for it. */
-  const drawn = (pane: { current: HTMLElement | null }) => (px: number | null) => { if (pane.current) pane.current.style.width = px === null ? '' : `${px}px`; };
   const sideSash = useSash({
     label: t('pane.resize.sidebar'),
     width: width.sidebar,
@@ -176,25 +158,8 @@ export function IdeShell({
     onWidth: ide.setSidebarWidth,
     onOpen: ide.setSidebarOpen,
     onDrag: ide.setResizing,
-    draw: drawn(sideRef),
-  });
-  // The mode Panel 2 had, for a drag that closes it and comes back.
-  const lastView = useRef<RightPanelView>('preview');
-  if (layout.right.view) lastView.current = layout.right.view;
-  const panelSash = useSash({
-    label: t('pane.resize.label'),
-    width: width.panel2,
-    min: RIGHT_PANEL_WIDTH.min,
-    max: width.panel2Max,
-    initial: RIGHT_PANEL_WIDTH.initial,
-    open: true,
-    detents: () => panel2Stops(panel2HalfWidth(shellRef.current, windowWidth() - RAIL_WIDTH - (sidebarOpen && !sideOver ? width.sidebar : 0) - FRAME_GUTTER)),
-    magnet: MAGNET,
-    grows: 'left',
-    onWidth: ide.setRightWidth,
-    onOpen: open => ide.setRightView(open ? lastView.current : null),
-    onDrag: ide.setResizing,
-    draw: drawn(panelRef),
+    // While its edge is on the way to a stop or back: nothing else is drawn for it.
+    draw: px => { if (sideRef.current) sideRef.current.style.width = px === null ? '' : `${px}px`; },
   });
 
   return (
@@ -258,7 +223,7 @@ export function IdeShell({
               if (!onScreen && !state.panes.some(pane => pane.tabs.some(tab => staying.has(tab.id)))) return null;
               return (
                 <div key={view} className="wb-view" hidden={!onScreen} data-view={view}>
-                  <Workbench state={state} update={ide.updateWorkbench} onScreen={onScreen} toasts={!p2Full} alone={fit.panes === 'one'} main={width.main} {...workbench} />
+                  <Workbench view={view} state={state} update={ide.updateWorkbench} onScreen={onScreen} toasts={!p2Full} alone={fit.panes === 'one'} main={width.main} {...workbench} />
                 </div>
               );
             })}
@@ -270,36 +235,16 @@ export function IdeShell({
             </TabInFrontContext.Provider>
           </div>
         </div>
-        <section
-          ref={panelRef}
-          className="rpanel"
-          hidden={!p2Open}
-          inert={sideOver && p2Full}
-          data-mode={layout.right.view ?? undefined}
-          data-testid="right-panel"
-          onPointerDownCapture={() => { if (sideOver) setSidebarOpen(false); onFocusRightPanel?.(); }}
-          onFocusCapture={() => onFocusRightPanel?.()}
+        <PanelTwo
+          ide={ide}
+          width={width.panel2}
+          max={width.panel2Max}
+          half={() => panel2HalfWidth(shellRef.current, windowWidth() - RAIL_WIDTH - (sidebarOpen && !sideOver ? width.sidebar : 0) - FRAME_GUTTER)}
+          sidebarOver={sideOver ? closeSidebar : undefined}
+          onFocus={onFocusRightPanel}
         >
-          <div {...panelSash} className={`rp-sash${panelSash.className}`} data-testid="panel2-resize" />
-          <div className="pane-card" data-tools={p2Alone ? 'one' : undefined}>
-            {rightPanel}
-            {/* Panel 2's own Expand / Collapse (mock 8, Q23): top right of
-                every mode; Fullscreen fills the window, Esc restores. */}
-            <div className="rp8-tools" data-testid="panel2-tools">
-              {!p2Alone && (
-                <IconButton icon={p2Full ? <Minimize2 /> : <Maximize2 />} label={t(p2Full ? 'panels8.restore' : 'panels8.fullscreen')}
-                  data-testid="panel2-fullscreen"
-                  aria-pressed={p2Full}
-                  onClick={() => setPanel2Full(!p2Full)} />
-              )}
-              <IconButton icon={<PanelRightClose />} label={t(p2Alone ? 'panels8.back' : 'panels8.collapse')}
-                data-testid="panel2-collapse"
-                onClick={() => setRightView(null)} />
-            </div>
-          </div>
-          {/* Fullscreen hides Panel 1: Panel 2 is the pane that shows toasts. */}
-          {p2Full && <ToastHost />}
-        </section>
+          {rightPanel}
+        </PanelTwo>
       </div>
     </div>
   );

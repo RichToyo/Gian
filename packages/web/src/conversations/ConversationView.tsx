@@ -1184,7 +1184,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                 {earlier === 'failed' && <Alert small tone="danger">{t('conversations.history.earlierFailed')}</Alert>}
               </div>
             )}
-            {!history && !state.error && <p className="cv-loading">{t('channel.loading')}</p>}
+            {!history && !state.error && <p className="cv-loading" aria-busy>{t('channel.loading')}</p>}
             {state.error != null && <Alert tone="danger" className="cv-load-failed">{t('channel.loadFailed')}</Alert>}
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && !history.nextCursor && !history.historyTruncated && !timeline.detached && (

@@ -7,7 +7,7 @@ import (
 )
 
 func TestZonedLoopbackBypassesSystemProxy(t *testing.T) {
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
 		t.Setenv(key, "")
 	}
 	resolve := resolveProxy(func(origin string) *url.URL {
@@ -21,7 +21,7 @@ func TestZonedLoopbackBypassesSystemProxy(t *testing.T) {
 }
 
 func TestSystemProxy(t *testing.T) {
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
 		t.Setenv(key, "")
 	}
 	want := &url.URL{Scheme: "http", Host: "proxy.example:8080"}

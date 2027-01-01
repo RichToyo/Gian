@@ -143,8 +143,8 @@
 .page-list-head .ui-seg .ui-seg-item { flex: 1 1 auto; justify-content: center; padding-inline: 2px; }
 .page-list-switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--row-h); padding: 0 8px; color: var(--text-2); font: var(--fw-regular) var(--fs-text)/1.2 var(--font-sans); }
 .page-ld { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.page-ld-list, .p2-files { --sb-fg: var(--text); --sb-muted: var(--text-2); --sb-after: var(--text-2); --sb-hover: var(--row-hover); --sb-active: var(--row-active); --sb-active-fg: var(--text); --sb-focus: var(--focus-ring); }
 .page-ld-list {
-  --sb-fg: var(--text); --sb-muted: var(--text-2); --sb-after: var(--text-2); --sb-hover: var(--row-hover); --sb-active: var(--row-active); --sb-active-fg: var(--text); --sb-focus: var(--focus-ring);
   flex: none; display: flex; flex-direction: column; box-sizing: border-box; width: var(--page-list-w); min-height: 0; border-right: var(--frame-line) solid var(--hairline);
 }
 .page-ld[data-shows="list"] > .page-ld-list { width: 100%; border-right: 0; }
@@ -365,6 +365,18 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
   transform: var(--drag-position, translate3d(0, 0, 0)) translateY(-2px) scale(1.03);
   box-shadow: 0 0 0 1px var(--hairline), 0 12px 26px -10px oklch(from var(--text) l c h / 0.45), 0 2px 6px oklch(from var(--text) l c h / 0.12);
 }
+/* Outside the window goes a picture of it (v0.8.8): this waits for that at the edge. */
+.tab-ghost.still { transform: var(--drag-position); box-shadow: none; }
+/* Where the tab of another window goes in. */
+.wtab-slot {
+  position: absolute;
+  inset: 4px auto 4px 0;
+  border-radius: 8px;
+  background: oklch(from var(--text) l c h / 0.05);
+  box-shadow: inset 0 0 0 1.5px oklch(from var(--text) l c h / 0.16);
+  transition: transform var(--time-line) ease;
+  pointer-events: none;
+}
 .tab-ghost .tl { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
 .tab-ghost .tt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .drop {
@@ -431,6 +443,8 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
 }
 .rpanel[hidden] { display: none !important; }
 .rpanel .pane-card > .p2-preview { flex: 1; min-height: 0; display: flex; }
+/* The note that the Browser is elsewhere stays over it until its page has come. */
+.rpanel .pane-card > .p2-preview.is-over { position: absolute; inset: 0; z-index: 2; background: var(--surface); }
 /* The list of all tabs: unread, a count and the status dot, as on the tab. */
 .ctx-marks { flex: none; display: flex; align-items: center; gap: 6px; }
 .ctx-marks:empty { display: none; }
@@ -453,3 +467,33 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
 .im-unavailable p { margin: 0; }
 .im-unavailable-wait { font: 400 13px/1.4 var(--font-sans); color: var(--text-3); }
 .im-unavailable .ui-btn { margin-top: 6px; }
+
+/* ---------- a small window (v0.8.8, SmallShell.tsx) ---------- */
+/* The pane is the window, and its row of tabs is the title bar, as high as the
+   top bar of the main window and beside the window controls. */
+.app.ide-app.small-window { grid-template-rows: minmax(0, 1fr); }
+.small-window .wb-main .wtabs { height: var(--frame-top); padding-left: max(16px, calc(var(--tb-lights, 0px) + 8px)); }
+/* Panel 2's buttons stand at its end, as in the top bar. Between them and the
+   tabs there is always room to take hold of the window. */
+.small-window .wb-main .tb-modes { margin-left: 32px; --tb-gap: 6px; }
+.small-window .wb-main .chip-anchor + .tb-modes { margin-left: 8px; }
+.small-window .wb-main .wtabs-list { margin-right: auto; }
+/* Panel 2 lies under the row, beside the tab in front with a line between them, or over it. */
+.small-window .rpanel { --frame-gutter: 0px; position: absolute; inset: var(--frame-top) 0 0 auto; }
+.small-window .win.p2-full .rpanel { left: 0; }
+.small-window .rpanel::before { display: none; }
+.small-window .rpanel > .pane-card { border-radius: 0; }
+.small-window .win.p2-beside .rpanel > .pane-card { border-left: var(--frame-line) solid var(--content-hairline, var(--hairline)); }
+.small-window .win.p2-beside .pane-card > .pane-body, .small-window .win.p2-beside .pane > .ui-toast-host { margin-right: var(--rp-w); }
+.small-window .win.p2-full .pane-body { display: none; }
+.p2-files { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.p2-files > .files { flex: 1; }
+/* As high as a row of tabs there, and its buttons end before Panel 2's own. */
+.p2-files > .side-top { height: var(--tabs-h); padding-right: calc(2 * var(--icon-button) + 16px); }
+.pane-card[data-tools="one"] > .p2-files > .side-top { padding-right: calc(var(--icon-button) + 14px); }
+/* What the rail's foot says in the main window. */
+.small-window .rail-status { width: auto; height: auto; padding: 0; }
+.small-window .rail-status .rail-ic { width: var(--icon-button); height: var(--icon-button); padding: 4px; }
+.small-window .rail-status .rail-label { display: none; }
+.small-window .chip-anchor { align-self: center; margin-left: 32px; }
+.small-window .chip-pop { inset: calc(100% + 8px) 0 auto auto; }

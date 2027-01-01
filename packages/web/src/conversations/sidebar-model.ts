@@ -11,10 +11,13 @@
  * - Sessions: the sessions the owner runs, by repository. Bot conversations,
  *   Workers and a bot's earlier job chats are never listed here.
  *
+ * A session the Host keeps for itself (`isHidden`) is in none of them.
+ *
  * Bots & Sessions reads owner attention from sessions and bot asks only.
  * DM and channel unread belong to im-sidebar-model.
  */
 import {
+  isHidden,
   isListed,
   isNeedsYou,
   isQuietSession,
@@ -198,7 +201,8 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
   // Bot primary sessions may have type "manager", which isListed excludes from
   // the top-level Sessions list; keep an active (non-archived) map for them.
   const activeById = new Map(allSessions.filter(session => session.archived === 0).map(session => [session.id, session]));
-  const archivedIds = new Set(allSessions.filter(session => session.archived !== 0).map(session => [session.id]).flat());
+  /** What the tasks name as a Worker and no list shows. */
+  const leftOut = new Set(allSessions.filter(session => session.archived !== 0 || isHidden(session)).map(session => session.id));
   const owned = new Set<string>();
 
   const channels: ChannelRow[] = directory
@@ -239,7 +243,7 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     }
     for (const worker of (input.workers ?? [])) {
       if (worker.botId !== bot.id) continue;
-      if (archivedIds.has(worker.sessionId)) continue;
+      if (leftOut.has(worker.sessionId)) continue;
       owned.add(worker.sessionId);
       const session = byId.get(worker.sessionId);
       const projectedState = workerState(worker.status);

@@ -40,6 +40,7 @@ import type { IdentityLook } from '../identity/looks.js';
 import type { ForwardCard } from './local-im-extras.js';
 import { useWatchedQuestion } from './questions.js';
 import { MessageWorkersContext, WorkersSign, WorkersWords, type WorkerCount } from './workers.js';
+import { useCarried } from '../workbench/carry.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { Alert, Button, Checkbox, Dialog, Field, IconButton, Input, Select, Status, TextArea, tip, tipIfCut, useContextMenu, useMenuButton, type MenuEntry, type MenuItem, type StatusState } from '../ui/index.js';
 
@@ -173,7 +174,7 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
   const forward = forwards?.cards.get(message.id) ?? null;
   const rawText = useLocalEdit ? localEdit.text : message.text;
   const text = forward ? forwards!.note(rawText) : rawText;
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useCarried(`edit:${testId}`, false);
   const [editError, setEditError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -273,7 +274,7 @@ function ConversationRow({ message, bots, children, via, testId, channelId, hint
         <>
           {editing && acts?.edit ? (
             <div className="cv-edit" data-testid={`edit-${message.id}`}>
-              <HoldTab />
+              <HoldTab carried />
               <ImEditComposer initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
                               onCancel={() => { setEditing(false); setEditError(null); }}
                               onSave={async markdown => {
@@ -874,7 +875,7 @@ export function DecisionCard({ card }: { card: ConversationDecision }) {
   const handlers = useContext(DecideContext);
   const state = useContext(DecidedContext).get(card.occurrenceId) ?? null;
   const { inputs, choices } = card.response;
-  const [values, setValues] = useState<Record<string, InputValue>>(() => Object.fromEntries(inputs.map(input => [input.id, emptyValue(input)])));
+  const [values, setValues] = useCarried<Record<string, InputValue>>(`decision:${card.occurrenceId}`, useState(() => Object.fromEntries(inputs.map(input => [input.id, emptyValue(input)])))[0]);
   const [missing, setMissing] = useState<string | null>(null);
   const withInputs = handlers?.takesInputs(card) ?? false;
   const answered = state?.status === 'answered';
@@ -912,7 +913,7 @@ export function DecisionCard({ card }: { card: ConversationDecision }) {
       {withInputs && inputs.length > 0 && (
         <fieldset className="cv-decision-inputs" disabled={locked} data-testid={`decision-inputs-${card.occurrenceId}`}>
           <legend className="visually-hidden">{t('conversations.decision.inputs')}</legend>
-          {Object.values(values).some(value => value === true || (value !== false && filled(value))) && <HoldTab />}
+          {Object.values(values).some(value => value === true || (value !== false && filled(value))) && <HoldTab carried />}
           {inputs.map(input => (
             <DecisionField key={input.id} input={input} value={values[input.id] ?? emptyValue(input)} onChange={value => edit(input.id, value)} />
           ))}

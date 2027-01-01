@@ -363,6 +363,9 @@ func (e *Engine) endAssignments(ctx context.Context, ids []string, outcome, evid
 	if n, raErr := res.RowsAffected(); raErr != nil || n != 1 {
 		return endedAssignments{}, fmt.Errorf("failed to insert assignment completion event (affected=%d)", n)
 	}
+	if err := e.recordWorkerOutcomesTx(ctx, tx, ids, outcome, evidence, now); err != nil {
+		return endedAssignments{}, err
+	}
 	if err := saveOriginTx(ctx, tx, paEventOriginPrefix+evID, origin); err != nil {
 		return endedAssignments{}, err
 	}

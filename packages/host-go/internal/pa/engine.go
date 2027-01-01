@@ -40,6 +40,8 @@ const (
 
 // EngineOptions configures the PA / Bot Orchestration Engine.
 type EngineOptions struct {
+	// StaleJobAfter defaults to 24 hours. It never authorizes automatic closure.
+	StaleJobAfter          time.Duration
 	DB                     *sqlite.DB
 	DataDir                string
 	Bus                    *bus.Bus
@@ -88,12 +90,13 @@ type Engine struct {
 	onUndelivered          func(ctx context.Context, botSessionID string)
 	clock                  func() time.Time
 
-	outbox      eventOutbox
-	requestWait time.Duration
-	settleMu    sync.Mutex // one settling at a time; also guards workerSends
-	answerMu    sync.Mutex
-	answers     map[string]*decisionFlight
-	workerSends map[string]*workerSend
+	staleJobAfter time.Duration
+	outbox        eventOutbox
+	requestWait   time.Duration
+	settleMu      sync.Mutex // one settling at a time; also guards workerSends
+	answerMu      sync.Mutex
+	answers       map[string]*decisionFlight
+	workerSends   map[string]*workerSend
 
 	writeMu           sync.Mutex
 	localGroupMu      sync.Mutex
@@ -103,6 +106,8 @@ type Engine struct {
 	frontReports      sync.Map // agent ID and canonical provider -> last isolated handshake
 	requestPath       atomic.Bool
 	onFrontOff        func(context.Context, string) error
+	frontChangeMu     sync.Mutex
+	onFrontChanged    []func()
 
 	botLocksMu sync.Mutex
 	botLocks   map[string]*botLockEntry
@@ -133,6 +138,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		requestWait = defaultRequestWait
 	}
 	return &Engine{
+		staleJobAfter:          opts.StaleJobAfter,
 		db:                     opts.DB,
 		dataDir:                opts.DataDir,
 		bus:                    opts.Bus,
@@ -261,7 +267,20 @@ func (e *Engine) nowISO() string {
 	return e.clock().UTC().Format(time.RFC3339Nano)
 }
 
+// OnFrontChanged registers a nonblocking configuration reconciliation hook.
+func (e *Engine) OnFrontChanged(fn func()) {
+	e.frontChangeMu.Lock()
+	defer e.frontChangeMu.Unlock()
+	e.onFrontChanged = append(e.onFrontChanged, fn)
+}
+
 func (e *Engine) publishChanged(botID string) {
+	e.frontChangeMu.Lock()
+	hooks := append([]func(){}, e.onFrontChanged...)
+	e.frontChangeMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
 	if e.bus == nil {
 		return
 	}
@@ -1971,11 +1990,25 @@ func (e *Engine) cancelJobDeadlines(ctx context.Context, botID, jobID string) {
 }
 
 func (e *Engine) CancelJob(ctx context.Context, jobID string) (Job, []string, error) {
-	job, cancelled, err := e.cancelOpenJob(ctx, jobID)
+	return e.cancelJob(ctx, jobID, false)
+}
+
+// CancelStaleJob never stops active Workers and only closes an old live item.
+func (e *Engine) CancelStaleJob(ctx context.Context, jobID string) (Job, []string, error) {
+	return e.cancelJob(ctx, jobID, true)
+}
+
+func (e *Engine) cancelJob(ctx context.Context, jobID string, staleOnly bool) (Job, []string, error) {
+	job, cancelled, changed, err := e.cancelOpenJob(ctx, jobID, staleOnly)
 	if err != nil {
 		return Job{}, nil, err
 	}
 	e.cancelJobDeadlines(ctx, job.BotID, job.ID)
+	// Session-wide cleanup belongs only to the winning closure. A retry must
+	// not tear down a browser or computer lease acquired by later work.
+	if !changed {
+		return job, []string{}, nil
+	}
 	for _, id := range cancelled {
 		e.NotifyAskCancelled(ctx, job.BotID, id)
 	}
@@ -2006,7 +2039,12 @@ func (e *Engine) CancelJob(ctx context.Context, jobID string) (Job, []string, er
 	cancelEndedFn := e.onAssignmentEnded
 	e.writeMu.Unlock()
 	if cancelEndedFn != nil {
-		if assignRows, aErr := e.db.Reader().QueryContext(ctx, `SELECT id, session_id FROM pa_assignments WHERE bot_id = ? AND job_id = ?`, job.BotID, job.ID); aErr == nil {
+		if assignRows, aErr := e.db.Reader().QueryContext(ctx, `SELECT a.id, a.session_id FROM pa_assignments a
+   WHERE a.bot_id=? AND a.job_id=? AND a.status IN ('active','running')
+   AND EXISTS(SELECT 1 FROM pa_events delegated
+    JOIN tool_deliveries d ON d.id=json_extract(delegated.payload_json,'$.delivery_id')
+    JOIN turns t ON t.session_id=a.session_id AND t.id=d.turn_id AND t.status='running'
+    WHERE delegated.assignment_id=a.id AND delegated.kind='worker.delegated')`, job.BotID, job.ID); aErr == nil {
 			type assignRef struct{ id, sessionID string }
 			var refs []assignRef
 			for assignRows.Next() {
@@ -2188,6 +2226,11 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 	if _, err := e.GetBot(ctx, botID); err != nil {
 		return nil, err
 	}
+	return e.PreviewRoutes(ctx, req)
+}
+
+// PreviewRoutes ranks global worker candidates across all configured agents without requiring a bot ID.
+func (e *Engine) PreviewRoutes(ctx context.Context, req RouteRequest) ([]RouteCandidate, error) {
 	if err := validateRouteTiming(req, e.clock()); err != nil {
 		return nil, err
 	}
@@ -2197,6 +2240,11 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 		return nil, fmt.Errorf("%w: difficulty must be simple, standard, or complex", ErrInvalidArgument)
 	}
 
+	tags, err := storage.NormalizeRoutingTags(req.Tags)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	req.Tags = tags
 	defaultEffort := map[string]string{
 		"simple":   "low",
 		"standard": "medium",
@@ -2215,6 +2263,9 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 
 	lockedAgentID := strings.TrimSpace(req.AgentID)
 	lockedModel := strings.TrimSpace(req.Model)
+	if (req.AgentID != "" && lockedAgentID == "") || (req.Model != "" && lockedModel == "") {
+		return nil, fmt.Errorf("%w: agent_id and model locks must not be blank", ErrInvalidArgument)
+	}
 
 	// Exact owner agent lock: NEVER silently substitute another agent when agent_id is locked.
 	if lockedAgentID != "" {
@@ -2235,12 +2286,9 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 		if err != nil {
 			return nil, err
 		}
-		reasons := []string{"exact_owner_agent_lock"}
+		reasons := []string{"Pinned to this agent as requested"}
 		if lockedModel != "" {
-			reasons = append(reasons, "exact_owner_model_lock")
-		}
-		if lockedEffort != "" {
-			reasons = append(reasons, "exact_owner_effort_lock")
+			reasons = append(reasons, fmt.Sprintf("Pinned to model %s as requested", model))
 		}
 		return e.enrichRouteCandidates(ctx, req, agents, []RouteCandidate{{
 			AgentID:   matched.ID,
@@ -2260,12 +2308,9 @@ func (e *Engine) SelectRoutes(ctx context.Context, botID string, req RouteReques
 		if err != nil {
 			continue
 		}
-		reasons := []string{"enabled_agent", "difficulty:" + req.Difficulty}
+		reasons := []string{}
 		if lockedModel != "" {
-			reasons = append(reasons, "exact_owner_model_lock")
-		}
-		if lockedEffort != "" {
-			reasons = append(reasons, "exact_owner_effort_lock")
+			reasons = append(reasons, fmt.Sprintf("Pinned to model %s as requested", model))
 		}
 		candidates = append(candidates, RouteCandidate{
 			AgentID:   ag.ID,
@@ -2328,6 +2373,9 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 		return DelegateResult{}, err
 	}
 	chosen := candidates[0]
+	if chosen.Excluded {
+		return DelegateResult{}, fmt.Errorf("%w: no eligible worker: %s", ErrAgentNotReady, chosen.ExcludedReason)
+	}
 
 	if req.AgentID != "" && chosen.AgentID != strings.TrimSpace(req.AgentID) {
 		return DelegateResult{}, fmt.Errorf("%w: owner agent lock mismatch", ErrConflict)
@@ -3170,16 +3218,36 @@ func (e *Engine) ScheduleDeadline(ctx context.Context, botID string, req Deadlin
 	}
 
 	canonicalDue := parsed.UTC().Format(time.RFC3339Nano)
-	timerID, automationID, err := sched.ScheduleOneShotDeadline(ctx, botID, bot.SessionID, canonicalDue, note, req.AssignmentID, req.JobID)
+	var timerID, automationID string
+	if req.CancelOnConnectorBindingID != "" {
+		linked, ok := sched.(interface {
+			ScheduleConnectorDeadline(context.Context, string, string, string, string, string, string, string, string) (string, string, error)
+		})
+		if !ok {
+			return DeadlineResult{}, fmt.Errorf("%w: scheduler does not support connector deadlines", ErrNotImplemented)
+		}
+		if err := e.validateDeadlineBinding(ctx, botID, req.CancelOnConnectorBindingID, req.CancelOnEventKind); err != nil {
+			return DeadlineResult{}, err
+		}
+		timerID, automationID, err = linked.ScheduleConnectorDeadline(ctx, botID, bot.SessionID, canonicalDue, note, req.AssignmentID, req.JobID, req.CancelOnConnectorBindingID, req.CancelOnEventKind)
+		err = connectorDeadlineError(err)
+	} else {
+		if req.CancelOnEventKind != "" {
+			return DeadlineResult{}, fmt.Errorf("%w: cancel_on_event_kind requires cancel_on_connector_binding_id", ErrInvalidArgument)
+		}
+		timerID, automationID, err = sched.ScheduleOneShotDeadline(ctx, botID, bot.SessionID, canonicalDue, note, req.AssignmentID, req.JobID)
+	}
 	if err != nil {
 		return DeadlineResult{}, err
 	}
 
 	_, err = e.recordEvent(ctx, botID, req.JobID, req.AssignmentID, "deadline.scheduled", "dm", map[string]any{
-		"timer_id":      timerID,
-		"due_at":        canonicalDue,
-		"note":          note,
-		"automation_id": automationID,
+		"timer_id":                       timerID,
+		"due_at":                         canonicalDue,
+		"note":                           note,
+		"automation_id":                  automationID,
+		"cancel_on_connector_binding_id": req.CancelOnConnectorBindingID,
+		"cancel_on_event_kind":           req.CancelOnEventKind,
 	})
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -4429,7 +4497,18 @@ func (e *Engine) listJobs(ctx context.Context, botID, status string) ([]Job, err
 		}
 		out = append(out, j)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := e.enrichJob(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (e *Engine) listAssignments(ctx context.Context, botID, jobID string) ([]Assignment, error) {
@@ -4522,7 +4601,7 @@ const botSelectSQL = `
 const assignmentSelectSQL = `
 	SELECT a.id, a.bot_id, a.job_id, a.session_id, a.root_id, a.title, a.spec, a.status,
 		COALESCE(s.agent_id, ''), COALESCE(s.model, ''), COALESCE(s.thinking_effort, ''),
-		a.created_at, a.updated_at, COALESCE(` + setAsideReasonSQL + `, '')
+		a.created_at, a.updated_at, COALESCE(` + setAsideReasonSQL + `, ''), ` + workerLastActivitySQL + `, ` + workerPendingInteractionSQL + `
 	FROM pa_assignments a
 	LEFT JOIN sessions s ON s.id = a.session_id
 `
@@ -4630,7 +4709,7 @@ func scanAssignment(row rowScanner) (Assignment, error) {
 	var jobID, rootID sql.NullString
 	err := row.Scan(
 		&a.ID, &a.BotID, &jobID, &a.SessionID, &rootID, &a.Title, &a.Spec, &a.Status,
-		&a.AgentID, &a.Model, &a.Effort, &a.CreatedAt, &a.UpdatedAt, &a.WaitingForDecision,
+		&a.AgentID, &a.Model, &a.Effort, &a.CreatedAt, &a.UpdatedAt, &a.WaitingForDecision, &a.LastActivityAt, &a.HasPendingInteraction,
 	)
 	if err != nil {
 		return Assignment{}, err
@@ -4640,6 +4719,10 @@ func scanAssignment(row rowScanner) (Assignment, error) {
 	}
 	if rootID.Valid {
 		a.RootID = rootID.String
+	}
+	if a.LastActivityAt != nil {
+		normalized := storage.NormalizeTimestamp(*a.LastActivityAt)
+		a.LastActivityAt = &normalized
 	}
 	return a, nil
 }

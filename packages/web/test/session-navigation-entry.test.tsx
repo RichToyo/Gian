@@ -2264,6 +2264,9 @@ describe('P1a session navigation entries', () => {
         ...window.gianDesktop!,
         browser: {
           createTab: async () => null,
+          listTabs: async () => ({ revision: 0, tabs: [] }),
+          ...Object.fromEntries(['subscribe', 'subscribeTabs', 'subscribePresentationRequested', 'subscribeDownloads', 'subscribePermissions', 'subscribeExtensions']
+            .map(name => [name, () => () => {}])),
         } as NonNullable<NonNullable<Window['gianDesktop']>['browser']>,
       };
 

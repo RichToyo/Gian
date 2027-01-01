@@ -376,6 +376,9 @@ var approvalAssignment = regexp.MustCompile(`(?i)\b([\w-]*` + secretKeyNameCore 
 func redactText(raw string, depth int, approval bool) string {
 	s := ansiControlPattern.ReplaceAllString(raw, "")
 	if approval {
+		if s == raw { // a control character could stand between a backslash and the end of its line
+			s = hideDistantValues(s)
+		}
 		// A quoted header ends at the matching quote. Keep subsequent
 		// arguments and shell operators visible, including on a single line.
 		s = approvalHeader.ReplaceAllStringFunc(s, func(header string) string {
@@ -383,7 +386,13 @@ func redactText(raw string, depth int, approval bool) string {
 		})
 		s = approvalUserinfo.ReplaceAllString(s, "${1}[REDACTED]@")
 		s = approvalJWT.ReplaceAllString(s, "[REDACTED]")
-		s = approvalFlag.ReplaceAllString(s, "${1}[REDACTED]")
+		s = approvalFlag.ReplaceAllStringFunc(s, func(flag string) string {
+			name := approvalFlag.FindStringSubmatch(flag)[1]
+			if !strings.HasSuffix(name, "=") && approvalSigns.MatchString(flag[len(name):]) {
+				return flag // "--with-token | sh" has no value
+			}
+			return name + "[REDACTED]"
+		})
 		s = approvalAssignment.ReplaceAllString(s, "${1}[REDACTED]")
 	}
 	// P1-07 + P1-10: Recursively parse & redact BOTH whole-string JSON and log-prefixed embedded
@@ -423,10 +432,11 @@ func redactText(raw string, depth int, approval bool) string {
 		return match
 	})
 	s = secretDigestSchemePattern.ReplaceAllString(s, "Digest [REDACTED]")
-	s = secretAuthHeaderPattern.ReplaceAllString(s, "$1: [REDACTED]")
 	if approval {
+		s = redactApprovalAuthLines(s)
 		s = redactApprovalSchemes(s)
 	} else {
+		s = secretAuthHeaderPattern.ReplaceAllString(s, "$1: [REDACTED]")
 		s = secretSchemePattern.ReplaceAllString(s, "$1 [REDACTED]")
 	}
 	s = secretKeyPattern.ReplaceAllString(s, "[REDACTED]")

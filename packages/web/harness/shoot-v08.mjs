@@ -8,6 +8,7 @@ import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webDir = join(here, '..');
@@ -119,7 +120,7 @@ await mkdir(out, { recursive: true });
 const server = await createServer({ root: webDir, configFile: join(webDir, 'vite.config.ts'), server: { port: Number(process.env.SHOOT_V08_PORT ?? 5292), strictPort: false, proxy: {} }, logLevel: 'error' });
 await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+const browser = await startBrowser(() => chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch()));
 const index = [];
 try {
   for (const theme of ['warm', 'dark']) {

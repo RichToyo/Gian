@@ -579,6 +579,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, keeps = 'agent
         onProxyAction={action => onBannerAction(agent, action)}
         onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
         canOpenUpdates={Boolean(chrome?.openUpdates)}
+        onOpenDelegation={chrome?.openDelegation}
         launch={{
           onSaveRuntime: runtime => saveRuntime(agent, runtime),
           onRecheckRuntime: () => ok(run('agent.recheckRuntime', { agentId: agent.id })),

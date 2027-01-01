@@ -31,6 +31,12 @@ export interface PendingBotMessage {
   error?: string;
 }
 
+/** Whether Gian has the message that was sent with this key. */
+export function botHas(detail: BotDetail | null, key: string): boolean {
+  const known = [...(detail?.events ?? []).map(event => event.key), ...heldMessages(detail).filter(message => !message.messageId).map(message => message.key ?? message.id)];
+  return known.some(one => typeof one === 'string' && one.length > 0 && one.endsWith(key));
+}
+
 /** The owner's messages not yet in the transcript: Gian has them (sent),
  *  delivering them failed, or it keeps them until the bot's agent has changed.
  *  Ones still in flight from this window first. */
@@ -49,8 +55,7 @@ export function pendingBotMessages(detail: BotDetail | null, local: PendingBotMe
   // The ones that came through a conversation wait there.
   const held = waiting.filter(message => !message.messageId)
     .map<PendingBotMessage>(message => ({ key: message.key ?? message.id, text: message.text, at: hostTime(message.at), state: 'held' }));
-  const known = new Set([...(detail?.events ?? []).filter(event => typeof event.key === 'string' && event.key.length > 0).map(event => event.key), ...held.map(message => message.key)]);
-  const inFlight = local.filter(message => !known.has(message.key) && ![...known].some(key => key.endsWith(message.key)));
+  const inFlight = local.filter(message => !botHas(detail, message.key));
   return [...fromHost, ...held, ...inFlight].sort((a, b) => a.at - b.at);
 }
 

@@ -1,9 +1,11 @@
 /**
  * The History list (v0.8.4): recent places, newest first, each once. Kept in
  * this browser's storage only, at most RECENT_LIMIT, with what a row needs:
- * how to get there, its name, where it belongs and when.
+ * how to get there, its name, where it belongs and when. One list for all
+ * windows of Gian.
  */
 import { useSyncExternalStore } from 'react';
+import { onStored } from '../other-pages.js';
 import { previewKey, type PreviewRef } from '../panels8/preview-model.js';
 import { readPage } from '../workbench/model.js';
 import { placeKey, type NavLocation, type NavPlace } from './nav-model.js';
@@ -97,6 +99,10 @@ export function parseRecent(raw: unknown): RecentPlace[] {
 
 const listeners = new Set<() => void>();
 let current: RecentPlace[] | null = null;
+onStored(RECENT_KEY, () => {
+  current = null;
+  for (const listener of listeners) listener();
+});
 
 function load(): RecentPlace[] {
   if (!current) {

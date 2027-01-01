@@ -77,6 +77,8 @@ export interface GianBrowserTabSnapshot {
 export interface GianBrowserTabsSnapshot {
   revision: number;
   tabs: GianBrowserTabSnapshot[];
+  /** The tab shown last. A window the Browser comes to shows it, too (v0.8.8). */
+  front?: string | null;
 }
 
 export interface GianBrowserFindOptions {
@@ -92,6 +94,12 @@ export interface GianBrowserFindResult {
   activeMatchOrdinal: number;
   matches: number;
   finalUpdate: boolean;
+}
+
+/** What is looked for in a page, and what was found last. */
+export interface GianBrowserFind {
+  text: string;
+  result: GianBrowserFindResult | null;
 }
 
 export interface GianBrowserPreferences {
@@ -220,6 +228,19 @@ export interface GianBrowserPageScreenshotCapture {
 /** Node-free API exposed only to Gian's trusted renderer. Previewed pages use
  * a separate WebContentsView with no preload, so they can never call this. */
 export interface GianBrowserApi {
+  /** Whether this window has the Browser (v0.8.8): one has it, and only that one can
+   *  use it. Its settings and its data are the main window's. Absent in an app
+   *  with one window. */
+  here?(): boolean;
+  onHere?(listener: (here: boolean) => void): () => void;
+  /** Brings it here from the window that has it. The pages go on as they are.
+   *  False if it went on to another one meanwhile. */
+  bring?(): Promise<boolean>;
+  /** What this window shows where the Browser was is on screen, so the page over
+   *  it can go. */
+  left?(): void;
+  /** What is looked for in a tab's page: null while nothing is. */
+  getFind?(tabId: string): Promise<GianBrowserFind | null>;
   createTab(input?: GianBrowserCreateTabInput): Promise<GianBrowserTabSnapshot | null>;
   listTabs(): Promise<GianBrowserTabsSnapshot>;
   configure(preferences: GianBrowserPreferences): Promise<boolean>;

@@ -121,7 +121,7 @@ describe('QUEUE-004: composer ⌘/Ctrl+Enter steer semantics', () => {
     typeInlineComposer(screen.getByRole('textbox'), 'focus on tests first');
     await user.keyboard('{Control>}{Enter}{/Control}');
 
-    expect(callbacks.onSteer).toHaveBeenCalledWith('focus on tests first', undefined);
+    expect(callbacks.onSteer).toHaveBeenCalledWith('focus on tests first', undefined, expect.objectContaining({ text: 'focus on tests first' }));
     expect(callbacks.onQueueAdd).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(screen.getByRole('textbox')).toHaveTextContent('');
@@ -163,7 +163,7 @@ describe('QUEUE-004: composer ⌘/Ctrl+Enter steer semantics', () => {
     typeInlineComposer(screen.getByRole('textbox'), 'steer from catalog');
     await user.keyboard('{Control>}{Enter}{/Control}');
 
-    expect(callbacks.onSteer).toHaveBeenCalledWith('steer from catalog', undefined);
+    expect(callbacks.onSteer).toHaveBeenCalledWith('steer from catalog', undefined, expect.objectContaining({ text: 'steer from catalog' }));
     expect(callbacks.onQueueAdd).not.toHaveBeenCalled();
   });
 
@@ -174,7 +174,7 @@ describe('QUEUE-004: composer ⌘/Ctrl+Enter steer semantics', () => {
     typeInlineComposer(screen.getByRole('textbox'), 'steer from capability');
     await user.keyboard('{Control>}{Enter}{/Control}');
 
-    expect(callbacks.onSteer).toHaveBeenCalledWith('steer from capability', undefined);
+    expect(callbacks.onSteer).toHaveBeenCalledWith('steer from capability', undefined, expect.objectContaining({ text: 'steer from capability' }));
     expect(callbacks.onQueueAdd).not.toHaveBeenCalled();
   });
 

@@ -30,6 +30,7 @@ import type { ConversationDirectoryEntry } from './shared-types.js';
 import { moveInList } from './panel-keys.js';
 import { HISTORY_TABS, isOwnerId, OLDER_SEARCH_LIMIT, readKeptSearch, readSenders, sameMember, SEARCH_MAX_QUERY, takeKeptSearch, type HistoryItem, type HistorySender, type HistoryTab } from './history-client.js';
 import { useHistory } from './use-history.js';
+import { beforePack } from '../workbench/carry.js';
 import { searchTerms } from './search-words.js';
 import { Face, FileRows, fill, ImageGrid, LinkRows, MessageRows, moveInGrid, searchTime, sharedFiles, sharedLinks, useFileActions, useSenderName, type People } from './HistoryRows.js';
 import { Alert, Button, SearchInput, tip, tipIfCut, useAnchoredMenu } from '../ui/index.js';
@@ -62,8 +63,10 @@ export function SearchPanel({ channelId, entry, bots, onOpen, onEverywhere }: {
   const latest = useRef({ query, tab, from, opened: false });
   if (latest.current.query !== query || latest.current.tab !== tab || latest.current.from !== from) latest.current = { query, tab, from, opened: false };
   useEffect(() => {
-    const keep = takeKeptSearch(channelId);
-    return () => { keep(latest.current.query.trim() || latest.current.tab !== 'all' ? latest.current : null); };
+    const take = takeKeptSearch(channelId);
+    const keep = () => take(latest.current.query.trim() || latest.current.tab !== 'all' ? latest.current : null);
+    const packs = beforePack(keep);
+    return () => { packs(); keep(); };
   }, [channelId]);
 
   const searchRef = useRef<HTMLInputElement>(null);

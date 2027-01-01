@@ -10,6 +10,7 @@ import {
   Notification,
   nativeImage,
   nativeTheme,
+  powerMonitor,
   net,
   safeStorage,
   screen,
@@ -27,10 +28,12 @@ import type {
   GianScreenshotCapture,
   GianScreenshotErrorCode,
   GianScreenshotTarget,
+  GianWindowInfo,
 } from '@gian/shared';
 import {
   OFFICIAL_APP_REPOSITORY,
   officialCatalogSourcePolicy,
+  readTerminals,
 } from '@gian/shared';
 import electronUpdater from 'electron-updater';
 import type { ChildProcess } from 'node:child_process';
@@ -54,11 +57,20 @@ import {
 import { ensureHostAvailable, isHostHealthy, whenHostHealthy } from './host-service.js';
 import { bundledRuntimeCount, HostStartupProgress } from './host-startup-progress.js';
 import {
+  hideWindow,
   isWindowUsable,
   loadLocalFileSafely,
   loadSurfaceUrlSafely,
+  showBehind,
   showWindowIfAlive,
 } from './window-lifecycle.js';
+import { WindowAsks } from './window-asks.js';
+import { MAIN_PLACE, SMALLEST_MAIN, SMALLEST_WINDOW, WindowPlaces, besideWindow, onScreen, underPointer, type WindowPlace } from './window-places.js';
+import { WindowTerminals } from './window-terminals.js';
+import { TabDrag } from './tab-drag.js';
+import { openTabPicture } from './tab-picture.js';
+import { windowTitle } from './window-title.js';
+import { hideWindows, showWindowsAgain, type WindowsAway } from './windows-away.js';
 import {
   FileGitHubCredentialStore,
   GitHubAuthService,
@@ -98,12 +110,15 @@ import {
 } from './managed-host-shutdown.js';
 import { HeldQuit } from './held-quit.js';
 import { PageRecovery } from './page-recovery.js';
+import { GianWindow, GianWindows, gianWindowIpc, isLocalPage, onlyFor } from './gian-windows.js';
 import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
 import { CLOCK_CHANGED_CHANNEL, CLOCK_CHANNEL, followMacClock } from './clock.js';
-import { createAlignmentTap, HAPTICS_ADDON, listenForAlignment } from './haptics.js';
+import { ALIGN_CHANNEL, createAlignmentTap, HAPTICS_ADDON } from './haptics.js';
+import { FirstPress } from './first-press.js';
 import { centreWindowControls, installDesktopTitlebar } from './titlebar.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
+import { BrowserHome } from './browser-home.js';
 import { BrowserAutomationService } from './browser-automation.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { BrowserCdpEndpoint } from './browser-cdp-endpoint.js';
@@ -183,6 +198,7 @@ const screenshotPreloadPath = join(currentDir, 'screenshot-preload.cjs');
 const screenshotHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot.html');
 const screenshotPinPreloadPath = join(currentDir, 'screenshot-pin-preload.cjs');
 const screenshotPinHtmlPath = join(app.getAppPath(), 'renderer', 'screenshot-pin.html');
+const startingPage = join(app.getAppPath(), 'renderer', 'starting.html');
 const unavailablePage = join(app.getAppPath(), 'renderer', 'unavailable.html');
 const titlebarCss = readFileSync(
   join(app.getAppPath(), 'renderer', 'titlebar.css'),
@@ -232,9 +248,25 @@ const desktopToken = app.isPackaged
   : null;
 const desktopInstanceId = app.isPackaged ? randomUUID() : null;
 
-let mainWindow: BrowserWindow | null = null;
+/** Gian's own pages: the app from our address, and the two local pages for when it isn't there. */
+const windows = new GianWindows<DesktopNavigationTarget>(url =>
+  isTrustedDesktopUrl(url, targets) || isLocalPage(url, [startingPage, unavailablePage]));
+const gianIpc = gianWindowIpc(ipcMain, windows);
+/** For what only Settings offers: a small window has none, and gets a stranger's answer. */
+const mainIpc = onlyFor(gianIpc, gian => !gian.small);
+/** What one window's page asks another's. */
+const asks = new WindowAsks<DesktopNavigationTarget>();
+/** Which small windows come back at the next start, and where. */
+const windowPlaces = new WindowPlaces(join(app.getPath('userData'), 'windows.json'));
 let menubarController: MenubarController | null = null;
 let browserController: BrowserController | null = null;
+let browserStart: Promise<void> | null = null;
+/** The one window that has the Browser. */
+const browserHome = new BrowserHome<DesktopNavigationTarget>(() => browserController, id => { windowPlaces.putBrowser(id); });
+/** What acts on the Browser is for the window that has it at that moment. Another one gets a stranger's answer. */
+const browserIpc = onlyFor(gianIpc, browserHome.serves);
+/** Who asked for an element of a page. It goes there, wherever the Browser is by then. */
+let elementFor: { gian: AppWindow; tabId: string } | null = null;
 let browserAutomationService: BrowserAutomationService | null = null;
 let browserCdpEndpoint: BrowserCdpEndpoint | null = null;
 let browserUseBroker: BrowserUseBroker | null = null;
@@ -252,21 +284,14 @@ let legacyHostRetirement: Promise<void> | null = null;
 let githubAuthService: GitHubAuthService | null = null;
 let githubReleaseBroker: GitHubReleaseMetadataBroker | null = null;
 let remoteIdentityBroker: RemoteIdentityBroker | null = null;
-let remoteTransport: DesktopRemoteTransport | null = null;
-let loadingSurface:
-  | { window: BrowserWindow; promise: Promise<boolean> }
-  | null = null;
 let replacementOperation: Promise<boolean> | null = null;
-let rendererReady = false;
-let rendererDocumentReady = false;
-let pendingNavigationTarget: DesktopNavigationTarget | null = null;
 let notificationService: NativeNotificationService | null = null;
 let attentionClient: AttentionClient | null = null;
 const dockBadge = new DockBadge(app);
 let appUpdateController: AppUpdateController | null = null;
 let updateReadyNotification: Notification | null = null;
 let notifiedUpdateVersion: string | null = null;
-let creatingMainWindow: Promise<BrowserWindow> | null = null;
+let creatingWindow: Promise<AppWindow> | null = null;
 /** Where the running Host reports that it finished shutting down. */
 let managedHostDrainedMarker: string | null = null;
 const managedHostTree = new ManagedHostProcessTree();
@@ -300,30 +325,41 @@ const managedHostReplacementGate = new ManagedHostReplacementGate(
   managedHostDrainCoordinator.stop,
 );
 const heldQuit = new HeldQuit(() => app.quit());
-const pageRecovery = new PageRecovery({
-  allowed: () => !desktopReplacementPending() && isWindowUsable(mainWindow, desktopQuitting),
-  gone: () => mainWindow!.webContents.isCrashed(),
-  showsUnavailable: () => mainWindow!.webContents.getURL().startsWith(pathToFileURL(unavailablePage).href),
-  loading: () => loadingSurface?.promise ?? null,
-  load: () => loadGianSurface(mainWindow!),
-  showUnavailable: () => showUnavailable(mainWindow!, 'crashed'),
-});
+/** One for each window: a page that ended is brought back where it was. */
+function recoveryOf(gian: AppWindow): PageRecovery {
+  const { window } = gian;
+  return new PageRecovery({
+    allowed: () => !desktopReplacementPending() && isWindowUsable(window, desktopQuitting),
+    gone: () => window.webContents.isCrashed(),
+    showsUnavailable: () => window.webContents.getURL().startsWith(pathToFileURL(unavailablePage).href),
+    loading: () => gian.loading,
+    load: () => loadGianSurface(gian),
+    showUnavailable: () => showUnavailable(gian, 'crashed'),
+  });
+}
 const managedHostRestarter = new ManagedHostRestarter({
   allowed: () => targets.manageHost && !desktopQuitting
     && !managedHostQuitGate.isDraining() && !desktopReplacementPending(),
   restart: () => {
     // The Web app reconnects by itself and keeps what was typed. Only a window
     // with a local page (starting, unavailable) has to load it.
-    if (mainWindow && isWindowUsable(mainWindow) && !loadingSurface
-      && !isTrustedDesktopUrl(mainWindow.webContents.getURL(), targets)) void loadGianSurface(mainWindow);
-    else startProductionHost();
+    const local = windowsWithoutGian();
+    if (local.length === 0) startProductionHost();
+    for (const gian of local) void loadGianSurface(gian);
   },
   giveUp: reason => {
     // A load in progress notices the exit and shows the page itself.
-    if (mainWindow && isWindowUsable(mainWindow) && !loadingSurface) void showUnavailable(mainWindow, reason);
+    for (const gian of windows.all()) if (!gian.loading) void showUnavailable(gian, reason);
   },
   log: message => { console.error(`[desktop] ${message}`); },
 });
+
+type AppWindow = GianWindow<DesktopNavigationTarget>;
+
+/** Those that show a local page (starting, unavailable) and don't load Gian now. */
+function windowsWithoutGian(): AppWindow[] {
+  return windows.all().filter(({ window, loading }) => !loading && !isTrustedDesktopUrl(window.webContents.getURL(), targets));
+}
 
 type DesktopNavigationTarget =
   | DesktopNotificationTarget
@@ -559,38 +595,36 @@ async function ensureComputerUseBroker(): Promise<void> {
   }
 }
 
-function isMainWindowSender(sender: WebContents): boolean {
-  return !!mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents;
-}
-
-function desktopRemoteTransport(): DesktopRemoteTransport {
-  if (remoteTransport) return remoteTransport;
-  remoteTransport = new DesktopRemoteTransport(event => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('desktop:remote-transport:socket', event);
-    }
-  }, (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init));
-  return remoteTransport;
+/** The connections of one window's page: what they say goes to that page only. */
+function remoteTransportOf(gian: AppWindow): DesktopRemoteTransport {
+  gian.remoteTransport ??= new DesktopRemoteTransport(
+    event => { gian.send('desktop:remote-transport:socket', event); },
+    (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+  );
+  return gian.remoteTransport;
 }
 
 const ZOOM_CHANGED_CHANNEL = 'desktop:zoom-changed';
 
-function currentMainWindowZoom(): number {
-  if (!mainWindow || mainWindow.isDestroyed()) return DEFAULT_ZOOM_PERCENT;
-  return normalizeZoomPercent(mainWindow.webContents.getZoomFactor() * 100);
+function windowZoom({ window }: AppWindow): number {
+  return normalizeZoomPercent(window.webContents.getZoomFactor() * 100);
 }
 
-function setMainWindowZoom(value: unknown): number {
+/** One zoom for all windows: set here in all of them at once, and then their pages are told. */
+function setZoom(value: unknown): number {
   const percent = normalizeZoomPercent(value);
-  if (!mainWindow || mainWindow.isDestroyed()) return percent;
-  mainWindow.webContents.setZoomFactor(percent / 100);
-  centreWindowControls(mainWindow);
-  mainWindow.webContents.send(ZOOM_CHANGED_CHANNEL, percent);
+  for (const gian of windows.all()) {
+    firstPress.forget(gian);
+    gian.window.webContents.setZoomFactor(percent / 100);
+    centreWindowControls(gian.window);
+  }
+  for (const gian of windows.all()) gian.send(ZOOM_CHANGED_CHANNEL, percent);
   return percent;
 }
 
-function changeMainWindowZoom(direction: -1 | 1): number {
-  return setMainWindowZoom(stepZoomPercent(currentMainWindowZoom(), direction));
+function stepZoom(next: (percent: number) => number): void {
+  const gian = windows.front();
+  if (gian) setZoom(next(windowZoom(gian)));
 }
 
 function startProductionHost(): void {
@@ -670,13 +704,14 @@ function startProductionHost(): void {
   }).then(healthy => {
     if (!healthy) return;
     attentionClient?.connectNow();
-    if (mainWindow && isWindowUsable(mainWindow)) mainWindow.webContents.send('desktop:host-ready');
+    for (const gian of windows.all()) gian.send('desktop:host-ready');
   });
   const startup = hostStartupProgress;
   const gone = (code: number | null, signal: NodeJS.Signals | null) => {
     if (managedHost !== child) return;
     managedHost = null;
     managedHostExit = { code, signal };
+    windowTerminals.hostGone();
     startup.poll();
     managedHostRestarter.exited({ code, signal, listened: startup.hasListened(), migrated: startup.hasMigrated() });
   };
@@ -704,49 +739,75 @@ function installDesktopRequestBoundary(): void {
   );
 }
 
-function rendererCanNavigate(): boolean {
-  return !!mainWindow
-    && !mainWindow.isDestroyed()
-    && !mainWindow.webContents.isDestroyed()
-    && rendererReady;
-}
-
-async function ensureMainWindow(): Promise<BrowserWindow> {
-  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
-  if (creatingMainWindow) return creatingMainWindow;
-  const creation = createMainWindow();
-  creatingMainWindow = creation;
+/** The main window, or a new one if it was closed. */
+async function ensureWindow(): Promise<AppWindow> {
+  const main = windows.main();
+  if (main) return main;
+  if (creatingWindow) return creatingWindow;
+  const creation = createWindow();
+  creatingWindow = creation;
   try {
     return await creation;
   } finally {
-    if (creatingMainWindow === creation) creatingMainWindow = null;
+    if (creatingWindow === creation) creatingWindow = null;
   }
+}
+
+/** The free area of each display, the main one first. */
+function freeAreas(): Electron.Rectangle[] {
+  const main = screen.getPrimaryDisplay();
+  return [main, ...screen.getAllDisplays().filter(display => display.id !== main.id)].map(display => display.workArea);
+}
+
+/** The key of the tab that a jump is about (web: `tabKey` in workbench/model.ts). */
+function tabOf(target: DesktopNavigationTarget): string | null {
+  if (target.type === 'session' || target.type === 'message') {
+    const place = target.target;
+    if (place?.type === 'channel_entry') return `conversation:${place.channel_id}`;
+    if (place?.type === 'side_chat') return `sidechat:${place.sidechat_id}`;
+    return target.type === 'session' ? `chat:${target.sessionId}` : null;
+  }
+  // It is asked for where its session is.
+  if (target.type === 'schedule_confirmation') return `chat:${target.controlSessionId}`;
+  return null;
+}
+
+/** The small window that a jump leads to. All others lead to the main window. */
+function smallWindowFor(target: DesktopNavigationTarget): AppWindow | null {
+  if (target.type === 'tab') {
+    const front = windows.front();
+    // Those two are about the main window's tabs (question 153).
+    return front?.small && target.action !== 'new' && target.action !== 'reopen' ? front : null;
+  }
+  const tab = tabOf(target);
+  return tab ? windows.open().find(gian => gian.small && gian.tabs?.includes(tab)) ?? null : null;
 }
 
 async function activateDesktopNavigation(target: DesktopNavigationTarget): Promise<void> {
   if (desktopReplacementPending()) return;
-  pendingNavigationTarget = target;
-  let window: BrowserWindow;
+  const small = smallWindowFor(target);
+  const opening = small ? null : ensureWindow();
+  // The window is on the list at once, its page comes later and asks for this.
+  const gian = small ?? windows.main();
+  if (gian) gian.pendingTarget = target;
   try {
-    window = await ensureMainWindow();
+    await opening;
   } catch (error) {
     console.warn('[desktop] navigation window was not created', error);
     return;
   }
-  if (desktopReplacementPending() || pendingNavigationTarget !== target) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  if (!gian?.alive || desktopReplacementPending() || gian.pendingTarget !== target) return;
+  bringUp(gian.window);
   // A cold renderer may already have claimed this target through
-  // `desktop:navigation:ready` while createMainWindow was awaiting loadURL.
-  if (!rendererCanNavigate() || pendingNavigationTarget !== target) return;
+  // `desktop:navigation:ready` while createWindow was awaiting loadURL.
+  if (!gian.ready || gian.pendingTarget !== target) return;
   try {
-    window.webContents.send('desktop:navigation', target);
+    gian.send('desktop:navigation', target);
   } catch (error) {
     console.warn('[desktop] navigation delivery failed', error);
     return;
   }
-  if (pendingNavigationTarget !== target) return;
+  if (gian.pendingTarget !== target) return;
   markDeliveredInboxRead(target);
 }
 
@@ -907,7 +968,7 @@ function initializeDesktopServices(): void {
     onActivate: target => { void activateDesktopNavigation(target); },
   });
   notificationService.subscribe(state => {
-    if (rendererCanNavigate()) mainWindow?.webContents.send('desktop:notifications-state', state);
+    windows.tell('desktop:notifications-state', state);
   });
 
   appUpdateController = new AppUpdateController({
@@ -924,7 +985,7 @@ function initializeDesktopServices(): void {
     beforeInstall: disposeScreenshotController,
   });
   appUpdateController.subscribe(state => {
-    if (rendererCanNavigate()) mainWindow?.webContents.send('desktop:updater-state', state);
+    windows.tell('desktop:updater-state', state);
     showUpdateReadyNotification(state);
   });
   appUpdateController.start();
@@ -956,6 +1017,7 @@ function initializeDesktopServices(): void {
 }
 
 function stopDesktopServicesForExit(): void {
+  tabDrag.lose();
   menubarController?.pause();
   attentionClient?.stop();
   appUpdateController?.stop();
@@ -971,13 +1033,19 @@ function resumeDesktopServicesAfterCancelledExit(restartManagedHost: boolean): v
   attentionClient?.start();
   menubarController?.resume();
   appUpdateController?.start();
-  recoverPage(pageRecovery.resume());
+  resumePages();
 }
 
-function recoverPage(recovery: Promise<void>): void {
-  void recovery.catch(error => {
+function recoverPage(recovery: Promise<void> | undefined): void {
+  void recovery?.catch(error => {
     console.error('[desktop] failed to load the page again after a crash', error);
   });
+}
+
+/** A quit or a restart was cancelled: a page may have ended meanwhile. */
+function resumePages(): void {
+  for (const gian of windows.all()) recoverPage(gian.recovery?.resume());
+  for (const gian of windows.all()) reportWindowFocus(gian);
 }
 
 function disposeScreenshotController(): void {
@@ -1066,12 +1134,12 @@ function runAfterManagedHostExit(startReplacement: () => boolean | Promise<boole
     // The Host was confirmed gone, but the updater/relauncher itself failed.
     // Restore a packaged Host so the current window does not become stranded.
     resumeDesktopServicesAfterCancelledExit(hadLiveManagedHost);
-    // Native installation may have closed the main window before failing.
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      void ensureMainWindow().catch(error => {
+    // Native installation may have closed windows before failing. The small ones come with the main window.
+    if (!windows.main()) {
+      void ensureWindow().catch(error => {
         console.error('[desktop] failed to restore window after cancelled replacement', error);
       });
-    }
+    } else bringWindowsBack();
     showReplacementStartFailed();
     return false;
   }).finally(() => {
@@ -1089,23 +1157,21 @@ async function openExternal(candidate: string): Promise<void> {
 // #f7f7f5, dark is oklch(0.140 0.004 265) ≈ #08090b (Air-matched ramp). A
 // hardcoded light background made dark-theme users see a bright flash on
 // launch and reload before the renderer applied body[data-theme]. macOS
-// skips this entirely: createMainWindow uses a fully transparent base over
+// skips this entirely: createWindow uses a fully transparent base over
 // the system vibrancy instead, so this only serves non-macOS launches.
 function windowBackground(): string {
   return nativeTheme.shouldUseDarkColors ? '#08090b' : '#f7f7f5';
 }
 
-interface MainWindowCaptureState {
-  window: BrowserWindow;
-  wasVisible: boolean;
-  wasMinimized: boolean;
-  wasFocused: boolean;
+function bringUp(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 function revealMainWindow(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
+  bringUp(window);
   if (process.platform === 'darwin') app.focus({ steal: true });
   window.focus();
 }
@@ -1128,10 +1194,11 @@ async function showScreenPermissionHelp(): Promise<void> {
   }
 }
 
-/** Overlays and pins show one local page each: no navigation, no other
- * windows, no permissions. */
+/** Overlays, pins and the picture of a tab show one local page each: no
+ * navigation, no other windows, no permissions. */
 function createScreenshotWindow(options: BrowserWindowConstructorOptions): BrowserWindow {
   const window = new BrowserWindow(options);
+  window.excludedFromShownWindowsMenu = true;
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1169,41 +1236,21 @@ function createScreenshotController(): ScreenshotController {
       return systemPreferences.getMediaAccessStatus('screen') as ScreenPermissionStatus;
     },
     showScreenPermissionHelp,
-    prepareMainWindow: async () => {
-      const window = mainWindow;
-      if (!window || window.isDestroyed()) return null;
-      if (!screenshotPreferences.hideMainWindowDuringCapture) {
-        // Keep the Gian window visible: the frozen desktop then includes it,
-        // so the user can capture Gian's own surface too.
-        return { window, wasVisible: false, wasMinimized: false, wasFocused: false };
-      }
-      const state: MainWindowCaptureState = {
-        window,
-        wasVisible: window.isVisible(),
-        wasMinimized: window.isMinimized(),
-        wasFocused: window.isFocused(),
-      };
-      if (state.wasVisible) window.hide();
-      return state;
+    windowInFront: () => windows.front()?.id ?? null,
+    prepareMainWindow: async (windowId): Promise<WindowsAway<DesktopNavigationTarget> | null> => {
+      const gian = windows.find(windowId);
+      if (!gian) return null;
+      // Without hiding, the frozen desktop includes Gian's windows, so the user
+      // can capture Gian's own surface too.
+      return screenshotPreferences.hideMainWindowDuringCapture ? hideWindows(windows, gian) : { gian, hidden: [], order: [] };
     },
     restoreMainWindow: async (token, outcome) => {
-      const state = token as MainWindowCaptureState | null;
-      if (!state || state.window.isDestroyed()) return;
-      if (outcome === 'success') {
-        revealMainWindow(state.window);
-        return;
-      }
-      if (!state.wasVisible) return;
-      if (state.wasMinimized) {
-        state.window.minimize();
-        return;
-      }
-      if (state.wasFocused) revealMainWindow(state.window);
-      else state.window.showInactive();
+      const away = token as WindowsAway<DesktopNavigationTarget> | null;
+      if (away) showWindowsAgain(windows, away, outcome === 'success', revealMainWindow);
     },
     waitForDesktopToSettle: token => {
-      const state = token as MainWindowCaptureState | null;
-      return state?.wasVisible
+      const away = token as WindowsAway<DesktopNavigationTarget> | null;
+      return away?.hidden.length
         ? new Promise(resolve => setTimeout(resolve, 100))
         : Promise.resolve();
     },
@@ -1228,20 +1275,20 @@ function createScreenshotController(): ScreenshotController {
       clipboard.writeImage(clipboardImage);
       return clipboardImage;
     },
-    onImCancelled: () => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:screenshot:im-cancelled');
+    onImCancelled: windowId => {
+      windows.find(windowId)?.send('desktop:screenshot:im-cancelled');
     },
-    onCaptured: (capture: GianScreenshotCapture) => {
-      const window = mainWindow;
-      if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-      revealMainWindow(window);
-      window.webContents.send('desktop:screenshot:captured', capture);
+    onCaptured: (capture: GianScreenshotCapture, windowId) => {
+      const gian = windows.find(windowId);
+      if (!gian) return;
+      revealMainWindow(gian.window);
+      gian.send('desktop:screenshot:captured', capture);
     },
-    onError: (error: GianScreenshotErrorCode) => {
-      const window = mainWindow;
-      if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-      if (error === 'no-target' || error === 'capture-failed') revealMainWindow(window);
-      window.webContents.send('desktop:screenshot:error', error);
+    onError: (error: GianScreenshotErrorCode, windowId) => {
+      const gian = windows.find(windowId) ?? windows.front();
+      if (!gian) return;
+      if (error === 'no-target' || error === 'capture-failed') revealMainWindow(gian.window);
+      gian.send('desktop:screenshot:error', error);
     },
     onTiming: line => { void logTiming(logDirectory(), line); },
   });
@@ -1283,25 +1330,28 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
+/** The window's page says nothing about what it shows: a local page, or none. */
+function showsNoSession(gian: AppWindow): void {
+  if (gian.alive) notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] }, gian.id);
+}
+
 /** Local page shown while the Host starts, so the window never opens on an
  *  error just because the Host is still preparing (first-run Runtime copy). */
-async function showStarting(window: BrowserWindow): Promise<void> {
+async function showStarting(gian: AppWindow): Promise<void> {
   const loaded = await loadLocalFileSafely(
-    window,
-    join(app.getAppPath(), 'renderer', 'starting.html'),
+    gian.window,
+    startingPage,
     { isQuitting: () => desktopQuitting },
   );
-  if (loaded && mainWindow === window) {
-    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
-  }
+  if (loaded) showsNoSession(gian);
 }
 
 async function showUnavailable(
-  window: BrowserWindow,
+  gian: AppWindow,
   reason: 'host' | 'web' | 'exited' | 'stopped' | 'crashed',
 ): Promise<void> {
-  if (mainWindow === window) browserController?.hideViews();
-  const loaded = await loadLocalFileSafely(window, unavailablePage, {
+  if (browserHome.has(gian)) browserController?.hideViews();
+  const loaded = await loadLocalFileSafely(gian.window, unavailablePage, {
     isQuitting: () => desktopQuitting,
     query: {
       host: targets.hostUrl,
@@ -1312,15 +1362,14 @@ async function showUnavailable(
   // No Gian renderer will perform the visibility handshake on this local
   // error page. Treat every Session as background so attention is not queued
   // indefinitely while the Host/Web surface is unavailable.
-  if (loaded && mainWindow === window) {
-    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
-  }
+  if (loaded) showsNoSession(gian);
 }
 
-async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
+async function loadGianSurface(gian: AppWindow): Promise<boolean> {
+  const { window } = gian;
   if (desktopQuitting || desktopReplacementPending() || !isWindowUsable(window, desktopQuitting)) return false;
-  if (loadingSurface?.window === window) return loadingSurface.promise;
-  if (mainWindow === window) screenshotController?.invalidateTarget();
+  if (gian.loading) return gian.loading;
+  screenshotController?.invalidateTarget(gian.id);
 
   const promise = (async () => {
     const isolatedDataOverride = Boolean(process.env['GIAN_DATA_DIR']?.trim())
@@ -1351,7 +1400,7 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
       targets.manageHost ? managedInstanceId : undefined, app.getVersion());
     let startingShown = false;
     if (!healthyNow && isWindowUsable(window, desktopQuitting)) {
-      await showStarting(window).then(() => { startingShown = true; }, () => undefined);
+      await showStarting(gian).then(() => { startingShown = true; }, () => undefined);
     }
     const emitStartupStatus = () => {
       if (!hostStartupProgress) return;
@@ -1382,21 +1431,26 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
     if (!isWindowUsable(window, desktopQuitting)) return false;
 
     if (!readiness.ready) {
-      await showUnavailable(window, readiness.exited ? 'exited' : 'host');
+      await showUnavailable(gian, readiness.exited ? 'exited' : 'host');
       return false;
     }
 
-    return loadSurfaceUrlSafely(window, targets.webUrl, {
+    const loaded = await loadSurfaceUrlSafely(window, targets.webUrl, {
       isQuitting: () => desktopQuitting,
-      onUnavailable: () => showUnavailable(window, 'web'),
+      onUnavailable: () => showUnavailable(gian, 'web'),
     });
+    // What was missing is there: nobody has to press Retry in each window. A page
+    // that kept crashing waits for that: two of them would load each other for ever.
+    const crashed = ({ window: { webContents } }: AppWindow) => webContents.getURL().includes('reason=crashed');
+    if (loaded) for (const other of windowsWithoutGian()) if (other !== gian && !crashed(other)) void loadGianSurface(other);
+    return loaded;
   })();
-  loadingSurface = { window, promise };
+  gian.loading = promise;
 
   try {
     return await promise;
   } finally {
-    if (loadingSurface?.promise === promise) loadingSurface = null;
+    if (gian.loading === promise) gian.loading = null;
   }
 }
 
@@ -1416,7 +1470,8 @@ function buildApplicationMenu(): void {
           label: 'Reconnect',
           accelerator: 'CmdOrCtrl+R',
           click: () => {
-            if (isWindowUsable(mainWindow, desktopQuitting) && mainWindow) void loadGianSurface(mainWindow);
+            const gian = windows.front();
+            if (gian) void loadGianSurface(gian);
           },
         },
         {
@@ -1475,17 +1530,17 @@ function buildApplicationMenu(): void {
         {
           label: 'Actual Size',
           accelerator: 'CmdOrCtrl+0',
-          click: () => { setMainWindowZoom(DEFAULT_ZOOM_PERCENT); },
+          click: () => { stepZoom(() => DEFAULT_ZOOM_PERCENT); },
         },
         {
           label: 'Zoom In',
           accelerator: 'CmdOrCtrl+Plus',
-          click: () => { changeMainWindowZoom(1); },
+          click: () => { stepZoom(percent => stepZoomPercent(percent, 1)); },
         },
         {
           label: 'Zoom Out',
           accelerator: 'CmdOrCtrl+-',
-          click: () => { changeMainWindowZoom(-1); },
+          click: () => { stepZoom(percent => stepZoomPercent(percent, -1)); },
         },
         { type: 'separator' },
         { role: 'togglefullscreen' },
@@ -1498,7 +1553,8 @@ function buildApplicationMenu(): void {
       ],
     },
     {
-      label: 'Window',
+      // The role is what makes macOS list the windows in it.
+      role: 'window',
       submenu: [
         { role: 'minimize' },
         { role: 'zoom' },
@@ -1516,23 +1572,28 @@ function buildApplicationMenu(): void {
 
 /** Whether the owner has the window in front of them: what it shows is then read,
  *  and no notification says it (v0.8.7). */
-function reportWindowFocus(window: BrowserWindow): void {
-  if (mainWindow !== window || window.isDestroyed()) return;
-  const focused = window.isFocused();
-  notificationService?.setWindowFocused(focused);
-  if (rendererReady) window.webContents.send('desktop:window-focus', focused);
+function reportWindowFocus(gian: AppWindow): void {
+  if (!gian.alive) return;
+  const focused = gian.window.isFocused();
+  // At a quit the windows close, and each time another one gets the focus: nobody turned to that one.
+  if (focused && (desktopQuitting || desktopReplacementPending())) return;
+  if (focused) {
+    windows.used(gian);
+    windowPlaces.used(gian.id);
+  }
+  notificationService?.setWindowFocused(focused, gian.id);
+  if (gian.ready) gian.send('desktop:window-focus', focused);
 }
 
-async function createMainWindow(): Promise<BrowserWindow> {
-  rendererReady = false;
-  rendererDocumentReady = false;
-  notificationService?.resetContext();
+/** A window of Gian, not on the screen and without a page yet.
+ *  @param place a small window's. */
+function makeWindow(place?: WindowPlace): AppWindow {
+  const id = place?.id ?? randomUUID(), stood = place ?? windowPlaces.mainPlace(), least = place ? SMALLEST_WINDOW : SMALLEST_MAIN;
   const window = new BrowserWindow({
     ...resolveDesktopWindowChrome(process.platform),
-    width: 1440,
-    height: 960,
-    minWidth: 960,
-    minHeight: 640,
+    ...(stood ? onScreen(stood.bounds, freeAreas()) : { width: 1440, height: 960 }),
+    minWidth: least.width,
+    minHeight: least.height,
     show: false,
     title: displayName,
     // macOS gets the liquid-glass frame: a fully transparent base over the
@@ -1552,6 +1613,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
         `--gian-desktop-variant=${applicationIdentity.variant}`,
         `--gian-desktop-signed-release=${signedProductionRelease ? 'true' : 'false'}`,
         `--gian-desktop-version=${app.getVersion()}`,
+        `--gian-window-id=${id}`,
+        ...(place ? ['--gian-window-small'] : []),
       ],
       contextIsolation: true,
       nodeIntegration: false,
@@ -1561,25 +1624,119 @@ async function createMainWindow(): Promise<BrowserWindow> {
       spellcheck: true,
     },
   });
-  window.on('page-title-updated', event => {
-    event.preventDefault();
-    window.setTitle(displayName);
-  });
+  // The window's own page says what it is called (desktop:windows:report), not a page's title.
+  window.on('page-title-updated', event => { event.preventDefault(); });
+  window.webContents.on('did-navigate', () => { window.setTitle(displayName); });
   if (applicationIdentity.name !== 'Gian') {
     window.webContents.on('did-finish-load', () => {
       void window.webContents.executeJavaScript(`document.title = ${JSON.stringify(applicationIdentity.name)}`).catch(() => {});
     });
   }
-  mainWindow = window;
-  const reportFocus = () => { reportWindowFocus(window); };
+  const gian: AppWindow = new GianWindow(id, window, !!place);
+  gian.recovery = recoveryOf(gian);
+  windows.add(gian, gian.small);
+  notificationService?.resetContext(gian.id);
+  const reportFocus = () => { reportWindowFocus(gian); };
   window.on('focus', reportFocus);
   window.on('blur', reportFocus);
   window.on('show', reportFocus);
   window.on('hide', reportFocus);
   window.on('minimize', reportFocus);
   window.on('restore', reportFocus);
+  firstPress.watch(gian);
+  hardenWebContents(window.webContents);
+  installDesktopTitlebar(window, titlebarCss, error => {
+    console.error('[desktop] failed to install titlebar styles', error);
+  });
+  window.webContents.on(
+    'did-start-navigation',
+    (_event, url, _isInPlace, isMainFrame) => {
+      if (
+        isMainFrame
+        && (isTrustedDesktopUrl(url, targets) || url.startsWith('file:'))
+      ) {
+        screenshotController?.invalidateTarget(gian.id);
+      }
+      if (isMainFrame) {
+        gian.pageGone();
+        asks.gone(gian);
+        tabDrag.gone(gian);
+        firstPress.forget(gian);
+        notificationService?.resetContext(gian.id);
+      }
+    },
+  );
+  window.webContents.on('dom-ready', () => {
+    gian.documentReady = true;
+    // The start pages have a zoom of their own.
+    centreWindowControls(window);
+  });
+  window.webContents.on('render-process-gone', () => {
+    screenshotController?.invalidateTarget(gian.id);
+    gian.pageGone();
+    asks.gone(gian);
+    tabDrag.gone(gian);
+    firstPress.forget(gian);
+    showsNoSession(gian);
+    // Not inside this event: a load that starts here takes the whole app down.
+    setImmediate(() => { recoverPage(gian.recovery?.crashed()); });
+  });
+  window.on('unresponsive', () => { showsNoSession(gian); });
+  window.webContents.on('did-create-window', child => {
+    hardenWebContents(child.webContents);
+  });
+  if (place) keepPlace(gian);
+  window.on('close', event => {
+    if (!event.defaultPrevented && browserHome.has(gian) && !desktopQuitting && !desktopReplacementPending()) browserController?.beforeClose();
+  });
+  window.on('closed', () => {
+    screenshotController?.invalidateTarget(gian.id);
+    gian.remoteTransport?.close();
+    asks.gone(gian, true);
+    tabDrag.gone(gian);
+    windows.remove(gian);
+    if (elementFor?.gian === gian) {
+      if (browserController?.getPageReference(elementFor.tabId)) void browserController.setInspectMode(elementFor.tabId, false);
+      elementFor = null;
+    }
+    if (browserHome.has(gian)) { if (desktopQuitting || desktopReplacementPending()) endBrowser(); else passBrowserOn(); }
+    passTerminalsOn(gian);
+    notificationService?.forgetWindow(gian.id);
+    tellOfWindows();
+  });
+  return gian;
+}
+
+/** The main window. */
+async function createWindow(): Promise<AppWindow> {
+  const full = windowPlaces.mainPlace()?.maximized === true;
+  const gian = makeWindow();
+  const { window } = gian;
+  const show = () => { showWindowIfAlive(window, desktopQuitting, () => { if (full) window.maximize(); }); };
+  windowPlaces.mainOpens(window);
+  window.once('show', () => { windowPlaces.mainOpens(window); });
+  followPlace(gian, MAIN_PLACE);
+  // It takes the Browser, unless a small window shows it, or is still to come back with it.
+  if (browserHome.window ? !browserController?.isOpen() : !windowPlaces.browserWindow()) void browserHome.moveTo(gian);
+  await startBrowser();
+  window.once('ready-to-show', show);
+  await loadGianSurface(gian);
+  show();
+  return gian;
+}
+
+/** Its window goes. The Browser goes on, with its pages, in the main one, or in the one in front without that. */
+function passBrowserOn(): void {
+  void browserHome.moveTo(windows.main() ?? windows.front());
+}
+
+const startBrowser = (): Promise<void> => (browserStart ??= makeBrowser());
+
+/** The one Browser: its tabs, its pages, and what an agent does in them. Its window can change (browser-home.ts). */
+async function makeBrowser(): Promise<void> {
+  const tellWindow = (channel: string, ...args: unknown[]) => { browserHome.window?.send(`desktop:browser:${channel}`, ...args); };
   const controller = new BrowserController({
-    window,
+    window: browserHome.window?.window ?? null,
     hostUrl: targets.hostUrl,
     desktopToken,
     stateStore: new FileBrowserStateStore(join(app.getPath('userData'), 'browser-state.json')),
@@ -1593,7 +1750,9 @@ async function createMainWindow(): Promise<BrowserWindow> {
         candidate: process.env.GIAN_DESKTOP_SMOKE_EXTENSION_DIR,
       });
       if (smokeExtension) return smokeExtension;
-      const result = await dialog.showOpenDialog(window, {
+      const asking = browserHome.window;
+      if (!asking) return null;
+      const result = await dialog.showOpenDialog(asking.window, {
         title: 'Load unpacked Browser extension',
         properties: ['openDirectory'],
       });
@@ -1616,61 +1775,17 @@ async function createMainWindow(): Promise<BrowserWindow> {
     },
     revealPath: path => shell.showItemInFolder(path),
     openExternalUrl: openExternal,
-    onTabsChanged: tabs => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:tabs', tabs);
-      }
-    },
-    onState: (tabId, state) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:state', tabId, state);
-      }
-    },
-    onFind: (tabId, result) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:find-result', tabId, result);
-      }
-    },
-    onFindRequested: tabId => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:find-requested', tabId);
-      }
-    },
-    onAddressRequested: tabId => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:address-requested', tabId);
-      }
-    },
-    onTabCycleRequested: (tabId, direction) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:tab-cycle-requested', tabId, direction);
-      }
-    },
-    onDownloadsChanged: snapshot => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:downloads', snapshot);
-      }
-    },
-    onPermissionsChanged: snapshot => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:permissions', snapshot);
-      }
-    },
-    onExtensionsChanged: snapshot => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:extensions', snapshot);
-      }
-    },
-    onPresentationRequested: tabId => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:presentation-requested', tabId);
-      }
-    },
-    onElement: (tabId, capture) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('desktop:browser:element', tabId, capture);
-      }
-    },
+    onTabsChanged: tabs => { tellWindow('tabs', tabs); },
+    onState: (tabId, state) => { tellWindow('state', tabId, state); },
+    onFind: (tabId, result) => { tellWindow('find-result', tabId, result); },
+    onFindRequested: tabId => { tellWindow('find-requested', tabId); },
+    onAddressRequested: tabId => { tellWindow('address-requested', tabId); },
+    onTabCycleRequested: (tabId, direction) => { tellWindow('tab-cycle-requested', tabId, direction); },
+    onDownloadsChanged: snapshot => { tellWindow('downloads', snapshot); },
+    onPermissionsChanged: snapshot => { tellWindow('permissions', snapshot); },
+    onExtensionsChanged: snapshot => { tellWindow('extensions', snapshot); },
+    onPresentationRequested: tabId => { tellWindow('presentation-requested', tabId); },
+    onElement: (tabId, capture) => { elementFor?.gian.send('desktop:browser:element', tabId, capture); },
   });
   browserController = controller;
   const cdpEndpoint = new BrowserCdpEndpoint(controller);
@@ -1681,119 +1796,249 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
   if (await agentBrowser.available()) {
     await cdpEndpoint.start();
+    // Gian quits already.
+    if (browserController !== controller) { void cdpEndpoint.close().catch(() => {}); return; }
     browserCdpEndpoint = cdpEndpoint;
   }
+  if (browserController !== controller) return;
   browserAutomationService = new BrowserAutomationService(controller, agentBrowser);
-
-  hardenWebContents(window.webContents);
-  installDesktopTitlebar(window, titlebarCss, error => {
-    console.error('[desktop] failed to install titlebar styles', error);
-  });
-  window.webContents.on(
-    'did-start-navigation',
-    (_event, url, _isInPlace, isMainFrame) => {
-      if (
-        isMainFrame
-        && (isTrustedDesktopUrl(url, targets) || url.startsWith('file:'))
-      ) {
-        screenshotController?.invalidateTarget();
-      }
-      if (mainWindow === window && isMainFrame) {
-        rendererReady = false;
-        rendererDocumentReady = false;
-        notificationService?.resetContext();
-      }
-    },
-  );
-  window.webContents.on('dom-ready', () => {
-    if (mainWindow === window) rendererDocumentReady = true;
-    // The start pages have a zoom of their own.
-    centreWindowControls(window);
-  });
-  window.webContents.on('render-process-gone', () => {
-    screenshotController?.invalidateTarget();
-    if (mainWindow !== window) return;
-    rendererReady = false;
-    rendererDocumentReady = false;
-    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
-    // Not inside this event: a load that starts here takes the whole app down.
-    setImmediate(() => { recoverPage(pageRecovery.crashed()); });
-  });
-  window.on('unresponsive', () => {
-    if (mainWindow !== window) return;
-    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
-  });
-  window.webContents.on('did-create-window', child => {
-    hardenWebContents(child.webContents);
-  });
-  window.once('ready-to-show', () => { showWindowIfAlive(window, desktopQuitting); });
-  window.on('closed', () => {
-    screenshotController?.invalidateTarget();
-    remoteTransport?.close();
-    remoteTransport = null;
-    if (browserCdpEndpoint) void browserCdpEndpoint.close().catch(() => {});
-    browserCdpEndpoint = null;
-    controller.destroy();
-    if (browserAutomationService) browserAutomationService = null;
-    if (browserController === controller) browserController = null;
-    if (mainWindow === window) mainWindow = null;
-    if (mainWindow === null) {
-      rendererReady = false;
-      rendererDocumentReady = false;
-      notificationService?.setWindowFocused(false);
-    }
-    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
-  });
-
-  await loadGianSurface(window);
-  showWindowIfAlive(window, desktopQuitting);
-  return window;
 }
 
-ipcMain.handle('desktop:remote-transport:request', async (event, input: RemoteNativeRequest) => {
-  if (!isMainWindowSender(event.sender)) throw new Error('remote caller denied');
-  return desktopRemoteTransport().request(input);
-});
-ipcMain.handle('desktop:remote-transport:cancel', (event, id: unknown) => {
-  if (!isMainWindowSender(event.sender) || typeof id !== 'string') return false;
-  return desktopRemoteTransport().cancelRequest(id);
-});
-ipcMain.handle('desktop:remote-transport:open-socket', async (event, origin: unknown) => {
-  if (!isMainWindowSender(event.sender) || typeof origin !== 'string') throw new Error('remote caller denied');
-  return desktopRemoteTransport().openSocket(origin);
-});
-ipcMain.handle('desktop:remote-transport:send-socket', (event, id: unknown, data: unknown) => {
-  if (!isMainWindowSender(event.sender) || typeof id !== 'string' || typeof data !== 'string') return false;
-  return desktopRemoteTransport().sendSocket(id, data);
-});
-ipcMain.handle('desktop:remote-transport:close-socket', (event, id: unknown) => {
-  if (!isMainWindowSender(event.sender) || typeof id !== 'string') return false;
-  return desktopRemoteTransport().closeSocket(id);
+/** With Gian. Its tabs come back at the next start. */
+function endBrowser(): void {
+  if (browserCdpEndpoint) void browserCdpEndpoint.close().catch(() => {});
+  browserCdpEndpoint = null;
+  browserAutomationService = null;
+  browserController?.destroy();
+  browserController = null;
+  browserStart = null;
+  browserHome.window = null;
+}
+
+// ─── Small windows (v0.8.8): tabs that were taken out of another window ─────
+
+/** Where it stands is known from now on. */
+function followPlace(gian: AppWindow, as: string): void {
+  const { window } = gian;
+  const moved = () => { if (!tabDrag.moves(gian)) windowPlaces.moved(as, window); };
+  window.on('move', moved);
+  window.on('resize', moved);
+  window.on('close', () => { windowPlaces.settle(); });
+}
+
+/** A small window comes back where it stood, until somebody closes it. */
+function keepPlace(gian: AppWindow): void {
+  followPlace(gian, gian.id);
+  gian.window.on('close', event => {
+    if (desktopQuitting || desktopReplacementPending()) return;
+    // Its page closes the tabs: one that isn't saved asks first. The page says when the window can go.
+    if (!gian.leaving && gian.listening) {
+      event.preventDefault();
+      void asks.ask(gian, 'close', [], 3_000).then(heard => { if (heard === null) leave(gian); });
+      return;
+    }
+    windowPlaces.close(gian.id);
+  });
+}
+
+/** A tab on its way out of its window, while somebody drags it. */
+const tabDrag = new TabDrag<DesktopNavigationTarget>({
+  windows,
+  asks,
+  pointer: () => screen.getCursorScreenPoint(),
+  areaAt: point => screen.getDisplayNearestPoint(point).workArea,
+  openPicture: async (gian, { radius, ...part }) =>
+    openTabPicture(await gian.window.webContents.capturePage(part, { stayHidden: true }), { ...part, radius }, createScreenshotWindow),
+  stands: gian => { windowPlaces.moved(gian.id, gian.window); },
 });
 
-ipcMain.handle('desktop:retry-connection', async event => {
-  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
-  return loadGianSurface(mainWindow);
+/** A tab of a window that is behind can be dragged at once (first-press.ts). */
+const addon = join(process.resourcesPath, 'runtime', HAPTICS_ADDON);
+const firstPress = new FirstPress<DesktopNavigationTarget>({ asks, addon });
+
+/** Its last tab is gone. `busy`: the page finishes what somebody sent, out of sight, and says so then. */
+function leave(gian: AppWindow, busy = false): void {
+  gian.leaving = true;
+  windowPlaces.close(gian.id);
+  if (browserHome.has(gian)) passBrowserOn();
+  passTerminalsOn(gian);
+  tellOfWindows();
+  if (!busy) { gian.window.close(); return; }
+  hideWindow(gian.window);
+  setTimeout(() => { if (gian.alive) gian.window.close(); }, 120_000).unref();
+}
+
+const windowTerminals = new WindowTerminals<DesktopNavigationTarget>(windows, asks);
+
+/** What runs in the terminals of a window that goes, goes on (window-terminals.ts). */
+function passTerminalsOn(gian: AppWindow): void {
+  if (!desktopQuitting && !desktopReplacementPending()) windowTerminals.passOn(gian);
+}
+
+/** Every page knows which windows there are and what is a tab where. Those that still come back are named too. */
+function windowList(): GianWindowInfo[] {
+  const open = windows.open();
+  return [
+    ...open.map(({ id, small, tabs, terminals }) => ({ id, small, tabs: [...tabs ?? []], terminals })),
+    ...windowPlaces.all().filter(({ id }) => !open.some(gian => gian.id === id)).map(({ id }) => ({ id, small: true, tabs: [] })),
+  ];
+}
+
+function tellOfWindows(): void {
+  if (!desktopQuitting) for (const gian of windows.open()) if (gian.listening) gian.send('desktop:windows:changed', windowList());
+}
+
+/** The small windows that were there before, behind the main one. */
+function bringWindowsBack(): void {
+  if (desktopQuitting || desktopReplacementPending()) return;
+  const missing = windowPlaces.all().filter(({ id }) => !windows.find(id));
+  if (missing.length === 0) return;
+  const full = new WeakSet<BrowserWindow>(), withBrowser = browserHome.window ? null : windowPlaces.browserWindow();
+  const back = missing.map(place => {
+    const gian = makeWindow(place);
+    if (place.maximized) full.add(gian.window);
+    if (place.id === withBrowser) void browserHome.moveTo(gian);
+    void loadGianSurface(gian).catch(error => { console.error('[desktop] a window did not come back', error); });
+    return gian;
+  });
+  // It ended with its window when an update was to start, and didn't.
+  void startBrowser().catch(error => { console.error('[desktop] the Browser did not start again', error); });
+  // One that has nothing to show any more closes itself.
+  void Promise.all(back.map(({ window }) => new Promise<void>(resolve => {
+    window.once('ready-to-show', () => { resolve(); });
+    window.once('closed', () => { resolve(); });
+  }))).then(() => {
+    if (desktopQuitting) return;
+    // Its size before is the one that macOS knows then for the next double click on the title bar.
+    showBehind(windows.main()?.window, back.filter(gian => gian.alive && !gian.leaving).map(({ window }) => window),
+      window => { if (full.has(window)) window.maximize(); });
+  });
+}
+
+/** A new small window for what `opener` gives away. It is on the screen once its page has it, else it never was. */
+async function giveToNewWindow(opener: AppWindow, what: string, args: unknown[], size: unknown): Promise<unknown> {
+  const { width, height } = (size ?? {}) as { width?: unknown; height?: unknown };
+  const from = opener.window.getNormalBounds(), zoom = opener.window.webContents.getZoomFactor();
+  const px = (value: unknown, other: number) => (typeof value === 'number' && Number.isFinite(value) ? value * zoom : other);
+  const content = { width: px(width, from.width), height: px(height, from.height) };
+  const drop = tabDrag.dropped(opener);
+  let bounds = drop ? underPointer(drop.at, drop.grip, { x: 0, y: 0, width: drop.grip.x }, content, drop.area)
+    : besideWindow(from, content, freeAreas(), windows.open().map(({ window }) => window.getNormalBounds()));
+  const gian = makeWindow({ id: randomUUID(), bounds }), { window } = gian;
+  const loaded = loadGianSurface(gian);
+  const taken = await Promise.race([
+    asks.ask(gian, what, args),
+    loaded.then(there => (there ? new Promise<never>(() => {}) : null), () => null),
+  ]);
+  if (!taken || !gian.alive || desktopQuitting || desktopReplacementPending()) {
+    if (gian.alive) window.destroy();
+    return null;
+  }
+  // Only the page knows where in its row the tab stands.
+  const tab = taken as { x?: unknown; y?: unknown; width?: unknown };
+  if (drop) {
+    bounds = underPointer(drop.at, drop.grip, { x: px(tab.x, 0), y: px(tab.y, 0), width: px(tab.width, drop.grip.x) }, content, drop.area);
+    window.setBounds(bounds);
+  }
+  windowPlaces.open({ id: gian.id, bounds });
+  tellOfWindows();
+  bringUp(window);
+  return true;
+}
+
+gianIpc.handle('desktop:windows:ask', null, async ({ gian }, to: unknown, what: unknown, args: unknown, how: unknown) => {
+  if (typeof what !== 'string' || !Array.isArray(args) || desktopQuitting || desktopReplacementPending()) return null;
+  const { size, quiet } = (how ?? {}) as { size?: unknown; quiet?: unknown };
+  if (to === 'new') return giveToNewWindow(gian, what, args, size);
+  const there = to === 'main' ? windows.main() : windows.find(to);
+  if (!there && to !== 'main') return null;
+  // A new main window is on the list at once, and shows itself when there is something to see.
+  if (!there) void ensureWindow().catch(error => { console.error('[desktop] the main window did not open', error); });
+  const other = there ?? windows.main();
+  if (!other || other === gian) return null;
+  if (there && quiet !== true) bringUp(there.window);
+  return asks.ask(other, what, args);
 });
 
-ipcMain.handle('desktop:open-logs', async event => {
-  if (!mainWindow || event.sender !== mainWindow.webContents) return 'denied';
-  return shell.openPath(logDirectory());
+/** A tab is dragged beyond the window's edge (tab-drag.ts), or could be taken with the first press. */
+gianIpc.handle('desktop:windows:drag', null, ({ gian }, step: unknown, value: unknown) => {
+  if (desktopQuitting || desktopReplacementPending()) return null;
+  switch (step) {
+    case 'start': return tabDrag.start(gian, value);
+    case 'picture': return tabDrag.picture(gian, value);
+    case 'sign': tabDrag.sign(gian); return null;
+    case 'back': tabDrag.back(gian); return null;
+    case 'drop': return tabDrag.drop(gian);
+    case 'end': tabDrag.end(gian, value === true); return null;
+    case 'places': firstPress.report(gian, value); return null;
+    default: return null;
+  }
 });
+// Nobody holds a tab while the Mac is locked or asleep.
+powerMonitor.on('lock-screen', () => { tabDrag.lose(); });
+powerMonitor.on('suspend', () => { tabDrag.lose(); });
+
+gianIpc.on('desktop:windows:answer', ({ gian }, id: unknown, value: unknown) => { asks.answer(gian, id, value); });
+
+/** The page's code listens to the other windows' from now on. */
+gianIpc.handle('desktop:windows:listen', null, ({ gian }) => {
+  const asked = asks.listening(gian);
+  const terminals = windowTerminals.of(gian);
+  return { windows: windowList(), asked, terminals };
+});
+
+/** What the window's tabs are, what it is called, and which terminals it has. */
+gianIpc.on('desktop:windows:report', ({ gian, window }, tabs: unknown, name: unknown, shells: unknown) => {
+  if (!Array.isArray(tabs) || !tabs.every(tab => typeof tab === 'string')) return;
+  const title = windowTitle(name, displayName);
+  if (window.getTitle() !== title) window.setTitle(title);
+  const terminals = readTerminals(shells);
+  if (gian.tabs?.join('\n') === tabs.join('\n') && JSON.stringify(terminals) === JSON.stringify(gian.terminals)) return;
+  gian.tabs = tabs;
+  gian.terminals = terminals;
+  tellOfWindows();
+  // An older version's page doesn't report. The windows it doesn't know wait for one that does.
+  if (!gian.small) bringWindowsBack();
+});
+
+gianIpc.on('desktop:windows:close', ({ gian }, busy: unknown) => { if (gian.small) leave(gian, busy === true); });
+
+gianIpc.handle('desktop:remote-transport:request', () => { throw new Error('remote caller denied'); }, async ({ gian }, input: unknown) => {
+  return remoteTransportOf(gian).request(input as RemoteNativeRequest);
+});
+gianIpc.handle('desktop:remote-transport:cancel', false, ({ gian }, id: unknown) => {
+  if (typeof id !== 'string') return false;
+  return remoteTransportOf(gian).cancelRequest(id);
+});
+gianIpc.handle('desktop:remote-transport:open-socket', () => { throw new Error('remote caller denied'); }, async ({ gian }, origin: unknown) => {
+  if (typeof origin !== 'string') throw new Error('remote caller denied');
+  return remoteTransportOf(gian).openSocket(origin);
+});
+gianIpc.handle('desktop:remote-transport:send-socket', false, ({ gian }, id: unknown, data: unknown) => {
+  if (typeof id !== 'string' || typeof data !== 'string') return false;
+  return remoteTransportOf(gian).sendSocket(id, data);
+});
+gianIpc.handle('desktop:remote-transport:close-socket', false, ({ gian }, id: unknown) => {
+  if (typeof id !== 'string') return false;
+  return remoteTransportOf(gian).closeSocket(id);
+});
+
+gianIpc.handle('desktop:retry-connection', false, ({ gian }) => loadGianSurface(gian));
+
+gianIpc.handle('desktop:open-logs', 'denied', () => shell.openPath(logDirectory()));
 
 // Option-click on a web link (0.8.3 WS-1). The handler parses the URL again
 // and hands only http(s) to the OS; everything else is refused.
-ipcMain.handle('desktop:open-external-url', createOpenExternalLinkHandler({
-  isTrustedSender: isMainWindowSender,
+const openExternalLink = createOpenExternalLinkHandler({
   openExternal: url => shell.openExternal(url),
   onError: error => console.error('[desktop] failed to open a link in the default browser', error),
-}));
+});
+gianIpc.handle('desktop:open-external-url', false, (_caller, url) => openExternalLink(url));
 
 // Quick Look (0.7.0): the macOS previewer shows documents the app cannot
 // render itself (spreadsheets, slides, PDFs, media). Only an existing local
 // regular file is ever handed over; nothing else is opened or executed.
-ipcMain.handle('desktop:quick-look', (event, path: unknown) => {
-  if (!mainWindow || !isMainWindowSender(event.sender)) return 'denied';
+gianIpc.handle('desktop:quick-look', 'denied', ({ window }, path: unknown) => {
   if (process.platform !== 'darwin') return 'unsupported';
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return 'invalid';
   try {
@@ -1801,15 +2046,14 @@ ipcMain.handle('desktop:quick-look', (event, path: unknown) => {
   } catch {
     return 'missing';
   }
-  mainWindow.previewFile(path, basename(path));
+  window.previewFile(path, basename(path));
   return 'shown';
 });
 
-ipcMain.handle('desktop:restart-app', async event => {
-  if (!isMainWindowSender(event.sender)) {
-    console.error('[desktop] restart rejected from a non-main renderer');
-    return false;
-  }
+gianIpc.handle('desktop:restart-app', () => {
+  console.error('[desktop] restart rejected from a non-main renderer');
+  return false;
+}, () => {
   return runAfterManagedHostExit(() => {
     // Reply to the renderer before quitting. GianDev's Host is externally
     // owned, so the drain above is an immediate no-op in development.
@@ -1819,34 +2063,25 @@ ipcMain.handle('desktop:restart-app', async event => {
   });
 });
 
-ipcMain.handle('desktop:zoom:get', event => {
-  if (!isMainWindowSender(event.sender)) return null;
-  return currentMainWindowZoom();
-});
+gianIpc.handle('desktop:zoom:get', null, ({ gian }) => windowZoom(gian));
 
-ipcMain.handle('desktop:zoom:set', (event, percent: unknown) => {
-  if (!isMainWindowSender(event.sender)) return null;
-  return setMainWindowZoom(percent);
-});
+gianIpc.handle('desktop:zoom:set', null, (_caller, percent: unknown) => setZoom(percent));
 
 const computerUsePermissionDependencies = {
   openSettings: (pane: 'Privacy_ScreenCapture' | 'Privacy_Accessibility') =>
     shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`),
 };
 
-ipcMain.handle('desktop:computer-use:request-permissions', event => {
-  if (!isMainWindowSender(event.sender)) return { supported: false };
+gianIpc.handle('desktop:computer-use:request-permissions', { supported: false }, () => {
   return requestComputerUsePermissions(process.platform, findCuaDriver, computerUseController?.runProbe);
 });
 
-ipcMain.handle('desktop:computer-use:open-permission-settings', event => {
-  if (!isMainWindowSender(event.sender)) return { supported: false };
+gianIpc.handle('desktop:computer-use:open-permission-settings', { supported: false }, () => {
   return openComputerUsePermissionSettings(computerUsePermissionDependencies);
 });
 
-ipcMain.handle('desktop:resources:pick', async event => {
-  if (!mainWindow || !isMainWindowSender(event.sender)) return null;
-  const result = await dialog.showOpenDialog(mainWindow, {
+gianIpc.handle('desktop:resources:pick', null, async ({ window }) => {
+  const result = await dialog.showOpenDialog(window, {
     title: 'Add files and folders',
     buttonLabel: 'Add',
     properties: ['openFile', 'openDirectory', 'multiSelections', 'createDirectory'],
@@ -1857,9 +2092,8 @@ ipcMain.handle('desktop:resources:pick', async event => {
 
 // The IM composer's "+": files and folders as their absolute paths (nothing
 // read or copied; see local-files.ts).
-ipcMain.handle('desktop:files:pick', async event => {
-  if (!mainWindow || !isMainWindowSender(event.sender)) return null;
-  const result = await dialog.showOpenDialog(mainWindow, {
+gianIpc.handle('desktop:files:pick', null, async ({ window }) => {
+  const result = await dialog.showOpenDialog(window, {
     title: 'Add files and folders',
     buttonLabel: 'Add',
     properties: ['openFile', 'openDirectory', 'multiSelections'],
@@ -1868,50 +2102,44 @@ ipcMain.handle('desktop:files:pick', async event => {
   return readLocalPaths(result.filePaths);
 });
 
-ipcMain.handle('desktop:files:pick-program', (event, options: unknown) => {
-  const parent = mainWindow;
-  if (!parent) return null;
-  return pickProgram(event, options, isMainWindowSender, settings => dialog.showOpenDialog(parent, settings));
-});
+gianIpc.handle('desktop:files:pick-program', null, ({ window, stillThere }, options: unknown) =>
+  pickProgram(options, stillThere, settings => dialog.showOpenDialog(window, settings)));
 
 // Where somebody lets Gian read Desktop, Documents and Downloads after all.
-ipcMain.handle('desktop:files:open-privacy-settings', async event => {
-  if (!isMainWindowSender(event.sender) || process.platform !== 'darwin') return false;
+gianIpc.handle('desktop:files:open-privacy-settings', false, async () => {
+  if (process.platform !== 'darwin') return false;
   await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
   return true;
 });
 
 // A dropped or pasted thing: a file or a folder (see local-kinds.ts).
-ipcMain.handle('desktop:files:kinds', (event, paths: unknown) => (isMainWindowSender(event.sender) ? localKinds(paths) : null));
+gianIpc.handle('desktop:files:kinds', null, (_caller, paths: unknown) => localKinds(paths));
 
-ipcMain.handle('desktop:screenshot:set-target', (event, value: unknown) => {
-  if (!isMainWindowSender(event.sender) || !screenshotController) return false;
+gianIpc.handle('desktop:screenshot:set-target', false, ({ gian }, value: unknown) => {
+  if (!screenshotController) return false;
   if (value === null) {
-    screenshotController.setTarget(null);
+    screenshotController.setTarget(gian.id, null);
     return true;
   }
   const target = normalizeScreenshotTarget(value);
   if (!target) return false;
-  screenshotController.setTarget(target);
+  screenshotController.setTarget(gian.id, target);
   return true;
 });
 
-ipcMain.handle('desktop:screenshot:start', (event, value?: unknown) => {
-  if (!isMainWindowSender(event.sender) || !screenshotController) {
-    return { ok: false, error: 'capture-failed' };
-  }
-  if (value === undefined) return screenshotController.start();
+gianIpc.handle('desktop:screenshot:start', { ok: false, error: 'capture-failed' }, ({ gian }, value?: unknown) => {
+  if (!screenshotController) return { ok: false, error: 'capture-failed' };
+  if (value === undefined) return screenshotController.start(undefined, gian.id);
   if (value && typeof value === 'object') {
     const { kind, channelId, rootId } = value as Record<string, unknown>;
     if (kind === 'im' && isScreenshotText(channelId, 512) && (rootId == null || isScreenshotText(rootId, 512))) {
-      return screenshotController.start({ kind, channelId, rootId: rootId ?? null });
+      return screenshotController.start({ kind, channelId, rootId: rootId ?? null }, gian.id);
     }
   }
   return { ok: false, error: 'no-target' };
 });
 
-ipcMain.handle('desktop:screenshot:get-state', event => {
-  if (!isMainWindowSender(event.sender)) return null;
+gianIpc.handle('desktop:screenshot:get-state', null, () => {
   return screenshotController?.getState() ?? {
     shortcut: screenshotShortcutForPlatform(process.platform),
     shortcutRegistered: false,
@@ -1919,15 +2147,12 @@ ipcMain.handle('desktop:screenshot:get-state', event => {
   };
 });
 
-ipcMain.handle('desktop:screenshot:get-preferences', event => {
-  if (!isMainWindowSender(event.sender)) return null;
+mainIpc.handle('desktop:screenshot:get-preferences', null, () => {
   return { ...screenshotPreferences };
 });
 
-ipcMain.handle('desktop:screenshot:set-preferences', (event, value: unknown) => {
-  if (!isMainWindowSender(event.sender) || !screenshotPreferencesStore) {
-    return { ...screenshotPreferences };
-  }
+mainIpc.handle('desktop:screenshot:set-preferences', null, (_caller, value: unknown) => {
+  if (!screenshotPreferencesStore) return { ...screenshotPreferences };
   const previousShortcut = screenshotPreferences.shortcut;
   screenshotPreferences = sanitizeScreenshotPreferences(value, screenshotPreferences);
   screenshotPreferencesStore.save(screenshotPreferences);
@@ -1972,14 +2197,12 @@ ipcMain.on('desktop:screenshot-pin:close', event => {
   screenshotController?.pins.close(event.sender.id);
 });
 
-ipcMain.handle('desktop:set-dock-icon', (event, dataUrl: unknown) => {
+gianIpc.handle('desktop:set-dock-icon', false, (_caller, dataUrl: unknown) => {
   if (devArtifact) return false; // Keep the packaged DEV badge instead of the Web theme icon.
   const dock = app.dock;
   if (
     process.platform !== 'darwin'
     || !dock
-    || !mainWindow
-    || event.sender !== mainWindow.webContents
     || typeof dataUrl !== 'string'
     || dataUrl.length > 4_000_000
     || !dataUrl.startsWith('data:image/png;base64,')
@@ -2000,48 +2223,44 @@ ipcMain.handle('desktop:set-dock-icon', (event, dataUrl: unknown) => {
 // gives Dark its deep glass while 'under-window' stays a light frost.
 // A System app theme is the exception: themeSource stays 'system' so the
 // renderer's prefers-color-scheme keeps tracking the OS.
-ipcMain.handle('desktop:set-frame-vibrancy', (event, theme: unknown, system: unknown) => {
+gianIpc.handle('desktop:set-frame-vibrancy', false, (_caller, theme: unknown, system: unknown) => {
   if (
     process.platform !== 'darwin'
-    || !mainWindow
-    || event.sender !== mainWindow.webContents
     || (theme !== 'light' && theme !== 'warm' && theme !== 'dark')
     || typeof system !== 'boolean'
   ) {
     return false;
   }
   nativeTheme.themeSource = system ? 'system' : theme === 'dark' ? 'dark' : 'light';
-  mainWindow.setVibrancy(theme === 'dark' ? 'sidebar' : 'under-window');
+  // One appearance for the app, so every window has the material that goes with it.
+  for (const { window } of windows.all()) window.setVibrancy(theme === 'dark' ? 'sidebar' : 'under-window');
   return true;
 });
 
-ipcMain.handle('desktop:navigation:ready', event => {
-  if (!isMainWindowSender(event.sender) || !rendererDocumentReady) return null;
-  rendererReady = true;
-  if (mainWindow) reportWindowFocus(mainWindow);
-  const delivered = pendingNavigationTarget;
+gianIpc.handle('desktop:navigation:ready', null, ({ gian }) => {
+  if (!gian.documentReady) return null;
+  gian.ready = true;
+  reportWindowFocus(gian);
+  const delivered = gian.pendingTarget;
   // Returning this object is delivery. A newer pending target is a different
   // object, so an older click cannot mark that newer generation read.
   if (delivered) markDeliveredInboxRead(delivered);
   return delivered;
 });
 
-ipcMain.handle('desktop:navigation:ack', (event, target: unknown) => {
-  if (!isMainWindowSender(event.sender)) return false;
-  if (navigationTargetsEqual(pendingNavigationTarget, target)) {
-    pendingNavigationTarget = null;
+gianIpc.handle('desktop:navigation:ack', false, ({ gian }, target: unknown) => {
+  if (navigationTargetsEqual(gian.pendingTarget, target)) {
+    gian.pendingTarget = null;
     return true;
   }
   return false;
 });
 
-ipcMain.handle('desktop:notifications:get-state', event => {
-  if (!isMainWindowSender(event.sender)) return DISABLED_NOTIFICATION_STATE;
+gianIpc.handle('desktop:notifications:get-state', DISABLED_NOTIFICATION_STATE, () => {
   return notificationService?.getState() ?? DISABLED_NOTIFICATION_STATE;
 });
 
-ipcMain.handle('desktop:notifications:update-preferences', (event, value: unknown) => {
-  if (!isMainWindowSender(event.sender)) return DISABLED_NOTIFICATION_STATE;
+gianIpc.handle('desktop:notifications:update-preferences', DISABLED_NOTIFICATION_STATE, (_caller, value: unknown) => {
   try {
     return notificationService?.updatePreferences(value) ?? DISABLED_NOTIFICATION_STATE;
   } catch {
@@ -2050,48 +2269,38 @@ ipcMain.handle('desktop:notifications:update-preferences', (event, value: unknow
   }
 });
 
-ipcMain.handle('desktop:notifications:set-context', (event, value: unknown) => {
-  if (
-    !isMainWindowSender(event.sender)
-    || !rendererReady
-    || !value
-    || typeof value !== 'object'
-  ) return false;
+gianIpc.handle('desktop:notifications:set-context', false, ({ gian }, value: unknown) => {
+  if (!gian.ready || !value || typeof value !== 'object') return false;
   // Focus is computed here in the main process; the renderer only reports
   // which Session is visible (a renderer-supplied focus flag would be dead
   // state overwritten at this boundary).
-  notificationService?.setWindowFocused(mainWindow?.isFocused() ?? false);
+  notificationService?.setWindowFocused(gian.window.isFocused(), gian.id);
   const record = value as Record<string, unknown>;
   // `visibleSurfaces` (R-UI4) and `locale` (0.6.7) are additive on this existing
   // channel. Omitted or invalid locale keeps the persisted choice; when
   // `visibleSurfaces` is provided, Main suppresses exclusively by what is on screen.
-  notificationService?.setContext(desktopNotificationContextFromIpc(record));
+  notificationService?.setContext(desktopNotificationContextFromIpc(record), gian.id);
   return true;
 });
 
-ipcMain.handle('desktop:notifications:open-settings', async event => {
-  if (!isMainWindowSender(event.sender) || process.platform !== 'darwin') return false;
+mainIpc.handle('desktop:notifications:open-settings', false, async () => {
+  if (process.platform !== 'darwin') return false;
   await shell.openExternal(
     'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
   );
   return true;
 });
 
-ipcMain.handle('desktop:updater:get-state', event => {
-  if (!isMainWindowSender(event.sender)) return DISABLED_UPDATE_STATE;
+gianIpc.handle('desktop:updater:get-state', DISABLED_UPDATE_STATE, () => {
   return appUpdateController?.getState() ?? DISABLED_UPDATE_STATE;
 });
 
-ipcMain.handle('desktop:updater:check', async event => {
-  if (!isMainWindowSender(event.sender)) {
-    return { trigger: 'manual', state: DISABLED_UPDATE_STATE };
-  }
+gianIpc.handle('desktop:updater:check', { trigger: 'manual', state: DISABLED_UPDATE_STATE }, async () => {
   return appUpdateController?.checkForUpdates('manual')
     ?? { trigger: 'manual', state: DISABLED_UPDATE_STATE };
 });
 
-ipcMain.handle('desktop:updater:install', async event => {
-  if (!isMainWindowSender(event.sender)) return false;
+mainIpc.handle('desktop:updater:install', false, async () => {
   const controller = appUpdateController;
   if (!controller || controller.getState().status !== 'downloaded') return false;
   return runAfterManagedHostExit(() => controller.install());
@@ -2108,46 +2317,50 @@ const EMPTY_BROWSER_STATE: GianBrowserState = {
   zoomFactor: 1,
 };
 
-ipcMain.handle('desktop:browser:get-state', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+/** Whether the window that asks has the Browser. */
+gianIpc.sync('desktop:browser:here', false, ({ gian }) => browserHome.has(gian));
+
+/** Somebody opens the Browser in a window that doesn't have it. */
+gianIpc.handle('desktop:browser:bring', false, ({ gian }) =>
+  !gian.leaving && !desktopQuitting && !desktopReplacementPending() && browserHome.moveTo(gian));
+
+/** A window the Browser left has drawn what is there now. */
+gianIpc.on('desktop:browser:left', ({ gian }) => { browserHome.drew(gian); });
+
+browserIpc.handle('desktop:browser:get-state', EMPTY_BROWSER_STATE, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.getState(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:create-tab', (event, input: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserCreateTabInput(input)) return null;
+browserIpc.handle('desktop:browser:create-tab', null, (_caller, input: unknown) => {
+  if (!isBrowserCreateTabInput(input)) return null;
   return browserController?.createTab(input ?? {}) ?? null;
 });
 
-ipcMain.handle('desktop:browser:list-tabs', event => {
-  if (!isMainWindowSender(event.sender)) return { revision: 0, tabs: [] };
+browserIpc.handle('desktop:browser:list-tabs', { revision: 0, tabs: [] }, () => {
   return browserController?.listTabs() ?? { revision: 0, tabs: [] };
 });
 
-ipcMain.handle('desktop:browser:list-downloads', event => {
-  if (!isMainWindowSender(event.sender)) return { revision: 0, downloads: [] };
+browserIpc.handle('desktop:browser:list-downloads', { revision: 0, downloads: [] }, () => {
   return browserController?.listDownloads() ?? { revision: 0, downloads: [] };
 });
 
-ipcMain.handle('desktop:browser:cancel-download', (event, downloadId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(downloadId)) return false;
+browserIpc.handle('desktop:browser:cancel-download', false, (_caller, downloadId: unknown) => {
+  if (!isBrowserTabId(downloadId)) return false;
   return browserController?.cancelDownload(downloadId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:reveal-download', (event, downloadId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(downloadId)) return false;
+browserIpc.handle('desktop:browser:reveal-download', false, (_caller, downloadId: unknown) => {
+  if (!isBrowserTabId(downloadId)) return false;
   return browserController?.revealDownload(downloadId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:list-permission-requests', event => {
-  if (!isMainWindowSender(event.sender)) return { revision: 0, requests: [] };
+browserIpc.handle('desktop:browser:list-permission-requests', { revision: 0, requests: [] }, () => {
   return browserController?.listPermissionRequests() ?? { revision: 0, requests: [] };
 });
 
-ipcMain.handle(
-  'desktop:browser:respond-permission',
-  (event, requestId: unknown, decision: unknown) => {
-    if (!isMainWindowSender(event.sender)
-      || !isBrowserTabId(requestId)
+browserIpc.handle('desktop:browser:respond-permission', false, (_caller, requestId: unknown, decision: unknown) => {
+  if (!isBrowserTabId(requestId)
       || typeof decision !== 'string'
       || !['allow_once', 'allow_always', 'deny'].includes(decision)) return false;
     return browserController?.respondPermission(
@@ -2157,77 +2370,68 @@ ipcMain.handle(
   },
 );
 
-ipcMain.handle('desktop:browser:list-extensions', event => {
-  if (!isMainWindowSender(event.sender)) return { revision: 0, extensions: [] };
+browserIpc.handle('desktop:browser:list-extensions', { revision: 0, extensions: [] }, () => {
   return browserController?.listExtensions() ?? { revision: 0, extensions: [] };
 });
 
-ipcMain.handle('desktop:browser:install-extension', async event => {
-  if (!isMainWindowSender(event.sender)) return null;
+browserIpc.handle('desktop:browser:install-extension', null, async () => {
   return browserController?.installExtension() ?? null;
 });
 
-ipcMain.handle(
-  'desktop:browser:set-extension-enabled',
-  async (event, extensionKey: unknown, enabled: unknown) => {
-    if (!isMainWindowSender(event.sender)
-      || !isBrowserTabId(extensionKey)
+browserIpc.handle('desktop:browser:set-extension-enabled', false, async (_caller, extensionKey: unknown, enabled: unknown) => {
+  if (!isBrowserTabId(extensionKey)
       || typeof enabled !== 'boolean') return false;
     return browserController?.setExtensionEnabled(extensionKey, enabled) ?? false;
   },
 );
 
-ipcMain.handle('desktop:browser:remove-extension', async (event, extensionKey: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(extensionKey)) return false;
+browserIpc.handle('desktop:browser:remove-extension', false, async (_caller, extensionKey: unknown) => {
+  if (!isBrowserTabId(extensionKey)) return false;
   return browserController?.removeExtension(extensionKey) ?? false;
 });
 
-ipcMain.handle('desktop:browser:configure', (event, preferences: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserPreferences(preferences)) return false;
+mainIpc.handle('desktop:browser:configure', false, (_caller, preferences: unknown) => {
+  if (!isBrowserPreferences(preferences)) return false;
   return browserController?.configure(preferences) ?? false;
 });
 
-ipcMain.handle('desktop:browser:navigate', async (event, tabId: unknown, url: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId) || typeof url !== 'string' || url.length > 16_384) {
-    return EMPTY_BROWSER_STATE;
-  }
+browserIpc.handle('desktop:browser:navigate', EMPTY_BROWSER_STATE, async (_caller, tabId: unknown, url: unknown) => {
+  if (!isBrowserTabId(tabId) || typeof url !== 'string' || url.length > 16_384) return EMPTY_BROWSER_STATE;
   return browserController?.navigate(tabId, url) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:open-project', async (event, tabId: unknown, target: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId) || !isBrowserProjectTarget(target)) {
-    return EMPTY_BROWSER_STATE;
-  }
+browserIpc.handle('desktop:browser:open-project', EMPTY_BROWSER_STATE, async (_caller, tabId: unknown, target: unknown) => {
+  if (!isBrowserTabId(tabId) || !isBrowserProjectTarget(target)) return EMPTY_BROWSER_STATE;
   return browserController?.openProject(tabId, target) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:back', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:back', EMPTY_BROWSER_STATE, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.goBack(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:forward', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:forward', EMPTY_BROWSER_STATE, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.goForward(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:reload', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:reload', EMPTY_BROWSER_STATE, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.reload(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:recover', async (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:recover', EMPTY_BROWSER_STATE, async (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.recover(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:stop', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:stop', EMPTY_BROWSER_STATE, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   return browserController?.stop(tabId) ?? EMPTY_BROWSER_STATE;
 });
 
-const alignmentTap = createAlignmentTap(join(process.resourcesPath, 'runtime', HAPTICS_ADDON));
-listenForAlignment(ipcMain, isMainWindowSender, alignmentTap);
+const alignmentTap = createAlignmentTap(addon);
+gianIpc.on(ALIGN_CHANNEL, () => { alignmentTap(); });
 followMacClock({
   read: (key, type) => (process.platform === 'darwin' ? systemPreferences.getUserDefault(key, type) : undefined),
   systemLocale: () => app.getSystemLocale(),
@@ -2239,36 +2443,38 @@ followMacClock({
   answer: hours => ipcMain.on(CLOCK_CHANNEL, event => { event.returnValue = hours(); }),
 });
 // Once the start is over, and before a drag needs it.
-void app.whenReady().then(() => setTimeout(alignmentTap.prepare, 5_000));
+void app.whenReady().then(() => setTimeout(() => { alignmentTap.prepare(); firstPress.prepare(); }, 5_000));
 
-ipcMain.on('desktop:browser:find', (event, tabId: unknown, text: unknown, options: unknown) => {
-  if (!isMainWindowSender(event.sender)
-    || !isBrowserTabId(tabId)
+browserIpc.on('desktop:browser:find', (_caller, tabId: unknown, text: unknown, options: unknown) => {
+  if (!isBrowserTabId(tabId)
     || typeof text !== 'string'
     || text.length > 2_048
     || !isBrowserFindOptions(options)) return;
   browserController?.findInPage(tabId, text, options ?? {});
 });
 
-ipcMain.handle('desktop:browser:stop-find', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return false;
+browserIpc.handle('desktop:browser:stop-find', false, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return false;
   return browserController?.stopFindInPage(tabId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:open-devtools', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return false;
+browserIpc.handle('desktop:browser:get-find', null, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return null;
+  return browserController?.getFind(tabId) ?? null;
+});
+
+browserIpc.handle('desktop:browser:open-devtools', false, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return false;
   return browserController?.openDevTools(tabId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:set-layout', (event, tabId: unknown, bounds: unknown, visible: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId) || !isBrowserBounds(bounds) || typeof visible !== 'boolean') {
-    return null;
-  }
+browserIpc.handle('desktop:browser:set-layout', null, (_caller, tabId: unknown, bounds: unknown, visible: unknown) => {
+  if (!isBrowserTabId(tabId) || !isBrowserBounds(bounds) || typeof visible !== 'boolean') return null;
   return browserController?.setLayout(tabId, bounds, visible) ?? null;
 });
 
-ipcMain.handle('desktop:browser:capture-frame', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return null;
+browserIpc.handle('desktop:browser:capture-frame', null, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return null;
   return browserController?.captureFrame(tabId) ?? null;
 });
 
@@ -2276,8 +2482,8 @@ ipcMain.handle('desktop:browser:capture-frame', (event, tabId: unknown) => {
 // renderer receives the same bounded, main-sanitized artifacts the agent's
 // browser.snapshot / browser.screenshot tools produce (ADR-0039). Any failure
 // (no page, DevTools/inspection holding the page, capture error) becomes null.
-ipcMain.handle('desktop:browser:capture-page-snapshot', async (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return null;
+browserIpc.handle('desktop:browser:capture-page-snapshot', null, async (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return null;
   if (!browserAutomationService) return null;
   try {
     const result = await browserAutomationService.call(
@@ -2297,8 +2503,8 @@ ipcMain.handle('desktop:browser:capture-page-snapshot', async (event, tabId: unk
   }
 });
 
-ipcMain.handle('desktop:browser:capture-page-screenshot', async (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return null;
+browserIpc.handle('desktop:browser:capture-page-screenshot', null, async (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return null;
   if (!browserAutomationService) return null;
   try {
     const result = await browserAutomationService.call(
@@ -2317,37 +2523,35 @@ ipcMain.handle('desktop:browser:capture-page-screenshot', async (event, tabId: u
   }
 });
 
-ipcMain.handle('desktop:browser:open-external', async (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return false;
+browserIpc.handle('desktop:browser:open-external', false, async (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return false;
   return browserController?.openExternal(tabId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:set-background', (event, tabId: unknown, color: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return false;
+browserIpc.handle('desktop:browser:set-background', false, (_caller, tabId: unknown, color: unknown) => {
+  if (!isBrowserTabId(tabId)) return false;
   if (typeof color !== 'string' || color.length === 0 || color.length > 128) return false;
   return browserController?.setBackground(tabId, color) ?? false;
 });
 
-ipcMain.handle('desktop:browser:set-zoom', (event, tabId: unknown, factor: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
+browserIpc.handle('desktop:browser:set-zoom', EMPTY_BROWSER_STATE, (_caller, tabId: unknown, factor: unknown) => {
+  if (!isBrowserTabId(tabId)) return EMPTY_BROWSER_STATE;
   if (typeof factor !== 'number' || !Number.isFinite(factor)) return EMPTY_BROWSER_STATE;
   return browserController?.setZoom(tabId, factor) ?? EMPTY_BROWSER_STATE;
 });
 
-ipcMain.handle('desktop:browser:close-tab', (event, tabId: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId)) return false;
+browserIpc.handle('desktop:browser:close-tab', false, (_caller, tabId: unknown) => {
+  if (!isBrowserTabId(tabId)) return false;
   return browserController?.closeTab(tabId) ?? false;
 });
 
-ipcMain.handle('desktop:browser:clear-data', async event => {
-  if (!isMainWindowSender(event.sender)) return false;
+mainIpc.handle('desktop:browser:clear-data', false, async () => {
   return browserController?.clearData() ?? false;
 });
 
-ipcMain.handle('desktop:browser:set-inspect-mode', async (event, tabId: unknown, enabled: unknown) => {
-  if (!isMainWindowSender(event.sender) || !isBrowserTabId(tabId) || typeof enabled !== 'boolean') {
-    return EMPTY_BROWSER_STATE;
-  }
+browserIpc.handle('desktop:browser:set-inspect-mode', EMPTY_BROWSER_STATE, async ({ gian }, tabId: unknown, enabled: unknown) => {
+  if (!isBrowserTabId(tabId) || typeof enabled !== 'boolean') return EMPTY_BROWSER_STATE;
+  if (enabled) elementFor = { gian, tabId };
   return browserController?.setInspectMode(tabId, enabled) ?? EMPTY_BROWSER_STATE;
 });
 
@@ -2359,13 +2563,9 @@ if (!hasSingleInstanceLock) {
     if (desktopReplacementPending()) return;
     if (!environmentSelected) return;
     if (screenshotController?.getState().capturing) return;
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      void ensureMainWindow();
-      return;
-    }
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    const window = windows.main()?.window;
+    if (window) bringUp(window);
+    else void ensureWindow();
   });
 
   app.whenReady().then(async () => {
@@ -2387,10 +2587,10 @@ if (!hasSingleInstanceLock) {
     screenshotPreferences = screenshotPreferencesStore.load();
     screenshotController = createScreenshotController();
     buildApplicationMenu();
-    const opening = ensureMainWindow();
+    const opening = ensureWindow();
     // While the Host is starting. Making the overlays blocks this process for a
     // moment, so the first page gets on screen before that.
-    mainWindow?.once('ready-to-show', () => { setTimeout(warmUpScreenshots, 250); });
+    windows.front()?.window.once('ready-to-show', () => { setTimeout(warmUpScreenshots, 250); });
     await opening;
     if (process.platform === 'darwin' && isLocalMenubarOrigin(targets.hostUrl) && isLocalMenubarOrigin(targets.webUrl)) {
       menubarController = new MenubarController({
@@ -2421,7 +2621,7 @@ if (!hasSingleInstanceLock) {
           if (target.turn === null || desktopReplacementPending()) throw new Error('Navigation unavailable');
           await activateDesktopNavigation({ type: 'session', sessionId: target.session_id,
             turn: target.turn, kind: target.interaction_id === null ? 'turn-completed' : 'approval', target });
-          if (!mainWindow || mainWindow.isDestroyed()) throw new Error('Navigation unavailable');
+          if (!windows.front()) throw new Error('Navigation unavailable');
         },
         quit: () => app.quit(),
       });
@@ -2434,7 +2634,7 @@ if (!hasSingleInstanceLock) {
       // Do not recreate windows or restart the Host during native staging.
       if (desktopReplacementPending()) return;
       if (screenshotController?.getState().capturing) return;
-      if (!mainWindow || mainWindow.isDestroyed()) void ensureMainWindow();
+      if (!windows.main()) void ensureWindow();
     });
   }).catch(error => {
     console.error('[desktop] failed to start', error);
@@ -2482,7 +2682,7 @@ app.on('before-quit', event => {
       attentionClient?.start();
       menubarController?.resume();
       appUpdateController?.start();
-      recoverPage(pageRecovery.resume());
+      resumePages();
       showUnsafeQuitBlocked();
     },
   });
@@ -2491,6 +2691,9 @@ app.on('before-quit', event => {
 });
 
 app.on('will-quit', () => {
+  // Without a window none has ended it.
+  endBrowser();
+  windowPlaces.flush();
   menubarController?.dispose();
   menubarController = null;
   // before-quit can still be cancelled and then resumes this service.

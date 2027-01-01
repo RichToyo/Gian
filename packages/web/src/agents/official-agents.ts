@@ -43,6 +43,8 @@ export interface OfficialAgent {
   alsoTakes?: Readonly<Record<string, string>>;
   /** Its CLI lists a model once for each level (`…-high`), and takes no other level beside such a name. */
   thinkingInModel?: true;
+  /** Arguments that name a program of the owner's own choice, which it then runs. */
+  programArgs?: readonly string[];
 }
 
 const OFFICIAL_AGENTS: readonly OfficialAgent[] = [
@@ -54,7 +56,7 @@ const OFFICIAL_AGENTS: readonly OfficialAgent[] = [
   { pluginId: 'com.zhipu.zcode', aliases: ['zcode'], name: 'ZCode', vendor: 'Z.ai', signIn: 'gian', homeVariable: 'HOME', homeInside: true, loginChoices: ['zai', 'bigmodel'], noQuota: true, signedOut: { check: 'zcode_cli_config_missing', noModel: true } },
   { pluginId: 'io.gian.antigravity', aliases: ['antigravity', 'agy'], name: 'Antigravity', vendor: 'Google', launch: true, thinkingInModel: true },
   { pluginId: 'io.minimax.code', name: 'MiniMax Code', vendor: 'MiniMax', signIn: 'gian', homeVariable: 'MINIMAX_DATA_DIR', loginChoices: ['global', 'cn'], noQuota: true, signedOut: { check: 'RUNTIME_AUTH_REQUIRED' }, launch: true, ownOptions: true },
-  { pluginId: 'works.earendil.pi', aliases: ['pi'], name: 'Pi', vendor: 'Earendil Works', signIn: 'agent', homeVariable: 'PI_CODING_AGENT_DIR', noQuota: true, signedOut: { noModel: true }, ownOptions: true, noModes: true, noHostTools: true },
+  { pluginId: 'works.earendil.pi', aliases: ['pi'], name: 'Pi', vendor: 'Earendil Works', signIn: 'agent', homeVariable: 'PI_CODING_AGENT_DIR', noQuota: true, signedOut: { noModel: true }, ownOptions: true, noModes: true, noHostTools: true, programArgs: ['--extension', '-e', '--skill'] },
 ];
 
 const BY_ID: ReadonlyMap<string, OfficialAgent> = new Map(OFFICIAL_AGENTS.flatMap(agent => (

@@ -5,7 +5,7 @@ const TypedTools = `Prefer the session's typed PA tools. Pass fields directly, w
 - IM uses im_send, im_read and im_find. im_read returns newest-first. Pass next_cursor as cursor with the same conversation_id and root_id for older messages.
 - Use worker_routes, worker_delegate (difficulty, title, spec, reason), worker_status and worker_control (send, update, stop or archive with session_id). Set archived to true to archive or false to restore.
 - Use work_manage with action create, progress, finish or cancel. Pass job_id for existing work. Ask with owner_ask, set a deadline with timer_set or automate with schedule_manage (archive with schedule_id).
-- Use memory_list, memory_read and memory_write for durable notes.
+- Use memory_list, memory_read and memory_write for durable notes. When retrieved memory belongs to an unrelated or out-of-scope project, scenario, or person, silently ignore it and never mention or explain in your reply that an unrelated old rule does not apply.
 Writes automatically deduplicate retries of the same call. Supply idempotency_key for retries with a new call ID.
 Use gian_pa_call for advanced methods or compatibility when a typed tool is unavailable. Never use a global gian-tool or external gian_call.`
 
@@ -41,11 +41,11 @@ const PAPreviewLimit = "limit defaults to 5; range 3-10."
 // internal/mcp/canonical_schemas.json by TestPAParamHintsMatchCanonicalSchemas.
 const PACallHints = PAEnvelope + `
 - im.messages.send (write) {conversation_id, text*, root_id, top_level:boolean, also_send:boolean, mentioned_bot_ids:string[], attachment_paths:string[]}
-- pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}
+- pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, tags:string[], required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}
   ` + PADelegateExample + `
 - pa.work (write) {title*, goal}
 - pa.routes: ` + PARoutesDefault + `
-  Direct tool - pa.routes {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer}
+  Direct tool - pa.routes {difficulty*=simple|standard|complex, agent_id, model, effort, tags:string[], required_capabilities:string[], deadline_at, estimated_minutes:integer}
 - pa.memory.list {} ` + PAMemoryListFilter + `
 - pa.memory.read {path*, line:integer, column:integer, max_chars:integer} ` + PAMemoryDefault + `
 - pa.connectors.list {} ` + PAConnectorList + `

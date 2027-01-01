@@ -140,6 +140,15 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
     onSelect: () => onActivate(id),
   });
 
+  // A tab of another window has a slot in the row: nothing here says else that it would go in.
+  const guest = drag?.id === '' && gapAt !== null;
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!slot.current) return;
+    const before = listRef.current!.querySelectorAll<HTMLElement>(':scope > [data-tab-id]')[gapAt! - 1];
+    slot.current.style.transform = `translateX(${before ? before.offsetLeft + before.offsetWidth + 4 : 0}px)`;
+  });
+
   let place = 0;
   return (
     <div
@@ -149,7 +158,7 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
       onDoubleClick={add && !add.disabled ? event => { if (event.target === event.currentTarget || event.target === listRef.current) add.onClick(); } : undefined}
       {...drops}
     >
-      <div className={`wtabs-list${drag ? ' sliding' : ''}`} ref={listRef} {...(tabs.length > 0 && { role: 'tablist', 'aria-label': label })}>
+      <div className={`wtabs-list${drag ? ' sliding' : ''}`} ref={listRef} style={guest ? { paddingRight: drag.width + (tabs.length > 0 ? 4 : 0) } : undefined} {...(tabs.length > 0 && { role: 'tablist', 'aria-label': label })}>
         {tabs.map(({ id, face, passing, mark, work, page, testId: tabTestId, closeTestId }, index) => {
           const on = id === activeId;
           const source = drag?.id === id;
@@ -196,6 +205,7 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
             </div>
           );
         })}
+        {guest && <div className="wtab-slot" data-testid="tab-slot" ref={slot} style={{ width: drag.width }} aria-hidden />}
       </div>
       {add && <IconButton icon={<Plus />} label={add.label} command={add.command} data-testid={add.testId} disabled={add.disabled} onClick={add.onClick} />}
       {actions}
@@ -213,14 +223,15 @@ export function TabRow({ tabs, behind = [], activeId, label, testId, listRef, dr
 }
 
 /** The tab under the pointer while it is dragged. */
-export function TabGhost({ ghost, width, passing, face }: {
+export function TabGhost({ ghost, width, away, passing, face }: {
   ghost: RefObject<HTMLDivElement | null>;
   width: number;
+  away?: DragState['away'];
   passing?: boolean;
   face: TabFace;
 }) {
   return createPortal(
-    <div ref={ghost} className={`tab-ghost${passing ? ' passing' : ''}`} style={{ width }} aria-hidden>
+    <div ref={ghost} className={`tab-ghost${passing ? ' passing' : ''}${away ? ' still' : ''}`} style={{ width, visibility: away === 'gone' ? 'hidden' : undefined }} aria-hidden>
       <span className="tl">{face.icon}</span>
       <span className="tt">{face.title}</span>
     </div>,

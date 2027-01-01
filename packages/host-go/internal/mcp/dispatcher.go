@@ -1355,7 +1355,7 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 			if d.pa != nil && actor.BotID != "" {
 				// Require a positively verified active turn origin (DM or channel);
 				// fail closed when idle with zero running turns or corrupt origin.
-				orig, verified, oErr := d.pa.VerifiedActiveOrigin(ctx, actor.BotID)
+				orig, verified, oErr := d.pa.VerifiedSessionTurnOrigin(ctx, actor.BotID, actor.SessionID)
 				if oErr != nil || !verified || !validPAScope(orig.Scope) {
 					return errResult(reqID, ErrCodePermissionDenied, "pa.memory.read requires a verified active PA turn")
 				}
@@ -4919,6 +4919,7 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 			Model:                strParam(params, "model"),
 			Effort:               strParam(params, "effort"),
 			RequiredCapabilities: strSliceParam(params, "required_capabilities"),
+			Tags:                 strSliceParam(params, "tags"),
 			DeadlineAt:           strParam(params, "deadline_at"),
 			EstimatedMinutes:     intParam(params, "estimated_minutes", 0),
 		})
@@ -4951,6 +4952,7 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 				Model:                strParam(params, "model"),
 				Effort:               strParam(params, "effort"),
 				RequiredCapabilities: strSliceParam(params, "required_capabilities"),
+				Tags:                 strSliceParam(params, "tags"),
 				DeadlineAt:           strParam(params, "deadline_at"),
 				EstimatedMinutes:     intParam(params, "estimated_minutes", 0),
 			},
@@ -5093,7 +5095,7 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 		return okResult(reqID, res)
 
 	case "pa.memory.read":
-		orig, verified, oErr := d.pa.VerifiedActiveOrigin(ctx, botID)
+		orig, verified, oErr := d.pa.VerifiedSessionTurnOrigin(ctx, botID, actor.SessionID)
 		if oErr != nil || !verified || !validPAScope(orig.Scope) || !validPAScope(effectiveOrigin.Scope) {
 			return errResult(reqID, ErrCodePermissionDenied, "pa.memory.read requires a verified active PA turn")
 		}

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startBrowser } from '../../../scripts/start-browser.mjs';
 import { botPage, click } from './acceptance/steps.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,7 @@ const server = await createServer({ root: join(here, '..'), configFile: join(her
   server: { port: 0, strictPort: false, proxy: {} } });
 await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await startBrowser(() => chromium.launch({ channel: 'chrome' }));
 const report = {};
 if (out) await mkdir(out, { recursive: true });
 try {

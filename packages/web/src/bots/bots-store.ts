@@ -119,6 +119,12 @@ export function refreshBotActivity(botId: string): Promise<void> {
 /** Views that re-read on the same hints (the bot channel). */
 const invalidationListeners = new Set<(botId: string | null) => void>();
 
+/** For what is read on the same hints and kept somewhere else; null: about every bot. */
+export function onBotChanged(listener: (botId: string | null) => void): () => void {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
+
 /** The Host's `pa:changed` hint: the list and that bot's detail are stale. */
 export function invalidateBot(botId: string): void {
   for (const listener of invalidationListeners) listener(botId);

@@ -92,3 +92,22 @@ describe('the widths on the screen', () => {
     expect(widths({ window: 1400, panel2: 380, sidebar: 280, panes: 2 }).panel2Max).toBe(452);
   });
 });
+
+describe('a small window (v0.8.8)', () => {
+  const small = { small: true, panel2: 410 };
+
+  it('has Panel 2 beside the tab in front while both get 300 px, and over it when not', () => {
+    expect(leaves('panel2', small)).toBe(600);
+    expect([leaves('sidebar', small), leaves('panes', small)]).toEqual([null, null]);
+    const covered = at(599, small);
+    expect([at(615, small, covered).panel2, at(616, small, covered).panel2]).toEqual(['over', 'beside']);
+  });
+
+  it('gives the tab in front all that Panel 2 leaves: there is no rail, no edge and no gutter', () => {
+    for (let window = 600; window <= 2560; window += 1) {
+      const { main, panel2, panel2Max } = fitWidths(wanted({ window, ...small }), at(window, small), false);
+      expect([main + panel2, main >= PANE_MIN, panel2 >= RIGHT_PANEL_WIDTH.min, panel2Max]).toEqual([window, true, true, window - PANE_MIN]);
+    }
+    expect(fitWidths(wanted({ window: 480, ...small }), at(480, small), false)).toMatchObject({ main: 480 });
+  });
+});

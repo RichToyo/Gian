@@ -1,8 +1,10 @@
 import { useEffect, useMemo } from 'react';
 import { hostFetch } from '../api.js';
+import { takesSse, useHostFeatures } from '../utils/host-features.js';
 import type { BotView } from '../bots/bots-client.js';
 import { onConnectorsChanged } from '../bots/connectors-changed.js';
 import { runSetAgentPermission } from '../operations/connectors.js';
+import { onStored } from '../other-pages.js';
 import { BROWSER_USE_ID, COMPUTER_USE_ID, refreshRegistry, registeredServers, store, useMcpRegistry, useStore, type ConnectorEntry } from './connectors-adapter.js';
 
 /**
@@ -154,7 +156,8 @@ export interface AgentPermissions extends Read {
 
 /** For a page: read when it opens and each time the servers were read. */
 export function useAgentPermissions(): AgentPermissions {
-  const { at, failed: registryFailed } = useMcpRegistry();
+  const { at, failed: registryFailed, records } = useMcpRegistry();
+  const sse = takesSse(useHostFeatures());
   useEffect(() => {
     watching += 1;
     return () => { watching -= 1; };
@@ -162,10 +165,14 @@ export function useAgentPermissions(): AgentPermissions {
   useEffect(() => { if ((at !== null || registryFailed) && read.get().host !== 'older') void refreshAgentPermissions(); }, [at, registryFailed]);
   const now = useStore(read);
   const wished = useStore(wishes);
-  return useMemo(() => ({
-    ...now, agents: now.matrix?.agents ?? [], servers: now.matrix?.servers ?? [],
-    isOn: (server, agent) => wished.get(cell(server, agent)) ?? now.matrix?.servers.find(entry => entry.id === server)?.on[agent] ?? null,
-  }), [now, wished]);
+  return useMemo(() => {
+    // The Host lists an SSE server also where no agent can take it: a switch for it would mean nothing.
+    const servers = (now.matrix?.servers ?? []).filter(({ id }) => sse || records.find(record => record.id === id)?.mcp.transport !== 'sse');
+    return {
+      ...now, agents: now.matrix?.agents ?? [], servers,
+      isOn: (server, agent) => wished.get(cell(server, agent)) ?? servers.find(entry => entry.id === server)?.on[agent] ?? null,
+    };
+  }, [now, wished, records, sse]);
 }
 
 // ── What was switched off for a single bot, before ──
@@ -200,6 +207,7 @@ function loadTold(): Told {
   } catch { return {}; }
 }
 const told = store<Told | null>(null);
+onStored(TOLD, () => told.set(loadTold()));
 /** Tells again when somebody was told. */
 export const useTold = (): unknown => useStore(told);
 export const toldOf = (old: OldSwitch): Told[string] | undefined => (told.get() ?? loadTold())[oldKey(old)];

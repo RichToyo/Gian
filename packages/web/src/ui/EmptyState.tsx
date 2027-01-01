@@ -37,5 +37,5 @@ export function EmptyLine({ busy = false, middle = false, className, children, .
   busy?: boolean;
   middle?: boolean;
 }) {
-  return <div className={cx('ui-empty-line', middle && 'is-middle', className)} {...rest}>{busy && <Spinner />}{children}</div>;
+  return <div className={cx('ui-empty-line', middle && 'is-middle', className)} aria-busy={busy || undefined} {...rest}>{busy && <Spinner />}{children}</div>;
 }

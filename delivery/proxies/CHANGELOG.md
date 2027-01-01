@@ -1,5 +1,37 @@
 # Gian Proxies Changelog
 
+## Catalog 99 candidates - 2027-01-01
+
+- Upgrade Antigravity to Proxy 0.8.5 (keeping managed Runtime target agy 1.6.7
+  unchanged): enforce Ask permission choices on ordinary sessions and auto-allow
+  Gian MCP tools on agy 1.6 while leaving PA Bots and Workers unchanged.
+- Upgrade Claude to Proxy 0.8.4 (keeping managed Runtime target Claude Code
+  2.1.358 unchanged): add S1 `host_only` pre-warm (~95% local cold-start
+  reduction), remove false `"2 steps"` internal bookkeeping notes, and surface
+  readable quota-limit notices.
+- Retain Codex 0.180.0, DeepSeek Harness 0.3.0-rc.5 with Bridge 0.1.16, Grok
+  1.0.122, Kimi Code 2.12.0, MiniMax Code 0.9.4, Pi 1.12.0 and ZCode 0.18.4
+  unchanged from signed Catalog 98 (`catalog-v1.98.0`).
+- Select `antigravity` and `claude` against signed Catalog 98
+  (`catalog-v1.98.0`) as the base Catalog. Hosted qualification, publication
+  and real account acceptance remain separate from these source changes.
+
+## Catalog 98 candidates - 2027-01-01
+
+- Upgrade Antigravity to Proxy 0.8.4 with managed Runtime target agy 1.6.7
+  (pinned darwin-arm64 archive `b73ec87e...`, binary `dc6d00ab...`, qualified
+  for stdio MCP relay and `--process-per-session` isolated workers; verified
+  credential-free `--version` and ACP stdio `initialize` reporting `1.6.7`).
+- Retain Claude Code 2.1.358, Codex 0.180.0, DeepSeek Harness 0.3.0-rc.5 with
+  Bridge 0.1.16, Grok 1.0.122, Kimi Code 2.12.0, MiniMax Code 0.9.4, Pi 1.12.0
+  and ZCode 0.18.4 unchanged from signed Catalog 97 (`catalog-v1.97.0`).
+  DeepSeek Harness 0.4.0-rc.2 remains blocked because upstream still does not
+  publish 0.4.x `@deepseek-ai/dsh-workflow-ptc` or
+  `@deepseek-ai/dsh-tool-workflow` required by Bridge 0.1.16 presets.
+- Select `antigravity` against signed Catalog 97 (`catalog-v1.97.0`) as the
+  base Catalog. Hosted qualification, publication and real account acceptance
+  remain separate from these source changes.
+
 ## Catalog 97 candidates - 2026-12-31
 
 - Upgrade Antigravity, Claude, Codex, DSH, Grok, Kimi and ZCode to Proxy 0.8.3,

@@ -78,7 +78,7 @@ type MCPSource struct {
 func mcpSources(ctx context.Context, q connQuerier) ([]MCPSource, error) {
 	sources := []MCPSource{{MCPBrowser, "Browser Use"}, {MCPComputer, "Computer Use"}}
 	rows, err := q.QueryContext(ctx, `SELECT id, name FROM mcp_servers
-        WHERE transport='stdio' AND id NOT IN ('gian','gian-builtin',?,?) ORDER BY id`, MCPBrowser, MCPComputer)
+        WHERE transport IN ('stdio','http','streamable-http','sse') AND id NOT IN ('gian','gian-builtin',?,?) ORDER BY id`, MCPBrowser, MCPComputer)
 	if err != nil {
 		return nil, err
 	}

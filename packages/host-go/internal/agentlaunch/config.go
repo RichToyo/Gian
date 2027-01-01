@@ -293,6 +293,15 @@ func ValidateLaunchConfig(pluginID string, customArgs []string, customEnv map[st
 		})
 	}
 
+	// A value may start with a dash ("- Be brief"): only a flag of this agent
+	// in its place says that the value is missing.
+	isKnownFlag := func(token string) bool {
+		name, _, _ := splitFlagToken(token)
+		_, locked := lockedByFlag[name]
+		_, suggested := suggestedByFlag[name]
+		return locked || suggested
+	}
+
 	seenNonRepeatable := map[string]bool{}
 	for i := 0; i < len(customArgs); i++ {
 		arg := customArgs[i]
@@ -388,8 +397,11 @@ func ValidateLaunchConfig(pluginID string, customArgs []string, customEnv map[st
 				}
 				seenNonRepeatable[canonFlag] = true
 			}
+			if suggested.TakesValue && hasInlineVal && strings.TrimSpace(inlineVal) == "" {
+				addErr(ValidationIssue{Code: "MISSING_ARG_VALUE", Field: "customArgs", Index: &idx, Token: arg, Message: fmt.Sprintf("%s requires a nonempty value.", flagName)})
+			}
 			if suggested.TakesValue && !hasInlineVal {
-				if i+1 >= len(customArgs) {
+				if i+1 >= len(customArgs) || strings.TrimSpace(customArgs[i+1]) == "" || isKnownFlag(customArgs[i+1]) {
 					addErr(ValidationIssue{
 						Code:    "MISSING_ARG_VALUE",
 						Field:   "customArgs",

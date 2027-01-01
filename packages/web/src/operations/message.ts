@@ -1,7 +1,8 @@
 /**
  * UI Operation Layer — Message-domain definitions (Phase 2b of
  * `docs/archive/proposals/ui-operation-layer.md`): ordinary + skill send (optimistic
- * echo), steer (pending), and attachment upload (pending, REST).
+ * echo), steer (pending; what becomes of its words: steer.ts), and
+ * attachment upload (pending, REST).
  *
  * THE SEND ECHO DOES NOT FIT entity+field overlays (proposal §4.3): it is
  * transcript state (`itemsBySession`), not a Session entity field. It is
@@ -348,8 +349,10 @@ const messageSendSkill: OperationDefinition<MessageSendPayload> = {
   timeoutMs: WS_TIMEOUT_MS,
 };
 
-interface SteerInput {
+export interface SteerInput {
   sessionId: string;
+  /** Comes back with the message in the transcript: so it is known to have arrived. */
+  sendId?: string;
   text: string;
   attachments?: ComposerAttachmentPayload[];
   contextItems?: MessageContextItem[];
@@ -363,6 +366,7 @@ const messageSteer: OperationDefinition<SteerInput> = {
     const items = inputItems(input.text, input.attachments ?? []);
     return {
       type: 'message:steer' as const,
+      ...(input.sendId ? { send_id: input.sendId } : {}),
       session_id: input.sessionId,
       text: input.text,
       ...(items.length > 0 ? { items } : {}),

@@ -9,6 +9,7 @@
  */
 import type { SlackAppDiff, SlackBridgePrimaryTestResult, SlackBridgeStatus, SlackConfigTokenStatus } from '../../api.js';
 import type { StatusState } from '../../ui/index.js';
+import { onStored } from '../../other-pages.js';
 import { isTokenRejected } from './error-copy.js';
 import { managementPair, normalizeState, sharedConfigured } from './status-model.js';
 
@@ -132,6 +133,8 @@ export const wantsSomebody = (phase: SetupPhase): boolean => phase === 'update' 
 // calls the app right as soon as its settings are written, although it has yet
 // to be installed again. No secret in it. (.v1 was written for every Host.)
 const UPDATE_KEY = 'gian.slack-app-update.v2';
+/** Another window has begun or finished one. */
+export const onAppUpdate = (then: () => void): (() => void) => onStored(UPDATE_KEY, then);
 
 export function readAppUpdate(): AppUpdate | null {
   try {

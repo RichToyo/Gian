@@ -34,6 +34,7 @@ import { useT } from '../i18n/index.js';
 import { useWriting, type ScopeComposer } from '../conversations/scope-memory.js';
 import { goBack, lastFocus, trailOf, type Trail } from '../ui/dialog-stack.js';
 import { useLatestState } from '../utils/use-latest-state.js';
+import { broughtAlong, useGoesAlong } from '../workbench/carry.js';
 import { INTERRUPTED } from '../conversations/kept-drafts.js';
 import { ComposerBox } from '../components/composer/ComposerBox.js';
 import { canAsk, kindsOf, pathOf, useLongWait, type DroppedFile } from '../components/composer/local-things.js';
@@ -403,8 +404,9 @@ export function ImComposer({
 
 const NOBODY: readonly ConversationActor[] = [];
 /** An edit's draft (im.md §9, D-09): the words only, in memory, saved by `save`. */
-export function useEditDraft(initial: string, save: (markdown: string) => Promise<boolean> | boolean): ScopeComposer {
-  const [text, setText, latestText] = useLatestState(initial);
+export function useEditDraft(initial: string, save: (markdown: string) => Promise<boolean> | boolean, name: string): ScopeComposer {
+  const [text, setText, latestText] = useLatestState(() => broughtAlong<string>(name) ?? initial);
+  useGoesAlong(name, text, text !== initial);
   const [sending, setSending, isSending] = useLatestState(false);
   const submit = useCallback(async () => {
     const markdown = latestText().trim();
@@ -435,7 +437,7 @@ export function ImEditComposer({ initialMarkdown, placeholder, testId, onSave, o
   onCancel: () => void;
 }) {
   const t = useT();
-  const draft = useEditDraft(initialMarkdown, onSave);
+  const draft = useEditDraft(initialMarkdown, onSave, testId);
   const box = useRef<ComposerFocus>(null);
   const from = useRef<Trail | null>(null);
   const place = useRef<HTMLDivElement>(null);

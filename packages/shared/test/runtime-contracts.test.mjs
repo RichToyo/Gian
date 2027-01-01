@@ -214,6 +214,13 @@ test('CONTRACT-005 / WS-001: state_sync runtime contract validates the complete 
   assert.equal(parseStateSyncMessage(fixture), fixture);
 });
 
+test('a session may say that it is hidden, as the Go Host does or as the column of the TypeScript Host', () => {
+  for (const hidden of [true, false, 0, 1]) assert.equal(parseSession({ ...sessionFixture(), hidden }).hidden, hidden);
+  for (const hidden of ['true', 2, null, {}]) assert.throws(() => parseSession({ ...sessionFixture(), hidden }), RuntimeContractError, String(hidden));
+  // One that doesn't fit would take the whole list with it.
+  assert.equal(parseStateSyncMessage({ ...stateSyncFixture(), sessions: [{ ...sessionFixture(), hidden: 0 }] }).sessions.length, 1);
+});
+
 test('CONTRACT-005: malformed nested model/web fields are rejected at runtime', () => {
   const badSession = sessionFixture();
   badSession.status = 'busy';

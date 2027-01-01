@@ -44,6 +44,7 @@ import {
   candidateProcessEnvironment,
   runCustomizationAcceptance,
 } from './proxy-certification-policy.mjs';
+import { startBrowser } from './start-browser.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execFileAsync = promisify(execFile);
@@ -597,13 +598,11 @@ async function createImageFixture(workspace) {
   const path = join(workspace, 'acceptance-image.png');
   const { chromium } = await import('@playwright/test');
   const systemChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const browser = await chromium.launch({
-    headless: true,
-    ...(await access(systemChrome, fsConstants.X_OK).then(
-      () => ({ executablePath: systemChrome }),
-      () => ({}),
-    )),
-  });
+  const installed = await access(systemChrome, fsConstants.X_OK).then(
+    () => ({ executablePath: systemChrome }),
+    () => ({}),
+  );
+  const browser = await startBrowser(() => chromium.launch({ headless: true, ...installed }));
   try {
     const page = await browser.newPage({ viewport: { width: 720, height: 360 } });
     await page.setContent('<!doctype html><style>body{margin:0;display:grid;place-items:center;width:720px;height:360px;background:white;color:black;font:700 68px Arial}</style><body>PROXY_IMAGE_OK</body>');

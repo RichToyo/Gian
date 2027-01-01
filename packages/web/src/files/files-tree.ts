@@ -1,5 +1,5 @@
 /**
- * What Files shows: a folder of this Mac as a tree. One store for the window,
+ * What Files shows: a folder of this Mac as a tree. One store for each window,
  * so the tree is as you left it when Files comes back, and after a restart the
  * same folders are open again. Nothing in here knows a session or a repo.
  *
@@ -9,8 +9,10 @@
 import { useSyncExternalStore } from 'react';
 import { LocalFilesError, loadLocalFolder, loadLocalRoots, loadTree, noLocalFiles, type LocalEntry, type LocalListing } from '../api.js';
 import { joinPath, parentPath, rememberRecentFolder, resolveInTrees, trimSlash, type TreeRoot } from '../panels8/folder-nav.js';
+import { keyHere } from '../workbench/this-window.js';
 
-const KEY = 'gian.files.tree.v1';
+const OF_MAIN = 'gian.files.tree.v1';
+const KEY = keyHere(OF_MAIN);
 /** How many of a folder's entries come without asking; the rest as you scroll. */
 export const FIRST_ENTRIES = 10_000;
 const KEPT_FOLDERS = 400;
@@ -79,6 +81,8 @@ class FilesTree {
   trees: readonly TreeRoot[] = [];
   /** What "Reveal the active file" showed last, so a restart keeps the place. */
   revealed: string | null = null;
+  /** Files was open in this window before. */
+  private known = false;
   private running = new Map<string, AbortController>();
   private waiting: Array<() => Promise<void>> = [];
   private active = 0;
@@ -88,7 +92,12 @@ class FilesTree {
 
   private restore(): void {
     let stored: Stored = {};
-    try { stored = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Stored ?? {}; } catch { /* damaged or no storage */ }
+    try {
+      const own = localStorage.getItem(KEY);
+      this.known = own !== null;
+      // A new small window has what the main one shows.
+      stored = JSON.parse(own ?? localStorage.getItem(OF_MAIN) ?? '{}') as Stored ?? {};
+    } catch { /* damaged or no storage */ }
     const list = (value: unknown) => (Array.isArray(value) ? value.filter(text) : []);
     this.asked = new Set(list(stored.asked));
     this.revealed = text(stored.revealed) ? stored.revealed : null;
@@ -309,6 +318,13 @@ class FilesTree {
     if (hidden === this.state.hidden) return;
     this.state = { ...this.state, hidden };
     if (this.state.folders.size > 0) this.refresh({ all: true });
+  }
+
+  /** Files opens in this small window: for the first time in this folder, if there is one. */
+  startIn(path: string | null): void {
+    if (this.known) return;
+    this.known = true;
+    if (path) this.setRoot(path);
   }
 
   /** Puts another folder on top; null is the home folder. */

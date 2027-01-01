@@ -7,6 +7,7 @@ import { useT } from '../i18n/index.js';
 import { agentIdEntityKey } from '../operations/agents.js';
 import { usePendingOperations } from '../operations/use-operations.js';
 import { ContentHead, ContentTabs, NameField, PageBody, Status, Switch, useMenuButton, type ContentTab, type ListPageFrame } from '../ui/index.js';
+import { DelegationLine } from '../settings/delegation/DelegationLine.js';
 import { AgentDefaultsTab } from './AgentDefaultsTab.js';
 import { AgentHomeTab } from './AgentHomeTab.js';
 import { AgentLaunchTab } from './AgentLaunchTab.js';
@@ -55,6 +56,8 @@ export interface AgentDetailProps {
   onProxyAction: (action: ProxyBannerAction) => void;
   onCustomRuntimeFailed: () => void;
   canOpenUpdates: boolean;
+  /** Opens the page that says how the bots pick an agent. */
+  onOpenDelegation?: (() => void) | undefined;
   launch: Pick<AgentLaunchTabProps, 'onSaveRuntime' | 'onRecheckRuntime' | 'onPickRuntime' | 'onUpdateProxy' | 'onCheckForUpdate' | 'onInstallRuntime' | 'onAgentsChanged' | 'onDirtyChange'>;
 }
 
@@ -67,7 +70,7 @@ export interface AgentDetailProps {
 export function AgentDetail({
   agent, display, proxy, item, proxyMissingWithoutItem, hostLaunch, signedOut, tab, onTab, back, errorNotice,
   quota, quotaRead, refreshingQuota, onRefreshQuota, onRename, onSetEnabled, onSetDefaults, onChangeHome, onLogin,
-  onDelete, onOpenProxy, onProxyAction, onCustomRuntimeFailed, canOpenUpdates, launch,
+  onDelete, onOpenProxy, onProxyAction, onCustomRuntimeFailed, canOpenUpdates, onOpenDelegation, launch,
 }: AgentDetailProps) {
   const t = useT();
   const runs = usePendingOperations(agentIdEntityKey(agent.id));
@@ -175,6 +178,7 @@ export function AgentDetail({
               reloadKey={reloadDefaults}
             />
           )}
+          {tab === 'defaults' && onOpenDelegation && <DelegationLine agentId={agent.id} onOpen={onOpenDelegation} />}
           {tab === 'usage' && <AgentUsageTab agent={agent} quota={quota} read={quotaRead} refreshing={refreshingQuota} onRefresh={onRefreshQuota} />}
           {tab === 'home' && <AgentHomeTab agent={agent} onChangeHome={onChangeHome} onLogin={onLogin} />}
         </PageBody>

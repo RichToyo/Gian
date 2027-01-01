@@ -40,6 +40,8 @@ export interface ImUpload {
   size: number;
   /** Local preview (object URL) for images. */
   previewUrl: string | null;
+  /** While it is on its way: the window it goes from, where that is another one. */
+  by?: string;
   state: UploadState;
   /** Host store path once uploaded. */
   path: string | null;

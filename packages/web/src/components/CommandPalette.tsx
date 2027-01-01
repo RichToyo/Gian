@@ -22,11 +22,12 @@ import { createPortal } from 'react-dom';
 import {
   Bot, CalendarClock, Command, Folder, GitBranch, Hash, History, Inbox, MessageSquare, MessageSquareText, MessagesSquare, Search, Settings, X, type LucideIcon,
 } from 'lucide-react';
-import type {
-  SearchBusinessKind,
-  SearchResult,
-  Session,
-  Workspace,
+import {
+  isHidden,
+  type SearchBusinessKind,
+  type SearchResult,
+  type Session,
+  type Workspace,
 } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { EN } from '../i18n/en.js';
@@ -38,6 +39,8 @@ import { searchTime } from '../conversations/HistoryRows.js';
 import { isOwnerId, SEARCH_MAX_QUERY } from '../conversations/history-client.js';
 import { NO_FILTERS, type SearchFilters, type SearchHit, type SearchKind } from '../conversations/search-client.js';
 import { useGlobalSearch } from '../conversations/use-global-search.js';
+import { useBotActivityCapability } from '../settings/bot-activity/capability.js';
+import { useDelegationCapability } from '../settings/delegation/capability.js';
 import { useSlackBridgeCapability } from '../settings/slack-bridge/capability.js';
 import {
   COMMANDS_SEARCH_REGISTRY,
@@ -249,8 +252,10 @@ export function CommandPalette({
   onOpenMessage?: ((hit: SearchHit) => void) | undefined;
 }) {
   const t = useT();
-  // Slack Bridge entries are offered only when the Host reports the bridge.
-  const slackBridge = useSlackBridgeCapability(open);
+  // Entries of a page that needs a Host feature are offered only when the Host has it.
+  const slackBridge = useSlackBridgeCapability(open) === 'available';
+  const routingProfiles = useDelegationCapability(open) === 'available';
+  const paLifecycleV2 = useBotActivityCapability(open) === 'available';
   const [query, setQuery] = useState(initialQuery ?? '');
   // The chosen row by what it is: results that arrive above it don't move the choice.
   const [chosen, setChosen] = useState<string | null>(null);
@@ -403,7 +408,7 @@ export function CommandPalette({
     if (conversationsFirst) { addConversations(); addMessages(); }
     if (!q) {
       const recents = sessions
-        .filter(session => session.archived === 0)
+        .filter(session => session.archived === 0 && !isHidden(session))
         .slice()
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .slice(0, RECENT_LIMIT)
@@ -436,7 +441,7 @@ export function CommandPalette({
     }
     if (!conversationsFirst) { addConversations(); addMessages(); }
     if (kindFilter === 'all' || kindFilter === 'setting') {
-      const rows = matchRegistryEntries(availableSettingEntries({ slackBridge: slackBridge === 'available' }), q, registryTitles)
+      const rows = matchRegistryEntries(availableSettingEntries({ slackBridge, routingProfiles, paLifecycleV2 }), q, registryTitles)
         .map(({ entry }) => ({ kind: 'setting' as const, id: `setting:${entry.id}`, entry }));
       if (rows.length > 0) out.push({ key: 'setting', label: t('palette.group.setting'), rows });
     }
@@ -449,7 +454,7 @@ export function CommandPalette({
       if (rows.length > 0) out.push({ key: 'command', label: t('palette.group.command'), rows });
     }
     return out;
-  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge, conversations, conversationsFirst, im.page, last]);
+  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge, routingProfiles, paLifecycleV2, conversations, conversationsFirst, im.page, last]);
 
   const flatRows = useMemo(() => groups.flatMap(group => group.rows), [groups]);
   const idx = Math.max(0, flatRows.findIndex(row => row.id === chosen));

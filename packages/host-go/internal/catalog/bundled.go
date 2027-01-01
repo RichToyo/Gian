@@ -12,10 +12,10 @@ import (
 // BundledProxyVersions maps each canonical provider plugin ID to the exact
 // PluginVersion compiled into Gian's bundled Go proxy binaries.
 var BundledProxyVersions = map[string]string{
-	"claude":              "0.8.3",
+	"claude":              "0.8.4",
 	"codex":               "0.8.3",
 	"works.earendil.pi":   "0.1.1",
-	"io.gian.antigravity": "0.8.3",
+	"io.gian.antigravity": "0.8.5",
 	"kimi":                "0.8.3",
 	"io.minimax.code":     "0.1.1",
 	"grok":                "0.8.3",

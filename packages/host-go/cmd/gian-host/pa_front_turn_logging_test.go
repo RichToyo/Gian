@@ -237,6 +237,8 @@ func TestPAFrontTurnFailureLoggingStagesAndRedaction(t *testing.T) {
 		h := ackFixture(t, nil)
 		h.exec(`INSERT OR REPLACE INTO config (key,value) VALUES ('pa_front_model','haiku'),('pa_front_effort','low')`)
 		front := h.m45.imFlow.(*imRequestFlow).front
+		front.Close()
+		front.pool = nil
 		bot, err := front.engine.GetBot(t.Context(), h.botPA.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -269,6 +271,25 @@ func TestPAFrontTurnFailureLoggingStagesAndRedaction(t *testing.T) {
 	assertStageLogged := func(t *testing.T, logs *frontLogBuffer, botID, reqID, provider, wantStage string) capturedFrontLog {
 		t.Helper()
 		assertNoLeaks(t, logs.String())
+		foundTiming := false
+		for _, line := range strings.Split(logs.String(), "\n") {
+			var rec map[string]any
+			if json.Unmarshal([]byte(line), &rec) != nil || rec["msg"] != "pa front latency" {
+				continue
+			}
+			foundTiming = true
+			for _, field := range []string{"warm_hit", "spawn_ms", "init_ms", "session_create_ms", "resolve_opts_ms", "turn_start_ms", "ack_ms", "total_ms"} {
+				if _, ok := rec[field]; !ok {
+					t.Fatalf("failure telemetry missing %s", field)
+				}
+			}
+			if rec["warm_hit"] != false || rec["outcome"] != "failed" {
+				t.Fatal("invalid cold failure telemetry")
+			}
+		}
+		if !foundTiming {
+			t.Fatal("failure telemetry missing")
+		}
 		entries := logs.Entries()
 		for _, e := range entries {
 			if e.Level == "WARN" && e.Stage == wantStage && e.BotID == botID && e.RequestID == reqID && e.Provider == provider {
@@ -385,6 +406,8 @@ func TestPAFrontTurnFailClosedOnTokenError(t *testing.T) {
 			}
 
 			front := h.m45.imFlow.(*imRequestFlow).front
+			front.Close()
+			front.pool = nil
 			bot, err := front.engine.GetBot(t.Context(), h.botPA.ID)
 			if err != nil {
 				t.Fatal(err)

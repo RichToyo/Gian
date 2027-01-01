@@ -3,6 +3,7 @@ import type {
   GianBrowserApi,
   GianResourcePickerApi,
   GianScreenshotApi,
+  GianWindowsApi,
   VisibleNotificationSurface,
 } from '@gian/shared';
 
@@ -180,6 +181,8 @@ export interface GianDesktopBridge {
   files?: GianDesktopFilesApi;
   zoom?: GianDesktopZoomApi;
   remoteTransport?: GianDesktopRemoteTransportApi;
+  /** The other windows (v0.8.8, workbench/this-window.ts). */
+  windows?: GianWindowsApi;
   /** A light trackpad tap for something that snaps into place (v0.8.4). */
   haptics?: { align(): void };
 }

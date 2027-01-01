@@ -10,6 +10,7 @@
  * in its own click, so there is one way to open it.
  */
 import type { DragEvent } from 'react';
+import type { RowPlace } from './guest-tab.js';
 
 export interface OpenHow {
   /** It waits behind the tab in front, as in a browser. */
@@ -32,6 +33,8 @@ const isMac = /mac/i.test(typeof navigator === 'undefined' ? '' : navigator.plat
 let how: OpenHow = PLAIN;
 /** What the click that runs now asks for. */
 export const openHow = (): OpenHow => how;
+/** The place in the row of tabs where it was dropped. */
+export const droppedAt = ({ target, index }: OpenHow = how): RowPlace | undefined => (target && index !== undefined ? { paneId: target.paneId, index } : undefined);
 
 function during(next: OpenHow, run: () => void): void {
   const before = how;

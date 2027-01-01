@@ -39,6 +39,7 @@ type Turn struct {
 
 // QueueEntry represents a queued turn prompt in queue_entries.
 type QueueEntry struct {
+	SendID           string            `json:"send_id,omitempty"`
 	ID               string            `json:"id"`
 	SessionID        string            `json:"session_id"`
 	Position         int               `json:"position"`

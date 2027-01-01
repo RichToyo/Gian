@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect } from 'react';
 import { Check, CirclePause, File as FileIcon, Pencil, X } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { isNativeImageMime } from '../attachments.js';
@@ -8,6 +8,7 @@ import { ImageZoomContext } from '../transcript/items.js';
 import type { QueueEntry } from '../types.js';
 import { ContextCards } from './composer/context-cards.js';
 import { InlineReferenceDocument } from './composer/InlineReferenceDocument.js';
+import { useCarried } from '../workbench/carry.js';
 import { HoldTab } from '../workbench/dirty-tabs.js';
 import { Button, IconButton, TextArea, tip, tipIfCut } from '../ui/index.js';
 import { ofInputMethod } from '../ui/LiveInput.js';
@@ -64,8 +65,8 @@ export function QueueList({
   const zoomImage = useContext(ImageZoomContext);
   /** Inline edit (2026-08-05): the row swaps to a textarea; Enter saves,
    *  Escape cancels. Position in the queue is kept (host `queue:update`). */
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editText, setEditText] = useState('');
+  const [editingId, setEditingId] = useCarried<string | null>(`queue:${sessionId}`, null);
+  const [editText, setEditText] = useCarried(`queue-text:${sessionId}`, '');
   // Rendered queue = canonical + the whole-array overlay (proposal §4.3):
   // add/update/remove/clear reflect immediately, the queue:updated broadcast
   // + operation:result settle, a failure reveals the canonical array again.
@@ -124,7 +125,7 @@ export function QueueList({
           return (
             <div key={entry.id} className="qd-item">
               <span className="qd-idx">{i + 1}</span>
-              {editingId === entry.id && <HoldTab />}
+              {editingId === entry.id && <HoldTab carried />}
               {editingId === entry.id && !readOnly ? (
                 <TextArea
                   size="sm"

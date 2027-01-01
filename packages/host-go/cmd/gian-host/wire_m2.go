@@ -488,6 +488,17 @@ func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, 
 			if lErr != nil {
 				return proxy.SpawnSpec{}, fmt.Errorf("build agent launch spec: %w", lErr)
 			}
+			runtimeBin, nodeBin, lErr = agentlaunch.PrepareRuntimeLauncher(cfg.DataDir, agentID, pluginID, runtimeBin, nodeBin, launchCfg.CustomArgs)
+			if lErr != nil {
+				return proxy.SpawnSpec{}, lErr
+			}
+			if nodeBin != "" {
+				extraOverrides[config.EnvNodeBin] = nodeBin
+			}
+			switch pluginID {
+			case "kimi", "grok", "ai.deepseek.harness", "com.zhipu.zcode", "works.earendil.pi":
+				delete(launchOverrides, agentlaunch.EnvVarCustomArgs)
+			}
 			for k, v := range launchOverrides {
 				extraOverrides[k] = v
 			}

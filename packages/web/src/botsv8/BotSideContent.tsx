@@ -25,7 +25,7 @@ export function BotSideContent({ bot, detail, tab, workspaceName, workspaces, se
                onOpenConnectors={onOpenConnectors} onDelete={actions.delete} />
   ) : (
     <BotPane bot={bot} detail={detail} tab={tab} sessions={sessions} onOpenMessages={onOpenMessages} openWorkerId={openWorkerId} onOpenWorker={onOpenWorker}
-             onOpenSession={actions.openSession} onOpenMemory={actions.openMemory}
+             onOpenSession={actions.openSession} onOpenMemory={actions.openMemory} onOpenMessage={actions.openMessage}
              onOpenAutomationsSettings={actions.openAutomationsSettings} onOpenConnectorsSettings={actions.openConnectorsSettings} />
   );
 }

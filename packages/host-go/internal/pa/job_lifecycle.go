@@ -34,6 +34,13 @@ func requireLiveJobTx(ctx context.Context, tx *sql.Tx, botID, jobID string) erro
 // A deadline can be dispatched after the job closed, even when the scheduler
 // reserved the run before cancellation. Trust the delivery ID, not prompt text.
 func (e *Engine) deadlineDeliveryJob(ctx context.Context, botID, deliveryID string) (string, error) {
+	var cancelled bool
+	if err := e.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schedule_runs r JOIN pa_events ev ON ev.bot_id=? AND ev.kind='deadline.cancelled' AND json_extract(ev.payload_json,'$.timer_id')=r.schedule_id WHERE r.delivery_id=?)`, botID, deliveryID).Scan(&cancelled); err != nil {
+		return "", err
+	}
+	if cancelled {
+		return "", fmt.Errorf("%w: deadline was cancelled before delivery", ErrConflict)
+	}
 	var jobID, status string
 	err := e.db.Reader().QueryRowContext(ctx, `
 		SELECT j.id, j.status FROM schedule_runs r
@@ -82,14 +89,32 @@ func closeJobPendingTx(ctx context.Context, tx *sql.Tx, botID, jobID, now string
 	return ids, rows.Err()
 }
 
-func (e *Engine) cancelOpenJob(ctx context.Context, jobID string) (Job, []string, error) {
+func (e *Engine) cancelOpenJob(ctx context.Context, jobID string, staleOnly bool) (Job, []string, bool, error) {
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
 	tx, err := e.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		return Job{}, nil, err
+		return Job{}, nil, false, err
 	}
 	defer tx.Rollback()
+	current, err := scanJob(tx.QueryRowContext(ctx, `SELECT id,bot_id,title,goal,status,outcome,summary,created_at,updated_at FROM pa_jobs WHERE id=?`, jobID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, nil, false, ErrNotFound
+	}
+	if err != nil {
+		return Job{}, nil, false, err
+	}
+	if current.Status == "cancelled" {
+		return current, nil, false, nil
+	}
+	if staleOnly {
+		if err := e.enrichJobFrom(ctx, tx, &current); err != nil {
+			return Job{}, nil, false, err
+		}
+		if !current.StaleCandidate {
+			return Job{}, nil, false, fmt.Errorf("%w: stale cleanup requires an old live work item with zero active Workers", ErrConflict)
+		}
+	}
 	now := e.nowISO()
 	job, err := scanJob(tx.QueryRowContext(ctx, `
 		UPDATE pa_jobs SET status = 'cancelled', outcome = 'cancelled', updated_at = ?
@@ -99,23 +124,23 @@ func (e *Engine) cancelOpenJob(ctx context.Context, jobID string) (Job, []string
 	if errors.Is(err, sql.ErrNoRows) {
 		var status string
 		if err := tx.QueryRowContext(ctx, "SELECT status FROM pa_jobs WHERE id=?", jobID).Scan(&status); errors.Is(err, sql.ErrNoRows) {
-			return Job{}, nil, ErrNotFound
+			return Job{}, nil, false, ErrNotFound
 		} else if err != nil {
-			return Job{}, nil, err
+			return Job{}, nil, false, err
 		}
-		return Job{}, nil, fmt.Errorf("%w: cannot cancel work item in state %s", ErrConflict, status)
+		return Job{}, nil, false, fmt.Errorf("%w: cannot cancel work item in state %s", ErrConflict, status)
 	}
 	if err != nil {
-		return Job{}, nil, err
+		return Job{}, nil, false, err
 	}
 	if _, err := e.recordEventWithOriginTx(ctx, tx, job.BotID, job.ID, "", "work.cancelled", "dm", map[string]any{"job_id": jobID}, TurnOrigin{Scope: SearchScopeDM}, now); err != nil {
-		return Job{}, nil, err
+		return Job{}, nil, false, err
 	}
 	ids, err := closeJobPendingTx(ctx, tx, job.BotID, jobID, now)
 	if err != nil {
-		return Job{}, nil, err
+		return Job{}, nil, false, err
 	}
-	return job, ids, tx.Commit()
+	return job, ids, true, tx.Commit()
 }
 
 // Explicit IDs can select terminal rows for an exact finish retry. Implicit

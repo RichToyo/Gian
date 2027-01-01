@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/systemproxy"
 	"io"
 	"net"
 	"net/http"
@@ -16,10 +17,15 @@ import (
 	"time"
 )
 
-func probeHTTP(ctx context.Context, endpoint string, discover bool) ([]ToolSummary, error) {
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+func probeHTTP(ctx context.Context, endpoint string, discover bool, headerSets ...map[string]string) ([]ToolSummary, error) {
+	headers := map[string]string{}
+	if len(headerSets) > 0 {
+		headers = headerSets[0]
+	}
+	client := &http.Client{Transport: systemproxy.NewTransport(), CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+	defer client.CloseIdleConnections()
 	var sessionID, protocol string
 	defer func() {
 		if sessionID == "" {
@@ -31,6 +37,9 @@ func probeHTTP(ctx context.Context, endpoint string, discover bool) ([]ToolSumma
 		req, err := http.NewRequestWithContext(closeCtx, http.MethodDelete, endpoint, nil)
 		if err != nil {
 			return
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
 		}
 		req.Header.Set("Mcp-Session-Id", sessionID)
 		if protocol != "" {
@@ -49,6 +58,9 @@ func probeHTTP(ctx context.Context, endpoint string, discover bool) ([]ToolSumma
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
@@ -102,7 +114,11 @@ func probeHTTP(ctx context.Context, endpoint string, discover bool) ([]ToolSumma
 	if err != nil {
 		return nil, err
 	}
-	return publicTools(tools, sessionID), nil
+	values := []string{sessionID}
+	for _, v := range headers {
+		values = append(values, v)
+	}
+	return redactTools(tools, values), nil
 }
 
 // connectionFailure says why there is no connection, without the address.

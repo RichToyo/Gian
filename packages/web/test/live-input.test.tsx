@@ -111,7 +111,7 @@ const { word } = WORDS.chinese;
 const inApp = (node: React.ReactNode) => <LocaleProvider locale="en">{node}</LocaleProvider>;
 const page: GianBrowserState = { url: 'https://docs.example.test/', title: 'Docs', loading: false, canGoBack: false, canGoForward: false, canOpenExternal: true, inspecting: false, zoomFactor: 1 };
 function browserHere() {
-  const known: Record<string, unknown> = { getState: async () => page, navigate: vi.fn(async (_id: string, url: string) => ({ ...page, url })), findInPage: vi.fn(async () => {}),
+  const known: Record<string, unknown> = { getState: async () => page, getFind: async () => null, navigate: vi.fn(async (_id: string, url: string) => ({ ...page, url })), findInPage: vi.fn(async () => {}),
     listTabs: async () => ({ revision: 1, tabs: [] }), listDownloads: async () => ({ revision: 0, downloads: [] }), listPermissionRequests: async () => ({ revision: 0, requests: [] }), listExtensions: async () => ({ revision: 0, extensions: [] }) };
   const browser = new Proxy(known, { get: (all, name: string) => all[name] ?? (name.startsWith('subscribe') ? () => () => {} : async () => page) }) as unknown as GianBrowserApi;
   (window as unknown as { gianDesktop: unknown }).gianDesktop = { browser };

@@ -29,7 +29,8 @@ import {
 } from '../presentation/schedule.js';
 import { Alert, Button, Dialog } from '../ui/index.js';
 
-export function ScheduleConfirmationHost() {
+/** `here`: whether a session's confirmation is asked for in this window. */
+export function ScheduleConfirmationHost({ here = () => true }: { here?: (sessionId: string) => boolean }) {
   const snapshot = useSyncExternalStore(
     subscribeScheduleConfirmations,
     getScheduleConfirmationsSnapshot,
@@ -44,13 +45,14 @@ export function ScheduleConfirmationHost() {
   useEffect(() => {
     if (snapshot.focus && !focused) clearScheduleConfirmationFocus(snapshot.focus.id);
   }, [snapshot.focus, focused]);
-  const current = focused ?? queue[0] ?? null;
+  const mine = queue.filter(entry => entry === focused || here(entry.control_session_id));
+  const current = focused ?? mine[0] ?? null;
   if (!current) return null;
   return (
     <ScheduleConfirmationCard
       key={current.id}
       confirmation={current}
-      remaining={queue.length - 1}
+      remaining={mine.length - 1}
       expectedInbox={snapshot.focus?.id === current.id ? snapshot.focus.inboxRef : undefined}
     />
   );

@@ -78,7 +78,7 @@ func TestCloseDeadlineInterruptsStalledWriter(t *testing.T) {
 	if err := c.conn.UnderlyingConn().(*net.TCPConn).SetWriteBuffer(4096); err != nil {
 		t.Fatal(err)
 	}
-	c.enqueue(make([]byte, 8<<20), true)
+	c.enqueue(make([]byte, 8<<20), frameClassInitial)
 	// Read just the frame header. The peer never drains the body.
 	if _, _, err := peer.NextReader(); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestWriterReleasesDrainedSnapshot(t *testing.T) {
 	c, peer, _ := activeCommand(t)
 	snapshot := make([]byte, 2<<20)
 	ref := weak.Make(&snapshot[0])
-	c.enqueue(snapshot, true)
+	c.enqueue(snapshot, frameClassInitial)
 	snapshot = nil
 	if _, _, err := peer.ReadMessage(); err != nil {
 		t.Fatal(err)
